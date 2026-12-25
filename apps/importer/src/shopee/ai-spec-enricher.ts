@@ -1083,6 +1083,19 @@ export function resolveValidHttpBaseUrl(candidateUrl: string, fallbackUrl: strin
   return isValidHttpBase(cleanedFallback) ? cleanedFallback : 'https://api.openai.com/v1';
 }
 
+/** Maximum AI HTTP JSON response size in bytes (2 MiB) to prevent unbounded memory growth. */
+export const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
+/** Maximum AI HTTP error snippet size in bytes (16 KiB) read for diagnostics. */
+export const MAX_AI_ERROR_BODY_BYTES = 16 * 1024;
+
+/** Error thrown when an HTTP response body exceeds its configured byte cap. */
+export class ResponseSizeLimitError extends Error {
+  constructor(maxBytes: number) {
+    super(`Response body exceeds maximum allowed size (${maxBytes} bytes)`);
+    this.name = 'ResponseSizeLimitError';
+  }
+}
+
 /** Releases an unread HTTP response body stream so keep-alive sockets do not leak. */
 export function releaseResponseBody(
   res: { body?: { cancel?: () => unknown } | null } | null | undefined
@@ -1095,6 +1108,243 @@ export function releaseResponseBody(
   } catch {
     // Ignore stream cleanup failures on unread responses.
   }
+}
+
+function createAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  return new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function toUint8ArrayChunk(rawChunk: unknown): Uint8Array {
+  if (rawChunk instanceof Uint8Array) {
+    return rawChunk;
+  }
+  if (ArrayBuffer.isView(rawChunk)) {
+    return new Uint8Array(rawChunk.buffer, rawChunk.byteOffset, rawChunk.byteLength);
+  }
+  if (rawChunk instanceof ArrayBuffer) {
+    return new Uint8Array(rawChunk);
+  }
+  if (typeof rawChunk === 'string') {
+    return new TextEncoder().encode(rawChunk);
+  }
+  return new Uint8Array(0);
+}
+
+/**
+ * Reads an HTTP response body as UTF-8 text while enforcing a strict byte cap
+ * and honouring an active AbortSignal through body consumption.
+ * Cancels the underlying body stream on oversize, abort, or read failure.
+ */
+export async function readResponseTextBounded(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal,
+  options: { readonly truncateOnLimit?: boolean } = {}
+): Promise<string> {
+  const truncateOnLimit = options.truncateOnLimit === true;
+  if (signal?.aborted) {
+    releaseResponseBody(response);
+    throw createAbortError(signal);
+  }
+
+  if (!truncateOnLimit && response.headers && typeof response.headers.get === 'function') {
+    const rawContentLength = response.headers.get('content-length');
+    if (rawContentLength !== null && /^\s*\d+\s*$/.test(rawContentLength)) {
+      const declaredBytes = Number(rawContentLength.trim());
+      if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+        releaseResponseBody(response);
+        throw new ResponseSizeLimitError(maxBytes);
+      }
+    }
+  }
+
+  const stream = response.body as { getReader?: () => ReadableStreamDefaultReader<unknown> } | null;
+  if (stream && typeof stream.getReader === 'function') {
+    const reader = stream.getReader();
+    let onAbort: (() => void) | null = null;
+    const abortPromise = signal
+      ? new Promise<never>((_, reject) => {
+          onAbort = () => {
+            const err = createAbortError(signal);
+            reject(err);
+            void reader.cancel(err).catch(() => {});
+          };
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        })
+      : null;
+    void abortPromise?.catch(() => {});
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let exceededLimit = false;
+    let truncated = false;
+    try {
+      while (true) {
+        const readPromise = reader.read();
+        void readPromise.catch(() => {});
+        const step = abortPromise
+          ? await Promise.race([readPromise, abortPromise])
+          : await readPromise;
+        if (signal?.aborted) {
+          throw createAbortError(signal);
+        }
+        if (step.done) break;
+        const chunk = toUint8ArrayChunk(step.value);
+        if (chunk.byteLength === 0) continue;
+        if (totalBytes + chunk.byteLength > maxBytes) {
+          if (truncateOnLimit) {
+            const remaining = maxBytes - totalBytes;
+            if (remaining > 0) {
+              chunks.push(chunk.subarray(0, remaining));
+              totalBytes += remaining;
+            }
+            truncated = true;
+            break;
+          }
+          exceededLimit = true;
+          break;
+        }
+        chunks.push(chunk);
+        totalBytes += chunk.byteLength;
+      }
+    } catch (err) {
+      try {
+        await reader.cancel(err).catch(() => {});
+      } catch {
+        // Ignore stream cancel errors during cleanup.
+      }
+      throw err;
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore if reader lock was already released.
+      }
+      if (exceededLimit || truncated) {
+        releaseResponseBody(response);
+      }
+    }
+
+    if (exceededLimit) {
+      throw new ResponseSizeLimitError(maxBytes);
+    }
+    if (totalBytes === 0) return '';
+    if (chunks.length === 1) {
+      return new TextDecoder('utf-8', { fatal: false }).decode(chunks[0]);
+    }
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(combined);
+  }
+
+  if (typeof response.text === 'function') {
+    let onAbort: (() => void) | null = null;
+    const abortPromise = signal
+      ? new Promise<never>((_, reject) => {
+          onAbort = () => {
+            releaseResponseBody(response);
+            reject(createAbortError(signal));
+          };
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        })
+      : null;
+    void abortPromise?.catch(() => {});
+
+    try {
+      const textPromise = Promise.resolve(response.text());
+      void textPromise.catch(() => {});
+      const text = abortPromise
+        ? await Promise.race([textPromise, abortPromise])
+        : await textPromise;
+      if (typeof text !== 'string') return '';
+      const bytes = new TextEncoder().encode(text);
+      if (bytes.byteLength > maxBytes) {
+        releaseResponseBody(response);
+        if (truncateOnLimit) {
+          return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, maxBytes));
+        }
+        throw new ResponseSizeLimitError(maxBytes);
+      }
+      return text;
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
+  }
+
+  releaseResponseBody(response);
+  return '';
+}
+
+/**
+ * Reads and parses an HTTP JSON response body while enforcing a strict byte cap
+ * and honouring an active AbortSignal through body consumption.
+ */
+export async function readResponseJsonBounded(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const hasStreamReader =
+    Boolean(response.body) &&
+    typeof (response.body as { getReader?: unknown }).getReader === 'function';
+  if (hasStreamReader || typeof response.text === 'function') {
+    const rawText = await readResponseTextBounded(response, maxBytes, signal);
+    return JSON.parse(rawText) as unknown;
+  }
+
+  if (typeof response.json === 'function') {
+    if (signal?.aborted) {
+      releaseResponseBody(response);
+      throw createAbortError(signal);
+    }
+    let onAbort: (() => void) | null = null;
+    const abortPromise = signal
+      ? new Promise<never>((_, reject) => {
+          onAbort = () => {
+            releaseResponseBody(response);
+            reject(createAbortError(signal));
+          };
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        })
+      : null;
+    void abortPromise?.catch(() => {});
+    try {
+      const jsonPromise = Promise.resolve(response.json());
+      void jsonPromise.catch(() => {});
+      return abortPromise ? await Promise.race([jsonPromise, abortPromise]) : await jsonPromise;
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
+  }
+
+  releaseResponseBody(response);
+  throw new SyntaxError('HTTP response has no readable JSON body');
 }
 
 export class AiSpecEnricher {
@@ -1474,11 +1724,18 @@ ${buildSchemaHint(categorySlug)}`;
         response_format: { type: 'json_object' },
       };
 
-      let response: Response | null = null;
+      let data: unknown = undefined;
+      let hasData = false;
+      let lastErrorStatus = 0;
+      let lastErrorText = '';
+      let lastNetworkError: unknown = null;
+
       for (let attempt = 0; attempt < 2; attempt++) {
         this.usage.calls += 1;
         const reqController = new AbortController();
         const reqTimer = setTimeout(() => reqController.abort(), this.timeoutMs);
+        let retryable = false;
+        let response: Response | null = null;
         try {
           response = await fetch(endpoint, {
             method: 'POST',
@@ -1487,43 +1744,77 @@ ${buildSchemaHint(categorySlug)}`;
             signal: reqController.signal,
             redirect: 'error',
           });
-          if (response.ok) break;
-          if (response.status !== 429 && response.status < 500) break;
-          if (attempt === 0) {
+          if (response.ok) {
+            try {
+              data = await readResponseJsonBounded(
+                response,
+                MAX_AI_RESPONSE_BYTES,
+                reqController.signal
+              );
+              hasData = true;
+              break;
+            } catch (bodyErr: unknown) {
+              releaseResponseBody(response);
+              if (bodyErr instanceof ResponseSizeLimitError || bodyErr instanceof SyntaxError) {
+                const errMsg = bodyErr instanceof Error ? bodyErr.message : String(bodyErr);
+                logger.warn(
+                  'spec_enrich.invalid_json',
+                  `Invalid JSON response body from ${this.provider}: ${errMsg}`,
+                  { provider: this.provider }
+                );
+                return null;
+              }
+              throw bodyErr;
+            }
+          }
+
+          lastErrorStatus = response.status;
+          const isRetryableStatus = response.status === 429 || response.status >= 500;
+          if (isRetryableStatus && attempt === 0) {
             releaseResponseBody(response);
+            retryable = true;
+          } else {
+            lastErrorText = await readResponseTextBounded(
+              response,
+              MAX_AI_ERROR_BODY_BYTES,
+              reqController.signal,
+              { truncateOnLimit: true }
+            ).catch(() => {
+              releaseResponseBody(response);
+              return '';
+            });
+            break;
+          }
+        } catch (err: unknown) {
+          releaseResponseBody(response);
+          lastNetworkError = err;
+          if (attempt === 0) {
+            retryable = true;
+          } else {
+            throw err;
           }
         } finally {
           clearTimeout(reqTimer);
         }
-        if (attempt === 0) {
+        if (retryable && attempt === 0) {
           await new Promise(resolve =>
             setTimeout(resolve, computeRetryDelayMs(attempt, 250, 1500))
           );
         }
       }
 
-      if (!response || !response.ok) {
-        const status = response?.status ?? 0;
-        const errText = response ? await response.text().catch(() => '') : '';
-        logger.warn(
-          'spec_enrich.http_error',
-          `HTTP ${status} from ${this.provider}: ${errText.slice(0, 300)}`,
-          { provider: this.provider, status }
-        );
-        return null;
-      }
-
-      let data: unknown;
-      try {
-        data = await response.json();
-      } catch (parseErr: unknown) {
-        releaseResponseBody(response);
-        const errMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
-        logger.warn(
-          'spec_enrich.invalid_json',
-          `Invalid JSON response body from ${this.provider}: ${errMsg}`,
-          { provider: this.provider }
-        );
+      if (!hasData) {
+        if (lastErrorStatus > 0) {
+          logger.warn(
+            'spec_enrich.http_error',
+            `HTTP ${lastErrorStatus} from ${this.provider}: ${lastErrorText.slice(0, 300)}`,
+            { provider: this.provider, status: lastErrorStatus }
+          );
+          return null;
+        }
+        if (lastNetworkError !== null) {
+          throw lastNetworkError;
+        }
         return null;
       }
 

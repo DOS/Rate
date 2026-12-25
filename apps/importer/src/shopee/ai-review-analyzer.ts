@@ -2,8 +2,11 @@ import crypto from 'node:crypto';
 import { z, MAX_VALID_VND_PRICE, seedingRiskPenalty } from '@repo/shared-data';
 import { reviewDepth, scopeLlmReviewSummary, type ReviewDepth } from '@repo/shared-data/rules';
 import {
+  MAX_AI_RESPONSE_BYTES,
+  ResponseSizeLimitError,
   resolveValidHttpBaseUrl,
   extractJsonObjectString,
+  readResponseJsonBounded,
   releaseResponseBody,
   type SupportedAiProvider,
   type AiSpecEnricherConfig,
@@ -2498,10 +2501,12 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
           }),
         });
 
-        let response: Response | null = null;
+        let data: unknown = undefined;
+        let hasData = false;
         for (let attempt = 0; attempt < 3; attempt++) {
           const batchController = new AbortController();
           const batchTimer = setTimeout(() => batchController.abort(), this.timeoutMs);
+          let response: Response | null = null;
           try {
             response = await fetch(`${this.baseUrl}/chat/completions`, {
               method: 'POST',
@@ -2521,23 +2526,35 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
               signal: batchController.signal,
               redirect: 'error',
             });
-            if (response.ok) break;
-            if (response.status === 400 && useStrictSchema) {
+            if (response.ok) {
+              try {
+                data = await readResponseJsonBounded(
+                  response,
+                  MAX_AI_RESPONSE_BYTES,
+                  batchController.signal
+                );
+                hasData = true;
+                break;
+              } catch (bodyErr) {
+                releaseResponseBody(response);
+                if (bodyErr instanceof ResponseSizeLimitError || bodyErr instanceof SyntaxError) {
+                  break;
+                }
+                // Transient body timeout or stream error: retry with backoff below.
+              }
+            } else if (response.status === 400 && useStrictSchema) {
               // Provider endpoint does not support json_schema strict mode -> fall back to json_object immediately
               releaseResponseBody(response);
-              response = null;
               useStrictSchema = false;
               continue;
-            }
-            if (response.status !== 429 && response.status < 500) {
+            } else if (response.status !== 429 && response.status < 500) {
               releaseResponseBody(response);
-              response = null;
               break;
+            } else {
+              releaseResponseBody(response);
             }
-            releaseResponseBody(response);
-            response = null;
           } catch {
-            response = null;
+            releaseResponseBody(response);
           } finally {
             clearTimeout(batchTimer);
           }
@@ -2548,15 +2565,7 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
           }
         }
 
-        if (!response || !response.ok) {
-          releaseResponseBody(response);
-          continue;
-        }
-        let data: unknown;
-        try {
-          data = await response.json();
-        } catch {
-          releaseResponseBody(response);
+        if (!hasData) {
           continue;
         }
         const rawContent = extractAiChatCompletionContent(data);

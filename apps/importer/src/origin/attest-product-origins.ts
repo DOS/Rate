@@ -96,6 +96,8 @@ export const MAX_LAST_ERROR_LENGTH = 1000;
 export const DEFAULT_ATTESTATION_TTL_SECONDS = 365 * 24 * 60 * 60;
 export const DEFAULT_RENEWAL_LEAD_SECONDS = 7 * 24 * 60 * 60;
 export const DEFAULT_PROCESSING_LEASE_SECONDS = 600;
+export const DEFAULT_RELAYER_TIMEOUT_MS = 30_000;
+export const MAX_RELAYER_RESPONSE_BYTES = 256 * 1024;
 
 export const ZERO_ADDRESS: HexAddress = '0x0000000000000000000000000000000000000000';
 export const ZERO_BYTES32: Hex32 =
@@ -3667,19 +3669,241 @@ async function createDefaultSupabaseRepository(options: {
   return createSupabaseOriginAttestationRepository(client, { intentStore });
 }
 
+function cancelRelayerResponseBody(
+  response: { body?: { cancel?: () => unknown } | null } | null | undefined
+): void {
+  try {
+    const result = response?.body?.cancel?.();
+    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(result).catch(() => {});
+    }
+  } catch {
+    // Ignore body stream cancellation failures on unread relayer responses.
+  }
+}
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function createRelayerAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) {
+    return signal.reason;
+  }
+  return new DOMException('The operation was aborted.', 'AbortError');
+}
+
+async function readRelayerJsonBounded(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+  action: 'attest' | 'revoke' | 'lookup'
+): Promise<unknown> {
+  if (signal.aborted) {
+    cancelRelayerResponseBody(response);
+    throw createRelayerAbortError(signal);
+  }
+  if (response.headers && typeof response.headers.get === 'function') {
+    const rawContentLength = response.headers.get('content-length');
+    if (rawContentLength !== null && /^\s*\d+\s*$/.test(rawContentLength)) {
+      const declaredBytes = Number(rawContentLength.trim());
+      if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+        cancelRelayerResponseBody(response);
+        throw new Error(
+          `DOS Chain relayer response exceeds maximum allowed size (${maxBytes} bytes) on ${action}`
+        );
+      }
+    }
+  }
+
+  const stream = response.body as { getReader?: () => ReadableStreamDefaultReader<unknown> } | null;
+  let rawText: string;
+  if (stream && typeof stream.getReader === 'function') {
+    const reader = stream.getReader();
+    let onAbort: (() => void) | null = null;
+    const abortPromise = new Promise<never>((_, reject) => {
+      onAbort = () => {
+        const err = createRelayerAbortError(signal);
+        reject(err);
+        void reader.cancel(err).catch(() => {});
+      };
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+    void abortPromise.catch(() => {});
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let exceededLimit = false;
+    try {
+      while (true) {
+        const readPromise = reader.read();
+        void readPromise.catch(() => {});
+        const step = await Promise.race([readPromise, abortPromise]);
+        if (signal.aborted) {
+          throw createRelayerAbortError(signal);
+        }
+        if (step.done) break;
+        const rawChunk = step.value;
+        const chunk =
+          rawChunk instanceof Uint8Array
+            ? rawChunk
+            : ArrayBuffer.isView(rawChunk)
+              ? new Uint8Array(rawChunk.buffer, rawChunk.byteOffset, rawChunk.byteLength)
+              : rawChunk instanceof ArrayBuffer
+                ? new Uint8Array(rawChunk)
+                : typeof rawChunk === 'string'
+                  ? utf8Encoder.encode(rawChunk)
+                  : new Uint8Array(0);
+        if (chunk.byteLength === 0) continue;
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          exceededLimit = true;
+          break;
+        }
+        chunks.push(chunk);
+      }
+    } catch (err) {
+      try {
+        await reader.cancel(err).catch(() => {});
+      } catch {
+        // Ignore stream cancel errors during cleanup.
+      }
+      throw err;
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore if reader lock was already released.
+      }
+      if (exceededLimit) {
+        cancelRelayerResponseBody(response);
+      }
+    }
+    if (exceededLimit) {
+      throw new Error(
+        `DOS Chain relayer response exceeds maximum allowed size (${maxBytes} bytes) on ${action}`
+      );
+    }
+    if (totalBytes === 0) {
+      rawText = '';
+    } else if (chunks.length === 1) {
+      rawText = new TextDecoder('utf-8', { fatal: false }).decode(chunks[0]);
+    } else {
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      rawText = new TextDecoder('utf-8', { fatal: false }).decode(combined);
+    }
+  } else if (typeof response.text === 'function') {
+    let onAbort: (() => void) | null = null;
+    const abortPromise = new Promise<never>((_, reject) => {
+      onAbort = () => {
+        cancelRelayerResponseBody(response);
+        reject(createRelayerAbortError(signal));
+      };
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+    void abortPromise.catch(() => {});
+    try {
+      const textPromise = Promise.resolve(response.text());
+      void textPromise.catch(() => {});
+      rawText = await Promise.race([textPromise, abortPromise]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
+    if (typeof rawText !== 'string' || utf8Encoder.encode(rawText).byteLength > maxBytes) {
+      cancelRelayerResponseBody(response);
+      throw new Error(
+        `DOS Chain relayer response exceeds maximum allowed size (${maxBytes} bytes) on ${action}`
+      );
+    }
+  } else if (typeof response.json === 'function') {
+    let onAbort: (() => void) | null = null;
+    const abortPromise = new Promise<never>((_, reject) => {
+      onAbort = () => {
+        cancelRelayerResponseBody(response);
+        reject(createRelayerAbortError(signal));
+      };
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+    void abortPromise.catch(() => {});
+    try {
+      const jsonPromise = Promise.resolve(response.json());
+      void jsonPromise.catch(() => {});
+      return await Promise.race([jsonPromise, abortPromise]);
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    }
+  } else {
+    cancelRelayerResponseBody(response);
+    throw new Error(`DOS Chain relayer returned unreadable response body on ${action}`);
+  }
+
+  try {
+    return JSON.parse(rawText) as unknown;
+  } catch (err) {
+    throw new Error(
+      `DOS Chain relayer returned invalid JSON on ${action}: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 /**
  * Default DOS.Me relayer transport factory. Keeps signing keys strictly in
  * DOS.Me (never in Rate): authenticates to `DOS_CHAIN_RELAYER_URL` with a
  * scoped bearer credential (`DOS_CHAIN_RELAYER_TOKEN`) read from env ONLY when
  * `apply === true`, and never logs or serializes the token.
  */
-async function createDefaultChainTransport(options: {
+export async function createDefaultChainTransport(options: {
   readonly chain: DosChainNetworkName;
   readonly apply: boolean;
+  readonly fetchImpl?: typeof fetch;
+  readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
 }): Promise<DosChainAttestationTransport> {
   if (!options.apply) {
     throw new Error('Chain transport must never be instantiated during dry-run');
   }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? Math.round(options.timeoutMs)
+      : DEFAULT_RELAYER_TIMEOUT_MS;
+  const maxResponseBytes =
+    typeof options.maxResponseBytes === 'number' &&
+    Number.isFinite(options.maxResponseBytes) &&
+    options.maxResponseBytes > 0
+      ? Math.round(options.maxResponseBytes)
+      : MAX_RELAYER_RESPONSE_BYTES;
+
   const relayerToken = process.env.DOS_CHAIN_RELAYER_TOKEN?.trim() ?? '';
   if (relayerToken.length < 16 || CONTROL_CHAR_RE.test(relayerToken)) {
     throw new Error(
@@ -3708,9 +3932,9 @@ async function createDefaultChainTransport(options: {
     body: Record<string, unknown>
   ): Promise<T> => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30_000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetch(parsedRelayer.toString(), {
+      const response = await fetchImpl(parsedRelayer.toString(), {
         method: 'POST',
         redirect: 'error',
         headers: {
@@ -3723,9 +3947,19 @@ async function createDefaultChainTransport(options: {
         signal: controller.signal,
       });
       if (!response.ok) {
+        cancelRelayerResponseBody(response);
         throw new Error(`DOS Chain relayer HTTP ${response.status} on ${action}`);
       }
-      return (await response.json()) as T;
+      const parsed = await readRelayerJsonBounded(
+        response,
+        maxResponseBytes,
+        controller.signal,
+        action
+      );
+      if (!isPlainJsonObject(parsed)) {
+        throw new Error(`DOS Chain relayer returned non-object JSON response on ${action}`);
+      }
+      return parsed as T;
     } finally {
       clearTimeout(timer);
     }
@@ -3756,9 +3990,9 @@ async function createDefaultChainTransport(options: {
       lookupUrl.searchParams.set('chainId', String(params.chainId));
       lookupUrl.searchParams.set('idempotencyKey', params.idempotencyKey);
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 30_000);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const response = await fetch(lookupUrl.toString(), {
+        const response = await fetchImpl(lookupUrl.toString(), {
           method: 'GET',
           redirect: 'error',
           headers: {
@@ -3768,14 +4002,20 @@ async function createDefaultChainTransport(options: {
           signal: controller.signal,
         });
         if (!response.ok) {
+          cancelRelayerResponseBody(response);
           throw new Error(
             `DOS Chain relayer HTTP ${response.status} on lookup (refusing to clear intent without explicit key-bound not_found)`
           );
         }
-        const body = (await response.json()) as Record<string, unknown>;
+        const body = await readRelayerJsonBounded(
+          response,
+          maxResponseBytes,
+          controller.signal,
+          'lookup'
+        );
         if (
-          !body ||
-          typeof body !== 'object' ||
+          !isPlainJsonObject(body) ||
+          !Object.hasOwn(body, 'idempotencyKey') ||
           typeof body.idempotencyKey !== 'string' ||
           body.idempotencyKey.toLowerCase() !== params.idempotencyKey.toLowerCase()
         ) {
