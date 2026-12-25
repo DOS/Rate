@@ -1,6 +1,6 @@
 import { categoryKeyOf, imageCandidates } from './image-placeholder';
 import { isLikelyLogoImageUrl } from './logo-image-url';
-import { isPlaceCategorySlug } from './rate-domain-shell';
+import { isPlaceCategorySlug } from './place-category-slugs';
 
 export { isLikelyLogoImageUrl } from './logo-image-url';
 

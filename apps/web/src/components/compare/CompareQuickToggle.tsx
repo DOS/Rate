@@ -135,8 +135,10 @@ export async function executeCompareQuickToggle(options: {
   readonly item: CompareQuickToggleItem;
   readonly safeSlug: string;
   readonly baseSelected: boolean;
+  readonly desiredSelected?: boolean;
   readonly loadCompareTray?: () => Promise<
-    Pick<CompareTrayModule, 'toggleCompareTrayItem'>
+    Pick<CompareTrayModule, 'toggleCompareTrayItem'> &
+      Partial<Pick<CompareTrayModule, 'getCompareTray'>>
   >;
   readonly readPersisted?: (slug: string) => boolean;
 }): Promise<{
@@ -146,22 +148,52 @@ export async function executeCompareQuickToggle(options: {
 }> {
   const loadModule = options.loadCompareTray ?? loadCompareTrayModule;
   const readPersisted = options.readPersisted ?? readPersistedCompareSelected;
+  const intendedSelected =
+    typeof options.desiredSelected === 'boolean'
+      ? options.desiredSelected
+      : !options.baseSelected;
   let res: ReturnType<CompareTrayModule['toggleCompareTrayItem']> | null = null;
   try {
     const mod = await loadModule();
+    // Check live tray membership after the dynamic chunk resolves so cross-tab
+    // updates during chunk load stay idempotent instead of flipping intent.
+    const liveHasSlug =
+      typeof mod.getCompareTray === 'function'
+        ? mod
+            .getCompareTray()
+            .some((entry) => entry && entry.slug === options.safeSlug)
+        : readPersisted(options.safeSlug);
+    if (liveHasSlug === intendedSelected) {
+      const latestPersisted = readPersisted(options.safeSlug);
+      return {
+        nextSelected: latestPersisted,
+        limitReached: false,
+        rolledBack: latestPersisted !== intendedSelected,
+      };
+    }
     res = mod.toggleCompareTrayItem(options.item);
   } catch {
     res = null;
   }
-  const persistedSelected =
-    res === null || res.persisted === false || res.limitReached
-      ? readPersisted(options.safeSlug)
-      : undefined;
-  return resolveOptimisticCompareOutcome(
+  const latestPersisted = readPersisted(options.safeSlug);
+  const outcome = resolveOptimisticCompareOutcome(
     options.baseSelected,
     res,
-    persistedSelected
+    latestPersisted
   );
+  if (
+    res === null ||
+    res.persisted === false ||
+    res.limitReached ||
+    outcome.nextSelected !== latestPersisted
+  ) {
+    return {
+      nextSelected: latestPersisted,
+      limitReached: outcome.limitReached,
+      rolledBack: outcome.rolledBack || latestPersisted !== intendedSelected,
+    };
+  }
+  return outcome;
 }
 
 export type CompareQuickToggleTranslate = (
@@ -334,14 +366,16 @@ export default function CompareQuickToggle({
           item: targetItem,
           safeSlug: targetSlug,
           baseSelected,
+          desiredSelected: desiredNext,
         });
         if (!mountedRef.current || activeSlugRef.current !== targetSlug) {
           return;
         }
+        const reconciledSelected = readPersistedCompareSelected(targetSlug);
         startToggleTransition(() => {
-          setSelected(outcome.nextSelected);
-          if (outcome.rolledBack) {
-            setOptimisticSelected(outcome.nextSelected);
+          setSelected(reconciledSelected);
+          if (outcome.rolledBack || reconciledSelected !== desiredNext) {
+            setOptimisticSelected(reconciledSelected);
           }
         });
         if (outcome.limitReached) {
