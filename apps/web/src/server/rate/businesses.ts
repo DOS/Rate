@@ -831,6 +831,66 @@ interface NormalizedListPublicBusinessesQuery {
 
 export const MAX_PUBLIC_BUSINESS_CACHE_OFFSET = 480;
 export const MAX_PUBLIC_BUSINESS_OFFSET = 10_000;
+const BUSINESS_LISTINGS_PAGE_SIZE = 1_000;
+const BUSINESS_LISTINGS_MAX_PAGES = 100;
+const OWNER_INBOX_ITEM_CHUNK_SIZE = 50;
+const OWNER_INBOX_CHUNK_CONCURRENCY = 5;
+const OWNER_INBOX_MAX_ITEM_CHUNKS = 200;
+const OWNER_INBOX_REVIEW_LIMIT = 40;
+
+function parseReviewTimestampMs(value: string | null): number {
+  if (!value) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+async function fetchAllOwnerWorkspaceListings(
+  adminClient: BusinessesClient,
+  businessIds: readonly string[]
+): Promise<{
+  readonly rows: Record<string, unknown>[];
+  readonly error: unknown | null;
+  readonly truncated: boolean;
+}> {
+  const rows: Record<string, unknown>[] = [];
+  let offset = 0;
+  let pagesFetched = 0;
+
+  while (pagesFetched < BUSINESS_LISTINGS_MAX_PAGES) {
+    pagesFetched += 1;
+    const { data, error } = await adminClient
+      .schema('rate')
+      .from('business_listings')
+      .select('id, business_id, item_id, title, status')
+      .in('business_id', [...businessIds])
+      .order('id', { ascending: true })
+      .range(offset, offset + BUSINESS_LISTINGS_PAGE_SIZE - 1);
+
+    if (error) {
+      return { rows, error, truncated: false };
+    }
+    if (!Array.isArray(data)) {
+      return {
+        rows,
+        error: new Error('Unexpected non-array business_listings response.'),
+        truncated: false,
+      };
+    }
+
+    for (const row of data) {
+      if (row && typeof row === 'object') {
+        rows.push(row as Record<string, unknown>);
+      }
+    }
+
+    if (data.length < BUSINESS_LISTINGS_PAGE_SIZE) {
+      return { rows, error: null, truncated: false };
+    }
+    offset += data.length;
+  }
+
+  return { rows, error: null, truncated: true };
+}
 
 async function loadPublicBusinessesUncached(
   queryParams: NormalizedListPublicBusinessesQuery
@@ -902,15 +962,27 @@ async function loadPublicBusinessesUncached(
     let listingCountDegraded = false;
     if (businessIds.length > 0) {
       try {
-        const { data: listingRows, error: listingErr } = await readClient
-          .schema('rate')
-          .from('business_listings')
-          .select('business_id')
-          .in('business_id', businessIds)
-          .eq('status', 'approved');
-        if (listingErr || !Array.isArray(listingRows)) {
-          listingCountDegraded = true;
-        } else {
+        let listingOffset = 0;
+        let pagesFetched = 0;
+        while (pagesFetched < BUSINESS_LISTINGS_MAX_PAGES) {
+          pagesFetched += 1;
+          const { data: listingRows, error: listingErr } = await readClient
+            .schema('rate')
+            .from('business_listings')
+            .select('business_id')
+            .in('business_id', businessIds)
+            .eq('status', 'approved')
+            .order('id', { ascending: true })
+            .range(
+              listingOffset,
+              listingOffset + BUSINESS_LISTINGS_PAGE_SIZE - 1
+            );
+
+          if (listingErr || !Array.isArray(listingRows)) {
+            listingCountDegraded = true;
+            break;
+          }
+
           for (const row of listingRows) {
             const bid =
               row && typeof row === 'object'
@@ -922,6 +994,17 @@ async function loadPublicBusinessesUncached(
                 (listingCountByBusiness.get(bid) ?? 0) + 1
               );
             }
+          }
+
+          if (listingRows.length < BUSINESS_LISTINGS_PAGE_SIZE) {
+            break;
+          }
+          listingOffset += listingRows.length;
+
+          // If we hit the page cap while still receiving full pages, mark
+          // degraded so truncated counts are not cached as authoritative.
+          if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
+            listingCountDegraded = true;
           }
         }
       } catch {
@@ -1236,10 +1319,14 @@ async function loadPublicBusinessDetailResultUncached(
       return { status: 'not_found' };
     }
 
-    const { data: rawListings, error: listingsError } = await readClient
+    const {
+      data: rawListings,
+      count: rawListingsCount,
+      error: listingsError,
+    } = await readClient
       .schema('rate')
       .from('business_listings')
-      .select(PUBLIC_LISTING_COLUMNS)
+      .select(PUBLIC_LISTING_COLUMNS, { count: 'exact' })
       .eq('business_id', businessId)
       .eq('status', 'approved')
       .order('created_at', { ascending: false })
@@ -1268,7 +1355,18 @@ async function loadPublicBusinessDetailResultUncached(
       .map((row) => toPublicBusinessListing(row, enrichment))
       .filter((item): item is PublicBusinessListing => item !== null);
 
-    const business = toPublicBusinessProfile(businessRow, listings.length);
+    const exactApprovedListingCount =
+      !listingsDegraded &&
+      typeof rawListingsCount === 'number' &&
+      Number.isFinite(rawListingsCount) &&
+      rawListingsCount >= 0
+        ? rawListingsCount
+        : null;
+
+    const business = toPublicBusinessProfile(
+      businessRow,
+      exactApprovedListingCount ?? listings.length
+    );
     if (!business) {
       return { status: 'not_found' };
     }
@@ -1654,7 +1752,7 @@ export async function getOwnerBusinessWorkspace(
     >();
 
     if (businessIds.length > 0) {
-      const [{ data: bizRows, error: bizError }, { data: listingRows }] =
+      const [{ data: bizRows, error: bizError }, listingsPageResult] =
         await Promise.all([
           adminClient
             .schema('rate')
@@ -1662,11 +1760,7 @@ export async function getOwnerBusinessWorkspace(
             .select(OWNER_BUSINESS_COLUMNS)
             .in('id', businessIds)
             .order('created_at', { ascending: false }),
-          adminClient
-            .schema('rate')
-            .from('business_listings')
-            .select('id, business_id, item_id, title, status')
-            .in('business_id', businessIds),
+          fetchAllOwnerWorkspaceListings(adminClient, businessIds),
         ]);
 
       if (bizError) {
@@ -1685,6 +1779,35 @@ export async function getOwnerBusinessWorkspace(
           error: 'Failed to load businesses.',
         };
       }
+
+      if (listingsPageResult.error) {
+        if (isSchemaUnavailableError(listingsPageResult.error)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Business profiles schema is not available yet.',
+          };
+        }
+        return {
+          ok: false,
+          status: 500,
+          code: 'BUSINESS_LISTINGS_QUERY_FAILED',
+          error: 'Failed to load business listings.',
+        };
+      }
+
+      if (listingsPageResult.truncated) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'BUSINESS_LISTINGS_TRUNCATED',
+          error:
+            'Business listings exceeded the workspace pagination cap; exact counts could not be loaded.',
+        };
+      }
+
+      const listingRows = listingsPageResult.rows;
 
       const countsByBiz = new Map<
         string,
@@ -1856,51 +1979,128 @@ export async function getOwnerBusinessWorkspace(
 
     if (verifiedItemIds.length > 0) {
       try {
-        const [{ data: reviewRows, error: revErr }, reviewEnrichment] =
-          await Promise.all([
-            adminClient
-              .schema('rate')
-              .from('reviews')
-              .select(
-                'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
-              )
-              .in('item_id', verifiedItemIds.slice(0, 50))
-              .order('created_at', { ascending: false })
-              .limit(40),
-            fetchEnrichedItemMetaMap(adminClient, verifiedItemIds, []),
-          ]);
+        const maxItems =
+          OWNER_INBOX_ITEM_CHUNK_SIZE * OWNER_INBOX_MAX_ITEM_CHUNKS;
+        const boundedVerifiedItemIds = verifiedItemIds.slice(0, maxItems);
+        const chunks: string[][] = [];
+        for (
+          let i = 0;
+          i < boundedVerifiedItemIds.length;
+          i += OWNER_INBOX_ITEM_CHUNK_SIZE
+        ) {
+          chunks.push(
+            boundedVerifiedItemIds.slice(i, i + OWNER_INBOX_ITEM_CHUNK_SIZE)
+          );
+        }
 
-        if (!revErr && Array.isArray(reviewRows)) {
-          for (const row of reviewRows) {
-            if (!row || typeof row !== 'object') continue;
-            const rec = row as Record<string, unknown>;
-            const id = asString(rec.id);
-            const itemId = asString(rec.item_id);
-            if (!id || !itemId) continue;
-            const mapping = listingByItemId.get(itemId);
-            if (!mapping) continue;
-            const meta = reviewEnrichment.byItemId.get(itemId) ?? null;
-            reviews.push({
-              id,
-              business_id: mapping.businessId,
-              listing_id: mapping.listingId,
-              item_id: itemId,
-              item_name: meta?.name ?? (mapping.title || null),
-              public_href: buildPublicItemHref(
-                meta?.category_slug ?? null,
-                meta?.slug ?? null
-              ),
-              author_name: asString(rec.author_name) ?? 'Rate Member',
-              rating_star: Math.max(
-                1,
-                Math.min(5, asFiniteNumber(rec.rating_star) ?? 5)
-              ),
-              comment: asString(rec.comment),
-              seller_reply: asString(rec.seller_reply),
-              seller_reply_at: asString(rec.seller_reply_at),
-              created_at: asString(rec.created_at),
-            });
+        const candidateById = new Map<
+          string,
+          {
+            readonly id: string;
+            readonly itemId: string;
+            readonly authorName: string;
+            readonly ratingStar: number;
+            readonly comment: string | null;
+            readonly sellerReply: string | null;
+            readonly sellerReplyAt: string | null;
+            readonly createdAt: string | null;
           }
+        >();
+
+        for (
+          let batchStart = 0;
+          batchStart < chunks.length;
+          batchStart += OWNER_INBOX_CHUNK_CONCURRENCY
+        ) {
+          const batchChunks = chunks.slice(
+            batchStart,
+            batchStart + OWNER_INBOX_CHUNK_CONCURRENCY
+          );
+          const settled = await Promise.allSettled(
+            batchChunks.map((chunk) =>
+              adminClient
+                .schema('rate')
+                .from('reviews')
+                .select(
+                  'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
+                )
+                .in('item_id', chunk)
+                .order('created_at', { ascending: false })
+                .limit(OWNER_INBOX_REVIEW_LIMIT)
+            )
+          );
+
+          for (const outcome of settled) {
+            if (outcome.status !== 'fulfilled') continue;
+            const { data: reviewRows, error: revErr } = outcome.value;
+            if (revErr || !Array.isArray(reviewRows)) continue;
+            for (const row of reviewRows) {
+              if (!row || typeof row !== 'object') continue;
+              const rec = row as Record<string, unknown>;
+              const id = asString(rec.id);
+              const itemId = asString(rec.item_id);
+              if (!id || !itemId || candidateById.has(id)) continue;
+              if (!listingByItemId.has(itemId)) continue;
+              candidateById.set(id, {
+                id,
+                itemId,
+                authorName: asString(rec.author_name) ?? 'Rate Member',
+                ratingStar: Math.max(
+                  1,
+                  Math.min(5, asFiniteNumber(rec.rating_star) ?? 5)
+                ),
+                comment: asString(rec.comment),
+                sellerReply: asString(rec.seller_reply),
+                sellerReplyAt: asString(rec.seller_reply_at),
+                createdAt: asString(rec.created_at),
+              });
+            }
+          }
+        }
+
+        const topReviews = Array.from(candidateById.values())
+          .sort((a, b) => {
+            const timeDiff =
+              parseReviewTimestampMs(b.createdAt) -
+              parseReviewTimestampMs(a.createdAt);
+            if (timeDiff !== 0) return timeDiff;
+            return b.id.localeCompare(a.id);
+          })
+          .slice(0, OWNER_INBOX_REVIEW_LIMIT);
+
+        const topReviewItemIds = Array.from(
+          new Set(topReviews.map((entry) => entry.itemId))
+        );
+        const reviewEnrichment =
+          topReviewItemIds.length > 0
+            ? await fetchEnrichedItemMetaMap(adminClient, topReviewItemIds, [])
+            : {
+                byItemId: new Map<string, EnrichedItemMeta>(),
+                byMasterId: new Map<string, EnrichedItemMeta>(),
+                degraded: false,
+              };
+
+        for (const entry of topReviews) {
+          const mapping = listingByItemId.get(entry.itemId);
+          if (!mapping) continue;
+          const meta = reviewEnrichment.byItemId.get(entry.itemId) ?? null;
+          reviews.push({
+            id: entry.id,
+            business_id: mapping.businessId,
+            listing_id: mapping.listingId,
+            item_id: entry.itemId,
+            item_name: meta?.name ?? (mapping.title || null),
+            public_href: buildPublicItemHref(
+              meta?.category_slug ?? null,
+              meta?.slug ?? null
+            ),
+            author_name: entry.authorName,
+            rating_star: entry.ratingStar,
+            comment: entry.comment,
+            seller_reply: entry.sellerReply,
+            seller_reply_at: entry.sellerReplyAt,
+            created_at: entry.createdAt,
+          });
         }
       } catch {
         // Fail-open reviews inbox
@@ -3700,7 +3900,6 @@ export async function replyToBusinessReview(
     const reviewRec = reviewRow as Record<string, unknown>;
     let reviewItemId = asString(reviewRec.item_id);
     const reviewProductId = asString(reviewRec.product_id);
-    const reviewMasterProductId: string | null = reviewProductId;
     let reviewClusterId: string | null = null;
     let reviewMerchantId: string | null = null;
 
@@ -3771,48 +3970,75 @@ export async function replyToBusinessReview(
         };
       }
 
-      const { data: approvedListings } = await adminClient
-        .schema('rate')
-        .from('business_listings')
-        .select('item_id, master_product_id, merchant_id')
-        .eq('business_id', businessId)
-        .eq('status', 'approved');
+      const listingAuthClauses: string[] = [];
+      if (reviewItemId && isValidUuid(reviewItemId)) {
+        listingAuthClauses.push(`item_id.eq.${reviewItemId}`);
+      }
+      if (reviewClusterId && isValidUuid(reviewClusterId)) {
+        listingAuthClauses.push(`master_product_id.eq.${reviewClusterId}`);
+      }
+      if (reviewMerchantId && isValidUuid(reviewMerchantId)) {
+        listingAuthClauses.push(`merchant_id.eq.${reviewMerchantId}`);
+      }
 
-      if (Array.isArray(approvedListings)) {
-        for (const row of approvedListings) {
-          if (!row || typeof row !== 'object') continue;
-          const rec = row as Record<string, unknown>;
-          const lItem = asString(rec.item_id);
-          const lMaster = asString(rec.master_product_id);
-          const lMerchant = asString(rec.merchant_id);
-          if (
-            (reviewItemId && lItem === reviewItemId) ||
-            (reviewMasterProductId && lMaster === reviewMasterProductId) ||
-            (reviewMerchantId && lMerchant === reviewMerchantId)
-          ) {
-            authorized = true;
-            break;
+      if (listingAuthClauses.length > 0) {
+        const { data: matchedListings, error: listingAuthErr } =
+          await adminClient
+            .schema('rate')
+            .from('business_listings')
+            .select('id')
+            .eq('business_id', businessId)
+            .eq('status', 'approved')
+            .or(listingAuthClauses.join(','))
+            .limit(1);
+
+        if (listingAuthErr) {
+          if (isSchemaUnavailableError(listingAuthErr)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'schema_unavailable',
+              error: 'Business profiles schema is not available yet.',
+            };
           }
+          return {
+            ok: false,
+            status: 500,
+            code: 'REVIEW_REPLY_AUTH_QUERY_FAILED',
+            error: 'Failed to verify business listing authorization.',
+          };
+        }
+
+        if (Array.isArray(matchedListings) && matchedListings.length > 0) {
+          authorized = true;
         }
       }
     }
 
     // Fallback: verified business_claims for the exact item or merchant.
     if (!authorized && (reviewItemId || reviewMerchantId)) {
-      let claimQuery = adminClient
-        .schema('rate')
-        .from('business_claims')
-        .select('id')
-        .eq('claimant_user_id', userId)
-        .eq('status', 'verified');
-      if (reviewItemId) {
-        claimQuery = claimQuery.eq('item_id', reviewItemId);
-      } else if (reviewMerchantId) {
-        claimQuery = claimQuery.eq('merchant_id', reviewMerchantId);
-      }
-      const { data: claimRows } = await claimQuery.limit(1);
-      if (Array.isArray(claimRows) && claimRows.length > 0) {
-        authorized = true;
+      const validClaimItemId =
+        reviewItemId && isValidUuid(reviewItemId) ? reviewItemId : null;
+      const validClaimMerchantId =
+        reviewMerchantId && isValidUuid(reviewMerchantId)
+          ? reviewMerchantId
+          : null;
+      if (validClaimItemId || validClaimMerchantId) {
+        let claimQuery = adminClient
+          .schema('rate')
+          .from('business_claims')
+          .select('id')
+          .eq('claimant_user_id', userId)
+          .eq('status', 'verified');
+        if (validClaimItemId) {
+          claimQuery = claimQuery.eq('item_id', validClaimItemId);
+        } else if (validClaimMerchantId) {
+          claimQuery = claimQuery.eq('merchant_id', validClaimMerchantId);
+        }
+        const { data: claimRows } = await claimQuery.limit(1);
+        if (Array.isArray(claimRows) && claimRows.length > 0) {
+          authorized = true;
+        }
       }
     }
 

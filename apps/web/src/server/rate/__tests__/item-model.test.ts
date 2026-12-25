@@ -1304,10 +1304,11 @@ async function main() {
     pdvSrc,
     /\{!isOrganization &&\s+!isItemGroup &&\s+heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/
   );
-  assert.match(
+  assert.doesNotMatch(
     pdvSrc,
     /t\('authenticReviewsBadge',\s*\{\s*count:\s*authenticCount\s*\}\)/
   );
+  assert.match(pdvSrc, /data-testid="pdv-bayesian-confidence"/);
   assert.doesNotMatch(pdvSrc, /href="#price-history-section"/);
   const badgesSrc = fs.readFileSync(
     path.resolve(

@@ -106,7 +106,9 @@ interface DashboardShellCopy {
   readonly loadingWorkspace: string;
   readonly loadErrorTitle: string;
   readonly loadErrorDescription: string;
+  readonly staleChunkHint: string;
   readonly retryButton: string;
+  readonly reloadPageButton: string;
 }
 
 const SHELL_COPY_BY_LOCALE: Readonly<
@@ -121,7 +123,10 @@ const SHELL_COPY_BY_LOCALE: Readonly<
     loadErrorTitle: 'Không thể tải bảng điều khiển doanh nghiệp',
     loadErrorDescription:
       'Kết nối mạng bị gián đoạn hoặc tệp ứng dụng vừa được cập nhật. Vui lòng thử tải lại không gian làm việc.',
+    staleChunkHint:
+      'Ứng dụng có thể vừa có phiên bản mới. Hãy tải lại toàn bộ trang để nhận bản cập nhật mới nhất.',
     retryButton: 'Thử tải lại',
+    reloadPageButton: 'Tải lại trang',
   },
   en: {
     eyebrow: 'Rate Business Portal',
@@ -132,7 +137,10 @@ const SHELL_COPY_BY_LOCALE: Readonly<
     loadErrorTitle: 'Could not load the business dashboard',
     loadErrorDescription:
       'The network connection was interrupted or the app bundle was updated. Please retry loading your workspace.',
+    staleChunkHint:
+      'A newer version of the app may have been deployed. Reload the page to fetch the latest bundle.',
     retryButton: 'Retry loading',
+    reloadPageButton: 'Reload page',
   },
 };
 
@@ -140,10 +148,47 @@ function normalizeShellLocale(locale: string): ShellUiLocale {
   return locale === 'en' ? 'en' : 'vi';
 }
 
+/**
+ * Returns true once an in-place chunk retry has already failed (`retryCount >= 1`),
+ * indicating the open tab may be referencing obsolete post-deploy chunk URLs and
+ * should surface a full-page reload recovery action.
+ */
+export function shouldOfferFullPageReload(retryCount: unknown): boolean {
+  return (
+    typeof retryCount === 'number' &&
+    Number.isFinite(retryCount) &&
+    retryCount >= 1
+  );
+}
+
+/**
+ * Safely triggers a full-page browser reload to recover from stale hashed chunk
+ * URLs after a new deployment. Returns `true` when `window.location.reload()`
+ * was invoked and `false` in non-browser or restricted environments.
+ */
+export function reloadBusinessDashboardPage(
+  targetWindow: Pick<Window, 'location'> | null | undefined = typeof window !==
+  'undefined'
+    ? window
+    : undefined
+): boolean {
+  const location = targetWindow?.location;
+  const reload = location?.reload;
+  if (!location || typeof reload !== 'function') return false;
+  try {
+    reload.call(location);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface BusinessOwnerDashboardShellProps {
   readonly locale: string;
   readonly error?: boolean;
+  readonly retryCount?: number;
   readonly onRetry?: () => void;
+  readonly onReloadPage?: () => void;
 }
 
 /**
@@ -155,10 +200,15 @@ export interface BusinessOwnerDashboardShellProps {
 export function BusinessOwnerDashboardShell({
   locale,
   error = false,
+  retryCount = 0,
   onRetry,
+  onReloadPage,
 }: BusinessOwnerDashboardShellProps) {
   const copy = SHELL_COPY_BY_LOCALE[normalizeShellLocale(locale)];
   const headingId = useId();
+  const showFullPageReload = shouldOfferFullPageReload(retryCount);
+  const handleReloadClick =
+    onReloadPage ?? (() => reloadBusinessDashboardPage());
 
   return (
     <section
@@ -228,15 +278,40 @@ export function BusinessOwnerDashboardShell({
             <p className="m-[0px]! max-w-[520px] text-[14px]! leading-[1.55]! text-fg-secondary!">
               {copy.loadErrorDescription}
             </p>
-            <button
-              type="button"
-              data-slot="button"
-              data-testid="business-dashboard-retry-btn"
-              onClick={onRetry}
-              className="min-h-[44px] rounded-[var(--rate-radius-btn)] bg-brand px-[16px] text-[14px] leading-tight text-brand-fg hover:bg-brand-hover hover:text-brand-fg sm:min-h-10"
-            >
-              {copy.retryButton}
-            </button>
+            {showFullPageReload ? (
+              <p
+                data-testid="business-dashboard-stale-chunk-hint"
+                className="m-[0px]! max-w-[520px] text-[13px]! leading-[1.5]! text-fg-secondary!"
+              >
+                {copy.staleChunkHint}
+              </p>
+            ) : null}
+            <div className="flex flex-wrap items-center justify-center gap-[10px]">
+              {showFullPageReload ? (
+                <button
+                  type="button"
+                  data-slot="button"
+                  data-testid="business-dashboard-reload-btn"
+                  onClick={handleReloadClick}
+                  className="min-h-[44px] rounded-[var(--rate-radius-btn)] bg-brand px-[16px] text-[14px] leading-tight text-brand-fg hover:bg-brand-hover hover:text-brand-fg sm:min-h-10"
+                >
+                  {copy.reloadPageButton}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                data-slot="button"
+                data-testid="business-dashboard-retry-btn"
+                onClick={onRetry}
+                className={
+                  showFullPageReload
+                    ? 'min-h-[44px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-[16px] text-[14px] leading-tight text-fg-primary hover:bg-elevated sm:min-h-10'
+                    : 'min-h-[44px] rounded-[var(--rate-radius-btn)] bg-brand px-[16px] text-[14px] leading-tight text-brand-fg hover:bg-brand-hover hover:text-brand-fg sm:min-h-10'
+                }
+              >
+                {copy.retryButton}
+              </button>
+            </div>
           </div>
         </div>
       ) : (
@@ -424,15 +499,21 @@ export function LazyBusinessOwnerDashboard({
     <BusinessOwnerDashboardShell locale={dashboardProps.locale} />
   );
 
+  const handleReloadPage = useCallback(() => {
+    reloadBusinessDashboardPage();
+  }, []);
+
   const renderErrorShell = useCallback(
     (retry: () => void) => (
       <BusinessOwnerDashboardShell
         locale={dashboardProps.locale}
         error
+        retryCount={retryNonce}
         onRetry={retry}
+        onReloadPage={handleReloadPage}
       />
     ),
-    [dashboardProps.locale]
+    [dashboardProps.locale, retryNonce, handleReloadPage]
   );
 
   return (
@@ -441,7 +522,9 @@ export function LazyBusinessOwnerDashboard({
         <BusinessOwnerDashboardShell
           locale={dashboardProps.locale}
           error
+          retryCount={retryNonce}
           onRetry={handleRetry}
+          onReloadPage={handleReloadPage}
         />
       ) : shouldMount ? (
         <BusinessOwnerDashboardErrorBoundary

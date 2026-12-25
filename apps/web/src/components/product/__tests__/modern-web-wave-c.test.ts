@@ -355,8 +355,6 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
     for (const marker of [
       'ProductDetailJumpBar',
       'MobileQuickDock',
-      'testId="pdv-score-filter-info"',
-      'testId="pdv-expert-score-info"',
       'testId="pdv-bayesian-info"',
       'testId="pdv-verified-price-info"',
     ]) {
@@ -365,6 +363,16 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
         `ProductDetailView must wire ${marker}`
       );
     }
+    assert.equal(
+      pdvSrc.includes('testId="pdv-score-filter-info"'),
+      false,
+      'ProductDetailView must remove redundant per-row pdv-score-filter-info InfoTip (DOS/Rate#4857)'
+    );
+    assert.equal(
+      pdvSrc.includes('testId="pdv-expert-score-info"'),
+      false,
+      'ProductDetailView must remove redundant per-row pdv-expert-score-info InfoTip (DOS/Rate#4857)'
+    );
 
     // Zero em/en-dashes in all new Wave C source files.
     for (const filePath of [jumpBarTsxPath, dockTsxPath]) {
@@ -496,7 +504,7 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
 
     // PDV page must pass hero-aligned showWatchPrice={showHeroWatchlist},
     // shared variantItems to both Hero CompareQuickToggle and MobileQuickDock,
-    // and distinct automatedBenchmarkInfoLabel.
+    // and distinct automatedBenchmarkInfo hover tooltip copy.
     const pageSrc = readFileSync(pdvPagePath, 'utf8');
     assert.match(pageSrc, /showWatchPrice=\{showHeroWatchlist\}/);
     assert.match(pageSrc, /variantItems:/);
@@ -508,7 +516,7 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
       pageSrc,
       /<MobileQuickDock[\s\S]*?\{\.\.\.quickActionVariantProps\}/
     );
-    assert.match(pageSrc, /automatedBenchmarkInfoLabel/);
+    assert.match(pageSrc, /automatedBenchmarkInfo/);
 
     // Lazy size panels must preserve the verified-price InfoTip and client keys.
     const lazyPanelSrc = readFileSync(

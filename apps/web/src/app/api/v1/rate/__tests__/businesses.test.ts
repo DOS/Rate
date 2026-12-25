@@ -1703,6 +1703,9 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
                 order() {
                   return this;
                 },
+                range() {
+                  return this;
+                },
                 limit() {
                   return this;
                 },

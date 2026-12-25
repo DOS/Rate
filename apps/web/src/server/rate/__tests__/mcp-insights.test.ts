@@ -3951,6 +3951,83 @@ function testOffersWindowCacheFingerprintHardening(): void {
     baseFp,
     'missing merchant object must default bait_price_warning to 0 safely'
   );
+
+  // Align fingerprint cap with getCachedMasterProductPriceHistoryWindow (1,000 offers):
+  // mutations beyond offer #600 (e.g. offer #605 and #1000) must invalidate the fingerprint (DOS/Rate#4851).
+  const manyOffers: MerchantOffer[] = Array.from({ length: 1_000 }, (_, idx) =>
+    makeOffer({
+      id: `off-fp-many-${idx + 1}`,
+      master_product_id: 'mp-fp-many',
+      merchant_id: `merchant-fp-many-${idx + 1}`,
+      platform: 'tgdd',
+      title: `Apple iPhone 16 Pro 256GB Listing ${idx + 1}`,
+      price_current: 28_990_000 + idx * 1_000,
+      price_original: null,
+      availability: 'in_stock',
+      price_observed_at: FIXED_NOW_ISO,
+      merchant: {
+        id: `merchant-fp-many-${idx + 1}`,
+        name: `Merchant ${idx + 1}`,
+        platform: 'tgdd',
+        is_official: true,
+        rating_star: 4.9,
+        follower_count: 10_000,
+        location: 'Ho Chi Minh',
+        risk_score: 4,
+        dosafe_risk_score: 4,
+        review_risk_score: 4,
+        review_risk_breakdown: null,
+        bait_price_warning: false,
+      },
+    })
+  );
+  const manyBaseFp = buildOffersWindowCacheFingerprint(manyOffers);
+  assert.match(manyBaseFp, /^offers:1000:[0-9a-f]{16}$/);
+
+  const mutatedOffer605Title = manyOffers.map((off, idx) =>
+    idx === 604
+      ? {
+          ...off,
+          title: '(kích t12) Apple iPhone 16 Pro 256GB Listing 605',
+        }
+      : off
+  );
+  assert.notEqual(
+    buildOffersWindowCacheFingerprint(mutatedOffer605Title),
+    manyBaseFp,
+    'mutating offer #605 title to non-new must change the fingerprint'
+  );
+
+  const mutatedOffer605Bait = manyOffers.map((off, idx) =>
+    idx === 604
+      ? {
+          ...off,
+          merchant: {
+            ...off.merchant!,
+            bait_price_warning: true,
+          },
+        }
+      : off
+  );
+  assert.notEqual(
+    buildOffersWindowCacheFingerprint(mutatedOffer605Bait),
+    manyBaseFp,
+    'mutating offer #605 bait_price_warning must change the fingerprint'
+  );
+
+  const mutatedOffer1000Price = manyOffers.map((off, idx) =>
+    idx === 999
+      ? {
+          ...off,
+          price_original: 32_990_000,
+        }
+      : off
+  );
+  assert.notEqual(
+    buildOffersWindowCacheFingerprint(mutatedOffer1000Price),
+    manyBaseFp,
+    'mutating offer #1000 price_original must change the fingerprint'
+  );
 }
 
 async function main(): Promise<void> {
