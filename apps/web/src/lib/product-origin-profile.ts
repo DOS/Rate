@@ -22,6 +22,7 @@
 
 import { cache } from 'react';
 import { createLogger, serializeError } from './logger';
+import { safeIsArray } from './client-guards';
 import { isRateDataUnavailableError } from './isr-guards';
 import {
   RATE_CACHE_TAGS,
@@ -613,14 +614,6 @@ function extractMasterProductMerchantCount(
 
 function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value.trim());
-}
-
-function safeIsArray(value: unknown): value is readonly unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
 }
 
 function tryReadOwnProp(

@@ -1,14 +1,7 @@
 import { RateDataUnavailableError } from '@/lib/rate-api';
+import { safeIsArray } from './client-guards';
 
 const PHASE_PRODUCTION_BUILD = 'phase-production-build';
-
-function safeIsArray(value: unknown): boolean {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
 
 function tryReadOwnProp(
   obj: unknown,

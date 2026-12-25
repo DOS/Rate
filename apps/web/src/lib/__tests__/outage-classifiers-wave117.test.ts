@@ -856,12 +856,16 @@ describe('rate-api social, place photos, direct reviews, and item model outage c
     }
 
     // 4. Listing half of getMasterProductReviewStarCounts fails closed on error-less 503
+    let reviewsCalled = false;
     await withMockRateClient(
       createEnvelopeMockClient({
         tables: {
-          products: () => ({ data: [{ id: UUID_B }], error: null }),
+          products: () => ({ data: [{ id: UUID_B }], error: null, count: 1 }),
           master_products: () => ({ data: null, error: null }),
-          reviews: () => ({ data: [], error: null, status: 503 }),
+          reviews: () => {
+            reviewsCalled = true;
+            return { data: [], error: null, status: 503 };
+          },
         },
       }),
       async () => {
@@ -870,6 +874,7 @@ describe('rate-api social, place photos, direct reviews, and item model outage c
           RateDataUnavailableError,
           'getMasterProductReviewStarCounts listing read must throw on error-less 503'
         );
+        assert.equal(reviewsCalled, true);
       }
     );
   });
