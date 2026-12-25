@@ -39,12 +39,28 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   await expect(colorLinks.nth(0)).toHaveText('Titan Tự Nhiên');
   await expect(colorLinks.nth(1)).toHaveText('Titan Đen');
 
-  // Mockup v5 sidebar scorebox omits empty expert row and removed criteria bars.
+  // Sidebar scorebox always renders the expert row with 5 muted empty stars
+  // when no expert score exists (DOS/Rate#4832) and omits removed criteria bars.
   const scorebox = page.getByTestId('pdv-sidebar-score');
   await expect(scorebox).toBeVisible();
+  const expertRow = scorebox.locator('.rate-pdv-score-grid-row.is-expert');
+  await expect(expertRow).toHaveCount(1);
   await expect(
-    scorebox.locator('.rate-pdv-score-grid-row.is-expert')
-  ).toHaveCount(0);
+    expertRow.locator('.rate-pdv-role-ico.is-expert.is-muted')
+  ).toHaveCount(1);
+  const expertScore = scorebox.getByTestId('pdv-expert-score');
+  await expect(expertScore).toBeVisible();
+  await expect(expertScore).toHaveClass(/\bis-empty\b/);
+  await expect(expertScore).toHaveAttribute(
+    'aria-label',
+    'Chuyên gia: Chưa có đánh giá'
+  );
+  await expect(expertScore).toHaveAttribute(
+    'title',
+    'Chuyên gia: Chưa có đánh giá'
+  );
+  await expect(expertScore.locator('.rate-stars-track')).toHaveCount(1);
+  await expect(expertScore.locator('.rate-stars-fill')).toHaveCount(0);
   await expect(scorebox.locator('.rate-pdv-crit')).toHaveCount(0);
 
   // 0 verified reviews: user score prints 4,9 cleanly without (0).

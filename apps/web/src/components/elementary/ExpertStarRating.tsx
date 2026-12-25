@@ -122,8 +122,8 @@ export default function ExpertStarRating({
             showEmptyStars
             emptyLabel={safeEmptyLabel}
             emptyAriaLabel={emptyAriaLabel}
+            {...(safeTitle !== undefined ? { title: safeTitle } : {})}
           />
-          {safeTitle && <span className="sr-only">{safeTitle}</span>}
         </span>
       );
     }

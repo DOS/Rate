@@ -921,6 +921,8 @@
 .rate-surface-dark .rate-expert-stars.is-empty {
   color: var(--rate-fg-secondary);
 }
+:root[data-bs-theme='dark'] .rate-stars.is-empty .rate-stars-track,
+.rate-surface-dark .rate-stars.is-empty .rate-stars-track,
 :root[data-bs-theme='dark'] .rate-expert-stars.is-empty .rate-stars-track,
 .rate-surface-dark .rate-expert-stars.is-empty .rate-stars-track {
   color: rgba(139, 151, 168, 0.65);

@@ -87,6 +87,7 @@ import {
   formatPlainPercent,
 } from '@/lib/locale-format';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import StarRating from '@/components/elementary/StarRating';
 import {
   isRecordAutomatedBenchmarkOnly,
@@ -2121,8 +2122,10 @@ export default function WatchlistWorkspace({
   initialCloudSyncStatus,
 }: WatchlistWorkspaceProps) {
   const t = useTranslations('watchlist');
+  const tStarRating = useTranslations('starRating');
   const contextLocale = useLocale();
   const locale = localeProp ?? contextLocale;
+  const userEmptyAriaLabel = `${locale.toLowerCase().startsWith('en') ? 'User' : 'Người dùng'}: ${tStarRating('empty')}`;
   const controlsCopy = getWatchlistControlsCopy(locale);
   const workspaceId = useId();
   const editBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -3390,11 +3393,24 @@ export default function WatchlistWorkspace({
                         className="mb-[12px] flex min-h-[24px] flex-wrap items-center gap-[8px]"
                         data-testid="watchlist-quick-card-ratings"
                       >
-                        <StarRating
-                          value={quickRatings.buyerRating}
-                          count={quickRatings.reviewCount ?? undefined}
-                          size="sm"
-                        />
+                        <span
+                          className="rate-user-stars"
+                          {...(quickRatings.buyerRating == null
+                            ? { title: userEmptyAriaLabel }
+                            : {})}
+                        >
+                          <RatingRoleIcon
+                            kind="user"
+                            muted={quickRatings.buyerRating == null}
+                          />
+                          <StarRating
+                            value={quickRatings.buyerRating}
+                            count={quickRatings.reviewCount ?? undefined}
+                            size="sm"
+                            showEmptyStars
+                            emptyAriaLabel={userEmptyAriaLabel}
+                          />
+                        </span>
                         <ExpertStarRating
                           score10={quickRatings.expertScore10}
                           size="sm"
@@ -3790,11 +3806,24 @@ export default function WatchlistWorkspace({
                       className="mb-[16px] flex min-h-[24px] flex-wrap items-center gap-[8px]"
                       data-testid="watchlist-item-ratings"
                     >
-                      <StarRating
-                        value={itemRatings.buyerRating}
-                        count={itemRatings.reviewCount ?? undefined}
-                        size="sm"
-                      />
+                      <span
+                        className="rate-user-stars"
+                        {...(itemRatings.buyerRating == null
+                          ? { title: userEmptyAriaLabel }
+                          : {})}
+                      >
+                        <RatingRoleIcon
+                          kind="user"
+                          muted={itemRatings.buyerRating == null}
+                        />
+                        <StarRating
+                          value={itemRatings.buyerRating}
+                          count={itemRatings.reviewCount ?? undefined}
+                          size="sm"
+                          showEmptyStars
+                          emptyAriaLabel={userEmptyAriaLabel}
+                        />
+                      </span>
                       <ExpertStarRating
                         score10={itemRatings.expertScore10}
                         size="sm"

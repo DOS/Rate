@@ -188,6 +188,11 @@
     background-color: rgba(99, 102, 241, 0.15);
     color: var(--rate-ink-expert);
   }
+
+  &.is-muted {
+    background-color: rgba(148, 163, 184, 0.16);
+    color: var(--rate-fg-muted);
+  }
 }
 
 .rate-pdv-score-grid {
