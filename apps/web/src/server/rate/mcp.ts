@@ -41,6 +41,7 @@ import {
   type RelatedItemTargetSummary,
 } from '@repo/shared-data/rules';
 import {
+  ItemModelUnavailableError,
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
   getMasterProductHref,
@@ -5596,7 +5597,24 @@ async function defaultLookupOriginByAttestationUid(uid: string): Promise<{
 
 const ITEM_RESOLVER_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
 
-async function defaultResolveCompareTokenTarget(
+function isItemModelUnavailableErrorForMcp(error: unknown): boolean {
+  try {
+    if (error instanceof ItemModelUnavailableError) return true;
+  } catch {
+    return false;
+  }
+  if (!error || typeof error !== 'object') return false;
+  try {
+    return (
+      Object.prototype.hasOwnProperty.call(error, 'name') &&
+      (error as Record<string, unknown>).name === 'ItemModelUnavailableError'
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function resolveCompareTokenTargetStrict(
   rawToken: string
 ): Promise<McpResolvedCompareTarget> {
   const typed = splitComparePinToken(rawToken, true);
@@ -5606,33 +5624,41 @@ async function defaultResolveCompareTokenTarget(
       ? { variantSlug: lower.slug, itemId: null }
       : { variantSlug: null, itemId: null };
   }
+  const found = await lookupSlugAnyCase(
+    typed.slug,
+    getCachedCatalogSlugResolution
+  );
+  const catalogRes = found.found;
+  const cmpRes =
+    !catalogRes || catalogRes.kind === 'unlinked'
+      ? { kind: 'unlinked' as const }
+      : catalogRes.kind === 'item'
+        ? {
+            kind: 'item' as const,
+            item: catalogRes.item,
+            variants: await getCachedItemVariants(catalogRes.item),
+          }
+        : {
+            kind: 'variant' as const,
+            item: catalogRes.item,
+            variant: catalogRes.variant,
+            variants: await getCachedItemVariants(catalogRes.item),
+            retired: catalogRes.retired,
+          };
+  const target = compareTarget(cmpRes, lower);
+  if (!target) {
+    return { variantSlug: null, itemId: null };
+  }
+  return { variantSlug: target.variantSlug, itemId: target.itemId };
+}
+
+async function defaultResolveCompareTokenTarget(
+  rawToken: string
+): Promise<McpResolvedCompareTarget> {
+  const typed = splitComparePinToken(rawToken, true);
+  const lower = splitComparePinToken(rawToken, false);
   try {
-    const found = await lookupSlugAnyCase(
-      typed.slug,
-      getCachedCatalogSlugResolution
-    );
-    const catalogRes = found.found;
-    const cmpRes =
-      !catalogRes || catalogRes.kind === 'unlinked'
-        ? { kind: 'unlinked' as const }
-        : catalogRes.kind === 'item'
-          ? {
-              kind: 'item' as const,
-              item: catalogRes.item,
-              variants: await getCachedItemVariants(catalogRes.item),
-            }
-          : {
-              kind: 'variant' as const,
-              item: catalogRes.item,
-              variant: catalogRes.variant,
-              variants: await getCachedItemVariants(catalogRes.item),
-              retired: catalogRes.retired,
-            };
-    const target = compareTarget(cmpRes, lower);
-    if (!target) {
-      return { variantSlug: null, itemId: null };
-    }
-    return { variantSlug: target.variantSlug, itemId: target.itemId };
+    return await resolveCompareTokenTargetStrict(rawToken);
   } catch {
     return typed.variantKey === null
       ? { variantSlug: lower.slug, itemId: null }
@@ -12122,17 +12148,26 @@ async function executeVerifyProductOrigin(
 
   if (isSlugCandidate) {
     const slugLower = trimmedCode.toLowerCase();
-    matchedProduct = await readers
-      .getCachedMasterProductBySlug(slugLower)
-      .catch(() => null);
+    matchedProduct = await readers.getCachedMasterProductBySlug(slugLower);
     if (!matchedProduct && readers.resolveCompareTokenTarget) {
-      const target = await readers
-        .resolveCompareTokenTarget(trimmedCode)
-        .catch(() => null);
+      let target: McpResolvedCompareTarget | null = null;
+      try {
+        target =
+          readers.resolveCompareTokenTarget === defaultResolveCompareTokenTarget
+            ? await resolveCompareTokenTargetStrict(trimmedCode)
+            : await readers.resolveCompareTokenTarget(trimmedCode);
+      } catch (error) {
+        if (
+          !isItemModelUnavailableErrorForMcp(error) &&
+          !isOriginSchemaMissingError(error)
+        ) {
+          throw error;
+        }
+      }
       if (target?.variantSlug && target.variantSlug !== slugLower) {
-        matchedProduct = await readers
-          .getCachedMasterProductBySlug(target.variantSlug)
-          .catch(() => null);
+        matchedProduct = await readers.getCachedMasterProductBySlug(
+          target.variantSlug
+        );
       }
     }
   }

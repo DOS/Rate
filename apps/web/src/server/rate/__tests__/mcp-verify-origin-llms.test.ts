@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { NextRequest } from 'next/server';
+import { ItemModelUnavailableError } from '@/lib/rate-api';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   type MasterProduct,
@@ -1229,5 +1230,109 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.equal(unmatchedData.ok, true);
     assert.equal(unmatchedData.found, false);
     assert.equal(unmatchedData.lookup_kind, 'brand_mpn');
+  });
+
+  test('verify_product_origin propagates transient DB errors on slug and compare-token lookups instead of returning false-negative found: false (DOS/Rate#4908)', async () => {
+    // 1. First getCachedMasterProductBySlug(slugLower) outage -> explicit sanitized MCP error
+    const firstSlugErrRes = await callVerifyOrigin(
+      { code: 'apple-iphone-16-pro-max-256gb', locale: 'en' },
+      {
+        getCachedMasterProductBySlug: async () => {
+          throw new Error('simulated PostgREST 57014 master_products outage');
+        },
+      }
+    );
+    assert.equal(firstSlugErrRes.status, 200);
+    assert.equal(firstSlugErrRes.json.result?.isError, true);
+    const firstSlugErrData = firstSlugErrRes.json.result!.structuredContent;
+    assert.equal(firstSlugErrData.ok, false);
+    assert.equal(firstSlugErrData.found, undefined);
+    assert.match(String(firstSlugErrData.error), /Temporary service error/i);
+    assert.equal(JSON.stringify(firstSlugErrData).includes('57014'), false);
+
+    // 2. resolveCompareTokenTarget transient outage -> explicit sanitized MCP error
+    const tokenTargetErrRes = await callVerifyOrigin(
+      { code: 'apple-iphone-16', locale: 'en' },
+      {
+        getCachedMasterProductBySlug: async () => null,
+        resolveCompareTokenTarget: async () => {
+          throw new Error('simulated PostgREST 57014 items outage');
+        },
+      }
+    );
+    assert.equal(tokenTargetErrRes.status, 200);
+    assert.equal(tokenTargetErrRes.json.result?.isError, true);
+    const tokenTargetErrData = tokenTargetErrRes.json.result!.structuredContent;
+    assert.equal(tokenTargetErrData.ok, false);
+    assert.equal(tokenTargetErrData.found, undefined);
+    assert.match(String(tokenTargetErrData.error), /Temporary service error/i);
+    assert.equal(JSON.stringify(tokenTargetErrData).includes('57014'), false);
+
+    // 3. Second getCachedMasterProductBySlug(target.variantSlug) outage -> explicit sanitized MCP error
+    const secondSlugErrRes = await callVerifyOrigin(
+      { code: 'apple-iphone-16', locale: 'en' },
+      {
+        getCachedMasterProductBySlug: async (slug) => {
+          if (slug === 'apple-iphone-16') return null;
+          throw new Error('simulated PostgREST 53300 pool exhaustion');
+        },
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: 'apple-iphone-16-256gb',
+          itemId: 'item-iphone-16',
+        }),
+      }
+    );
+    assert.equal(secondSlugErrRes.status, 200);
+    assert.equal(secondSlugErrRes.json.result?.isError, true);
+    const secondSlugErrData = secondSlugErrRes.json.result!.structuredContent;
+    assert.equal(secondSlugErrData.ok, false);
+    assert.equal(secondSlugErrData.found, undefined);
+    assert.match(String(secondSlugErrData.error), /Temporary service error/i);
+    assert.equal(JSON.stringify(secondSlugErrData).includes('53300'), false);
+
+    // 4. Pre-rollout missing items schema on resolveCompareTokenTarget still fails open cleanly
+    for (const schemaErr of [
+      new ItemModelUnavailableError('items', {
+        code: '42P01',
+        message: 'relation "rate.items" does not exist',
+      }),
+      { code: '42P01', message: 'relation "rate.items" does not exist' },
+      { code: 'PGRST205', message: 'Could not find the table' },
+    ]) {
+      const schemaMissingRes = await callVerifyOrigin(
+        { code: 'unknown-slug-4908', locale: 'en' },
+        {
+          getCachedMasterProductBySlug: async () => null,
+          resolveCompareTokenTarget: async () => {
+            throw schemaErr;
+          },
+          lookupOriginByMpnOrCode: async () => null,
+        }
+      );
+      assert.equal(schemaMissingRes.status, 200);
+      assert.equal(schemaMissingRes.json.result?.isError, undefined);
+      const schemaData = schemaMissingRes.json.result!.structuredContent;
+      assert.equal(schemaData.ok, true);
+      assert.equal(schemaData.found, false);
+    }
+
+    // 5. Genuine unmatched slug still returns ok: true, found: false
+    const unmatchedSlugRes = await callVerifyOrigin(
+      { code: 'nonexistent-slug-4908', locale: 'en' },
+      {
+        getCachedMasterProductBySlug: async () => null,
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: null,
+          itemId: null,
+        }),
+        lookupOriginByMpnOrCode: async () => null,
+      }
+    );
+    assert.equal(unmatchedSlugRes.status, 200);
+    assert.equal(unmatchedSlugRes.json.result?.isError, undefined);
+    const unmatchedSlugData = unmatchedSlugRes.json.result!.structuredContent;
+    assert.equal(unmatchedSlugData.ok, true);
+    assert.equal(unmatchedSlugData.found, false);
+    assert.equal(unmatchedSlugData.lookup_kind, 'product_slug');
   });
 });

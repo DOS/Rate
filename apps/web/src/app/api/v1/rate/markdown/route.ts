@@ -19,12 +19,15 @@ import {
   getCachedMerchantProfileById,
   getCachedMerchantsList,
   getCachedRatePlatformStats,
-  getCrossPlatformDealRadar,
   getMasterProductCategorySlug,
   getMasterProductHref,
   resolvePublishedChainItemBySlug,
   withRateDataCache,
 } from '@/server/rate';
+import {
+  getCrossPlatformDealRadarWithStatus,
+  type CrossPlatformDealRadarResponse,
+} from '@/server/rate/deals';
 import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
@@ -1186,9 +1189,9 @@ export async function GET(request: NextRequest) {
 
     if (cleanPath === '/') {
       let radarDegraded = false;
-      const [stats, radar] = await Promise.all([
+      const [stats, radarResult] = await Promise.all([
         getCachedRatePlatformStats(),
-        getCrossPlatformDealRadar({
+        getCrossPlatformDealRadarWithStatus({
           categorySlug: 'all',
           platform: 'all',
           limit: 5,
@@ -1197,6 +1200,21 @@ export async function GET(request: NextRequest) {
           return null;
         }),
       ]);
+      const rawRadar = isPlainRecord(radarResult)
+        ? readOwnProperty(radarResult, 'radar')
+        : null;
+      const radar = isPlainRecord(rawRadar)
+        ? (rawRadar as unknown as CrossPlatformDealRadarResponse)
+        : null;
+      if (
+        !radar ||
+        (isPlainRecord(radarResult) &&
+          (readOwnProperty(radarResult, 'degraded') === true ||
+            readOwnProperty(radarResult, 'categoryMapDegraded') === true ||
+            readOwnProperty(radarResult, 'itemLinksDegraded') === true))
+      ) {
+        radarDegraded = true;
+      }
       return markdownResponse(
         renderHomeMarkdown({
           locale,
@@ -1254,12 +1272,15 @@ export async function GET(request: NextRequest) {
         25
       );
 
-      const radar = await getCrossPlatformDealRadar({
+      const radarResult = await getCrossPlatformDealRadarWithStatus({
         categorySlug: dealsCategory,
         platform: dealsPlatform,
         limit: dealsLimit,
       });
-      if (!isPlainRecord(radar)) {
+      const rawRadar = isPlainRecord(radarResult)
+        ? readOwnProperty(radarResult, 'radar')
+        : null;
+      if (!isPlainRecord(rawRadar)) {
         return jsonApiError(
           500,
           'Failed to load deal radar data.',
@@ -1267,6 +1288,11 @@ export async function GET(request: NextRequest) {
           MARKDOWN_ERROR_HEADERS
         );
       }
+      const radar = rawRadar as unknown as CrossPlatformDealRadarResponse;
+      const radarDegraded =
+        readOwnProperty(radarResult, 'degraded') === true ||
+        readOwnProperty(radarResult, 'categoryMapDegraded') === true ||
+        readOwnProperty(radarResult, 'itemLinksDegraded') === true;
 
       const userRatingsBySlug: Record<string, number | null> = Object.create(
         null
@@ -1350,7 +1376,9 @@ export async function GET(request: NextRequest) {
         {
           isNegotiated,
           isCookieCustomized,
-          ...(userRatingsDegraded ? { cacheControl: 'no-store' } : {}),
+          ...(userRatingsDegraded || radarDegraded
+            ? { cacheControl: 'no-store' }
+            : {}),
         }
       );
     }

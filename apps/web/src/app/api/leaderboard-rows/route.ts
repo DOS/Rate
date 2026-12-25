@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   buildLeaderboardCategoryPayload,
-  getLeaderboardCategoryProducts,
+  getLeaderboardCategoryProductsWithStatus,
   getLeaderboardFilteredCountsWithStatus,
   parseLeaderboardCategory,
 } from '@/server/rate/leaderboard-rows';
@@ -261,14 +261,21 @@ export async function GET(req: NextRequest) {
     parseBoundedStringParam(safeReadSearchParam(searchParams, 'locale'), 8)
   );
   try {
-    const [rawProducts, filteredCountsResult] = await Promise.all([
-      getLeaderboardCategoryProducts(category),
+    const [productsResult, filteredCountsResult] = await Promise.all([
+      getLeaderboardCategoryProductsWithStatus(category),
       getLeaderboardFilteredCountsWithStatus(),
     ]);
+    const hasOwnRows =
+      isPlainRecord(productsResult) && Object.hasOwn(productsResult, 'rows');
+    const hasOwnProductsDegraded =
+      isPlainRecord(productsResult) &&
+      Object.hasOwn(productsResult, 'degraded');
     const denseProducts = denseArrayItems<MasterProduct>(
-      rawProducts,
+      hasOwnRows ? productsResult.rows : undefined,
       MAX_SANITIZE_ARRAY_ITEMS
     );
+    const productsDegraded =
+      !hasOwnProductsDegraded || productsResult.degraded !== false;
     const hasOwnCounts =
       isPlainRecord(filteredCountsResult) &&
       Object.hasOwn(filteredCountsResult, 'counts');
@@ -289,9 +296,10 @@ export async function GET(req: NextRequest) {
     const safePayload = sanitizePayloadValue(payload);
     return NextResponse.json(safePayload, {
       status: 200,
-      headers: filteredCountsDegraded
-        ? PUBLIC_API_ERROR_HEADERS
-        : CACHE_HEADERS,
+      headers:
+        productsDegraded || filteredCountsDegraded
+          ? PUBLIC_API_ERROR_HEADERS
+          : CACHE_HEADERS,
     });
   } catch (err) {
     return jsonApiError(

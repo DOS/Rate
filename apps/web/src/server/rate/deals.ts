@@ -1,6 +1,7 @@
 import 'server-only';
 import { cache } from 'react';
 import {
+  ItemModelUnavailableError,
   MAX_VALID_VND_PRICE,
   RateDataUnavailableError,
   getMasterProductCategorySlug,
@@ -57,8 +58,9 @@ import {
   categoryCacheTag,
   withRateDataCache,
 } from './cache-tags';
-import { getCachedItemLinksForMasters } from './item-directory';
+import { getCachedItemLinksForMastersWithStatus } from './item-directory';
 import { getCachedCategorySlugById } from './item-route';
+import { isMissingSchemaTableError } from '@/lib/isr-guards';
 import {
   DATA_FRESHNESS_UNKNOWN,
   resolveNewestFreshnessIso,
@@ -2525,17 +2527,57 @@ async function fetchOffersBatchFromClient(
   return byMaster;
 }
 
-async function fetchItemLinksFromClient(
+const ITEM_SCHEMA_MISSING_CODES = new Set([
+  '42P01',
+  '42703',
+  'PGRST204',
+  'PGRST205',
+]);
+
+function isItemLinksSchemaMissingError(error: unknown): boolean {
+  try {
+    if (error instanceof ItemModelUnavailableError) return true;
+  } catch {
+    return false;
+  }
+  if (error && typeof error === 'object') {
+    try {
+      if (
+        Object.prototype.hasOwnProperty.call(error, 'name') &&
+        (error as Record<string, unknown>).name === 'ItemModelUnavailableError'
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  const details = readErrorDetails(error);
+  if (details.code) {
+    return ITEM_SCHEMA_MISSING_CODES.has(details.code.trim().toUpperCase());
+  }
+  return isMissingSchemaTableError(error);
+}
+
+async function fetchItemLinksFromClientWithStatus(
   client: DealRadarSupabaseClient,
   masterIds: readonly string[]
-): Promise<Map<string, MasterItemLink>> {
+): Promise<{
+  readonly links: Map<string, MasterItemLink>;
+  readonly degraded: boolean;
+}> {
   const out = new Map<string, MasterItemLink>();
+  const uniqueMasterIds = Array.from(new Set(masterIds));
+  if (uniqueMasterIds.length === 0) {
+    return { links: out, degraded: false };
+  }
   const fromMethod = resolveObjectMethod<(table: string) => unknown>(
     client,
     'from'
   );
-  const uniqueMasterIds = Array.from(new Set(masterIds));
-  if (!fromMethod || uniqueMasterIds.length === 0) return out;
+  if (!fromMethod) {
+    return { links: out, degraded: true };
+  }
 
   try {
     const itemIdByMasterId = new Map<string, string>();
@@ -2554,11 +2596,18 @@ async function fetchItemLinksFromClient(
         masterQuery,
         'select'
       );
-      if (!masterSelect) return out;
+      if (!masterSelect) {
+        return { links: out, degraded: true };
+      }
       const masterRes = await runBuilderChain(masterSelect('id, item_id'), [
         { method: 'in', args: ['id', masterChunk] },
       ]);
-      if (masterRes.hasError) return out;
+      if (masterRes.hasError) {
+        return {
+          links: out,
+          degraded: !isItemLinksSchemaMissingError(masterRes.error),
+        };
+      }
 
       for (const row of denseArrayElements(masterRes.data)) {
         if (!isPlainRecord(row)) continue;
@@ -2569,7 +2618,9 @@ async function fetchItemLinksFromClient(
         itemIds.add(iId);
       }
     }
-    if (itemIds.size === 0) return out;
+    if (itemIds.size === 0) {
+      return { links: out, degraded: false };
+    }
 
     const itemIdList = Array.from(itemIds);
     const itemsById = new Map<string, RateItem>();
@@ -2611,7 +2662,17 @@ async function fetchItemLinksFromClient(
           { method: 'order', args: ['id', { ascending: true }] },
         ]),
       ]);
-      if (itemsRes.hasError || variantsRes.hasError) return out;
+      if (itemsRes.hasError || variantsRes.hasError) {
+        const itemsMissing =
+          !itemsRes.hasError || isItemLinksSchemaMissingError(itemsRes.error);
+        const variantsMissing =
+          !variantsRes.hasError ||
+          isItemLinksSchemaMissingError(variantsRes.error);
+        return {
+          links: out,
+          degraded: !(itemsMissing && variantsMissing),
+        };
+      }
 
       for (const row of denseArrayElements(itemsRes.data)) {
         const item = normalizeRateItemRecord(row);
@@ -2644,27 +2705,38 @@ async function fetchItemLinksFromClient(
         variants: variantsByItemId.get(itemId) ?? [],
       });
     }
-  } catch {
-    return new Map<string, MasterItemLink>();
+  } catch (err) {
+    return {
+      links: new Map<string, MasterItemLink>(),
+      degraded: !isItemLinksSchemaMissingError(err),
+    };
   }
-  return out;
+  return { links: out, degraded: false };
 }
 
 export interface CrossPlatformDealRadarWithStatusResult {
   readonly radar: CrossPlatformDealRadarResponse;
   readonly categoryMapDegraded: boolean;
+  readonly itemLinksDegraded: boolean;
+  readonly degraded: boolean;
+}
+
+interface DegradedDealRadarSentinelPayload {
+  readonly radar: CrossPlatformDealRadarResponse;
+  readonly categoryMapDegraded: boolean;
+  readonly itemLinksDegraded: boolean;
 }
 
 const DEGRADED_DEAL_RADAR_PAYLOADS = new WeakMap<
   DegradedDealRadarSentinel,
-  CrossPlatformDealRadarResponse
+  DegradedDealRadarSentinelPayload
 >();
 
 class DegradedDealRadarSentinel extends Error {
-  constructor(radar: CrossPlatformDealRadarResponse) {
-    super('Deal radar category map degraded');
+  constructor(payload: DegradedDealRadarSentinelPayload) {
+    super('Deal radar auxiliary lookup degraded');
     this.name = 'DegradedDealRadarSentinel';
-    DEGRADED_DEAL_RADAR_PAYLOADS.set(this, radar);
+    DEGRADED_DEAL_RADAR_PAYLOADS.set(this, payload);
   }
 }
 
@@ -2692,6 +2764,8 @@ async function loadCrossPlatformDealRadarDataWithStatus(
         limit: lim,
       }),
       categoryMapDegraded: false,
+      itemLinksDegraded: false,
+      degraded: false,
     };
   }
 
@@ -2800,7 +2874,7 @@ async function loadCrossPlatformDealRadarDataWithStatus(
   }
   const retailMasterIds = Array.from(retailMasterIdSet);
 
-  const [rawOffersByMaster, rawItemLinks] =
+  const [rawOffersByMaster, itemLinksResult] =
     retailMasterIds.length > 0
       ? await Promise.all([
           resolvedDeps?.customGetMasterProductOffersBatch
@@ -2808,16 +2882,45 @@ async function loadCrossPlatformDealRadarDataWithStatus(
             : client
               ? fetchOffersBatchFromClient(client, retailMasterIds)
               : getMasterProductOffersBatch(retailMasterIds),
-          resolvedDeps?.customGetItemLinksForMasters
-            ? resolvedDeps.customGetItemLinksForMasters(retailMasterIds)
-            : client
-              ? fetchItemLinksFromClient(client, retailMasterIds)
-              : getCachedItemLinksForMasters(retailMasterIds),
+          (async (): Promise<{
+            readonly links: unknown;
+            readonly degraded: boolean;
+          }> => {
+            if (resolvedDeps?.customGetItemLinksForMasters) {
+              try {
+                return {
+                  links:
+                    await resolvedDeps.customGetItemLinksForMasters(
+                      retailMasterIds
+                    ),
+                  degraded: false,
+                };
+              } catch (err) {
+                return {
+                  links: new Map<string, MasterItemLink>(),
+                  degraded: !isItemLinksSchemaMissingError(err),
+                };
+              }
+            }
+            if (client) {
+              return fetchItemLinksFromClientWithStatus(
+                client,
+                retailMasterIds
+              );
+            }
+            const res =
+              await getCachedItemLinksForMastersWithStatus(retailMasterIds);
+            return { links: res.links, degraded: res.degraded };
+          })(),
         ])
-      : [new Map<string, MerchantOffer[]>(), new Map<string, MasterItemLink>()];
+      : [
+          new Map<string, MerchantOffer[]>(),
+          { links: new Map<string, MasterItemLink>(), degraded: false },
+        ];
 
   const offersByMaster = normalizeOffersByMasterMap(rawOffersByMaster);
-  const itemLinks = normalizeItemLinksMap(rawItemLinks);
+  const itemLinks = normalizeItemLinksMap(itemLinksResult.links);
+  const itemLinksDegraded = itemLinksResult.degraded === true;
 
   const clusters = retailMasters.map((master) => ({
     master,
@@ -2835,6 +2938,8 @@ async function loadCrossPlatformDealRadarDataWithStatus(
   return {
     radar,
     categoryMapDegraded,
+    itemLinksDegraded,
+    degraded: categoryMapDegraded || itemLinksDegraded,
   };
 }
 
@@ -2856,8 +2961,12 @@ const _getCrossPlatformDealRadarByKey = cache(
           lim,
           null
         );
-        if (result.categoryMapDegraded) {
-          throw new DegradedDealRadarSentinel(result.radar);
+        if (result.degraded) {
+          throw new DegradedDealRadarSentinel({
+            radar: result.radar,
+            categoryMapDegraded: result.categoryMapDegraded,
+            itemLinksDegraded: result.itemLinksDegraded,
+          });
         }
         return result.radar;
       },
@@ -2889,14 +2998,19 @@ const _getCrossPlatformDealRadarByKey = cache(
       .then((radar): CrossPlatformDealRadarWithStatusResult => ({
         radar,
         categoryMapDegraded: false,
+        itemLinksDegraded: false,
+        degraded: false,
       }))
       .catch((err: unknown): CrossPlatformDealRadarWithStatusResult => {
         if (isDegradedDealRadarSentinel(err)) {
-          const radar = DEGRADED_DEAL_RADAR_PAYLOADS.get(err);
-          if (radar) {
+          const payload = DEGRADED_DEAL_RADAR_PAYLOADS.get(err);
+          if (payload) {
             return {
-              radar,
-              categoryMapDegraded: true,
+              radar: payload.radar,
+              categoryMapDegraded: payload.categoryMapDegraded,
+              itemLinksDegraded: payload.itemLinksDegraded,
+              degraded:
+                payload.categoryMapDegraded || payload.itemLinksDegraded,
             };
           }
         }

@@ -20,6 +20,7 @@ import {
 import { createLogger } from '@/lib/logger';
 import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
 import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import { isMissingSchemaTableError } from '@/lib/isr-guards';
 
 // Directory, leaderboard, facets, stats and sitemap per Item (DOS/Rate#1155).
 // With the Item tables missing (M1+M2 not applied), every helper here gives back
@@ -203,10 +204,23 @@ function isItemModelUnavailableError(
   value: unknown
 ): value is ItemModelUnavailableError {
   try {
-    return value instanceof ItemModelUnavailableError;
+    if (value instanceof ItemModelUnavailableError) return true;
   } catch {
     return false;
   }
+  if (!value || typeof value !== 'object') return false;
+  try {
+    return (
+      Object.prototype.hasOwnProperty.call(value, 'name') &&
+      (value as Record<string, unknown>).name === 'ItemModelUnavailableError'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isItemSchemaUnavailableError(value: unknown): boolean {
+  return isItemModelUnavailableError(value) || isMissingSchemaTableError(value);
 }
 
 function isMapInstance(value: unknown): value is Map<unknown, unknown> {
@@ -672,6 +686,68 @@ const getCachedItemLinks = async (
   return new Map(normalizeItemLinkEntries(entries));
 };
 
+export interface CachedItemLinksResult {
+  readonly links: Map<string, MasterItemLink>;
+  /** True when the Item model tables are available (not pre-rollout missing schema). */
+  readonly itemModelActive: boolean;
+  /**
+   * True when a transient DB/network error caused `links` to fall back to an
+   * empty map, so CDN-facing callers can emit `Cache-Control: no-store`.
+   */
+  readonly degraded: boolean;
+}
+
+/**
+ * Status-bearing companion to `getCachedItemLinksForMasters` that separates
+ * pre-rollout missing Item schema (`itemModelActive: false, degraded: false`)
+ * from transient DB outages (`itemModelActive: true, degraded: true`) so
+ * public `s-maxage` routes avoid caching silently dropped item links.
+ */
+export async function getCachedItemLinksForMastersWithStatus(
+  masterIds: readonly string[],
+  deps?: ItemDirectoryDeps
+): Promise<CachedItemLinksResult> {
+  const ids = normalizeMasterIds(masterIds);
+  if (ids.length === 0) {
+    return {
+      links: new Map(),
+      itemModelActive: true,
+      degraded: false,
+    };
+  }
+  const resolvedDeps = resolveDeps(deps);
+  try {
+    const links = await getCachedItemLinks(ids, resolvedDeps);
+    return {
+      links,
+      itemModelActive: true,
+      degraded: false,
+    };
+  } catch (err) {
+    const message = formatErrorMessage(err);
+    if (isItemSchemaUnavailableError(err)) {
+      log.warn('item model unavailable, showing variants', {
+        what: 'item links',
+        message,
+      });
+      return {
+        links: new Map(),
+        itemModelActive: false,
+        degraded: false,
+      };
+    }
+    log.error('item read failed, showing variants', {
+      what: 'item links',
+      message,
+    });
+    return {
+      links: new Map(),
+      itemModelActive: true,
+      degraded: true,
+    };
+  }
+}
+
 /**
  * Cached `MasterItemLink` map for the given master ids, returning an empty
  * map when Item Model tables are unavailable or a read fails so callers
@@ -681,14 +757,11 @@ export async function getCachedItemLinksForMasters(
   masterIds: readonly string[],
   deps?: ItemDirectoryDeps
 ): Promise<Map<string, MasterItemLink>> {
-  const ids = normalizeMasterIds(masterIds);
-  if (ids.length === 0) return new Map();
-  const resolvedDeps = resolveDeps(deps);
-  return (
-    (await whenItemModel('item links', () =>
-      getCachedItemLinks(ids, resolvedDeps)
-    )) ?? new Map()
+  const { links } = await getCachedItemLinksForMastersWithStatus(
+    masterIds,
+    deps
   );
+  return links;
 }
 
 export interface CatalogItemGroupingResult<T extends MasterProduct> {
@@ -735,7 +808,7 @@ export async function groupCatalogRowsByItemWithStatus<T extends MasterProduct>(
     };
   } catch (err) {
     const message = formatErrorMessage(err);
-    if (isItemModelUnavailableError(err)) {
+    if (isItemSchemaUnavailableError(err)) {
       log.warn('item model unavailable, showing variants', {
         what: 'catalogue rows',
         message,
@@ -776,20 +849,36 @@ export async function groupCatalogRowsByItem<T extends MasterProduct>(
 const CATALOG_BATCH_SIZE = 500;
 const MAX_CATALOG_BATCHES = 20;
 
+export interface ItemCatalogPageResult<T extends MasterProduct> {
+  readonly rows: Array<T & ItemCatalogRow> | null;
+  /** True when the Item model tables are available (not pre-rollout missing schema). */
+  readonly itemModelActive: boolean;
+  /**
+   * True when a transient DB/network error caused `rows` to fall back to
+   * ungrouped variant rows or null, so CDN-facing callers can emit `no-store`.
+   */
+  readonly degraded: boolean;
+}
+
 /**
- * One page of Item cards, or null while the Item model is off. Every
- * matching variant is read (`readBatch(offset, limit)`, in batches), grouped
- * into Items, ordered by the Item's price for price sorts, and only then
- * cut, so a page holds `limit` Items and no Item falls between pages.
+ * Status-bearing companion to `getItemCatalogPage` that distinguishes
+ * pre-rollout missing Item schema (`itemModelActive: false, degraded: false`)
+ * from transient `items` link or batch read outages (`degraded: true`).
  */
-export async function getItemCatalogPage<T extends MasterProduct>(
+export async function getItemCatalogPageWithStatus<T extends MasterProduct>(
   readBatch: (offset: number, limit: number) => Promise<T[]>,
   offset: number,
   limit: number,
   sort?: string,
   deps?: ItemDirectoryDeps
-): Promise<Array<T & ItemCatalogRow> | null> {
-  if (typeof readBatch !== 'function') return null;
+): Promise<ItemCatalogPageResult<T>> {
+  if (typeof readBatch !== 'function') {
+    return {
+      rows: null,
+      itemModelActive: true,
+      degraded: false,
+    };
+  }
   const safeOffset = readNonNegativeInt(offset, 0);
   const safeLimit = readNonNegativeInt(limit, 0);
   const sliceEnd =
@@ -799,7 +888,7 @@ export async function getItemCatalogPage<T extends MasterProduct>(
   const safeSort =
     typeof sort === 'string' && !hasLoneSurrogate(sort) ? sort : undefined;
   const resolvedDeps = resolveDeps(deps);
-  return whenItemModel('catalogue page', async () => {
+  try {
     const rows: T[] = [];
     for (let batch = 0; ; batch++) {
       if (batch === MAX_CATALOG_BATCHES) {
@@ -809,7 +898,11 @@ export async function getItemCatalogPage<T extends MasterProduct>(
         log.error('item catalogue too large to group, showing variants', {
           variants: rows.length,
         });
-        return null;
+        return {
+          rows: null,
+          itemModelActive: true,
+          degraded: false,
+        };
       }
       const page = await readBatch(
         batch * CATALOG_BATCH_SIZE,
@@ -837,25 +930,79 @@ export async function getItemCatalogPage<T extends MasterProduct>(
         readNonEmptyString(ownProp(r as Record<string, unknown>, 'id'))
       )
       .filter((id): id is string => id !== null);
-    const links = await getCachedItemLinks(masterIds, resolvedDeps).catch(
-      (err: unknown) => {
-        const message = formatErrorMessage(err);
-        if (isItemModelUnavailableError(err)) {
-          log.warn('item links unavailable, showing variants', { message });
-        } else {
-          log.error('item links read failed, showing variants', { message });
-        }
-        return null;
+    try {
+      const links = await getCachedItemLinks(masterIds, resolvedDeps);
+      return {
+        rows: sortItemRows(groupRowsByItem(rows, links), safeSort).slice(
+          safeOffset,
+          sliceEnd
+        ),
+        itemModelActive: true,
+        degraded: false,
+      };
+    } catch (err) {
+      const message = formatErrorMessage(err);
+      if (isItemSchemaUnavailableError(err)) {
+        log.warn('item links unavailable, showing variants', { message });
+        return {
+          rows: rows.slice(safeOffset, sliceEnd) as Array<T & ItemCatalogRow>,
+          itemModelActive: false,
+          degraded: false,
+        };
       }
-    );
-    if (!links) {
-      return rows.slice(safeOffset, sliceEnd) as Array<T & ItemCatalogRow>;
+      log.error('item links read failed, showing variants', { message });
+      return {
+        rows: rows.slice(safeOffset, sliceEnd) as Array<T & ItemCatalogRow>,
+        itemModelActive: true,
+        degraded: true,
+      };
     }
-    return sortItemRows(groupRowsByItem(rows, links), safeSort).slice(
-      safeOffset,
-      sliceEnd
-    );
-  });
+  } catch (err) {
+    const message = formatErrorMessage(err);
+    if (isItemSchemaUnavailableError(err)) {
+      log.warn('item model unavailable, showing variants', {
+        what: 'catalogue page',
+        message,
+      });
+      return {
+        rows: null,
+        itemModelActive: false,
+        degraded: false,
+      };
+    }
+    log.error('item read failed, showing variants', {
+      what: 'catalogue page',
+      message,
+    });
+    return {
+      rows: null,
+      itemModelActive: true,
+      degraded: true,
+    };
+  }
+}
+
+/**
+ * One page of Item cards, or null while the Item model is off. Every
+ * matching variant is read (`readBatch(offset, limit)`, in batches), grouped
+ * into Items, ordered by the Item's price for price sorts, and only then
+ * cut, so a page holds `limit` Items and no Item falls between pages.
+ */
+export async function getItemCatalogPage<T extends MasterProduct>(
+  readBatch: (offset: number, limit: number) => Promise<T[]>,
+  offset: number,
+  limit: number,
+  sort?: string,
+  deps?: ItemDirectoryDeps
+): Promise<Array<T & ItemCatalogRow> | null> {
+  const { rows } = await getItemCatalogPageWithStatus(
+    readBatch,
+    offset,
+    limit,
+    sort,
+    deps
+  );
+  return rows;
 }
 
 /** Brand facets counted in Items for a category, or null when off. */
@@ -933,7 +1080,7 @@ async function readItemSlugByVariantSlugResult(
     return { map: new Map(normalizeSlugEntries(entries)), degraded: false };
   } catch (err) {
     const message = formatErrorMessage(err);
-    if (isItemModelUnavailableError(err)) {
+    if (isItemSchemaUnavailableError(err)) {
       log.warn('item model unavailable, showing variants', {
         what: 'sitemap item slugs',
         message,
