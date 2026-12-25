@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   evaluateMerchantTrustBadge,
   resolveMerchantProfileTrustSummary,
+  summarizeMerchantProfileOfferAudit,
   type MerchantTrustBadgeInput,
 } from '../merchant-trust-badge';
 
@@ -422,6 +423,96 @@ function main() {
     assert.equal(cleanVerifiedSummary.levelKey, 'trustHigh');
     assert.equal(cleanVerifiedSummary.badgeVariant, 'g');
     assert.equal(cleanVerifiedSummary.verifiedSafe, true);
+
+    // Official store at trust score 82 passes evaluateMerchantTrustBadge via
+    // is_official authority and must receive trustHigh / 'g' (not trustModerate).
+    const official82Badge = evaluateMerchantTrustBadge({
+      dosafe_risk_score: 5,
+      dosafe_risk_known: true,
+      review_risk_score: 18,
+      review_risk_breakdown: { total_reviews: 25 },
+      pricing_risk_score: 10,
+      trust_score: 82,
+      is_official: true,
+      offerCount: 5,
+      activeFakeDiscountCount: 0,
+    });
+    assert.equal(official82Badge.verifiedSafe, true);
+    const official82Summary = resolveMerchantProfileTrustSummary({
+      trustScore: 82,
+      trustBadge: official82Badge,
+      pricingRiskScore: 10,
+    });
+    assert.equal(official82Summary.levelKey, 'trustHigh');
+    assert.equal(official82Summary.badgeVariant, 'g');
+    assert.equal(official82Summary.verifiedSafe, true);
+
+    // Fake discount on a current listing missing from Deal Radar's top 50 must
+    // block verifiedSafe; unaudited strikethrough discounts fail closed to null;
+    // sold-out-only stores report activeOfferCount = 0.
+    const fakeListingAudit = summarizeMerchantProfileOfferAudit({
+      listings: [
+        {
+          availability: 'in_stock',
+          price_current: 23_990_000,
+          price_original: 29_990_000,
+          discount_analysis: { verdict: 'fake_discount' },
+        },
+      ],
+      isCurrentOffer: (l) => l.availability === 'in_stock',
+      radarFakeTrapCount: 0,
+    });
+    assert.equal(fakeListingAudit.activeOfferCount, 1);
+    assert.equal(fakeListingAudit.activeFakeDiscountCount, 1);
+    const fakeListingBadge = evaluateMerchantTrustBadge({
+      dosafe_risk_score: 5,
+      dosafe_risk_known: true,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 20 },
+      pricing_risk_score: 5,
+      trust_score: 95,
+      is_official: true,
+      offerCount: fakeListingAudit.activeOfferCount,
+      activeFakeDiscountCount: fakeListingAudit.activeFakeDiscountCount,
+    });
+    assert.equal(fakeListingBadge.verifiedSafe, false);
+    const fakeListingSummary = resolveMerchantProfileTrustSummary({
+      trustScore: 95,
+      trustBadge: fakeListingBadge,
+      pricingRiskScore: 5,
+    });
+    assert.equal(fakeListingSummary.levelKey, 'trustHighUnverified');
+    assert.equal(fakeListingSummary.badgeVariant, 'w');
+
+    const unauditedAudit = summarizeMerchantProfileOfferAudit({
+      listings: [
+        {
+          availability: 'in_stock',
+          price_current: 23_990_000,
+          price_original: 26_990_000,
+          discount_analysis: null,
+        },
+      ],
+      isCurrentOffer: (l) => l.availability === 'in_stock',
+      radarFakeTrapCount: 0,
+    });
+    assert.equal(unauditedAudit.activeOfferCount, 1);
+    assert.equal(unauditedAudit.activeFakeDiscountCount, null);
+
+    const soldOutAudit = summarizeMerchantProfileOfferAudit({
+      listings: [
+        {
+          availability: 'out_of_stock',
+          price_current: 23_990_000,
+          price_original: null,
+          discount_analysis: null,
+        },
+      ],
+      isCurrentOffer: (l) => l.availability === 'in_stock',
+      radarFakeTrapCount: 0,
+    });
+    assert.equal(soldOutAudit.activeOfferCount, 0);
+    assert.equal(soldOutAudit.activeFakeDiscountCount, 0);
   }
 
   console.warn('All merchant-trust-badge guard tests passed');

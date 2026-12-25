@@ -68,6 +68,7 @@ import { isPendingReview, sanitizeSellerReply } from '@/lib/review-display';
 import {
   evaluateMerchantTrustBadge,
   resolveMerchantProfileTrustSummary,
+  summarizeMerchantProfileOfferAudit,
 } from '@/lib/merchant-trust-badge';
 import {
   hasReviewRiskEvidence,
@@ -80,7 +81,7 @@ import {
   formatMerchantPricingRiskSummaryText,
   resolveMerchantPricingRisk,
 } from '@/lib/merchant-pricing-risk';
-import { isOfferUnavailable } from '@/lib/product-market-stats';
+import { isOfferCurrent, isOfferUnavailable } from '@/lib/product-market-stats';
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import JsonLd from '@/components/seo/JsonLd';
@@ -897,6 +898,11 @@ export default async function MerchantProfilePage({
   // Verified-safe labels require passing evaluateMerchantTrustBadge checks
   // (verified DOSafe provenance + pricing risk <= 20 + no active traps).
   const trustScore = normalizeMerchantTrustScore(merchant.trust_score);
+  const offerAudit = summarizeMerchantProfileOfferAudit({
+    listings: merchant.listings,
+    isCurrentOffer: isOfferCurrent,
+    radarFakeTrapCount: merchantFakeTraps.length,
+  });
   const trustBadge = evaluateMerchantTrustBadge({
     dosafe_risk_score: dosafeScore,
     dosafe_risk_known: dosafeScore !== null,
@@ -907,9 +913,9 @@ export default async function MerchantProfilePage({
     risk_score: merchant.risk_score,
     trust_score: trustScore,
     is_official: merchant.is_official,
-    offerCount: merchant.product_count,
-    product_count: merchant.product_count,
-    activeFakeDiscountCount: merchantFakeTraps.length,
+    offerCount: offerAudit.activeOfferCount,
+    product_count: offerAudit.activeOfferCount,
+    activeFakeDiscountCount: offerAudit.activeFakeDiscountCount,
   });
   const trustSummary = resolveMerchantProfileTrustSummary({
     trustScore,

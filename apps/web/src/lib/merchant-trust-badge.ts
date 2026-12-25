@@ -369,6 +369,62 @@ const TRUST_RISK_FAILURE_REASONS: ReadonlySet<MerchantTrustBadgeReason> =
     'invalid_pricing_score',
   ]);
 
+export interface MerchantProfileAuditListing {
+  readonly availability?: string | null;
+  readonly observed_at?: string | null;
+  readonly price_current?: number | null;
+  readonly price_original?: number | null;
+  readonly discount_analysis?: { readonly verdict?: string | null } | null;
+}
+
+/**
+ * Computes active offer count and merchant-wide fake-discount audit status
+ * from a merchant profile's listings plus Deal Radar trap count. Fails closed
+ * (`activeFakeDiscountCount = null`) when any current listing advertises a
+ * strikethrough discount without a resolved verdict (matching combo-cart.ts).
+ */
+export function summarizeMerchantProfileOfferAudit<
+  T extends MerchantProfileAuditListing,
+>(params: {
+  readonly listings: readonly T[];
+  readonly isCurrentOffer: (listing: T) => boolean;
+  readonly radarFakeTrapCount: number;
+}): {
+  readonly activeOfferCount: number;
+  readonly activeFakeDiscountCount: number | null;
+} {
+  const activeListings = params.listings.filter((l) =>
+    params.isCurrentOffer(l)
+  );
+  const activeOfferCount = activeListings.length;
+  const profileFakeCount = activeListings.filter(
+    (l) =>
+      l.discount_analysis?.verdict === 'fake_discount' ||
+      l.discount_analysis?.verdict === 'suspicious_discount'
+  ).length;
+  const hasUnauditedActiveDiscount = activeListings.some((l) => {
+    const current =
+      typeof l.price_current === 'number' && Number.isFinite(l.price_current)
+        ? Math.max(0, l.price_current)
+        : 0;
+    const advertisesDiscount =
+      typeof l.price_original === 'number' &&
+      Number.isFinite(l.price_original) &&
+      l.price_original > current;
+    return advertisesDiscount && !l.discount_analysis?.verdict;
+  });
+  const safeRadarCount =
+    typeof params.radarFakeTrapCount === 'number' &&
+    Number.isFinite(params.radarFakeTrapCount) &&
+    params.radarFakeTrapCount > 0
+      ? Math.floor(params.radarFakeTrapCount)
+      : 0;
+  const knownFakeCount = Math.max(profileFakeCount, safeRadarCount);
+  const activeFakeDiscountCount =
+    knownFakeCount > 0 ? knownFakeCount : hasUnauditedActiveDiscount ? null : 0;
+  return { activeOfferCount, activeFakeDiscountCount };
+}
+
 /**
  * Resolves the merchant profile page trust label and badge tone without ever
  * displaying a "verified safe" label when `evaluateMerchantTrustBadge` fails
@@ -388,10 +444,10 @@ export function resolveMerchantProfileTrustSummary(params: {
   if (trustScore == null) {
     return { levelKey: 'trustNoData', badgeVariant: 's', verifiedSafe: false };
   }
-  if (trustScore >= VERIFIED_SAFE_MIN_TRUST_SCORE) {
-    if (trustBadge.verifiedSafe) {
-      return { levelKey: 'trustHigh', badgeVariant: 'g', verifiedSafe: true };
-    }
+  if (trustBadge.verifiedSafe) {
+    return { levelKey: 'trustHigh', badgeVariant: 'g', verifiedSafe: true };
+  }
+  if (trustScore >= 80) {
     const hasRiskFailure =
       (pricingRiskScore != null &&
         pricingRiskScore > VERIFIED_SAFE_MAX_PRICING_RISK) ||
