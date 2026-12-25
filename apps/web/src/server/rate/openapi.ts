@@ -7206,13 +7206,20 @@ function buildBaseRateOpenApiSpec(
                           $ref: '#/components/schemas/OwnerBusinessReviewItem',
                         },
                       },
+                      reviews_degraded: {
+                        type: 'boolean',
+                        description:
+                          'Present and true when one or more inbox review chunks failed after retry or verified items exceeded the inbox cap, indicating that returned reviews may be incomplete.',
+                      },
                     },
                   },
                 },
               }),
             },
             '401': errorResponse('Authentication required.'),
-            '503': errorResponse('Business profiles schema unavailable.'),
+            '503': errorResponse(
+              'Business profiles schema unavailable or workspace listing cap exceeded.'
+            ),
           },
         },
         post: {

@@ -408,6 +408,14 @@ function createFakeBusinessesClient(state: FakeDbState): BusinessesClient {
         filters.push((row) => row[col] === val);
         return builder;
       },
+      gt(col: string, val: unknown) {
+        filters.push((row) => {
+          const raw = row[col];
+          if (raw === null || raw === undefined) return false;
+          return String(raw) > String(val);
+        });
+        return builder;
+      },
       in(col: string, vals: readonly unknown[]) {
         filters.push((row) => vals.includes(row[col]));
         return builder;

@@ -78,6 +78,65 @@ interface ApiErrorPayload {
   readonly code?: string;
 }
 
+export interface BusinessWorkspaceApiPayload extends ApiErrorPayload {
+  readonly data?: {
+    readonly businesses?: OwnerBusinessSummary[];
+    readonly legacy_claims?: OwnerLegacyClaim[];
+    readonly reviews?: OwnerBusinessReviewItem[];
+    readonly reviews_degraded?: boolean;
+  };
+}
+
+export type BusinessWorkspaceResponseOutcome =
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'listings_truncated' }
+  | { readonly kind: 'schema_unavailable' }
+  | {
+      readonly kind: 'error';
+      readonly status: number;
+      readonly payload: ApiErrorPayload | null;
+    }
+  | {
+      readonly kind: 'authenticated';
+      readonly businesses: readonly OwnerBusinessSummary[];
+      readonly legacyClaims: readonly OwnerLegacyClaim[];
+      readonly reviews: readonly OwnerBusinessReviewItem[];
+      readonly reviewsDegraded: boolean;
+    };
+
+export function resolveBusinessWorkspaceResponse(
+  status: number,
+  ok: boolean,
+  payload: BusinessWorkspaceApiPayload | null
+): BusinessWorkspaceResponseOutcome {
+  if (status === 401) {
+    return { kind: 'unauthenticated' };
+  }
+  // Check BUSINESS_LISTINGS_TRUNCATED before the generic HTTP 503 schema-rollout
+  // fallback so owners hitting the workspace pagination cap receive a clear,
+  // actionable error instead of a misleading database rollout message.
+  if (payload?.code === 'BUSINESS_LISTINGS_TRUNCATED') {
+    return { kind: 'listings_truncated' };
+  }
+  if (status === 503) {
+    return { kind: 'schema_unavailable' };
+  }
+  if (!ok || !payload?.ok) {
+    return { kind: 'error', status, payload };
+  }
+  return {
+    kind: 'authenticated',
+    businesses: Array.isArray(payload.data?.businesses)
+      ? payload.data.businesses
+      : [],
+    legacyClaims: Array.isArray(payload.data?.legacy_claims)
+      ? payload.data.legacy_claims
+      : [],
+    reviews: Array.isArray(payload.data?.reviews) ? payload.data.reviews : [],
+    reviewsDegraded: payload.data?.reviews_degraded === true,
+  };
+}
+
 interface DashboardCopy {
   readonly eyebrow: string;
   readonly pageTitle: string;
@@ -95,6 +154,9 @@ interface DashboardCopy {
   readonly directoryCta: string;
   readonly schemaUnavailableTitle: string;
   readonly schemaUnavailableDescription: string;
+  readonly listingsTruncatedTitle: string;
+  readonly listingsTruncatedDescription: string;
+  readonly reviewsDegradedWarning: string;
   readonly emptyWorkspaceTitle: string;
   readonly emptyWorkspaceDescription: string;
   readonly createBusinessButton: string;
@@ -230,6 +292,12 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     schemaUnavailableTitle: 'Dịch vụ Cổng Doanh nghiệp đang được đồng bộ',
     schemaUnavailableDescription:
       'Cơ sở dữ liệu doanh nghiệp đang hoàn tất triển khai. Vui lòng thử lại sau ít phút.',
+    listingsTruncatedTitle:
+      'Số lượng mục vượt quá giới hạn tải của bảng điều khiển',
+    listingsTruncatedDescription:
+      'Không gian làm việc doanh nghiệp hiện vượt quá giới hạn phân trang của bảng điều khiển nên hệ thống tạm ngừng hiển thị số liệu chưa đầy đủ. Vui lòng thử làm mới hoặc liên hệ đội ngũ hỗ trợ Rate để được hỗ trợ tài khoản quy mô lớn.',
+    reviewsDegradedWarning:
+      'Một phần đánh giá khách hàng chưa thể tải đầy đủ do lỗi truy vấn tạm thời hoặc vượt giới hạn hộp thư. Nhấn Làm mới để thử lại.',
     emptyWorkspaceTitle: 'Bạn chưa có hồ sơ doanh nghiệp nào',
     emptyWorkspaceDescription:
       'Tạo hồ sơ doanh nghiệp đầu tiên với tên miền website chính thức để bắt đầu đăng tải hoặc liên kết sản phẩm, dịch vụ và địa điểm.',
@@ -379,6 +447,11 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     schemaUnavailableTitle: 'Business Portal is being synced',
     schemaUnavailableDescription:
       'The business directory database schema is still rolling out. Please try again in a few minutes.',
+    listingsTruncatedTitle: 'Workspace listing limit reached',
+    listingsTruncatedDescription:
+      'This business workspace exceeds the current dashboard pagination cap, so partial listing counts were withheld. Try refreshing or contact Rate support for high-volume workspace assistance.',
+    reviewsDegradedWarning:
+      'Some customer reviews could not be loaded due to a temporary query error or inbox cap. Select Refresh to try again.',
     emptyWorkspaceTitle: 'You do not have a business profile yet',
     emptyWorkspaceDescription:
       'Create your first business profile with your official website domain to start submitting or linking products, services, and places.',
@@ -544,7 +617,11 @@ export default function BusinessOwnerDashboard({
   const reviewsTabRef = useRef<HTMLButtonElement | null>(null);
 
   const [authState, setAuthState] = useState<
-    'loading' | 'unauthenticated' | 'schema_unavailable' | 'authenticated'
+    | 'loading'
+    | 'unauthenticated'
+    | 'schema_unavailable'
+    | 'listings_truncated'
+    | 'authenticated'
   >('loading');
   const [businesses, setBusinesses] = useState<readonly OwnerBusinessSummary[]>(
     []
@@ -555,6 +632,7 @@ export default function BusinessOwnerDashboard({
   const [reviews, setReviews] = useState<readonly OwnerBusinessReviewItem[]>(
     []
   );
+  const [reviewsDegraded, setReviewsDegraded] = useState(false);
   const [selectedBusinessId, setSelectedBusinessId] = useState<string | null>(
     null
   );
@@ -661,6 +739,9 @@ export default function BusinessOwnerDashboard({
           return copy.listingExistsError;
         }
       }
+      if (code === 'BUSINESS_LISTINGS_TRUNCATED') {
+        return copy.listingsTruncatedDescription;
+      }
       if (status === 404 && code === 'ITEM_NOT_FOUND') {
         return copy.itemNotFoundError;
       }
@@ -672,6 +753,7 @@ export default function BusinessOwnerDashboard({
       copy.genericError,
       copy.itemNotFoundError,
       copy.listingExistsError,
+      copy.listingsTruncatedDescription,
     ]
   );
 
@@ -689,58 +771,57 @@ export default function BusinessOwnerDashboard({
           setAuthState('unauthenticated');
           return;
         }
-        if (res.status === 503) {
-          cancelUnreadResponseBody(res);
+
+        const json = (await res
+          .json()
+          .catch(() => null)) as BusinessWorkspaceApiPayload | null;
+
+        const outcome = resolveBusinessWorkspaceResponse(
+          res.status,
+          res.ok,
+          json
+        );
+
+        if (outcome.kind === 'unauthenticated') {
+          setAuthState('unauthenticated');
+          return;
+        }
+        if (outcome.kind === 'listings_truncated') {
+          setReviewsDegraded(false);
+          setAuthState('listings_truncated');
+          return;
+        }
+        if (outcome.kind === 'schema_unavailable') {
+          setReviewsDegraded(false);
           setAuthState('schema_unavailable');
           return;
         }
-
-        const json = (await res.json().catch(() => null)) as
-          | ({
-              readonly ok?: boolean;
-              readonly data?: {
-                readonly businesses?: OwnerBusinessSummary[];
-                readonly legacy_claims?: OwnerLegacyClaim[];
-                readonly reviews?: OwnerBusinessReviewItem[];
-              };
-            } & ApiErrorPayload)
-          | null;
-
-        if (!res.ok || !json?.ok) {
+        if (outcome.kind === 'error') {
           setNotice({
             kind: 'error',
-            message: mapApiError(res.status, json),
+            message: mapApiError(outcome.status, outcome.payload),
           });
           setAuthState('authenticated');
           return;
         }
 
-        const nextBusinesses = Array.isArray(json.data?.businesses)
-          ? json.data.businesses
-          : [];
-        const nextClaims = Array.isArray(json.data?.legacy_claims)
-          ? json.data.legacy_claims
-          : [];
-        const nextReviews = Array.isArray(json.data?.reviews)
-          ? json.data.reviews
-          : [];
-
-        setBusinesses(nextBusinesses);
-        setLegacyClaims(nextClaims);
-        setReviews(nextReviews);
+        setBusinesses(outcome.businesses);
+        setLegacyClaims(outcome.legacyClaims);
+        setReviews(outcome.reviews);
+        setReviewsDegraded(outcome.reviewsDegraded);
         setAuthState('authenticated');
 
         setSelectedBusinessId((current) => {
           if (
             preferBusinessId &&
-            nextBusinesses.some((b) => b.id === preferBusinessId)
+            outcome.businesses.some((b) => b.id === preferBusinessId)
           ) {
             return preferBusinessId;
           }
-          if (current && nextBusinesses.some((b) => b.id === current)) {
+          if (current && outcome.businesses.some((b) => b.id === current)) {
             return current;
           }
-          return nextBusinesses[0]?.id ?? null;
+          return outcome.businesses[0]?.id ?? null;
         });
       } catch {
         setNotice({ kind: 'error', message: copy.genericError });
@@ -1355,6 +1436,35 @@ export default function BusinessOwnerDashboard({
             <p className="m-[0px]! max-w-[520px] text-[14px]! text-fg-secondary!">
               {copy.schemaUnavailableDescription}
             </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {authState === 'listings_truncated' && (
+        <Card role="alert" data-testid="business-listings-truncated-card">
+          <CardContent className="flex flex-col items-center gap-[12px] py-[40px] text-center">
+            <BusinessIcon
+              name="exclamationTriangle"
+              aria-hidden="true"
+              size={28}
+              className="text-status-bad-fg"
+            />
+            <h2 className="m-[0px]! text-[18px]! font-bold! text-fg-primary!">
+              {copy.listingsTruncatedTitle}
+            </h2>
+            <p className="m-[0px]! max-w-[560px] text-[14px]! leading-[1.55]! text-fg-secondary!">
+              {copy.listingsTruncatedDescription}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+              data-testid="business-listings-truncated-retry-btn"
+            >
+              <BusinessIcon name="arrowClockwise" aria-hidden="true" />
+              <span>{copy.refreshButton}</span>
+            </Button>
           </CardContent>
         </Card>
       )}
@@ -1990,6 +2100,16 @@ export default function BusinessOwnerDashboard({
             {selectedBusiness.verification_status !== 'verified' && (
               <div className="mb-[14px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg px-[14px] py-[10px] text-[13px] font-medium text-status-warn-fg">
                 {copy.verifyBeforeReplyHint}
+              </div>
+            )}
+
+            {reviewsDegraded && (
+              <div
+                role="status"
+                data-testid="business-reviews-degraded-warning"
+                className="mb-[14px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg px-[14px] py-[10px] text-[13px] font-medium text-status-warn-fg"
+              >
+                {copy.reviewsDegradedWarning}
               </div>
             )}
 

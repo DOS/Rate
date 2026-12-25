@@ -91,6 +91,7 @@ export async function GET(request: NextRequest) {
           businesses: result.businesses,
           legacy_claims: result.legacy_claims,
           reviews: result.reviews,
+          ...(result.reviews_degraded ? { reviews_degraded: true } : {}),
         },
       },
       { status: 200, headers }
