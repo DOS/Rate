@@ -3,8 +3,11 @@ import { afterEach, describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import { GET as getOwnerBusinessRoute } from '@/app/api/v1/rate/business/route';
 import {
+  fetchEnrichedItemMetaMap,
   getOwnerBusinessWorkspace,
   getPublicBusinessDetailResult,
+  getPublicBusinessOrganizationRatingResult,
+  listAdminBusinessListings,
   listPublicBusinesses,
   moderateAdminBusinessListing,
   replyToBusinessReview,
@@ -93,7 +96,19 @@ interface MockClientOptions {
   readonly forceNullCountOnListings?: boolean;
   readonly infiniteFullListingPages?: boolean;
   readonly stalledListingPages?: boolean;
+  readonly infiniteFullMemberPages?: boolean;
+  readonly stalledMemberPages?: boolean;
+  readonly ignoreListingsLimit?: boolean;
   readonly onListingsCall?: (callNumber: number, tables: MockTables) => void;
+  readonly onTableCall?: (
+    table: string,
+    callNumber: number,
+    inFilters: ReadonlyArray<{ col: string; vals: readonly unknown[] }>
+  ) => {
+    readonly error?: { code?: string; message: string };
+    readonly throwError?: Error;
+    readonly data?: unknown;
+  } | void;
   readonly onReviewsCall?: (
     callNumber: number,
     chunkItemIds: readonly unknown[]
@@ -176,7 +191,9 @@ function createPostgrestCappedClient(options: MockClientOptions): {
   readonly traces: QueryTrace[];
 } {
   const traces: QueryTrace[] = [];
+  const tableCallCounts = new Map<string, number>();
   let listingsCallCount = 0;
+  let membersCallCount = 0;
   let reviewsCallCount = 0;
 
   const client = {
@@ -215,6 +232,52 @@ function createPostgrestCappedClient(options: MockClientOptions): {
                 ? { updatePayload: updatePayload ? { ...updatePayload } : null }
                 : {}),
             });
+
+            const tableCallNumber = (tableCallCounts.get(table) ?? 0) + 1;
+            tableCallCounts.set(table, tableCallNumber);
+            const tableHook = options.onTableCall?.(
+              table,
+              tableCallNumber,
+              inFilters
+            );
+            if (tableHook?.throwError) {
+              throw tableHook.throwError;
+            }
+            if (tableHook?.error) {
+              return { data: null, count: null, error: tableHook.error };
+            }
+            if (tableHook && 'data' in tableHook) {
+              return { data: tableHook.data, count: null, error: null };
+            }
+
+            if (table === 'business_members') {
+              membersCallCount += 1;
+              if (options.infiniteFullMemberPages) {
+                const start = (membersCallCount - 1) * POSTGREST_MAX_ROWS;
+                const synthetic = Array.from(
+                  { length: POSTGREST_MAX_ROWS },
+                  (_, idx) => ({
+                    business_id: makeUuid('bbbbbbbb', start + idx + 1),
+                    user_id: USER_ID,
+                    role: 'owner',
+                    status: 'active',
+                  })
+                );
+                return { data: synthetic, count: null, error: null };
+              }
+              if (options.stalledMemberPages) {
+                const synthetic = Array.from(
+                  { length: POSTGREST_MAX_ROWS },
+                  (_, idx) => ({
+                    business_id: makeUuid('bbbbbbbb', idx + 1),
+                    user_id: USER_ID,
+                    role: 'owner',
+                    status: 'active',
+                  })
+                );
+                return { data: synthetic, count: null, error: null };
+              }
+            }
 
             if (table === 'business_listings') {
               listingsCallCount += 1;
@@ -324,7 +387,10 @@ function createPostgrestCappedClient(options: MockClientOptions): {
                 rangeBounds.from + POSTGREST_MAX_ROWS
               );
               rows = rows.slice(rangeBounds.from, endExclusive);
-            } else if (limitCount !== null) {
+            } else if (
+              limitCount !== null &&
+              !(table === 'business_listings' && options.ignoreListingsLimit)
+            ) {
               rows = rows.slice(0, Math.min(limitCount, POSTGREST_MAX_ROWS));
             } else {
               // Simulate PostgREST default max-rows=1000 cap on unbounded queries
@@ -1988,5 +2054,549 @@ describe('businesses.ts Wave 110 hardening (DOS/Rate#4867)', () => {
       false,
       'reviews_degraded must remain optional in OpenAPI schema'
     );
+  });
+});
+
+describe('businesses.ts .in() chunking & membership pagination (DOS/Rate#4884)', () => {
+  it('fetchEnrichedItemMetaMap chunks items, master_products, and categories at <= 100 IDs and merges all chunks accurately', async () => {
+    const items: Array<Record<string, unknown>> = [];
+    const masterProducts: Array<Record<string, unknown>> = [];
+    const categories: Array<Record<string, unknown>> = [];
+    const itemIds: string[] = [];
+    const masterIds: string[] = [];
+
+    for (let i = 1; i <= 250; i += 1) {
+      const itemId = makeUuid('81000001', i);
+      const masterId = makeUuid('82000001', i);
+      const catId = makeUuid('83000001', i);
+      itemIds.push(itemId);
+      masterIds.push(masterId);
+      categories.push({ id: catId, slug: `cat-${i}` });
+      items.push({
+        id: itemId,
+        slug: `item-${i}`,
+        name: `Item ${i}`,
+        entity_type: 'product',
+        category_id: catId,
+        thumbnail: null,
+        average_rating: 4.5,
+        user_rating_weighted: 4.5,
+        authentic_review_count: i,
+        total_reviews: i,
+        min_price: i * 1000,
+      });
+      masterProducts.push({
+        id: masterId,
+        item_id: itemId,
+        slug: `master-${i}`,
+        name: `Master ${i}`,
+        entity_type: 'product',
+        category_id: catId,
+        thumbnail: null,
+        average_rating: 4.2,
+        user_rating_weighted: 4.2,
+        authentic_review_count: i,
+        total_reviews: i,
+        min_price: i * 2000,
+      });
+    }
+
+    const { client, traces } = createPostgrestCappedClient({
+      tables: {
+        items,
+        master_products: masterProducts,
+        categories,
+      },
+    });
+
+    const result = await fetchEnrichedItemMetaMap(client, itemIds, masterIds);
+    assert.equal(result.degraded, false);
+    assert.equal(result.byItemId.size, 250);
+    assert.equal(result.byMasterId.size, 250);
+    assert.equal(result.byItemId.get(itemIds[0]!)?.category_slug, 'cat-1');
+    assert.equal(result.byItemId.get(itemIds[249]!)?.category_slug, 'cat-250');
+    assert.equal(result.byMasterId.get(masterIds[0]!)?.category_slug, 'cat-1');
+    assert.equal(
+      result.byMasterId.get(masterIds[249]!)?.category_slug,
+      'cat-250'
+    );
+
+    const itemTraces = traces.filter((t) => t.table === 'items');
+    const masterTraces = traces.filter((t) => t.table === 'master_products');
+    const catTraces = traces.filter((t) => t.table === 'categories');
+    assert.equal(itemTraces.length, 3);
+    assert.equal(masterTraces.length, 3);
+    assert.equal(catTraces.length, 3);
+
+    for (const t of [...itemTraces, ...masterTraces, ...catTraces]) {
+      const idFilter = t.inFilters.find((f) => f.col === 'id');
+      assert.ok(idFilter, `expected .in('id', ...) on ${t.table}`);
+      assert.ok(
+        idFilter.vals.length <= 100,
+        `${t.table} .in('id') size ${idFilter.vals.length} must be <= 100`
+      );
+    }
+
+    // Fail-open degradation when a middle chunk fails: remaining chunks still enrich
+    const partialFailMock = createPostgrestCappedClient({
+      tables: {
+        items,
+        master_products: masterProducts,
+        categories,
+      },
+      onTableCall(table, callNum) {
+        if (table === 'items' && callNum === 2) {
+          return { error: { code: '57014', message: 'chunk 2 timeout' } };
+        }
+      },
+    });
+    const partialRes = await fetchEnrichedItemMetaMap(
+      partialFailMock.client,
+      itemIds,
+      []
+    );
+    assert.equal(partialRes.degraded, true);
+    assert.equal(partialRes.byItemId.size, 150);
+    assert.equal(partialRes.byItemId.has(itemIds[0]!), true);
+    assert.equal(partialRes.byItemId.has(itemIds[100]!), false);
+    assert.equal(partialRes.byItemId.has(itemIds[249]!), true);
+  });
+
+  it('getPublicBusinessOrganizationRatingResult chunks enrichment .in() calls at <= 100 for 200 org listings', async () => {
+    const orgListings: Array<Record<string, unknown>> = [];
+    const items: Array<Record<string, unknown>> = [];
+    const categories: Array<Record<string, unknown>> = [];
+
+    for (let i = 1; i <= 200; i += 1) {
+      const itemId = makeUuid('84000001', i);
+      const catId = makeUuid('85000001', i);
+      categories.push({ id: catId, slug: `org-cat-${i}` });
+      items.push({
+        id: itemId,
+        slug: `org-item-${i}`,
+        name: `Org Item ${i}`,
+        entity_type: 'organization',
+        category_id: catId,
+        thumbnail: null,
+        average_rating: 4.6,
+        user_rating_weighted: 4.6,
+        authentic_review_count: 10,
+        total_reviews: 10,
+        min_price: null,
+      });
+      orgListings.push({
+        id: makeUuid('86000001', i),
+        business_id: BIZ_A_ID,
+        item_id: itemId,
+        master_product_id: null,
+        merchant_id: null,
+        listing_kind: 'organization',
+        relationship_role: 'owner',
+        title: `Org Listing ${i}`,
+        category_slug: null,
+        summary: null,
+        website_url: 'https://org-chunked.vn',
+        address: null,
+        province: null,
+        price_vnd: null,
+        created_at: `2026-12-20T00:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}.000Z`,
+        status: 'approved',
+      });
+    }
+
+    const { client, traces } = createPostgrestCappedClient({
+      tables: {
+        business_listings: orgListings,
+        items,
+        categories,
+      },
+    });
+    setBusinessesTestOverrides({ readClient: client });
+
+    const ratingRes = await getPublicBusinessOrganizationRatingResult({
+      id: BIZ_A_ID,
+      slug: 'org-chunked',
+      name: 'Org Chunked',
+      legal_name: 'Org Chunked JSC',
+    });
+    assert.equal(ratingRes.degraded, false);
+
+    const enrichmentTraces = traces.filter(
+      (t) =>
+        t.table === 'items' ||
+        t.table === 'master_products' ||
+        t.table === 'categories'
+    );
+    assert.ok(enrichmentTraces.length >= 4);
+    for (const t of enrichmentTraces) {
+      for (const f of t.inFilters) {
+        assert.ok(
+          f.vals.length <= 100,
+          `${t.table}.${f.col} .in() received ${f.vals.length} IDs (must be <= 100)`
+        );
+      }
+    }
+  });
+
+  it('getOwnerBusinessWorkspace chunks businesses & business_listings at <= 100 IDs for 250 businesses, preserves global created_at DESC and keyset pagination', async () => {
+    const members: Array<Record<string, unknown>> = [];
+    const businesses: Array<Record<string, unknown>> = [];
+    const listings: Array<Record<string, unknown>> = [];
+
+    for (let i = 1; i <= 250; i += 1) {
+      const bizId = makeUuid('91000001', i);
+      members.push({
+        business_id: bizId,
+        user_id: USER_ID,
+        role: i === 250 ? 'owner' : 'admin',
+        status: 'active',
+      });
+      // Give higher-index businesses newer created_at so chunk 3 contains the newest business
+      const createdAt = new Date(
+        Date.UTC(2026, 0, 1, 0, 0, 0) + i * 60_000
+      ).toISOString();
+      businesses.push({
+        ...makeVerifiedBusinessRow(bizId, `biz-${i}`, `Business ${i}`),
+        created_at: createdAt,
+      });
+      listings.push({
+        id: makeUuid('92000001', i),
+        business_id: bizId,
+        item_id: null,
+        title: `Listing for Biz ${i}`,
+        status: i % 2 === 0 ? 'approved' : 'draft',
+      });
+    }
+
+    // Add 1,050 extra listings to business #1 (chunk 1) to exercise keyset pagination within a chunk
+    for (let j = 1; j <= 1_050; j += 1) {
+      listings.push({
+        id: makeUuid('92000002', j),
+        business_id: makeUuid('91000001', 1),
+        item_id: null,
+        title: `Biz 1 Extra Listing ${j}`,
+        status: 'approved',
+      });
+    }
+
+    // Shared item linked by higher UUID in chunk 1 (biz #1) and lower UUID in chunk 3 (biz #250)
+    const sharedItemId = makeUuid('93000001', 1);
+    const lowUuidListing = makeUuid('00000001', 1);
+    const highUuidListing = makeUuid('ffffffff', 1);
+    listings.push(
+      {
+        id: highUuidListing,
+        business_id: makeUuid('91000001', 1),
+        item_id: sharedItemId,
+        title: 'Chunk 1 Higher UUID Listing',
+        status: 'approved',
+      },
+      {
+        id: lowUuidListing,
+        business_id: makeUuid('91000001', 250),
+        item_id: sharedItemId,
+        title: 'Chunk 3 Lower UUID Listing',
+        status: 'approved',
+      }
+    );
+
+    const { client, traces } = createPostgrestCappedClient({
+      tables: {
+        business_members: members,
+        businesses,
+        business_listings: listings,
+        business_claims: [],
+        items: [],
+        reviews: [
+          {
+            id: REVIEW_ID,
+            item_id: sharedItemId,
+            author_name: 'Buyer',
+            rating_star: 5,
+            comment: 'Great store',
+            seller_reply: null,
+            seller_reply_at: null,
+            created_at: '2026-12-25T09:00:00.000Z',
+          },
+        ],
+      },
+    });
+
+    const res = await getOwnerBusinessWorkspace(client, USER_ID);
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+
+    assert.equal(res.businesses.length, 250);
+    // Global created_at DESC across chunks: biz #250 must be first, biz #1 must be last
+    assert.equal(res.businesses[0]?.id, makeUuid('91000001', 250));
+    assert.equal(res.businesses[249]?.id, makeUuid('91000001', 1));
+
+    const bizById = new Map(res.businesses.map((b) => [b.id, b]));
+    // Biz #1: 1 draft + 1,050 approved + 1 approved shared = 1,052 total, 1,051 approved
+    assert.equal(
+      bizById.get(makeUuid('91000001', 1))?.listing_counts.total,
+      1_052
+    );
+    assert.equal(
+      bizById.get(makeUuid('91000001', 1))?.listing_counts.approved,
+      1_051
+    );
+    // Biz #250: 1 approved + 1 approved shared = 2 approved
+    assert.equal(
+      bizById.get(makeUuid('91000001', 250))?.listing_counts.approved,
+      2
+    );
+
+    // Deterministic lowest-UUID listing wins across chunks for sharedItemId
+    assert.equal(res.reviews.length, 1);
+    assert.equal(res.reviews[0]?.business_id, makeUuid('91000001', 250));
+    assert.equal(res.reviews[0]?.listing_id, lowUuidListing);
+
+    const bizTraces = traces.filter((t) => t.table === 'businesses');
+    const listingTraces = traces.filter((t) => t.table === 'business_listings');
+    assert.equal(bizTraces.length, 3);
+    // Chunk 1 needs 2 pages (1,050+ listings), chunk 2 needs 1 page, chunk 3 needs 1 page = 4 calls
+    assert.equal(listingTraces.length, 4);
+
+    for (const t of [...bizTraces, ...listingTraces]) {
+      for (const f of t.inFilters) {
+        assert.ok(
+          f.vals.length <= 100,
+          `${t.table}.${f.col} .in() received ${f.vals.length} IDs (must be <= 100)`
+        );
+      }
+    }
+  });
+
+  it('getOwnerBusinessWorkspace paginates >1,000 business_members with keyset pagination and enforces fail-closed caps/errors', async () => {
+    const members: Array<Record<string, unknown>> = [];
+    const businesses: Array<Record<string, unknown>> = [];
+    for (let i = 1; i <= 1_050; i += 1) {
+      const bizId = makeUuid('94000001', i);
+      members.push({
+        business_id: bizId,
+        user_id: USER_ID,
+        role: 'owner',
+        status: 'active',
+      });
+      businesses.push(makeVerifiedBusinessRow(bizId, `m-${i}`, `Member ${i}`));
+    }
+
+    const { client, traces } = createPostgrestCappedClient({
+      tables: {
+        business_members: members,
+        businesses,
+        business_listings: [],
+        business_claims: [],
+      },
+    });
+
+    const res = await getOwnerBusinessWorkspace(client, USER_ID);
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.businesses.length, 1_050);
+    }
+
+    const memberTraces = traces.filter((t) => t.table === 'business_members');
+    assert.equal(
+      memberTraces.length,
+      2,
+      '1,050 members must paginate in 2 pages'
+    );
+    assert.deepEqual(memberTraces[0]?.orders, [
+      { col: 'business_id', ascending: true },
+    ]);
+    assert.equal(memberTraces[1]?.gtFilters[0]?.col, 'business_id');
+    assert.equal(
+      memberTraces[1]?.gtFilters[0]?.val,
+      makeUuid('94000001', 1_000)
+    );
+
+    const bizTraces = traces.filter((t) => t.table === 'businesses');
+    const listingTraces = traces.filter((t) => t.table === 'business_listings');
+    assert.equal(bizTraces.length, 11);
+    assert.equal(listingTraces.length, 11);
+    for (const t of [...bizTraces, ...listingTraces]) {
+      for (const f of t.inFilters) {
+        assert.ok(f.vals.length <= 100);
+      }
+    }
+
+    // Fail-closed when business_members hits pagination cap
+    const truncatedMembersMock = createPostgrestCappedClient({
+      tables: { business_members: [] },
+      infiniteFullMemberPages: true,
+    });
+    const truncatedRes = await getOwnerBusinessWorkspace(
+      truncatedMembersMock.client,
+      USER_ID
+    );
+    assert.equal(truncatedRes.ok, false);
+    if (!truncatedRes.ok) {
+      assert.equal(truncatedRes.status, 503);
+      assert.equal(truncatedRes.code, 'WORKSPACE_MEMBERSHIPS_TRUNCATED');
+    }
+
+    // Fail-closed when business_members keyset cursor stalls
+    const stalledMembersMock = createPostgrestCappedClient({
+      tables: { business_members: [] },
+      stalledMemberPages: true,
+    });
+    const stalledRes = await getOwnerBusinessWorkspace(
+      stalledMembersMock.client,
+      USER_ID
+    );
+    assert.equal(stalledRes.ok, false);
+    if (!stalledRes.ok) {
+      assert.equal(stalledRes.status, 500);
+      assert.equal(stalledRes.code, 'WORKSPACE_QUERY_FAILED');
+    }
+    assert.equal(
+      stalledMembersMock.traces.filter((t) => t.table === 'business_members')
+        .length,
+      2
+    );
+
+    // Fail-closed when a mid-chunk businesses query fails
+    const bizChunkErrMock = createPostgrestCappedClient({
+      tables: {
+        business_members: members.slice(0, 220),
+        businesses: businesses.slice(0, 220),
+        business_listings: [],
+      },
+      onTableCall(table, callNum) {
+        if (table === 'businesses' && callNum === 2) {
+          return {
+            error: { code: '57014', message: 'businesses chunk 2 timeout' },
+          };
+        }
+      },
+    });
+    const bizErrRes = await getOwnerBusinessWorkspace(
+      bizChunkErrMock.client,
+      USER_ID
+    );
+    assert.equal(bizErrRes.ok, false);
+    if (!bizErrRes.ok) {
+      assert.equal(bizErrRes.status, 500);
+      assert.equal(bizErrRes.code, 'BUSINESS_QUERY_FAILED');
+    }
+  });
+
+  it('listAdminBusinessListings chunks businesses .in() at <= 100 IDs and fails closed on businesses query errors', async () => {
+    const businesses: Array<Record<string, unknown>> = [];
+    const listings: Array<Record<string, unknown>> = [];
+
+    for (let i = 1; i <= 220; i += 1) {
+      const bizId = makeUuid('95000001', i);
+      businesses.push({
+        id: bizId,
+        name: `Admin Biz ${i}`,
+        primary_domain: `admin-biz-${i}.vn`,
+      });
+      listings.push({
+        id: makeUuid('96000001', i),
+        business_id: bizId,
+        item_id: null,
+        master_product_id: null,
+        merchant_id: null,
+        claim_id: null,
+        listing_kind: 'product',
+        relationship_role: 'owner',
+        title: `Admin Listing ${i}`,
+        category_slug: 'smartphones',
+        summary: null,
+        website_url: null,
+        address: null,
+        province: null,
+        price_vnd: 1_000_000,
+        status: 'pending_review',
+        moderation_note: null,
+        reviewed_by: null,
+        reviewed_at: null,
+        created_by: USER_ID,
+        created_at: '2026-12-20T00:00:00.000Z',
+        updated_at: '2026-12-20T00:00:00.000Z',
+      });
+    }
+
+    // 1. >200 distinct business_ids must chunk businesses .in('id') at <= 100 and merge all metadata
+    const chunkedMock = createPostgrestCappedClient({
+      tables: {
+        businesses,
+        business_listings: listings,
+      },
+      ignoreListingsLimit: true,
+    });
+    const okRes = await listAdminBusinessListings(chunkedMock.client, {
+      limit: 100,
+    });
+    assert.equal(okRes.ok, true);
+    if (okRes.ok) {
+      assert.equal(okRes.listings.length, 220);
+      assert.equal(okRes.listings[0]?.business_name, 'Admin Biz 1');
+      assert.equal(okRes.listings[0]?.business_domain, 'admin-biz-1.vn');
+      assert.equal(okRes.listings[219]?.business_name, 'Admin Biz 220');
+      assert.equal(okRes.listings[219]?.business_domain, 'admin-biz-220.vn');
+    }
+
+    const bizTraces = chunkedMock.traces.filter(
+      (t) => t.table === 'businesses'
+    );
+    assert.equal(bizTraces.length, 3);
+    assert.deepEqual(
+      bizTraces.map((t) => t.inFilters[0]?.vals.length),
+      [100, 100, 20]
+    );
+
+    // 2. Generic DB error on businesses chunk 2 fails closed with 500 instead of null metadata
+    const dbErrMock = createPostgrestCappedClient({
+      tables: {
+        businesses,
+        business_listings: listings,
+      },
+      ignoreListingsLimit: true,
+      onTableCall(table, callNum) {
+        if (table === 'businesses' && callNum === 2) {
+          return {
+            error: { code: '57014', message: 'businesses lookup timeout' },
+          };
+        }
+      },
+    });
+    const errRes = await listAdminBusinessListings(dbErrMock.client, {
+      limit: 100,
+    });
+    assert.equal(errRes.ok, false);
+    if (!errRes.ok) {
+      assert.equal(errRes.status, 500);
+      assert.equal(errRes.code, 'ADMIN_LISTINGS_QUERY_FAILED');
+    }
+
+    // 3. Schema unavailable error on businesses lookup fails closed with 503 schema_unavailable
+    const schemaErrMock = createPostgrestCappedClient({
+      tables: {
+        businesses,
+        business_listings: listings.slice(0, 5),
+      },
+      onTableCall(table) {
+        if (table === 'businesses') {
+          return {
+            error: {
+              code: '42P01',
+              message: 'relation rate.businesses does not exist',
+            },
+          };
+        }
+      },
+    });
+    const schemaRes = await listAdminBusinessListings(schemaErrMock.client, {
+      limit: 5,
+    });
+    assert.equal(schemaRes.ok, false);
+    if (!schemaRes.ok) {
+      assert.equal(schemaRes.status, 503);
+      assert.equal(schemaRes.code, 'schema_unavailable');
+    }
   });
 });
