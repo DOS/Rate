@@ -620,38 +620,79 @@ function normalizeSlugEntries(raw: unknown): Array<[string, string]> {
   return Array.from(out.entries());
 }
 
-/** Runs `read` under the Item model; null when unavailable or failed. */
-export async function whenItemModel<T>(
+export interface WhenItemModelResult<T> {
+  readonly value: T | null;
+  /** True when the Item model tables are available (not pre-rollout missing schema). */
+  readonly itemModelActive: boolean;
+  /**
+   * True when a transient DB/network/runtime error caused the Item read to fail
+   * (as opposed to genuine Item-model schema unavailability).
+   */
+  readonly degraded: boolean;
+}
+
+/**
+ * Status-bearing companion to `whenItemModel` that separates genuine
+ * Item-model schema unavailability (`itemModelActive: false, degraded: false`)
+ * from transient runtime DB outages (`itemModelActive: true, degraded: true`)
+ * so ISR routes can fail closed instead of caching degraded fallbacks.
+ */
+export async function whenItemModelResult<T>(
   what: string,
   read: () => Promise<T>
-): Promise<T | null> {
+): Promise<WhenItemModelResult<T>> {
   const safeWhat = readNonEmptyString(what) ?? 'item model';
   if (typeof read !== 'function') {
     log.error('item read failed, showing variants', {
       what: safeWhat,
       message: 'read callback must be a function',
     });
-    return null;
+    return {
+      value: null,
+      itemModelActive: true,
+      degraded: true,
+    };
   }
   try {
-    return await read();
+    return {
+      value: await read(),
+      itemModelActive: true,
+      degraded: false,
+    };
   } catch (err) {
-    // Any failed Item read shows the variant pages, which still work: a
-    // listing, facet or stats outage must not follow from the Item layer.
+    // Any failed Item read shows the variant pages for non-ISR callers, while
+    // surfacing `degraded: true` so ISR routes refuse to cache degraded output.
     const message = formatErrorMessage(err);
-    if (isItemModelUnavailableError(err)) {
+    if (isItemSchemaUnavailableError(err)) {
       log.warn('item model unavailable, showing variants', {
         what: safeWhat,
         message,
       });
-    } else {
-      log.error('item read failed, showing variants', {
-        what: safeWhat,
-        message,
-      });
+      return {
+        value: null,
+        itemModelActive: false,
+        degraded: false,
+      };
     }
-    return null;
+    log.error('item read failed, showing variants', {
+      what: safeWhat,
+      message,
+    });
+    return {
+      value: null,
+      itemModelActive: true,
+      degraded: true,
+    };
   }
+}
+
+/** Runs `read` under the Item model; null when unavailable or failed. */
+export async function whenItemModel<T>(
+  what: string,
+  read: () => Promise<T>
+): Promise<T | null> {
+  const { value } = await whenItemModelResult(what, read);
+  return value;
 }
 
 // Request-scoped deduplication keyed on the canonical sorted master-id list
