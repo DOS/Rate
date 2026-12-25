@@ -210,14 +210,15 @@ async function runPart08() {
       path.join(repoRoot, 'apps/web/src/lib/rate-api.ts'),
       'utf8'
     );
-    // List, profile and offer fallback selects; anon can read both columns.
+    // List and profile selects; anon can read both columns (offer reads now
+    // fail closed on v_products_with_merchant_trust for DOSafe provenance, #4817).
     const selects = src.match(
       /risk_score, review_risk_score, review_risk_breakdown, metadata/g
     );
     assert.equal(
       selects?.length,
-      3,
-      'merchant list, profile and offer fallback select the persisted review risk (#684)'
+      2,
+      'merchant list and profile select the persisted review risk (#684, #4817)'
     );
     // The column defaults to 0 / {}: a bare 0 there must not hide a
     // metadata-only score, and a scored column wins.

@@ -1210,10 +1210,64 @@ function renderPanelContent(
     trust_score: number | null;
     risk_score: number | null;
     dosafe_risk_score: number | null;
+    pricing_risk_score: number | null;
+    pricing_risk_reason: string | null;
     review_risk_score: number | null;
     bait_price_warning: boolean;
     community_bait_reporters_90d: number;
   }
+  const formatExtensionPricingReason = (
+    rawPricing: unknown,
+    score: number | null
+  ): string | null => {
+    if (!isPlainRecord(rawPricing) || score === null) return null;
+    const pctText = (val: unknown): string | null => {
+      const n = safeBoundedNumber(val, 0, 100);
+      if (n === null || n <= 0) return null;
+      return Number.isInteger(n) ? `${n}%` : `${n.toFixed(1)}%`;
+    };
+    const fakePct = pctText(safeGetOwn(rawPricing, 'fake_sale_ratio_pct'));
+    const baitPct = pctText(safeGetOwn(rawPricing, 'bait_price_ratio_pct'));
+    const oosPct = pctText(safeGetOwn(rawPricing, 'seo_bait_oos_ratio_pct'));
+    const labelFor = (code: string): string | null => {
+      if (code === 'ELEVATED_FAKE_SALE_RATIO') {
+        return fakePct
+          ? t('pricingReasonFakeSalePct', [fakePct])
+          : t('pricingReasonFakeSale');
+      }
+      if (code === 'HIGH_BAIT_PRICE_LISTING_RATIO') {
+        return baitPct
+          ? t('pricingReasonBaitListingPct', [baitPct])
+          : t('pricingReasonBaitListing');
+      }
+      if (code === 'SEO_BAIT_OUT_OF_STOCK_PATTERN') {
+        return oosPct
+          ? t('pricingReasonSeoBaitOosPct', [oosPct])
+          : t('pricingReasonSeoBaitOos');
+      }
+      if (code === 'LOW_STORE_RATING_PENALTY') {
+        return t('pricingReasonLowStoreRating');
+      }
+      return null;
+    };
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const rawCodes = safeGetOwn(rawPricing, 'reason_codes');
+    forEachOwnArrayItem(rawCodes, 20, (code) => {
+      if (typeof code !== 'string' || seen.has(code)) return;
+      const label = labelFor(code);
+      if (label) {
+        seen.add(code);
+        out.push(label);
+      }
+    });
+    if (out.length === 0 && score >= 20) {
+      if (fakePct) out.push(labelFor('ELEVATED_FAKE_SALE_RATIO')!);
+      if (baitPct) out.push(labelFor('HIGH_BAIT_PRICE_LISTING_RATIO')!);
+      if (oosPct) out.push(labelFor('SEO_BAIT_OUT_OF_STOCK_PATTERN')!);
+    }
+    return out.length > 0 ? out.join('; ') : null;
+  };
   let merchant: CleanMerchantProfile | null = null;
   if (isPlainRecord(rawMerchant)) {
     const cleanMerchant = Object.create(null) as CleanMerchantProfile;
@@ -1233,6 +1287,22 @@ function renderPanelContent(
       cleanMerchant,
       'dosafe_risk_score',
       safeBoundedNumber(safeGetOwn(rawMerchant, 'dosafe_risk_score'), 0, 100)
+    );
+    const rawPricingRiskObj = safeGetOwn(rawMerchant, 'pricing_risk');
+    const pricingScoreFromObj = isPlainRecord(rawPricingRiskObj)
+      ? safeBoundedNumber(safeGetOwn(rawPricingRiskObj, 'score'), 0, 100)
+      : null;
+    const resolvedPricingScore =
+      safeBoundedNumber(
+        safeGetOwn(rawMerchant, 'pricing_risk_score'),
+        0,
+        100
+      ) ?? pricingScoreFromObj;
+    setOwnProperty(cleanMerchant, 'pricing_risk_score', resolvedPricingScore);
+    setOwnProperty(
+      cleanMerchant,
+      'pricing_risk_reason',
+      formatExtensionPricingReason(rawPricingRiskObj, resolvedPricingScore)
     );
     setOwnProperty(
       cleanMerchant,
@@ -1409,6 +1479,19 @@ function renderPanelContent(
             <div class="stat-label">${escapeHtml(t('merchantRiskPair'))}</div>
             <div class="stat-val">${escapeHtml(riskScoreText(merchant.dosafe_risk_score))} / ${escapeHtml(riskScoreText(merchant.review_risk_score))}</div>
           </div>
+          ${
+            merchant.pricing_risk_score !== null
+              ? `<div class="stat-box" data-merchant-pricing-risk="true">
+            <div class="stat-label">${escapeHtml(t('merchantPricingRiskLabel'))}</div>
+            <div class="stat-val">${escapeHtml(riskScoreText(merchant.pricing_risk_score))}</div>
+            ${
+              merchant.pricing_risk_reason
+                ? `<div class="stat-sub" style="font-size:11px;color:#9ca3af;margin-top:2px;">${escapeHtml(merchant.pricing_risk_reason)}</div>`
+                : ''
+            }
+          </div>`
+              : ''
+          }
         </div>
         ${merchantBaitWarningHtml}
         ${merchantBaitFormHtml}

@@ -919,7 +919,8 @@ test('getCrossPlatformDealRadar hardens deps, DB/RPC responses, class-prototype 
               merchant_id: 'm1',
               merchant_name: 'Shop 1',
               merchant_is_official: true,
-              risk_score: 5,
+              threat_source: 'dosafe',
+              dosafe_risk_score: 5,
             });
             sparseOfferRows[3] = toNullProto({
               cluster_id: MASTER_PHONE_ID,
@@ -931,7 +932,8 @@ test('getCrossPlatformDealRadar hardens deps, DB/RPC responses, class-prototype 
               merchant_id: 'm2',
               merchant_name: 'Shop 2',
               merchant_is_official: false,
-              risk_score: 40,
+              threat_source: 'dosafe',
+              dosafe_risk_score: 40,
             });
             return { data: sparseOfferRows, error: null };
           }
@@ -1050,7 +1052,8 @@ test('getCrossPlatformDealRadar hardens deps, DB/RPC responses, class-prototype 
                   merchant_id: o.merchant.id,
                   merchant_name: o.merchant.name,
                   merchant_is_official: o.merchant.is_official,
-                  risk_score: o.merchant.risk_score,
+                  threat_source: 'dosafe',
+                  dosafe_risk_score: o.merchant.risk_score,
                 }))
               ),
               {

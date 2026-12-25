@@ -16,6 +16,10 @@ import {
   reviewRiskScoreOrNull,
 } from '@/lib/merchant-risk-tone';
 import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   formatProductDisplayTitle,
   localizedDealProductName,
 } from '@/lib/product-display-title';
@@ -3280,6 +3284,11 @@ export function renderMerchantMarkdown(
   );
 
   const dosafeKnown = knownDosafeRiskScore(profile);
+  const pricingRisk = resolveMerchantPricingRisk(profile);
+  const pricingRiskReason = formatMerchantPricingRiskSummaryText(
+    pricingRisk,
+    locale
+  );
   const reviewRisk = reviewRiskScoreOrNull(profile);
 
   const lines: string[] = [
@@ -3297,6 +3306,13 @@ export function renderMerchantMarkdown(
     `- Store Rating: ${formatMarkdownStars5(profile.rating_star, locale)}`,
     `- Followers: ${formatRatingCount(profile.follower_count ?? 0, locale)}`,
     `- DOSafe Scam Risk: ${dosafeKnown !== null ? `${Math.round(dosafeKnown)}/100` : 'Unknown'}`,
+    `- Rate Pricing Risk: ${
+      pricingRisk !== null
+        ? pricingRiskReason
+          ? `${Math.round(pricingRisk.score)}/100 (${escapeMarkdownText(pricingRiskReason, 160)})`
+          : `${Math.round(pricingRisk.score)}/100`
+        : 'Unknown'
+    }`,
     `- AI Review Risk: ${reviewRisk !== null ? `${Math.round(reviewRisk)}/100` : 'Unanalyzed'}`,
     `- Combined Trust Score: ${profile.trust_score !== null && Number.isFinite(profile.trust_score) ? `${Math.round(profile.trust_score)}/100` : 'Unknown'}`,
     '',

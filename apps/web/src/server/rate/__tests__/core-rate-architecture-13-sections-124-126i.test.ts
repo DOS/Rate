@@ -923,12 +923,22 @@ async function runPart13() {
       }).dosafe_risk_score,
       0
     );
-    // A synced merchants.risk_score without a threat_intel row is kept.
+    // Strict DOSafe provenance gate (#4817): without threat_source, a stale
+    // merchants.risk_score in the view must NOT be treated as DOSafe scam risk.
     assert.equal(
       viewMerchant({
         ...realView,
         dosafe_risk_score: 35,
         threat_risk_score: 35,
+      }).dosafe_risk_score,
+      null
+    );
+    assert.equal(
+      viewMerchant({
+        ...realView,
+        dosafe_risk_score: 35,
+        threat_risk_score: 35,
+        threat_source: 'dosafe',
       }).dosafe_risk_score,
       35
     );
@@ -965,19 +975,27 @@ async function runPart13() {
         merchants,
       } as never).merchant;
     assert.equal(rawMerchant({ id: 'm' }).dosafe_risk_score, null);
-    // merchants.risk_score defaults to 0: a bare 0 is no DOSafe score.
+    // Strict DOSafe provenance gate (#4817): bare merchants.risk_score and
+    // metadata.dosafe_risk_score without threat_source never become DOSafe risk.
     assert.equal(
       rawMerchant({ id: 'm', risk_score: 0 }).dosafe_risk_score,
       null
     );
     assert.equal(
       rawMerchant({ id: 'm', risk_score: 12 }).dosafe_risk_score,
-      12
+      null
     );
-    // Column beats metadata, metadata beats risk_score.
+    assert.equal(
+      rawMerchant({ id: 'm', metadata: { dosafe_risk_score: 7 } })
+        .dosafe_risk_score,
+      null
+    );
+    // With verified threat_source, dosafe_risk_score beats risk_score and
+    // never falls back to metadata.dosafe_risk_score.
     assert.equal(
       rawMerchant({
         id: 'm',
+        threat_source: 'dosafe',
         dosafe_risk_score: 3,
         risk_score: 50,
         metadata: { dosafe_risk_score: 7 },
@@ -987,19 +1005,19 @@ async function runPart13() {
     assert.equal(
       rawMerchant({
         id: 'm',
+        threat_source: 'dosafe',
         risk_score: 50,
         metadata: { dosafe_risk_score: 7 },
       }).dosafe_risk_score,
-      7
+      50
     );
     assert.equal(
-      rawMerchant({ id: 'm', metadata: { dosafe_risk_score: 7 } })
-        .dosafe_risk_score,
-      7
-    );
-    assert.equal(
-      rawMerchant({ id: 'm', dosafe_risk_score: 'x', risk_score: 9 })
-        .dosafe_risk_score,
+      rawMerchant({
+        id: 'm',
+        threat_source: 'dosafe',
+        dosafe_risk_score: 'x',
+        risk_score: 9,
+      }).dosafe_risk_score,
       9
     );
     // The baseline still applies to a known seller with no stored score (#685).

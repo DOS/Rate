@@ -72,6 +72,10 @@ import {
   reviewRiskScoreOrNull,
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
+import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
 import { isOfferUnavailable } from '@/lib/product-market-stats';
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
@@ -885,6 +889,22 @@ export default async function MerchantProfilePage({
   const dosafeScore = resolveMerchantDosafeRiskScore(merchant);
   const scamTone: MerchantRiskTone | 'unknown' =
     dosafeScore == null ? 'unknown' : merchantRiskTone(dosafeScore);
+  const pricingRisk = resolveMerchantPricingRisk(merchant);
+  const pricingRiskScore = pricingRisk?.score ?? null;
+  const pricingRiskReason = formatMerchantPricingRiskSummaryText(
+    pricingRisk,
+    locale
+  );
+  const pricingTone: MerchantRiskTone | 'unknown' =
+    pricingRiskScore == null ? 'unknown' : merchantRiskTone(pricingRiskScore);
+  const pricingBadgeVariant: MerchantBadgeVariant =
+    pricingTone === 'unknown'
+      ? 's'
+      : pricingTone === 'good'
+        ? 'g'
+        : pricingTone === 'warn'
+          ? 'w'
+          : 'd';
   const reviewRiskScore = resolveMerchantReviewRiskScore(merchant);
   const reviewTone: MerchantRiskTone | 'unknown' =
     reviewRiskScore == null ? 'unknown' : merchantRiskTone(reviewRiskScore);
@@ -1597,19 +1617,34 @@ export default async function MerchantProfilePage({
                     </h2>
                     <p className="text-fg-secondary!">{t('layer1Desc')}</p>
                   </div>
-                  <span
-                    data-slot="badge"
-                    data-v={scamBadgeVariant}
-                    data-testid="merchant-scam-badge"
-                    data-tone={scamTone}
-                    className={
-                      scamTone === 'bad' ? 'bg-status-bad-bg' : undefined
-                    }
-                  >
-                    {dosafeScore == null
-                      ? t('scamRiskBadgeNoData')
-                      : t('scamRiskBadge', { score: dosafeScore })}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-[8px]">
+                    <span
+                      data-slot="badge"
+                      data-v={scamBadgeVariant}
+                      data-testid="merchant-scam-badge"
+                      data-tone={scamTone}
+                      className={
+                        scamTone === 'bad' ? 'bg-status-bad-bg' : undefined
+                      }
+                    >
+                      {dosafeScore == null
+                        ? t('scamRiskBadgeNoData')
+                        : t('scamRiskBadge', { score: dosafeScore })}
+                    </span>
+                    {pricingRiskScore != null && (
+                      <span
+                        data-slot="badge"
+                        data-v={pricingBadgeVariant}
+                        data-testid="merchant-pricing-badge"
+                        data-tone={pricingTone}
+                        className={
+                          pricingTone === 'bad' ? 'bg-status-bad-bg' : undefined
+                        }
+                      >
+                        {t('pricingRiskBadge', { score: pricingRiskScore })}
+                      </span>
+                    )}
+                  </div>
                 </header>
 
                 <dl className={styles.infoGrid}>
@@ -1636,6 +1671,27 @@ export default async function MerchantProfilePage({
                             : t('scamStatusAlert')}
                     </dd>
                   </div>
+                  {pricingRiskScore != null && (
+                    <div>
+                      <dt>{t('pricingStatusLabel')}</dt>
+                      <dd
+                        className={
+                          pricingTone === 'good'
+                            ? 'text-ink-success'
+                            : pricingTone === 'warn'
+                              ? 'text-ink-warning'
+                              : 'text-ink-danger'
+                        }
+                        data-testid="merchant-pricing-status"
+                      >
+                        {pricingRiskReason
+                          ? `${pricingRiskScore}/100 - ${pricingRiskReason}`
+                          : pricingTone === 'good'
+                            ? `${pricingRiskScore}/100 - ${t('pricingStatusClean')}`
+                            : `${pricingRiskScore}/100`}
+                      </dd>
+                    </div>
+                  )}
                   <div>
                     <dt>{t('entityVerificationLabel')}</dt>
                     <dd>
@@ -2265,6 +2321,8 @@ export default async function MerchantProfilePage({
                     trustScore={trustScore}
                     trustLevelLabel={trustLevelLabel}
                     dosafeRiskScore={dosafeScore}
+                    pricingRiskScore={pricingRiskScore}
+                    pricingRiskReason={pricingRiskReason}
                     reviewSeedingRiskScore={reviewRiskScore}
                     authenticReviews={brk.authentic_count}
                     totalReviews={brk.total_reviews}

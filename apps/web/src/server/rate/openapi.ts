@@ -2982,7 +2982,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Minimum merchant trust score (`0..100`, default `80`), mapped to `risk_score <= 100 - minTrust` (failing closed on `null` `risk_score` when `minTrust > 0`).',
+                'Minimum merchant trust score (`0..100`, default `80`), mapped to `risk_score <= 100 - minTrust` (failing closed on `null` `risk_score` when `minTrust > 0`), and when known also requiring `pricing_risk_score <= 100 - minTrust` while excluding offers with `bait_price_warning`.',
               schema: { type: 'number', default: 80 },
             },
             {
@@ -8806,6 +8806,21 @@ function buildBaseRateOpenApiSpec(
                   type: ['number', 'null'],
                   minimum: 0,
                   maximum: 100,
+                  description:
+                    'DOSafe scam risk strictly backed by verified DOSafe threat_intel provenance; null when no DOSafe threat record exists (never derived from Rate pricing heuristics, DOS/Rate#4817).',
+                },
+                pricing_risk_score: {
+                  type: ['integer', 'null'],
+                  minimum: 0,
+                  maximum: 100,
+                  description:
+                    'Rate pricing-anomaly risk score (0-100) from fake-sale and bait-price heuristics, kept strictly separate from DOSafe scam risk (DOS/Rate#4817).',
+                },
+                pricing_risk: {
+                  anyOf: [
+                    { $ref: '#/components/schemas/MerchantPricingRisk' },
+                    { type: 'null' },
+                  ],
                 },
                 review_risk_score: {
                   type: ['integer', 'null'],
@@ -8839,7 +8854,20 @@ function buildBaseRateOpenApiSpec(
               minimum: 0,
               maximum: 100,
               description:
-                'DOSafe scam risk; null for a seller with no DOSafe score (DOS/Rate#1465).',
+                'DOSafe scam risk strictly backed by verified DOSafe threat_intel provenance; null when no DOSafe threat record exists (never derived from Rate pricing heuristics, DOS/Rate#1465, #4817).',
+            },
+            pricing_risk_score: {
+              type: ['integer', 'null'],
+              minimum: 0,
+              maximum: 100,
+              description:
+                'Rate pricing-anomaly risk score (0-100) from fake-sale and bait-price heuristics, kept strictly separate from DOSafe scam risk (DOS/Rate#4817).',
+            },
+            pricing_risk: {
+              anyOf: [
+                { $ref: '#/components/schemas/MerchantPricingRisk' },
+                { type: 'null' },
+              ],
             },
             review_risk_score: {
               type: ['integer', 'null'],
@@ -8872,6 +8900,53 @@ function buildBaseRateOpenApiSpec(
               ],
             },
             updated_at: { type: ['string', 'null'], format: 'date-time' },
+          },
+        },
+        MerchantPricingRisk: {
+          type: 'object',
+          additionalProperties: false,
+          description:
+            'Rate pricing-anomaly risk detail (fake-sale ratio, bait pricing, out-of-stock SEO bait patterns), separate from DOSafe scam risk (DOS/Rate#4817).',
+          required: [
+            'score',
+            'reason_codes',
+            'fake_sale_ratio_pct',
+            'bait_price_ratio_pct',
+            'seo_bait_oos_ratio_pct',
+          ],
+          properties: {
+            score: {
+              type: 'integer',
+              minimum: 0,
+              maximum: 100,
+            },
+            reason_codes: {
+              type: 'array',
+              items: {
+                type: 'string',
+                enum: [
+                  'ELEVATED_FAKE_SALE_RATIO',
+                  'HIGH_BAIT_PRICE_LISTING_RATIO',
+                  'SEO_BAIT_OUT_OF_STOCK_PATTERN',
+                  'LOW_STORE_RATING_PENALTY',
+                ],
+              },
+            },
+            fake_sale_ratio_pct: {
+              type: ['number', 'null'],
+              minimum: 0,
+              maximum: 100,
+            },
+            bait_price_ratio_pct: {
+              type: ['number', 'null'],
+              minimum: 0,
+              maximum: 100,
+            },
+            seo_bait_oos_ratio_pct: {
+              type: ['number', 'null'],
+              minimum: 0,
+              maximum: 100,
+            },
           },
         },
         WatchlistItem: {
@@ -9261,6 +9336,13 @@ function buildBaseRateOpenApiSpec(
             },
             cartOfferCount: { type: 'integer' },
             cartFakeDiscountCount: { type: 'integer' },
+            pricingRiskScore: {
+              type: ['integer', 'null'],
+              minimum: 0,
+              maximum: 100,
+              description:
+                'Maximum known Rate pricing anomaly risk score (0-100) observed for this merchant in the combo cart; null when unavailable.',
+            },
             verifiedSafe: { type: 'boolean' },
             badgeCode: {
               type: ['string', 'null'],

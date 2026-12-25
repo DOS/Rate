@@ -890,7 +890,7 @@ export const getCachedCategoryDirectoryFacets = cache(
 const _getCachedMasterProductOffersByKey = cache((cleanId: string) =>
   withRateDataCache(
     _getMasterProductOffers,
-    ['rate-master-product-offers', cleanId],
+    ['rate-master-product-offers-v2', cleanId],
     {
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.OFFERS, RATE_CACHE_TAGS.DEALS],
@@ -1321,7 +1321,7 @@ const _fetchMerchantsListDataCache = withRateDataCache(
     }
     return merchants;
   },
-  ['rate-merchants-list'],
+  ['rate-merchants-list-v2'],
   {
     revalidate: 3600,
     tags: [RATE_CACHE_TAGS.MERCHANTS],
@@ -1410,7 +1410,7 @@ export async function getCachedMerchantsList(
 const _getCachedMerchantProfileBaseByKey = (cleanId: string) =>
   withRateDataCache(
     _getMerchantProfileBase,
-    ['rate-merchant-profile-base', cleanId],
+    ['rate-merchant-profile-base-v2', cleanId],
     {
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],

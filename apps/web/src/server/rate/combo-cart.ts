@@ -39,9 +39,11 @@ import {
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   resolveListingPriceCurrency,
+  resolveMerchantPricingRisk,
   reviewRiskScoreOrNull,
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-core';
+import { extractMerchantBaitSignal } from '@/lib/merchant-bait-signals';
 import { radarExportFields } from '@/lib/deal-radar';
 import {
   buildLocalizedDisplayNames,
@@ -1085,16 +1087,29 @@ function normalizeOfferMerchantRecord(
   if (typeof rawDosafeKnown === 'boolean') {
     setSafeOwnProperty(out, 'dosafe_risk_known', rawDosafeKnown);
   }
+  const pricingRisk = resolveMerchantPricingRisk(rawMerchant);
+  setSafeOwnProperty(out, 'pricing_risk_score', pricingRisk?.score ?? null);
+  setSafeOwnProperty(out, 'pricing_risk', pricingRisk);
   setSafeOwnProperty(
     out,
     'review_risk_score',
     readFiniteNumberOrNull(ownProp(rawMerchant, 'review_risk_score'))
   );
+  const rawBreakdownForMerchant = ownProp(rawMerchant, 'review_risk_breakdown');
   setSafeOwnProperty(
     out,
     'review_risk_breakdown',
-    copySafeOwnRecord(ownProp(rawMerchant, 'review_risk_breakdown'))
+    copySafeOwnRecord(rawBreakdownForMerchant)
   );
+  const hasBaitWarning =
+    ownProp(rawMerchant, 'bait_price_warning') === true ||
+    extractMerchantBaitSignal(
+      rawBreakdownForMerchant,
+      ownProp(rawMerchant, 'metadata')
+    ).hasAnyBaitWarning;
+  if (hasBaitWarning) {
+    setSafeOwnProperty(out, 'bait_price_warning', true);
+  }
   return out as unknown as MerchantOffer['merchant'];
 }
 
@@ -1314,6 +1329,8 @@ interface AggregatedMerchantAudit {
   platform: string;
   isOfficial: boolean;
   dosafeRiskScore: number | null;
+  pricingRiskScore: number | null;
+  hasBaitWarning: boolean;
   reviewRiskScore: number | null;
   reviewRiskBreakdown: { total_reviews?: unknown } | null;
   riskScore: number | null;
@@ -1360,13 +1377,18 @@ function accumulateMerchantSignals(
     const isOfficial = merchant
       ? ownProp(merchant, 'is_official') === true
       : false;
+    const rawDosafeKnown = merchant
+      ? ownProp(merchant, 'dosafe_risk_known')
+      : undefined;
     const rawDosafe = merchant
       ? ownProp(merchant, 'dosafe_risk_score')
       : undefined;
     const dosafe =
-      typeof rawDosafe === 'number' && Number.isFinite(rawDosafe)
-        ? normalizeFiniteNumber(rawDosafe)
-        : null;
+      rawDosafeKnown === false
+        ? null
+        : typeof rawDosafe === 'number' && Number.isFinite(rawDosafe)
+          ? normalizeFiniteNumber(rawDosafe)
+          : null;
     const rawBreakdown = merchant
       ? ownProp(merchant, 'review_risk_breakdown')
       : undefined;
@@ -1394,6 +1416,14 @@ function accumulateMerchantSignals(
       typeof rawRisk === 'number' && Number.isFinite(rawRisk)
         ? normalizeFiniteNumber(rawRisk)
         : null;
+    const pricingRiskScore = merchant
+      ? (resolveMerchantPricingRisk(merchant)?.score ?? null)
+      : null;
+    const hasBaitWarning = merchant
+      ? ownProp(merchant, 'bait_price_warning') === true ||
+        extractMerchantBaitSignal(rawBreakdown, ownProp(merchant, 'metadata'))
+          .hasAnyBaitWarning
+      : false;
 
     let isFakeSale = false;
     if (median > 0) {
@@ -1440,6 +1470,15 @@ function accumulateMerchantSignals(
             ? dosafe
             : Math.max(prev.dosafeRiskScore, dosafe);
       }
+      if (pricingRiskScore !== null) {
+        prev.pricingRiskScore =
+          prev.pricingRiskScore === null
+            ? pricingRiskScore
+            : Math.max(prev.pricingRiskScore, pricingRiskScore);
+      }
+      if (hasBaitWarning) {
+        prev.hasBaitWarning = true;
+      }
       if (
         normalizedReview !== null &&
         (prev.reviewRiskScore === null ||
@@ -1461,6 +1500,8 @@ function accumulateMerchantSignals(
         platform: identity.platform,
         isOfficial,
         dosafeRiskScore: dosafe,
+        pricingRiskScore,
+        hasBaitWarning,
         reviewRiskScore: normalizedReview,
         reviewRiskBreakdown: normalizedReview !== null ? breakdown : null,
         riskScore: risk,
@@ -1481,6 +1522,7 @@ export interface ComboCartApiMerchantBadge extends MerchantTrustBadgeResult {
   auditScope: MerchantBadgeAuditScope;
   cartOfferCount: number;
   cartFakeDiscountCount: number;
+  pricingRiskScore?: number | null;
 }
 
 export interface ComboCartApiSelectedAllocation extends ComboCartSelectedAllocation {
@@ -1602,6 +1644,7 @@ function attachTrustBadgesToPlan(
           auditScope: 'cart_only_unverified',
           cartOfferCount: group.itemCount,
           cartFakeDiscountCount: 0,
+          pricingRiskScore: null,
         },
       };
     }),
@@ -2496,6 +2539,10 @@ export async function executeComboCartOptimization(
       dosafe_risk_score: agg.dosafeRiskScore,
       review_risk_score: agg.reviewRiskScore,
       review_risk_breakdown: agg.reviewRiskBreakdown,
+      pricing_risk_score: agg.pricingRiskScore,
+      bait_price_signal: agg.hasBaitWarning
+        ? { hasAnyBaitWarning: true }
+        : null,
       risk_score: agg.riskScore,
       is_official: agg.isOfficial,
       offerCount: merchantOfferCount,
@@ -2510,6 +2557,7 @@ export async function executeComboCartOptimization(
       auditScope,
       cartOfferCount: agg.cartOfferCount,
       cartFakeDiscountCount: agg.cartFakeDiscountCount,
+      pricingRiskScore: agg.pricingRiskScore,
       ...badge,
     };
     badgesByInternalKey.set(agg.internalKey, fullBadge);

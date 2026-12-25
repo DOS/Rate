@@ -2034,10 +2034,45 @@ async function runTests() {
     },
   });
   assert.equal(mappedFallbackOffer.price_original, null);
-  assert.equal(mappedFallbackOffer.merchant.dosafe_risk_score, 15);
+  // Strict DOSafe provenance gate (#4817): without threat_source, neither
+  // merchants.risk_score nor metadata.dosafe_risk_score becomes DOSafe risk.
+  assert.equal(mappedFallbackOffer.merchant.dosafe_risk_score, null);
   assert.equal(mappedFallbackOffer.merchant.review_risk_score, 68);
   assert.equal(mappedFallbackOffer.merchant.risk_score, 68);
   assert.ok(mappedFallbackOffer.merchant.review_risk_breakdown !== null);
+
+  const mappedVerifiedFallbackOffer = mapOfferRowToMerchantOffer({
+    id: 'off-371-verified',
+    platform: 'shopee',
+    title: 'iPhone 16 Pro Max 256GB',
+    price_current: 28_990_000,
+    price_original: 32_990_000,
+    stock: 5,
+    rating_star: 4.9,
+    rating_count: 42,
+    url: 'https://shopee.vn/product/88201679/29512841920',
+    merchants: {
+      id: 'm-371-verified',
+      name: 'Verified Threat Shop',
+      platform: 'shopee',
+      is_official: false,
+      rating_star: 4.2,
+      follower_count: 120,
+      location: 'HN',
+      threat_source: 'dosafe_registry',
+      dosafe_risk_score: 15,
+      review_risk_score: 68,
+      metadata: {
+        pricing_risk_score: 32,
+        reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+        fake_sale_ratio_pct: 53.3,
+      },
+    },
+  });
+  assert.equal(mappedVerifiedFallbackOffer.merchant.dosafe_risk_score, 15);
+  assert.equal(mappedVerifiedFallbackOffer.merchant.pricing_risk_score, 32);
+  assert.equal(mappedVerifiedFallbackOffer.merchant.review_risk_score, 68);
+  assert.equal(mappedVerifiedFallbackOffer.merchant.risk_score, 68);
 
   const mappedTrustViewOffer = mapTrustViewRowToMerchantOffer({
     id: 'off-tv-371',

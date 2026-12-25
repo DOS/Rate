@@ -120,6 +120,10 @@ import {
   merchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   formatDate,
   formatListingPrice,
   formatNumber,
@@ -963,6 +967,9 @@ export type HomeMerchantCardTranslateKey =
   | 'dosafeRiskLabel'
   | 'dosafeRiskNoData'
   | 'noScamDetected'
+  | 'pricingRiskLabel'
+  | 'pricingRiskNoData'
+  | 'pricingRiskClean'
   | 'reviewRiskLabel'
   | 'flaggedReviewsRatio'
   | 'reviewRiskNoData'
@@ -992,6 +999,21 @@ export function HomeMerchantCard({
   // No data at all: no tone and no number (DOS/Rate#1484).
   const trustDisplay = homeMerchantTrustDisplay(merchant);
   const dosafeDisplay = homeMerchantDosafeDisplay(merchant);
+  const pricingRisk = resolveMerchantPricingRisk(merchant);
+  const pricingRiskTone =
+    pricingRisk == null ? null : merchantRiskTone(pricingRisk.score);
+  const pricingRiskToneClass =
+    pricingRiskTone === 'good'
+      ? 'is-good'
+      : pricingRiskTone === 'warn'
+        ? 'is-warn'
+        : pricingRiskTone === 'bad'
+          ? 'is-bad'
+          : '';
+  const pricingRiskReason = formatMerchantPricingRiskSummaryText(
+    pricingRisk,
+    locale
+  );
   const reviewDisplay = homeMerchantReviewRiskDisplay(merchant);
   const overallTone = trustDisplay?.toneClass ?? '';
   const trustLabel =
@@ -1090,6 +1112,29 @@ export function HomeMerchantCard({
             </>
           )}
         </div>
+        {pricingRisk != null && (
+          <div>
+            <dt>{tHome('pricingRiskLabel')}</dt>
+            <dd
+              data-testid="home-merchant-pricing-score"
+              className={pricingRiskToneClass}
+            >
+              {pricingRisk.score}/100
+            </dd>
+            {pricingRiskReason ? (
+              <dd
+                className="rate-merchant-note"
+                data-testid="home-merchant-pricing-reason"
+              >
+                {pricingRiskReason}
+              </dd>
+            ) : pricingRiskTone === 'good' ? (
+              <dd className="rate-merchant-note">
+                {tHome('pricingRiskClean')}
+              </dd>
+            ) : null}
+          </div>
+        )}
         <div>
           <dt>{tHome('reviewRiskLabel')}</dt>
           {/* No analysed reviews: no number (DOS/Rate#1249). */}

@@ -93,7 +93,14 @@ function createStubFetch(): typeof fetch {
     }
 
     if (url.pathname === '/rest/v1/v_products_with_merchant_trust') {
-      return jsonResponse(200, trustOfferRows, { 'content-range': '0-0/*' });
+      const from = Number(url.searchParams.get('offset') ?? 0);
+      const total = trustOfferRows.length;
+      if (from > 0 || total === 0) {
+        return jsonResponse(200, [], { 'content-range': `*/${total}` });
+      }
+      return jsonResponse(200, trustOfferRows, {
+        'content-range': `0-${total - 1}/${total}`,
+      });
     }
 
     if (url.pathname === '/rest/v1/price_history') {

@@ -62,6 +62,10 @@ import {
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   evaluateOmnibusPriceAudit,
   formatOmnibusAuditCopy,
   resolveOmnibusReferenceAnchorMs,
@@ -1242,6 +1246,16 @@ export default function DeepInspectSsrFacade({
   const reviewSummary = result?.reviewSummary ?? null;
   const merchant = result?.merchantProfile ?? null;
   const dosafeDisplay = computeDosafeDisplay(merchant);
+  const pricingRisk = resolveMerchantPricingRisk(merchant);
+  const pricingRiskTone =
+    pricingRisk == null ? null : merchantRiskTone(pricingRisk.score);
+  const pricingRiskTailwind = pricingRiskTone
+    ? riskTailwindClasses(pricingRiskTone)
+    : null;
+  const pricingRiskReason = formatMerchantPricingRiskSummaryText(
+    pricingRisk,
+    locale
+  );
   const reviewRiskDisplay = computeReviewRiskDisplay(merchant);
   const dosafeTailwind = dosafeDisplay
     ? riskTailwindClasses(dosafeDisplay.tone)
@@ -2669,6 +2683,45 @@ export default function DeepInspectSsrFacade({
                         </div>
                       )}
                     </div>
+
+                    {pricingRisk != null && (
+                      <div
+                        className="mb-[16px]"
+                        data-testid="inspect-pricing-risk"
+                      >
+                        <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">
+                          <span className="text-fg-secondary">
+                            {t('pricingRiskLabel')}
+                          </span>
+                          <strong
+                            className={`rate-tabular ${pricingRiskTailwind?.textClass ?? ''}`}
+                          >
+                            {t(resolveRiskLevelKey(pricingRisk.score))} ·{' '}
+                            {pricingRisk.score}/100
+                          </strong>
+                        </div>
+                        <div
+                          role="progressbar"
+                          aria-label={t('pricingRiskLabel')}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={Math.round(pricingRisk.score)}
+                          className="h-[8px] w-full overflow-hidden rounded-[6px] bg-elevated"
+                        >
+                          <div
+                            className={`h-full rounded-[6px] transition-[width] duration-200 motion-reduce:transition-none ${pricingRiskTailwind?.barClass ?? ''}`}
+                            style={{
+                              width: `${Math.min(100, Math.max(4, pricingRisk.score))}%`,
+                            }}
+                          />
+                        </div>
+                        {pricingRiskReason && (
+                          <div className="mt-[4px] text-[12px] text-fg-secondary">
+                            {pricingRiskReason}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mb-[24px]">
                       <div className="mb-[4px] flex flex-wrap items-baseline justify-between gap-x-[8px] gap-y-[2px] text-[13px]">

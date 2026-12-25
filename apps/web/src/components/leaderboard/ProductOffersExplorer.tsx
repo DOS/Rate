@@ -24,7 +24,11 @@ import {
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import {
+  MAX_VALID_VND_PRICE,
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+} from '@/lib/rate-domain-shell';
 import type {
   MasterProductPriceHistorySummary,
   MerchantOffer,
@@ -1358,14 +1362,40 @@ export default function ProductOffersExplorer({
                           )}
                         </div>
                         <div className="text-fg-secondary">
-                          {/* Every label from the catalogue (DOS/Rate#1269). */}
+                          {/* Every label from the catalogue (DOS/Rate#1269, #4817). */}
                           {t('offersScamRiskLabel')}:{' '}
-                          {formatOfferRiskScore100(
-                            offer.merchant.dosafe_risk_score
-                          )}
-                          /100 | {t('offersCombinedRiskLabel')}:{' '}
-                          {formatOfferRiskScore100(offer.merchant.risk_score)}
-                          /100 | {t('offersReviewRiskLabel')}:{' '}
+                          {offer.merchant.dosafe_risk_score != null
+                            ? `${formatOfferRiskScore100(
+                                offer.merchant.dosafe_risk_score
+                              )}/100`
+                            : t('offersDosafeNoData')}
+                          {(() => {
+                            const pricingRisk = resolveMerchantPricingRisk(
+                              offer.merchant
+                            );
+                            if (pricingRisk == null) return null;
+                            const pricingReason =
+                              formatMerchantPricingRiskSummaryText(
+                                pricingRisk,
+                                locale
+                              );
+                            return (
+                              <>
+                                {' | '}
+                                {t('offersPricingRiskLabel')}:{' '}
+                                {formatOfferRiskScore100(pricingRisk.score)}
+                                /100
+                                {pricingReason ? ` (${pricingReason})` : ''}
+                              </>
+                            );
+                          })()}
+                          {' | '}
+                          {t('offersCombinedRiskLabel')}:{' '}
+                          {offer.merchant.risk_score != null
+                            ? `${formatOfferRiskScore100(offer.merchant.risk_score)}/100`
+                            : t('offersDosafeNoData')}
+                          {' | '}
+                          {t('offersReviewRiskLabel')}:{' '}
                           {/* No analysed reviews: no number (#1258). */}
                           {hasReviewRiskEvidence(
                             offer.merchant.review_risk_breakdown

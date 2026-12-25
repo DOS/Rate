@@ -42,6 +42,11 @@ import {
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
 import {
+  formatMerchantPricingRiskSummaryText,
+  resolveMerchantPricingRisk,
+  type MerchantPricingRisk,
+} from '@/lib/merchant-pricing-risk';
+import {
   evaluateMerchantTrustBadge,
   type MerchantTrustBadgeResult,
 } from '@/lib/merchant-trust-badge';
@@ -366,6 +371,7 @@ export function sanitizeMerchantDirectoryItem(
   const dosafeRiskScore = sanitizeMerchantDirectoryScore100(
     readSafeOwnProp(raw, 'dosafe_risk_score')
   );
+  const pricingRisk = resolveMerchantPricingRisk(raw);
   const reviewRiskScore = sanitizeMerchantDirectoryScore100(
     readSafeOwnProp(raw, 'review_risk_score')
   );
@@ -406,6 +412,9 @@ export function sanitizeMerchantDirectoryItem(
     follower_count: followerCount,
     location: locationText || null,
     dosafe_risk_score: dosafeRiskScore,
+    ...(pricingRisk != null
+      ? { pricing_risk_score: pricingRisk.score, pricing_risk: pricingRisk }
+      : {}),
     review_risk_score: reviewRiskScore,
     risk_score: riskScore,
     trust_score: trustScore,
@@ -417,6 +426,9 @@ export function sanitizeMerchantDirectoryItem(
   };
   if (dosafeRiskKnown !== undefined) {
     item.dosafe_risk_known = dosafeRiskKnown;
+  }
+  if (readSafeOwnProp(raw, 'bait_price_warning') === true) {
+    item.bait_price_warning = true;
   }
   const rawOfferCount = readSafeOwnProp(raw, 'offerCount');
   if (rawOfferCount !== undefined) {
@@ -869,6 +881,8 @@ export type MerchantDirectoryExplorerItem = Omit<
   review_risk_breakdown?: MerchantDirectoryReviewRiskBreakdown | null;
   updated_at?: string | null;
   dosafe_risk_score: number | null;
+  pricing_risk_score?: number | null;
+  pricing_risk?: MerchantPricingRisk | null;
   review_risk_score: number | null;
   dosafe_risk_known?: boolean;
   offerCount?: number | null;
@@ -982,6 +996,16 @@ export function evaluateMerchantDirectoryTrustBadge(
   const rawOfferCount = readSafeOwnProp(merchant, 'offerCount');
   const rawDosafeKnown = readSafeOwnProp(merchant, 'dosafe_risk_known');
   const rawBreakdown = readSafeOwnProp(merchant, 'review_risk_breakdown');
+  const rawPricingRisk = readSafeOwnProp(merchant, 'pricing_risk');
+  const pricingRiskScore =
+    sanitizeMerchantDirectoryScore100(
+      readSafeOwnProp(merchant, 'pricing_risk_score')
+    ) ??
+    (isPlainRecord(rawPricingRisk)
+      ? sanitizeMerchantDirectoryScore100(
+          readSafeOwnProp(rawPricingRisk, 'score')
+        )
+      : null);
   return evaluateMerchantTrustBadge({
     dosafe_risk_score: sanitizeMerchantDirectoryScore100(
       readSafeOwnProp(merchant, 'dosafe_risk_score')
@@ -994,6 +1018,11 @@ export function evaluateMerchantDirectoryTrustBadge(
     review_risk_breakdown: isPlainRecord(rawBreakdown)
       ? sanitizeMerchantDirectoryBreakdown(rawBreakdown)
       : undefined,
+    pricing_risk_score: pricingRiskScore,
+    bait_price_signal:
+      readSafeOwnProp(merchant, 'bait_price_warning') === true
+        ? { hasAnyBaitWarning: true }
+        : undefined,
     risk_score: sanitizeMerchantDirectoryScore100(
       readSafeOwnProp(merchant, 'risk_score')
     ),
@@ -1324,6 +1353,9 @@ export function buildMerchantsDirectoryJsonPayload(params: {
         max_price: sanitized.max_price,
         dosafe_risk_score:
           merchantDirectoryDosafeDisplay(sanitized)?.score ?? null,
+        pricing_risk_score:
+          resolveMerchantPricingRisk(sanitized)?.score ?? null,
+        pricing_risk: resolveMerchantPricingRisk(sanitized),
         // Null without analysed reviews (DOS/Rate#1258, #1821).
         review_risk_score:
           merchantDirectoryReviewRiskDisplay(sanitized)?.score ?? null,
@@ -1648,6 +1680,7 @@ export default function MerchantDirectoryExplorer({
       reviewRiskNoData: t('reviewRiskNoDataShort'),
       trustNoData: t('trustNoData'),
       riskScamLabel: t('riskScamLabel'),
+      riskPricingLabel: t('riskPricingLabel'),
       riskReviewLabel: t('riskReviewLabel'),
       priceRangeLabel: t('priceRangeLabel'),
       viewTrustProfileCta: t('viewTrustProfileCta'),
@@ -2388,6 +2421,53 @@ export default function MerchantDirectoryExplorer({
                               {labels[dosafeDisplay.statusKey]}
                             </div>
                           )}
+                          {(() => {
+                            const pricingRisk =
+                              resolveMerchantPricingRisk(merchant);
+                            if (pricingRisk == null) return null;
+                            const pricingTone = merchantRiskTone(
+                              pricingRisk.score
+                            );
+                            const pricingReason =
+                              formatMerchantPricingRiskSummaryText(
+                                pricingRisk,
+                                locale
+                              );
+                            return (
+                              <div
+                                className="mt-[6px] border-t border-border-subtle pt-[6px]"
+                                data-testid="merchant-directory-pricing-block"
+                              >
+                                <div className="flex items-center justify-between gap-[8px]">
+                                  <span className="text-[12px] font-medium text-fg-secondary">
+                                    {labels.riskPricingLabel}
+                                  </span>
+                                  <Badge
+                                    variant={
+                                      pricingTone === 'good'
+                                        ? 'success'
+                                        : pricingTone === 'warn'
+                                          ? 'warning'
+                                          : 'danger'
+                                    }
+                                    className="rate-tabular"
+                                    data-testid="merchant-directory-pricing-badge"
+                                    data-tone={pricingTone}
+                                  >
+                                    {pricingRisk.score}/100
+                                  </Badge>
+                                </div>
+                                {pricingReason && (
+                                  <div
+                                    className="mt-[2px] text-[12px] text-fg-secondary"
+                                    data-testid="merchant-directory-pricing-reason"
+                                  >
+                                    {pricingReason}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         <div className="py-[8px] first:pt-0 last:pb-0 sm:px-[12px] sm:py-0 first:sm:pl-0 last:sm:pr-0">

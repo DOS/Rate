@@ -53,9 +53,11 @@ import {
   isPlaceCategorySlug,
   isServiceCategorySlug,
   resolveListingPriceCurrency,
+  resolveMerchantPricingRisk,
 } from '../../lib/rate-domain-core';
 import { parseFiniteDecimalInput } from './api-handler';
 import { sanitizeMerchantLogoUrl } from '../../lib/merchant-logo';
+import { extractMerchantBaitSignal } from '../../lib/merchant-bait-signals';
 import {
   computeProductStandingInCategory,
   type ProductLeaderboardBadgeInfo,
@@ -433,16 +435,29 @@ function normalizeOfferMerchantRecord(
     'dosafe_risk_known',
     typeof rawDosafeKnown === 'boolean' ? rawDosafeKnown : undefined
   );
+  const pricingRisk = resolveMerchantPricingRisk(rawMerchant);
+  setSafeOwnProperty(out, 'pricing_risk_score', pricingRisk?.score ?? null);
+  setSafeOwnProperty(out, 'pricing_risk', pricingRisk);
   setSafeOwnProperty(
     out,
     'review_risk_score',
     readFiniteNumberOrNull(ownProp(rawMerchant, 'review_risk_score'))
   );
+  const rawBreakdownForMerchant = ownProp(rawMerchant, 'review_risk_breakdown');
   setSafeOwnProperty(
     out,
     'review_risk_breakdown',
-    copySafeOwnRecord(ownProp(rawMerchant, 'review_risk_breakdown'))
+    copySafeOwnRecord(rawBreakdownForMerchant)
   );
+  const hasBaitWarning =
+    ownProp(rawMerchant, 'bait_price_warning') === true ||
+    extractMerchantBaitSignal(
+      rawBreakdownForMerchant,
+      ownProp(rawMerchant, 'metadata')
+    ).hasAnyBaitWarning;
+  if (hasBaitWarning) {
+    setSafeOwnProperty(out, 'bait_price_warning', true);
+  }
   return out as unknown as MerchantOffer['merchant'];
 }
 

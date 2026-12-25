@@ -13,6 +13,7 @@ import {
 
 const VERIFIED_SAFE_MAX_DOSAFE_RISK = 15;
 const VERIFIED_SAFE_MAX_REVIEW_RISK = 20;
+const VERIFIED_SAFE_MAX_PRICING_RISK = 20;
 const VERIFIED_SAFE_MIN_TRUST_SCORE = 85;
 const MAX_BREAKDOWN_KEYS = 100;
 
@@ -36,6 +37,8 @@ type MerchantTrustBadgeReason =
   | 'dosafe_risk_too_high'
   | 'review_risk_too_high'
   | 'invalid_review_score'
+  | 'pricing_risk_too_high'
+  | 'invalid_pricing_score'
   | 'trust_score_below_threshold'
   | 'no_active_offers'
   | 'missing_fake_discount_audit'
@@ -50,6 +53,7 @@ export interface MerchantTrustBadgeInput {
     total_reviews?: unknown;
     reason_codes?: unknown;
   } | null;
+  pricing_risk_score?: number | string | null;
   bait_price_signal?: { readonly hasAnyBaitWarning?: boolean } | null;
   risk_score?: number | string | null;
   trust_score?: number | string | null;
@@ -309,6 +313,17 @@ export function evaluateMerchantTrustBadge(
   }
   if (explicitBaitWarning || breakdownBaitWarning) {
     appendItem(failedReasons, 'bait_price_pattern_detected');
+  }
+
+  const rawPricingScore = ownProp(input, 'pricing_risk_score');
+  const pricingRiskScore = toBoundedScore100(rawPricingScore);
+  if (hasExplicitScoreInput(rawPricingScore) && pricingRiskScore === null) {
+    appendItem(failedReasons, 'invalid_pricing_score');
+  } else if (
+    pricingRiskScore !== null &&
+    pricingRiskScore > VERIFIED_SAFE_MAX_PRICING_RISK
+  ) {
+    appendItem(failedReasons, 'pricing_risk_too_high');
   }
 
   const verifiedSafe = failedReasons.length === 0;

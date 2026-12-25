@@ -32,7 +32,10 @@ import {
   masterSaleState,
   saleStateLabelKey,
 } from '@/lib/sale-state';
-import { usableImageUrls } from '@/lib/rate-domain-core';
+import {
+  resolveMerchantPricingRisk,
+  usableImageUrls,
+} from '@/lib/rate-domain-core';
 import { buildLocalizedDisplayNames } from '@/lib/product-display-title';
 import { getCachedCatalogSlugResolution } from './item-route';
 import { createLogger } from '@/lib/logger';
@@ -316,6 +319,7 @@ function normalizeOfferMerchant(raw: unknown): MerchantOffer['merchant'] {
     };
   }
   const rawBreakdown = ownProp(raw, 'review_risk_breakdown');
+  const pricingRisk = resolveMerchantPricingRisk(raw);
   return {
     id: readStringOrEmpty(ownProp(raw, 'id')),
     name: readStringOrEmpty(ownProp(raw, 'name')),
@@ -325,15 +329,21 @@ function normalizeOfferMerchant(raw: unknown): MerchantOffer['merchant'] {
     follower_count: readFiniteNumberOrZero(ownProp(raw, 'follower_count')),
     location: readNullableString(ownProp(raw, 'location')),
     risk_score: readNullableFiniteNumber(ownProp(raw, 'risk_score')),
-    dosafe_risk_score: readNullableFiniteNumber(
-      ownProp(raw, 'dosafe_risk_score')
-    ),
+    dosafe_risk_score:
+      ownProp(raw, 'dosafe_risk_known') === false
+        ? null
+        : readNullableFiniteNumber(ownProp(raw, 'dosafe_risk_score')),
+    pricing_risk_score: pricingRisk?.score ?? null,
+    pricing_risk: pricingRisk,
     review_risk_score: readNullableFiniteNumber(
       ownProp(raw, 'review_risk_score')
     ),
     review_risk_breakdown: isPlainRecord(rawBreakdown)
       ? copySafeOwnRecord(rawBreakdown)
       : null,
+    ...(ownProp(raw, 'bait_price_warning') === true
+      ? { bait_price_warning: true }
+      : {}),
   };
 }
 
@@ -660,7 +670,7 @@ export function pickRenderedSize(
 const _getCachedUnknownOffers = cache((itemId: string, itemSlug: string) =>
   withRateDataCache(
     _getItemUnknownVariantOffers,
-    ['rate-item-unknown', itemId],
+    ['rate-item-unknown-v2', itemId],
     {
       revalidate: 1800,
       tags: [
