@@ -20,9 +20,15 @@ import {
 export const COMPARE_TRAY_STORAGE_KEY = 'rate_compare_tray_v1';
 export const COMPARE_TRAY_EVENT_NAME = 'rate:compare-tray-change';
 
+export const MAX_COMPARE_TRAY_ITEMS = 4;
 export const MAX_COMPARE_TRAY_STORAGE_BYTES = 65_536;
 export const MAX_COMPARE_TRAY_JSON_DEPTH = 32;
 export const MAX_COMPARE_TRAY_INSPECTED_ITEMS = 500;
+
+export interface CompareTrayPresenceEntry {
+  readonly slug: string;
+  readonly name: string;
+}
 
 const MAX_RAW_TEXT_LEN = 16_384;
 const MAX_RAW_SLUG_LEN = 4_096;
@@ -48,8 +54,11 @@ function readOwnProp(obj: Record<string, unknown>, key: string): unknown {
   }
 }
 
-function hasValidTraySlug(value: unknown): boolean {
-  if (typeof value !== 'string') return false;
+export function sanitizeTrayPresenceSlug(
+  value: unknown,
+  maxLen = MAX_SANITIZED_SLUG_LEN
+): string {
+  if (typeof value !== 'string') return '';
   const bounded =
     value.length > MAX_RAW_SLUG_LEN ? value.slice(0, MAX_RAW_SLUG_LEN) : value;
   const cleaned = sanitizeLoneSurrogates(bounded)
@@ -57,19 +66,22 @@ function hasValidTraySlug(value: unknown): boolean {
     .trim()
     .toLowerCase()
     .replace(/\s+/g, '-');
-  const sliced = sliceUtf16Safe(cleaned, MAX_SANITIZED_SLUG_LEN);
-  return sliced.length > 0 && !RESERVED_KEYS.has(sliced);
+  const sliced = sliceUtf16Safe(cleaned, maxLen);
+  return RESERVED_KEYS.has(sliced) ? '' : sliced;
 }
 
-function hasValidTrayName(value: unknown): boolean {
-  if (typeof value !== 'string') return false;
+export function sanitizeTrayPresenceName(
+  value: unknown,
+  maxLen = MAX_SANITIZED_NAME_LEN
+): string {
+  if (typeof value !== 'string') return '';
   const bounded =
     value.length > MAX_RAW_TEXT_LEN ? value.slice(0, MAX_RAW_TEXT_LEN) : value;
   const cleaned = sanitizeLoneSurrogates(bounded)
     .replace(TRAY_CONTROL_CHARS_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return sliceUtf16Safe(cleaned, MAX_SANITIZED_NAME_LEN).length > 0;
+  return sliceUtf16Safe(cleaned, maxLen);
 }
 
 function isSafeJsonDepth(raw: string, maxDepth: number): boolean {
@@ -130,12 +142,21 @@ function parseSafeJsonArray(raw: unknown): readonly unknown[] | null {
 }
 
 /**
- * Pure presence check mirroring `normalizeCompareTrayItems(parsed).length > 0`
- * without pulling category, image, or currency domain helpers.
+ * Pure lightweight parser extracting valid `{ slug, name }` compare tray
+ * entries without pulling category, image, or currency domain helpers.
  */
-export function parseCompareTrayHasItems(raw: unknown): boolean {
+export function parseCompareTrayPresenceEntries(
+  raw: unknown,
+  maxEntries = MAX_COMPARE_TRAY_ITEMS
+): readonly CompareTrayPresenceEntry[] {
+  const limit =
+    typeof maxEntries === 'number' && Number.isFinite(maxEntries)
+      ? Math.max(0, Math.floor(maxEntries))
+      : MAX_COMPARE_TRAY_ITEMS;
+  if (limit === 0) return [];
+
   const parsed = parseSafeJsonArray(raw);
-  if (!parsed) return false;
+  if (!parsed) return [];
 
   let len = 0;
   try {
@@ -145,20 +166,22 @@ export function parseCompareTrayHasItems(raw: unknown): boolean {
       !Number.isSafeInteger(rawLen) ||
       rawLen <= 0
     ) {
-      return false;
+      return [];
     }
     len = rawLen;
   } catch {
-    return false;
+    return [];
   }
 
   let keys: string[];
   try {
     keys = Object.keys(parsed);
   } catch {
-    return false;
+    return [];
   }
 
+  const entries: CompareTrayPresenceEntry[] = [];
+  const seen = new Set<string>();
   let visited = 0;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
@@ -175,15 +198,24 @@ export function parseCompareTrayHasItems(raw: unknown): boolean {
       continue;
     }
     if (!isPlainRecord(entry)) continue;
-    if (
-      hasValidTraySlug(readOwnProp(entry, 'slug')) &&
-      hasValidTrayName(readOwnProp(entry, 'name'))
-    ) {
-      return true;
-    }
+    const slug = sanitizeTrayPresenceSlug(readOwnProp(entry, 'slug'));
+    if (!slug || seen.has(slug)) continue;
+    const name = sanitizeTrayPresenceName(readOwnProp(entry, 'name'));
+    if (!name) continue;
+    seen.add(slug);
+    entries.push({ slug, name });
+    if (entries.length >= limit) break;
   }
 
-  return false;
+  return entries;
+}
+
+/**
+ * Pure presence check mirroring `normalizeCompareTrayItems(parsed).length > 0`
+ * without pulling category, image, or currency domain helpers.
+ */
+export function parseCompareTrayHasItems(raw: unknown): boolean {
+  return parseCompareTrayPresenceEntries(raw, 1).length > 0;
 }
 
 interface PresenceSnapshotCache {
@@ -343,6 +375,34 @@ export function hasCompareTrayItems(
   presenceCache.raw = normalizedRaw;
   presenceCache.hasItems = hasItems;
   return hasItems;
+}
+
+/**
+ * Returns lightweight `{ slug, name }` entries currently stored in
+ * `localStorage[rate_compare_tray_v1]` without importing domain modules.
+ */
+export function readCompareTrayPresenceEntries(
+  storage?: Pick<Storage, 'getItem'> | null
+): readonly CompareTrayPresenceEntry[] {
+  if (storage !== undefined) {
+    if (!storage || typeof storage.getItem !== 'function') return [];
+    try {
+      return parseCompareTrayPresenceEntries(
+        storage.getItem(COMPARE_TRAY_STORAGE_KEY)
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  if (typeof window === 'undefined') return [];
+  let raw: unknown;
+  try {
+    raw = window.localStorage.getItem(COMPARE_TRAY_STORAGE_KEY);
+  } catch {
+    return [];
+  }
+  return parseCompareTrayPresenceEntries(raw);
 }
 
 /**

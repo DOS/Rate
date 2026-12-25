@@ -17,6 +17,8 @@ import {
 import {
   COMPARE_TRAY_EVENT_NAME,
   COMPARE_TRAY_STORAGE_KEY,
+  MAX_COMPARE_TRAY_ITEMS,
+  sanitizeTrayPresenceSlug,
 } from './compare-tray-presence';
 
 export interface CompareTrayItem {
@@ -46,7 +48,6 @@ const RESERVED_KEYS = new Set([
 ]);
 
 const MAX_RAW_TEXT_LEN = 16_384;
-const MAX_RAW_SLUG_LEN = 4_096;
 const MAX_RAW_PRICE_LEN = 64;
 const MAX_RAW_PATH_LEN = 512;
 const MAX_THUMBNAIL_LEN = 2_048;
@@ -233,7 +234,7 @@ const CANONICAL_TRAY_CATEGORIES = new Set<CanonicalCategorySlug>([
   'schools',
 ]);
 
-export const MAX_COMPARE_ITEMS = 4;
+export const MAX_COMPARE_ITEMS = MAX_COMPARE_TRAY_ITEMS;
 
 export function sanitizeTrayText(value: unknown, maxLen = 200): string {
   if (typeof value !== 'string') return '';
@@ -247,16 +248,7 @@ export function sanitizeTrayText(value: unknown, maxLen = 200): string {
 }
 
 export function sanitizeTraySlug(value: unknown, maxLen = 160): string {
-  if (typeof value !== 'string') return '';
-  const bounded =
-    value.length > MAX_RAW_SLUG_LEN ? value.slice(0, MAX_RAW_SLUG_LEN) : value;
-  const cleaned = sanitizeLoneSurrogates(bounded)
-    .replace(TRAY_CONTROL_CHARS_RE, '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-');
-  const sliced = sliceUtf16Safe(cleaned, maxLen);
-  return RESERVED_KEYS.has(sliced) ? '' : sliced;
+  return sanitizeTrayPresenceSlug(value, maxLen);
 }
 
 export function sanitizeTrayPriceVnd(
