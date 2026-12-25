@@ -464,6 +464,7 @@ async function runEntityMatcherSuite() {
     'Điện thoại Samsung Galaxy A16 128GB tặng SIM 4G đã kích hoạt',
     // PR #4830 P2 refinements: comma-separated activation promo / inline discount and parenthetical software license notes.
     'iPhone 16 128GB - Kích hoạt tháng 12, tặng Care+',
+    'iPhone 16 128GB - Máy kích hoạt tháng 12, tặng Care+',
     'iPhone 16 128GB - Kích hoạt tháng 12 giảm 500K',
     'iPhone 16 128GB - Kích hoạt tháng 12, giảm 500K',
     'MacBook Air M1 256GB cài sẵn Office bản quyền (đã kích hoạt)',

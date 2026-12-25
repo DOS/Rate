@@ -11,6 +11,11 @@ import {
   type RateItemVariant,
 } from '@/lib/rate-api';
 import { sanitizeJsonLdOffers } from '@/lib/seo';
+import { optimizeComboCart } from '@/lib/combo-cart-optimizer';
+import {
+  resolveWatchlistMasterPriceBounds,
+  selectBestOfferFromListings,
+} from '../api-handler';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import {
   DEEP_DISCOUNT_EVIDENCE_THRESHOLD_PCT,
@@ -2568,6 +2573,53 @@ test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and 
     { id: 'merchant-tech-lab', platform_shop_id: 'merchant-tech-lab' }
   );
   assert.equal(explicitShopInspect?.id, 'o-jsonld-act');
+
+  // Watchlist best_offer and current_min_price must exclude activated listings.
+  const watchlistBest = selectBestOfferFromListings([activatedOffer, newOffer]);
+  assert.equal(watchlistBest.bestOffer?.id, 'o-jsonld-new');
+  assert.equal(watchlistBest.bestOffer?.price, 23_990_000);
+  const watchlistBounds = resolveWatchlistMasterPriceBounds(
+    { min_price: 18_000_000, max_price: 25_490_000 },
+    watchlistBest.bestOffer?.price,
+    1_000_000_000,
+    [activatedOffer, newOffer]
+  );
+  assert.equal(watchlistBounds.currentMinPrice, 23_990_000);
+  assert.equal(watchlistBounds.currentMaxPrice, 23_990_000);
+
+  // Combo-cart optimizer must not allocate an activated cheapest listing.
+  const secondItemOffer: MerchantOffer = {
+    ...makeOffer('o-combo-item2', 'hoangha', 1_200_000, null, 5),
+    title: 'Samsung Galaxy Buds3 Pro Chính Hãng',
+    merchant: {
+      ...baseNew.merchant,
+      id: 'merchant-hoangha',
+      name: 'Hoàng Hà Mobile',
+      is_official: true,
+    },
+  };
+  const comboResult = optimizeComboCart(
+    [
+      {
+        slug: 'samsung-galaxy-s25-ultra-256gb',
+        name: 'Samsung Galaxy S25 Ultra 256GB',
+        offers: [activatedOffer, newOffer],
+      },
+      {
+        slug: 'samsung-galaxy-buds3-pro',
+        name: 'Samsung Galaxy Buds3 Pro',
+        offers: [secondItemOffer],
+      },
+    ],
+    { minTrust: 0, maxStores: 2, officialOnly: false }
+  );
+  const comboPlan =
+    comboResult.multiStoreOptimal ?? comboResult.singleStoreBest;
+  const comboPhoneAlloc = comboPlan?.allocations.find(
+    (a) => a.itemSlug === 'samsung-galaxy-s25-ultra-256gb'
+  );
+  assert.equal(comboPhoneAlloc?.offerId, 'o-jsonld-new');
+  assert.equal(comboPhoneAlloc?.priceVnd, 23_990_000);
 
   const clientEstablishedRes = await getCrossPlatformDealRadar(
     { limit: 10 },

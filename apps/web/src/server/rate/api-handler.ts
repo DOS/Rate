@@ -24,7 +24,9 @@ import {
   type MasterProductFilterParams,
 } from '@/lib/rate-api';
 import {
+  freshMarketStats,
   isOfferCurrent,
+  isOfferNonNew,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
 import {
@@ -856,7 +858,8 @@ export function parseBoundedPositiveIntArrayParam(
 export function resolveWatchlistMasterPriceBounds(
   master: { min_price?: unknown; max_price?: unknown } | null | undefined,
   bestOfferPrice?: number | null,
-  maxVnd = 1_000_000_000
+  maxVnd = 1_000_000_000,
+  offers?: readonly WatchlistCandidateOffer[]
 ): { currentMinPrice: number; currentMaxPrice: number } {
   const safeMaxVnd =
     typeof maxVnd === 'number' && Number.isFinite(maxVnd) && maxVnd > 0
@@ -866,6 +869,20 @@ export function resolveWatchlistMasterPriceBounds(
   const rawMin = safeMaster
     ? parseFiniteDecimalInput(ownProp(safeMaster, 'min_price'))
     : Number.NaN;
+  const rawMax = safeMaster
+    ? parseFiniteDecimalInput(ownProp(safeMaster, 'max_price'))
+    : Number.NaN;
+  const storedMin =
+    Number.isFinite(rawMin) && rawMin > 0 && rawMin <= safeMaxVnd ? rawMin : 0;
+  const storedMax =
+    Number.isFinite(rawMax) && rawMax > 0 && rawMax <= safeMaxVnd ? rawMax : 0;
+  const effectiveStats =
+    offers && offers.length > 0
+      ? freshMarketStats(
+          { minPrice: storedMin, maxPrice: storedMax, sellerCount: 0 },
+          offers as unknown as Parameters<typeof freshMarketStats>[1]
+        )
+      : { minPrice: storedMin, maxPrice: storedMax };
   const safeBestOffer =
     typeof bestOfferPrice === 'number' &&
     Number.isFinite(bestOfferPrice) &&
@@ -874,18 +891,14 @@ export function resolveWatchlistMasterPriceBounds(
       ? bestOfferPrice
       : 0;
   const currentMinPrice =
-    Number.isFinite(rawMin) && rawMin > 0 && rawMin <= safeMaxVnd
-      ? rawMin
+    effectiveStats.minPrice > 0 && effectiveStats.minPrice <= safeMaxVnd
+      ? effectiveStats.minPrice
       : safeBestOffer;
-  const rawMax = safeMaster
-    ? parseFiniteDecimalInput(ownProp(safeMaster, 'max_price'))
-    : Number.NaN;
   const currentMaxPrice =
     currentMinPrice > 0 &&
-    Number.isFinite(rawMax) &&
-    rawMax >= currentMinPrice &&
-    rawMax <= safeMaxVnd
-      ? rawMax
+    effectiveStats.maxPrice >= currentMinPrice &&
+    effectiveStats.maxPrice <= safeMaxVnd
+      ? effectiveStats.maxPrice
       : currentMinPrice;
   return { currentMinPrice, currentMaxPrice };
 }
@@ -1011,7 +1024,7 @@ function getPlausibleInStockOffers(
   const safeOffers: SanitizedCandidateOffer[] = [];
   forEachOwnArrayItem(offers, (entry) => {
     const snap = sanitizeCandidateOfferSnapshot(entry);
-    if (!snap || !isOfferCurrent(snap)) return;
+    if (!snap || !isOfferCurrent(snap) || isOfferNonNew(snap.source)) return;
     const rawMerchant = ownProp(snap.source, 'merchant');
     const safeMerchant = isPlainRecord(rawMerchant)
       ? {

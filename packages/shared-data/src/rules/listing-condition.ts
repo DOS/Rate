@@ -77,7 +77,7 @@ const ACTIVATED_PHRASE = new RegExp(
       String.raw`k[íi]ch\s*${WARRANTY}${WORD_END}(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:rồi|sẵn)${WORD_END}))`,
       String.raw`đã\s*(?:(?:được|bị)\s*)?(?:kích\s*hoạt|actived?|activated)${WORD_END}(?!\s*noise)`,
       String.raw`đã\s*(?:(?:được|bị)\s*)?kích(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:online|sẵn)${WORD_END}))`,
-      String.raw`máy\s*k[íi]ch(?:\s*hoạt)?${WORD_END}(?!\s*(?:điện|cá|nổ|sóng|bình|pin|từ|lực|thước|ứng|thích)${WORD_END})`,
+      String.raw`máy\s*k[íi]ch(?:\s*hoạt)?${WORD_END}(?!\s*(?:hoạt${WORD_END}|(?:${WARRANTY}\s*)?(?:từ\s*)?(?:${MONTH}|(?:1[0-2]|0?[1-9])/20\d\d${WORD_END})|(?:điện|cá|nổ|sóng|bình|pin|từ|lực|thước|ứng|thích)${WORD_END}))`,
       String.raw`(?<!(?:buds|watch|band|fit)\s*(?:\d+\s*)?)active\s*online${WORD_END}`,
     ].join('|') +
     ')',

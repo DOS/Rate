@@ -64,6 +64,7 @@ function testActivatedAndNonNewListingCondition(): void {
   const newTitles = [
     'Samsung Galaxy S25 Ultra 12GB/256GB Chính Hãng',
     'iPhone 16 128GB - Kích hoạt tháng 12, tặng Care+',
+    'iPhone 16 128GB - Máy kích hoạt tháng 12, tặng Care+',
     'iPhone 16 128GB - Kích hoạt tháng 12 giảm 500K',
     'iPhone 16 128GB - Kích hoạt tháng 12, giảm 500K',
     'iPhone 16 128GB - Kích hoạt tháng 12 - Nhận quà 2 triệu',

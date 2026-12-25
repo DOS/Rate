@@ -30,6 +30,7 @@ import {
 } from '@/server/rate/agent-telemetry';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   toOfferAvailability,
 } from '@/lib/product-market-stats';
 import {
@@ -1353,6 +1354,7 @@ function accumulateMerchantSignals(
       const priceCurrent = ownProp(o, 'price_current');
       return (
         isOfferCurrent(o) &&
+        !isOfferNonNew(o) &&
         typeof priceCurrent === 'number' &&
         Number.isSafeInteger(priceCurrent) &&
         priceCurrent >= 1 &&
@@ -2337,6 +2339,7 @@ export async function executeComboCartOptimization(
     const inStockValid = publicOffers.filter(
       (o) =>
         isOfferCurrent(o) &&
+        !isOfferNonNew(o) &&
         typeof o.price_current === 'number' &&
         Number.isSafeInteger(o.price_current) &&
         o.price_current >= 1 &&
