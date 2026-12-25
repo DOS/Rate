@@ -1084,6 +1084,12 @@ interface OptionalOriginQueryResult<T> {
 interface ProductOriginProfileFetchResult {
   readonly profile: ProductOriginProfile;
   readonly cacheable: boolean;
+  readonly degraded: boolean;
+}
+
+export interface ProductOriginProfileResult {
+  readonly profile: ProductOriginProfile;
+  readonly degraded: boolean;
 }
 
 /**
@@ -1488,7 +1494,11 @@ async function fetchProductOriginProfileWithCacheability(
   clientOverride?: RateSchemaClient
 ): Promise<ProductOriginProfileFetchResult> {
   if (isOriginSchemaMissingCached() || isOriginCertsSchemaMissingCached()) {
-    return { profile: EMPTY_PRODUCT_ORIGIN_PROFILE, cacheable: false };
+    return {
+      profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+      cacheable: false,
+      degraded: false,
+    };
   }
 
   let client: RateSchemaClient;
@@ -1500,7 +1510,11 @@ async function fetchProductOriginProfileWithCacheability(
       itemId,
       error: serializeError(error),
     });
-    return { profile: EMPTY_PRODUCT_ORIGIN_PROFILE, cacheable: false };
+    return {
+      profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+      cacheable: false,
+      degraded: true,
+    };
   }
 
   try {
@@ -1566,13 +1580,21 @@ async function fetchProductOriginProfileWithCacheability(
       markOriginCertsSchemaMissing();
     }
     if (idMissing || certMissing) {
-      return { profile: EMPTY_PRODUCT_ORIGIN_PROFILE, cacheable: false };
+      return {
+        profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+        cacheable: false,
+        degraded: Boolean(idUnexpectedError || certUnexpectedError),
+      };
     }
 
     if (idUnexpectedError || certUnexpectedError) {
       // Degrade gracefully with schemaReady: false so DB outages or RLS
       // regressions stay observable instead of looking like empty product data.
-      return { profile: EMPTY_PRODUCT_ORIGIN_PROFILE, cacheable: false };
+      return {
+        profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+        cacheable: false,
+        degraded: true,
+      };
     }
 
     const identifiers = sortByProvenanceDesc(
@@ -1592,6 +1614,8 @@ async function fetchProductOriginProfileWithCacheability(
       )
     );
 
+    const cacheable =
+      attestationResult.cacheable && originProfileResult.cacheable;
     return {
       profile: {
         identifiers,
@@ -1600,44 +1624,45 @@ async function fetchProductOriginProfileWithCacheability(
         originProfile: originProfileResult.value,
         schemaReady: true,
       },
-      cacheable: attestationResult.cacheable && originProfileResult.cacheable,
+      cacheable,
+      degraded: !cacheable,
     };
   } catch (error) {
     if (isOriginSchemaMissingError(error)) {
       markOriginSchemaMissing();
-      return { profile: EMPTY_PRODUCT_ORIGIN_PROFILE, cacheable: false };
+      return {
+        profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+        cacheable: false,
+        degraded: false,
+      };
     }
     log.error('getProductOriginProfile unexpected error', {
       masterProductId: masterId,
       itemId,
       error: serializeError(error),
     });
-    return { profile: EMPTY_PRODUCT_ORIGIN_PROFILE, cacheable: false };
+    return {
+      profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+      cacheable: false,
+      degraded: true,
+    };
   }
-}
-
-async function fetchProductOriginProfile(
-  masterId: string | null,
-  itemId: string | null,
-  clientOverride?: RateSchemaClient
-): Promise<ProductOriginProfile> {
-  const { profile } = await fetchProductOriginProfileWithCacheability(
-    masterId,
-    itemId,
-    clientOverride
-  );
-  return profile;
 }
 
 export const PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC = 1800;
 
 class OriginProfileNotCacheableError extends Error {
   readonly fallback: ProductOriginProfile;
+  readonly degraded: boolean;
 
-  constructor(fallback: ProductOriginProfile = EMPTY_PRODUCT_ORIGIN_PROFILE) {
+  constructor(
+    fallback: ProductOriginProfile = EMPTY_PRODUCT_ORIGIN_PROFILE,
+    degraded = true
+  ) {
     super('Product origin profile is unavailable for cross-request caching');
     this.name = 'OriginProfileNotCacheableError';
     this.fallback = fallback;
+    this.degraded = degraded;
   }
 }
 
@@ -1645,7 +1670,7 @@ async function fetchCacheableProductOriginProfile(
   masterId: string | null,
   itemId: string | null
 ): Promise<ProductOriginProfile> {
-  const { profile, cacheable } =
+  const { profile, cacheable, degraded } =
     await fetchProductOriginProfileWithCacheability(masterId, itemId);
   if (!profile.schemaReady || !cacheable) {
     // Fail-closed: throw a sentinel error carrying the live fallback so
@@ -1653,19 +1678,19 @@ async function fetchCacheableProductOriginProfile(
     // table outages (product_origin_profiles / product_attestations),
     // unavailable clients, or 60s missing-table states for the 300s
     // cross-request revalidate window (DOS/Rate#4504, #4514).
-    throw new OriginProfileNotCacheableError(profile);
+    throw new OriginProfileNotCacheableError(profile, degraded);
   }
   return profile;
 }
 
-async function readCachedProductOriginProfile(
+async function readCachedProductOriginProfileResult(
   masterId: string | null,
   itemId: string | null,
   cacheWrapper: typeof withRateDataCache = withRateDataCache
-): Promise<ProductOriginProfile> {
+): Promise<ProductOriginProfileResult> {
   // Preserve 60s missing-table short-circuit before entering Data Cache.
   if (isOriginSchemaMissingCached() || isOriginCertsSchemaMissingCached()) {
-    return EMPTY_PRODUCT_ORIGIN_PROFILE;
+    return { profile: EMPTY_PRODUCT_ORIGIN_PROFILE, degraded: false };
   }
 
   const keyParts = [
@@ -1681,30 +1706,87 @@ async function readCachedProductOriginProfile(
   }
 
   try {
-    return await cacheWrapper(fetchCacheableProductOriginProfile, keyParts, {
-      revalidate: PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC,
-      tags,
-    })(masterId, itemId);
+    const profile = await cacheWrapper(
+      fetchCacheableProductOriginProfile,
+      keyParts,
+      {
+        revalidate: PRODUCT_ORIGIN_CACHE_REVALIDATE_SEC,
+        tags,
+      }
+    )(masterId, itemId);
+    return { profile, degraded: false };
   } catch (error) {
     if (error instanceof OriginProfileNotCacheableError) {
-      return error.fallback;
+      return { profile: error.fallback, degraded: error.degraded };
     }
     log.error('getProductOriginProfile cache wrapper failed', {
       masterProductId: masterId,
       itemId,
       error: serializeError(error),
     });
-    return EMPTY_PRODUCT_ORIGIN_PROFILE;
+    return { profile: EMPTY_PRODUCT_ORIGIN_PROFILE, degraded: true };
   }
 }
 
-const getCachedProductOriginProfile = cache(
+const getCachedProductOriginProfileResult = cache(
   (
     masterId: string | null,
     itemId: string | null
-  ): Promise<ProductOriginProfile> =>
-    readCachedProductOriginProfile(masterId, itemId)
+  ): Promise<ProductOriginProfileResult> =>
+    readCachedProductOriginProfileResult(masterId, itemId)
 );
+
+/**
+ * Result-bearing companion to `getProductOriginProfile` that distinguishes
+ * genuine pre-rollout missing-table states (`degraded: false`) from transient
+ * DB/client failures on primary or optional origin tables (`degraded: true`),
+ * allowing CDN-facing routes to emit `Cache-Control: no-store` on degraded
+ * reads without disabling caching before optional migrations roll out.
+ */
+export function getProductOriginProfileResult(params: {
+  readonly masterProductId?: string | null;
+  readonly itemId?: string | null;
+  readonly client?: RateSchemaClient;
+  readonly cacheWrapper?: typeof withRateDataCache;
+}): Promise<ProductOriginProfileResult> {
+  const masterId = isValidUuid(params.masterProductId)
+    ? params.masterProductId.trim().toLowerCase()
+    : null;
+  const itemId = isValidUuid(params.itemId)
+    ? params.itemId.trim().toLowerCase()
+    : null;
+
+  if (!masterId && !itemId) {
+    return Promise.resolve({
+      profile: {
+        identifiers: [],
+        certifications: [],
+        attestation: null,
+        originProfile: null,
+        schemaReady: true,
+      },
+      degraded: false,
+    });
+  }
+
+  if (params.client) {
+    return fetchProductOriginProfileWithCacheability(
+      masterId,
+      itemId,
+      params.client
+    ).then(({ profile, degraded }) => ({ profile, degraded }));
+  }
+
+  if (params.cacheWrapper) {
+    return readCachedProductOriginProfileResult(
+      masterId,
+      itemId,
+      params.cacheWrapper
+    );
+  }
+
+  return getCachedProductOriginProfileResult(masterId, itemId);
+}
 
 /**
  * Fetches SKU identifiers, standalone master-level origin profiles, DOS Chain
@@ -1726,36 +1808,7 @@ export function getProductOriginProfile(params: {
   readonly client?: RateSchemaClient;
   readonly cacheWrapper?: typeof withRateDataCache;
 }): Promise<ProductOriginProfile> {
-  const masterId = isValidUuid(params.masterProductId)
-    ? params.masterProductId.trim().toLowerCase()
-    : null;
-  const itemId = isValidUuid(params.itemId)
-    ? params.itemId.trim().toLowerCase()
-    : null;
-
-  if (!masterId && !itemId) {
-    return Promise.resolve({
-      identifiers: [],
-      certifications: [],
-      attestation: null,
-      originProfile: null,
-      schemaReady: true,
-    });
-  }
-
-  if (params.client) {
-    return fetchProductOriginProfile(masterId, itemId, params.client);
-  }
-
-  if (params.cacheWrapper) {
-    return readCachedProductOriginProfile(
-      masterId,
-      itemId,
-      params.cacheWrapper
-    );
-  }
-
-  return getCachedProductOriginProfile(masterId, itemId);
+  return getProductOriginProfileResult(params).then((res) => res.profile);
 }
 
 /**

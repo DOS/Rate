@@ -8,7 +8,6 @@
  * - `listReviewRequests` transient main-query failure classification
  */
 import assert from 'node:assert/strict';
-import Module from 'node:module';
 import { after, afterEach, before, describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import {
@@ -16,6 +15,7 @@ import {
   renderOgTruthCardHttpResponse,
   type BusinessTruthCardData,
 } from '@/lib/og-truth-card';
+import { resetOriginSchemaCacheForTests } from '@/lib/product-origin-profile';
 import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 import {
   resetBusinessesTestOverrides,
@@ -291,11 +291,28 @@ const PRODUCT_OFFER_ROWS: Array<Record<string, unknown>> = [
   },
 ];
 
+const MERCHANT_ROW = {
+  id: MERCHANT_ID,
+  slug: 'official-store',
+  name: 'Official Store',
+  platform: 'shopee',
+  shop_url: 'https://shopee.vn/official-store',
+  is_official: true,
+  trust_score: 4.8,
+  total_reviews: 500,
+  authentic_review_count: 480,
+  rating_average: 4.8,
+  created_at: '2026-12-01T00:00:00.000Z',
+  updated_at: '2026-12-20T00:00:00.000Z',
+};
+
 let failReviewFlags = false;
 let failReviewAnalysis = false;
 let failExpertCitations = false;
 let failPriceHistory = false;
-let failOriginProfile = false;
+let productIdentifiersMode: 'ok' | 'error' | 'missing_table' = 'ok';
+let failOriginProfilesTable = false;
+let itemsSlugLookupMode: 'ok' | 'error' | 'missing_table' = 'ok';
 
 const jsonRes = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -304,13 +321,6 @@ const jsonRes = (status: number, body: unknown) =>
   });
 
 const originalFetch = globalThis.fetch;
-
-type ModuleLoader = {
-  _load: (req: string, parent: unknown, isMain: boolean) => unknown;
-};
-
-const mod = Module as unknown as ModuleLoader;
-const origLoad = mod._load;
 
 let handleOgTruthCardRequest: typeof import('../og/route').handleOgTruthCardRequest;
 let getMarkdown: typeof import('../markdown/route').GET;
@@ -321,7 +331,10 @@ function resetFailureFlags() {
   failReviewAnalysis = false;
   failExpertCitations = false;
   failPriceHistory = false;
-  failOriginProfile = false;
+  productIdentifiersMode = 'ok';
+  failOriginProfilesTable = false;
+  itemsSlugLookupMode = 'ok';
+  resetOriginSchemaCacheForTests();
 }
 
 function makeFreshLimiter() {
@@ -387,6 +400,22 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
         return jsonRes(200, matched);
       }
 
+      if (parsed.pathname === '/rest/v1/merchants') {
+        const idFilter = parsed.searchParams.get('id');
+        const slugFilter = parsed.searchParams.get('slug');
+        let matched = [MERCHANT_ROW];
+        if (idFilter?.startsWith('eq.')) {
+          matched = matched.filter((row) => row.id === idFilter.slice(3));
+        }
+        if (slugFilter?.startsWith('eq.')) {
+          matched = matched.filter((row) => row.slug === slugFilter.slice(3));
+        }
+        if (acceptHeader.includes('application/vnd.pgrst.object+json')) {
+          return jsonRes(200, matched[0] ?? null);
+        }
+        return jsonRes(200, matched);
+      }
+
       if (
         parsed.pathname === '/rest/v1/products' ||
         parsed.pathname === '/rest/v1/v_products_with_merchant_trust'
@@ -400,7 +429,71 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
             PRODUCT_OFFER_ROWS.filter((row) => row.cluster_id === clusterId)
           );
         }
+        const merchantFilter = parsed.searchParams.get('merchant_id');
+        if (merchantFilter?.startsWith('eq.')) {
+          const merchantId = merchantFilter.slice(3);
+          return jsonRes(
+            200,
+            PRODUCT_OFFER_ROWS.filter(
+              (row) => row.merchant_id === merchantId
+            ).map((row) => ({
+              ...row,
+              master_product: MASTER_ROWS[0],
+            }))
+          );
+        }
         return jsonRes(200, PRODUCT_OFFER_ROWS);
+      }
+
+      if (parsed.pathname === '/rest/v1/items') {
+        if (
+          itemsSlugLookupMode === 'error' &&
+          parsed.searchParams.get('select') === 'id,slug'
+        ) {
+          return jsonRes(500, {
+            code: '57014',
+            message: 'items lookup timeout',
+          });
+        }
+        if (
+          itemsSlugLookupMode === 'missing_table' &&
+          parsed.searchParams.get('select') === 'id,slug'
+        ) {
+          return jsonRes(404, {
+            code: 'PGRST205',
+            message: 'Could not find the table in schema cache',
+          });
+        }
+        if (acceptHeader.includes('application/vnd.pgrst.object+json')) {
+          return jsonRes(200, null);
+        }
+        return jsonRes(200, []);
+      }
+
+      if (parsed.pathname === '/rest/v1/product_identifiers') {
+        if (productIdentifiersMode === 'error') {
+          return jsonRes(500, {
+            code: '57014',
+            message: 'product_identifiers timeout',
+          });
+        }
+        if (productIdentifiersMode === 'missing_table') {
+          return jsonRes(404, {
+            code: 'PGRST205',
+            message: 'Could not find the table in schema cache',
+          });
+        }
+        return jsonRes(200, []);
+      }
+
+      if (parsed.pathname === '/rest/v1/product_origin_profiles') {
+        if (failOriginProfilesTable) {
+          return jsonRes(500, {
+            code: '57014',
+            message: 'product_origin_profiles timeout',
+          });
+        }
+        return jsonRes(200, []);
       }
 
       if (parsed.pathname === '/rest/v1/review_flags') {
@@ -450,28 +543,6 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       return jsonRes(200, []);
     }) as typeof fetch;
 
-    const realOriginModule =
-      (await import('@/lib/product-origin-profile')) as Record<string, unknown>;
-    const realGetProductOriginProfile =
-      realOriginModule.getProductOriginProfile as (
-        params: Record<string, unknown>
-      ) => Promise<unknown>;
-
-    mod._load = function patchedLoad(req, parent, isMain) {
-      if (req === '@/lib/product-origin-profile') {
-        return {
-          ...realOriginModule,
-          getProductOriginProfile: async (params: Record<string, unknown>) => {
-            if (failOriginProfile) {
-              throw new Error('simulated origin profile transport failure');
-            }
-            return realGetProductOriginProfile(params);
-          },
-        };
-      }
-      return origLoad.call(this, req, parent, isMain);
-    };
-
     const [ogMod, markdownMod, requestsMod] = await Promise.all([
       import('../og/route'),
       import('../markdown/route'),
@@ -489,8 +560,8 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
   });
 
   after(() => {
-    mod._load = origLoad;
     globalThis.fetch = originalFetch;
+    resetOriginSchemaCacheForTests();
     resetBusinessesTestOverrides();
     resetReviewRequestsTestOverrides();
   });
@@ -751,12 +822,10 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       assert.equal(degradedRes.headers.get('cache-control'), 'no-store');
     });
 
-    it('/compare/[a]-vs-[b] preserves public s-maxage when healthy and emits no-store when filtered review counts fail', async () => {
-      const healthyRes = await getMarkdown(
-        new NextRequest(
-          'https://rate.vn/api/v1/rate/markdown?path=/compare/guard-cache-phone-a-vs-guard-cache-phone-b&locale=en'
-        )
-      );
+    it('/compare/[a]-vs-[b] preserves public s-maxage when healthy or item-model-off and emits no-store when filtered review counts or item slugs fail', async () => {
+      const compareUrl =
+        'https://rate.vn/api/v1/rate/markdown?path=/compare/guard-cache-phone-a-vs-guard-cache-phone-b&locale=en';
+      const healthyRes = await getMarkdown(new NextRequest(compareUrl));
       assert.equal(healthyRes.status, 200);
       assert.equal(
         healthyRes.headers.get('cache-control'),
@@ -764,16 +833,54 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       );
 
       failReviewFlags = true;
-      const degradedRes = await getMarkdown(
-        new NextRequest(
-          'https://rate.vn/api/v1/rate/markdown?path=/compare/guard-cache-phone-a-vs-guard-cache-phone-b&locale=en'
-        )
+      const reviewFlagsDegradedRes = await getMarkdown(
+        new NextRequest(compareUrl)
       );
-      assert.equal(degradedRes.status, 200);
-      assert.equal(degradedRes.headers.get('cache-control'), 'no-store');
+      assert.equal(reviewFlagsDegradedRes.status, 200);
+      assert.equal(
+        reviewFlagsDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failReviewFlags = false;
+
+      itemsSlugLookupMode = 'error';
+      const itemSlugsDegradedRes = await getMarkdown(
+        new NextRequest(compareUrl)
+      );
+      assert.equal(itemSlugsDegradedRes.status, 200);
+      assert.equal(
+        itemSlugsDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+
+      itemsSlugLookupMode = 'missing_table';
+      const itemModelOffRes = await getMarkdown(new NextRequest(compareUrl));
+      assert.equal(itemModelOffRes.status, 200);
+      assert.equal(
+        itemModelOffRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+      itemsSlugLookupMode = 'ok';
     });
 
-    it('/{category}/{slug} preserves public s-maxage when healthy and emits no-store when any secondary enrichment fails', async () => {
+    it('/merchants/[slug] preserves public s-maxage when healthy and emits no-store when item slug lookup fails', async () => {
+      const merchantUrl =
+        'https://rate.vn/api/v1/rate/markdown?path=/merchants/official-store&locale=en';
+      const healthyRes = await getMarkdown(new NextRequest(merchantUrl));
+      assert.equal(healthyRes.status, 200);
+      assert.equal(
+        healthyRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+
+      itemsSlugLookupMode = 'error';
+      const degradedRes = await getMarkdown(new NextRequest(merchantUrl));
+      assert.equal(degradedRes.status, 200);
+      assert.equal(degradedRes.headers.get('cache-control'), 'no-store');
+      itemsSlugLookupMode = 'ok';
+    });
+
+    it('/{category}/{slug} preserves public s-maxage when healthy or origin schema is pre-rollout and emits no-store when any secondary enrichment fails', async () => {
       const url =
         'https://rate.vn/api/v1/rate/markdown?path=/smartphones/guard-cache-phone-a&locale=en';
 
@@ -802,11 +909,35 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       );
       failExpertCitations = false;
 
-      failOriginProfile = true;
-      const originDegradedRes = await getMarkdown(new NextRequest(url));
-      assert.equal(originDegradedRes.status, 200);
-      assert.equal(originDegradedRes.headers.get('cache-control'), 'no-store');
-      failOriginProfile = false;
+      productIdentifiersMode = 'error';
+      const originIdentifiersDegradedRes = await getMarkdown(
+        new NextRequest(url)
+      );
+      assert.equal(originIdentifiersDegradedRes.status, 200);
+      assert.equal(
+        originIdentifiersDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      productIdentifiersMode = 'ok';
+
+      failOriginProfilesTable = true;
+      const originProfilesDegradedRes = await getMarkdown(new NextRequest(url));
+      assert.equal(originProfilesDegradedRes.status, 200);
+      assert.equal(
+        originProfilesDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failOriginProfilesTable = false;
+
+      productIdentifiersMode = 'missing_table';
+      const originPreRolloutRes = await getMarkdown(new NextRequest(url));
+      assert.equal(originPreRolloutRes.status, 200);
+      assert.equal(
+        originPreRolloutRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+      productIdentifiersMode = 'ok';
+      resetOriginSchemaCacheForTests();
 
       failPriceHistory = true;
       const priceHistoryDegradedRes = await getMarkdown(new NextRequest(url));

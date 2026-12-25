@@ -61,7 +61,7 @@ import {
 import { resolveCanonicalItemHref } from '@/lib/item-canonical-href';
 import { sanitizeRelationCategorySlug } from '@/lib/item-relations';
 import {
-  getItemSlugsFor,
+  getItemSlugsForResult,
   groupCatalogRowsByItem,
   whenItemModel,
 } from '@/server/rate/item-directory';
@@ -120,7 +120,7 @@ import {
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 import { isOfferCurrent } from '@/lib/product-market-stats';
-import { getProductOriginProfile } from '@/lib/product-origin-profile';
+import { getProductOriginProfileResult } from '@/lib/product-origin-profile';
 import {
   getRateClient,
   type CanonicalCategorySlug,
@@ -1736,10 +1736,13 @@ export async function GET(request: NextRequest) {
           }
         }
       }
-      const itemSlugs =
+      const itemSlugsResult =
         listingSlugs.length > 0
-          ? await getItemSlugsFor(listingSlugs).catch(() => null)
-          : null;
+          ? await getItemSlugsForResult(listingSlugs).catch(() => ({
+              slugs: null,
+              degraded: true,
+            }))
+          : { slugs: null, degraded: false };
       const safeMerchantId = sanitizeLoneSurrogates(
         profile.id || profile.slug || ''
       );
@@ -1752,9 +1755,13 @@ export async function GET(request: NextRequest) {
           observedAt,
           canonicalPath: canonicalMerchantPath,
           profile,
-          itemSlugs,
+          itemSlugs: itemSlugsResult.slugs,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(itemSlugsResult.degraded ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 
@@ -1794,16 +1801,20 @@ export async function GET(request: NextRequest) {
         orderedB
       );
       let enrichmentDegraded = false;
-      const [rawFilteredReviewCounts, itemSlugs] = await Promise.all([
+      const [rawFilteredReviewCounts, itemSlugsResult] = await Promise.all([
         getCachedFilteredReviewCountsByMaster().catch(() => {
           enrichmentDegraded = true;
           return {} as Record<string, number>;
         }),
-        getItemSlugsFor([prodA.slug, prodB.slug]).catch(() => {
-          enrichmentDegraded = true;
-          return null;
-        }),
+        getItemSlugsForResult([prodA.slug, prodB.slug]).catch(() => ({
+          slugs: null,
+          degraded: true,
+        })),
       ]);
+      if (itemSlugsResult.degraded) {
+        enrichmentDegraded = true;
+      }
+      const itemSlugs = itemSlugsResult.slugs;
       const filteredReviewCounts = sanitizeFilteredReviewCounts(
         rawFilteredReviewCounts
       );
@@ -1944,7 +1955,7 @@ export async function GET(request: NextRequest) {
         placeDetail,
         itemRelations,
         chainBranches,
-        originProfile,
+        originProfileResult,
       ] = await Promise.all([
         isNonRetail
           ? Promise.resolve<MerchantOffer[]>([])
@@ -1986,15 +1997,16 @@ export async function GET(request: NextRequest) {
             })
           : Promise.resolve(null),
         isNonRetail
-          ? Promise.resolve(null)
-          : getProductOriginProfile({
+          ? Promise.resolve({ profile: null, degraded: false })
+          : getProductOriginProfileResult({
               masterProductId: product.id,
               itemId: relationItemId,
-            }).catch(() => {
-              enrichmentDegraded = true;
-              return null;
-            }),
+            }).catch(() => ({ profile: null, degraded: true })),
       ]);
+      if (originProfileResult.degraded) {
+        enrichmentDegraded = true;
+      }
+      const originProfile = originProfileResult.profile;
       const offers = collectDenseArrayItems<MerchantOffer>(rawOffers);
 
       const priceHistory: MasterProductPriceHistorySummary | null = isNonRetail
