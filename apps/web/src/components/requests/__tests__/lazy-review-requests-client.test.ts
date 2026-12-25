@@ -220,16 +220,16 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
   const selfSrc = readFileSync(testFilePath, 'utf8');
 
   it('drops rate-domain-core from ReviewRequestsClient and requests/page.tsx and wires LazyReviewRequestsClient with SSR facade', () => {
-    // ReviewRequestsClient must import isCanonicalCategorySlug from rate-domain-shell, never rate-domain-core.
+    // ReviewRequestsClient must import isCanonicalCategorySlug from canonical-category-slugs, never rate-domain-core or rate-domain-shell.
     assert.doesNotMatch(
       clientSrc,
-      /from\s+['"]@\/lib\/rate-domain-core['"]/,
-      'ReviewRequestsClient.tsx must not import @/lib/rate-domain-core'
+      /from\s+['"]@\/lib\/rate-domain(?:-core|-shell)?['"]/,
+      'ReviewRequestsClient.tsx must not import @/lib/rate-domain, @/lib/rate-domain-core, or @/lib/rate-domain-shell'
     );
     assert.match(
       clientSrc,
-      /import\s*\{\s*isCanonicalCategorySlug\s*\}\s*from\s*['"]@\/lib\/rate-domain-shell['"];/,
-      'ReviewRequestsClient.tsx must import isCanonicalCategorySlug from @/lib/rate-domain-shell'
+      /import\s*\{\s*isCanonicalCategorySlug\s*\}\s*from\s*['"]@\/lib\/canonical-category-slugs['"];/,
+      'ReviewRequestsClient.tsx must import isCanonicalCategorySlug from @/lib/canonical-category-slugs'
     );
 
     // requests/page.tsx must not statically import ReviewRequestsClient at runtime (type-only import allowed).

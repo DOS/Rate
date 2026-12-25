@@ -2,7 +2,7 @@ import {
   hasReviewRiskEvidence,
   knownDosafeRiskScore,
   reviewRiskScoreOrNull,
-} from './rate-domain-shell';
+} from './merchant-risk-score';
 import {
   appendItem,
   isPlainOrDelegatedRecord,

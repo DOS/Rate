@@ -288,7 +288,7 @@ describe('compare-tray-presence & CompareTraySkipLink decoupling (DOS/Rate#4869,
     const masterCategoryImports = collectRuntimeImports(masterCategorySlugSrc);
     assert.deepEqual(
       masterCategoryImports.map((entry) => entry.specifier).sort(),
-      ['./category-entity-slugs', './client-guards', './place-category-slugs'],
+      ['./canonical-category-slugs', './client-guards'],
       'master-category-slug.ts must import only zero-domain leaf modules'
     );
 

@@ -1,79 +1,30 @@
 import type { MasterProduct } from '@repo/shared-data';
 import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  isCanonicalCategorySlug,
+  type CanonicalCategorySlug,
+} from './canonical-category-slugs';
+export {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  isCanonicalCategorySlug,
+  type CanonicalCategorySlug,
+};
+import {
   CONTROL_CHARS_RE,
   isPlainRecord,
   readSafeOwnProp,
   sanitizeLoneSurrogates,
   sliceUtf16Safe,
 } from './client-guards';
-import {
-  BANK_BRANCH_PLACE_CATEGORY_SLUGS,
-  HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
-  REAL_ESTATE_PLACE_CATEGORY_SLUGS,
-  SCHOOL_PLACE_CATEGORY_SLUGS,
-  WAVE_E4_PLACE_CATEGORY_SLUGS,
-  WAVE_E5_PLACE_CATEGORY_SLUGS,
-} from './place-category-slugs';
-import {
-  BANK_ORGANIZATION_CATEGORY_SLUGS,
-  CHAIN_ORGANIZATION_CATEGORY_SLUGS,
-  HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
-  REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
-  TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
-  WAVE_E2_SERVICE_CATEGORY_SLUGS,
-  WAVE_E5_SERVICE_CATEGORY_SLUGS,
-  WAVE_E6_SERVICE_CATEGORY_SLUGS,
-} from './category-entity-slugs';
 
 /**
- * Pure zero-domain canonical category slug registry and master product
- * category inference (DOS/Rate#4922).
+ * Pure zero-domain master product category inference (DOS/Rate#4922, #4951).
  *
- * Shared by `rate-domain-shell.ts` and `compare-tray-presence.ts` so legacy
- * persisted Compare Tray items without explicit `categorySlug`/`categoryPath`
- * resolve identically to `compare-tray.ts:normalizeTrayItem()` without pulling
- * `rate-domain-shell.ts` or `merchant-pricing-risk.ts` into client bundles.
+ * Canonical category slug registry (`CanonicalCategorySlug`,
+ * `ALL_CANONICAL_CATEGORY_SLUGS`, `isCanonicalCategorySlug`) lives in
+ * `canonical-category-slugs.ts` and is re-exported here for backwards
+ * compatibility.
  */
-
-export type CanonicalCategorySlug =
-  | 'smartphones'
-  | 'tablets'
-  | 'laptops'
-  | 'smartwatches'
-  | 'earbuds'
-  | 'tvs'
-  | 'air-conditioners'
-  | 'refrigerators'
-  | 'washing-machines'
-  | 'air-purifiers'
-  | 'bank-savings'
-  | 'internet-telecom'
-  | 'supplements'
-  | 'cosmetics'
-  | 'mother-baby'
-  | 'restaurants'
-  | 'cafes'
-  | 'hotels'
-  | 'homestays'
-  | 'dental-clinics'
-  | 'gyms-fitness'
-  | 'spas-aesthetics'
-  | 'english-centers'
-  | 'credit-cards'
-  | 'monitors'
-  | 'cameras'
-  | 'vps-hosting'
-  | 'real-estate-projects'
-  | 'real-estate-developers'
-  | 'real-estate-contractors'
-  | 'property-management'
-  | 'chains'
-  | 'banks'
-  | 'bank-branches'
-  | 'hosting-providers'
-  | 'telecom-providers'
-  | 'hospitals-clinics'
-  | 'schools';
 
 export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'smartphones',
@@ -100,37 +51,6 @@ export const WAVE_E3_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
 /** Wave E6 hardware product categories (DOS/Rate#1976). */
 export const WAVE_E6_PRODUCT_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] =
   ['monitors', 'cameras'] as const;
-
-export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
-  ...CORE_TECH_CATEGORY_SLUGS,
-  ...WAVE_E1_CATEGORY_SLUGS,
-  ...WAVE_E2_SERVICE_CATEGORY_SLUGS,
-  ...WAVE_E3_CATEGORY_SLUGS,
-  ...WAVE_E4_PLACE_CATEGORY_SLUGS,
-  ...WAVE_E5_PLACE_CATEGORY_SLUGS,
-  ...WAVE_E5_SERVICE_CATEGORY_SLUGS,
-  ...WAVE_E6_PRODUCT_CATEGORY_SLUGS,
-  ...WAVE_E6_SERVICE_CATEGORY_SLUGS,
-  ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,
-  ...REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
-  ...CHAIN_ORGANIZATION_CATEGORY_SLUGS,
-  ...BANK_ORGANIZATION_CATEGORY_SLUGS,
-  ...BANK_BRANCH_PLACE_CATEGORY_SLUGS,
-  ...HOSTING_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
-  ...TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
-  ...HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
-  ...SCHOOL_PLACE_CATEGORY_SLUGS,
-] as const;
-
-const CANONICAL_CATEGORY_SLUG_SET = new Set<string>(
-  ALL_CANONICAL_CATEGORY_SLUGS
-);
-
-export function isCanonicalCategorySlug(
-  value: unknown
-): value is CanonicalCategorySlug {
-  return typeof value === 'string' && CANONICAL_CATEGORY_SLUG_SET.has(value);
-}
 
 function safeString(value: unknown): string {
   return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';

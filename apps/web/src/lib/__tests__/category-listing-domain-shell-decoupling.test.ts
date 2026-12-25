@@ -367,9 +367,8 @@ describe('DOS/Rate#4922: Full-app 108/108 route decoupling from rate-domain-shel
     // 2. master-category-slug.ts depends only on zero-domain leaf modules.
     const masterSlugInfo = parseModuleEdges('lib/master-category-slug.ts');
     assert.deepEqual([...masterSlugInfo.staticSpecifiers].sort(), [
-      './category-entity-slugs',
+      './canonical-category-slugs',
       './client-guards',
-      './place-category-slugs',
     ]);
     assert.deepEqual(masterSlugInfo.dynamicSpecifiers, []);
     assert.equal(

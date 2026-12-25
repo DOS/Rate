@@ -52,25 +52,36 @@ export {
   isWaveE6ServiceCategorySlug,
 } from './category-entity-slugs';
 import {
-  CORE_TECH_CATEGORY_SLUGS,
-  WAVE_E1_CATEGORY_SLUGS,
-  WAVE_E3_CATEGORY_SLUGS,
-  WAVE_E6_PRODUCT_CATEGORY_SLUGS,
-  getMasterProductCategorySlug,
   isCanonicalCategorySlug,
-  normalizeCanonicalCategoryHint,
   type CanonicalCategorySlug,
-} from './master-category-slug';
+} from './canonical-category-slugs';
 export {
   ALL_CANONICAL_CATEGORY_SLUGS,
+  isCanonicalCategorySlug,
+  type CanonicalCategorySlug,
+} from './canonical-category-slugs';
+import {
   CORE_TECH_CATEGORY_SLUGS,
   WAVE_E1_CATEGORY_SLUGS,
   WAVE_E3_CATEGORY_SLUGS,
   WAVE_E6_PRODUCT_CATEGORY_SLUGS,
   getMasterProductCategorySlug,
-  isCanonicalCategorySlug,
-  type CanonicalCategorySlug,
+  normalizeCanonicalCategoryHint,
 } from './master-category-slug';
+export {
+  CORE_TECH_CATEGORY_SLUGS,
+  WAVE_E1_CATEGORY_SLUGS,
+  WAVE_E3_CATEGORY_SLUGS,
+  WAVE_E6_PRODUCT_CATEGORY_SLUGS,
+  getMasterProductCategorySlug,
+} from './master-category-slug';
+import { parseFiniteNumericSpec } from './merchant-risk-score';
+export {
+  hasReviewRiskEvidence,
+  knownDosafeRiskScore,
+  parseFiniteNumericSpec,
+  reviewRiskScoreOrNull,
+} from './merchant-risk-score';
 import { roundScore } from './rating-display';
 export {
   PRICING_RISK_REASON_CODES,
@@ -101,7 +112,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const HAS_WHITESPACE_OR_CONTROL_RE = /[\s\p{Cc}]/u;
 
@@ -165,23 +175,6 @@ function truncateUtf16Safe(value: string, maxUnits: number): string {
 
 function safeString(value: unknown): string {
   return typeof value === 'string' ? sanitizeLoneSurrogates(value) : '';
-}
-
-/** A finite number from a number or a numeric string, else NaN. */
-export function parseFiniteNumericSpec(raw: unknown): number {
-  if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? normalizeZero(raw) : NaN;
-  }
-  if (typeof raw === 'string') {
-    if (HAS_LONE_SURROGATE_RE.test(raw)) return NaN;
-    const cleaned = raw.replace(CONTROL_CHARS_RE, '').trim();
-    if (!cleaned || cleaned.length > 32 || RADIX_PREFIX_RE.test(cleaned)) {
-      return NaN;
-    }
-    const num = Number(cleaned.replace(',', '.'));
-    return Number.isFinite(num) ? normalizeZero(num) : NaN;
-  }
-  return NaN;
 }
 
 export function normalizeCompareFiveStarRating(
@@ -709,66 +702,4 @@ export function catalogRowSlug(row: {
       MAX_CATALOG_ROW_SLUG_LEN
     )
   );
-}
-
-/**
- * Whether a merchant's review risk score may be shown as a measurement. A
- * breakdown that counts no analysed review (0, or a malformed count) means
- * the score is only a platform baseline: it is shown as "not enough data",
- * and is neither a low-risk filter match nor sorted as the lowest risk
- * (DOS/Rate#1249). A missing breakdown or count says nothing either way, so
- * a stored score stays (an offer's seller often carries no breakdown).
- */
-export function hasReviewRiskEvidence(
-  breakdown: { total_reviews?: unknown } | null | undefined
-): boolean {
-  if (!isPlainRecord(breakdown)) return true;
-  const rawTotal = safeOwnProp(breakdown, 'total_reviews');
-  if (rawTotal == null) return true;
-  const total = parseFiniteNumericSpec(rawTotal);
-  return Number.isFinite(total) && total > 0;
-}
-
-/**
- * The DOSafe risk score a merchant card may show, or null when none is known:
- * a public payload's null, or a server-side summary flagged unknown (the
- * column's default 0). The same seller then reads alike before and after a
- * client fetch, and never as 0, the lowest risk (DOS/Rate#1465).
- */
-export function knownDosafeRiskScore(merchant: {
-  dosafe_risk_score?: number | string | null;
-  dosafe_risk_known?: boolean;
-}): number | null {
-  if (!isPlainRecord(merchant)) return null;
-  if (safeOwnProp(merchant, 'dosafe_risk_known') === false) return null;
-  const raw = safeOwnProp(merchant, 'dosafe_risk_score');
-  if (raw == null || raw === '') return null;
-  const score = parseFiniteNumericSpec(raw);
-  return Number.isFinite(score)
-    ? normalizeZero(Math.min(100, Math.max(0, score)))
-    : null;
-}
-
-/**
- * The review risk score a public payload carries: null when the store has no
- * analysed review to score (DOS/Rate#1258), else the score clamped to 0-100.
- */
-export function reviewRiskScoreOrNull(merchant: {
-  review_risk_score?: number | string | null;
-  review_risk_breakdown?: { total_reviews?: unknown } | null;
-}): number | null {
-  if (!isPlainRecord(merchant)) return null;
-  if (
-    !hasReviewRiskEvidence(
-      safeOwnProp(merchant, 'review_risk_breakdown') as
-        { total_reviews?: unknown } | null | undefined
-    )
-  ) {
-    return null;
-  }
-  const raw = safeOwnProp(merchant, 'review_risk_score');
-  if (raw == null || (typeof raw === 'string' && !raw.trim())) return null;
-  const score = parseFiniteNumericSpec(raw);
-  if (!Number.isFinite(score)) return null;
-  return normalizeZero(Math.max(0, Math.min(100, Math.round(score))));
 }

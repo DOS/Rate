@@ -651,17 +651,26 @@ describe('seo.ts shell migration & og-truth-card-path extraction (DOS/Rate#4009)
       readFileSync(join(webSrcDir, 'lib/business-directory.ts'), 'utf8'),
       false
     );
-    const bizShellSymbols = new Set(
+    const bizShellImports = bizImports.filter(
+      (imp) => imp.kind === 'import' && imp.specifier === './rate-domain-shell'
+    );
+    assert.deepEqual(
+      bizShellImports,
+      [],
+      'business-directory.ts must not import ./rate-domain-shell'
+    );
+    const bizLeafSymbols = new Set(
       bizImports
         .filter(
           (imp) =>
-            imp.kind === 'import' && imp.specifier === './rate-domain-shell'
+            imp.kind === 'import' &&
+            imp.specifier === './canonical-category-slugs'
         )
         .flatMap((imp) => imp.importedNames)
     );
     assert.ok(
-      bizShellSymbols.has('isCanonicalCategorySlug'),
-      'business-directory.ts must import isCanonicalCategorySlug from ./rate-domain-shell'
+      bizLeafSymbols.has('isCanonicalCategorySlug'),
+      'business-directory.ts must import isCanonicalCategorySlug from ./canonical-category-slugs'
     );
 
     // 3. product-market-stats.ts
