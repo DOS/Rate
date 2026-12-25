@@ -15,22 +15,27 @@ import {
   resolveActiveVariantItem,
   useSelectedVariant,
 } from '@/components/product/item/selected-variant';
+import type { CompareTrayItem } from './compare-tray';
 import {
-  type CompareTrayItem,
-  getCompareTray,
-  sanitizeTraySlug,
-  subscribeCompareTray,
-  toggleCompareTrayItem,
-} from './compare-tray';
+  hasCompareTraySlug,
+  sanitizeTrayPresenceSlug,
+  subscribeCompareTrayPresence,
+} from './compare-tray-presence';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import WatchlistQuickToggle from '@/components/watchlist/WatchlistQuickToggle';
 import {
+  createRetryableModuleLoader,
   normalizeZero,
   readSafeOwnProp,
-  safeIsArray,
   sanitizeInlineText,
 } from '@/lib/client-guards';
+
+type CompareTrayModule = typeof import('./compare-tray');
+
+const loadCompareTrayModule = createRetryableModuleLoader(
+  () => import('./compare-tray')
+);
 
 const MAX_ARIA_SEGMENT_LEN = 200;
 
@@ -45,7 +50,7 @@ export function extractSafeQuickToggleItem(
   const rawCurrency = readSafeOwnProp(item, 'currency');
   const rawCatSlug = readSafeOwnProp(item, 'categorySlug');
   const rawCatPath = readSafeOwnProp(item, 'categoryPath');
-  const slug = sanitizeTraySlug(rawSlug);
+  const slug = sanitizeTrayPresenceSlug(rawSlug);
   const minPrice =
     typeof rawPrice === 'number' && Number.isFinite(rawPrice) && rawPrice > 0
       ? normalizeZero(rawPrice)
@@ -70,21 +75,11 @@ export function extractSafeQuickToggleItem(
 }
 
 export function normalizeQuickCompareSlug(value: unknown): string {
-  return sanitizeTraySlug(value);
+  return sanitizeTrayPresenceSlug(value);
 }
 
 export function readPersistedCompareSelected(slug: string): boolean {
-  const safeSlug = sanitizeTraySlug(slug);
-  if (!safeSlug) return false;
-  try {
-    const tray = getCompareTray();
-    return (
-      safeIsArray(tray) &&
-      tray.some((x) => readSafeOwnProp(x, 'slug') === safeSlug)
-    );
-  } catch {
-    return false;
-  }
+  return hasCompareTraySlug(slug);
 }
 
 export function resolveOptimisticCompareOutcome(
@@ -134,6 +129,39 @@ export function resolveOptimisticCompareOutcome(
     limitReached: false,
     rolledBack: nextSelected === safeCurrent,
   };
+}
+
+export async function executeCompareQuickToggle(options: {
+  readonly item: CompareQuickToggleItem;
+  readonly safeSlug: string;
+  readonly baseSelected: boolean;
+  readonly loadCompareTray?: () => Promise<
+    Pick<CompareTrayModule, 'toggleCompareTrayItem'>
+  >;
+  readonly readPersisted?: (slug: string) => boolean;
+}): Promise<{
+  nextSelected: boolean;
+  limitReached: boolean;
+  rolledBack: boolean;
+}> {
+  const loadModule = options.loadCompareTray ?? loadCompareTrayModule;
+  const readPersisted = options.readPersisted ?? readPersistedCompareSelected;
+  let res: ReturnType<CompareTrayModule['toggleCompareTrayItem']> | null = null;
+  try {
+    const mod = await loadModule();
+    res = mod.toggleCompareTrayItem(options.item);
+  } catch {
+    res = null;
+  }
+  const persistedSelected =
+    res === null || res.persisted === false || res.limitReached
+      ? readPersisted(options.safeSlug)
+      : undefined;
+  return resolveOptimisticCompareOutcome(
+    options.baseSelected,
+    res,
+    persistedSelected
+  );
 }
 
 export type CompareQuickToggleTranslate = (
@@ -233,13 +261,15 @@ export default function CompareQuickToggle({
 }: CompareQuickToggleProps) {
   const t = useTranslations('compare');
   const [selected, setSelected] = useState(false);
-  const [optimisticSelected, setOptimisticSelected] = useOptimistic(
-    selected,
-    (_current: boolean, next: boolean) => next
-  );
+  const [optimisticEntry, setOptimisticEntry] = useOptimistic<
+    { readonly slug: string; readonly value: boolean },
+    { readonly slug: string; readonly value: boolean }
+  >({ slug: '', value: false }, (_current, next) => next);
   const [, startToggleTransition] = useTransition();
   const [limitAlert, setLimitAlert] = useState(false);
   const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const inFlightSlugsRef = useRef<Set<string>>(new Set());
   const variantKeys = useMemo(
     () => extractVariantItemKeys(variantItems),
     [variantItems]
@@ -252,9 +282,12 @@ export default function CompareQuickToggle({
   );
   const safeItem = extractSafeQuickToggleItem(activeItem);
   const safeSlug = safeItem.slug;
+  const activeSlugRef = useRef(safeSlug);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (limitTimerRef.current !== null) {
         clearTimeout(limitTimerRef.current);
         limitTimerRef.current = null;
@@ -263,57 +296,69 @@ export default function CompareQuickToggle({
   }, []);
 
   useEffect(() => {
+    activeSlugRef.current = safeSlug;
+    if (limitTimerRef.current !== null) {
+      clearTimeout(limitTimerRef.current);
+      limitTimerRef.current = null;
+    }
+    setLimitAlert(false);
     const sync = () => {
       setSelected(readPersistedCompareSelected(safeSlug));
     };
     sync();
     try {
-      return subscribeCompareTray(sync);
+      return subscribeCompareTrayPresence(sync);
     } catch {
       return undefined;
     }
   }, [safeSlug]);
 
+  const activeSelected =
+    optimisticEntry.slug === safeSlug ? optimisticEntry.value : selected;
+
   const handleToggle = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!safeSlug) return;
-    const desiredNext = !optimisticSelected;
-    startToggleTransition(() => {
-      setOptimisticSelected(desiredNext);
-      let res: ReturnType<typeof toggleCompareTrayItem> | null = null;
+    if (!safeSlug || inFlightSlugsRef.current.has(safeSlug)) return;
+    inFlightSlugsRef.current.add(safeSlug);
+    const targetSlug = safeSlug;
+    const targetItem = safeItem;
+    const baseSelected = selected;
+    const desiredNext = !activeSelected;
+    const setOptimisticSelected = (next: boolean) =>
+      setOptimisticEntry({ slug: targetSlug, value: next });
+    startToggleTransition(async () => {
       try {
-        res = toggleCompareTrayItem(safeItem);
-      } catch {
-        res = null;
-      }
-      const persistedSelected =
-        res === null || res.persisted === false || res.limitReached
-          ? readPersistedCompareSelected(safeSlug)
-          : undefined;
-      const outcome = resolveOptimisticCompareOutcome(
-        selected,
-        res,
-        persistedSelected
-      );
-      setSelected(outcome.nextSelected);
-      if (outcome.rolledBack) {
-        setOptimisticSelected(outcome.nextSelected);
-      }
-      if (outcome.limitReached) {
-        setLimitAlert(true);
-        if (limitTimerRef.current !== null) {
-          clearTimeout(limitTimerRef.current);
+        setOptimisticSelected(desiredNext);
+        const outcome = await executeCompareQuickToggle({
+          item: targetItem,
+          safeSlug: targetSlug,
+          baseSelected,
+        });
+        if (!mountedRef.current || activeSlugRef.current !== targetSlug) {
+          return;
         }
-        limitTimerRef.current = setTimeout(() => {
-          limitTimerRef.current = null;
-          setLimitAlert(false);
-        }, 2200);
+        startToggleTransition(() => {
+          setSelected(outcome.nextSelected);
+          if (outcome.rolledBack) {
+            setOptimisticSelected(outcome.nextSelected);
+          }
+        });
+        if (outcome.limitReached) {
+          setLimitAlert(true);
+          if (limitTimerRef.current !== null) {
+            clearTimeout(limitTimerRef.current);
+          }
+          limitTimerRef.current = setTimeout(() => {
+            limitTimerRef.current = null;
+            setLimitAlert(false);
+          }, 2200);
+        }
+      } finally {
+        inFlightSlugsRef.current.delete(targetSlug);
       }
     });
   };
-
-  const activeSelected = optimisticSelected;
 
   if (compact) {
     const title = limitAlert

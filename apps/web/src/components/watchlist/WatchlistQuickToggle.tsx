@@ -3,30 +3,41 @@
 import React, {
   useEffect,
   useOptimistic,
+  useRef,
   useState,
   useTransition,
 } from 'react';
 import { useTranslations } from 'next-intl';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import {
-  computeWatchlistTargetPrice,
-  getWatchlist,
-  removeWatchlistItem,
-  sanitizeWatchlistPrice,
-  sanitizeWatchlistSlug,
-  subscribeWatchlist,
-  upsertWatchlistItem,
-} from './watchlist-store';
+  hasWatchlistSlug,
+  sanitizeWatchlistPresenceSlug,
+  subscribeWatchlistPresence,
+} from './watchlist-presence';
 import { Button } from '@/components/ui/button';
-import { resolveListingPriceCurrency } from '@/lib/rate-domain-shell';
+import { listingCurrencyForCategory } from '@/lib/listing-price-currency';
 import { cn } from '@/lib/utils';
-import { readSafeOwnProp, sanitizeInlineText } from '@/lib/client-guards';
+import {
+  createRetryableModuleLoader,
+  readSafeOwnProp,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
+
+type WatchlistStoreModule = typeof import('./watchlist-store');
+
+const loadWatchlistStoreModule = createRetryableModuleLoader(
+  () => import('./watchlist-store')
+);
 
 const cleanQuickToggleText = (value: unknown, maxLen = 300): string =>
   sanitizeInlineText(value, maxLen, true);
 
 export function normalizeQuickWatchlistSlug(value: unknown): string {
-  return sanitizeWatchlistSlug(value);
+  return sanitizeWatchlistPresenceSlug(value);
+}
+
+export function readPersistedWatchlistWatched(slug: string): boolean {
+  return hasWatchlistSlug(slug);
 }
 
 export function resolveOptimisticWatchlistOutcome(
@@ -49,6 +60,116 @@ export function resolveOptimisticWatchlistOutcome(
     nextWatched: persistedHasSlug,
     rolledBack: persistedHasSlug !== safeDesired,
   };
+}
+
+export async function executeWatchlistQuickToggle(options: {
+  readonly item: unknown;
+  readonly safeSlug: string;
+  readonly safeName: string;
+  readonly baseWatched: boolean;
+  readonly currentlyWatched: boolean;
+  readonly desiredWatched: boolean;
+  readonly loadStore?: () => Promise<
+    Pick<
+      WatchlistStoreModule,
+      | 'computeWatchlistTargetPrice'
+      | 'getWatchlist'
+      | 'removeWatchlistItem'
+      | 'sanitizeWatchlistPrice'
+      | 'upsertWatchlistItem'
+    >
+  >;
+  readonly readPersisted?: (slug: string) => boolean;
+}): Promise<{
+  nextWatched: boolean;
+  rolledBack: boolean;
+}> {
+  const loadStore = options.loadStore ?? loadWatchlistStoreModule;
+  const readPersisted = options.readPersisted ?? readPersistedWatchlistWatched;
+  const {
+    item,
+    safeSlug,
+    safeName,
+    baseWatched,
+    currentlyWatched,
+    desiredWatched,
+  } = options;
+
+  let persistedHasSlug: boolean | null = null;
+  try {
+    const store = await loadStore();
+    if (currentlyWatched) {
+      store.removeWatchlistItem(safeSlug);
+      const stored = store.getWatchlist();
+      persistedHasSlug =
+        Array.isArray(stored) && stored.some((x) => x && x.slug === safeSlug);
+    } else {
+      const rawCategoryPath = cleanQuickToggleText(
+        readSafeOwnProp(item, 'categoryPath'),
+        256
+      );
+      const rawCurrency = cleanQuickToggleText(
+        readSafeOwnProp(item, 'currency'),
+        16
+      );
+      const resolvedCurrency =
+        rawCurrency === 'PCT' || rawCurrency === 'VND'
+          ? rawCurrency
+          : listingCurrencyForCategory(
+              rawCategoryPath
+                ? rawCategoryPath.replace(/^\/+/, '').split('/')[0]
+                : undefined
+            );
+      const basePrice = store.sanitizeWatchlistPrice(
+        readSafeOwnProp(item, 'min_price'),
+        resolvedCurrency
+      );
+      const defaultTarget = store.computeWatchlistTargetPrice(
+        basePrice,
+        5,
+        resolvedCurrency
+      );
+      const rawThumbnail = readSafeOwnProp(item, 'thumbnail');
+      const rawOrigin =
+        readSafeOwnProp(item, 'expertScoreOrigin') ??
+        readSafeOwnProp(item, 'expert_score_origin');
+      const safeOrigin =
+        rawOrigin === 'external_expert' ||
+        rawOrigin === 'automated_benchmark' ||
+        rawOrigin === 'mixed'
+          ? rawOrigin
+          : undefined;
+
+      store.upsertWatchlistItem({
+        slug: safeSlug,
+        name: safeName,
+        brand: cleanQuickToggleText(readSafeOwnProp(item, 'brand'), 128),
+        categoryPath: rawCategoryPath || '/smartphones',
+        currency: resolvedCurrency,
+        thumbnail:
+          typeof rawThumbnail === 'string'
+            ? cleanQuickToggleText(rawThumbnail, 2_048) || null
+            : null,
+        priceWhenAdded: basePrice,
+        targetPrice: defaultTarget,
+        addedAt: new Date().toISOString(),
+        ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
+      });
+      const stored = store.getWatchlist();
+      persistedHasSlug =
+        Array.isArray(stored) && stored.some((x) => x && x.slug === safeSlug);
+    }
+  } catch {
+    persistedHasSlug = null;
+  }
+
+  const fallbackWatched =
+    persistedHasSlug === null ? readPersisted(safeSlug) : baseWatched;
+  return resolveOptimisticWatchlistOutcome(
+    fallbackWatched,
+    desiredWatched,
+    persistedHasSlug
+  );
 }
 
 export type WatchlistQuickToggleTranslate = (
@@ -142,133 +263,80 @@ export default function WatchlistQuickToggle({
 }: WatchlistQuickToggleProps) {
   const t = useTranslations('watchlist');
   const [watched, setWatched] = useState(false);
-  const [optimisticWatched, setOptimisticWatched] = useOptimistic(
-    watched,
-    (_current: boolean, next: boolean) => next
-  );
+  const [optimisticEntry, setOptimisticEntry] = useOptimistic<
+    { readonly slug: string; readonly value: boolean },
+    { readonly slug: string; readonly value: boolean }
+  >({ slug: '', value: false }, (_current, next) => next);
   const [, startWatchTransition] = useTransition();
   const safeSlug = normalizeQuickWatchlistSlug(readSafeOwnProp(item, 'slug'));
   const safeName = cleanQuickToggleText(readSafeOwnProp(item, 'name'));
+  const mountedRef = useRef(true);
+  const inFlightSlugsRef = useRef<Set<string>>(new Set());
+  const activeSlugRef = useRef(safeSlug);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeSlugRef.current = safeSlug;
     const sync = () => {
-      if (!safeSlug) {
-        setWatched(false);
-        return;
-      }
-      try {
-        const list = getWatchlist();
-        setWatched(
-          Array.isArray(list) && list.some((x) => x && x.slug === safeSlug)
-        );
-      } catch {
-        setWatched(false);
-      }
+      setWatched(readPersistedWatchlistWatched(safeSlug));
     };
     sync();
-    return subscribeWatchlist(sync);
+    try {
+      return subscribeWatchlistPresence(sync);
+    } catch {
+      return undefined;
+    }
   }, [safeSlug]);
+
+  const activeWatched =
+    optimisticEntry.slug === safeSlug ? optimisticEntry.value : watched;
 
   const handleToggle = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!safeSlug) return;
+    if (!safeSlug || inFlightSlugsRef.current.has(safeSlug)) return;
 
-    const currentlyWatched = optimisticWatched;
+    inFlightSlugsRef.current.add(safeSlug);
+    const targetSlug = safeSlug;
+    const targetName = safeName;
+    const targetItem = item;
+    const baseWatched = watched;
+    const currentlyWatched = activeWatched;
     const desiredWatched = !currentlyWatched;
+    const setOptimisticWatched = (next: boolean) =>
+      setOptimisticEntry({ slug: targetSlug, value: next });
 
-    startWatchTransition(() => {
-      setOptimisticWatched(desiredWatched);
-      if (currentlyWatched) {
-        let persistedHasSlug: boolean | null = null;
-        try {
-          removeWatchlistItem(safeSlug);
-          const stored = getWatchlist();
-          persistedHasSlug =
-            Array.isArray(stored) &&
-            stored.some((x) => x && x.slug === safeSlug);
-        } catch {
-          persistedHasSlug = null;
-        }
-        const outcome = resolveOptimisticWatchlistOutcome(
-          watched,
-          desiredWatched,
-          persistedHasSlug
-        );
-        setWatched(outcome.nextWatched);
-        return;
-      }
-
-      const rawCategoryPath = cleanQuickToggleText(
-        readSafeOwnProp(item, 'categoryPath'),
-        256
-      );
-      const rawCurrency = cleanQuickToggleText(
-        readSafeOwnProp(item, 'currency'),
-        16
-      );
-      const resolvedCurrency = resolveListingPriceCurrency({
-        categorySlug: rawCategoryPath
-          ? rawCategoryPath.replace(/^\/+/, '').split('/')[0]
-          : undefined,
-        currency:
-          rawCurrency === 'PCT' || rawCurrency === 'VND'
-            ? rawCurrency
-            : undefined,
-      });
-      const basePrice = sanitizeWatchlistPrice(
-        readSafeOwnProp(item, 'min_price'),
-        resolvedCurrency
-      );
-      const defaultTarget = computeWatchlistTargetPrice(
-        basePrice,
-        5,
-        resolvedCurrency
-      );
-      const rawThumbnail = readSafeOwnProp(item, 'thumbnail');
-      const rawOrigin =
-        readSafeOwnProp(item, 'expertScoreOrigin') ??
-        readSafeOwnProp(item, 'expert_score_origin');
-      const safeOrigin =
-        rawOrigin === 'external_expert' ||
-        rawOrigin === 'automated_benchmark' ||
-        rawOrigin === 'mixed'
-          ? rawOrigin
-          : undefined;
-
-      let persistedHasSlug: boolean | null = null;
+    startWatchTransition(async () => {
       try {
-        upsertWatchlistItem({
-          slug: safeSlug,
-          name: safeName,
-          brand: cleanQuickToggleText(readSafeOwnProp(item, 'brand'), 128),
-          categoryPath: rawCategoryPath || '/smartphones',
-          currency: resolvedCurrency,
-          thumbnail:
-            typeof rawThumbnail === 'string'
-              ? cleanQuickToggleText(rawThumbnail, 2_048) || null
-              : null,
-          priceWhenAdded: basePrice,
-          targetPrice: defaultTarget,
-          addedAt: new Date().toISOString(),
-          ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
+        setOptimisticWatched(desiredWatched);
+        const outcome = await executeWatchlistQuickToggle({
+          item: targetItem,
+          safeSlug: targetSlug,
+          safeName: targetName,
+          baseWatched,
+          currentlyWatched,
+          desiredWatched,
         });
-        const stored = getWatchlist();
-        persistedHasSlug =
-          Array.isArray(stored) && stored.some((x) => x && x.slug === safeSlug);
-      } catch {
-        persistedHasSlug = null;
+        if (!mountedRef.current || activeSlugRef.current !== targetSlug) {
+          return;
+        }
+        startWatchTransition(() => {
+          setWatched(outcome.nextWatched);
+          if (outcome.rolledBack) {
+            setOptimisticWatched(outcome.nextWatched);
+          }
+        });
+      } finally {
+        inFlightSlugsRef.current.delete(targetSlug);
       }
-      const outcome = resolveOptimisticWatchlistOutcome(
-        watched,
-        desiredWatched,
-        persistedHasSlug
-      );
-      setWatched(outcome.nextWatched);
     });
   };
-
-  const activeWatched = optimisticWatched;
 
   if (compact) {
     const {

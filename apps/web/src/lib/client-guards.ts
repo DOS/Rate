@@ -368,3 +368,33 @@ export function safeExternalHttpUrl(
     return null;
   }
 }
+
+/**
+ * Caches a resolved dynamic module while clearing rejected in-flight promises
+ * so subsequent user actions can recover from offline or stale-chunk errors
+ * (DOS/Rate#4881, DOS/Rate#4894).
+ */
+export function createRetryableModuleLoader<T>(
+  loader: () => Promise<T>
+): () => Promise<T> {
+  let cached: T | null = null;
+  let inFlight: Promise<T> | null = null;
+  return () => {
+    if (cached !== null) {
+      return Promise.resolve(cached);
+    }
+    if (!inFlight) {
+      inFlight = Promise.resolve()
+        .then(loader)
+        .then((mod) => {
+          cached = mod;
+          return mod;
+        })
+        .catch((err) => {
+          inFlight = null;
+          throw err;
+        });
+    }
+    return inFlight;
+  };
+}
