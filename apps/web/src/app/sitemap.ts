@@ -32,7 +32,15 @@ import {
   type SitemapLastModified,
 } from '@/lib/sitemap-lastmod';
 import { staticPageLastModified } from '@/lib/static-page-lastmod';
-import { buildSitemapBusinessEntries } from '@/lib/business-seo';
+import {
+  buildSitemapBusinessEntries,
+  type BusinessSitemapRowInput,
+} from '@/lib/business-seo';
+import {
+  isBuildOrUnconfiguredRateEnv,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { listPublicBusinessSitemapRows } from '@/server/rate/businesses';
 import {
   REVIEWER_SITEMAP_MAX_ENTRIES,
@@ -1637,8 +1645,26 @@ function buildSitemapReviewerEntries(
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const businessesPromise = listPublicBusinessSitemapRows().catch(() => []);
-  const reviewersPromise = listPublicReviewerSitemapRows().catch(() => []);
+  const businessesPromise = listPublicBusinessSitemapRows().catch(
+    (err: unknown) => {
+      if (shouldRethrowRuntimeRateDataError(err)) {
+        throw toRuntimeRateDataUnavailableError('sitemap businesses', err);
+      }
+      return [] as readonly BusinessSitemapRowInput[];
+    }
+  );
+  const reviewersPromise = listPublicReviewerSitemapRows().catch(
+    (err: unknown) => {
+      if (shouldRethrowRuntimeRateDataError(err)) {
+        throw toRuntimeRateDataUnavailableError('sitemap reviewers', err);
+      }
+      return [] as readonly ReviewerSitemapRowInput[];
+    }
+  );
+  // Prevent unhandledRejection when an earlier sibling rejects before
+  // Promise.all settles.
+  businessesPromise.catch(() => undefined);
+  reviewersPromise.catch(() => undefined);
 
   const newestEntryDate = (
     entries: MetadataRoute.Sitemap
@@ -1689,6 +1715,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
         reviewersPromise,
       ]);
     if (!isPlainRecord(rawRows)) {
+      if (!isBuildOrUnconfiguredRateEnv()) {
+        throw toRuntimeRateDataUnavailableError('sitemap rows', {
+          message: 'malformed sitemap rows payload',
+        });
+      }
       return buildBusinessFallback();
     }
 
@@ -1832,7 +1863,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
             categorySlug: cat,
             sort: 'rating_desc',
             limit: SITEMAP_CATEGORY_CANDIDATE_FETCH_LIMIT,
-          }).catch(() => []);
+          }).catch((err: unknown) => {
+            if (shouldRethrowRuntimeRateDataError(err)) {
+              throw toRuntimeRateDataUnavailableError(
+                'sitemap category backfill',
+                err
+              );
+            }
+            return [];
+          });
           const cleanBatch: MasterProduct[] = [];
           for (const item of denseArrayItems<unknown>(fetched)) {
             if (isPlainRecord(item)) {
@@ -1949,6 +1988,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     );
   } catch (err) {
     log.error('sitemap dynamic entries failed', { error: serializeError(err) });
+    if (shouldRethrowRuntimeRateDataError(err)) {
+      throw toRuntimeRateDataUnavailableError('sitemap dynamic entries', err);
+    }
     return buildBusinessFallback();
   }
 }

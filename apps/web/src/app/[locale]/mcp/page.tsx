@@ -20,6 +20,7 @@ import {
   MCP_REPOSITORY_URL,
   MCP_SERVER_TITLE,
 } from '@/lib/mcp-registry-constants';
+import { handleIsrPlatformStatsError } from '@/lib/isr-guards';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
@@ -392,7 +393,13 @@ export default async function McpServerPage({
   const copy = MCP_PAGE_COPY[lang];
 
   const [stats, tNav] = await Promise.all([
-    getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
+    getCachedRatePlatformStats().catch((error: unknown) =>
+      handleIsrPlatformStatsError(
+        'mcp platform stats',
+        error,
+        EMPTY_RATE_PLATFORM_STATS
+      )
+    ),
     getTranslations({ locale: lang, namespace: 'rate.nav' }),
   ]);
 

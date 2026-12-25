@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server';
 import {
+  isBuildOrUnconfiguredRateEnv,
+  isMissingSchemaTableError,
+  isRateDataUnavailableError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
+import {
   RateDataUnavailableError,
   getCategorySlugMap,
   getRateClient,
@@ -267,12 +273,17 @@ function denseArrayIndices(arr: readonly unknown[]): number[] {
 
 /**
  * Lists public reviewer and active expert slugs for `/sitemap.xml` in bounded
- * pages, failing open to `[]` on missing schema or query errors.
+ * pages. Fails open on build-time, unconfigured-DB, or pre-rollout missing
+ * schema (`PGRST205`/`42P01`), and throws `RateDataUnavailableError` on
+ * runtime DB outages so hourly ISR keeps the previous complete sitemap.
  * STRICT PRIVACY: NEVER selects `user_id` or joins `reviewer_profile_bindings`.
  */
 export async function listPublicReviewerSitemapRows(
   limit: number = REVIEWER_SITEMAP_MAX_ENTRIES,
-  deps?: { client?: ReviewerQueryClient | null }
+  deps?: {
+    client?: ReviewerQueryClient | null;
+    throwOnRuntimeError?: boolean;
+  }
 ): Promise<readonly ReviewerSitemapRowInput[]> {
   const client =
     deps && 'client' in deps ? (deps.client ?? null) : getDefaultClient();
@@ -285,6 +296,8 @@ export async function listPublicReviewerSitemapRows(
     return [];
   }
 
+  const failClosed =
+    deps?.throwOnRuntimeError ?? !isBuildOrUnconfiguredRateEnv();
   const PAGE_SIZE = 1_000;
   const maxPages = Math.ceil(boundedLimit / PAGE_SIZE);
   const rows: ReviewerSitemapRowInput[] = [];
@@ -331,8 +344,24 @@ export async function listPublicReviewerSitemapRows(
         .order('slug', { ascending: true })
         .range(profileOffset, profileOffset + pageLimit - 1);
 
-      if (error || !Array.isArray(data)) {
-        break;
+      if (error) {
+        if (isMissingSchemaTableError(error) || !failClosed) {
+          break;
+        }
+        throw toRuntimeRateDataUnavailableError(
+          'reviewer profiles sitemap rows',
+          error
+        );
+      }
+
+      if (!Array.isArray(data)) {
+        if (!failClosed) {
+          break;
+        }
+        throw toRuntimeRateDataUnavailableError(
+          'reviewer profiles sitemap rows',
+          { message: 'malformed non-array response' }
+        );
       }
 
       const indices = denseArrayIndices(data);
@@ -371,8 +400,17 @@ export async function listPublicReviewerSitemapRows(
       }
       profileOffset += data.length;
     }
-  } catch {
-    // Fail open on missing schema or transient query errors so active
+  } catch (err) {
+    if (isRateDataUnavailableError(err)) {
+      throw err;
+    }
+    if (!isMissingSchemaTableError(err) && failClosed) {
+      throw toRuntimeRateDataUnavailableError(
+        'reviewer profiles sitemap rows',
+        err
+      );
+    }
+    // Fail open on missing schema or build/unconfigured env so active
     // expert_sources can still populate the sitemap.
   }
 
@@ -411,8 +449,23 @@ export async function listPublicReviewerSitemapRows(
         .order('slug', { ascending: true })
         .range(sourceOffset, sourceOffset + pageLimit - 1);
 
-      if (error || !Array.isArray(data)) {
-        break;
+      if (error) {
+        if (isMissingSchemaTableError(error) || !failClosed) {
+          break;
+        }
+        throw toRuntimeRateDataUnavailableError(
+          'expert sources sitemap rows',
+          error
+        );
+      }
+
+      if (!Array.isArray(data)) {
+        if (!failClosed) {
+          break;
+        }
+        throw toRuntimeRateDataUnavailableError('expert sources sitemap rows', {
+          message: 'malformed non-array response',
+        });
       }
 
       const indices = denseArrayIndices(data);
@@ -442,8 +495,18 @@ export async function listPublicReviewerSitemapRows(
       }
       sourceOffset += data.length;
     }
-  } catch {
-    // Fail open: preserve any public reviewer profile rows already collected.
+  } catch (err) {
+    if (isRateDataUnavailableError(err)) {
+      throw err;
+    }
+    if (!isMissingSchemaTableError(err) && failClosed) {
+      throw toRuntimeRateDataUnavailableError(
+        'expert sources sitemap rows',
+        err
+      );
+    }
+    // Fail open on missing schema or build/unconfigured env: preserve any
+    // public reviewer profile rows already collected.
   }
 
   return rows;

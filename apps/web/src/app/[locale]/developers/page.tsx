@@ -26,6 +26,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { formatNumber } from '@/lib/locale-format';
+import { handleIsrPlatformStatsError } from '@/lib/isr-guards';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { getCachedRatePlatformStats } from '@/server/rate';
 import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
@@ -266,8 +267,15 @@ export default async function DevelopersPage({
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
   const [stats, t, tNav] = await Promise.all([
-    // Counters are decorative here: show zeros rather than an error page.
-    getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
+    // Fail open for build-time/unconfigured previews, but rethrow runtime DB
+    // outages so 1-hour ISR retains the last known-good stats (DOS/Rate#4896).
+    getCachedRatePlatformStats().catch((error: unknown) =>
+      handleIsrPlatformStatsError(
+        'developers platform stats',
+        error,
+        EMPTY_RATE_PLATFORM_STATS
+      )
+    ),
     getTranslations({ locale: lang, namespace: 'developers' }),
     getTranslations({ locale: lang, namespace: 'rate.nav' }),
   ]);
