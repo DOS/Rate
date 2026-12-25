@@ -2707,6 +2707,23 @@ test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and 
     effectivePrice: 18_000_000,
     marketMedianPrice: 23_990_000,
   });
+  // An activated listing with an inflated strikethrough price >= 98% of the
+  // new-unit median must still report non_new_listing (not fake_discount).
+  const extActivatedFakeSale = evaluateExtensionPriceVerdict({
+    isAccessory: false,
+    accessoryReason: null,
+    isAmbiguousVariant: false,
+    observedPrice: 24_200_000,
+    observedOriginalPrice: 32_000_000,
+    offers: [newOffer],
+    observedOfferId: null,
+    observedTitle:
+      '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+    hasLiveObservedPrice: true,
+    priceHistory: null,
+  });
+  assert.equal(extActivatedFakeSale.verdict, 'insufficient_data');
+  assert.equal(extActivatedFakeSale.messageKey, 'non_new_listing');
 
   const clientEstablishedRes = await getCrossPlatformDealRadar(
     { limit: 10 },

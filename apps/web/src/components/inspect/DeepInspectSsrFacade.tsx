@@ -1203,10 +1203,18 @@ export default function DeepInspectSsrFacade({
     (matchedOffer && isOfferUnavailable(matchedOffer)) ||
     (!matchedOffer && allOffersUnavailable)
   );
+  const matchedOfferNonNew = Boolean(
+    matchedOffer && isOfferNonNew(matchedOffer)
+  );
 
   const discount: OfferDiscountAnalysis | null = (() => {
     const rawDiscount = result?.discountAnalysis ?? null;
-    if (!rawDiscount || offerImplausiblyLow || matchedOfferUnavailable) {
+    if (
+      !rawDiscount ||
+      offerImplausiblyLow ||
+      matchedOfferUnavailable ||
+      matchedOfferNonNew
+    ) {
       return null;
     }
     if (
@@ -1337,6 +1345,7 @@ export default function DeepInspectSsrFacade({
     if (
       offerImplausiblyLow ||
       matchedOfferUnavailable ||
+      matchedOfferNonNew ||
       verdictPrices.currentPriceVnd <= 0 ||
       !priceHistory ||
       !Array.isArray(priceHistory.points) ||
@@ -1377,6 +1386,7 @@ export default function DeepInspectSsrFacade({
     if (explicitMatchedOffer?.id) {
       if (
         isOfferUnavailable(explicitMatchedOffer) ||
+        isOfferNonNew(explicitMatchedOffer) ||
         isOfferBait(
           explicitMatchedOffer,
           implausibleOfferIds,
@@ -1805,6 +1815,19 @@ export default function DeepInspectSsrFacade({
                           />
                           {t('implausiblyLowBadge')}
                         </Badge>
+                      ) : matchedOfferNonNew ? (
+                        <Badge
+                          variant="warning"
+                          className="max-w-full self-center text-left whitespace-normal"
+                          data-testid="inspect-non-new-listing"
+                          title={t('nonNewListingExplain')}
+                        >
+                          <InspectIcon
+                            name="exclamationTriangleFill"
+                            aria-hidden="true"
+                          />
+                          {t('nonNewListingBadge')}
+                        </Badge>
                       ) : discount ? (
                         (() => {
                           const badgeTone =
@@ -1886,18 +1909,24 @@ export default function DeepInspectSsrFacade({
                       ) : null}
                     </div>
 
-                    {discount?.explanation && (
+                    {matchedOfferNonNew ? (
                       <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
-                        {discount.verdict === 'genuine_deal' &&
-                        resolveInspectDiscountBadgeTone(discount) ===
-                          'secondary'
-                          ? t('limitedPriceHistoryExplain')
-                          : discountVerdictCopy(
-                              tVerdictTranslator,
-                              discount,
-                              locale
-                            ).explanation}
+                        {t('nonNewListingExplain')}
                       </p>
+                    ) : (
+                      discount?.explanation && (
+                        <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5] text-fg-secondary">
+                          {discount.verdict === 'genuine_deal' &&
+                          resolveInspectDiscountBadgeTone(discount) ===
+                            'secondary'
+                            ? t('limitedPriceHistoryExplain')
+                            : discountVerdictCopy(
+                                tVerdictTranslator,
+                                discount,
+                                locale
+                              ).explanation}
+                        </p>
+                      )
                     )}
 
                     <div className="mt-[16px] grid grid-cols-1 gap-[10px] sm:grid-cols-3">

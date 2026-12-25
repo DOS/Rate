@@ -1967,6 +1967,35 @@ export function evaluateExtensionPriceVerdict(params: {
   const histMax = historicalMaxPrice || marketMaxPrice || effectivePrice;
   const histMin = historicalMinPrice || marketMinPrice || effectivePrice;
 
+  // Already-activated / non-new listings cannot be compared against new-unit
+  // market medians or labeled a genuine deal or fake sale, whether matched in
+  // DB or seen on a live unmatched page, and even with a live observed price
+  // or strikethrough original price (DOS/Rate#4818).
+  const isObservedNonNew =
+    (observedTitle !== null && isNonNewListingTitle(observedTitle)) ||
+    Boolean(matchedObservedOffer && isOfferNonNew(matchedObservedOffer));
+  if (isObservedNonNew) {
+    return {
+      verdict: 'insufficient_data',
+      badgeLabel: 'Máy đã kích hoạt / Không phải máy mới',
+      explanation: `Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới (${fmtExtPrice(effectivePrice)}), nên không so sánh trực tiếp với đáy giá máy mới (trung vị máy mới: ${fmtExtPrice(marketMedianPrice)}).`,
+      messageKey: 'non_new_listing',
+      messageParams: { effectivePrice, marketMedianPrice },
+      currency: offerCurrency,
+      observedPrice: effectivePrice,
+      observedOriginalPrice: effectiveOriginalPrice,
+      claimedDiscountPct,
+      vsMarketMedianPct,
+      marketMinPrice,
+      marketMedianPrice,
+      marketMaxPrice,
+      historicalMinPrice: histMin,
+      historicalMaxPrice: histMax,
+      cheaperOfferCount,
+      maxSavingsAmount,
+    };
+  }
+
   // 1. Check for evidence-backed Inflated Fake Sale (requires explicit strikethrough originalPrice)
   if (
     effectiveOriginalPrice &&
@@ -2030,34 +2059,6 @@ export function evaluateExtensionPriceVerdict(params: {
   const suppressUnavailableDeal =
     Boolean(matchedObservedOffer && isOfferUnavailable(matchedObservedOffer)) &&
     !hasLiveCallerOverride;
-
-  // Already-activated / non-new listings cannot be compared against new-unit
-  // market medians or labeled a genuine deal, whether matched in DB or seen on
-  // a live unmatched page, and even with a live observed price (DOS/Rate#4818).
-  const isObservedNonNew =
-    (observedTitle !== null && isNonNewListingTitle(observedTitle)) ||
-    Boolean(matchedObservedOffer && isOfferNonNew(matchedObservedOffer));
-  if (isObservedNonNew) {
-    return {
-      verdict: 'insufficient_data',
-      badgeLabel: 'Máy đã kích hoạt / Không phải máy mới',
-      explanation: `Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới (${fmtExtPrice(effectivePrice)}), nên không so sánh trực tiếp với đáy giá máy mới (trung vị máy mới: ${fmtExtPrice(marketMedianPrice)}).`,
-      messageKey: 'non_new_listing',
-      messageParams: { effectivePrice, marketMedianPrice },
-      currency: offerCurrency,
-      observedPrice: effectivePrice,
-      observedOriginalPrice: effectiveOriginalPrice,
-      claimedDiscountPct,
-      vsMarketMedianPct,
-      marketMinPrice,
-      marketMedianPrice,
-      marketMaxPrice,
-      historicalMinPrice: histMin,
-      historicalMaxPrice: histMax,
-      cheaperOfferCount,
-      maxSavingsAmount,
-    };
-  }
 
   // 2. Genuine Deal: at or below historical/market minimum or >= 3% below market median
   if (
