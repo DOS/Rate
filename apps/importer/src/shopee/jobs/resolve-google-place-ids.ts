@@ -45,6 +45,7 @@ const logger = createImporterLogger('ResolveGooglePlaceIdsJob');
 
 export const MAX_DISTANCE_M = 250;
 const PAGE_SIZE = 1000;
+const DB_IN_CHUNK_SIZE = 100;
 const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_SAMPLES = 10;
 const DEFAULT_MAX_CALLS = 2000;
@@ -341,54 +342,73 @@ export interface PlaceIdStore {
 export function createSupabasePlaceIdStore(client: RateSupabaseClient): PlaceIdStore {
   return {
     async listUnresolved(only) {
-      const rows: PlaceRow[] = [];
-      for (let from = 0; ; from += PAGE_SIZE) {
-        let query = client
-          .from('place_details')
-          .select(
-            'master_id, address, geo_lat, geo_lng, google_place_id, master_products!inner(model_key, name, status, entity_type)'
-          )
-          .is('google_place_id', null)
-          .not('geo_lat', 'is', null)
-          .not('geo_lng', 'is', null)
-          .eq('master_products.status', 'published')
-          .eq('master_products.entity_type', 'place')
-          .order('master_id')
-          .range(from, from + PAGE_SIZE - 1);
-        if (only) query = query.in('master_products.model_key', [...only]);
-        const { data, error } = await query;
-        if (error) {
-          if (
-            /google_place_id/.test(error.message ?? '') &&
-            /exist|column/i.test(error.message ?? '')
-          ) {
-            throw new Error(
-              'rate.place_details.google_place_id does not exist: the DOS-Me migration is not applied here'
-            );
+      if (only && only.length === 0) return [];
+      const keyChunks: ReadonlyArray<readonly string[] | undefined> = only
+        ? (() => {
+            const uniqueKeys = [...new Set(only)];
+            const chunks: string[][] = [];
+            for (let i = 0; i < uniqueKeys.length; i += DB_IN_CHUNK_SIZE) {
+              chunks.push(uniqueKeys.slice(i, i + DB_IN_CHUNK_SIZE));
+            }
+            return chunks;
+          })()
+        : [undefined];
+      const byMasterId = new Map<string, PlaceRow>();
+      for (const keyChunk of keyChunks) {
+        for (let from = 0; ; from += PAGE_SIZE) {
+          let query = client
+            .from('place_details')
+            .select(
+              'master_id, address, geo_lat, geo_lng, google_place_id, master_products!inner(model_key, name, status, entity_type)'
+            )
+            .is('google_place_id', null)
+            .not('geo_lat', 'is', null)
+            .not('geo_lng', 'is', null)
+            .eq('master_products.status', 'published')
+            .eq('master_products.entity_type', 'place')
+            .order('master_id')
+            .range(from, from + PAGE_SIZE - 1);
+          if (keyChunk) query = query.in('master_products.model_key', [...keyChunk]);
+          const { data, error } = await query;
+          if (error) {
+            if (
+              /google_place_id/.test(error.message ?? '') &&
+              /exist|column/i.test(error.message ?? '')
+            ) {
+              throw new Error(
+                'rate.place_details.google_place_id does not exist: the DOS-Me migration is not applied here'
+              );
+            }
+            throw new Error(`place read failed: ${describeDbError(error)}`);
           }
-          throw new Error(`place read failed: ${describeDbError(error)}`);
+          const page = (data ?? []) as unknown as Array<{
+            master_id: string;
+            address: string | null;
+            geo_lat: number;
+            geo_lng: number;
+            master_products:
+              { model_key: string; name: string } | { model_key: string; name: string }[];
+          }>;
+          for (const r of page) {
+            const m = Array.isArray(r.master_products) ? r.master_products[0] : r.master_products;
+            if (!m) continue;
+            if (!byMasterId.has(r.master_id)) {
+              byMasterId.set(r.master_id, {
+                masterId: r.master_id,
+                modelKey: m.model_key,
+                name: m.name,
+                address: r.address,
+                lat: r.geo_lat,
+                lng: r.geo_lng,
+              });
+            }
+          }
+          if (page.length < PAGE_SIZE) break;
         }
-        const page = (data ?? []) as unknown as Array<{
-          master_id: string;
-          address: string | null;
-          geo_lat: number;
-          geo_lng: number;
-          master_products:
-            { model_key: string; name: string } | { model_key: string; name: string }[];
-        }>;
-        for (const r of page) {
-          const m = Array.isArray(r.master_products) ? r.master_products[0] : r.master_products;
-          if (!m) continue;
-          rows.push({
-            masterId: r.master_id,
-            modelKey: m.model_key,
-            name: m.name,
-            address: r.address,
-            lat: r.geo_lat,
-            lng: r.geo_lng,
-          });
-        }
-        if (page.length < PAGE_SIZE) break;
+      }
+      const rows = [...byMasterId.values()];
+      if (keyChunks.length > 1) {
+        rows.sort((a, b) => (a.masterId < b.masterId ? -1 : a.masterId > b.masterId ? 1 : 0));
       }
       return rows;
     },

@@ -108,7 +108,7 @@ export const EAS_REVOKE_SIGNATURE = 'revoke((bytes32,(bytes32,uint256)))' as con
 const MAX_CLI_ARGS = 64;
 const MAX_PATH_LENGTH = 4096;
 const MAX_SLUG_LENGTH = 200;
-const DB_IN_CHUNK_SIZE = 200;
+const DB_IN_CHUNK_SIZE = 100;
 const DB_PAGE_SIZE = 500;
 
 const utf8Encoder = new TextEncoder();
@@ -2952,38 +2952,83 @@ export function createSupabaseOriginAttestationRepository(
       // that still hold an active attestation can be revoked cleanly by the planner (unpublished
       // products without an active attestation are skipped as `not_published` in the planner).
       const masters: Array<Record<string, unknown>> = [];
-      let remaining = options.limit;
-      let offset = 0;
-      while (remaining > 0) {
-        const pageSize = Math.min(remaining, DB_PAGE_SIZE);
-        let q = rateDb
-          .from('master_products')
-          .select('id,slug,entity_type,status,category_id,item_id')
-          .order('id', { ascending: true })
-          .range(offset, offset + pageSize - 1);
+      if (options.limit <= 0) {
+        return [];
+      }
+      if (options.onlySlugs && options.onlySlugs.length > 0) {
+        const uniqueSlugs = Array.from(new Set(options.onlySlugs));
+        const mastersById = new Map<string, Record<string, unknown>>();
+        for (const slugChunk of chunkArray(uniqueSlugs, DB_IN_CHUNK_SIZE)) {
+          let chunkOffset = 0;
+          while (true) {
+            let q = rateDb
+              .from('master_products')
+              .select('id,slug,entity_type,status,category_id,item_id')
+              .order('id', { ascending: true })
+              .range(chunkOffset, chunkOffset + DB_PAGE_SIZE - 1);
 
-        if (categoryId) {
-          q = q.eq('category_id', categoryId);
-        }
-        if (options.afterId) {
-          q = q.gt('id', options.afterId);
-        }
-        if (options.onlySlugs && options.onlySlugs.length > 0) {
-          q = q.in('slug', [...options.onlySlugs]);
-        }
+            if (categoryId) {
+              q = q.eq('category_id', categoryId);
+            }
+            if (options.afterId) {
+              q = q.gt('id', options.afterId);
+            }
+            q = q.in('slug', slugChunk);
 
-        const { data, error } = await q;
-        if (error) {
-          throw new Error(`Failed to fetch published master_products: ${error.message}`);
+            const { data, error } = await q;
+            if (error) {
+              throw new Error(`Failed to fetch published master_products: ${error.message}`);
+            }
+            const page = data ?? [];
+            if (page.length === 0) break;
+            for (const row of page) {
+              const record = row as Record<string, unknown>;
+              const id = String(record.id);
+              if (!mastersById.has(id)) {
+                mastersById.set(id, record);
+              }
+            }
+            chunkOffset += page.length;
+            if (page.length < DB_PAGE_SIZE) break;
+          }
         }
-        const page = data ?? [];
-        if (page.length === 0) break;
-        for (const row of page) {
-          masters.push(row as Record<string, unknown>);
+        const sortedMasters = [...mastersById.values()].sort((a, b) => {
+          const idA = String(a.id);
+          const idB = String(b.id);
+          return idA < idB ? -1 : idA > idB ? 1 : 0;
+        });
+        masters.push(...sortedMasters.slice(0, options.limit));
+      } else {
+        let remaining = options.limit;
+        let offset = 0;
+        while (remaining > 0) {
+          const pageSize = Math.min(remaining, DB_PAGE_SIZE);
+          let q = rateDb
+            .from('master_products')
+            .select('id,slug,entity_type,status,category_id,item_id')
+            .order('id', { ascending: true })
+            .range(offset, offset + pageSize - 1);
+
+          if (categoryId) {
+            q = q.eq('category_id', categoryId);
+          }
+          if (options.afterId) {
+            q = q.gt('id', options.afterId);
+          }
+
+          const { data, error } = await q;
+          if (error) {
+            throw new Error(`Failed to fetch published master_products: ${error.message}`);
+          }
+          const page = data ?? [];
+          if (page.length === 0) break;
+          for (const row of page) {
+            masters.push(row as Record<string, unknown>);
+          }
+          offset += page.length;
+          remaining -= page.length;
+          if (page.length < pageSize) break;
         }
-        offset += page.length;
-        remaining -= page.length;
-        if (page.length < pageSize) break;
       }
 
       if (masters.length === 0) {

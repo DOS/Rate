@@ -25,6 +25,7 @@ import {
   buildRateApiCatalogLinkset,
   buildRateLlmsFullTxt,
   buildRateLlmsTxt,
+  defaultLookupOriginByMpnOrCode,
   handleMcpHttpPost,
   type McpDataReaders,
 } from '../mcp';
@@ -1063,5 +1064,170 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     );
     assert.ok(def);
     assert.match(def.description, /brand MPN or SKU/i);
+  });
+
+  test('defaultLookupOriginByMpnOrCode and verify_product_origin propagate transient DB errors instead of returning false-negative unmatched (DOS/Rate#4898)', async () => {
+    type FakeQueryResult = { data: unknown; error: unknown };
+    const makeFakeClient = (
+      responses: Record<
+        string,
+        FakeQueryResult | (() => Promise<FakeQueryResult>)
+      >
+    ) =>
+      ({
+        from(table: string) {
+          const builder: Record<string, unknown> = {
+            select() {
+              return builder;
+            },
+            in() {
+              return builder;
+            },
+            eq() {
+              return builder;
+            },
+            order() {
+              return builder;
+            },
+            limit() {
+              const res = responses[table] ?? { data: [], error: null };
+              return typeof res === 'function' ? res() : Promise.resolve(res);
+            },
+          };
+          return builder;
+        },
+      }) as unknown as NonNullable<
+        Parameters<typeof defaultLookupOriginByMpnOrCode>[1]
+      >['client'];
+
+    // 1. Non-schema PostgREST error on product_identifiers must propagate.
+    const timeoutErr = {
+      code: '57014',
+      message: 'canceling statement due to statement timeout',
+    };
+    await assert.rejects(
+      defaultLookupOriginByMpnOrCode('MYX03VN/A', {
+        client: makeFakeClient({
+          product_identifiers: { data: null, error: timeoutErr },
+        }),
+      }),
+      (err: unknown) => err === timeoutErr
+    );
+
+    // 2. Non-schema PostgREST error on master_products must propagate.
+    const poolErr = {
+      code: '53300',
+      message: 'too many connections for role',
+    };
+    await assert.rejects(
+      defaultLookupOriginByMpnOrCode('MYX03VN/A', {
+        client: makeFakeClient({
+          product_identifiers: {
+            data: [
+              {
+                id: SAMPLE_MPN_IDENTIFIER.id,
+                master_product_id: SAMPLE_PRODUCT.id,
+                item_id: null,
+                identifier_type: 'brand_mpn',
+                identifier_value: 'MYX03VN/A',
+                normalized_value: 'MYX03VN/A',
+                market_code: 'VN/A',
+                gs1_prefix_country: null,
+                country_of_origin: 'CN',
+                authorized_distributor: 'Apple Vietnam LLC',
+                provenance: 'brand_official',
+                source_url: null,
+                verified_at: FIXED_NOW_ISO,
+                created_at: FIXED_NOW_ISO,
+              },
+            ],
+            error: null,
+          },
+          master_products: { data: null, error: poolErr },
+        }),
+      }),
+      (err: unknown) => err === poolErr
+    );
+
+    // 3. Thrown network/transport error must propagate.
+    await assert.rejects(
+      defaultLookupOriginByMpnOrCode('MYX03VN/A', {
+        client: makeFakeClient({
+          product_identifiers: async () => {
+            throw new Error('ECONNRESET while contacting PostgREST');
+          },
+        }),
+      }),
+      /ECONNRESET/
+    );
+
+    // 4. Schema-missing errors still degrade to null gracefully.
+    for (const schemaErr of [
+      {
+        code: '42P01',
+        message: 'relation "rate.product_identifiers" does not exist',
+      },
+      {
+        code: 'PGRST205',
+        message: 'Could not find the table in the schema cache',
+      },
+    ]) {
+      const schemaMissingResult = await defaultLookupOriginByMpnOrCode(
+        'MYX03VN/A',
+        {
+          client: makeFakeClient({
+            product_identifiers: { data: null, error: schemaErr },
+          }),
+        }
+      );
+      assert.equal(schemaMissingResult, null);
+    }
+
+    // 5. Genuine empty lookup still returns null.
+    const emptyResult = await defaultLookupOriginByMpnOrCode(
+      'UNKNOWN-MPN-4898',
+      {
+        client: makeFakeClient({
+          product_identifiers: { data: [], error: null },
+        }),
+      }
+    );
+    assert.equal(emptyResult, null);
+
+    // 6. MCP verify_product_origin surfaces an explicit service error (isError: true, ok: false)
+    // when MPN lookup fails transiently instead of returning false-negative found: false.
+    for (const mpnCode of ['MYX03VN/A', 'SM-S928B']) {
+      const errRes = await callVerifyOrigin(
+        { code: mpnCode, locale: 'en' },
+        {
+          lookupOriginByMpnOrCode: async () => {
+            throw new Error('simulated transient PostgREST 57014 outage');
+          },
+        }
+      );
+      assert.equal(errRes.status, 200);
+      assert.equal(errRes.json.result?.isError, true);
+      const errData = errRes.json.result!.structuredContent;
+      assert.equal(errData.ok, false);
+      assert.equal(errData.found, undefined);
+      assert.match(String(errData.error), /Temporary service error/i);
+      assert.equal(
+        JSON.stringify(errData).includes('57014'),
+        false,
+        'must not leak internal DB error codes to MCP callers'
+      );
+    }
+
+    // 7. Genuine MPN not-found in MCP verify_product_origin still returns ok: true, found: false.
+    const unmatchedRes = await callVerifyOrigin({
+      code: 'UNKNOWN/MPN-4898',
+      locale: 'en',
+    });
+    assert.equal(unmatchedRes.status, 200);
+    assert.equal(unmatchedRes.json.result?.isError, undefined);
+    const unmatchedData = unmatchedRes.json.result!.structuredContent;
+    assert.equal(unmatchedData.ok, true);
+    assert.equal(unmatchedData.found, false);
+    assert.equal(unmatchedData.lookup_kind, 'brand_mpn');
   });
 });
