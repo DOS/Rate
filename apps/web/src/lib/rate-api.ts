@@ -5208,8 +5208,8 @@ export async function getMerchantsList(
       .select(
         'id, platform, platform_shop_id, name, slug, url, is_official, rating_star, follower_count, location, risk_score, review_risk_score, review_risk_breakdown, metadata, updated_at'
       )
-      .order('is_official', { ascending: false })
-      .order('follower_count', { ascending: false })
+      .order('is_official', { ascending: false, nullsFirst: false })
+      .order('follower_count', { ascending: false, nullsFirst: false })
       // Tiebreak so pages never overlap or skip rows.
       .order('id', { ascending: true });
     if (cleanPlatform && cleanPlatform !== 'all') {
@@ -5251,49 +5251,21 @@ export async function getMerchantsList(
   // Paginate directLimit in <=1000-row slices so PostgREST max-rows never
   // silently truncates directLimit > 1000, and chunk large .in() filters with
   // IN_FILTER_CHUNK_SIZE to avoid HTTP 414 URI Too Long (DOS/Rate#4868).
-  const idsNeedChunk =
-    sanitizedIds !== undefined && sanitizedIds.length > IN_FILTER_CHUNK_SIZE;
-  const shopIdsNeedChunk =
+  const idsCount = sanitizedIds?.length ?? 0;
+  const shopIdsCount = sanitizedPlatformShopIds?.length ?? 0;
+  const combinedInExceedsBudget =
+    sanitizedIds !== undefined &&
     sanitizedPlatformShopIds !== undefined &&
-    sanitizedPlatformShopIds.length > IN_FILTER_CHUNK_SIZE;
+    idsCount + shopIdsCount > IN_FILTER_CHUNK_SIZE;
+  const idsNeedChunk = idsCount > IN_FILTER_CHUNK_SIZE;
+  const shopIdsNeedChunk = shopIdsCount > IN_FILTER_CHUNK_SIZE;
   let merchantRows: unknown[] = [];
   let mergedAcrossChunks = false;
 
-  if (!idsNeedChunk && !shopIdsNeedChunk) {
-    merchantRows = await fetchMerchantSlice(
-      sanitizedIds,
-      sanitizedPlatformShopIds,
-      directLimit
-    );
-  } else if (idsNeedChunk && !shopIdsNeedChunk) {
-    mergedAcrossChunks = true;
-    for (let i = 0; i < sanitizedIds.length; i += IN_FILTER_CHUNK_SIZE) {
-      const idChunk = sanitizedIds.slice(i, i + IN_FILTER_CHUNK_SIZE);
-      appendAllItems(
-        merchantRows,
-        await fetchMerchantSlice(idChunk, sanitizedPlatformShopIds, directLimit)
-      );
-    }
-  } else if (!idsNeedChunk && shopIdsNeedChunk) {
-    mergedAcrossChunks = true;
-    for (
-      let i = 0;
-      i < sanitizedPlatformShopIds.length;
-      i += IN_FILTER_CHUNK_SIZE
-    ) {
-      const shopChunk = sanitizedPlatformShopIds.slice(
-        i,
-        i + IN_FILTER_CHUNK_SIZE
-      );
-      appendAllItems(
-        merchantRows,
-        await fetchMerchantSlice(sanitizedIds, shopChunk, directLimit)
-      );
-    }
-  } else if (sanitizedIds && sanitizedPlatformShopIds) {
-    // Both id and platform_shop_id filters exceed IN_FILTER_CHUNK_SIZE:
-    // chunk the smaller list in SQL (without premature directLimit slicing)
-    // and enforce the AND intersection against the other set in memory.
+  if (combinedInExceedsBudget && sanitizedIds && sanitizedPlatformShopIds) {
+    // Combined id + platform_shop_id filters exceed IN_FILTER_CHUNK_SIZE total
+    // URL budget: chunk the smaller list in SQL (without premature directLimit
+    // slicing) and enforce the AND intersection against the other set in memory.
     mergedAcrossChunks = true;
     if (sanitizedIds.length <= sanitizedPlatformShopIds.length) {
       const allowedShopIds = new Set(sanitizedPlatformShopIds);
@@ -5331,6 +5303,37 @@ export async function getMerchantsList(
         }
       }
     }
+  } else if (!idsNeedChunk && !shopIdsNeedChunk) {
+    merchantRows = await fetchMerchantSlice(
+      sanitizedIds,
+      sanitizedPlatformShopIds,
+      directLimit
+    );
+  } else if (idsNeedChunk && sanitizedIds) {
+    mergedAcrossChunks = true;
+    for (let i = 0; i < sanitizedIds.length; i += IN_FILTER_CHUNK_SIZE) {
+      const idChunk = sanitizedIds.slice(i, i + IN_FILTER_CHUNK_SIZE);
+      appendAllItems(
+        merchantRows,
+        await fetchMerchantSlice(idChunk, sanitizedPlatformShopIds, directLimit)
+      );
+    }
+  } else if (shopIdsNeedChunk && sanitizedPlatformShopIds) {
+    mergedAcrossChunks = true;
+    for (
+      let i = 0;
+      i < sanitizedPlatformShopIds.length;
+      i += IN_FILTER_CHUNK_SIZE
+    ) {
+      const shopChunk = sanitizedPlatformShopIds.slice(
+        i,
+        i + IN_FILTER_CHUNK_SIZE
+      );
+      appendAllItems(
+        merchantRows,
+        await fetchMerchantSlice(sanitizedIds, shopChunk, directLimit)
+      );
+    }
   }
   // Pages are not one snapshot: a row that moves between reads can repeat.
   let merchants = [
@@ -5344,8 +5347,10 @@ export async function getMerchantsList(
         Number(isStrictOfferOfficialFlag(b.is_official)) -
         Number(isStrictOfferOfficialFlag(a.is_official));
       if (officialDiff !== 0) return officialDiff;
-      const aFollowers = safeFiniteNumber(a.follower_count) ?? -1;
-      const bFollowers = safeFiniteNumber(b.follower_count) ?? -1;
+      const aFollowers =
+        safeFiniteNumber(a.follower_count) ?? Number.NEGATIVE_INFINITY;
+      const bFollowers =
+        safeFiniteNumber(b.follower_count) ?? Number.NEGATIVE_INFINITY;
       if (bFollowers !== aFollowers) return bFollowers - aFollowers;
       const aId = typeof a.id === 'string' ? a.id : '';
       const bId = typeof b.id === 'string' ? b.id : '';

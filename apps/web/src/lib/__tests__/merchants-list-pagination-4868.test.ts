@@ -38,9 +38,9 @@ interface MockMerchantRow {
   name: string;
   slug: string;
   url: string;
-  is_official: boolean;
+  is_official: boolean | null;
   rating_star: number;
-  follower_count: number;
+  follower_count: number | null;
   location: string;
   risk_score: number | null;
   review_risk_score: number;
@@ -93,10 +93,12 @@ function sortMerchantsSqlOrder(
   rows: readonly MockMerchantRow[]
 ): MockMerchantRow[] {
   return [...rows].sort((a, b) => {
-    const off = Number(b.is_official) - Number(a.is_official);
+    const off = Number(b.is_official === true) - Number(a.is_official === true);
     if (off !== 0) return off;
-    if (b.follower_count !== a.follower_count) {
-      return b.follower_count - a.follower_count;
+    const af = a.follower_count ?? Number.NEGATIVE_INFINITY;
+    const bf = b.follower_count ?? Number.NEGATIVE_INFINITY;
+    if (bf !== af) {
+      return bf - af;
     }
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
@@ -157,8 +159,8 @@ function installPostgrestMerchantMock(
 
       assert.match(
         query,
-        /order=is_official\.desc,follower_count\.desc,id\.asc/,
-        'merchants query must include deterministic id.asc tiebreak'
+        /order=is_official\.desc\.nullslast,follower_count\.desc\.nullslast,id\.asc/,
+        'merchants query must include nullslast and deterministic id.asc tiebreak'
       );
 
       if (
@@ -425,6 +427,51 @@ describe('DOS/Rate#4868: getMerchantsList directLimit pagination and .in() chunk
     assert.deepEqual(
       combinedReverse.map((m) => m.id),
       sortMerchantsSqlOrder(dataset.slice(140, 320)).map((m) => m.id)
+    );
+
+    // 4. Combined ids (100) + platformShopIds (100) where each <=150 but sum
+    // >150 still keeps total .in() items per GET request <=150.
+    merchantRequests.length = 0;
+    const midIds = dataset.slice(0, 100).map((m) => m.id);
+    const midShopIds = dataset.slice(50, 150).map((m) => m.platform_shop_id);
+    const combinedMid = await getMerchantsList({
+      ids: midIds,
+      platformShopIds: midShopIds,
+    });
+    for (const req of merchantRequests) {
+      const totalIn =
+        (req.idInValues?.length ?? 0) + (req.shopIdInValues?.length ?? 0);
+      assert.ok(
+        totalIn <= 150,
+        `total .in() filter values (${totalIn}) must stay <= 150`
+      );
+    }
+    assert.deepEqual(
+      combinedMid.map((m) => m.id),
+      sortMerchantsSqlOrder(dataset.slice(50, 100)).map((m) => m.id)
+    );
+  });
+
+  it('orders NULL follower_count/is_official last consistently across chunked directLimit queries', async () => {
+    setupStubEnv();
+    const dataset = Array.from({ length: 220 }, (_, i) =>
+      makeMerchantRow(i + 1, {
+        is_official: i < 160 ? null : true,
+        follower_count: i < 160 ? null : 500 + i,
+      })
+    );
+    installPostgrestMerchantMock(dataset, { maxRowsCap: 1000 });
+    const top10 = await getMerchantsList({
+      ids: dataset.map((m) => m.id),
+      limit: 10,
+    });
+    assert.equal(top10.length, 10);
+    assert.deepEqual(
+      top10.map((m) => m.id),
+      sortMerchantsSqlOrder(dataset)
+        .slice(0, 10)
+        .map((m) => m.id),
+      'NULL rows must sort last so high-follower official merchants win chunked directLimit'
     );
   });
 });

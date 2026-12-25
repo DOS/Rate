@@ -54,14 +54,27 @@ function makeStrictPostgrestClient(params: {
   variants: Array<Record<string, unknown>>;
   maxRowsCap?: number;
   omitRange?: boolean;
+  noopRange?: boolean;
   failOffersAtOffset?: number;
+  failItemsAtChunk?: number;
   returnPgrst103PastEnd?: boolean;
 }) {
   const maxRowsCap = params.maxRowsCap ?? 1000;
   const queries: RecordedClientQuery[] = [];
+  let itemQueryCount = 0;
 
   const execute = (q: RecordedClientQuery) => {
     queries.push(q);
+
+    if (q.table === 'items' && params.failItemsAtChunk !== undefined) {
+      itemQueryCount += 1;
+      if (itemQueryCount >= params.failItemsAtChunk) {
+        return Promise.resolve({
+          data: null,
+          error: { code: '57014', message: 'items chunk failure' },
+        });
+      }
+    }
 
     if (
       q.table === 'v_products_with_merchant_trust' &&
@@ -112,8 +125,9 @@ function makeStrictPostgrestClient(params: {
       });
     }
 
-    const from = q.range ? q.range[0] : 0;
-    const requested = q.range ? q.range[1] - q.range[0] + 1 : maxRowsCap;
+    const from = params.noopRange ? 0 : q.range ? q.range[0] : 0;
+    const requested =
+      params.noopRange || !q.range ? maxRowsCap : q.range[1] - q.range[0] + 1;
     if (params.returnPgrst103PastEnd && from >= rows.length && from > 0) {
       return Promise.resolve({
         data: null,
@@ -587,6 +601,82 @@ describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and paginati
           }
         ),
       (err: unknown) => err instanceof RateDataUnavailableError
+    );
+
+    // 4. Exhausting maxPages (e.g. a no-op `.range()` returning 1,000 rows
+    // every page) fails closed with RateDataUnavailableError instead of
+    // returning silently truncated / duplicated rows.
+    const noopRangeMock = makeStrictPostgrestClient({
+      offers: exact1000Offers,
+      merchants: [],
+      masterItemRows: [],
+      items: [],
+      variants: [],
+      maxRowsCap: 1000,
+      noopRange: true,
+    });
+    await assert.rejects(
+      () =>
+        getCrossPlatformDealRadar(
+          { limit: 10 },
+          {
+            client: noopRangeMock.client,
+            getMasterProducts: async () => [master],
+            getCategorySlugById: async () =>
+              new Map([[CAT_PHONES_ID, 'smartphones']]),
+          }
+        ),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+
+    // 5. Mid-chunk error in fetchItemLinksFromClient returns no partial links.
+    const twoChunkMasters = Array.from({ length: 120 }, (_, i) =>
+      makeMaster(i + 1)
+    );
+    const twoChunkOffers = baseOffers.map((o) => ({
+      ...o,
+      cluster_id: twoChunkMasters[0]!.id,
+    }));
+    const failItemChunk2Mock = makeStrictPostgrestClient({
+      offers: twoChunkOffers,
+      merchants: [],
+      masterItemRows: twoChunkMasters.map((m, idx) => ({
+        id: m.id,
+        item_id: makeUuid('11111111-1111-4111-8111', idx + 1),
+      })),
+      items: twoChunkMasters.map((_, idx) => ({
+        id: makeUuid('11111111-1111-4111-8111', idx + 1),
+        item_key: `ratebrand:item-${idx + 1}`,
+        slug: `canonical-phone-${idx + 1}`,
+        name: `Canonical Phone ${idx + 1}`,
+        brand: 'RateBrand',
+        model: `Phone ${idx + 1}`,
+        category_id: CAT_PHONES_ID,
+        default_variant_id: twoChunkMasters[idx]!.id,
+        min_price: 16_000_000,
+        max_price: 21_000_000,
+        price_variant_count: 1,
+        merchant_count: 3,
+        listing_count: 3,
+        unknown_variant_listing_count: 0,
+        updated_at: null,
+      })),
+      variants: [],
+      failItemsAtChunk: 2,
+    });
+    const partialItemFailRadar = await getCrossPlatformDealRadar(
+      { limit: 10 },
+      {
+        client: failItemChunk2Mock.client,
+        getMasterProducts: async () => twoChunkMasters,
+        getCategorySlugById: async () =>
+          new Map([[CAT_PHONES_ID, 'smartphones']]),
+      }
+    );
+    assert.equal(
+      partialItemFailRadar.genuineDeals[0]?.itemSlug,
+      undefined,
+      'mid-chunk item error must not leak partial chunk-1 item links'
     );
   });
 });

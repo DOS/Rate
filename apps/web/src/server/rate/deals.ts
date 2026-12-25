@@ -2125,12 +2125,18 @@ async function runPagedBuilderChain(
     // Preserve compatibility with lightweight test mock builders that omit
     // `.range()`: never loop for page 2 when `.range` was not applied.
     if (!rangeFn || page.length < pageSize) {
-      break;
+      return { data: rows, error: null, hasError: false };
     }
     from += page.length;
   }
 
-  return { data: rows, error: null, hasError: false };
+  // Fail closed when the page cap is exhausted without reaching a short page
+  // or PGRST103 (e.g. a no-op `.range()` mock or an unexpectedly huge chunk).
+  return {
+    data: [],
+    error: { message: `Paged query exceeded ${maxPages} pages` },
+    hasError: true,
+  };
 }
 
 async function fetchMasterProductsFromClient(
