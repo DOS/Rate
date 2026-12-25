@@ -523,9 +523,9 @@ const ACTIVATED_PHRASE = new RegExp(
   WORD_START +
     '(?:' +
     [
-      String.raw`(?:k[íi]ch(?:\s*hoạt)?|active)\s*(?:${WARRANTY}\s*)?(?:từ\s*)?${MONTH}`,
-      String.raw`k[íi]ch\s*(?:1[0-2]|0?[1-9])/20\d\d${WORD_END}`,
-      String.raw`k[íi]ch\s*${WARRANTY}${WORD_END}(?!\s*(?:điện\s*tử|online|qua|khi|sau|tại|cho|chính\s*hãng|\d+)${WORD_END})`,
+      String.raw`(?:k[íi]ch(?:\s*hoạt)?|(?<!(?:buds|watch|band|fit)\s*(?:\d+\s*)?)active)\s*(?:${WARRANTY}\s*)?(?:từ\s*)?${MONTH}`,
+      String.raw`k[íi]ch\s*(?:hoạt\s*)?(?:${WARRANTY}\s*)?(?:1[0-2]|0?[1-9])/20\d\d${WORD_END}`,
+      String.raw`k[íi]ch\s*${WARRANTY}${WORD_END}(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:rồi|sẵn)${WORD_END}))`,
       String.raw`đã\s*(?:(?:được|bị)\s*)?(?:kích\s*hoạt|actived?|activated)${WORD_END}(?!\s*noise)`,
       String.raw`đã\s*(?:(?:được|bị)\s*)?kích(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:online|sẵn)${WORD_END}))`,
     ].join('|') +
@@ -537,7 +537,7 @@ const ACTIVATED_DEVICE = new RegExp(
   'iu'
 );
 const NOT_ACTIVATED_BEFORE = new RegExp(
-  `${WORD_START}(?:chưa|không|ko|k|chẳng|hỗ\\s*trợ|giúp|tự|sẽ|cần|cách|để|nếu|khi|có\\s*thể|tặng|nhận|mua|ưu\\s*đãi|miễn\\s*phí|hướng\\s*dẫn|đăng\\s*ký|tem|qr|win(?:dows)?|office|bản\\s*quyền|(?<!(?:\\d|dual|hai)\\s*)e?sim)${WORD_END}`,
+  `${WORD_START}(?:chưa|không|ko|k|chẳng|hỗ\\s*trợ|giúp|tự|sẽ|cần|cách|để|nếu|khi|có\\s*thể|tặng|nhận|mua|giảm|deal|ưu\\s*đãi|miễn\\s*phí|hướng\\s*dẫn|đăng\\s*ký|tem|qr|win(?:dows)?|office|bản\\s*quyền|(?<!(?:\\d|dual|hai)\\s*)e?sim)${WORD_END}`,
   'iu'
 );
 const NOT_ACTIVATED_AFTER = new RegExp(
@@ -553,7 +553,12 @@ const NOT_ACTIVATED_SENTENCE_BEFORE = new RegExp(
   `${WORD_START}(?:chưa|không|nếu|khi|có\\s*thể|hoặc|trường\\s*hợp|đổi|trả|hoàn|với|cho|những|các|mọi)${WORD_END}`,
   'iu'
 );
-const NOT_ACTIVATED_SENTENCE_AFTER = new RegExp(`${WORD_START}(?:không|miễn)${WORD_END}`, 'iu');
+const NOT_ACTIVATED_SENTENCE_AFTER = new RegExp(
+  `${WORD_START}(?:không|miễn|chưa)${WORD_END}`,
+  'iu'
+);
+/** The reward of an activation offer, in the clause after it: "kích hoạt tháng 12 - Nhận quà". */
+const REWARD_NEXT = /^[\s\-)\]}]*(?:nhận|tặng)(?!\p{L})/iu;
 const CLAUSE_BREAK = /[,.;:|()[\]{}/+!\n]|\s-\s/u;
 const CLAUSE_WINDOW = 80;
 
@@ -567,7 +572,7 @@ function statesActivated(text: string, phrase: RegExp, before: RegExp, after: Re
     const clauseTail = tail.split(CLAUSE_BREAK)[0] ?? '';
     // "Chưa qua sử dụng" describes the unit's use, not its warranty.
     const ownLead = clauseLead.replace(/chưa\s*(?:qua\s*)?sử\s*dụng/giu, ' ');
-    if (!before.test(ownLead) && !after.test(clauseTail)) return true;
+    if (!before.test(ownLead) && !after.test(clauseTail) && !REWARD_NEXT.test(tail)) return true;
   }
   return false;
 }
