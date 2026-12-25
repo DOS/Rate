@@ -297,6 +297,7 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
       | 'PGRST202'
       | 'PGRST205'
       | '42P01'
+      | '42501'
       | 'http404Codeless'
       | '57014'
       | 'PGRST002'
@@ -309,6 +310,7 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
       | 'empty'
       | 'PGRST205'
       | '42P01'
+      | '42501'
       | 'http404Codeless'
       | '57014'
       | 'PGRST002'
@@ -372,14 +374,18 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
           socialMode === '42883' ||
           socialMode === 'PGRST202' ||
           socialMode === 'PGRST205' ||
-          socialMode === '42P01'
+          socialMode === '42P01' ||
+          socialMode === '42501'
         ) {
           return new Response(
             JSON.stringify({
               code: socialMode,
-              message: `missing schema ${socialMode}`,
+              message: `missing schema or grant ${socialMode}`,
             }),
-            { status: 404, headers: { 'content-type': 'application/json' } }
+            {
+              status: socialMode === '42501' ? 403 : 404,
+              headers: { 'content-type': 'application/json' },
+            }
           );
         }
         if (socialMode === 'empty') {
@@ -455,13 +461,20 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             headers: { 'content-type': 'application/json' },
           });
         }
-        if (photoMode === 'PGRST205' || photoMode === '42P01') {
+        if (
+          photoMode === 'PGRST205' ||
+          photoMode === '42P01' ||
+          photoMode === '42501'
+        ) {
           return new Response(
             JSON.stringify({
               code: photoMode,
-              message: `missing schema ${photoMode}`,
+              message: `missing schema or grant ${photoMode}`,
             }),
-            { status: 404, headers: { 'content-type': 'application/json' } }
+            {
+              status: photoMode === '42501' ? 403 : 404,
+              headers: { 'content-type': 'application/json' },
+            }
           );
         }
         if (photoMode === 'empty') {
@@ -516,12 +529,13 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             degraded: false,
           });
 
-          // 2. Social summary: missing RPC/table codes & code-less 404 fail open (degraded: false)
+          // 2. Social summary: missing RPC/table codes, missing grant (42501), & code-less 404 fail open (degraded: false)
           for (const code of [
             '42883',
             'PGRST202',
             'PGRST205',
             '42P01',
+            '42501',
             'http404Codeless',
           ] as const) {
             socialMode = code;
@@ -566,10 +580,11 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             degraded: false,
           });
 
-          // 5. Place photos: missing optional schema & code-less 404 fail open (degraded: false)
+          // 5. Place photos: missing optional schema, missing grant (42501), & code-less 404 fail open (degraded: false)
           for (const code of [
             'PGRST205',
             '42P01',
+            '42501',
             'http404Codeless',
           ] as const) {
             photoMode = code;

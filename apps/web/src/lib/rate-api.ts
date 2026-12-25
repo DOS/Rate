@@ -2647,8 +2647,15 @@ const PRODUCT_SOCIAL_MISSING_SCHEMA_CODES = new Set([
   'PGRST202',
   'PGRST205',
   '42P01',
+  '42501',
   '404',
 ]);
+
+function isPermissionDeniedErrorCode(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && code.trim().toUpperCase() === '42501';
+}
 
 function isMissingProductSocialRpcError(
   error: unknown,
@@ -2713,6 +2720,11 @@ export async function fetchProductSocialSummaryResult(
     )) as { data: unknown; error: unknown; status?: number | null };
     if (rpcRes.error) {
       if (isMissingProductSocialRpcError(rpcRes.error, rpcRes.status)) {
+        if (isPermissionDeniedErrorCode(rpcRes.error)) {
+          log.warn('product social summary RPC permission denied (42501)', {
+            masterId: trimmed,
+          });
+        }
         return { summary: null, degraded: false };
       }
       return { summary: null, degraded: true };
@@ -9677,7 +9689,12 @@ export interface PlacePhotosSummaryResult {
   readonly degraded: boolean;
 }
 
-const PLACE_PHOTOS_MISSING_SCHEMA_CODES = new Set(['PGRST205', '42P01', '404']);
+const PLACE_PHOTOS_MISSING_SCHEMA_CODES = new Set([
+  'PGRST205',
+  '42P01',
+  '42501',
+  '404',
+]);
 
 function isMissingPlacePhotosSchemaError(
   error: unknown,
@@ -9745,6 +9762,11 @@ export async function getPlacePhotosSummaryResult(
 
     if (error) {
       if (isMissingPlacePhotosSchemaError(error, status)) {
+        if (isPermissionDeniedErrorCode(error)) {
+          log.warn('place_photos query permission denied (42501)', {
+            placeId: cleanPlaceId,
+          });
+        }
         return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: false };
       }
       return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
