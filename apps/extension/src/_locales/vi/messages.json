@@ -103,6 +103,9 @@
   "offerImplausiblyLow": {
     "message": "Giá thấp bất thường"
   },
+  "offerNonNew": {
+    "message": "Máy kích hoạt / Không mới"
+  },
   "offerCheapest": {
     "message": "Rẻ nhất"
   },
@@ -776,6 +779,9 @@
         "content": "$2"
       }
     }
+  },
+  "verdictExplanation_non_new_listing_no_market": {
+    "message": "Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới, nên không so sánh trực tiếp với đáy giá máy mới."
   },
   "verdictLabel_insufficient_history": {
     "message": "Chưa đủ lịch sử giá"

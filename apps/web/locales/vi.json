@@ -1991,6 +1991,7 @@
     "profileMetaTitleShort": "{name} - Tin cậy {score}/100",
     "profileMetaDesc": "Hồ sơ gian hàng {name}: rủi ro lừa đảo DOSafe ({dosafe}/100), rủi ro đánh giá ({seeding}/100) và lịch sử giá {count} sản phẩm trên Rate.",
     "trustHigh": "Độ tin cậy cao (An toàn)",
+    "trustHighUnverified": "Điểm cao (chưa xác minh an toàn)",
     "trustModerate": "Độ tin cậy trung bình (Cần lưu ý)",
     "trustRisk": "Cảnh báo rủi ro cao",
     "officialMallLabel": "Gian hàng chính hãng (Official Mall)",

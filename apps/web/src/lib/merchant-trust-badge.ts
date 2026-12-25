@@ -348,3 +348,126 @@ export function evaluateMerchantTrustBadge(
   setOwnProperty(result, 'signals', signals);
   return result;
 }
+
+export type MerchantProfileTrustLevelKey =
+  | 'trustNoData'
+  | 'trustHigh'
+  | 'trustHighUnverified'
+  | 'trustModerate'
+  | 'trustRisk';
+
+export type MerchantProfileTrustBadgeTone = 'g' | 'w' | 'd' | 's';
+
+const TRUST_RISK_FAILURE_REASONS: ReadonlySet<MerchantTrustBadgeReason> =
+  new Set([
+    'dosafe_risk_too_high',
+    'review_risk_too_high',
+    'pricing_risk_too_high',
+    'bait_price_pattern_detected',
+    'active_fake_discounts_detected',
+    'invalid_review_score',
+    'invalid_pricing_score',
+  ]);
+
+export interface MerchantProfileAuditListing {
+  readonly availability?: string | null;
+  readonly observed_at?: string | null;
+  readonly price_current?: number | null;
+  readonly price_original?: number | null;
+  readonly discount_analysis?: { readonly verdict?: string | null } | null;
+}
+
+/**
+ * Computes active offer count and merchant-wide fake-discount audit status
+ * from a merchant profile's listings plus Deal Radar trap count. Fails closed
+ * (`activeFakeDiscountCount = null`) when any current listing advertises a
+ * strikethrough discount without a resolved verdict (matching combo-cart.ts).
+ */
+export function summarizeMerchantProfileOfferAudit<
+  T extends MerchantProfileAuditListing,
+>(params: {
+  readonly listings: readonly T[];
+  readonly isCurrentOffer: (listing: T) => boolean;
+  readonly isNonNewOffer?: (listing: T) => boolean;
+  readonly radarFakeTrapCount: number;
+}): {
+  readonly activeOfferCount: number;
+  readonly activeFakeDiscountCount: number | null;
+} {
+  const activeListings = params.listings.filter((l) =>
+    params.isCurrentOffer(l)
+  );
+  const activeOfferCount = activeListings.length;
+  const profileFakeCount = activeListings.filter(
+    (l) =>
+      l.discount_analysis?.verdict === 'fake_discount' ||
+      l.discount_analysis?.verdict === 'suspicious_discount'
+  ).length;
+  const hasUnauditedActiveDiscount = activeListings.some((l) => {
+    if (params.isNonNewOffer?.(l)) return false;
+    const current =
+      typeof l.price_current === 'number' && Number.isFinite(l.price_current)
+        ? Math.max(0, l.price_current)
+        : 0;
+    const advertisesDiscount =
+      typeof l.price_original === 'number' &&
+      Number.isFinite(l.price_original) &&
+      l.price_original > current;
+    return advertisesDiscount && !l.discount_analysis?.verdict;
+  });
+  const safeRadarCount =
+    typeof params.radarFakeTrapCount === 'number' &&
+    Number.isFinite(params.radarFakeTrapCount) &&
+    params.radarFakeTrapCount > 0
+      ? Math.floor(params.radarFakeTrapCount)
+      : 0;
+  const knownFakeCount = Math.max(profileFakeCount, safeRadarCount);
+  const activeFakeDiscountCount =
+    knownFakeCount > 0 ? knownFakeCount : hasUnauditedActiveDiscount ? null : 0;
+  return { activeOfferCount, activeFakeDiscountCount };
+}
+
+/**
+ * Resolves the merchant profile page trust label and badge tone without ever
+ * displaying a "verified safe" label when `evaluateMerchantTrustBadge` fails
+ * (e.g., missing DOSafe provenance or elevated Rate pricing risk > 20,
+ * DOS/Rate#4817, #4818).
+ */
+export function resolveMerchantProfileTrustSummary(params: {
+  readonly trustScore: number | null;
+  readonly trustBadge: MerchantTrustBadgeResult;
+  readonly pricingRiskScore?: number | null;
+}): {
+  readonly levelKey: MerchantProfileTrustLevelKey;
+  readonly badgeVariant: MerchantProfileTrustBadgeTone;
+  readonly verifiedSafe: boolean;
+} {
+  const { trustScore, trustBadge, pricingRiskScore = null } = params;
+  if (trustScore == null) {
+    return { levelKey: 'trustNoData', badgeVariant: 's', verifiedSafe: false };
+  }
+  if (trustBadge.verifiedSafe && trustScore >= 80) {
+    return { levelKey: 'trustHigh', badgeVariant: 'g', verifiedSafe: true };
+  }
+  if (trustScore >= 80) {
+    const hasRiskFailure =
+      (pricingRiskScore != null &&
+        pricingRiskScore > VERIFIED_SAFE_MAX_PRICING_RISK) ||
+      trustBadge.failedReasons.some((reason) =>
+        TRUST_RISK_FAILURE_REASONS.has(reason)
+      );
+    return {
+      levelKey: 'trustHighUnverified',
+      badgeVariant: hasRiskFailure ? 'w' : 's',
+      verifiedSafe: false,
+    };
+  }
+  if (trustScore > 50) {
+    return {
+      levelKey: 'trustModerate',
+      badgeVariant: 'w',
+      verifiedSafe: false,
+    };
+  }
+  return { levelKey: 'trustRisk', badgeVariant: 'd', verifiedSafe: false };
+}

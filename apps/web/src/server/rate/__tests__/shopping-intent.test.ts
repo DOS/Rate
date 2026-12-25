@@ -2574,4 +2574,117 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       );
     }
   });
+
+  it('withholds dealVerdict for deep-discount outliers (>= 15% below median) from unproven low-evidence sellers (DOS/Rate#4818)', async () => {
+    const s25Master = makeMasterProduct({
+      id: 'mp-s25-evidence',
+      slug: 'samsung-galaxy-s25-ultra-256gb',
+      name: 'Samsung Galaxy S25 Ultra 256GB',
+      brand: 'Samsung',
+      min_price: 18_000_000,
+      max_price: 25_490_000,
+      specifications: { ram_gb: 12, storage_gb: 256 },
+      metadata: { category_slug: 'smartphones' },
+    });
+    const unprovenOffers = [
+      makeOffer({
+        id: 'off-unproven-18m',
+        master_product_id: 'mp-s25-evidence',
+        platform: 'shopee',
+        title: 'Samsung Galaxy S25 Ultra 12GB/256GB Chính Hãng',
+        price_current: 18_000_000,
+        price_original: null,
+        rating_count: 0,
+        merchant: {
+          id: 'm-unproven-4',
+          name: 'tiny_shop',
+          platform: 'shopee',
+          is_official: false,
+          follower_count: 4,
+          rating_count: 0,
+          risk_score: 5,
+          dosafe_risk_score: 5,
+          dosafe_risk_known: true,
+          review_risk_score: 5,
+          review_risk_breakdown: { total_reviews: 0 },
+          trust_score: 90,
+        },
+      }),
+      makeOffer({
+        id: 'off-peer-1',
+        master_product_id: 'mp-s25-evidence',
+        platform: 'hoangha',
+        price_current: 23_990_000,
+        price_original: null,
+        rating_count: 25,
+        merchant: {
+          id: 'm-hoangha',
+          name: 'Hoàng Hà Mobile',
+          platform: 'hoangha',
+          is_official: true,
+          follower_count: 50_000,
+          risk_score: 5,
+          dosafe_risk_score: 5,
+          dosafe_risk_known: true,
+          review_risk_score: 5,
+          trust_score: 95,
+        },
+      }),
+      makeOffer({
+        id: 'off-peer-2',
+        master_product_id: 'mp-s25-evidence',
+        platform: 'cellphones',
+        price_current: 24_990_000,
+        price_original: null,
+        rating_count: 30,
+        merchant: {
+          id: 'm-cps',
+          name: 'CellphoneS',
+          platform: 'cellphones',
+          is_official: true,
+          follower_count: 80_000,
+          risk_score: 5,
+          dosafe_risk_score: 5,
+          dosafe_risk_known: true,
+          review_risk_score: 5,
+          trust_score: 95,
+        },
+      }),
+    ];
+
+    const res = await matchShoppingIntent(
+      {
+        criteria: {
+          categorySlug: 'smartphones',
+          minPriceVnd: 15_000_000,
+          maxPriceVnd: 26_000_000,
+          brands: ['Samsung'],
+          minRamGb: null,
+          minStorageGb: 256,
+          trustedMerchantsOnly: false,
+          genuineDealsOnly: false,
+          minStars5: null,
+          keywords: [],
+        },
+        locale: 'en',
+        limit: 5,
+      },
+      {
+        nowMs: FIXED_TEST_NOW_MS,
+        getMasterProducts: async () => [s25Master],
+        getMasterProductOffersBatch: async () =>
+          new Map([['mp-s25-evidence', unprovenOffers]]),
+        getItemLinksForMasters: async () => new Map(),
+        getCategorySlugById: async () => new Map(),
+      }
+    );
+
+    assert.equal(res.matches.length, 1);
+    assert.equal(
+      res.matches[0]!.dealVerdict,
+      'none',
+      '18M deep-discount outlier from 4-follower 0-rating non-official seller must not get genuine_deal or all_time_low'
+    );
+    assert.equal(res.matches[0]!.savingsVsMedianPct, null);
+  });
 });

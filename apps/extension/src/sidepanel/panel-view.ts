@@ -6,6 +6,7 @@
 import {
   classifySellerChannel,
   detectProductOrigin,
+  isNonNewListingTitle,
 } from '@repo/shared-data/rules';
 import {
   CANONICAL_CATEGORY_SLUGS,
@@ -455,17 +456,28 @@ export function renderVariantPickerHtml(
 
 type PanelOffer = Pick<
   ExtensionOfferItem,
-  'id' | 'price_current' | 'availability' | 'implausiblyLow'
->;
+  'id' | 'price_current' | 'availability' | 'implausiblyLow' | 'isNonNew'
+> & { title?: string | null };
 
 function isOfferSoldOut(offer: PanelOffer): boolean {
   const availability = safeGetOwn(offer, 'availability');
   return availability === 'out_of_stock' || availability === 'discontinued';
 }
 
-/** Whether the row is a price someone can buy at now (DOS/Rate#1297). */
+function isOfferNonNewForPanel(offer: PanelOffer): boolean {
+  return (
+    safeGetOwn(offer, 'isNonNew') === true ||
+    isNonNewListingTitle(safeGetOwn(offer, 'title'))
+  );
+}
+
+/** Whether the row is a buyable new-unit price (DOS/Rate#1297, #4818). */
 function isOfferBuyable(offer: PanelOffer): boolean {
-  return !isOfferSoldOut(offer) && safeGetOwn(offer, 'implausiblyLow') !== true;
+  return (
+    !isOfferSoldOut(offer) &&
+    safeGetOwn(offer, 'implausiblyLow') !== true &&
+    !isOfferNonNewForPanel(offer)
+  );
 }
 
 function hasValidPrice(offer: PanelOffer): boolean {
@@ -473,13 +485,17 @@ function hasValidPrice(offer: PanelOffer): boolean {
 }
 
 /**
- * In-stock, plausible offers first, then bait prices, then sold-out and
- * discontinued rows; each group by price, ties in server order
- * (DOS/Rate#1297).
+ * In-stock, plausible new-unit offers first, then bait / non-new rows, then
+ * sold-out and discontinued rows; each group by price, ties in server order
+ * (DOS/Rate#1297, #4818).
  */
 export function orderOffersForPanel<T extends PanelOffer>(offers: T[]): T[] {
   const group = (o: T) =>
-    isOfferSoldOut(o) ? 2 : safeGetOwn(o, 'implausiblyLow') === true ? 1 : 0;
+    isOfferSoldOut(o)
+      ? 2
+      : safeGetOwn(o, 'implausiblyLow') === true || isOfferNonNewForPanel(o)
+        ? 1
+        : 0;
   const indexed: Array<{ offer: T; index: number }> = [];
   forEachOwnArrayItem(offers, MAX_OFFERS_FOR_PANEL, (item, index) => {
     if (isPlainRecord(item)) {
@@ -527,6 +543,9 @@ function offerMarkItems(offer: PanelOffer): OfferMark[] {
   }
   if (safeGetOwn(offer, 'implausiblyLow') === true) {
     marks.push({ text: t('offerImplausiblyLow'), warn: true });
+  }
+  if (isOfferNonNewForPanel(offer)) {
+    marks.push({ text: t('offerNonNew'), warn: true });
   }
   return marks;
 }

@@ -4337,6 +4337,8 @@ export interface MerchantProductListing {
   image: string | null;
   /** As the retailer last reported it; null when unknown (counts as in stock). */
   availability: OfferAvailability | null;
+  /** Last crawler observation timestamp (`rate.products.last_crawled_at`). */
+  observed_at?: string | null;
   master_product: {
     id: string;
     slug: string;
@@ -4500,6 +4502,7 @@ interface RawProductRow {
   url: string;
   cluster_id?: string | null;
   availability?: string | null;
+  last_crawled_at?: string | null;
 }
 
 // Category id to slug, read at most every 5 minutes per server instance
@@ -4901,7 +4904,28 @@ function hasPersistedReviewRisk(score: number, breakdown: unknown): boolean {
   } catch {
     return false;
   }
-  return keys.some((key) => !PRICING_ONLY_BREAKDOWN_KEYS.has(key));
+  const reviewKeys = keys.filter(
+    (key) => !PRICING_ONLY_BREAKDOWN_KEYS.has(key)
+  );
+  if (reviewKeys.length === 0) return false;
+  // Respect an explicit zero review count (`total_reviews === 0` or non-positive)
+  // so pricing-only snapshots like `{ total_reviews: 0, pricing_risk_score: 5 }`
+  // are never treated as measured review evidence with risk_score = 0.
+  const hasExplicitZeroReviews =
+    Object.hasOwn(breakdown, 'total_reviews') &&
+    !hasReviewRiskEvidence(breakdown as { total_reviews?: unknown });
+  if (hasExplicitZeroReviews) {
+    return reviewKeys.some((key) => {
+      if (key === 'total_reviews') return false;
+      const val = safeGetOwn(breakdown, key);
+      if (typeof val === 'number') return Number.isFinite(val) && val > 0;
+      if (typeof val === 'string') return val.trim().length > 0;
+      if (Array.isArray(val)) return val.length > 0;
+      if (typeof val === 'boolean') return val === true;
+      return false;
+    });
+  }
+  return true;
 }
 
 /**
@@ -5653,6 +5677,161 @@ export async function attachMerchantDiscountAnalysis(
   };
 }
 
+export interface MerchantProfileOfferAuditResult {
+  readonly activeOfferCount: number;
+  readonly fakeDiscountCount: number;
+  readonly hasUnauditedDiscount: boolean;
+}
+
+export interface AuditMerchantProfileOffersOptions {
+  readonly maxMasters?: number;
+  readonly timeoutMs?: number;
+}
+
+const DEFAULT_MERCHANT_OFFER_AUDIT_MAX_MASTERS = 24;
+const DEFAULT_MERCHANT_OFFER_AUDIT_TIMEOUT_MS = 1_500;
+
+/**
+ * Audits current new-unit strikethrough listings of a merchant profile for
+ * fake/suspicious discounts independently of the 10-row UI display window.
+ * Bounded by `maxMasters` and `timeoutMs` so large stores never re-introduce
+ * unbounded SSR fan-out (#4302): skipped, over-cap, or errored masters mark
+ * `hasUnauditedDiscount = true` (fail-closed for `verified_safe`) without
+ * failing the page render.
+ */
+export async function auditMerchantProfileOffers(
+  base: MerchantProfileBase,
+  readers: MerchantProfileMasterReaders,
+  options?: AuditMerchantProfileOffersOptions
+): Promise<MerchantProfileOfferAuditResult> {
+  const maxMasters =
+    typeof options?.maxMasters === 'number' &&
+    Number.isFinite(options.maxMasters) &&
+    options.maxMasters >= 0
+      ? Math.floor(options.maxMasters)
+      : DEFAULT_MERCHANT_OFFER_AUDIT_MAX_MASTERS;
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs >= 0
+      ? options.timeoutMs
+      : DEFAULT_MERCHANT_OFFER_AUDIT_TIMEOUT_MS;
+  const deadlineMs = Date.now() + timeoutMs;
+
+  const activeListings = base.profile.listings.filter((l) => isOfferCurrent(l));
+  const activeOfferCount = activeListings.length;
+  // Non-new / already-activated listings are excluded from new-unit price
+  // history (`byOffer`), so they must not permanently mark a clean merchant as
+  // having unaudited discounts (DOS/Rate#4818).
+  const discountedListings = activeListings.filter((l) => {
+    if (isOfferNonNew(l)) return false;
+    const current =
+      typeof l.price_current === 'number' && Number.isFinite(l.price_current)
+        ? Math.max(0, l.price_current)
+        : 0;
+    return (
+      typeof l.price_original === 'number' &&
+      Number.isFinite(l.price_original) &&
+      l.price_original > current
+    );
+  });
+
+  if (discountedListings.length === 0) {
+    return {
+      activeOfferCount,
+      fakeDiscountCount: 0,
+      hasUnauditedDiscount: false,
+    };
+  }
+
+  let hasUnauditedDiscount = false;
+  const masterIdSet = new Set<string>();
+  for (const listing of discountedListings) {
+    const masterId = Object.hasOwn(base.listingMasterIds, listing.id)
+      ? base.listingMasterIds[listing.id]
+      : undefined;
+    if (masterId) {
+      masterIdSet.add(masterId);
+    } else {
+      hasUnauditedDiscount = true;
+    }
+  }
+
+  const allMasterIds = Array.from(masterIdSet);
+  const cappedMasterIds =
+    allMasterIds.length > maxMasters
+      ? allMasterIds.slice(0, maxMasters)
+      : allMasterIds;
+  if (allMasterIds.length > maxMasters) {
+    hasUnauditedDiscount = true;
+  }
+
+  const discountByOfferId = new Map<string, OfferDiscountAnalysis>();
+  let timedOut = false;
+  const remainingMs = Math.max(0, deadlineMs - Date.now());
+  const workPromise = forEachWithConcurrency(
+    cappedMasterIds,
+    PRICE_HISTORY_CONCURRENCY,
+    async (masterId) => {
+      if (timedOut || Date.now() >= deadlineMs) {
+        hasUnauditedDiscount = true;
+        return;
+      }
+      try {
+        const offers = await readers.offers(masterId);
+        if (timedOut || Date.now() >= deadlineMs) {
+          hasUnauditedDiscount = true;
+          return;
+        }
+        const ph = await readers.priceHistory(masterId, offers);
+        if (timedOut) return;
+        for (const [offerId, analysis] of Object.entries(ph.byOffer)) {
+          discountByOfferId.set(offerId, analysis);
+        }
+      } catch {
+        if (!timedOut) hasUnauditedDiscount = true;
+      }
+    }
+  );
+  // Prevent unhandled rejection if workPromise settles after timeout.
+  workPromise.catch(() => undefined);
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      hasUnauditedDiscount = true;
+      resolve('timeout');
+    }, remainingMs);
+  });
+  try {
+    await Promise.race([workPromise, timeoutPromise]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+
+  let fakeDiscountCount = 0;
+  for (const listing of discountedListings) {
+    const analysis = discountByOfferId.get(listing.id) ?? null;
+    if (!analysis?.verdict) {
+      hasUnauditedDiscount = true;
+      continue;
+    }
+    if (
+      analysis.verdict === 'fake_discount' ||
+      analysis.verdict === 'suspicious_discount'
+    ) {
+      fakeDiscountCount += 1;
+    }
+  }
+
+  return {
+    activeOfferCount,
+    fakeDiscountCount,
+    hasUnauditedDiscount,
+  };
+}
+
 // Linear single-pass check for merchant UUIDs, slugs, and dotted handles
 // (e.g. `anker.vn`, `viettel.store`); `..` and trailing `.` are rejected below.
 const MERCHANT_IDENTIFIER_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
@@ -5705,7 +5884,7 @@ export async function getMerchantProfileBase(
         supabase
           .from('products')
           .select(
-            'id, merchant_id, platform, platform_item_id, title, price_current, price_original, currency, stock, historical_sold, historical_sold_display, rating_star, rating_count, images, url, cluster_id, availability'
+            'id, merchant_id, platform, platform_item_id, title, price_current, price_original, currency, stock, historical_sold, historical_sold_display, rating_star, rating_count, images, url, cluster_id, availability, last_crawled_at'
           )
           .eq('merchant_id', merchantId)
           .order('price_current', { ascending: true })
@@ -5893,6 +6072,7 @@ export async function getMerchantProfileBase(
       url: sanitizeOfferUrl(p.url),
       image: firstImageUrl(p.images),
       availability: toOfferAvailability(p.availability),
+      observed_at: toOptionalOfferIsoTimestamp(p.last_crawled_at),
       master_product: masterInfo,
       discount_analysis: null,
     };
@@ -6875,9 +7055,12 @@ export function selectOfferForUrlInspection(
     const anyShopOffer = safeOffers.find(isShopOffer);
     if (anyShopOffer) return anyShopOffer;
   }
-  // The cheapest plausible in-stock new-unit offer, never a bait-price,
-  // sold-out, or already-activated/non-new listing (DOS/Rate#797, #1177, #4818).
-  return plausibleInStock.find((o) => !isOfferNonNew(o)) || null;
+  // The cheapest plausible in-stock new-unit offer, computing outlier
+  // plausibility on the new-only pool so cheap used/activated listings cannot
+  // skew the reference for new listings (DOS/Rate#797, #1177, #4818).
+  const newInStockOffers = inStockOffers.filter((o) => !isOfferNonNew(o));
+  const plausibleNewInStock = plausibleOffers(newInStockOffers);
+  return plausibleNewInStock[0] || null;
 }
 
 /**

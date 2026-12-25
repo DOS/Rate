@@ -64,7 +64,10 @@ import {
   computeProductStandingInCategory,
   type ProductLeaderboardBadgeInfo,
 } from '../../lib/leaderboard-engine';
-import { computeProductRadarSignal } from './deals';
+import {
+  computeProductRadarSignal,
+  hasDeepDiscountSellerEvidence,
+} from './deals';
 import type { RadarSignal } from '../../lib/deal-radar';
 import { createLogger } from '@/lib/logger';
 import { rankModelCandidates } from '@/lib/model-match';
@@ -729,6 +732,7 @@ const VALID_VERDICT_MESSAGE_KEYS = new Set<ExtensionVerdictMessageKey>([
   'ambiguous_variant',
   'implausibly_low',
   'non_new_listing',
+  'non_new_listing_no_market',
   'insufficient_history',
   'fake_discount',
   'genuine_deal',
@@ -1123,6 +1127,7 @@ export type ExtensionVerdictMessageKey =
   | 'ambiguous_variant'
   | 'implausibly_low'
   | 'non_new_listing'
+  | 'non_new_listing_no_market'
   | 'insufficient_history'
   | 'fake_discount'
   | 'genuine_deal'
@@ -1175,9 +1180,13 @@ export interface ExtensionPriceAssessment {
 /**
  * An offer in the lookup's lists. `implausiblyLow` marks a bait price far
  * below every other in-stock store, so the side panel can flag the row
- * (DOS/Rate#797, #1297).
+ * (DOS/Rate#797, #1297); `isNonNew` marks an already-activated or non-new unit
+ * listing (DOS/Rate#4818).
  */
-export type ExtensionOffer = MerchantOffer & { implausiblyLow?: true };
+export type ExtensionOffer = MerchantOffer & {
+  implausiblyLow?: true;
+  isNonNew?: true;
+};
 
 export interface ExtensionLookupResponse {
   matchStatus: ExtensionMatchStatus;
@@ -1810,6 +1819,112 @@ export function evaluateExtensionPriceVerdict(params: {
   const matchedObservedOffer = trimmedObservedId
     ? (allOffers.find(matchesObservedOffer) ?? null)
     : null;
+
+  // Already-activated / non-new listings must be identified BEFORE bait and
+  // insufficient-history checks so they are never mislabeled as counterfeit/bait,
+  // insufficient_history, fake_discount, or genuine_deal, even when no new-unit
+  // market median exists (DOS/Rate#4818).
+  const isObservedNonNew =
+    (observedTitle !== null && isNonNewListingTitle(observedTitle)) ||
+    Boolean(matchedObservedOffer && isOfferNonNew(matchedObservedOffer));
+  if (isObservedNonNew) {
+    const matchedPrice =
+      matchedObservedOffer &&
+      typeof matchedObservedOffer.price_current === 'number' &&
+      Number.isFinite(matchedObservedOffer.price_current) &&
+      matchedObservedOffer.price_current > 0 &&
+      matchedObservedOffer.price_current <= MAX_VALID_VND_PRICE
+        ? matchedObservedOffer.price_current
+        : null;
+    const nonNewPrice =
+      observedPrice &&
+      Number.isFinite(observedPrice) &&
+      observedPrice > 0 &&
+      observedPrice <= MAX_VALID_VND_PRICE
+        ? observedPrice
+        : matchedPrice;
+    const nonNewOrig =
+      observedOriginalPrice &&
+      Number.isFinite(observedOriginalPrice) &&
+      nonNewPrice &&
+      observedOriginalPrice > nonNewPrice &&
+      observedOriginalPrice <= MAX_VALID_VND_PRICE
+        ? observedOriginalPrice
+        : null;
+    const nonNewClaimedPct =
+      nonNewOrig && nonNewPrice
+        ? normalizeFiniteNumber(
+            Math.round(((nonNewOrig - nonNewPrice) / nonNewOrig) * 1000) / 10
+          )
+        : 0;
+    if (
+      nonNewPrice !== null &&
+      marketMedianPrice !== null &&
+      offerPrices.length > 0
+    ) {
+      const vsMedian = normalizeFiniteNumber(
+        Math.round(
+          ((nonNewPrice - marketMedianPrice) / marketMedianPrice) * 1000
+        ) / 10
+      );
+      const cheaperMargin = offerCurrency === 'PCT' ? 0.05 : 50_000;
+      const cheaperCount = marketOffers.filter(
+        (o) =>
+          Number.isFinite(o.price_current) &&
+          o.price_current > 0 &&
+          o.price_current <= MAX_VALID_VND_PRICE &&
+          o.price_current < nonNewPrice - cheaperMargin
+      ).length;
+      const savingsAmt =
+        marketMinPrice && nonNewPrice > marketMinPrice
+          ? normalizeFiniteNumber(
+              offerCurrency === 'PCT'
+                ? Math.round((nonNewPrice - marketMinPrice) * 100) / 100
+                : nonNewPrice - marketMinPrice
+            )
+          : 0;
+      return {
+        verdict: 'insufficient_data',
+        badgeLabel: 'Máy đã kích hoạt / Không phải máy mới',
+        explanation: `Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới (${fmtExtPrice(nonNewPrice)}), nên không so sánh trực tiếp với đáy giá máy mới (trung vị máy mới: ${fmtExtPrice(marketMedianPrice)}).`,
+        messageKey: 'non_new_listing',
+        messageParams: { effectivePrice: nonNewPrice, marketMedianPrice },
+        currency: offerCurrency,
+        observedPrice: nonNewPrice,
+        observedOriginalPrice: nonNewOrig,
+        claimedDiscountPct: nonNewClaimedPct,
+        vsMarketMedianPct: vsMedian,
+        marketMinPrice,
+        marketMedianPrice,
+        marketMaxPrice,
+        historicalMinPrice: historicalMinPrice || marketMinPrice || nonNewPrice,
+        historicalMaxPrice: historicalMaxPrice || marketMaxPrice || nonNewPrice,
+        cheaperOfferCount: cheaperCount,
+        maxSavingsAmount: savingsAmt,
+      };
+    }
+    return {
+      verdict: 'insufficient_data',
+      badgeLabel: 'Máy đã kích hoạt / Không phải máy mới',
+      explanation:
+        'Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới, nên không so sánh trực tiếp với đáy giá máy mới.',
+      messageKey: 'non_new_listing_no_market',
+      messageParams: {},
+      currency: offerCurrency,
+      observedPrice: nonNewPrice,
+      observedOriginalPrice: nonNewOrig,
+      claimedDiscountPct: nonNewClaimedPct,
+      vsMarketMedianPct: null,
+      marketMinPrice,
+      marketMedianPrice,
+      marketMaxPrice,
+      historicalMinPrice,
+      historicalMaxPrice,
+      cheaperOfferCount: 0,
+      maxSavingsAmount: 0,
+    };
+  }
+
   // When every listing in the cluster is unavailable, fall back to all offers
   // only for the bait reference so all-sold-out bait listings match allOffers
   // and DeepInspectWorkspace without polluting market stats (DOS/Rate#1699).
@@ -1967,35 +2082,6 @@ export function evaluateExtensionPriceVerdict(params: {
   const histMax = historicalMaxPrice || marketMaxPrice || effectivePrice;
   const histMin = historicalMinPrice || marketMinPrice || effectivePrice;
 
-  // Already-activated / non-new listings cannot be compared against new-unit
-  // market medians or labeled a genuine deal or fake sale, whether matched in
-  // DB or seen on a live unmatched page, and even with a live observed price
-  // or strikethrough original price (DOS/Rate#4818).
-  const isObservedNonNew =
-    (observedTitle !== null && isNonNewListingTitle(observedTitle)) ||
-    Boolean(matchedObservedOffer && isOfferNonNew(matchedObservedOffer));
-  if (isObservedNonNew) {
-    return {
-      verdict: 'insufficient_data',
-      badgeLabel: 'Máy đã kích hoạt / Không phải máy mới',
-      explanation: `Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới (${fmtExtPrice(effectivePrice)}), nên không so sánh trực tiếp với đáy giá máy mới (trung vị máy mới: ${fmtExtPrice(marketMedianPrice)}).`,
-      messageKey: 'non_new_listing',
-      messageParams: { effectivePrice, marketMedianPrice },
-      currency: offerCurrency,
-      observedPrice: effectivePrice,
-      observedOriginalPrice: effectiveOriginalPrice,
-      claimedDiscountPct,
-      vsMarketMedianPct,
-      marketMinPrice,
-      marketMedianPrice,
-      marketMaxPrice,
-      historicalMinPrice: histMin,
-      historicalMaxPrice: histMax,
-      cheaperOfferCount,
-      maxSavingsAmount,
-    };
-  }
-
   // 1. Check for evidence-backed Inflated Fake Sale (requires explicit strikethrough originalPrice)
   if (
     effectiveOriginalPrice &&
@@ -2059,6 +2145,35 @@ export function evaluateExtensionPriceVerdict(params: {
   const suppressUnavailableDeal =
     Boolean(matchedObservedOffer && isOfferUnavailable(matchedObservedOffer)) &&
     !hasLiveCallerOverride;
+  // Deep-discount outliers (>= 15% below market median) require verified
+  // seller/listing evidence before receiving a genuine_deal verdict (DOS/Rate#4818).
+  const isDeepDiscountOutlier = effectivePrice * 100 <= marketMedianPrice * 85;
+  const lacksDeepDiscountSellerEvidence =
+    isDeepDiscountOutlier &&
+    (!matchedObservedOffer ||
+      !hasDeepDiscountSellerEvidence(matchedObservedOffer));
+  if (lacksDeepDiscountSellerEvidence) {
+    return {
+      verdict: 'insufficient_data',
+      badgeLabel: 'Chưa đủ lịch sử giá',
+      explanation:
+        'Chưa có đủ điểm dữ liệu lịch sử giá đã xác minh cho mục này.',
+      messageKey: 'insufficient_history',
+      messageParams: {},
+      currency: offerCurrency,
+      observedPrice: effectivePrice,
+      observedOriginalPrice: effectiveOriginalPrice,
+      claimedDiscountPct,
+      vsMarketMedianPct,
+      marketMinPrice,
+      marketMedianPrice,
+      marketMaxPrice,
+      historicalMinPrice: histMin,
+      historicalMaxPrice: histMax,
+      cheaperOfferCount,
+      maxSavingsAmount,
+    };
+  }
 
   // 2. Genuine Deal: at or below historical/market minimum or >= 3% below market median
   if (
@@ -3651,7 +3766,13 @@ export async function lookupExtensionProduct(
   const plausibilityPool = inStockOffers.length > 0 ? inStockOffers : offers;
   const baitIds = implausiblyLowOfferIds(plausibilityPool);
   const flagBait = (o: MerchantOffer): ExtensionOffer => {
-    if (!isOfferImplausiblyLowAgainstInStock(o, plausibilityPool, baitIds)) {
+    const isBait = isOfferImplausiblyLowAgainstInStock(
+      o,
+      plausibilityPool,
+      baitIds
+    );
+    const isNonNew = isOfferNonNew(o);
+    if (!isBait && !isNonNew) {
       return o;
     }
     const flagged = Object.create(null) as Record<string, unknown>;
@@ -3661,7 +3782,8 @@ export async function lookupExtensionProduct(
         setSafeOwnProperty(flagged, key, safeGetOwn(o, key));
       }
     }
-    setSafeOwnProperty(flagged, 'implausiblyLow', true);
+    if (isBait) setSafeOwnProperty(flagged, 'implausiblyLow', true);
+    if (isNonNew) setSafeOwnProperty(flagged, 'isNonNew', true);
     return flagged as unknown as ExtensionOffer;
   };
   const flaggedCheaperOffers = topCheaperOffers.map(flagBait);

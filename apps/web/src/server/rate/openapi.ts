@@ -3991,6 +3991,7 @@ function buildBaseRateOpenApiSpec(
                               'ambiguous_variant',
                               'implausibly_low',
                               'non_new_listing',
+                              'non_new_listing_no_market',
                               'insufficient_history',
                               'fake_discount',
                               'genuine_deal',
@@ -8788,6 +8789,16 @@ function buildBaseRateOpenApiSpec(
             price_original: { type: ['number', 'null'] },
             currency: PRICE_CURRENCY_SCHEMA,
             availability: { type: ['string', 'null'] },
+            implausiblyLow: {
+              type: 'boolean',
+              description:
+                'Present (`true`) when the listing price is far below every other in-stock store.',
+            },
+            isNonNew: {
+              type: 'boolean',
+              description:
+                'Present (`true`) when the listing indicates an already-activated or non-new unit (DOS/Rate#4818).',
+            },
             url: { type: 'string' },
             merchant: {
               type: ['object', 'null'],

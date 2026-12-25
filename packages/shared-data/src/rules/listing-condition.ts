@@ -77,7 +77,7 @@ const ACTIVATED_PHRASE = new RegExp(
       String.raw`k[íi]ch\s*${WARRANTY}${WORD_END}(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:rồi|sẵn)${WORD_END}))`,
       String.raw`đã\s*(?:(?:được|bị)\s*)?(?:kích\s*hoạt|actived?|activated)${WORD_END}(?!\s*noise)`,
       String.raw`đã\s*(?:(?:được|bị)\s*)?kích(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:online|sẵn)${WORD_END}))`,
-      String.raw`máy\s*k[íi]ch(?:\s*hoạt)?${WORD_END}(?!\s*(?:hoạt${WORD_END}|(?:${WARRANTY}\s*)?(?:từ\s*)?(?:${MONTH}|(?:1[0-2]|0?[1-9])/20\d\d${WORD_END})|${WARRANTY}\s*(?:điện\s*tử|toàn\s*cầu|chính\s*hãng|\d+\s*tháng)${WORD_END}|(?:điện|cá|nổ|sóng|bình|pin|từ|lực|thước|ứng|thích|wi-?fi|mạng|[345]g)${WORD_END}))`,
+      String.raw`máy\s*k[íi]ch(?:\s*hoạt)?${WORD_END}(?!\s*(?:hoạt${WORD_END}|(?:${WARRANTY}\s*)?(?:từ\s*)?(?:${MONTH}|(?:1[0-2]|0?[1-9])/20\d\d${WORD_END})|${WARRANTY}\s*(?:điện\s*tử|toàn\s*cầu|chính\s*hãng|\d+\s*tháng)${WORD_END}|(?:khi|lần\s*đầu|sau\s*khi|tại\s*(?:shop|cửa\s*hàng)|trực\s*tiếp\s*khi)${WORD_END}|(?:điện|cá|nổ|sóng|bình|pin|từ|lực|thước|cỡ|ứng|thích|wi-?fi|mạng|[345]g)${WORD_END}))`,
       String.raw`(?<!(?:buds|watch|band|fit)\s*(?:\d+\s*)?)active\s*online${WORD_END}`,
     ].join('|') +
     ')',
@@ -128,8 +128,8 @@ const FULL_KICH_HOAT_PROMO_NEXT =
   /^[\s,-]+(?:nhận|tặng|giảm|ưu\s*đãi)(?!\p{L})/iu;
 const CLAUSE_BREAK = /[,.;:|()[\]{}+!\n]|\s-\s/u;
 const NON_PAREN_BREAK = /[,.;:|+!\n)\]}]|\s-\s/u;
-const SOFTWARE_LICENSE_CONTEXT = new RegExp(
-  `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|phần\\s*mềm)${WORD_END}`,
+const SOFTWARE_OR_SIM_PAREN_CONTEXT = new RegExp(
+  `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|phần\\s*mềm|(?:tặng|kèm|miễn\\s*phí|free|combo)\\s*(?:(?:\\d+\\s*)?(?:gói|thẻ|chiếc|cái)\\s*)?(?:\\d+\\s*)?(?:(?:nano|micro)[\\s-]*)?e?sim|(?<!(?:2|dual|hai|1|bản|hỗ\\s*trợ|khe|khay|nano|micro)[\\s-]+)e?sim\\s*(?:data|du\\s*lịch|viettel|vina(?:phone)?|mobi(?:fone)?))${WORD_END}`,
   'iu'
 );
 const PAREN_SOFTWARE_ACTIVATED_MATCH =
@@ -198,10 +198,12 @@ function statesActivated(
       ) {
         continue;
       }
-      // Preserve software license context across parenthetical activation notes
-      // such as "MacBook Air M1 256GB cài sẵn Office bản quyền (đã kích hoạt)",
-      // while never disarming device-only tags like "(kích t12)", "(kích BH)",
-      // "(máy kích)", "(active online)", or "(đã kích BH)".
+      // Preserve software license and bundled SIM/eSIM context across
+      // parenthetical activation notes such as "MacBook Air M1 256GB cài sẵn
+      // Office bản quyền (đã kích hoạt)" and "iPhone 16 tặng SIM 4G (đã kích
+      // hoạt)", while never disarming device-only tags like "(kích t12)",
+      // "(kích BH)", "(máy kích)", "(active online)", "(đã kích BH)", or
+      // dual-SIM device specs like "iPhone 16 2 SIM (đã kích hoạt)".
       if (
         startsInParen &&
         PAREN_SOFTWARE_ACTIVATED_MATCH.test(matched) &&
@@ -209,7 +211,7 @@ function statesActivated(
       ) {
         const beforeParen = lead.replace(/[([]\s*$/, '');
         const parentClause = beforeParen.split(NON_PAREN_BREAK).at(-1) ?? '';
-        if (SOFTWARE_LICENSE_CONTEXT.test(parentClause)) {
+        if (SOFTWARE_OR_SIM_PAREN_CONTEXT.test(parentClause)) {
           continue;
         }
       }

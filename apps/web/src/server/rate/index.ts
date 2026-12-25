@@ -84,6 +84,7 @@ import {
   getMasterProductReviewSummary as _getMasterProductReviewSummary,
   getMasterProducts as _getMasterProducts,
   attachMerchantDiscountAnalysis as _attachMerchantDiscountAnalysis,
+  auditMerchantProfileOffers as _auditMerchantProfileOffers,
   getMerchantProfileBase as _getMerchantProfileBase,
   getMerchantProfileById as _getMerchantProfileById,
   getMerchantsList as _getMerchantsList,
@@ -1410,20 +1411,41 @@ export async function getCachedMerchantsList(
 // the product pages' cached offers and price history. Read inside the
 // profile's unstable_cache those would skip their cache (nested entries do),
 // so a cold profile would re-read every master (DOS/Rate#1217).
-const _getCachedMerchantProfileBaseByKey = (cleanId: string) =>
+const _getCachedMerchantProfileBaseByKey = cache((cleanId: string) =>
   withRateDataCache(
     _getMerchantProfileBase,
-    ['rate-merchant-profile-base-v2', cleanId],
+    ['rate-merchant-profile-base-v3', cleanId],
     {
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],
     }
-  )(cleanId);
+  )(cleanId)
+);
 
 const CACHED_MASTER_READERS = {
   offers: getCachedMasterProductOffers,
   priceHistory: getCachedMasterProductPriceHistory,
 };
+
+const _getCachedMerchantProfileOfferAuditKey = cache(
+  async (cleanId: string) => {
+    const base = await _getCachedMerchantProfileBaseByKey(cleanId);
+    return base
+      ? _auditMerchantProfileOffers(base, CACHED_MASTER_READERS)
+      : null;
+  }
+);
+
+/**
+ * Full-merchant active-offer & fake-discount audit decoupled from the 10-row
+ * SSR display window. Shares the cached profile base and warm per-master
+ * caches via React `cache()` with zero nested `unstable_cache` calls.
+ */
+export function getCachedMerchantProfileOfferAudit(merchantId: string) {
+  const cleanId = sanitizeCachedEntityId(merchantId);
+  if (!cleanId) return Promise.resolve(null);
+  return _getCachedMerchantProfileOfferAuditKey(cleanId);
+}
 
 const _getCachedMerchantProfileByIdKey = cache(
   async (
