@@ -5317,6 +5317,8 @@ export interface RenderRequestsMarkdownInput {
   totalOpenCount: number;
   topRespondents?: readonly PublicReviewerProfileSummary[];
   schemaReady?: boolean;
+  degraded?: boolean;
+  primaryReadFailed?: boolean;
 }
 
 function formatReviewerProfileKindLabel(raw: unknown): string {
@@ -5400,6 +5402,7 @@ export function renderRequestsMarkdown(
   const schemaReady = safeInput
     ? ownProp(safeInput, 'schemaReady') !== false
     : true;
+  const degraded = safeInput ? ownProp(safeInput, 'degraded') === true : false;
 
   const rawRequests = safeDenseArray(
     safeInput ? ownProp(safeInput, 'requests') : undefined,
@@ -5409,6 +5412,14 @@ export function renderRequestsMarkdown(
     safeInput ? ownProp(safeInput, 'topRespondents') : undefined,
     10
   );
+  const rawPrimaryReadFailed = safeInput
+    ? ownProp(safeInput, 'primaryReadFailed')
+    : undefined;
+  const primaryReadFailed =
+    typeof rawPrimaryReadFailed === 'boolean'
+      ? rawPrimaryReadFailed
+      : degraded && rawRequests.length === 0;
+  const feedUnavailable = !schemaReady || primaryReadFailed;
 
   const lines: string[] = [
     '# Rate - Community Review Requests',
@@ -5426,7 +5437,7 @@ export function renderRequestsMarkdown(
     '',
   ];
 
-  if (!schemaReady) {
+  if (feedUnavailable) {
     lines.push(
       'Review requests feed is currently unavailable. Please check back shortly.',
       ''
@@ -5514,7 +5525,12 @@ export function renderRequestsMarkdown(
   }
 
   if (cleanRequests.length === 0) {
-    lines.push('No matching community review requests found.', '');
+    lines.push(
+      feedUnavailable
+        ? 'Review requests feed is temporarily unavailable; please retry shortly.'
+        : 'No matching community review requests found.',
+      ''
+    );
   } else {
     lines.push(
       '| Request | Category | Status | Watchers | Bounty | Rating | Requester |',

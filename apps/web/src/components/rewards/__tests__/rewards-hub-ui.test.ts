@@ -14,7 +14,9 @@ import {
   getRankPerksTable,
   type RewardsHubSummary,
 } from '../../../server/rate/rewards-hub';
-import RewardsHubClient from '../RewardsHubClient';
+import RewardsHubClient, {
+  mergeRewardsHubSummaryUpdate,
+} from '../RewardsHubClient';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const webSrcDir = path.resolve(testDir, '../../..');
@@ -267,6 +269,102 @@ function main(): void {
     !viLiveHtml.includes('Fulfill a community Review Request'),
     '[vi] maps live milestone_answer_request code to Vietnamese i18n title'
   );
+
+  // 4. mergeRewardsHubSummaryUpdate preserves signed-in quest progress on ledger-only failure
+  // and guards against non-array ledger payloads (DOS/Rate#4897)
+  {
+    const ledgerOnlyDegradedNext: RewardsHubSummary = {
+      ...authed,
+      degraded: true,
+      epochDegraded: false,
+      questsDegraded: false,
+      ledger: [],
+    };
+    const mergedLedgerOnly = mergeRewardsHubSummaryUpdate(
+      anon,
+      ledgerOnlyDegradedNext
+    );
+    assert.equal(mergedLedgerOnly.authenticated, true);
+    assert.equal(mergedLedgerOnly.account?.level, 14);
+    assert.equal(
+      mergedLedgerOnly.quests.find((q) => q.code === 'extension_price_obs_10')
+        ?.progress,
+      7,
+      'ledger-only failure must preserve signed-in quest progress'
+    );
+    assert.equal(
+      mergedLedgerOnly.quests.find((q) => q.code === 'weekly_verified_review')
+        ?.status,
+      'completed'
+    );
+
+    const questsDegradedNext: RewardsHubSummary = {
+      ...authed,
+      degraded: true,
+      epochDegraded: false,
+      questsDegraded: true,
+      quests: getDefaultQuestCatalog(),
+    };
+    const mergedQuestsDegraded = mergeRewardsHubSummaryUpdate(
+      authed,
+      questsDegradedNext
+    );
+    assert.equal(
+      mergedQuestsDegraded.quests.find(
+        (q) => q.code === 'extension_price_obs_10'
+      )?.progress,
+      7,
+      'questsDegraded: true must preserve previously loaded quests'
+    );
+
+    const malformedLedgerNext = {
+      ...authed,
+      degraded: true,
+      epochDegraded: false,
+      questsDegraded: false,
+      ledger: null,
+    } as unknown as RewardsHubSummary;
+    const mergedMalformedLedger = mergeRewardsHubSummaryUpdate(
+      authed,
+      malformedLedgerNext
+    );
+    assert.equal(
+      mergedMalformedLedger.ledger.length,
+      authed.ledger.length,
+      'non-array next.ledger must safely preserve prev.ledger without throwing'
+    );
+
+    const anonDegradedNext: RewardsHubSummary = {
+      ...anon,
+      degraded: true,
+      epochDegraded: true,
+      questsDegraded: true,
+    };
+    assert.equal(
+      mergeRewardsHubSummaryUpdate(authed, anonDegradedNext),
+      authed,
+      'anonymous degraded payload must preserve existing summary'
+    );
+
+    const malformedHealthyNext = {
+      ...authed,
+      degraded: false,
+      epoch: [],
+      quests: null,
+      ledger: null,
+      rankPerks: null,
+      spendUtilities: null,
+    } as unknown as RewardsHubSummary;
+    const mergedMalformedHealthy = mergeRewardsHubSummaryUpdate(
+      authed,
+      malformedHealthyNext
+    );
+    assert.equal(mergedMalformedHealthy.epoch, authed.epoch);
+    assert.equal(mergedMalformedHealthy.quests, authed.quests);
+    assert.equal(mergedMalformedHealthy.ledger, authed.ledger);
+    assert.equal(mergedMalformedHealthy.rankPerks, authed.rankPerks);
+    assert.equal(mergedMalformedHealthy.spendUtilities, authed.spendUtilities);
+  }
 
   console.warn('  ✅ rewards-hub UI SSR suite passed (vi/en/cs)');
 }

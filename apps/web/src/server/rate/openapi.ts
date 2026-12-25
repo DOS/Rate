@@ -5625,6 +5625,21 @@ function buildBaseRateOpenApiSpec(
                 properties: {
                   ok: { type: 'boolean', const: true },
                   liveSchema: { type: 'boolean' },
+                  degraded: {
+                    type: 'boolean',
+                    description:
+                      'True when one or more rewards hub reads failed transiently.',
+                  },
+                  epochDegraded: {
+                    type: 'boolean',
+                    description:
+                      'True when the active reward_epochs read failed transiently.',
+                  },
+                  questsDegraded: {
+                    type: 'boolean',
+                    description:
+                      'True when quest catalog or user quest progress reads failed transiently.',
+                  },
                   authenticated: { type: 'boolean' },
                   account: {
                     type: ['object', 'null'],
@@ -6202,6 +6217,16 @@ function buildBaseRateOpenApiSpec(
                         enum: ['hot', 'bounty', 'newest', 'answered'],
                       },
                       schema_ready: { type: 'boolean' },
+                      degraded: {
+                        type: 'boolean',
+                        description:
+                          'True when any primary or auxiliary review-request read failed transiently or the schema is unavailable.',
+                      },
+                      primary_read_failed: {
+                        type: 'boolean',
+                        description:
+                          'True when the primary review_requests list query failed (or the schema is unavailable), distinguishing an outage from a genuinely empty feed.',
+                      },
                       total_open_count: { type: 'integer', minimum: 0 },
                       requests: {
                         type: 'array',
@@ -7218,7 +7243,7 @@ function buildBaseRateOpenApiSpec(
             },
             '401': errorResponse('Authentication required.'),
             '503': errorResponse(
-              'Business profiles schema unavailable or workspace listing cap exceeded.'
+              'Business profiles schema unavailable or workspace membership/listing cap exceeded.'
             ),
           },
         },

@@ -306,7 +306,37 @@ const MERCHANT_ROW = {
   updated_at: '2026-12-20T00:00:00.000Z',
 };
 
+const CHAIN_ID = 'ffffffff-6666-4666-8666-666666666666';
+const CHAIN_ROW: Record<string, unknown> = {
+  id: CHAIN_ID,
+  slug: 'guard-cache-chain-a',
+  name: 'Guard Cache Chain A',
+  brand: 'Guard Cache Chain A',
+  model: 'Guard Cache Chain A',
+  status: 'published',
+  category_id: null,
+  entity_type: 'organization',
+  rating_score: 4.4,
+  user_rating_weighted: 4.4,
+  average_rating: 4.4,
+  expert_rating: null,
+  total_reviews: 20,
+  authentic_review_count: 19,
+  min_price: null,
+  max_price: null,
+  merchant_count: 0,
+  expert_criteria_scores: {},
+  criteria_scores: {},
+  metadata: { category_slug: 'chains' },
+  specifications: {},
+  key_specs: {},
+  thumbnail: null,
+  images: [],
+};
+
 let failReviewFlags = false;
+let failCategories = false;
+let failItemLinks = false;
 let failReviewAnalysis = false;
 let failExpertCitations = false;
 let failPriceHistory = false;
@@ -328,6 +358,8 @@ let getReviewRequests: typeof import('../requests/route').GET;
 
 function resetFailureFlags() {
   failReviewFlags = false;
+  failCategories = false;
+  failItemLinks = false;
   failReviewAnalysis = false;
   failExpertCitations = false;
   failPriceHistory = false;
@@ -366,20 +398,81 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       }
 
       const acceptHeader =
-        init?.headers && !Array.isArray(init.headers)
-          ? String(
-              (init.headers as Record<string, string>)['Accept'] ??
-                (init.headers as Record<string, string>)['accept'] ??
-                ''
-            )
-          : '';
+        init?.headers instanceof Headers
+          ? (init.headers.get('accept') ?? '')
+          : init?.headers && !Array.isArray(init.headers)
+            ? String(
+                (init.headers as Record<string, string>)['Accept'] ??
+                  (init.headers as Record<string, string>)['accept'] ??
+                  ''
+              )
+            : '';
       const offset = Number(parsed.searchParams.get('offset') ?? 0);
 
+      if (parsed.pathname === '/rest/v1/rpc/search_master_products') {
+        let pCategoryId: unknown = null;
+        if (typeof init?.body === 'string') {
+          try {
+            const parsedBody = JSON.parse(init.body) as Record<string, unknown>;
+            pCategoryId = parsedBody.p_category_id;
+          } catch {
+            // Ignore malformed body in stub.
+          }
+        }
+        if (pCategoryId === 'cat-chains') {
+          return jsonRes(200, [CHAIN_ROW]);
+        }
+        return jsonRes(200, MASTER_ROWS);
+      }
+
+      if (parsed.pathname === '/rest/v1/categories') {
+        if (failCategories) {
+          return jsonRes(500, {
+            code: '57014',
+            message: 'categories timeout',
+          });
+        }
+        const categories = [
+          { id: 'cat-smartphones', slug: 'smartphones' },
+          { id: 'cat-chains', slug: 'chains' },
+        ];
+        const slugFilter = parsed.searchParams.get('slug');
+        const matched = slugFilter?.startsWith('eq.')
+          ? categories.filter((row) => row.slug === slugFilter.slice(3))
+          : categories;
+        if (acceptHeader.includes('application/vnd.pgrst.object+json')) {
+          return jsonRes(200, matched[0] ?? null);
+        }
+        return jsonRes(200, matched);
+      }
+
       if (parsed.pathname === '/rest/v1/master_products') {
+        const selectParam = parsed.searchParams.get('select') ?? '';
+        if (failItemLinks && selectParam.replace(/\s+/g, '') === 'id,item_id') {
+          return jsonRes(500, {
+            code: '57014',
+            message: 'item links timeout',
+          });
+        }
         if (offset > 0) return jsonRes(200, []);
         const idFilter = parsed.searchParams.get('id');
         const slugFilter = parsed.searchParams.get('slug');
-        let matched = MASTER_ROWS;
+        const categoryFilter = parsed.searchParams.get('category_id');
+        const metadataCategoryFilter = parsed.searchParams.get(
+          'metadata->>category_slug'
+        );
+        let matched = [...MASTER_ROWS, CHAIN_ROW];
+        if (
+          categoryFilter === 'eq.cat-chains' ||
+          metadataCategoryFilter === 'eq.chains'
+        ) {
+          matched = [CHAIN_ROW];
+        } else if (
+          categoryFilter === 'eq.cat-smartphones' ||
+          metadataCategoryFilter === 'eq.smartphones'
+        ) {
+          matched = MASTER_ROWS;
+        }
         if (idFilter?.startsWith('eq.')) {
           const targetId = idFilter.slice(3);
           matched = matched.filter((row) => row.id === targetId);
@@ -697,6 +790,75 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
     });
   });
 
+  describe('GET /api/v1/rate/og?type=product and type=versus degraded no-store (DOS/Rate#4897)', () => {
+    it('product OG keeps public s-maxage when healthy and emits no-store when filtered review counts or category map fail', async () => {
+      const productUrl =
+        'https://rate.vn/api/v1/rate/og?type=product&slug=guard-cache-phone-a&locale=en';
+      const healthyRes = await handleOgTruthCardRequest(
+        new NextRequest(productUrl)
+      );
+      assert.equal(healthyRes.status, 200);
+      assert.equal(healthyRes.headers.get('content-type'), 'image/png');
+      assert.equal(
+        healthyRes.headers.get('cache-control'),
+        OG_TRUTH_CARD_CACHE_CONTROL
+      );
+
+      failReviewFlags = true;
+      const reviewCountsDegradedRes = await handleOgTruthCardRequest(
+        new NextRequest(productUrl)
+      );
+      assert.equal(reviewCountsDegradedRes.status, 200);
+      assert.equal(
+        reviewCountsDegradedRes.headers.get('content-type'),
+        'image/png'
+      );
+      assert.equal(
+        reviewCountsDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failReviewFlags = false;
+
+      failCategories = true;
+      const categoriesDegradedRes = await handleOgTruthCardRequest(
+        new NextRequest(productUrl)
+      );
+      assert.equal(categoriesDegradedRes.status, 200);
+      assert.equal(
+        categoriesDegradedRes.headers.get('content-type'),
+        'image/png'
+      );
+      assert.equal(
+        categoriesDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failCategories = false;
+    });
+
+    it('versus OG keeps public s-maxage when healthy and emits no-store when category map lookup fails', async () => {
+      const versusUrl =
+        'https://rate.vn/api/v1/rate/og?type=versus&versus=guard-cache-phone-a-vs-guard-cache-phone-b&locale=en';
+      const healthyRes = await handleOgTruthCardRequest(
+        new NextRequest(versusUrl)
+      );
+      assert.equal(healthyRes.status, 200);
+      assert.equal(healthyRes.headers.get('content-type'), 'image/png');
+      assert.equal(
+        healthyRes.headers.get('cache-control'),
+        OG_TRUTH_CARD_CACHE_CONTROL
+      );
+
+      failCategories = true;
+      const degradedRes = await handleOgTruthCardRequest(
+        new NextRequest(versusUrl)
+      );
+      assert.equal(degradedRes.status, 200);
+      assert.equal(degradedRes.headers.get('content-type'), 'image/png');
+      assert.equal(degradedRes.headers.get('cache-control'), 'no-store');
+      failCategories = false;
+    });
+  });
+
   describe('GET /api/v1/rate/markdown businesses views', () => {
     it('/businesses keeps public s-maxage when healthy and emits no-store when degraded', async () => {
       setBusinessesTestOverrides({ readClient: makeBusinessClient() });
@@ -820,6 +982,52 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       );
       assert.equal(degradedRes.status, 200);
       assert.equal(degradedRes.headers.get('cache-control'), 'no-store');
+      failReviewFlags = false;
+
+      failItemLinks = true;
+      const itemGroupingDegradedRes = await getMarkdown(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=/leaderboard&cat=smartphones&locale=en'
+        )
+      );
+      assert.equal(itemGroupingDegradedRes.status, 200);
+      assert.equal(
+        itemGroupingDegradedRes.headers.get('cache-control'),
+        'no-store'
+      );
+      failItemLinks = false;
+    });
+
+    it('/chains and category listings preserve public s-maxage when healthy and emit no-store when item grouping degrades (DOS/Rate#4897)', async () => {
+      const chainsUrl =
+        'https://rate.vn/api/v1/rate/markdown?path=/chains&locale=en';
+      const healthyChainsRes = await getMarkdown(new NextRequest(chainsUrl));
+      assert.equal(healthyChainsRes.status, 200);
+      assert.equal(
+        healthyChainsRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+
+      failItemLinks = true;
+      const degradedChainsRes = await getMarkdown(new NextRequest(chainsUrl));
+      assert.equal(degradedChainsRes.status, 200);
+      assert.equal(degradedChainsRes.headers.get('cache-control'), 'no-store');
+      failItemLinks = false;
+
+      const categoryUrl =
+        'https://rate.vn/api/v1/rate/markdown?path=/smartphones&locale=en';
+      const healthyCatRes = await getMarkdown(new NextRequest(categoryUrl));
+      assert.equal(healthyCatRes.status, 200);
+      assert.equal(
+        healthyCatRes.headers.get('cache-control'),
+        HEALTHY_MARKDOWN_CACHE_CONTROL
+      );
+
+      failItemLinks = true;
+      const degradedCatRes = await getMarkdown(new NextRequest(categoryUrl));
+      assert.equal(degradedCatRes.status, 200);
+      assert.equal(degradedCatRes.headers.get('cache-control'), 'no-store');
+      failItemLinks = false;
     });
 
     it('/compare/[a]-vs-[b] preserves public s-maxage when healthy or item-model-off and emits no-store when filtered review counts or item slugs fail', async () => {
@@ -1029,13 +1237,14 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       };
     }
 
-    it('returns schemaReady: true, degraded: true on transient main-query errors and throws', async () => {
+    it('returns schemaReady: true, degraded: true, primaryReadFailed: true on transient main-query errors and throws', async () => {
       const errResult = await listReviewRequests({
         sort: 'hot',
         client: makeRequestsClient('transient_error'),
       });
       assert.equal(errResult.schemaReady, true);
       assert.equal(errResult.degraded, true);
+      assert.equal(errResult.primaryReadFailed, true);
       assert.deepEqual(errResult.requests, []);
 
       const throwResult = await listReviewRequests({
@@ -1044,19 +1253,21 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       });
       assert.equal(throwResult.schemaReady, true);
       assert.equal(throwResult.degraded, true);
+      assert.equal(throwResult.primaryReadFailed, true);
       assert.deepEqual(throwResult.requests, []);
     });
 
-    it('preserves schemaReady: false, degraded: true on genuine missing-relation errors', async () => {
+    it('preserves schemaReady: false, degraded: true, primaryReadFailed: true on genuine missing-relation errors', async () => {
       const missingResult = await listReviewRequests({
         sort: 'hot',
         client: makeRequestsClient('missing_table'),
       });
       assert.equal(missingResult.schemaReady, false);
       assert.equal(missingResult.degraded, true);
+      assert.equal(missingResult.primaryReadFailed, true);
     });
 
-    it('keeps no-store on /api/v1/rate/requests and /api/v1/rate/markdown?path=/requests on transient failure and s-maxage when healthy', async () => {
+    it('keeps no-store and explicit outage signals on /api/v1/rate/requests and /api/v1/rate/markdown?path=/requests on transient failure and s-maxage when healthy', async () => {
       setReviewRequestsTestOverrides({
         readClient: makeRequestsClient('transient_error'),
       });
@@ -1067,8 +1278,12 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       assert.equal(apiDegraded.headers.get('cache-control'), 'no-store');
       const apiDegradedBody = (await apiDegraded.json()) as {
         schema_ready: boolean;
+        degraded: boolean;
+        primary_read_failed: boolean;
       };
       assert.equal(apiDegradedBody.schema_ready, true);
+      assert.equal(apiDegradedBody.degraded, true);
+      assert.equal(apiDegradedBody.primary_read_failed, true);
 
       const mdDegraded = await getMarkdown(
         new NextRequest(
@@ -1077,6 +1292,15 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
       );
       assert.equal(mdDegraded.status, 200);
       assert.equal(mdDegraded.headers.get('cache-control'), 'no-store');
+      const mdDegradedText = await mdDegraded.text();
+      assert.match(
+        mdDegradedText,
+        /Review requests feed is currently unavailable/
+      );
+      assert.doesNotMatch(
+        mdDegradedText,
+        /No matching community review requests found\./
+      );
 
       setReviewRequestsTestOverrides({
         readClient: makeRequestsClient('healthy'),
@@ -1089,6 +1313,14 @@ describe('CDN & ISR cache-poisoning guards (DOS/Rate#4882)', () => {
         apiHealthy.headers.get('cache-control'),
         HEALTHY_REQUESTS_CACHE_CONTROL
       );
+      const apiHealthyBody = (await apiHealthy.json()) as {
+        schema_ready: boolean;
+        degraded: boolean;
+        primary_read_failed: boolean;
+      };
+      assert.equal(apiHealthyBody.schema_ready, true);
+      assert.equal(apiHealthyBody.degraded, false);
+      assert.equal(apiHealthyBody.primary_read_failed, false);
 
       const mdHealthy = await getMarkdown(
         new NextRequest(
