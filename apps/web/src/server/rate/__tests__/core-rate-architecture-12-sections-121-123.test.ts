@@ -914,7 +914,7 @@ async function runPart12() {
       sanitizeMerchantCount,
       computeAuthenticReviewPercentage,
       sanitizeMerchantDownloadSlug,
-    } = await import('../../../components/merchants/MerchantShareAuditButton');
+    } = await import('../../../components/merchants/merchant-audit-export');
     const { MAX_MERCHANT_EXPORT_PAGES } =
       await import('../../../components/merchants/MerchantDirectoryExplorer');
     const {

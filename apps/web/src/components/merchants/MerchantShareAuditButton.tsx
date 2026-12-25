@@ -3,44 +3,76 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import styles from '@/app/[locale]/merchants/[id]/merchant-profile.module.css';
-import {
-  buildMerchantAuditCsv,
-  buildMerchantAuditCsvBlob,
-  buildMerchantAuditJson,
-  buildMerchantAuditMarkdown,
-  computeAuthenticReviewPercentage,
-  createMerchantAuditTranslator,
-  MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
-  readSafeOwnProp,
-  resolvePreRenderedMerchantAuditMarkdown,
-  sanitizeMerchantAuditProfileUrl,
-  sanitizeMerchantAuditText,
-  sanitizeMerchantCount,
-  sanitizeMerchantDownloadSlug,
-  sanitizeMerchantScore100,
-  sanitizeNullableMerchantScore100,
-  type MerchantAuditTranslateFn,
-  type MerchantShareAuditButtonProps,
-  type MerchantShareAuditLabelsTuple,
+import type {
+  MerchantAuditTranslateFn,
+  MerchantShareAuditButtonProps,
+  MerchantShareAuditLabelsTuple,
 } from './merchant-audit-export';
 
-export {
-  buildMerchantAuditCsv,
-  buildMerchantAuditJson,
-  buildMerchantAuditMarkdown,
-  computeAuthenticReviewPercentage,
-  MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
-  resolvePreRenderedMerchantAuditMarkdown,
-  sanitizeMerchantAuditProfileUrl,
-  sanitizeMerchantAuditText,
-  sanitizeMerchantCount,
-  sanitizeMerchantDownloadSlug,
-  sanitizeMerchantScore100,
-  sanitizeNullableMerchantScore100,
-  type MerchantAuditTranslateFn,
-  type MerchantShareAuditButtonProps,
-  type MerchantShareAuditLabelsTuple,
+export type {
+  MerchantAuditTranslateFn,
+  MerchantShareAuditButtonProps,
+  MerchantShareAuditLabelsTuple,
 };
+
+type MerchantAuditExportModule = typeof import('./merchant-audit-export');
+
+export type MerchantAuditExportLoader =
+  () => Promise<MerchantAuditExportModule>;
+
+export interface RetryableMerchantAuditExportLoader {
+  readonly load: MerchantAuditExportLoader;
+  readonly getCached: () => MerchantAuditExportModule | null;
+  readonly reset: () => void;
+}
+
+/**
+ * Deduplicated, retryable dynamic loader for `./merchant-audit-export`.
+ * Keeps the 19.5 KB Markdown/CSV/JSON serializer out of the initial
+ * `/merchants/[id]` JS bundle until the visitor interacts with an export
+ * action, and clears failed chunk promises so subsequent clicks recover.
+ */
+export function createRetryableMerchantAuditExportLoader(
+  importer: MerchantAuditExportLoader
+): RetryableMerchantAuditExportLoader {
+  let cachedModule: MerchantAuditExportModule | null = null;
+  let inFlightPromise: Promise<MerchantAuditExportModule> | null = null;
+
+  const load: MerchantAuditExportLoader = () => {
+    if (cachedModule) return Promise.resolve(cachedModule);
+    if (!inFlightPromise) {
+      const pending = importer()
+        .then((mod) => {
+          if (inFlightPromise === pending) {
+            cachedModule = mod;
+            inFlightPromise = null;
+          }
+          return mod;
+        })
+        .catch((err) => {
+          if (inFlightPromise === pending) {
+            inFlightPromise = null;
+          }
+          throw err;
+        });
+      inFlightPromise = pending;
+    }
+    return inFlightPromise;
+  };
+
+  const getCached = () => cachedModule;
+
+  const reset = () => {
+    cachedModule = null;
+    inFlightPromise = null;
+  };
+
+  return { load, getCached, reset };
+}
+
+const defaultExportLoader = createRetryableMerchantAuditExportLoader(
+  () => import('./merchant-audit-export')
+);
 
 type SupportedAuditLocale = 'vi' | 'en';
 
@@ -55,6 +87,28 @@ function normalizeAuditLocale(rawLocale: unknown): SupportedAuditLocale {
   return rawLocale === 'en' ? 'en' : 'vi';
 }
 
+function readOwnProp(obj: unknown, key: string): unknown {
+  if (
+    obj === null ||
+    typeof obj !== 'object' ||
+    key === '__proto__' ||
+    key === 'constructor' ||
+    key === 'prototype'
+  ) {
+    return undefined;
+  }
+  try {
+    if (Array.isArray(obj)) return undefined;
+    const proto = Object.getPrototypeOf(obj);
+    if (proto !== Object.prototype && proto !== null) return undefined;
+    return Object.hasOwn(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function loadMerchantAuditTranslator(
   rawLocale: unknown
 ): Promise<MerchantAuditTranslateFn> {
@@ -64,16 +118,16 @@ function loadMerchantAuditTranslator(
   const inflight = inflightTranslators[locale];
   if (inflight) return inflight;
 
-  const loader =
+  const localeLoader =
     locale === 'en'
       ? import('./merchant-audit-locale-en')
       : import('./merchant-audit-locale-vi');
 
-  const promise = loader
-    .then((mod) => {
-      const fn = createMerchantAuditTranslator(
+  const promise = Promise.all([defaultExportLoader.load(), localeLoader])
+    .then(([exportMod, localeMod]) => {
+      const fn = exportMod.createMerchantAuditTranslator(
         locale,
-        mod.merchantAuditMessages
+        localeMod.merchantAuditMessages
       );
       cachedTranslators[locale] = fn;
       return fn;
@@ -84,6 +138,82 @@ function loadMerchantAuditTranslator(
 
   inflightTranslators[locale] = promise;
   return promise;
+}
+
+async function writeLazyTextToClipboard(
+  clipboard: Clipboard,
+  textPromise: Promise<string>
+): Promise<boolean> {
+  if (
+    typeof ClipboardItem !== 'undefined' &&
+    typeof clipboard.write === 'function'
+  ) {
+    try {
+      // Invoke clipboard.write synchronously with a Promise-backed Blob so
+      // Safari/iOS WebKit preserves transient user activation across lazy
+      // serializer/locale chunk fetches on a cold first tap.
+      await clipboard.write([
+        new ClipboardItem({
+          'text/plain': textPromise.then((text) => {
+            if (!text) throw new Error('empty');
+            return new Blob([text], { type: 'text/plain' });
+          }),
+        }),
+      ]);
+      return true;
+    } catch {
+      if (!clipboard.writeText) return false;
+      const text = await textPromise;
+      if (!text) return false;
+      await clipboard.writeText(text);
+      return true;
+    }
+  }
+  if (!clipboard.writeText) return false;
+  const text = await textPromise;
+  if (!text) return false;
+  await clipboard.writeText(text);
+  return true;
+}
+
+async function writeSyncTextToClipboard(
+  clipboard: Clipboard,
+  text: string
+): Promise<boolean> {
+  if (!text) return false;
+  if (typeof clipboard.writeText === 'function') {
+    await clipboard.writeText(text);
+    return true;
+  }
+  if (
+    typeof ClipboardItem !== 'undefined' &&
+    typeof clipboard.write === 'function'
+  ) {
+    await clipboard.write([
+      new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+      }),
+    ]);
+    return true;
+  }
+  return false;
+}
+
+function buildDownloadFileBase(
+  exportMod: MerchantAuditExportModule,
+  auditProps: MerchantShareAuditButtonProps
+): string {
+  const safePlatform = exportMod.sanitizeMerchantAuditText(
+    exportMod.readSafeOwnProp(auditProps, 'platform'),
+    'shopee',
+    32
+  );
+  const safeShopId = exportMod.sanitizeMerchantAuditText(
+    exportMod.readSafeOwnProp(auditProps, 'platformShopId'),
+    'shop',
+    80
+  );
+  return `rate-merchant-${exportMod.sanitizeMerchantDownloadSlug(safePlatform, 'platform')}-${exportMod.sanitizeMerchantDownloadSlug(safeShopId, 'shop')}`;
 }
 
 function MerchantShareAuditButtonCore({
@@ -116,25 +246,20 @@ function MerchantShareAuditButtonCore({
     };
   }, []);
 
-  const safePlatform = sanitizeMerchantAuditText(
-    readSafeOwnProp(auditProps, 'platform'),
-    'shopee',
-    32
-  );
-  const safeShopId = sanitizeMerchantAuditText(
-    readSafeOwnProp(auditProps, 'platformShopId'),
-    'shop',
-    80
-  );
-  const downloadFileBase = `rate-merchant-${sanitizeMerchantDownloadSlug(safePlatform, 'platform')}-${sanitizeMerchantDownloadSlug(safeShopId, 'shop')}`;
+  const preloadAuditExport = () => {
+    void defaultExportLoader.load().catch(() => {
+      // Retry on click if background preload fails
+    });
+  };
 
   const preloadMarkdownLocale = () => {
+    preloadAuditExport();
     if (translateMarkdown) return;
-    const preRendered = readSafeOwnProp(auditProps, 'preRenderedMarkdown');
+    const preRendered = readOwnProp(auditProps, 'preRenderedMarkdown');
     if (typeof preRendered === 'string' && preRendered.trim().length > 0) {
       return;
     }
-    const loc = readSafeOwnProp(auditProps, 'locale');
+    const loc = readOwnProp(auditProps, 'locale');
     void loadMerchantAuditTranslator(loc).catch(() => {
       // Retry on click if background preload fails
     });
@@ -146,81 +271,71 @@ function MerchantShareAuditButtonCore({
       const clipboard = navigator.clipboard;
       if (!clipboard?.writeText && !clipboard?.write) return;
       const runtimeUrl = `${window.location.origin}${window.location.pathname}`;
-      const preRendered = readSafeOwnProp(auditProps, 'preRenderedMarkdown');
+      const preRendered = readOwnProp(auditProps, 'preRenderedMarkdown');
+      const hasPreRendered =
+        typeof preRendered === 'string' && preRendered.trim().length > 0;
+      const cachedExport = defaultExportLoader.getCached();
       let syncMd = '';
-      if (typeof preRendered === 'string' && preRendered.trim().length > 0) {
-        syncMd = resolvePreRenderedMerchantAuditMarkdown(
-          preRendered,
-          runtimeUrl
-        );
-      } else if (translateMarkdown) {
-        syncMd = buildMerchantAuditMarkdown(
-          auditProps,
-          translateMarkdown,
-          runtimeUrl
-        );
-      } else {
-        const locale = normalizeAuditLocale(
-          readSafeOwnProp(auditProps, 'locale')
-        );
-        const cached = cachedTranslators[locale];
-        if (cached) {
-          syncMd = buildMerchantAuditMarkdown(auditProps, cached, runtimeUrl);
+
+      if (cachedExport) {
+        if (hasPreRendered) {
+          syncMd = cachedExport.resolvePreRenderedMerchantAuditMarkdown(
+            preRendered,
+            runtimeUrl
+          );
+        } else if (translateMarkdown) {
+          syncMd = cachedExport.buildMerchantAuditMarkdown(
+            auditProps,
+            translateMarkdown,
+            runtimeUrl
+          );
+        } else {
+          const locale = normalizeAuditLocale(
+            readOwnProp(auditProps, 'locale')
+          );
+          const cached = cachedTranslators[locale];
+          if (cached) {
+            syncMd = cachedExport.buildMerchantAuditMarkdown(
+              auditProps,
+              cached,
+              runtimeUrl
+            );
+          }
         }
       }
 
-      if (syncMd) {
-        if (typeof clipboard.writeText === 'function') {
-          await clipboard.writeText(syncMd);
-        } else if (
-          typeof ClipboardItem !== 'undefined' &&
-          typeof clipboard.write === 'function'
-        ) {
-          await clipboard.write([
-            new ClipboardItem({
-              'text/plain': new Blob([syncMd], { type: 'text/plain' }),
-            }),
-          ]);
-        } else {
-          return;
-        }
-      } else {
-        const locale = normalizeAuditLocale(
-          readSafeOwnProp(auditProps, 'locale')
-        );
-        const mdPromise = loadMerchantAuditTranslator(locale).then((fn) =>
-          buildMerchantAuditMarkdown(auditProps, fn, runtimeUrl)
-        );
-        if (
-          typeof ClipboardItem !== 'undefined' &&
-          typeof clipboard.write === 'function'
-        ) {
-          try {
-            // Invoke clipboard.write synchronously with a Promise-backed Blob so
-            // Safari/iOS WebKit preserves transient user activation across the
-            // lazy locale chunk fetch on a cold first tap.
-            await clipboard.write([
-              new ClipboardItem({
-                'text/plain': mdPromise.then((text) => {
-                  if (!text) throw new Error('empty');
-                  return new Blob([text], { type: 'text/plain' });
-                }),
-              }),
-            ]);
-          } catch {
-            if (!clipboard.writeText) return;
-            const md = await mdPromise;
-            if (!md) return;
-            await clipboard.writeText(md);
-          }
-        } else {
-          if (!clipboard.writeText) return;
-          const md = await mdPromise;
-          if (!md) return;
-          await clipboard.writeText(md);
-        }
-      }
-      if (!mountedRef.current) return;
+      const copied = syncMd
+        ? await writeSyncTextToClipboard(clipboard, syncMd)
+        : await writeLazyTextToClipboard(
+            clipboard,
+            (async () => {
+              const exportMod = await defaultExportLoader.load();
+              if (hasPreRendered) {
+                return exportMod.resolvePreRenderedMerchantAuditMarkdown(
+                  preRendered,
+                  runtimeUrl
+                );
+              }
+              if (translateMarkdown) {
+                return exportMod.buildMerchantAuditMarkdown(
+                  auditProps,
+                  translateMarkdown,
+                  runtimeUrl
+                );
+              }
+              const locale = normalizeAuditLocale(
+                readOwnProp(auditProps, 'locale')
+              );
+              const fn = await loadMerchantAuditTranslator(locale);
+              return exportMod.buildMerchantAuditMarkdown(
+                auditProps,
+                fn,
+                runtimeUrl
+              );
+            })()
+          );
+
+      if (!copied || !mountedRef.current) return;
       setCopiedMd(true);
       if (copiedMdTimerRef.current !== null) {
         clearTimeout(copiedMdTimerRef.current);
@@ -230,20 +345,31 @@ function MerchantShareAuditButtonCore({
         if (mountedRef.current) setCopiedMd(false);
       }, 2200);
     } catch {
-      // Ignore clipboard permission errors
+      // Ignore chunk load or clipboard permission errors
     }
   };
 
   const handleCopyMerchantUrl = async () => {
     if (typeof window === 'undefined') return;
     try {
-      if (!navigator.clipboard?.writeText) return;
-      await navigator.clipboard.writeText(
-        sanitizeMerchantAuditProfileUrl(
-          `${window.location.origin}${window.location.pathname}`
-        )
-      );
-      if (!mountedRef.current) return;
+      const clipboard = navigator.clipboard;
+      if (!clipboard?.writeText && !clipboard?.write) return;
+      const rawUrl = `${window.location.origin}${window.location.pathname}`;
+      const cachedExport = defaultExportLoader.getCached();
+      const copied = cachedExport
+        ? await writeSyncTextToClipboard(
+            clipboard,
+            cachedExport.sanitizeMerchantAuditProfileUrl(rawUrl)
+          )
+        : await writeLazyTextToClipboard(
+            clipboard,
+            defaultExportLoader
+              .load()
+              .then((exportMod) =>
+                exportMod.sanitizeMerchantAuditProfileUrl(rawUrl)
+              )
+          );
+      if (!copied || !mountedRef.current) return;
       setCopiedUrl(true);
       if (copiedUrlTimerRef.current !== null) {
         clearTimeout(copiedUrlTimerRef.current);
@@ -253,15 +379,18 @@ function MerchantShareAuditButtonCore({
         if (mountedRef.current) setCopiedUrl(false);
       }, 2000);
     } catch {
-      // Ignore clipboard permission errors
+      // Ignore chunk load or clipboard permission errors
     }
   };
 
-  const handleDownloadMerchantCsv = () => {
+  const handleDownloadMerchantCsv = async () => {
     if (typeof window === 'undefined') return;
     let objectUrl: string | null = null;
     try {
-      const blob = buildMerchantAuditCsvBlob(auditProps);
+      const exportMod = await defaultExportLoader.load();
+      if (!mountedRef.current) return;
+      const downloadFileBase = buildDownloadFileBase(exportMod, auditProps);
+      const blob = exportMod.buildMerchantAuditCsvBlob(auditProps);
       objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objectUrl;
@@ -270,7 +399,7 @@ function MerchantShareAuditButtonCore({
       a.click();
       a.remove();
     } catch {
-      // Ignore browser download / Blob API errors
+      // Ignore chunk load or browser download / Blob API errors
     } finally {
       if (objectUrl) {
         try {
@@ -282,11 +411,14 @@ function MerchantShareAuditButtonCore({
     }
   };
 
-  const handleDownloadMerchantJson = () => {
+  const handleDownloadMerchantJson = async () => {
     if (typeof window === 'undefined') return;
     let objectUrl: string | null = null;
     try {
-      const payload = buildMerchantAuditJson(auditProps);
+      const exportMod = await defaultExportLoader.load();
+      if (!mountedRef.current) return;
+      const downloadFileBase = buildDownloadFileBase(exportMod, auditProps);
+      const payload = exportMod.buildMerchantAuditJson(auditProps);
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json;charset=utf-8;',
       });
@@ -298,7 +430,7 @@ function MerchantShareAuditButtonCore({
       a.click();
       a.remove();
     } catch {
-      // Ignore browser download / Blob API errors
+      // Ignore chunk load or browser download / Blob API errors
     } finally {
       if (objectUrl) {
         try {
@@ -319,7 +451,7 @@ function MerchantShareAuditButtonCore({
         onPointerEnter={preloadMarkdownLocale}
         onTouchStart={preloadMarkdownLocale}
         onFocus={preloadMarkdownLocale}
-        onClick={handleCopyMerchantMarkdown}
+        onClick={() => void handleCopyMerchantMarkdown()}
         title={labels[0]}
       >
         {copiedMd ? labels[2] : labels[1]}
@@ -328,7 +460,10 @@ function MerchantShareAuditButtonCore({
         type="button"
         data-slot="button"
         data-v="o"
-        onClick={handleDownloadMerchantCsv}
+        onPointerEnter={preloadAuditExport}
+        onTouchStart={preloadAuditExport}
+        onFocus={preloadAuditExport}
+        onClick={() => void handleDownloadMerchantCsv()}
         data-testid="merchant-export-csv-btn"
       >
         CSV
@@ -337,7 +472,10 @@ function MerchantShareAuditButtonCore({
         type="button"
         data-slot="button"
         data-v="o"
-        onClick={handleDownloadMerchantJson}
+        onPointerEnter={preloadAuditExport}
+        onTouchStart={preloadAuditExport}
+        onFocus={preloadAuditExport}
+        onClick={() => void handleDownloadMerchantJson()}
         data-testid="merchant-export-json-btn"
       >
         JSON
@@ -346,7 +484,10 @@ function MerchantShareAuditButtonCore({
         type="button"
         data-slot="button"
         data-v="o"
-        onClick={handleCopyMerchantUrl}
+        onPointerEnter={preloadAuditExport}
+        onTouchStart={preloadAuditExport}
+        onFocus={preloadAuditExport}
+        onClick={() => void handleCopyMerchantUrl()}
         title={labels[3]}
       >
         {copiedUrl ? labels[5] : labels[4]}

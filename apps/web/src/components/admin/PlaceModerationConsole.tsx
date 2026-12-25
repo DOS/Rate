@@ -1,12 +1,15 @@
 'use client';
 
-import {
+import React, {
+  Component,
+  Suspense,
   useCallback,
   useEffect,
   useId,
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import type {
@@ -36,7 +39,206 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import ReviewModerationConsole from './ReviewModerationConsole';
+import type ReviewModerationConsole from './ReviewModerationConsole';
+
+type ReviewModerationConsoleModule = typeof import('./ReviewModerationConsole');
+
+export type ReviewModerationConsoleLoader =
+  () => Promise<ReviewModerationConsoleModule>;
+
+export interface RetryableReviewModerationLoader {
+  readonly load: ReviewModerationConsoleLoader;
+  readonly reset: () => void;
+  readonly getLazyComponent: () => React.LazyExoticComponent<
+    typeof ReviewModerationConsole
+  >;
+}
+
+/**
+ * Deduplicated, retryable chunk loader for `ReviewModerationConsole`.
+ * Keeps the community-reviews moderation panel out of the initial
+ * `PlaceModerationConsole` chunk until the Reviews tab is activated, and
+ * discards failed chunk promises so retry clicks fetch cleanly.
+ */
+export function createRetryableReviewModerationLoader(
+  importer: ReviewModerationConsoleLoader
+): RetryableReviewModerationLoader {
+  let inFlightPromise: Promise<ReviewModerationConsoleModule> | null = null;
+  let lazyComponent: React.LazyExoticComponent<
+    typeof ReviewModerationConsole
+  > | null = null;
+
+  const load: ReviewModerationConsoleLoader = () => {
+    if (!inFlightPromise) {
+      const pending = importer().catch((err) => {
+        if (inFlightPromise === pending) {
+          inFlightPromise = null;
+          lazyComponent = null;
+        }
+        throw err;
+      });
+      inFlightPromise = pending;
+    }
+    return inFlightPromise;
+  };
+
+  const reset = () => {
+    inFlightPromise = null;
+    lazyComponent = null;
+  };
+
+  const getLazyComponent = () => {
+    if (!lazyComponent) {
+      lazyComponent = React.lazy(load);
+    }
+    return lazyComponent;
+  };
+
+  return { load, reset, getLazyComponent };
+}
+
+const defaultReviewModerationLoader = createRetryableReviewModerationLoader(
+  () => import('./ReviewModerationConsole')
+);
+
+let InnerReviewModerationConsole =
+  defaultReviewModerationLoader.getLazyComponent();
+
+function resetReviewModerationLoader(): void {
+  defaultReviewModerationLoader.reset();
+  InnerReviewModerationConsole =
+    defaultReviewModerationLoader.getLazyComponent();
+}
+
+export function preloadReviewModerationConsole(): void {
+  void defaultReviewModerationLoader.load().catch(() => {
+    InnerReviewModerationConsole =
+      defaultReviewModerationLoader.getLazyComponent();
+  });
+}
+
+function reloadCurrentModerationPage(): void {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.location?.reload === 'function'
+  ) {
+    try {
+      window.location.reload();
+    } catch {
+      // Ignore reload errors in restricted test environments.
+    }
+  }
+}
+
+export interface ReviewModerationErrorBoundaryProps {
+  readonly resetKey?: string;
+  readonly title: string;
+  readonly description: string;
+  readonly repeatedDescription: string;
+  readonly retryLabel: string;
+  readonly reloadLabel: string;
+  readonly onRetry?: () => void;
+  readonly onReload?: () => void;
+  readonly children?: ReactNode;
+}
+
+interface ReviewModerationErrorBoundaryState {
+  readonly hasError: boolean;
+  readonly retryCount: number;
+}
+
+/**
+ * Local error boundary for the lazy `ReviewModerationConsole` tab chunk.
+ * Supports in-place chunk retry and surfaces a full-page reload recovery CTA
+ * after repeated failure (`retryCount >= 1`).
+ */
+export class ReviewModerationErrorBoundary extends Component<
+  ReviewModerationErrorBoundaryProps,
+  ReviewModerationErrorBoundaryState
+> {
+  state: ReviewModerationErrorBoundaryState = {
+    hasError: false,
+    retryCount: 0,
+  };
+
+  static getDerivedStateFromError(): Pick<
+    ReviewModerationErrorBoundaryState,
+    'hasError'
+  > {
+    return { hasError: true };
+  }
+
+  override componentDidUpdate(
+    prevProps: ReviewModerationErrorBoundaryProps
+  ): void {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.props.onRetry?.();
+      this.setState({ hasError: false, retryCount: 0 });
+    }
+  }
+
+  handleRetry = (): void => {
+    this.props.onRetry?.();
+    this.setState((prev) => ({
+      hasError: false,
+      retryCount: prev.retryCount + 1,
+    }));
+  };
+
+  override render() {
+    if (this.state.hasError) {
+      const showReload = this.state.retryCount >= 1;
+      return (
+        <Card
+          role="alert"
+          data-testid="review-moderation-error-card"
+          className="rounded-[14px] bg-surface"
+        >
+          <CardContent className="flex flex-col items-center gap-[12px] py-[32px] text-center">
+            <RouteUiIcon
+              name="exclamationTriangle"
+              size={24}
+              aria-hidden="true"
+              className="text-status-warn-fg"
+            />
+            <h2 className="m-[0px]! text-[16px]! font-bold! text-fg-primary!">
+              {this.props.title}
+            </h2>
+            <p className="m-[0px]! max-w-[460px] text-[13px]! leading-[1.55]! text-fg-secondary!">
+              {showReload
+                ? this.props.repeatedDescription
+                : this.props.description}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-[8px]">
+              <Button
+                type="button"
+                size="sm"
+                variant={showReload ? 'outline' : 'primary'}
+                onClick={this.handleRetry}
+                data-testid="review-moderation-retry-btn"
+              >
+                <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
+                <span>{this.props.retryLabel}</span>
+              </Button>
+              {showReload && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  onClick={this.props.onReload ?? reloadCurrentModerationPage}
+                  data-testid="review-moderation-reload-btn"
+                >
+                  <span>{this.props.reloadLabel}</span>
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const PHOTO_FILTERS = [
   'queue',
@@ -302,6 +504,12 @@ interface ModerationCopy {
   ) => string;
   readonly batchMoreItemsLabel: (n: number) => string;
   readonly batchFailedItemsHeading: string;
+  readonly reviewsLoadingLabel: string;
+  readonly reviewsLoadErrorTitle: string;
+  readonly reviewsLoadErrorDescription: string;
+  readonly reviewsRepeatedErrorHint: string;
+  readonly reviewsRetryButton: string;
+  readonly reviewsReloadPageButton: string;
 }
 
 const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
@@ -503,6 +711,14 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
       `Phiên bị khóa giữa đợt xử lý (${total} mục): ${succeeded} đã thành công, ${failed} thất bại, ${unattempted} chưa gửi.`,
     batchMoreItemsLabel: (n) => `... và ${n} mục khác`,
     batchFailedItemsHeading: 'Chi tiết mục thất bại:',
+    reviewsLoadingLabel: 'Đang tải bảng kiểm duyệt đánh giá cộng đồng...',
+    reviewsLoadErrorTitle: 'Không thể tải bảng kiểm duyệt đánh giá',
+    reviewsLoadErrorDescription:
+      'Kết nối mạng bị gián đoạn hoặc tệp ứng dụng vừa được cập nhật. Vui lòng thử tải lại mục này.',
+    reviewsRepeatedErrorHint:
+      'Tải lại nhiều lần vẫn không thành công. Hãy tải lại toàn bộ trang để nhận phiên bản mới nhất.',
+    reviewsRetryButton: 'Thử tải lại',
+    reviewsReloadPageButton: 'Tải lại trang',
   },
   en: {
     eyebrow: 'Rate Internal Moderation',
@@ -700,6 +916,14 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
       `Batch stopped because session locked (${total} ${total === 1 ? 'item' : 'items'}): ${succeeded} succeeded, ${failed} failed, ${unattempted} not attempted.`,
     batchMoreItemsLabel: (n) => `... and ${n} more`,
     batchFailedItemsHeading: 'Failed items:',
+    reviewsLoadingLabel: 'Loading community reviews moderation panel...',
+    reviewsLoadErrorTitle: 'Could not load the reviews moderation panel',
+    reviewsLoadErrorDescription:
+      'The network connection was interrupted or the app bundle was updated. Please retry loading this tab.',
+    reviewsRepeatedErrorHint:
+      'Loading failed again. Reload the full page to fetch the latest deployment assets.',
+    reviewsRetryButton: 'Retry loading',
+    reviewsReloadPageButton: 'Reload page',
   },
 };
 
@@ -1200,6 +1424,11 @@ export default function PlaceModerationConsole({
   const businessesTabRef = useRef<HTMLButtonElement | null>(null);
   const reviewsTabRef = useRef<HTMLButtonElement | null>(null);
   const [reviewQueueCount, setReviewQueueCount] = useState<number | null>(null);
+  const [reviewConsoleRetryNonce, setReviewConsoleRetryNonce] = useState(0);
+  const handleReviewConsoleRetry = useCallback(() => {
+    resetReviewModerationLoader();
+    setReviewConsoleRetryNonce((prev) => prev + 1);
+  }, []);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const sessionGenerationRef = useRef(0);
   const batchRunningRef = useRef(false);
@@ -2961,6 +3190,8 @@ export default function PlaceModerationConsole({
               id={reviewsTabId}
               aria-controls={reviewsPanelId}
               active={activeTab === 'reviews'}
+              onPointerEnter={preloadReviewModerationConsole}
+              onFocus={preloadReviewModerationConsole}
               onClick={() => setActiveTab('reviews')}
               data-testid="moderation-tab-reviews"
             >
@@ -4390,12 +4621,40 @@ export default function PlaceModerationConsole({
             data-testid="moderation-panel-reviews"
           >
             {activeSecret && activeTab === 'reviews' && (
-              <ReviewModerationConsole
-                locale={locale === 'en' ? 'en' : 'vi'}
-                secret={activeSecret}
-                onAuthLocked={lockWithError}
-                onCountChange={setReviewQueueCount}
-              />
+              <ReviewModerationErrorBoundary
+                resetKey={activeSecret}
+                title={copy.reviewsLoadErrorTitle}
+                description={copy.reviewsLoadErrorDescription}
+                repeatedDescription={copy.reviewsRepeatedErrorHint}
+                retryLabel={copy.reviewsRetryButton}
+                reloadLabel={copy.reviewsReloadPageButton}
+                onRetry={handleReviewConsoleRetry}
+              >
+                <Suspense
+                  fallback={
+                    <Card
+                      data-testid="review-moderation-loading-card"
+                      aria-busy="true"
+                    >
+                      <CardContent
+                        role="status"
+                        aria-live="polite"
+                        className="py-[28px] text-center text-[14px] text-fg-secondary"
+                      >
+                        {copy.reviewsLoadingLabel}
+                      </CardContent>
+                    </Card>
+                  }
+                >
+                  <InnerReviewModerationConsole
+                    key={reviewConsoleRetryNonce}
+                    locale={locale === 'en' ? 'en' : 'vi'}
+                    secret={activeSecret}
+                    onAuthLocked={lockWithError}
+                    onCountChange={setReviewQueueCount}
+                  />
+                </Suspense>
+              </ReviewModerationErrorBoundary>
             )}
           </TabsContent>
         </div>

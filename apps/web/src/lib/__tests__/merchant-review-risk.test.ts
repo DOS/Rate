@@ -33,7 +33,8 @@ import MerchantDirectoryExplorer, {
   sanitizeMerchantDirectoryPriceVnd,
 } from '../../components/merchants/MerchantDirectoryExplorer';
 import { toPublicMerchantDirectoryPage } from '../../app/[locale]/merchants/page';
-import MerchantShareAuditButton, {
+import MerchantShareAuditButton from '../../components/merchants/MerchantShareAuditButton';
+import {
   buildMerchantAuditCsv,
   buildMerchantAuditJson,
   buildMerchantAuditMarkdown,
@@ -41,7 +42,7 @@ import MerchantShareAuditButton, {
   sanitizeNullableMerchantScore100,
   type MerchantAuditTranslateFn,
   type MerchantShareAuditButtonProps,
-} from '../../components/merchants/MerchantShareAuditButton';
+} from '../../components/merchants/merchant-audit-export';
 import { fitDescription, fitTitle } from '../seo';
 import type { MasterProduct } from '@repo/shared-data';
 import type { CrossPlatformDealRadarResponse } from '../../server/rate';
