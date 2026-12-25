@@ -833,6 +833,16 @@ export const MAX_PUBLIC_BUSINESS_CACHE_OFFSET = 480;
 export const MAX_PUBLIC_BUSINESS_OFFSET = 10_000;
 const BUSINESS_LISTINGS_PAGE_SIZE = 1_000;
 const BUSINESS_LISTINGS_MAX_PAGES = 100;
+const OWNER_INBOX_ITEM_CHUNK_SIZE = 50;
+const OWNER_INBOX_CHUNK_CONCURRENCY = 5;
+const OWNER_INBOX_MAX_ITEM_CHUNKS = 200;
+const OWNER_INBOX_REVIEW_LIMIT = 40;
+
+function parseReviewTimestampMs(value: string | null): number {
+  if (!value) return Number.NEGATIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
 
 async function fetchAllOwnerWorkspaceListings(
   adminClient: BusinessesClient,
@@ -840,6 +850,7 @@ async function fetchAllOwnerWorkspaceListings(
 ): Promise<{
   readonly rows: Record<string, unknown>[];
   readonly error: unknown | null;
+  readonly truncated: boolean;
 }> {
   const rows: Record<string, unknown>[] = [];
   let offset = 0;
@@ -856,10 +867,14 @@ async function fetchAllOwnerWorkspaceListings(
       .range(offset, offset + BUSINESS_LISTINGS_PAGE_SIZE - 1);
 
     if (error) {
-      return { rows, error };
+      return { rows, error, truncated: false };
     }
     if (!Array.isArray(data)) {
-      return { rows, error: null };
+      return {
+        rows,
+        error: new Error('Unexpected non-array business_listings response.'),
+        truncated: false,
+      };
     }
 
     for (const row of data) {
@@ -869,12 +884,12 @@ async function fetchAllOwnerWorkspaceListings(
     }
 
     if (data.length < BUSINESS_LISTINGS_PAGE_SIZE) {
-      break;
+      return { rows, error: null, truncated: false };
     }
     offset += data.length;
   }
 
-  return { rows, error: null };
+  return { rows, error: null, truncated: true };
 }
 
 async function loadPublicBusinessesUncached(
@@ -1782,6 +1797,16 @@ export async function getOwnerBusinessWorkspace(
         };
       }
 
+      if (listingsPageResult.truncated) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'BUSINESS_LISTINGS_TRUNCATED',
+          error:
+            'Business listings exceeded the workspace pagination cap; exact counts could not be loaded.',
+        };
+      }
+
       const listingRows = listingsPageResult.rows;
 
       const countsByBiz = new Map<
@@ -1954,52 +1979,128 @@ export async function getOwnerBusinessWorkspace(
 
     if (verifiedItemIds.length > 0) {
       try {
-        const recentVerifiedItemIds = verifiedItemIds.slice(0, 50);
-        const [{ data: reviewRows, error: revErr }, reviewEnrichment] =
-          await Promise.all([
-            adminClient
-              .schema('rate')
-              .from('reviews')
-              .select(
-                'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
-              )
-              .in('item_id', recentVerifiedItemIds)
-              .order('created_at', { ascending: false })
-              .limit(40),
-            fetchEnrichedItemMetaMap(adminClient, recentVerifiedItemIds, []),
-          ]);
+        const maxItems =
+          OWNER_INBOX_ITEM_CHUNK_SIZE * OWNER_INBOX_MAX_ITEM_CHUNKS;
+        const boundedVerifiedItemIds = verifiedItemIds.slice(0, maxItems);
+        const chunks: string[][] = [];
+        for (
+          let i = 0;
+          i < boundedVerifiedItemIds.length;
+          i += OWNER_INBOX_ITEM_CHUNK_SIZE
+        ) {
+          chunks.push(
+            boundedVerifiedItemIds.slice(i, i + OWNER_INBOX_ITEM_CHUNK_SIZE)
+          );
+        }
 
-        if (!revErr && Array.isArray(reviewRows)) {
-          for (const row of reviewRows) {
-            if (!row || typeof row !== 'object') continue;
-            const rec = row as Record<string, unknown>;
-            const id = asString(rec.id);
-            const itemId = asString(rec.item_id);
-            if (!id || !itemId) continue;
-            const mapping = listingByItemId.get(itemId);
-            if (!mapping) continue;
-            const meta = reviewEnrichment.byItemId.get(itemId) ?? null;
-            reviews.push({
-              id,
-              business_id: mapping.businessId,
-              listing_id: mapping.listingId,
-              item_id: itemId,
-              item_name: meta?.name ?? (mapping.title || null),
-              public_href: buildPublicItemHref(
-                meta?.category_slug ?? null,
-                meta?.slug ?? null
-              ),
-              author_name: asString(rec.author_name) ?? 'Rate Member',
-              rating_star: Math.max(
-                1,
-                Math.min(5, asFiniteNumber(rec.rating_star) ?? 5)
-              ),
-              comment: asString(rec.comment),
-              seller_reply: asString(rec.seller_reply),
-              seller_reply_at: asString(rec.seller_reply_at),
-              created_at: asString(rec.created_at),
-            });
+        const candidateById = new Map<
+          string,
+          {
+            readonly id: string;
+            readonly itemId: string;
+            readonly authorName: string;
+            readonly ratingStar: number;
+            readonly comment: string | null;
+            readonly sellerReply: string | null;
+            readonly sellerReplyAt: string | null;
+            readonly createdAt: string | null;
           }
+        >();
+
+        for (
+          let batchStart = 0;
+          batchStart < chunks.length;
+          batchStart += OWNER_INBOX_CHUNK_CONCURRENCY
+        ) {
+          const batchChunks = chunks.slice(
+            batchStart,
+            batchStart + OWNER_INBOX_CHUNK_CONCURRENCY
+          );
+          const settled = await Promise.allSettled(
+            batchChunks.map((chunk) =>
+              adminClient
+                .schema('rate')
+                .from('reviews')
+                .select(
+                  'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
+                )
+                .in('item_id', chunk)
+                .order('created_at', { ascending: false })
+                .limit(OWNER_INBOX_REVIEW_LIMIT)
+            )
+          );
+
+          for (const outcome of settled) {
+            if (outcome.status !== 'fulfilled') continue;
+            const { data: reviewRows, error: revErr } = outcome.value;
+            if (revErr || !Array.isArray(reviewRows)) continue;
+            for (const row of reviewRows) {
+              if (!row || typeof row !== 'object') continue;
+              const rec = row as Record<string, unknown>;
+              const id = asString(rec.id);
+              const itemId = asString(rec.item_id);
+              if (!id || !itemId || candidateById.has(id)) continue;
+              if (!listingByItemId.has(itemId)) continue;
+              candidateById.set(id, {
+                id,
+                itemId,
+                authorName: asString(rec.author_name) ?? 'Rate Member',
+                ratingStar: Math.max(
+                  1,
+                  Math.min(5, asFiniteNumber(rec.rating_star) ?? 5)
+                ),
+                comment: asString(rec.comment),
+                sellerReply: asString(rec.seller_reply),
+                sellerReplyAt: asString(rec.seller_reply_at),
+                createdAt: asString(rec.created_at),
+              });
+            }
+          }
+        }
+
+        const topReviews = Array.from(candidateById.values())
+          .sort((a, b) => {
+            const timeDiff =
+              parseReviewTimestampMs(b.createdAt) -
+              parseReviewTimestampMs(a.createdAt);
+            if (timeDiff !== 0) return timeDiff;
+            return b.id.localeCompare(a.id);
+          })
+          .slice(0, OWNER_INBOX_REVIEW_LIMIT);
+
+        const topReviewItemIds = Array.from(
+          new Set(topReviews.map((entry) => entry.itemId))
+        );
+        const reviewEnrichment =
+          topReviewItemIds.length > 0
+            ? await fetchEnrichedItemMetaMap(adminClient, topReviewItemIds, [])
+            : {
+                byItemId: new Map<string, EnrichedItemMeta>(),
+                byMasterId: new Map<string, EnrichedItemMeta>(),
+                degraded: false,
+              };
+
+        for (const entry of topReviews) {
+          const mapping = listingByItemId.get(entry.itemId);
+          if (!mapping) continue;
+          const meta = reviewEnrichment.byItemId.get(entry.itemId) ?? null;
+          reviews.push({
+            id: entry.id,
+            business_id: mapping.businessId,
+            listing_id: mapping.listingId,
+            item_id: entry.itemId,
+            item_name: meta?.name ?? (mapping.title || null),
+            public_href: buildPublicItemHref(
+              meta?.category_slug ?? null,
+              meta?.slug ?? null
+            ),
+            author_name: entry.authorName,
+            rating_star: entry.ratingStar,
+            comment: entry.comment,
+            seller_reply: entry.sellerReply,
+            seller_reply_at: entry.sellerReplyAt,
+            created_at: entry.createdAt,
+          });
         }
       } catch {
         // Fail-open reviews inbox
@@ -3799,7 +3900,6 @@ export async function replyToBusinessReview(
     const reviewRec = reviewRow as Record<string, unknown>;
     let reviewItemId = asString(reviewRec.item_id);
     const reviewProductId = asString(reviewRec.product_id);
-    const reviewMasterProductId: string | null = reviewProductId;
     let reviewClusterId: string | null = null;
     let reviewMerchantId: string | null = null;
 
@@ -3874,10 +3974,8 @@ export async function replyToBusinessReview(
       if (reviewItemId && isValidUuid(reviewItemId)) {
         listingAuthClauses.push(`item_id.eq.${reviewItemId}`);
       }
-      if (reviewMasterProductId && isValidUuid(reviewMasterProductId)) {
-        listingAuthClauses.push(
-          `master_product_id.eq.${reviewMasterProductId}`
-        );
+      if (reviewClusterId && isValidUuid(reviewClusterId)) {
+        listingAuthClauses.push(`master_product_id.eq.${reviewClusterId}`);
       }
       if (reviewMerchantId && isValidUuid(reviewMerchantId)) {
         listingAuthClauses.push(`merchant_id.eq.${reviewMerchantId}`);
