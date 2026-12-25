@@ -4,6 +4,7 @@ import {
   getCategorySpecTemplate,
   implausiblyLowOfferIds,
   isImplausiblyLowPrice,
+  isNonNewListingTitle,
   isOfferImplausiblyLowAgainstInStock,
   minimumListingPriceVnd,
   normalizeOfferId,
@@ -727,6 +728,7 @@ const VALID_VERDICT_MESSAGE_KEYS = new Set<ExtensionVerdictMessageKey>([
   'accessory_price_floor',
   'ambiguous_variant',
   'implausibly_low',
+  'non_new_listing',
   'insufficient_history',
   'fake_discount',
   'genuine_deal',
@@ -1120,6 +1122,7 @@ export type ExtensionVerdictMessageKey =
   | 'accessory_price_floor'
   | 'ambiguous_variant'
   | 'implausibly_low'
+  | 'non_new_listing'
   | 'insufficient_history'
   | 'fake_discount'
   | 'genuine_deal'
@@ -1617,6 +1620,8 @@ export function evaluateExtensionPriceVerdict(params: {
   offers: MerchantOffer[];
   /** The listing the observed price belongs to, when it is one of `offers`. */
   observedOfferId?: string | null;
+  /** Title of the currently inspected listing (even when unmatched in DB). */
+  observedTitle?: string | null;
   /** True when a live caller `observedPrice` overrode the stored offer price. */
   hasLiveObservedPrice?: boolean;
   priceHistory: MasterProductPriceHistorySummary | null;
@@ -1646,6 +1651,10 @@ export function evaluateExtensionPriceVerdict(params: {
     ? ownProp(safeParams, 'observedOfferId')
     : undefined;
   const observedOfferId = sanitizeBoundedString(rawObservedOfferId, 256);
+  const rawObservedTitle = safeParams
+    ? ownProp(safeParams, 'observedTitle')
+    : undefined;
+  const observedTitle = sanitizeBoundedString(rawObservedTitle, 2000);
   const rawHasLiveObservedPrice = safeParams
     ? ownProp(safeParams, 'hasLiveObservedPrice')
     : undefined;
@@ -2023,13 +2032,18 @@ export function evaluateExtensionPriceVerdict(params: {
     !hasLiveCallerOverride;
 
   // Already-activated / non-new listings cannot be compared against new-unit
-  // market medians or labeled a genuine deal, even when the caller supplies a
-  // live observed price (DOS/Rate#4818).
-  if (matchedObservedOffer && isOfferNonNew(matchedObservedOffer)) {
+  // market medians or labeled a genuine deal, whether matched in DB or seen on
+  // a live unmatched page, and even with a live observed price (DOS/Rate#4818).
+  const isObservedNonNew =
+    (observedTitle !== null && isNonNewListingTitle(observedTitle)) ||
+    Boolean(matchedObservedOffer && isOfferNonNew(matchedObservedOffer));
+  if (isObservedNonNew) {
     return {
       verdict: 'insufficient_data',
       badgeLabel: 'Máy đã kích hoạt / Không phải máy mới',
       explanation: `Tin bán này có dấu hiệu máy đã kích hoạt hoặc không phải máy mới (${fmtExtPrice(effectivePrice)}), nên không so sánh trực tiếp với đáy giá máy mới (trung vị máy mới: ${fmtExtPrice(marketMedianPrice)}).`,
+      messageKey: 'non_new_listing',
+      messageParams: { effectivePrice, marketMedianPrice },
       currency: offerCurrency,
       observedPrice: effectivePrice,
       observedOriginalPrice: effectiveOriginalPrice,
@@ -2498,6 +2512,10 @@ export function evaluateInspectListingVerdict(params: {
       (queryPrice === null && matchedOfferHasPositivePrice)
         ? (safeMatchedOffer?.id ?? null)
         : null,
+    observedTitle:
+      matchedType === 'product_listing'
+        ? safeMatchedOffer?.title || fallbackTitle || null
+        : fallbackTitle || null,
     hasLiveObservedPrice: typeof queryPrice === 'number' && queryPrice > 0,
     priceHistory,
     currency,
@@ -3557,6 +3575,7 @@ export async function lookupExtensionProduct(
       (normalizedObservedPrice === null && matchedOfferCurrentPrice !== null
         ? (matchedOffer?.id ?? null)
         : null),
+    observedTitle: effectiveTitle || null,
     hasLiveObservedPrice: normalizedObservedPrice !== null,
     priceHistory,
     currency: resolvedLookupCurrency,

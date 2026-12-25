@@ -76,6 +76,8 @@ function testActivatedAndNonNewListingCondition(): void {
     'iPhone 16 128GB không bán máy kích',
     'Tivi Samsung 55 inch kích thước 1230 x 707 mm',
     'Máy kích điện 12V 1000W',
+    'Máy kích wifi Xiaomi AC1200',
+    'Samsung Galaxy A16 máy kích hoạt bảo hành điện tử 12 tháng',
     'Điện thoại Samsung Galaxy S25 Ultra thu cũ đổi mới',
   ];
 

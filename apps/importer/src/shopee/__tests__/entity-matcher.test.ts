@@ -474,6 +474,8 @@ async function runEntityMatcherSuite() {
     'iPhone 16 128GB chưa active online',
     'iPhone 16 128GB không bán máy kích',
     'Máy kích điện 12V 1000W',
+    'Máy kích wifi Xiaomi AC1200',
+    'Samsung Galaxy A16 máy kích hoạt bảo hành điện tử 12 tháng',
   ]) {
     assert.equal(detectProductCondition(title), 'new', `${title} is not an activated unit`);
   }

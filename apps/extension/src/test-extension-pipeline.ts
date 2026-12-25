@@ -5443,6 +5443,11 @@ async function runTests() {
       judge({ observedPrice: 20_000_000 }),
       judge({ observedPrice: 23_000_000 }),
       judge({ observedPrice: 21_200_000 }),
+      judge({
+        observedPrice: 18_000_000,
+        observedTitle:
+          '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+      }),
     ];
     const seenKeys = new Set<string>();
     for (const assessment of serverAssessments) {
@@ -5498,6 +5503,7 @@ async function runTests() {
     const above = serverAssessments[8]!;
     const fake = serverAssessments[6]!;
     const keyword = serverAssessments[1]!;
+    const nonNew = serverAssessments[10]!;
     try {
       useLocale('en');
       assert.deepEqual(verdictTexts(above), {
@@ -5511,6 +5517,11 @@ async function runTests() {
         verdictTexts(keyword).explanation,
         'The product title contains the accessory or part keyword "ốp lưng".'
       );
+      assert.deepEqual(verdictTexts(nonNew), {
+        label: 'Activated / Non-new unit',
+        explanation:
+          'This listing shows signs of an already-activated or non-new unit (18,000,000 ₫), so it is not compared directly against the new-unit price floor (new-unit median: 21,000,000 ₫).',
+      });
     } finally {
       globalWithChrome.chrome = previousChrome;
     }

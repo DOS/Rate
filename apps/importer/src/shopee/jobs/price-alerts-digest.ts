@@ -25,6 +25,7 @@ import {
   MAX_VALID_VND_PRICE,
   implausiblyLowOfferIds,
   isImplausiblyLowPrice,
+  isNonNewListingTitle,
   isOfferImplausiblyLowAgainstInStock,
   plausibleOffers,
 } from '@repo/shared-data/rules';
@@ -1019,6 +1020,9 @@ function evaluatePublishedMasterOffers(input: {
     if ((rowOrigin ?? 'crawl') !== 'crawl') continue;
     const price = parseSafeVndNumber(ownProp(row, 'price_current'));
     if (!Number.isFinite(price)) continue;
+    // Exclude already-activated / non-new listing titles so price alerts match
+    // Rate Web watchlist and Deal Radar floor semantics (DOS/Rate#4818).
+    if (isNonNewListingTitle(ownProp(row, 'title'))) continue;
 
     const rawMerchantId = ownProp(row, 'merchant_id');
     const merchant =

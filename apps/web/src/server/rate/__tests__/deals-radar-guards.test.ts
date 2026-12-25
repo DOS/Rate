@@ -2660,7 +2660,8 @@ test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and 
   );
 
   // Extension / inspect verdict must never label an explicitly inspected
-  // activated listing as genuine_deal, with or without a live observed price.
+  // activated listing as genuine_deal, with or without a live observed price,
+  // and even when the live activated listing is not matched in the DB.
   const extActivatedStored = evaluateExtensionPriceVerdict({
     isAccessory: false,
     accessoryReason: null,
@@ -2673,6 +2674,7 @@ test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and 
     priceHistory: null,
   });
   assert.equal(extActivatedStored.verdict, 'insufficient_data');
+  assert.equal(extActivatedStored.messageKey, 'non_new_listing');
   const extActivatedLive = evaluateExtensionPriceVerdict({
     isAccessory: false,
     accessoryReason: null,
@@ -2685,6 +2687,26 @@ test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and 
     priceHistory: null,
   });
   assert.equal(extActivatedLive.verdict, 'insufficient_data');
+  assert.equal(extActivatedLive.messageKey, 'non_new_listing');
+  const extActivatedUnmatched = evaluateExtensionPriceVerdict({
+    isAccessory: false,
+    accessoryReason: null,
+    isAmbiguousVariant: false,
+    observedPrice: 18_000_000,
+    observedOriginalPrice: null,
+    offers: [newOffer],
+    observedOfferId: null,
+    observedTitle:
+      '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng',
+    hasLiveObservedPrice: true,
+    priceHistory: null,
+  });
+  assert.equal(extActivatedUnmatched.verdict, 'insufficient_data');
+  assert.equal(extActivatedUnmatched.messageKey, 'non_new_listing');
+  assert.deepEqual(extActivatedUnmatched.messageParams, {
+    effectivePrice: 18_000_000,
+    marketMedianPrice: 23_990_000,
+  });
 
   const clientEstablishedRes = await getCrossPlatformDealRadar(
     { limit: 10 },

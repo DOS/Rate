@@ -65,6 +65,12 @@ export const VERDICT_MESSAGES: Readonly<Record<string, VerdictMessageSpec>> = {
     explanation: 'verdictExplanation_implausibly_low',
     explanationParams: ['observedPrice', 'marketMedianPrice'],
   },
+  non_new_listing: {
+    label: 'verdictLabel_non_new_listing',
+    labelParams: [],
+    explanation: 'verdictExplanation_non_new_listing',
+    explanationParams: ['effectivePrice', 'marketMedianPrice'],
+  },
   insufficient_history: {
     label: 'verdictLabel_insufficient_history',
     labelParams: [],
