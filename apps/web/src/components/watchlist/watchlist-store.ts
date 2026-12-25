@@ -5,14 +5,12 @@ import {
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
-import {
-  ALL_CANONICAL_CATEGORY_SLUGS,
-  MAX_VALID_VND_PRICE,
-  getCategoryRouteHref,
-  getMasterProductCategorySlug,
-  resolveListingPriceCurrency,
-  resolveProductImageUrl,
-} from '@/lib/rate-domain-shell';
+import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/canonical-category-slugs';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
+import { getCategoryRouteHref } from '@/lib/category-route-href';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
+import { getMasterProductCategorySlug } from '@/lib/master-category-slug';
+import { resolveProductImageUrl } from '@/lib/product-image-url';
 import {
   normalizeZero,
   safeIsArray,

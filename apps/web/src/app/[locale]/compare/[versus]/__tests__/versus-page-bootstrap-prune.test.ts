@@ -751,8 +751,8 @@ async function main() {
   );
   assert.match(
     scoreboardSrc,
-    /comparePositiveMinPrices[\s\S]*from\s+['"]@\/lib\/leaderboard-engine['"];/,
-    'VersusInteractiveScoreboard.tsx must import comparePositiveMinPrices from @/lib/leaderboard-engine'
+    /comparePositiveMinPrices[\s\S]*from\s+['"]@\/lib\/leaderboard-score-utils['"];/,
+    'VersusInteractiveScoreboard.tsx must import comparePositiveMinPrices from @/lib/leaderboard-score-utils'
   );
   assert.match(
     versusScoreSrc,
@@ -761,8 +761,8 @@ async function main() {
   );
   assert.match(
     versusScoreSrc,
-    /comparePositiveMinPrices[\s\S]*from\s+['"]\.\/leaderboard-engine['"];/,
-    'versus-score.ts must import comparePositiveMinPrices from ./leaderboard-engine'
+    /comparePositiveMinPrices[\s\S]*from\s+['"]\.\/leaderboard-score-utils['"];/,
+    'versus-score.ts must import comparePositiveMinPrices from ./leaderboard-score-utils'
   );
 
   // Code-split boundary in compare/[versus]/page.tsx & React-only LazyVersusMatchupSwitcher.tsx.
