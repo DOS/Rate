@@ -388,6 +388,9 @@ export function observeHeroSearchFacadeInteraction(
   const captureQueryInput = (target: EventTarget | null) => {
     const input = target as HTMLInputElement | null;
     if (!input || typeof input.value !== 'string') return;
+    if (pending.query !== input.value) {
+      pending.submitSearch = false;
+    }
     pending.query = input.value;
     pending.selectionStart =
       typeof input.selectionStart === 'number' ? input.selectionStart : null;
@@ -445,6 +448,7 @@ export function observeHeroSearchFacadeInteraction(
     if (!isFacadeEvent(el)) return;
     const control = detectHeroSearchFacadeControl(el);
     if (!control || control.kind !== 'search-input') return;
+    pending.submitSearch = false;
     captureQueryInput(event.target);
     onMount();
   };
@@ -483,6 +487,7 @@ export function observeHeroSearchFacadeInteraction(
     }
     pending.focusControl = { kind: 'search-input' };
     pending.openDropdown = true;
+    pending.submitSearch = false;
     pending.mode = 'search';
     onMount();
   };

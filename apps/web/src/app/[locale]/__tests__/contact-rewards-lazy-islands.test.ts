@@ -1354,15 +1354,122 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
     );
     assert.equal(liveReqLink2.focused, true);
 
-    const states: boolean[] = [];
-    const stopGuard = observeRewardsPointerGuard(
-      container as unknown as HTMLElement,
-      (active) => states.push(active)
-    );
-    container.dispatchEvent({ type: 'pointerdown', target: container });
-    assert.deepEqual(states, [true]);
-    stopGuard();
-    assert.deepEqual(states, [true, false]);
+    // 1. Rewards pointer guard ignores secondary/context-menu buttons and
+    // clears active pointer lock on window blur and document visibilitychange.
+    const windowListeners = new Map<string, Set<EventListener>>();
+    const docListeners = new Map<string, Set<EventListener>>();
+    const fakeWindow = {
+      addEventListener: (type: string, fn: EventListener) => {
+        let set = windowListeners.get(type);
+        if (!set) {
+          set = new Set();
+          windowListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        windowListeners.get(type)?.delete(fn);
+      },
+      dispatch: (type: string) => {
+        for (const fn of [...(windowListeners.get(type) ?? [])]) {
+          fn({ type } as Event);
+        }
+      },
+    };
+    const fakeDocument = {
+      visibilityState: 'visible' as 'visible' | 'hidden',
+      hidden: false,
+      addEventListener: (type: string, fn: EventListener) => {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatch: (type: string) => {
+        for (const fn of [...(docListeners.get(type) ?? [])]) {
+          fn({ type } as Event);
+        }
+      },
+    };
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { window?: unknown }).window = fakeWindow;
+    (globalThis as { document?: unknown }).document = fakeDocument;
+    try {
+      const states: boolean[] = [];
+      const stopGuard = observeRewardsPointerGuard(
+        container as unknown as HTMLElement,
+        (active) => states.push(active)
+      );
+
+      // Right-click (button 2) and auxiliary buttons (button 3) must be ignored.
+      container.dispatchEvent({
+        type: 'pointerdown',
+        target: container,
+        button: 2,
+      });
+      container.dispatchEvent({
+        type: 'pointerdown',
+        target: container,
+        button: 3,
+      });
+      assert.deepEqual(
+        states,
+        [],
+        'Secondary/context-menu pointer buttons must not defer mount'
+      );
+
+      // Primary button (0) activates guard; window blur immediately releases it.
+      container.dispatchEvent({
+        type: 'pointerdown',
+        target: container,
+        button: 0,
+      });
+      assert.deepEqual(states, [true]);
+      fakeWindow.dispatch('blur');
+      assert.deepEqual(
+        states,
+        [true, false],
+        'window blur must release pointerDownActive so mount is never stuck'
+      );
+
+      // Middle button (1) activates guard; visible visibilitychange keeps it,
+      // while hidden visibilitychange releases it.
+      container.dispatchEvent({
+        type: 'pointerdown',
+        target: container,
+        button: 1,
+      });
+      assert.deepEqual(states, [true, false, true]);
+      fakeDocument.visibilityState = 'visible';
+      fakeDocument.hidden = false;
+      fakeDocument.dispatch('visibilitychange');
+      assert.deepEqual(states, [true, false, true]);
+      fakeDocument.visibilityState = 'hidden';
+      fakeDocument.hidden = true;
+      fakeDocument.dispatch('visibilitychange');
+      assert.deepEqual(
+        states,
+        [true, false, true, false],
+        'document visibilitychange (hidden) must release pointerDownActive'
+      );
+
+      // Undefined button (synthetic touch/fallback) still activates and cleans up.
+      container.dispatchEvent({ type: 'pointerdown', target: container });
+      assert.deepEqual(states, [true, false, true, false, true]);
+      stopGuard();
+      assert.deepEqual(states, [true, false, true, false, true, false]);
+      assert.equal(windowListeners.get('blur')?.size ?? 0, 0);
+      assert.equal(docListeners.get('visibilitychange')?.size ?? 0, 0);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
 
     // observeBeforePrintMount returns a clean no-op when window is undefined.
     const stopPrint = observeBeforePrintMount(() => {});
@@ -1389,5 +1496,339 @@ describe('Wave 107: Lazy client islands on /contact-us and /rewards with SSR par
       renderToStaticMarkup(rBoundary.render() as React.ReactElement),
       '<div data-fallback="rewards"></div>'
     );
+  });
+
+  it('restores quarantine caret/selection after React 19 controlled input commit and preserves Shift+Tab focus on the inspection link (DOS/Rate#4826)', async () => {
+    const fakeBody = new FakeElement('body');
+    const fakeHtml = new FakeElement('html');
+    const fakeDoc: {
+      activeElement: unknown;
+      body: FakeElement;
+      documentElement: FakeElement;
+    } = {
+      activeElement: fakeBody,
+      body: fakeBody,
+      documentElement: fakeHtml,
+    };
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = fakeDoc;
+
+    try {
+      // A. Post-commit caret/selection restoration against a simulated React 19
+      // controlled input whose value commits asynchronously after the input event.
+      const liveContainer = new FakeElement('div');
+      const liveForm = liveContainer.appendChild(new FakeElement('form'));
+      const liveTitle = liveForm.appendChild(
+        new FakeElement('input', { id: ':r2:-title', type: 'text' })
+      );
+      const selectionCalls: Array<{
+        valueAtCall: string;
+        start: number;
+        end: number;
+        dir: string | undefined;
+      }> = [];
+      const origSetSelectionRange = liveTitle.setSelectionRange.bind(liveTitle);
+      liveTitle.setSelectionRange = (start, end, dir) => {
+        selectionCalls.push({
+          valueAtCall: liveTitle.value,
+          start,
+          end,
+          dir,
+        });
+        origSetSelectionRange(start, end, dir);
+      };
+      const origFocus = liveTitle.focus.bind(liveTitle);
+      liveTitle.focus = () => {
+        origFocus();
+        fakeDoc.activeElement = liveTitle;
+      };
+      // Model React 19 controlled input: pre-commit value stays empty until the
+      // microtask state commit writes the controlled value and moves caret to end.
+      liveTitle.addEventListener('input', () => {
+        const nextVal = liveTitle.value;
+        liveTitle.value = '';
+        queueMicrotask(() => {
+          liveTitle.value = nextVal;
+          liveTitle.selectionStart = nextVal.length;
+          liveTitle.selectionEnd = nextVal.length;
+          liveTitle.selectionDirection = 'forward';
+        });
+      });
+
+      const pendingCaret = createEmptyPendingQuarantineInteraction();
+      pendingCaret.title = 'Apple iPhone 16 Pro';
+      pendingCaret.focusField = 'title';
+      pendingCaret.selectionField = 'title';
+      pendingCaret.selectionStart = 2;
+      pendingCaret.selectionEnd = 9;
+      pendingCaret.selectionDirection = 'backward';
+
+      const cancelCaret = replayPendingQuarantineInteraction(
+        liveContainer as unknown as HTMLElement,
+        pendingCaret
+      );
+      assert.equal(liveTitle.focused, true);
+      assert.equal(
+        selectionCalls.length,
+        0,
+        'Selection must not run synchronously against an empty pre-commit controlled input'
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(liveTitle.value, 'Apple iPhone 16 Pro');
+      assert.equal(selectionCalls.length, 1);
+      assert.deepEqual(selectionCalls[0], {
+        valueAtCall: 'Apple iPhone 16 Pro',
+        start: 2,
+        end: 9,
+        dir: 'backward',
+      });
+      assert.equal(liveTitle.selectionStart, 2);
+      assert.equal(liveTitle.selectionEnd, 9);
+      assert.equal(liveTitle.selectionDirection, 'backward');
+      cancelCaret();
+
+      // If the user already typed after focus before the post-commit timer fires,
+      // selection restoration must not clobber the user's new caret position.
+      fakeDoc.activeElement = fakeBody;
+      const liveContainerEdited = new FakeElement('div');
+      const liveFormEdited = liveContainerEdited.appendChild(
+        new FakeElement('form')
+      );
+      const liveTitleEdited = liveFormEdited.appendChild(
+        new FakeElement('input', { id: ':r3:-title', type: 'text' })
+      );
+      liveTitleEdited.focus = () => {
+        liveTitleEdited.focused = true;
+        fakeDoc.activeElement = liveTitleEdited;
+      };
+      const pendingEdited = createEmptyPendingQuarantineInteraction();
+      pendingEdited.title = 'Apple';
+      pendingEdited.focusField = 'title';
+      pendingEdited.selectionField = 'title';
+      pendingEdited.selectionStart = 1;
+      pendingEdited.selectionEnd = 3;
+      pendingEdited.selectionDirection = 'forward';
+      const cancelEdited = replayPendingQuarantineInteraction(
+        liveContainerEdited as unknown as HTMLElement,
+        pendingEdited
+      );
+      liveTitleEdited.value = 'Apple X';
+      liveTitleEdited.selectionStart = 7;
+      liveTitleEdited.selectionEnd = 7;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(liveTitleEdited.selectionStart, 7);
+      assert.equal(liveTitleEdited.selectionEnd, 7);
+      cancelEdited();
+
+      // Blur/tab-away before the post-commit timer fires must also skip
+      // selection restoration so focus/selection is never touched after blur.
+      fakeDoc.activeElement = fakeBody;
+      const liveContainerBlurred = new FakeElement('div');
+      const liveFormBlurred = liveContainerBlurred.appendChild(
+        new FakeElement('form')
+      );
+      const liveTitleBlurred = liveFormBlurred.appendChild(
+        new FakeElement('input', { id: ':r3b:-title', type: 'text' })
+      );
+      liveTitleBlurred.focus = () => {
+        liveTitleBlurred.focused = true;
+        fakeDoc.activeElement = liveTitleBlurred;
+      };
+      const pendingBlurred = createEmptyPendingQuarantineInteraction();
+      pendingBlurred.title = 'Pixel 9 Pro';
+      pendingBlurred.focusField = 'title';
+      pendingBlurred.selectionField = 'title';
+      pendingBlurred.selectionStart = 1;
+      pendingBlurred.selectionEnd = 5;
+      const cancelBlurred = replayPendingQuarantineInteraction(
+        liveContainerBlurred as unknown as HTMLElement,
+        pendingBlurred
+      );
+      fakeDoc.activeElement = fakeBody;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(liveTitleBlurred.selectionStart, null);
+      cancelBlurred();
+
+      // Early unmount cleanup cancels the deferred selection restoration timer.
+      fakeDoc.activeElement = fakeBody;
+      const liveContainerCancelled = new FakeElement('div');
+      const liveFormCancelled = liveContainerCancelled.appendChild(
+        new FakeElement('form')
+      );
+      const liveTitleCancelled = liveFormCancelled.appendChild(
+        new FakeElement('input', { id: ':r4:-title', type: 'text' })
+      );
+      const pendingCancelled = createEmptyPendingQuarantineInteraction();
+      pendingCancelled.title = 'MacBook Pro';
+      pendingCancelled.focusField = 'title';
+      pendingCancelled.selectionField = 'title';
+      pendingCancelled.selectionStart = 0;
+      pendingCancelled.selectionEnd = 3;
+      const cancelEarly = replayPendingQuarantineInteraction(
+        liveContainerCancelled as unknown as HTMLElement,
+        pendingCancelled
+      );
+      cancelEarly();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(liveTitleCancelled.selectionStart, null);
+
+      // B. Shift+Tab focus preservation on [data-quarantine-inspect-link="true"]
+      // without triggering hydration when focused directly (including pre-hydration catch-up).
+      fakeDoc.activeElement = fakeBody;
+      const facadeContainer = new FakeElement('div', {
+        'data-lazy-section': 'community-quarantine-submit-form',
+      });
+      const facadeInspectLink = facadeContainer.appendChild(
+        new FakeElement('a', {
+          href: '/inspect?q=',
+          'data-quarantine-inspect-link': 'true',
+        })
+      );
+      const facadeForm = facadeContainer.appendChild(
+        new FakeElement('form', { 'data-quarantine-facade-form': 'true' })
+      );
+      const facadeUrlInput = facadeForm.appendChild(
+        new FakeElement('input', {
+          id: 'community-quarantine-url',
+          type: 'url',
+          'data-quarantine-field': 'url',
+        })
+      );
+
+      // Pre-hydration catch-up when document.activeElement is already the
+      // inspection link records focusField='inspectLink' with zero hydration.
+      fakeDoc.activeElement = facadeInspectLink;
+      const pendingCatchUp = createEmptyPendingQuarantineInteraction();
+      let catchUpMounts = 0;
+      const stopCatchUp = observeQuarantineFacadeInteraction(
+        facadeContainer as unknown as HTMLElement,
+        {
+          pending: pendingCatchUp,
+          onPreload: () => {},
+          onMount: () => {
+            catchUpMounts += 1;
+          },
+        }
+      );
+      assert.equal(pendingCatchUp.focusField, 'inspectLink');
+      assert.equal(catchUpMounts, 0);
+      stopCatchUp();
+      fakeDoc.activeElement = fakeBody;
+
+      const pendingShiftTab = createEmptyPendingQuarantineInteraction();
+      let preloads = 0;
+      let mounts = 0;
+      const stopFacade = observeQuarantineFacadeInteraction(
+        facadeContainer as unknown as HTMLElement,
+        {
+          pending: pendingShiftTab,
+          onPreload: () => {
+            preloads += 1;
+          },
+          onMount: () => {
+            mounts += 1;
+          },
+        }
+      );
+
+      // Direct focus on the inspection link tracks focusField without loading chunk.
+      facadeContainer.dispatchEvent({
+        type: 'focusin',
+        target: facadeInspectLink,
+      });
+      assert.equal(pendingShiftTab.focusField, 'inspectLink');
+      assert.equal(preloads, 0);
+      assert.equal(mounts, 0);
+
+      // Tabbing out of the container clears focusField cleanly.
+      const externalButton = new FakeElement('button');
+      facadeContainer.dispatchEvent({
+        type: 'focusout',
+        target: facadeInspectLink,
+        relatedTarget: externalButton,
+      });
+      assert.equal(pendingShiftTab.focusField, null);
+
+      // Focus URL input (triggers hydration), type a URL, then Shift+Tab to the
+      // inspection link before chunk resolution.
+      facadeContainer.dispatchEvent({
+        type: 'focusin',
+        target: facadeUrlInput,
+      });
+      assert.equal(pendingShiftTab.focusField, 'url');
+      assert.equal(mounts, 1);
+
+      facadeUrlInput.value = 'https://shopee.vn/item-123';
+      facadeContainer.dispatchEvent({
+        type: 'input',
+        target: facadeUrlInput,
+      });
+      const mountsBeforeShiftTab = mounts;
+
+      facadeContainer.dispatchEvent({
+        type: 'focusout',
+        target: facadeUrlInput,
+        relatedTarget: facadeInspectLink,
+      });
+      facadeContainer.dispatchEvent({
+        type: 'focusin',
+        target: facadeInspectLink,
+      });
+      assert.equal(pendingShiftTab.focusField, 'inspectLink');
+      assert.equal(
+        mounts,
+        mountsBeforeShiftTab,
+        'Focusing the inspection link must not trigger extra hydration calls'
+      );
+      assert.equal(
+        facadeInspectLink.getAttribute('href'),
+        buildQuarantineFacadeInspectHref('https://shopee.vn/item-123')
+      );
+
+      // Chromium unmount focusout(null) right before observer cleanup keeps
+      // inspectLink as the replayable focus target.
+      facadeContainer.dispatchEvent({
+        type: 'focusout',
+        target: facadeInspectLink,
+        relatedTarget: null,
+      });
+      stopFacade();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(pendingShiftTab.focusField, 'inspectLink');
+
+      // Replay onto live CommunityQuarantineSubmitForm DOM restores focus to
+      // the live /inspect?q= link instead of jumping back to the URL input.
+      const liveShiftTabContainer = new FakeElement('div');
+      const liveInspectLink = liveShiftTabContainer.appendChild(
+        new FakeElement('a', { href: '/inspect?q=' })
+      );
+      const liveShiftTabForm = liveShiftTabContainer.appendChild(
+        new FakeElement('form')
+      );
+      const liveUrlInput = liveShiftTabForm.appendChild(
+        new FakeElement('input', { id: ':r5:-url', type: 'url' })
+      );
+
+      fakeDoc.activeElement = fakeBody;
+      const cancelShiftTab = replayPendingQuarantineInteraction(
+        liveShiftTabContainer as unknown as HTMLElement,
+        pendingShiftTab
+      );
+      assert.equal(liveUrlInput.value, 'https://shopee.vn/item-123');
+      assert.equal(
+        liveInspectLink.focused,
+        true,
+        'Replay must preserve keyboard focus on the live inspection link'
+      );
+      assert.equal(
+        liveUrlInput.focused,
+        false,
+        'Replay must not jump focus back to the URL input after Shift+Tab'
+      );
+      cancelShiftTab();
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
   });
 });
