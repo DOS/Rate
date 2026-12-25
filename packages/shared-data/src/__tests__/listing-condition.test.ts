@@ -45,6 +45,8 @@ function testActivatedAndNonNewListingCondition(): void {
     'iPhone 16 128GB Dual SIM (đã kích hoạt)',
     'iPhone 16 128GB bản eSIM Mỹ LL/A (đã kích hoạt)',
     'Samsung Galaxy A16 2 nano SIM 4G (đã kích hoạt)',
+    'iPhone 14 Pro Max eSIM 5G (đã kích hoạt)',
+    'Samsung Galaxy S25 Ultra Nano SIM + eSIM 5G (đã kích hoạt)',
     'iPhone 16 tặng SIM 4G (kích t12)',
   ];
 

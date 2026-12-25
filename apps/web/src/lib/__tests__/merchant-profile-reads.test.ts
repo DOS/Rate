@@ -1758,6 +1758,25 @@ async function main() {
       );
       assert.equal(nonNewDiscountCase.auditedMasters.length, 0);
       assert.equal(nonNewDiscountAudit.hasUnauditedDiscount, false);
+
+      // Hanging in-flight reader must be bounded by `timeoutMs` and fail closed
+      // (`hasUnauditedDiscount = true`) without blocking SSR.
+      const hangingCase = makeBase({ outOfWindowVerdict: 'genuine_deal' });
+      const startedAt = Date.now();
+      const timedOutAudit = await auditMerchantProfileOffers(
+        hangingCase.baseForAudit,
+        {
+          offers: () => new Promise(() => undefined),
+          priceHistory: hangingCase.readers.priceHistory,
+        },
+        { timeoutMs: 25 }
+      );
+      const elapsedMs = Date.now() - startedAt;
+      assert.equal(timedOutAudit.hasUnauditedDiscount, true);
+      assert.ok(
+        elapsedMs < 500,
+        `expected timeout-bounded audit (<500ms), got ${elapsedMs}ms`
+      );
     }
   }
 

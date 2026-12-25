@@ -446,7 +446,7 @@ export function resolveMerchantProfileTrustSummary(params: {
   if (trustScore == null) {
     return { levelKey: 'trustNoData', badgeVariant: 's', verifiedSafe: false };
   }
-  if (trustBadge.verifiedSafe) {
+  if (trustBadge.verifiedSafe && trustScore >= 80) {
     return { levelKey: 'trustHigh', badgeVariant: 'g', verifiedSafe: true };
   }
   if (trustScore >= 80) {

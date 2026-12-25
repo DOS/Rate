@@ -447,6 +447,27 @@ function main() {
     assert.equal(official82Summary.badgeVariant, 'g');
     assert.equal(official82Summary.verifiedSafe, true);
 
+    // Official store with a low combined trustScore (e.g. 20 or 60 from stored
+    // combined_risk_score) must NEVER receive trustHigh / 'g' even if the
+    // is_official authority check passed.
+    const officialLow20Summary = resolveMerchantProfileTrustSummary({
+      trustScore: 20,
+      trustBadge: official82Badge,
+      pricingRiskScore: 10,
+    });
+    assert.equal(officialLow20Summary.levelKey, 'trustRisk');
+    assert.equal(officialLow20Summary.badgeVariant, 'd');
+    assert.equal(officialLow20Summary.verifiedSafe, false);
+
+    const officialMid60Summary = resolveMerchantProfileTrustSummary({
+      trustScore: 60,
+      trustBadge: official82Badge,
+      pricingRiskScore: 10,
+    });
+    assert.equal(officialMid60Summary.levelKey, 'trustModerate');
+    assert.equal(officialMid60Summary.badgeVariant, 'w');
+    assert.equal(officialMid60Summary.verifiedSafe, false);
+
     // Fake discount on a current listing missing from Deal Radar's top 50 must
     // block verifiedSafe; unaudited strikethrough discounts fail closed to null;
     // sold-out-only stores report activeOfferCount = 0.

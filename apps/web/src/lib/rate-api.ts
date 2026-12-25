@@ -5767,29 +5767,48 @@ export async function auditMerchantProfileOffers(
   }
 
   const discountByOfferId = new Map<string, OfferDiscountAnalysis>();
-  await forEachWithConcurrency(
+  let timedOut = false;
+  const remainingMs = Math.max(0, deadlineMs - Date.now());
+  const workPromise = forEachWithConcurrency(
     cappedMasterIds,
     PRICE_HISTORY_CONCURRENCY,
     async (masterId) => {
-      if (Date.now() >= deadlineMs) {
+      if (timedOut || Date.now() >= deadlineMs) {
         hasUnauditedDiscount = true;
         return;
       }
       try {
         const offers = await readers.offers(masterId);
-        if (Date.now() >= deadlineMs) {
+        if (timedOut || Date.now() >= deadlineMs) {
           hasUnauditedDiscount = true;
           return;
         }
         const ph = await readers.priceHistory(masterId, offers);
+        if (timedOut) return;
         for (const [offerId, analysis] of Object.entries(ph.byOffer)) {
           discountByOfferId.set(offerId, analysis);
         }
       } catch {
-        hasUnauditedDiscount = true;
+        if (!timedOut) hasUnauditedDiscount = true;
       }
     }
   );
+  // Prevent unhandled rejection if workPromise settles after timeout.
+  workPromise.catch(() => undefined);
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      hasUnauditedDiscount = true;
+      resolve('timeout');
+    }, remainingMs);
+  });
+  try {
+    await Promise.race([workPromise, timeoutPromise]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 
   let fakeDiscountCount = 0;
   for (const listing of discountedListings) {

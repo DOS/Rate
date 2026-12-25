@@ -129,7 +129,7 @@ const FULL_KICH_HOAT_PROMO_NEXT =
 const CLAUSE_BREAK = /[,.;:|()[\]{}+!\n]|\s-\s/u;
 const NON_PAREN_BREAK = /[,.;:|+!\n)\]}]|\s-\s/u;
 const SOFTWARE_OR_SIM_PAREN_CONTEXT = new RegExp(
-  `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|phần\\s*mềm|(?:tặng|kèm|miễn\\s*phí|free|combo)\\s*(?:(?:\\d+\\s*)?(?:gói|thẻ|chiếc|cái)\\s*)?(?:\\d+\\s*)?(?:(?:nano|micro)[\\s-]*)?e?sim|(?<!(?:2|dual|hai|1|bản|hỗ\\s*trợ|khe|khay|nano|micro)[\\s-]+)e?sim\\s*(?:4g|5g|data|du\\s*lịch|viettel|vina(?:phone)?|mobi(?:fone)?))${WORD_END}`,
+  `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|phần\\s*mềm|(?:tặng|kèm|miễn\\s*phí|free|combo)\\s*(?:(?:\\d+\\s*)?(?:gói|thẻ|chiếc|cái)\\s*)?(?:\\d+\\s*)?(?:(?:nano|micro)[\\s-]*)?e?sim|(?<!(?:2|dual|hai|1|bản|hỗ\\s*trợ|khe|khay|nano|micro)[\\s-]+)e?sim\\s*(?:data|du\\s*lịch|viettel|vina(?:phone)?|mobi(?:fone)?))${WORD_END}`,
   'iu'
 );
 const PAREN_SOFTWARE_ACTIVATED_MATCH =
