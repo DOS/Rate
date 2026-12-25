@@ -38,6 +38,7 @@ import {
 import { matchShoppingIntent } from '../../server/rate/shopping-intent';
 import { optimizeComboCart } from '../combo-cart-optimizer';
 import { executeComboCartOptimization } from '../../server/rate/combo-cart';
+import { lookupExtensionProduct } from '../../server/rate/extension';
 import { extractMerchantBaitSignal } from '../merchant-bait-signals';
 import { buildRateOpenApiSpec } from '../../server/rate/openapi';
 import { handleMcpHttpPost } from '../../server/rate/mcp';
@@ -1877,6 +1878,214 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
         true,
         'getMasterProductOffersBatch must merge community bait report summaries'
       );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 11. Extension lookup (`lookupExtensionProduct`) preserves bait_price_warning
+    // through normalizeOfferMerchantRecord for BOTH community-flagged sellers AND
+    // unscored sellers (no stored review risk), surfacing merchantProfile.bait_price_warning === true
+    // and preventing genuine_all_time_low / best_market_deal in radarSignal.
+    const emptySelectChain = () => {
+      const res = { data: [], error: null };
+      const chain: Record<string, unknown> = {
+        select: () => chain,
+        eq: () => chain,
+        ilike: () => chain,
+        in: () => chain,
+        order: () => chain,
+        limit: () => chain,
+        maybeSingle: () => Promise.resolve({ data: null, error: null }),
+        then: (
+          onFulfilled?: (v: typeof res) => unknown,
+          onRejected?: (e: unknown) => unknown
+        ) => Promise.resolve(res).then(onFulfilled, onRejected),
+      };
+      return chain;
+    };
+    const fakeExtClient = {
+      from: () => emptySelectChain(),
+      rpc: async () => ({ data: [], error: null }),
+    };
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+
+    try {
+      for (const variant of ['community_flagged', 'unscored_bait'] as const) {
+        const targetOffer =
+          variant === 'community_flagged'
+            ? {
+                ...mapTrustViewRowToMerchantOffer({
+                  id: 'off-ext-comm-bait',
+                  merchant_id: HUAWEI_MERCHANT_ID,
+                  platform: 'shopee',
+                  title: 'Huawei Watch Fit 3',
+                  price_current: 1_800_000,
+                  price_original: 2_500_000,
+                  stock: 10,
+                  rating_star: 4.8,
+                  rating_count: 25,
+                  url: 'https://shopee.vn/product/1/9901',
+                  merchant_name: 'Community Bait Mall',
+                  merchant_is_official: false,
+                  threat_source: 'dosafe',
+                  dosafe_risk_score: 5,
+                  review_risk_score: 5,
+                  review_risk_breakdown: { total_reviews: 20 },
+                }),
+                merchant: {
+                  ...mapTrustViewRowToMerchantOffer({
+                    id: 'off-ext-comm-bait',
+                    merchant_id: HUAWEI_MERCHANT_ID,
+                    platform: 'shopee',
+                    title: 'Huawei Watch Fit 3',
+                    price_current: 1_800_000,
+                    price_original: 2_500_000,
+                    stock: 10,
+                    rating_star: 4.8,
+                    rating_count: 25,
+                    url: 'https://shopee.vn/product/1/9901',
+                    merchant_name: 'Community Bait Mall',
+                    merchant_is_official: false,
+                    threat_source: 'dosafe',
+                    dosafe_risk_score: 5,
+                    review_risk_score: 5,
+                    review_risk_breakdown: { total_reviews: 20 },
+                  }).merchant,
+                  bait_price_warning: true,
+                },
+                observed_at: nowIso,
+              }
+            : {
+                ...mapTrustViewRowToMerchantOffer(
+                  {
+                    id: 'off-ext-unscored-bait',
+                    merchant_id: HUAWEI_MERCHANT_ID,
+                    platform: 'shopee',
+                    title: 'Huawei Watch Fit 3',
+                    price_current: 1_800_000,
+                    price_original: 2_500_000,
+                    stock: 10,
+                    rating_star: 4.8,
+                    rating_count: 25,
+                    url: 'https://shopee.vn/product/1/9901',
+                    merchant_name: 'Unscored Bait Mall',
+                    merchant_is_official: false,
+                    threat_source: 'dosafe',
+                    dosafe_risk_score: 5,
+                    review_risk_score: 0,
+                    review_risk_breakdown: {},
+                  },
+                  undefined,
+                  {
+                    dosafe_risk_score: 25,
+                    algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+                    reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+                    bait_price_count: 3,
+                  }
+                ),
+                observed_at: nowIso,
+              };
+
+        const extRes = await lookupExtensionProduct(
+          {
+            url: 'https://shopee.vn/product/1/9901',
+            platform: 'shopee',
+            title: 'Huawei Watch Fit 3',
+            price: 1_800_000,
+            originalPrice: 2_500_000,
+          },
+          {
+            getRateClient: () => fakeExtClient as never,
+            getCategorySlugMap: async () =>
+              new Map([['wearables', 'wearables']]),
+            getMasterProducts: async () => [dealMaster],
+            getMasterProductBySlug: async () => dealMaster,
+            getMasterProductOffers: async () => [
+              targetOffer,
+              { ...peerCleanOffer1, observed_at: nowIso },
+              { ...peerCleanOffer2, observed_at: nowIso },
+            ],
+            getMasterProductPriceHistory: async () =>
+              ({
+                byOffer: [],
+                lowestEverPrice: 1_800_000,
+                lowestEverDate: nowIso,
+                lowestEverMerchant: 'Mall',
+                highestEverPrice: 2_700_000,
+                medianPrice: 2_600_000,
+                totalPoints: 0,
+                windowDays: 90,
+              }) as never,
+            getMasterProductReviews: async () => [],
+            getMasterProductReviewSummary: async () =>
+              ({
+                totalReviews: 0,
+                averageRating: 0,
+                verifiedPurchasePct: 0,
+                seedingRiskPct: 0,
+                authenticPct: 100,
+                topPros: [],
+                topCons: [],
+                recentFlags: [],
+              }) as never,
+            getMerchantsList: async () =>
+              [
+                {
+                  id: HUAWEI_MERCHANT_ID,
+                  name:
+                    variant === 'community_flagged'
+                      ? 'Community Bait Mall'
+                      : 'Unscored Bait Mall',
+                  platform: 'shopee',
+                  is_official: false,
+                  rating_star: 4.8,
+                  dosafe_risk_score: 5,
+                  dosafe_threat_source: 'dosafe',
+                  pricing_risk_score: variant === 'unscored_bait' ? 25 : null,
+                  pricing_risk_reasons:
+                    variant === 'unscored_bait'
+                      ? ['HIGH_BAIT_PRICE_LISTING_RATIO']
+                      : [],
+                  review_risk_score: variant === 'community_flagged' ? 5 : null,
+                  review_risk_breakdown: null,
+                  product_count: 1,
+                  avg_product_rating: 4.8,
+                  shop_url: 'https://shopee.vn/bait-mall',
+                },
+              ] as never,
+          }
+        );
+
+        assert.equal(
+          extRes.matchStatus,
+          'exact_listing',
+          `${variant}: lookup must match master via exact_listing`
+        );
+        assert.equal(
+          (
+            extRes.matchedOffer?.merchant as
+              { bait_price_warning?: boolean } | undefined
+          )?.bait_price_warning,
+          true,
+          `${variant}: matchedOffer.merchant must preserve bait_price_warning`
+        );
+        assert.equal(
+          (extRes.merchantProfile as { bait_price_warning?: boolean } | null)
+            ?.bait_price_warning,
+          true,
+          `${variant}: merchantProfile must preserve bait_price_warning`
+        );
+        assert.equal(
+          extRes.radarSignal?.genuineDeal,
+          null,
+          `${variant}: bait-flagged seller must never be emitted as genuineDeal in radarSignal`
+        );
+      }
     } finally {
       globalThis.fetch = originalFetch;
     }

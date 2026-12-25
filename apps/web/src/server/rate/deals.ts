@@ -2434,7 +2434,8 @@ const _getCrossPlatformDealRadarByKey = cache(
         // v6: include localized displayNames for appliances (DOS/Rate#2060).
         // v7: filter priced retail masters sorted by merchant_count so non-retail places cannot crowd out category=all radar (DOS/Rate#3433).
         // v8: attach real source offer observed_at to included deal/trap/spread items (DOS/Rate#4158).
-        'rate-cross-platform-deal-radar-v8',
+        // v9: enforce strict DOSafe threat_source provenance, pricing_risk <= 30, and bait_price_warning exclusion on genuineDeals (DOS/Rate#4817).
+        'rate-cross-platform-deal-radar-v9',
         categorySlug,
         platformFilter,
         String(limit),
