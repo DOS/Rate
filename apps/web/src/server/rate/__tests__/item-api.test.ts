@@ -782,18 +782,32 @@ async function testResolveListingItemContext(): Promise<void> {
     );
   }
 
-  // Malformed DB response shapes (non-plain response, non-array data) return null cleanly
-  for (const badResponse of [
+  // Malformed non-record DB response envelopes fail closed with RateDataUnavailableError (#4954)
+  for (const badEnvelope of [
     null,
     undefined,
     'bad-response',
     ['array-response'],
     Object.create({ data: [{ item_id: ITEM_ID }] }),
+  ]) {
+    await assert.rejects(
+      () =>
+        resolveListingItemContext(['p-1'], 'shopee', {
+          client: makeStubClient(async () => badEnvelope),
+          getItemById: async () => item,
+          getItemVariants: async () => [v128],
+        }),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
+  }
+
+  // Plain envelopes with non-array data return null cleanly
+  for (const badDataResponse of [
     { data: { item_id: ITEM_ID }, error: null },
     { data: 'not-array', error: null },
   ]) {
     const res = await resolveListingItemContext(['p-1'], 'shopee', {
-      client: makeStubClient(async () => badResponse),
+      client: makeStubClient(async () => badDataResponse),
       getItemById: async () => item,
       getItemVariants: async () => [v128],
     });

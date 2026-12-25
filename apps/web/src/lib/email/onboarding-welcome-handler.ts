@@ -12,6 +12,7 @@ import {
   type AuthenticatedRateRequest,
   type RejectedRateRequest,
 } from '@/server/rate/request-auth';
+import { isPlainRecord } from '@/lib/client-guards';
 import { createLogger } from '@/lib/logger';
 import {
   DEFAULT_ONBOARDING_EMAIL_FROM,
@@ -91,11 +92,13 @@ export interface OnboardingEmailClaimRow {
 export interface OnboardingEmailRpcError {
   code?: string | null;
   message?: string | null;
+  status?: number | null;
 }
 
 export interface OnboardingEmailRpcResult<T = unknown> {
   data: T | null;
   error: OnboardingEmailRpcError | null;
+  status?: number | null;
 }
 
 /**
@@ -159,11 +162,28 @@ function readEnvString(
   return raw.trim();
 }
 
+function readOwnProperty(
+  record: Record<string, unknown>,
+  key: string
+): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function normalizeRpcErrorCode(error: unknown): string {
   if (!error || typeof error !== 'object') return '';
-  const raw = Object.hasOwn(error, 'code')
-    ? (error as Record<string, unknown>).code
-    : undefined;
+  let raw: unknown;
+  try {
+    raw = Object.hasOwn(error, 'code')
+      ? (error as Record<string, unknown>).code
+      : undefined;
+  } catch {
+    return '';
+  }
   if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
   return raw
     .replace(/\p{Cc}+/gu, '')
@@ -172,7 +192,33 @@ function normalizeRpcErrorCode(error: unknown): string {
     .slice(0, 64);
 }
 
-function isMissingSchemaError(code: string): boolean {
+function readResponseHttpStatus(value: unknown): number | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  try {
+    const raw = Object.hasOwn(value, 'status')
+      ? (value as Record<string, unknown>).status
+      : undefined;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isHttp5xxStatus(status: number | undefined): status is number {
+  return status !== undefined && status >= 500;
+}
+
+function isMissingSchemaError(
+  code: string,
+  error?: unknown,
+  responseStatus?: number
+): boolean {
+  if (
+    isHttp5xxStatus(readResponseHttpStatus(error)) ||
+    isHttp5xxStatus(responseStatus)
+  ) {
+    return false;
+  }
   return Boolean(code) && MISSING_SCHEMA_ERROR_CODES.has(code);
 }
 
@@ -447,7 +493,7 @@ export async function handleOnboardingWelcomePost(
     });
   } catch (err: unknown) {
     const code = normalizeRpcErrorCode(err);
-    if (isMissingSchemaError(code)) {
+    if (isMissingSchemaError(code, err)) {
       log.warn('Onboarding claim RPC unavailable (fail-open)', {
         code,
         locale,
@@ -469,9 +515,22 @@ export async function handleOnboardingWelcomePost(
     });
   }
 
-  if (claimRes.error) {
-    const code = normalizeRpcErrorCode(claimRes.error);
-    if (isMissingSchemaError(code)) {
+  if (!isPlainRecord(claimRes)) {
+    log.warn('Onboarding claim RPC returned malformed response (fail-open)', {
+      locale,
+    });
+    return jsonPrivateNoStore(202, {
+      ok: true,
+      status: 'deferred',
+      reason: 'claim_error',
+    });
+  }
+
+  const claimStatus = readResponseHttpStatus(claimRes);
+  const claimError = readOwnProperty(claimRes, 'error');
+  if (claimError) {
+    const code = normalizeRpcErrorCode(claimError);
+    if (isMissingSchemaError(code, claimError, claimStatus)) {
       log.warn('Onboarding claim RPC unavailable (fail-open)', {
         code,
         locale,
@@ -484,6 +543,7 @@ export async function handleOnboardingWelcomePost(
     }
     log.warn('Onboarding claim RPC returned error (fail-open)', {
       code: code || 'RPC_ERROR',
+      ...(claimStatus !== undefined ? { status: claimStatus } : {}),
       locale,
     });
     return jsonPrivateNoStore(202, {
@@ -493,7 +553,19 @@ export async function handleOnboardingWelcomePost(
     });
   }
 
-  const claim = parseClaimRow(claimRes.data);
+  if (isHttp5xxStatus(claimStatus)) {
+    log.warn('Onboarding claim RPC returned error-less 5xx (fail-open)', {
+      status: claimStatus,
+      locale,
+    });
+    return jsonPrivateNoStore(202, {
+      ok: true,
+      status: 'deferred',
+      reason: 'claim_error',
+    });
+  }
+
+  const claim = parseClaimRow(readOwnProperty(claimRes, 'data'));
   if (!claim || !claim.claimed || !claim.claim_nonce) {
     return jsonPrivateNoStore(200, {
       ok: true,
@@ -616,10 +688,23 @@ async function completeClaimSafely(
 ): Promise<void> {
   try {
     const res = await rpcClient.rpc('complete_onboarding_email', args);
-    if (res.error) {
+    if (!isPlainRecord(res)) {
+      log.warn('Onboarding complete RPC returned malformed response', {
+        status: args.p_status,
+        code: 'COMPLETE_RPC_MALFORMED_RESPONSE',
+      });
+      return;
+    }
+    const resStatus = readResponseHttpStatus(res);
+    const resError = readOwnProperty(res, 'error');
+    if (resError || isHttp5xxStatus(resStatus)) {
       log.warn('Onboarding complete RPC returned error', {
         status: args.p_status,
-        code: normalizeRpcErrorCode(res.error) || 'COMPLETE_RPC_ERROR',
+        code:
+          normalizeRpcErrorCode(resError) ||
+          (isHttp5xxStatus(resStatus)
+            ? `HTTP_${Math.trunc(resStatus)}`
+            : 'COMPLETE_RPC_ERROR'),
       });
     }
   } catch (err: unknown) {

@@ -4767,6 +4767,11 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
         delete cloned[GTIN_PROPERTY_KEYS[g]!];
       }
       delete cloned.countryOfOrigin;
+      // Schema.org positiveNotes/negativeNotes are valid on Product/ProductGroup
+      // (and nested Review nodes), not top-level LocalBusiness/Organization/
+      // BankOrCreditUnion/Service nodes (DOS/Rate#4952).
+      delete cloned.positiveNotes;
+      delete cloned.negativeNotes;
     }
 
     entityId = resolveEntityNodeId(

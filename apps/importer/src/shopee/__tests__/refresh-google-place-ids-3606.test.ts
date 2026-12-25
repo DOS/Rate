@@ -277,7 +277,13 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
     );
     await assert.rejects(createGoogleIdCheck('k', answer(400, {}))(ID_A), /Google answered 400/);
     for (const status of [401, 403, 429]) {
-      await assert.rejects(createGoogleIdCheck('k', answer(status))(ID_A), GoogleStopError);
+      await assert.rejects(
+        createGoogleIdCheck('k', answer(status), {
+          minIntervalMs: 0,
+          sleep: async () => undefined,
+        })(ID_A),
+        GoogleStopError
+      );
     }
     await assert.rejects(createGoogleIdCheck('k', answer(500))(ID_A), /Google answered 500/);
     await assert.rejects(

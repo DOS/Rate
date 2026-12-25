@@ -29,32 +29,59 @@ const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
 const testFilePath = fileURLToPath(import.meta.url);
 
-const TARGET_FILES = [
+const TARGET_FILES: ReadonlyArray<{
+  readonly rel: string;
+  readonly expectedImports: ReadonlyArray<{
+    readonly specifier: string;
+    readonly symbols: readonly string[];
+  }>;
+  readonly banShellImport: boolean;
+}> = [
   {
     rel: 'components/contact/CommunityQuarantineSubmitForm.tsx',
-    expectedSpecifier: '@/lib/category-entity-slugs',
-    expectedSymbols: ['MAX_VALID_VND_PRICE'],
+    expectedImports: [
+      {
+        specifier: '@/lib/category-entity-slugs',
+        symbols: ['MAX_VALID_VND_PRICE'],
+      },
+    ],
     banShellImport: true,
   },
   {
     rel: 'components/leaderboard/ProductValueCalculator.tsx',
-    expectedSpecifier: '@/lib/category-entity-slugs',
-    expectedSymbols: ['MAX_VALID_VND_PRICE'],
+    expectedImports: [
+      {
+        specifier: '@/lib/category-entity-slugs',
+        symbols: ['MAX_VALID_VND_PRICE'],
+      },
+    ],
     banShellImport: true,
   },
   {
     rel: 'components/leaderboard/ProductShareAuditButton.tsx',
-    expectedSpecifier: '@/lib/rate-domain-shell',
-    expectedSymbols: ['ALL_CANONICAL_CATEGORY_SLUGS', 'MAX_VALID_VND_PRICE'],
-    banShellImport: false,
+    expectedImports: [
+      {
+        specifier: '@/lib/canonical-category-slugs',
+        symbols: ['ALL_CANONICAL_CATEGORY_SLUGS'],
+      },
+      {
+        specifier: '@/lib/category-entity-slugs',
+        symbols: ['MAX_VALID_VND_PRICE'],
+      },
+    ],
+    banShellImport: true,
   },
   {
     rel: 'components/product/item/ItemLazySizePanel.tsx',
-    expectedSpecifier: '@/lib/listing-price-currency',
-    expectedSymbols: ['resolveListingPriceCurrency'],
+    expectedImports: [
+      {
+        specifier: '@/lib/listing-price-currency',
+        symbols: ['resolveListingPriceCurrency'],
+      },
+    ],
     banShellImport: true,
   },
-] as const;
+];
 
 const FORBIDDEN_DOMAIN_SPECIFIER_RE =
   /(?:^|\/)rate-(?:domain(?:-core)?|api)(?:\.[cm]?[jt]sx?)?$|^@repo\/shared-data\/rules(?:\/|$)/;
@@ -287,21 +314,23 @@ describe('Contact form & remaining PDV chunks rate-domain-shell migration (DOS/R
         );
       }
 
-      const expectedImports = runtimeImports.filter(
-        (imp) => imp.specifier === target.expectedSpecifier
-      );
-      assert.ok(
-        expectedImports.length > 0,
-        `${target.rel} must import its lightweight domain helpers from ${target.expectedSpecifier}`
-      );
-      const importedNames = new Set(
-        expectedImports.flatMap((imp) => imp.importedNames)
-      );
-      for (const sym of target.expectedSymbols) {
-        assert.ok(
-          importedNames.has(sym),
-          `${target.rel} must import ${sym} from ${target.expectedSpecifier}`
+      for (const expected of target.expectedImports) {
+        const matchedImports = runtimeImports.filter(
+          (imp) => imp.specifier === expected.specifier
         );
+        assert.ok(
+          matchedImports.length > 0,
+          `${target.rel} must import its lightweight domain helpers from ${expected.specifier}`
+        );
+        const importedNames = new Set(
+          matchedImports.flatMap((imp) => imp.importedNames)
+        );
+        for (const sym of expected.symbols) {
+          assert.ok(
+            importedNames.has(sym),
+            `${target.rel} must import ${sym} from ${expected.specifier}`
+          );
+        }
       }
 
       // Preserve zero em-dashes and zero en-dashes across all 4 files.

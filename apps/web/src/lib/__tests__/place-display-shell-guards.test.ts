@@ -341,7 +341,21 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
           'formatVietnamDistrictLabel',
           'formatVietnamProvinceLabel',
         ],
-        expectedShellSymbols: ['isCanonicalCategorySlug'],
+        expectedShellSymbols: [] as readonly string[],
+        expectedLeafImports: [
+          {
+            specifier: '@/lib/canonical-category-slugs',
+            symbols: ['isCanonicalCategorySlug'],
+          },
+          {
+            specifier: '@/lib/place-category-slugs',
+            symbols: ['isPlaceCategorySlug'],
+          },
+        ] as readonly {
+          readonly specifier: string;
+          readonly symbols: readonly string[];
+        }[],
+        banShellImport: true,
         banSharedDataSubpaths: false,
       },
       {
@@ -405,6 +419,38 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
             shellNames.has(sym),
             `${target.rel} must import ${sym} from @/lib/rate-domain-shell`
           );
+        }
+      }
+
+      if ('banShellImport' in target && target.banShellImport) {
+        const shellImports = runtimeImports.filter(
+          (imp) => imp.specifier === '@/lib/rate-domain-shell'
+        );
+        assert.deepEqual(
+          shellImports,
+          [],
+          `${target.rel} must not import @/lib/rate-domain-shell at runtime`
+        );
+      }
+
+      if ('expectedLeafImports' in target) {
+        for (const leaf of target.expectedLeafImports) {
+          const leafImports = runtimeImports.filter(
+            (imp) => imp.specifier === leaf.specifier
+          );
+          assert.ok(
+            leafImports.length > 0,
+            `${target.rel} must import lightweight helpers from ${leaf.specifier}`
+          );
+          const leafNames = new Set(
+            leafImports.flatMap((imp) => imp.importedNames)
+          );
+          for (const sym of leaf.symbols) {
+            assert.ok(
+              leafNames.has(sym),
+              `${target.rel} must import ${sym} from ${leaf.specifier}`
+            );
+          }
         }
       }
 

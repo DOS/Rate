@@ -13,10 +13,8 @@ import {
   radarLabel,
   type RadarSignal,
 } from '@/lib/deal-radar-format';
-import {
-  ALL_CANONICAL_CATEGORY_SLUGS,
-  MAX_VALID_VND_PRICE,
-} from '@/lib/rate-domain-shell';
+import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/canonical-category-slugs';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import {
   collapseWhitespace,
   formatListingPrice,

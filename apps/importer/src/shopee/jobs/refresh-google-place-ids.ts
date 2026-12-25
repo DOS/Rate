@@ -29,9 +29,10 @@
  * Every run asks Google again, so an apply can differ from the dry run: `--expect` must match the plan it
  * just made (replaced plus cleared) and the job stops before the first write when it does not. A write only
  * touches a row whose `google_place_id` is still the id the plan read. `--max-calls` (default 4000, counting
- * Details and Text Search calls) stops the run before it makes more Google calls than that; a Google quota
- * or key refusal (429, 401, 403) stops it at once and nothing is written. Unknown, repeated or `--flag=value`
- * arguments fail.
+ * logical Details and Text Search operations; each operation is paced <= 500 QPM with up to 2 bounded HTTP
+ * 429 backoff retries) stops the run before it starts more operations than that; a Google key/permission
+ * refusal (401, 403) or persistent 429 stops it at once and nothing is written. Unknown, repeated or
+ * `--flag=value` arguments fail.
  */
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -39,10 +40,13 @@ import { createImporterLogger } from '../logger.js';
 import type { RateSupabaseClient } from '../types.js';
 import { createRateSupabaseClientFromEnv, describeDbError } from './rekey-previous-slugs.js';
 import {
+  DEFAULT_MIN_REQUEST_INTERVAL_MS,
+  DEFAULT_RETRY_429_DELAYS_MS,
   GoogleStopError,
   PLACE_ID_RE,
   createGoogleSearch,
   pickCandidate,
+  type GoogleSearchOptions,
   type PlaceRow,
   type SearchFn,
 } from './resolve-google-place-ids.js';
@@ -140,27 +144,74 @@ export type IdCheck =
 
 export type CheckFn = (googlePlaceId: string) => Promise<IdCheck>;
 
+export type GoogleIdCheckOptions = GoogleSearchOptions;
+
 /** A Place Details call that asks for the `id` field only, the free IDs-only tier. */
-export function createGoogleIdCheck(key: string, fetchImpl: typeof fetch = fetch): CheckFn {
+export function createGoogleIdCheck(
+  key: string,
+  fetchImpl: typeof fetch = fetch,
+  options: GoogleIdCheckOptions = {}
+): CheckFn {
+  const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_REQUEST_INTERVAL_MS;
+  const retry429DelaysMs = options.retry429DelaysMs ?? DEFAULT_RETRY_429_DELAYS_MS;
+  const nowFn = options.now ?? (() => Date.now());
+  const sleepFn = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  let nextAllowedAt = 0;
+
+  const waitForSlot = async (minDelayMs = 0): Promise<void> => {
+    const now = nowFn();
+    const earliest = now + Math.max(0, minDelayMs);
+    const scheduledAt = minIntervalMs > 0 ? Math.max(earliest, nextAllowedAt) : earliest;
+    if (minIntervalMs > 0) {
+      nextAllowedAt = scheduledAt + minIntervalMs;
+    }
+    const waitMs = scheduledAt - now;
+    if (waitMs > 0) await sleepFn(waitMs);
+  };
+
   return async googlePlaceId => {
-    const response = await fetchImpl(`${DETAILS_URL}${encodeURIComponent(googlePlaceId)}`, {
-      method: 'GET',
-      headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'id' },
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (response.status === 429 || response.status === 401 || response.status === 403) {
+    const url = `${DETAILS_URL}${encodeURIComponent(googlePlaceId)}`;
+    let response!: Response;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt === 0) {
+        await waitForSlot();
+      }
+      response = await fetchImpl(url, {
+        method: 'GET',
+        headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'id' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status === 429) {
+        void response.body?.cancel().catch(() => undefined);
+        const retryDelayMs = retry429DelaysMs[attempt];
+        if (retryDelayMs !== undefined) {
+          await waitForSlot(retryDelayMs);
+          continue;
+        }
+        throw new GoogleStopError('Google answered 429: quota, key or permission');
+      }
+      break;
+    }
+    if (response.status === 401 || response.status === 403) {
+      void response.body?.cancel().catch(() => undefined);
       throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
     }
     if (response.status === 404) {
       // Only Google's own NOT_FOUND counts as gone: a proxy or edge 404 must not trigger a re-search.
-      const body = (await response.json().catch(() => null)) as {
+      const body = (await response.json().catch(() => {
+        void response.body?.cancel().catch(() => undefined);
+        return null;
+      })) as {
         error?: { status?: unknown };
       } | null;
       if (body?.error?.status === 'NOT_FOUND') return { kind: 'gone' };
       throw new Error('Google answered 404 without NOT_FOUND');
     }
-    if (!response.ok) throw new Error(`Google answered ${response.status}`);
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error(`Google answered ${response.status}`);
+    }
     const body = (await response.json()) as { id?: unknown };
     if (typeof body.id !== 'string' || !PLACE_ID_RE.test(body.id)) {
       throw new Error('Google answered without a usable id');

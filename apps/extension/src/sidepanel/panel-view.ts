@@ -2238,12 +2238,27 @@ export function isLookupWithoutProduct(
 }
 
 export function renderNotFoundHtml(
-  signal: Pick<ExtractedPageProductSignal, 'title'>,
+  signal: Pick<ExtractedPageProductSignal, 'title'> &
+    Partial<
+      Pick<
+        ExtractedPageProductSignal,
+        | 'price'
+        | 'originalPrice'
+        | 'ratingStar'
+        | 'ratingCount'
+        | 'selectedVariant'
+        | 'stockState'
+      >
+    >,
   apiBaseUrl: string,
-  accessory: boolean
+  accessory: boolean,
+  locale = t('langCode')
 ): string {
   const rawTitle = safeGetOwn(signal, 'title');
   const query = safeString(rawTitle, 500).trim();
+  const safeLocale =
+    (typeof locale === 'string' ? safeString(locale, 32).trim() : '') ||
+    t('langCode');
   const searchUrl = resolveSafeApiRelativeUrl(
     apiBaseUrl,
     query
@@ -2251,6 +2266,113 @@ export function renderNotFoundHtml(
       : '/inspect',
     '/inspect'
   );
+
+  let snapshotHtml = '';
+  if (!accessory) {
+    const rawPrice = safePositivePrice(safeGetOwn(signal, 'price'));
+    const price =
+      rawPrice !== null && rawPrice <= MAX_VALID_EXTENSION_VND_PRICE
+        ? rawPrice
+        : null;
+    const rawOriginalPrice = safePositivePrice(
+      safeGetOwn(signal, 'originalPrice')
+    );
+    const originalPrice =
+      rawOriginalPrice !== null &&
+      rawOriginalPrice <= MAX_VALID_EXTENSION_VND_PRICE &&
+      price !== null &&
+      rawOriginalPrice > price
+        ? rawOriginalPrice
+        : null;
+    const starText = ratingStarText(
+      safeGetOwn(signal, 'ratingStar'),
+      safeLocale
+    );
+    const rawRatingCount = safeNonNegativeCount(
+      safeGetOwn(signal, 'ratingCount')
+    );
+    const ratingCount =
+      rawRatingCount !== null && rawRatingCount > 0 ? rawRatingCount : null;
+    const selectedVariant = safeString(
+      safeGetOwn(signal, 'selectedVariant'),
+      MAX_PANEL_SHORT_TEXT_LENGTH
+    ).trim();
+    const rawStockState = safeGetOwn(signal, 'stockState');
+    const stockBadge =
+      rawStockState === 'in_stock'
+        ? { label: t('notFoundStockInStock'), color: '#34d399' }
+        : rawStockState === 'low_stock'
+          ? { label: t('notFoundStockLowStock'), color: '#fbbf24' }
+          : rawStockState === 'out_of_stock'
+            ? { label: t('notFoundStockOutOfStock'), color: '#f87171' }
+            : null;
+
+    if (price !== null || starText !== null) {
+      const boxes: string[] = [];
+      if (price !== null) {
+        const formattedPrice = formatSafeExtensionPrice(price, {
+          currency: 'VND',
+          fallbackText: t('notAvailable'),
+          locale: safeLocale,
+        });
+        let originalPart = '';
+        if (originalPrice !== null) {
+          const formattedOriginal = formatSafeExtensionPrice(originalPrice, {
+            currency: 'VND',
+            fallbackText: t('notAvailable'),
+            locale: safeLocale,
+          });
+          const discountPct = Math.round(
+            ((originalPrice - price) / originalPrice) * 100
+          );
+          const discountBadge =
+            discountPct > 0
+              ? ` <span class="offer-mark offer-mark-warn">-${escapeHtml(formatSafeNumber(discountPct, { min: 1, max: 99 }, safeLocale))}%</span>`
+              : '';
+          originalPart = `<div style="margin-top: 2px; font-size: 12px; color: #9ca3af;"><span style="text-decoration: line-through;">${escapeHtml(formattedOriginal)}</span>${discountBadge}</div>`;
+        }
+        boxes.push(`
+          <div class="stat-box">
+            <div class="stat-label">${escapeHtml(t('notFoundSnapshotPrice'))}</div>
+            <div class="stat-val" style="color: #34d399;">${escapeHtml(formattedPrice)}</div>
+            ${originalPart}
+          </div>`);
+      }
+      if (starText !== null) {
+        const countPart =
+          ratingCount !== null
+            ? ` <span style="font-size: 12px; font-weight: 500; color: #9ca3af;">(${escapeHtml(t('notFoundSnapshotReviews', [formatSafeNumber(ratingCount, { min: 1 }, safeLocale)]))})</span>`
+            : '';
+        boxes.push(`
+          <div class="stat-box">
+            <div class="stat-label">${escapeHtml(t('notFoundSnapshotRating'))}</div>
+            <div class="stat-val" style="color: #fbbf24;">${escapeHtml(starText)}${countPart}</div>
+          </div>`);
+      }
+      if (selectedVariant) {
+        boxes.push(`
+          <div class="stat-box">
+            <div class="stat-label">${escapeHtml(t('notFoundSnapshotVariant'))}</div>
+            <div class="stat-val" style="font-size: 13px; overflow-wrap: anywhere;">${contentTextHtml(selectedVariant)}</div>
+          </div>`);
+      }
+      if (stockBadge) {
+        boxes.push(`
+          <div class="stat-box">
+            <div class="stat-label">${escapeHtml(t('notFoundSnapshotStock'))}</div>
+            <div class="stat-val" style="font-size: 13px; color: ${stockBadge.color};">${escapeHtml(stockBadge.label)}</div>
+          </div>`);
+      }
+      snapshotHtml = `
+        <div data-on-page-snapshot="true" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #2a2f3a;">
+          <div class="card-title" style="margin-bottom: 6px;">${escapeHtml(t('notFoundSnapshotTitle'))}</div>
+          <div class="stats-grid" style="margin-top: 0;">
+            ${boxes.join('')}
+          </div>
+        </div>`;
+    }
+  }
+
   return `
       <div class="card">
         <div class="card-title">${escapeHtml(t('notFoundTitle'))}</div>
@@ -2258,6 +2380,7 @@ export function renderNotFoundHtml(
         <p style="color: #9ca3af;">
           ${escapeHtml(t(accessory ? 'notFoundAccessory' : 'notFoundNoData'))}
         </p>
+        ${snapshotHtml}
         <div class="btn-row">
           <a class="btn-secondary" href="${searchUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(t('notFoundSearch'))}</a>
         </div>

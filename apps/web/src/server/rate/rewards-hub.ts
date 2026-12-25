@@ -1,3 +1,5 @@
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { createLogger } from '@/lib/logger';
 import { getRateClient } from '@/lib/rate-api';
 import {
@@ -43,6 +45,7 @@ export {
 export interface RewardsQueryResult {
   readonly data: readonly Record<string, unknown>[] | null;
   readonly error: unknown;
+  readonly status?: number | null;
 }
 
 export interface RewardsQueryBuilder {
@@ -83,11 +86,79 @@ const VALID_LEDGER_TYPES = new Set<RewardLedgerEntryType>([
 
 const log = createLogger('server.rate.rewards-hub');
 
-export function isMissingRelationError(error: unknown): boolean {
+function safeReadProp(target: unknown, key: string): unknown {
+  if (!target || typeof target !== 'object') return undefined;
+  try {
+    if (Object.hasOwn(target, key)) {
+      return (target as Record<string, unknown>)[key];
+    }
+    if (key === 'message' && target instanceof Error) {
+      return target.message;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readFiniteHttpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+interface NormalizedRewardsQueryResponse {
+  readonly data: readonly Record<string, unknown>[] | null;
+  readonly error: unknown;
+  readonly status: number | undefined;
+  readonly hasError: boolean;
+}
+
+function normalizeRewardsQueryResponse(
+  raw: unknown
+): NormalizedRewardsQueryResponse {
+  if (!isPlainRecord(raw)) {
+    return {
+      data: null,
+      error: { message: 'Malformed database response envelope' },
+      status: undefined,
+      hasError: true,
+    };
+  }
+  const rawError = safeReadProp(raw, 'error');
+  const status = readFiniteHttpStatus(safeReadProp(raw, 'status'));
+  const isErrorless5xx = !rawError && status !== undefined && status >= 500;
+  const hasError = Boolean(rawError) || isErrorless5xx;
+  const rawData = safeReadProp(raw, 'data');
+  return {
+    data: safeIsArray(rawData)
+      ? (rawData as readonly Record<string, unknown>[])
+      : null,
+    error: rawError
+      ? rawError
+      : isErrorless5xx
+        ? { status, message: `HTTP ${status}` }
+        : null,
+    status,
+    hasError,
+  };
+}
+
+export function isMissingRelationError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (isRateDataUnavailableError(error)) return false;
   if (!error || typeof error !== 'object') return false;
-  const record = error as Record<string, unknown>;
-  const code =
-    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  const errStatus = readFiniteHttpStatus(safeReadProp(error, 'status')) ?? 0;
+  const resStatus = readFiniteHttpStatus(responseStatus) ?? 0;
+  // HTTP 5xx (on either the error object or response envelope) always takes
+  // precedence over error codes or schema-cache substrings.
+  if (errStatus >= 500 || resStatus >= 500) {
+    return false;
+  }
+  const rawCode = safeReadProp(error, 'code');
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
   if (code === 'PGRST205' || code === '42P01' || code === '404') {
     return true;
   }
@@ -97,19 +168,21 @@ export function isMissingRelationError(error: unknown): boolean {
   if (code) {
     return false;
   }
-  const status = typeof record.status === 'number' ? record.status : 0;
-  if (status === 404) return true;
-  if (status >= 500) return false;
+  const effectiveStatus = errStatus > 0 ? errStatus : resStatus;
+  if (effectiveStatus === 404) return true;
+  const rawMessage = safeReadProp(error, 'message');
   const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+    typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
+    message.includes('could not find the relation') ||
     ((message.includes('relation') || message.includes('table')) &&
-      message.includes('does not exist')) ||
-    message.includes('in the schema cache') ||
-    message.includes('in schema cache') ||
-    message.includes('from the schema cache') ||
-    message.includes('from schema cache')
+      (message.includes('does not exist') ||
+        (message.includes('could not find') &&
+          (message.includes('in the schema cache') ||
+            message.includes('in schema cache') ||
+            message.includes('from the schema cache') ||
+            message.includes('from schema cache')))))
   );
 }
 
@@ -479,7 +552,7 @@ export async function getRewardsHubSummary(options?: {
     questsDegraded = true;
     log.warn('getRewardsHubSummary public client unavailable');
   } else {
-    const [epochRes, questRes] = await Promise.all([
+    const [rawEpochRes, rawQuestRes] = await Promise.all([
       Promise.resolve()
         .then(() =>
           publicClient
@@ -506,13 +579,16 @@ export async function getRewardsHubSummary(options?: {
         .catch((err) => ({ data: null, error: err })),
     ]);
 
-    if (!epochRes.error && Array.isArray(epochRes.data)) {
+    const epochRes = normalizeRewardsQueryResponse(rawEpochRes);
+    const questRes = normalizeRewardsQueryResponse(rawQuestRes);
+
+    if (!epochRes.hasError && Array.isArray(epochRes.data)) {
       liveSchema = true;
       if (epochRes.data.length > 0 && epochRes.data[0]) {
         epoch = mapEpochRow(epochRes.data[0]);
       }
-    } else if (epochRes.error) {
-      if (!isMissingRelationError(epochRes.error)) {
+    } else if (epochRes.hasError) {
+      if (!isMissingRelationError(epochRes.error, epochRes.status)) {
         degraded = true;
         epochDegraded = true;
         logDegradedRead('reward_epochs', epochRes.error);
@@ -525,13 +601,13 @@ export async function getRewardsHubSummary(options?: {
       });
     }
 
-    if (!questRes.error && Array.isArray(questRes.data)) {
+    if (!questRes.hasError && Array.isArray(questRes.data)) {
       liveSchema = true;
       if (questRes.data.length > 0) {
         quests = mapQuestDefinitionRows(questRes.data);
       }
-    } else if (questRes.error) {
-      if (!isMissingRelationError(questRes.error)) {
+    } else if (questRes.hasError) {
+      if (!isMissingRelationError(questRes.error, questRes.status)) {
         degraded = true;
         questsDegraded = true;
         logDegradedRead('quest_definitions', questRes.error);
@@ -549,7 +625,7 @@ export async function getRewardsHubSummary(options?: {
   let ledger: RewardLedgerEntry[] = [];
 
   if (userId && authedClient) {
-    const bindingRes = await Promise.resolve()
+    const rawBindingRes = await Promise.resolve()
       .then(() =>
         authedClient
           .from('reviewer_profile_bindings')
@@ -559,18 +635,20 @@ export async function getRewardsHubSummary(options?: {
       )
       .catch((err) => ({ data: null, error: err }));
 
+    const bindingRes = normalizeRewardsQueryResponse(rawBindingRes);
+
     const profileId =
-      !bindingRes.error &&
+      !bindingRes.hasError &&
       Array.isArray(bindingRes.data) &&
       bindingRes.data.length > 0 &&
       bindingRes.data[0]
         ? toSafeString(bindingRes.data[0].profile_id)
         : '';
 
-    if (!bindingRes.error && Array.isArray(bindingRes.data)) {
+    if (!bindingRes.hasError && Array.isArray(bindingRes.data)) {
       liveSchema = true;
-    } else if (bindingRes.error) {
-      if (!isMissingRelationError(bindingRes.error)) {
+    } else if (bindingRes.hasError) {
+      if (!isMissingRelationError(bindingRes.error, bindingRes.status)) {
         degraded = true;
         questsDegraded = true;
         logDegradedRead('reviewer_profile_bindings', bindingRes.error);
@@ -584,7 +662,7 @@ export async function getRewardsHubSummary(options?: {
     }
 
     if (profileId) {
-      const [profileRes, accountRes, profileQuestsRes, ledgerRes] =
+      const [rawProfileRes, rawAccountRes, rawProfileQuestsRes, rawLedgerRes] =
         await Promise.all([
           Promise.resolve()
             .then(() =>
@@ -632,8 +710,14 @@ export async function getRewardsHubSummary(options?: {
             .catch((err) => ({ data: null, error: err })),
         ]);
 
-      if (profileRes.error) {
-        if (!isMissingRelationError(profileRes.error)) {
+      const profileRes = normalizeRewardsQueryResponse(rawProfileRes);
+      const accountRes = normalizeRewardsQueryResponse(rawAccountRes);
+      const profileQuestsRes =
+        normalizeRewardsQueryResponse(rawProfileQuestsRes);
+      const ledgerRes = normalizeRewardsQueryResponse(rawLedgerRes);
+
+      if (profileRes.hasError) {
+        if (!isMissingRelationError(profileRes.error, profileRes.status)) {
           degraded = true;
           logDegradedRead('reviewer_profiles', profileRes.error);
         }
@@ -644,8 +728,8 @@ export async function getRewardsHubSummary(options?: {
         });
       }
 
-      if (accountRes.error) {
-        if (!isMissingRelationError(accountRes.error)) {
+      if (accountRes.hasError) {
+        if (!isMissingRelationError(accountRes.error, accountRes.status)) {
           degraded = true;
           logDegradedRead('reward_accounts', accountRes.error);
         }
@@ -657,13 +741,13 @@ export async function getRewardsHubSummary(options?: {
       }
 
       const profileRow =
-        !profileRes.error &&
+        !profileRes.hasError &&
         Array.isArray(profileRes.data) &&
         profileRes.data.length > 0
           ? (profileRes.data[0] ?? null)
           : null;
       const accountRow =
-        !accountRes.error &&
+        !accountRes.hasError &&
         Array.isArray(accountRes.data) &&
         accountRes.data.length > 0
           ? (accountRes.data[0] ?? null)
@@ -674,8 +758,13 @@ export async function getRewardsHubSummary(options?: {
         account = mapAccountRow(profileRow, accountRow);
       }
 
-      if (profileQuestsRes.error) {
-        if (!isMissingRelationError(profileQuestsRes.error)) {
+      if (profileQuestsRes.hasError) {
+        if (
+          !isMissingRelationError(
+            profileQuestsRes.error,
+            profileQuestsRes.status
+          )
+        ) {
           degraded = true;
           questsDegraded = true;
           logDegradedRead('profile_quests', profileQuestsRes.error);
@@ -723,11 +812,11 @@ export async function getRewardsHubSummary(options?: {
         });
       }
 
-      if (!ledgerRes.error && Array.isArray(ledgerRes.data)) {
+      if (!ledgerRes.hasError && Array.isArray(ledgerRes.data)) {
         liveSchema = true;
         ledger = mapLedgerRows(ledgerRes.data);
-      } else if (ledgerRes.error) {
-        if (!isMissingRelationError(ledgerRes.error)) {
+      } else if (ledgerRes.hasError) {
+        if (!isMissingRelationError(ledgerRes.error, ledgerRes.status)) {
           degraded = true;
           logDegradedRead('reward_ledger', ledgerRes.error);
         }

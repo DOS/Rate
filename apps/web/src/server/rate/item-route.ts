@@ -291,16 +291,33 @@ function readPositiveFiniteNumber(value: unknown): number | null {
 function readDbResponse(raw: unknown): {
   data: unknown;
   error: unknown;
+  status: number | undefined;
   hasError: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false };
+    return {
+      data: null,
+      error: { message: 'Malformed database response envelope' },
+      status: undefined,
+      hasError: true,
+    };
   }
   const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const rawStatus = ownProp(raw, 'status');
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : undefined;
+  const isErrorless5xx = !rawError && status !== undefined && status >= 500;
+  const hasError = Boolean(rawError) || isErrorless5xx;
   return {
     data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
+    error: rawError
+      ? rawError
+      : isErrorless5xx
+        ? { status, message: `HTTP ${status}` }
+        : null,
+    status,
     hasError,
   };
 }

@@ -17,7 +17,7 @@ import {
   toFormatLocale,
   type FormatLocale,
 } from '@/lib/locale-format';
-import { isCanonicalCategorySlug } from '@/lib/rate-domain-shell';
+import { isCanonicalCategorySlug } from '@/lib/canonical-category-slugs';
 import {
   normalizeRequestSort,
   parseRequestSourceUrl,

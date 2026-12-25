@@ -426,22 +426,63 @@ export function filterExternalExpertCitations<T>(
   return out;
 }
 
+function tryReadOwnErrorProp(
+  obj: unknown,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (obj === null || typeof obj !== 'object' || safeIsArray(obj)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(obj, key)
+        ? (obj as Record<string, unknown>)[key]
+        : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseErrorHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
 export function isExpertCitationsMissingSchemaError(
-  error: { code?: unknown } | null | undefined
+  error: unknown,
+  responseStatus?: unknown
 ): boolean {
   if (error === null || typeof error !== 'object' || safeIsArray(error)) {
     return false;
   }
-  try {
-    if (!Object.hasOwn(error, 'code')) return false;
-    const code = (error as { code?: unknown }).code;
-    return (
-      typeof code === 'string' &&
-      EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code)
-    );
-  } catch {
+  const nameProp = tryReadOwnErrorProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
     return false;
   }
+  const statusProp = tryReadOwnErrorProp(error, 'status');
+  if (!statusProp.ok) return false;
+  const errStatus = parseErrorHttpStatus(statusProp.value);
+  const resStatus = parseErrorHttpStatus(responseStatus);
+  if (errStatus >= 500 || resStatus >= 500) {
+    return false;
+  }
+  const codeProp = tryReadOwnErrorProp(error, 'code');
+  if (!codeProp.ok) return false;
+  const code =
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
+  return code.length > 0 && EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code);
 }
 
 /**

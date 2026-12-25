@@ -1,7 +1,7 @@
 # Chrome Web Store Listing & Compliance - Rate Browser Extension (MV3)
 
-- **Last Updated:** 2026-12-11
-- **Current Version:** 2.0.1
+- **Last Updated:** 2026-12-25
+- **Current Version:** 2.1.0
 - **Category:** Shopping
 
 ---
@@ -58,5 +58,6 @@ This table lists exactly what `manifest.json` requests; `test-extension-pipeline
 
 The release checklist and the store changelog for the next upload, in Vietnamese and English, are in [`RELEASE.md`](./RELEASE.md).
 
+- **2.1.0 (2026-12-25):** Added TikTok Shop rehydration JSON and DOM product extractor (title, VND price, original price, shop ID, star rating, review count, stock, SKU, selected variant) and an instant On-Page Quick Snapshot in the Side Panel for products not yet indexed on Rate. Zero new permissions requested.
 - **2.0.1 (2026-12-11):** Added user-initiated community review link submission in the Side Panel, community bait-price reporting for suspicious out-of-stock listings, updated canonical privacy policy URL (`https://rate.vn/privacy`), and added deterministic Chrome Web Store ZIP packaging. Zero new permissions requested.
 - **2.0.0 (2026-10-14):** Complete Manifest V3 rewrite in TypeScript 7.0.2 featuring the Two-Speed Hybrid Lookup Pipeline, Shadow DOM Floating Trust Pill, Chrome Native Side Panel, Accessory Gatekeeper, Variant Disambiguation, Evidence-Based 5-Level Price Verdict, and Opt-In Quarantine Crowd Queue.

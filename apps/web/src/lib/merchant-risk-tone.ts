@@ -39,4 +39,4 @@ export {
   hasReviewRiskEvidence,
   knownDosafeRiskScore,
   reviewRiskScoreOrNull,
-} from './rate-domain-shell';
+} from './merchant-risk-score';
