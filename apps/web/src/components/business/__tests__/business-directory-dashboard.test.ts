@@ -12,7 +12,9 @@ import BusinessDirectoryView, {
   requestBusinessDirectory,
 } from '../BusinessDirectoryView';
 import BusinessListingCtaLink from '../BusinessListingCtaLink';
-import BusinessOwnerDashboard from '../BusinessOwnerDashboard';
+import BusinessOwnerDashboard, {
+  resolveBusinessWorkspaceResponse,
+} from '../BusinessOwnerDashboard';
 import {
   dynamic as directoryDynamic,
   generateMetadata as generateDirectoryMetadata,
@@ -661,6 +663,84 @@ async function main() {
     explorerSrc,
     /<BusinessListingCtaLink\b[\s\S]*listingName=\{listingDisplayName\}/,
     'BusinessListingsExplorer.tsx must render BusinessListingCtaLink with listingDisplayName'
+  );
+
+  // 2b. BusinessOwnerDashboard handles 503 BUSINESS_LISTINGS_TRUNCATED distinctly
+  // from generic 503 schema_unavailable and surfaces reviews_degraded (DOS/Rate#4867)
+  assert.deepEqual(
+    resolveBusinessWorkspaceResponse(503, false, {
+      ok: false,
+      code: 'BUSINESS_LISTINGS_TRUNCATED',
+      error:
+        'Business listings exceeded the workspace pagination cap; exact counts could not be loaded.',
+    }),
+    { kind: 'listings_truncated' },
+    'HTTP 503 with BUSINESS_LISTINGS_TRUNCATED must map to distinct listings_truncated state'
+  );
+  assert.deepEqual(
+    resolveBusinessWorkspaceResponse(503, false, {
+      ok: false,
+      code: 'schema_unavailable',
+      error: 'Business profiles schema is not available yet.',
+    }),
+    { kind: 'schema_unavailable' },
+    'HTTP 503 with schema_unavailable must still map to schema_unavailable'
+  );
+  assert.deepEqual(
+    resolveBusinessWorkspaceResponse(503, false, null),
+    { kind: 'schema_unavailable' },
+    'HTTP 503 with null payload must fall back to schema_unavailable'
+  );
+  assert.deepEqual(resolveBusinessWorkspaceResponse(401, false, null), {
+    kind: 'unauthenticated',
+  });
+  const degradedWorkspaceOutcome = resolveBusinessWorkspaceResponse(200, true, {
+    ok: true,
+    data: {
+      businesses: [],
+      legacy_claims: [],
+      reviews: [],
+      reviews_degraded: true,
+    },
+  });
+  assert.equal(degradedWorkspaceOutcome.kind, 'authenticated');
+  if (degradedWorkspaceOutcome.kind === 'authenticated') {
+    assert.equal(degradedWorkspaceOutcome.reviewsDegraded, true);
+  }
+  const completeWorkspaceOutcome = resolveBusinessWorkspaceResponse(200, true, {
+    ok: true,
+    data: {
+      businesses: [],
+      legacy_claims: [],
+      reviews: [],
+    },
+  });
+  assert.equal(completeWorkspaceOutcome.kind, 'authenticated');
+  if (completeWorkspaceOutcome.kind === 'authenticated') {
+    assert.equal(completeWorkspaceOutcome.reviewsDegraded, false);
+  }
+
+  const dashboardSrc = readFileSync(
+    join(businessCompDir, 'BusinessOwnerDashboard.tsx'),
+    'utf8'
+  );
+  assert.match(
+    dashboardSrc,
+    /data-testid="business-listings-truncated-card"/,
+    'BusinessOwnerDashboard must render dedicated card for BUSINESS_LISTINGS_TRUNCATED'
+  );
+  assert.match(
+    dashboardSrc,
+    /data-testid="business-reviews-degraded-warning"/,
+    'BusinessOwnerDashboard must render localized warning when reviews_degraded is true'
+  );
+  const truncatedIdx = dashboardSrc.indexOf(
+    "payload?.code === 'BUSINESS_LISTINGS_TRUNCATED'"
+  );
+  const generic503Idx = dashboardSrc.indexOf('if (status === 503)');
+  assert.ok(
+    truncatedIdx > 0 && generic503Idx > truncatedIdx,
+    'BUSINESS_LISTINGS_TRUNCATED must be checked before the generic HTTP 503 fallback'
   );
 
   console.warn(

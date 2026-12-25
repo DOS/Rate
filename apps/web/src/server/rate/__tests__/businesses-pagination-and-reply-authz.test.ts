@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
+import { NextRequest } from 'next/server';
+import { GET as getOwnerBusinessRoute } from '@/app/api/v1/rate/business/route';
 import {
   getOwnerBusinessWorkspace,
   getPublicBusinessDetailResult,
   listPublicBusinesses,
+  moderateAdminBusinessListing,
   replyToBusinessReview,
   resetBusinessesTestOverrides,
   setBusinessesTestOverrides,
   type BusinessesClient,
 } from '../businesses';
+import { buildRateOpenApiSpec } from '../openapi';
 
 const USER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa4854';
 const BIZ_A_ID = '11111111-1111-4111-8111-111111114854';
@@ -61,11 +65,13 @@ interface QueryTrace {
   table: string;
   selectCols: string;
   selectOpts?: { count?: string; head?: boolean };
-  orders: Array<{ col: string; ascending: boolean }>;
+  orders: Array<{ col: string; ascending: boolean; nullsFirst?: boolean }>;
   range: { from: number; to: number } | null;
   limit: number | null;
   orExpr: string | null;
   inFilters: Array<{ col: string; vals: readonly unknown[] }>;
+  gtFilters: Array<{ col: string; val: unknown }>;
+  updatePayload?: Record<string, unknown> | null;
 }
 
 interface MockTables {
@@ -86,11 +92,84 @@ interface MockClientOptions {
   readonly failListingsError?: { code?: string; message: string };
   readonly forceNullCountOnListings?: boolean;
   readonly infiniteFullListingPages?: boolean;
+  readonly stalledListingPages?: boolean;
+  readonly onListingsCall?: (callNumber: number, tables: MockTables) => void;
+  readonly onReviewsCall?: (
+    callNumber: number,
+    chunkItemIds: readonly unknown[]
+  ) => {
+    readonly error?: { code?: string; message: string };
+    readonly throwError?: Error;
+  } | void;
+}
+
+function splitTopLevelCommas(expr: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i]!;
+    if (ch === '(') {
+      depth += 1;
+      current += ch;
+    } else if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+    } else if (ch === ',' && depth === 0) {
+      if (current.length > 0) parts.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.length > 0) parts.push(current);
+  return parts;
+}
+
+function matchesPostgrestClause(
+  row: Record<string, unknown>,
+  rawClause: string
+): boolean {
+  const clause = rawClause.trim();
+  if (clause.startsWith('and(') && clause.endsWith(')')) {
+    const inner = clause.slice(4, -1);
+    return splitTopLevelCommas(inner).every((sub) =>
+      matchesPostgrestClause(row, sub)
+    );
+  }
+  if (clause.startsWith('or(') && clause.endsWith(')')) {
+    const inner = clause.slice(3, -1);
+    return splitTopLevelCommas(inner).some((sub) =>
+      matchesPostgrestClause(row, sub)
+    );
+  }
+  const parts = clause.split('.');
+  const col = parts[0] ?? '';
+  const op = parts[1] ?? '';
+  const val = parts.slice(2).join('.');
+  if (op === 'is') {
+    if (val === 'null') return row[col] === null || row[col] === undefined;
+    return false;
+  }
+  if (op === 'eq') {
+    return (
+      row[col] !== null && row[col] !== undefined && String(row[col]) === val
+    );
+  }
+  if (op === 'ilike') {
+    const needle = val.replace(/^%|%$/g, '').toLowerCase();
+    return String(row[col] ?? '')
+      .toLowerCase()
+      .includes(needle);
+  }
+  return false;
 }
 
 /**
  * PostgREST-faithful mock client that enforces the default 1,000-row ceiling
- * per unpaginated/ranged query and records every query trace for assertions.
+ * per unpaginated/ranged query, PostgreSQL NULLS FIRST/LAST ordering, keyset
+ * `.gt()` filtering, nested `and(...)` inside `.or()`, and records every query
+ * trace for assertions.
  */
 function createPostgrestCappedClient(options: MockClientOptions): {
   readonly client: BusinessesClient;
@@ -98,15 +177,21 @@ function createPostgrestCappedClient(options: MockClientOptions): {
 } {
   const traces: QueryTrace[] = [];
   let listingsCallCount = 0;
+  let reviewsCallCount = 0;
 
   const client = {
     schema() {
       return {
         from(table: string) {
           const filters: Array<(row: Record<string, unknown>) => boolean> = [];
-          const orders: Array<{ col: string; ascending: boolean }> = [];
+          const orders: Array<{
+            col: string;
+            ascending: boolean;
+            nullsFirst?: boolean;
+          }> = [];
           const inFilters: Array<{ col: string; vals: readonly unknown[] }> =
             [];
+          const gtFilters: Array<{ col: string; val: unknown }> = [];
           let rangeBounds: { from: number; to: number } | null = null;
           let limitCount: number | null = null;
           let selectCols = '*';
@@ -125,10 +210,15 @@ function createPostgrestCappedClient(options: MockClientOptions): {
               limit: limitCount,
               orExpr,
               inFilters: [...inFilters],
+              gtFilters: [...gtFilters],
+              ...(isUpdate
+                ? { updatePayload: updatePayload ? { ...updatePayload } : null }
+                : {}),
             });
 
             if (table === 'business_listings') {
               listingsCallCount += 1;
+              options.onListingsCall?.(listingsCallCount, options.tables);
               if (
                 options.failListingsOnCall !== undefined &&
                 listingsCallCount === options.failListingsOnCall
@@ -143,7 +233,7 @@ function createPostgrestCappedClient(options: MockClientOptions): {
                 };
               }
               if (options.infiniteFullListingPages) {
-                const start = rangeBounds?.from ?? 0;
+                const start = (listingsCallCount - 1) * POSTGREST_MAX_ROWS;
                 const synthetic = Array.from(
                   { length: POSTGREST_MAX_ROWS },
                   (_, idx) => ({
@@ -153,6 +243,31 @@ function createPostgrestCappedClient(options: MockClientOptions): {
                   })
                 );
                 return { data: synthetic, count: null, error: null };
+              }
+              if (options.stalledListingPages) {
+                // Always returns the exact same IDs so the keyset cursor fails to advance
+                const synthetic = Array.from(
+                  { length: POSTGREST_MAX_ROWS },
+                  (_, idx) => ({
+                    id: makeUuid('aaaaaaaa', idx + 1),
+                    business_id: BIZ_A_ID,
+                    status: 'approved',
+                  })
+                );
+                return { data: synthetic, count: null, error: null };
+              }
+            }
+
+            if (table === 'reviews' && !isUpdate) {
+              reviewsCallCount += 1;
+              const chunkIds =
+                inFilters.find((f) => f.col === 'item_id')?.vals ?? [];
+              const hook = options.onReviewsCall?.(reviewsCallCount, chunkIds);
+              if (hook?.throwError) {
+                throw hook.throwError;
+              }
+              if (hook?.error) {
+                return { data: null, count: null, error: hook.error };
               }
             }
 
@@ -182,12 +297,22 @@ function createPostgrestCappedClient(options: MockClientOptions): {
             if (orders.length > 0) {
               rows = [...rows].sort((a, b) => {
                 for (const ord of orders) {
-                  const av = String(a[ord.col] ?? '');
-                  const bv = String(b[ord.col] ?? '');
-                  const cmp = ord.ascending
-                    ? av.localeCompare(bv)
-                    : bv.localeCompare(av);
-                  if (cmp !== 0) return cmp;
+                  const aNull = a[ord.col] === null || a[ord.col] === undefined;
+                  const bNull = b[ord.col] === null || b[ord.col] === undefined;
+                  if (aNull || bNull) {
+                    if (aNull && bNull) continue;
+                    // PostgreSQL default: DESC -> NULLS FIRST, ASC -> NULLS LAST
+                    const nullsFirst =
+                      ord.nullsFirst !== undefined
+                        ? ord.nullsFirst
+                        : !ord.ascending;
+                    if (aNull) return nullsFirst ? -1 : 1;
+                    return nullsFirst ? 1 : -1;
+                  }
+                  const av = String(a[ord.col]);
+                  const bv = String(b[ord.col]);
+                  const cmp = av < bv ? -1 : av > bv ? 1 : 0;
+                  if (cmp !== 0) return ord.ascending ? cmp : -cmp;
                 }
                 return 0;
               });
@@ -244,6 +369,15 @@ function createPostgrestCappedClient(options: MockClientOptions): {
               filters.push((row) => row[col] === val);
               return builder;
             },
+            gt(col: string, val: unknown) {
+              gtFilters.push({ col, val });
+              filters.push((row) => {
+                const raw = row[col];
+                if (raw === null || raw === undefined) return false;
+                return String(raw) > String(val);
+              });
+              return builder;
+            },
             in(col: string, vals: readonly unknown[]) {
               inFilters.push({ col, vals });
               filters.push((row) => vals.includes(row[col]));
@@ -258,29 +392,23 @@ function createPostgrestCappedClient(options: MockClientOptions): {
             },
             or(expr: string) {
               orExpr = expr;
-              const clauses = expr.split(',').filter(Boolean);
+              const clauses = splitTopLevelCommas(expr);
               filters.push((row) =>
-                clauses.some((clause) => {
-                  const parts = clause.split('.');
-                  const col = parts[0] ?? '';
-                  const op = parts[1] ?? '';
-                  const val = parts.slice(2).join('.');
-                  if (op === 'eq') {
-                    return String(row[col] ?? '') === val;
-                  }
-                  if (op === 'ilike') {
-                    const needle = val.replace(/^%|%$/g, '').toLowerCase();
-                    return String(row[col] ?? '')
-                      .toLowerCase()
-                      .includes(needle);
-                  }
-                  return false;
-                })
+                clauses.some((clause) => matchesPostgrestClause(row, clause))
               );
               return builder;
             },
-            order(col: string, opts?: { ascending?: boolean }) {
-              orders.push({ col, ascending: opts?.ascending !== false });
+            order(
+              col: string,
+              opts?: { ascending?: boolean; nullsFirst?: boolean }
+            ) {
+              orders.push({
+                col,
+                ascending: opts?.ascending !== false,
+                ...(opts && 'nullsFirst' in opts
+                  ? { nullsFirst: opts.nullsFirst }
+                  : {}),
+              });
               return builder;
             },
             range(from: number, to: number) {
@@ -392,7 +520,7 @@ describe('businesses.ts PostgREST pagination & review-reply authz (DOS/Rate#4854
     assert.equal(listingAuthTrace.limit, 1);
     assert.equal(
       listingAuthTrace.orExpr,
-      `item_id.eq.${ITEM_TARGET_ID},master_product_id.eq.${CLUSTER_TARGET_ID},merchant_id.eq.${MERCHANT_TARGET_ID}`
+      `item_id.eq.${ITEM_TARGET_ID},and(item_id.is.null,master_product_id.eq.${CLUSTER_TARGET_ID}),merchant_id.eq.${MERCHANT_TARGET_ID}`
     );
   });
 
@@ -676,10 +804,18 @@ describe('businesses.ts PostgREST pagination & review-reply authz (DOS/Rate#4854
     assert.equal(listingTraces.length, 3);
     assert.deepEqual(
       listingTraces.map((t) => t.range),
+      [null, null, null]
+    );
+    assert.deepEqual(
+      listingTraces.map((t) => t.limit),
+      [1_000, 1_000, 1_000]
+    );
+    assert.deepEqual(
+      listingTraces.map((t) => t.gtFilters),
       [
-        { from: 0, to: 999 },
-        { from: 1_000, to: 1_999 },
-        { from: 2_000, to: 2_999 },
+        [],
+        [{ col: 'id', val: makeUuid('30000001', 1_000) }],
+        [{ col: 'id', val: makeUuid('30000003', 580) }],
       ]
     );
     for (const trace of listingTraces) {
@@ -837,10 +973,15 @@ describe('businesses.ts PostgREST pagination & review-reply authz (DOS/Rate#4854
     assert.equal(listingTraces.length, 2);
     assert.deepEqual(
       listingTraces.map((t) => t.range),
-      [
-        { from: 0, to: 999 },
-        { from: 1_000, to: 1_999 },
-      ]
+      [null, null]
+    );
+    assert.deepEqual(
+      listingTraces.map((t) => t.limit),
+      [1_000, 1_000]
+    );
+    assert.deepEqual(
+      listingTraces.map((t) => t.gtFilters),
+      [[], [{ col: 'id', val: makeUuid('40000002', 400) }]]
     );
     for (const trace of listingTraces) {
       assert.deepEqual(trace.orders, [{ col: 'id', ascending: true }]);
@@ -1125,5 +1266,727 @@ describe('businesses.ts PostgREST pagination & review-reply authz (DOS/Rate#4854
       assert.equal(degradedRes.detail.listings.length, 0);
       assert.equal(degradedRes.detail.business.approved_listing_count, 0);
     }
+  });
+});
+
+describe('businesses.ts Wave 110 hardening (DOS/Rate#4867)', () => {
+  const ITEM_OTHER_ID = '55555555-5555-4555-8555-555555559999';
+  const LISTING_ID = '99999999-9999-4999-8999-999999994867';
+
+  it('[P1] moderateAdminBusinessListing clears stale master_product_id when item_id is reassigned and preserves it when unchanged', async () => {
+    const now = '2026-12-25T00:00:00.000Z';
+    const baseListing = {
+      id: LISTING_ID,
+      business_id: BIZ_A_ID,
+      item_id: ITEM_TARGET_ID,
+      master_product_id: CLUSTER_TARGET_ID,
+      merchant_id: null,
+      claim_id: null,
+      listing_kind: 'product',
+      relationship_role: 'seller',
+      title: 'Original Item Listing',
+      category_slug: 'smartphones',
+      summary: null,
+      website_url: null,
+      address: null,
+      province: null,
+      price_vnd: 10_000_000,
+      status: 'pending_review',
+      moderation_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_by: USER_ID,
+      created_at: now,
+      updated_at: now,
+    };
+
+    // 1. Reassigning item_id from ITEM_TARGET_ID -> ITEM_OTHER_ID must clear master_product_id to null
+    const reassignMock = createPostgrestCappedClient({
+      tables: {
+        business_listings: [{ ...baseListing }],
+      },
+    });
+    setBusinessesTestOverrides({ revalidateTag: () => {} });
+    const reassigned = await moderateAdminBusinessListing(reassignMock.client, {
+      listingId: LISTING_ID,
+      status: 'approved',
+      itemId: ITEM_OTHER_ID,
+      reviewedBy: 'mod-1',
+    });
+    assert.equal(reassigned.ok, true);
+    if (reassigned.ok) {
+      assert.equal(reassigned.listing.item_id, ITEM_OTHER_ID);
+      assert.equal(reassigned.listing.master_product_id, null);
+    }
+    const reassignUpdateTrace = reassignMock.traces.find(
+      (t) => t.table === 'business_listings' && t.updatePayload
+    );
+    assert.ok(reassignUpdateTrace?.updatePayload);
+    assert.equal(reassignUpdateTrace.updatePayload.item_id, ITEM_OTHER_ID);
+    assert.equal(reassignUpdateTrace.updatePayload.master_product_id, null);
+
+    // 2. Re-approving with the SAME item_id preserves master_product_id
+    const sameItemMock = createPostgrestCappedClient({
+      tables: {
+        business_listings: [{ ...baseListing }],
+      },
+    });
+    const unchanged = await moderateAdminBusinessListing(sameItemMock.client, {
+      listingId: LISTING_ID,
+      status: 'approved',
+      itemId: ITEM_TARGET_ID,
+      reviewedBy: 'mod-1',
+    });
+    assert.equal(unchanged.ok, true);
+    if (unchanged.ok) {
+      assert.equal(unchanged.listing.item_id, ITEM_TARGET_ID);
+      assert.equal(unchanged.listing.master_product_id, CLUSTER_TARGET_ID);
+    }
+    const unchangedUpdateTrace = sameItemMock.traces.find(
+      (t) => t.table === 'business_listings' && t.updatePayload
+    );
+    assert.ok(unchangedUpdateTrace?.updatePayload);
+    assert.equal(
+      'master_product_id' in unchangedUpdateTrace.updatePayload,
+      false
+    );
+
+    // 3. Assigning item_id on a master-only listing (existing.item_id = null) also clears stale master_product_id
+    const masterOnlyMock = createPostgrestCappedClient({
+      tables: {
+        business_listings: [{ ...baseListing, item_id: null }],
+      },
+    });
+    const assigned = await moderateAdminBusinessListing(masterOnlyMock.client, {
+      listingId: LISTING_ID,
+      status: 'approved',
+      itemId: ITEM_OTHER_ID,
+      reviewedBy: 'mod-1',
+    });
+    assert.equal(assigned.ok, true);
+    if (assigned.ok) {
+      assert.equal(assigned.listing.item_id, ITEM_OTHER_ID);
+      assert.equal(assigned.listing.master_product_id, null);
+    }
+  });
+
+  it('[P1] replyToBusinessReview blocks a listing pinned to item B from replying to item A via stale master_product_id while keeping master-only listings working', async () => {
+    // Case A: Listing pinned to ITEM_OTHER_ID (B) with stale master_product_id = CLUSTER_TARGET_ID
+    // Review belongs to ITEM_TARGET_ID (A) + CLUSTER_TARGET_ID -> MUST BE FORBIDDEN (403)
+    const staleMasterMock = createPostgrestCappedClient({
+      tables: {
+        reviews: [
+          {
+            id: REVIEW_ID,
+            item_id: ITEM_TARGET_ID,
+            product_id: PRODUCT_ID,
+            seller_reply: null,
+            seller_reply_at: null,
+          },
+        ],
+        products: [
+          {
+            id: PRODUCT_ID,
+            item_id: ITEM_TARGET_ID,
+            merchant_id: null,
+            cluster_id: CLUSTER_TARGET_ID,
+          },
+        ],
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'reassigned-biz', 'Reassigned Biz'),
+        ],
+        business_listings: [
+          {
+            id: LISTING_ID,
+            business_id: BIZ_A_ID,
+            item_id: ITEM_OTHER_ID,
+            master_product_id: CLUSTER_TARGET_ID,
+            merchant_id: null,
+            status: 'approved',
+          },
+        ],
+      },
+    });
+    setBusinessesTestOverrides({ revalidateTag: () => {} });
+
+    const forbidden = await replyToBusinessReview(
+      staleMasterMock.client,
+      USER_ID,
+      REVIEW_ID,
+      {
+        business_id: BIZ_A_ID,
+        seller_reply: 'Unauthorized reply via stale master_product_id link.',
+      }
+    );
+    assert.equal(forbidden.ok, false);
+    if (!forbidden.ok) {
+      assert.equal(forbidden.status, 403);
+      assert.equal(forbidden.code, 'REVIEW_REPLY_FORBIDDEN');
+    }
+    const staleTrace = staleMasterMock.traces.find(
+      (t) => t.table === 'business_listings'
+    );
+    assert.equal(
+      staleTrace?.orExpr,
+      `item_id.eq.${ITEM_TARGET_ID},and(item_id.is.null,master_product_id.eq.${CLUSTER_TARGET_ID})`
+    );
+
+    // Case B: Master-only listing (item_id = null, master_product_id = CLUSTER_TARGET_ID)
+    // Review belongs to ITEM_TARGET_ID + CLUSTER_TARGET_ID -> STILL AUTHORIZED
+    const masterOnlyMock = createPostgrestCappedClient({
+      tables: {
+        reviews: [
+          {
+            id: REVIEW_ID,
+            item_id: ITEM_TARGET_ID,
+            product_id: PRODUCT_ID,
+            seller_reply: null,
+            seller_reply_at: null,
+          },
+        ],
+        products: [
+          {
+            id: PRODUCT_ID,
+            item_id: ITEM_TARGET_ID,
+            merchant_id: null,
+            cluster_id: CLUSTER_TARGET_ID,
+          },
+        ],
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'master-only-biz', 'Master Only'),
+        ],
+        business_listings: [
+          {
+            id: LISTING_ID,
+            business_id: BIZ_A_ID,
+            item_id: null,
+            master_product_id: CLUSTER_TARGET_ID,
+            merchant_id: null,
+            status: 'approved',
+          },
+        ],
+      },
+    });
+
+    const allowed = await replyToBusinessReview(
+      masterOnlyMock.client,
+      USER_ID,
+      REVIEW_ID,
+      {
+        business_id: BIZ_A_ID,
+        seller_reply: 'Authorized reply from master-only listing.',
+      }
+    );
+    assert.equal(allowed.ok, true);
+  });
+
+  it('[P2] keyset pagination prevents offset drift on concurrent deletions and insertions in listPublicBusinesses and getOwnerBusinessWorkspace', async () => {
+    // 1. listPublicBusinesses: delete 5 already-read rows before page 2 -> zero skipped rows
+    const publicListings = Array.from({ length: 1_200 }, (_, i) => ({
+      id: makeUuid('31000001', i + 1),
+      business_id: BIZ_A_ID,
+      status: 'approved',
+    }));
+
+    const publicDriftMock = createPostgrestCappedClient({
+      tables: {
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'drift-biz', 'Drift Biz'),
+        ],
+        business_listings: publicListings,
+      },
+      onListingsCall(callNumber, tables) {
+        if (callNumber === 2 && tables.business_listings) {
+          // Concurrent archive of 5 rows from page 1 would skip 5 rows under OFFSET pagination
+          tables.business_listings.splice(0, 5);
+        }
+      },
+    });
+    setBusinessesTestOverrides({ readClient: publicDriftMock.client });
+    const pubRes = await listPublicBusinesses({ limit: 24, offset: 0 });
+    assert.equal(pubRes.degraded, undefined);
+    assert.equal(
+      pubRes.businesses[0]?.approved_listing_count,
+      1_200,
+      'keyset pagination must count all 200 remaining page-2 rows without skipping 5'
+    );
+
+    // 2. getOwnerBusinessWorkspace: insert 3 earlier-UUID rows before page 2 -> zero duplicated rows
+    const ownerListings = Array.from({ length: 1_150 }, (_, i) => ({
+      id: makeUuid('41000002', i + 10),
+      business_id: BIZ_A_ID,
+      item_id: null,
+      title: `Owner Listing ${i + 10}`,
+      status: 'approved',
+    }));
+    const ownerDriftMock = createPostgrestCappedClient({
+      tables: {
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'owner-drift', 'Owner Drift'),
+        ],
+        business_listings: ownerListings,
+        business_claims: [],
+      },
+      onListingsCall(callNumber, tables) {
+        if (callNumber === 2 && tables.business_listings) {
+          // Concurrent inserts with lower UUIDs would duplicate 3 page-1 rows under OFFSET pagination
+          tables.business_listings.unshift(
+            {
+              id: makeUuid('41000002', 1),
+              business_id: BIZ_A_ID,
+              item_id: null,
+              title: 'Early Insert 1',
+              status: 'approved',
+            },
+            {
+              id: makeUuid('41000002', 2),
+              business_id: BIZ_A_ID,
+              item_id: null,
+              title: 'Early Insert 2',
+              status: 'approved',
+            },
+            {
+              id: makeUuid('41000002', 3),
+              business_id: BIZ_A_ID,
+              item_id: null,
+              title: 'Early Insert 3',
+              status: 'approved',
+            }
+          );
+        }
+      },
+    });
+    const ownerRes = await getOwnerBusinessWorkspace(
+      ownerDriftMock.client,
+      USER_ID
+    );
+    assert.equal(ownerRes.ok, true);
+    if (ownerRes.ok) {
+      assert.equal(
+        ownerRes.businesses[0]?.listing_counts.approved,
+        1_150,
+        'keyset pagination must never double-count rows when lower UUIDs are inserted mid-scan'
+      );
+    }
+
+    // 3. Stalled keyset cursor guard: fails fast without looping to 100 pages
+    const stalledPublicMock = createPostgrestCappedClient({
+      tables: {
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'stalled-pub', 'Stalled Pub'),
+        ],
+        business_listings: [],
+      },
+      stalledListingPages: true,
+    });
+    setBusinessesTestOverrides({ readClient: stalledPublicMock.client });
+    const stalledPubRes = await listPublicBusinesses({ limit: 24, offset: 0 });
+    assert.equal(stalledPubRes.degraded, true);
+    assert.equal(
+      stalledPublicMock.traces.filter((t) => t.table === 'business_listings')
+        .length,
+      2,
+      'listPublicBusinesses must abort immediately when keyset cursor does not advance'
+    );
+
+    const stalledOwnerMock = createPostgrestCappedClient({
+      tables: {
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'stalled-owner', 'Stalled Owner'),
+        ],
+        business_listings: [],
+      },
+      stalledListingPages: true,
+    });
+    const stalledOwnerRes = await getOwnerBusinessWorkspace(
+      stalledOwnerMock.client,
+      USER_ID
+    );
+    assert.equal(stalledOwnerRes.ok, false);
+    if (!stalledOwnerRes.ok) {
+      assert.equal(stalledOwnerRes.status, 500);
+      assert.equal(stalledOwnerRes.code, 'BUSINESS_LISTINGS_QUERY_FAILED');
+    }
+    assert.equal(
+      stalledOwnerMock.traces.filter((t) => t.table === 'business_listings')
+        .length,
+      2,
+      'fetchAllOwnerWorkspaceListings must abort immediately when keyset cursor does not advance'
+    );
+  });
+
+  it('[P2] getOwnerBusinessWorkspace prioritizes verified business listings over higher-UUID unverified listings for the same item', async () => {
+    const pendingBizRow = {
+      ...makeVerifiedBusinessRow(BIZ_B_ID, 'pending-biz', 'Pending Biz'),
+      verification_status: 'pending',
+      verified_at: null,
+    };
+
+    const { client } = createPostgrestCappedClient({
+      tables: {
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+          {
+            business_id: BIZ_B_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'verified-biz', 'Verified Biz'),
+          pendingBizRow,
+        ],
+        business_listings: [
+          // Lower UUID belongs to the verified business
+          {
+            id: makeUuid('42000001', 1),
+            business_id: BIZ_A_ID,
+            item_id: ITEM_TARGET_ID,
+            title: 'Verified Listing',
+            status: 'approved',
+          },
+          // Higher UUID belongs to the unverified business on the SAME item_id
+          {
+            id: makeUuid('ffffffff', 999),
+            business_id: BIZ_B_ID,
+            item_id: ITEM_TARGET_ID,
+            title: 'Unverified Listing Higher UUID',
+            status: 'approved',
+          },
+        ],
+        business_claims: [],
+        items: [
+          {
+            id: ITEM_TARGET_ID,
+            slug: 'shared-flagship',
+            name: 'Shared Flagship',
+            entity_type: 'product',
+            category_id: CAT_ID,
+            thumbnail: null,
+            average_rating: 4.8,
+            user_rating_weighted: 4.8,
+            authentic_review_count: 1,
+            total_reviews: 1,
+            min_price: null,
+          },
+        ],
+        categories: [{ id: CAT_ID, slug: 'smartphones' }],
+        reviews: [
+          {
+            id: REVIEW_ID,
+            item_id: ITEM_TARGET_ID,
+            author_name: 'Buyer One',
+            rating_star: 5,
+            comment: 'Must appear in verified business inbox.',
+            seller_reply: null,
+            seller_reply_at: null,
+            created_at: '2026-12-25T08:00:00.000Z',
+          },
+        ],
+      },
+    });
+
+    const res = await getOwnerBusinessWorkspace(client, USER_ID);
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.reviews.length, 1);
+      assert.equal(res.reviews[0]?.business_id, BIZ_A_ID);
+      assert.equal(res.reviews[0]?.listing_id, makeUuid('42000001', 1));
+      const bizById = new Map(res.businesses.map((b) => [b.id, b]));
+      assert.equal(bizById.get(BIZ_A_ID)?.listing_counts.approved, 1);
+      assert.equal(bizById.get(BIZ_B_ID)?.listing_counts.approved, 1);
+    }
+  });
+
+  it('[P2] getOwnerBusinessWorkspace orders inbox chunks with nullsFirst: false and id DESC tie-breaker so null timestamps never displace newest reviews', async () => {
+    const reviews: Array<Record<string, unknown>> = [];
+    // 50 reviews with created_at = null (under default Postgres NULLS FIRST, these would fill the limit(40) window)
+    for (let i = 1; i <= 50; i += 1) {
+      reviews.push({
+        id: makeUuid('72000001', i),
+        item_id: ITEM_TARGET_ID,
+        author_name: `Null Timestamp Reviewer ${i}`,
+        rating_star: 4,
+        comment: `Null created_at #${i}`,
+        seller_reply: null,
+        seller_reply_at: null,
+        created_at: null,
+      });
+    }
+    // 2 tied-timestamp reviews at 2026-12-25T10:00:00.000Z
+    const tiedLowId = makeUuid('72000002', 1);
+    const tiedHighId = makeUuid('72000002', 99);
+    reviews.push(
+      {
+        id: tiedLowId,
+        item_id: ITEM_TARGET_ID,
+        author_name: 'Tied Low',
+        rating_star: 5,
+        comment: 'Tied timestamp low UUID',
+        seller_reply: null,
+        seller_reply_at: null,
+        created_at: '2026-12-25T10:00:00.000Z',
+      },
+      {
+        id: tiedHighId,
+        item_id: ITEM_TARGET_ID,
+        author_name: 'Tied High',
+        rating_star: 5,
+        comment: 'Tied timestamp high UUID',
+        seller_reply: null,
+        seller_reply_at: null,
+        created_at: '2026-12-25T10:00:00.000Z',
+      }
+    );
+
+    const { client, traces } = createPostgrestCappedClient({
+      tables: {
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'ordered-biz', 'Ordered Biz'),
+        ],
+        business_listings: [
+          {
+            id: makeUuid('43000001', 1),
+            business_id: BIZ_A_ID,
+            item_id: ITEM_TARGET_ID,
+            title: 'Ordered Item',
+            status: 'approved',
+          },
+        ],
+        business_claims: [],
+        items: [],
+        reviews,
+      },
+    });
+
+    const res = await getOwnerBusinessWorkspace(client, USER_ID);
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.reviews_degraded, undefined);
+      assert.equal(res.reviews.length, 40);
+      assert.equal(res.reviews[0]?.id, tiedHighId);
+      assert.equal(res.reviews[1]?.id, tiedLowId);
+      // Remaining 38 null-timestamp reviews must also sort strictly by id DESC
+      // (avoiding (-Infinity) - (-Infinity) = NaN comparator bugs).
+      assert.equal(res.reviews[2]?.id, makeUuid('72000001', 50));
+      assert.equal(res.reviews[3]?.id, makeUuid('72000001', 49));
+      assert.equal(res.reviews[39]?.id, makeUuid('72000001', 13));
+    }
+
+    const reviewTrace = traces.find((t) => t.table === 'reviews');
+    assert.ok(reviewTrace);
+    assert.deepEqual(reviewTrace.orders, [
+      { col: 'created_at', ascending: false, nullsFirst: false },
+      { col: 'id', ascending: false },
+    ]);
+  });
+
+  it('[P2] getOwnerBusinessWorkspace retries failed inbox chunks once, surfaces reviews_degraded on persistent failure or item-cap truncation, and matches OpenAPI schema', async () => {
+    const buildChunkTables = (itemCount: number): MockTables => {
+      const listings: Array<Record<string, unknown>> = [];
+      const reviews: Array<Record<string, unknown>> = [];
+      for (let i = 1; i <= itemCount; i += 1) {
+        const itemId = makeUuid('54000001', i);
+        listings.push({
+          id: makeUuid('44000001', i),
+          business_id: BIZ_A_ID,
+          item_id: itemId,
+          title: `Item ${i}`,
+          status: 'approved',
+        });
+      }
+      reviews.push(
+        {
+          id: makeUuid('74000001', 1),
+          item_id: makeUuid('54000001', 1),
+          author_name: 'Chunk 1 Buyer',
+          rating_star: 5,
+          comment: 'Chunk 1 review',
+          seller_reply: null,
+          seller_reply_at: null,
+          created_at: '2026-12-24T10:00:00.000Z',
+        },
+        {
+          id: makeUuid('74000001', 2),
+          item_id: makeUuid('54000001', 55),
+          author_name: 'Chunk 2 Buyer',
+          rating_star: 5,
+          comment: 'Chunk 2 review',
+          seller_reply: null,
+          seller_reply_at: null,
+          created_at: '2026-12-25T10:00:00.000Z',
+        }
+      );
+      return {
+        business_members: [
+          {
+            business_id: BIZ_A_ID,
+            user_id: USER_ID,
+            role: 'owner',
+            status: 'active',
+          },
+        ],
+        businesses: [
+          makeVerifiedBusinessRow(BIZ_A_ID, 'inbox-retry-biz', 'Inbox Retry'),
+        ],
+        business_listings: listings,
+        business_claims: [],
+        items: [],
+        reviews,
+      };
+    };
+
+    // 1. Transient chunk-2 failure succeeds on retry -> complete inbox (no reviews_degraded)
+    let chunk2Attempts = 0;
+    const retrySucceedsMock = createPostgrestCappedClient({
+      tables: buildChunkTables(60),
+      onReviewsCall(_callNum, chunkIds) {
+        if (chunkIds.includes(makeUuid('54000001', 55))) {
+          chunk2Attempts += 1;
+          if (chunk2Attempts === 1) {
+            return {
+              error: { code: '57014', message: 'transient timeout on chunk 2' },
+            };
+          }
+        }
+      },
+    });
+    const recoveredRes = await getOwnerBusinessWorkspace(
+      retrySucceedsMock.client,
+      USER_ID
+    );
+    assert.equal(recoveredRes.ok, true);
+    if (recoveredRes.ok) {
+      assert.equal(recoveredRes.reviews_degraded, undefined);
+      assert.equal(recoveredRes.reviews.length, 2);
+      assert.equal(recoveredRes.reviews[0]?.id, makeUuid('74000001', 2));
+    }
+    assert.equal(chunk2Attempts, 2, 'failed chunk must be retried once');
+
+    // 2. Persistent chunk-2 failure -> partial reviews returned + reviews_degraded: true (and passed through route.ts)
+    let persistentChunk2Attempts = 0;
+    const persistentFailMock = createPostgrestCappedClient({
+      tables: buildChunkTables(60),
+      onReviewsCall(_callNum, chunkIds) {
+        if (chunkIds.includes(makeUuid('54000001', 55))) {
+          persistentChunk2Attempts += 1;
+          return {
+            error: { code: '57014', message: 'persistent chunk 2 failure' },
+          };
+        }
+      },
+    });
+    setBusinessesTestOverrides({
+      adminClient: persistentFailMock.client,
+      authenticate: async () =>
+        ({
+          ok: true,
+          userId: USER_ID,
+          email: 'owner@rate.vn',
+          user: { id: USER_ID } as unknown,
+          rateClient: persistentFailMock.client.schema('rate') as unknown,
+        }) as unknown as import('../request-auth').AuthenticatedRateRequest,
+    });
+    const routeRes = await getOwnerBusinessRoute(
+      new NextRequest('https://rate.vn/api/v1/rate/business', { method: 'GET' })
+    );
+    assert.equal(routeRes.status, 200);
+    const routeJson = (await routeRes.json()) as {
+      ok: boolean;
+      data: { reviews: Array<{ id: string }>; reviews_degraded?: boolean };
+    };
+    assert.equal(routeJson.ok, true);
+    assert.equal(routeJson.data.reviews_degraded, true);
+    assert.equal(routeJson.data.reviews.length, 1);
+    assert.equal(routeJson.data.reviews[0]?.id, makeUuid('74000001', 1));
+    assert.equal(persistentChunk2Attempts, 2);
+
+    // 3. Item-cap truncation (> 10,000 verified items) -> reviews_degraded: true
+    const cappedMock = createPostgrestCappedClient({
+      tables: buildChunkTables(10_001),
+    });
+    const cappedRes = await getOwnerBusinessWorkspace(
+      cappedMock.client,
+      USER_ID
+    );
+    assert.equal(cappedRes.ok, true);
+    if (cappedRes.ok) {
+      assert.equal(cappedRes.reviews_degraded, true);
+    }
+    assert.equal(
+      cappedMock.traces.filter((t) => t.table === 'reviews').length,
+      200,
+      'inbox must cap review chunk queries at 200 chunks (10,000 items)'
+    );
+
+    // 4. OpenAPI schema documents optional reviews_degraded boolean on GET /api/v1/rate/business
+    const spec = buildRateOpenApiSpec('https://rate.vn');
+    const workspace200 = spec.paths['/api/v1/rate/business']?.get?.responses[
+      '200'
+    ]?.content?.['application/json']?.schema as
+      | {
+          properties?: {
+            data?: {
+              required?: string[];
+              properties?: Record<string, { type?: string }>;
+            };
+          };
+        }
+      | undefined;
+    assert.equal(
+      workspace200?.properties?.data?.properties?.reviews_degraded?.type,
+      'boolean'
+    );
+    assert.equal(
+      workspace200?.properties?.data?.required?.includes('reviews_degraded'),
+      false,
+      'reviews_degraded must remain optional in OpenAPI schema'
+    );
   });
 });
