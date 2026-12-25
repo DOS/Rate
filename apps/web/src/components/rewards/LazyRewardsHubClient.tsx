@@ -168,7 +168,16 @@ export function observeRewardsPointerGuard(
     onPointerDownChange(active);
   };
 
-  const handlePointerDown = () => {
+  const handlePointerDown = (event: Event) => {
+    const btn =
+      event && typeof event === 'object'
+        ? (event as PointerEvent).button
+        : undefined;
+    // Ignore secondary/context-menu/auxiliary buttons (e.g. right-click button
+    // 2) because opening a context menu can suppress `pointerup`.
+    if (btn !== undefined && btn !== 0 && btn !== 1) {
+      return;
+    }
     cancelClearTimer();
     setPointerDown(true);
   };
@@ -187,6 +196,16 @@ export function observeRewardsPointerGuard(
     setPointerDown(false);
   };
 
+  const handleVisibilityChange = () => {
+    if (
+      typeof document !== 'undefined' &&
+      (document.visibilityState === 'hidden' || document.hidden === true)
+    ) {
+      cancelClearTimer();
+      setPointerDown(false);
+    }
+  };
+
   try {
     container.addEventListener('pointerdown', handlePointerDown);
   } catch {
@@ -201,6 +220,7 @@ export function observeRewardsPointerGuard(
     for (const [type, handler] of [
       ['pointerup', handlePointerUp],
       ['pointercancel', handlePointerCancel],
+      ['blur', handlePointerCancel],
     ] as const) {
       try {
         window.addEventListener(type, handler);
@@ -208,6 +228,19 @@ export function observeRewardsPointerGuard(
       } catch {
         // Ignore window attachment errors in non-standard environments.
       }
+    }
+  }
+
+  let attachedVisibility = false;
+  if (
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function'
+  ) {
+    try {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      attachedVisibility = true;
+    } catch {
+      // Ignore document attachment errors in non-standard environments.
     }
   }
 
@@ -234,6 +267,20 @@ export function observeRewardsPointerGuard(
         } catch {
           // Ignore window cleanup errors in non-standard environments.
         }
+      }
+    }
+    if (
+      attachedVisibility &&
+      typeof document !== 'undefined' &&
+      typeof document.removeEventListener === 'function'
+    ) {
+      try {
+        document.removeEventListener(
+          'visibilitychange',
+          handleVisibilityChange
+        );
+      } catch {
+        // Ignore document cleanup errors in non-standard environments.
       }
     }
   };
