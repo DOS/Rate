@@ -2,8 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createClient } from '@supabase/supabase-js';
 import {
+  resetPlacePhotosTestOverrides,
+  setPlacePhotosTestOverrides,
+} from '../place-photos';
+import {
   REVIEWER_PROFILE_PUBLIC_SELECT,
   computeRankProgress,
+  getExpertClaimAvailabilityResult,
   getPublicReviewerProfile,
   identityLevelKey,
   initiateExpertClaim,
@@ -760,6 +765,196 @@ test('isExpertClaimEnabled uses a GET probe on real @supabase/supabase-js so mis
     await isExpertClaimEnabled({ client: readySupabase, flagEnabled: true }),
     true
   );
+});
+
+test('getExpertClaimAvailabilityResult distinguishes transient outages from disabled flags/missing schema and never poisons cache (DOS/Rate#4923)', async () => {
+  resetReviewerProfilesTestOverrides();
+  resetPlacePhotosTestOverrides();
+
+  const makeProbeSupabase = (responder: () => Promise<Response>) =>
+    createClient('https://stub.supabase.test', 'service-role-test-key', {
+      global: {
+        fetch: (async () => responder()) as typeof globalThis.fetch,
+      },
+    }).schema('rate');
+
+  // Disabled flag and missing admin client -> non-degraded false
+  assert.deepEqual(
+    await getExpertClaimAvailabilityResult({
+      client: makeProbeSupabase(
+        async () => new Response('boom', { status: 500 })
+      ),
+      flagEnabled: false,
+    }),
+    { enabled: false, degraded: false }
+  );
+  assert.deepEqual(
+    await getExpertClaimAvailabilityResult({
+      client: null,
+      flagEnabled: true,
+    }),
+    { enabled: false, degraded: false }
+  );
+
+  // Missing table / partial rollout / revoked credentials -> non-degraded false
+  for (const code of ['PGRST205', '42P01', '42703', 'PGRST204', '42501']) {
+    const client = makeProbeSupabase(
+      async () =>
+        new Response(JSON.stringify({ code, message: `non-outage ${code}` }), {
+          status: code === '42501' ? 403 : 404,
+          headers: { 'content-type': 'application/json' },
+        })
+    );
+    assert.deepEqual(
+      await getExpertClaimAvailabilityResult({ client, flagEnabled: true }),
+      { enabled: false, degraded: false },
+      `${code} must return non-degraded false`
+    );
+  }
+
+  // Transient DB outages -> degraded true, legacy boolean stays false
+  const transientCases: Array<[string, () => Promise<Response>]> = [
+    [
+      '57014',
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: '57014',
+            message: 'canceling statement due to statement timeout',
+          }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        ),
+    ],
+    [
+      'PGRST002',
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: 'PGRST002',
+            message:
+              'Could not query the database for the schema cache. Retrying.',
+          }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        ),
+    ],
+    ['http502', async () => new Response('Bad Gateway', { status: 502 })],
+    [
+      'network',
+      async () => {
+        throw new TypeError('fetch failed');
+      },
+    ],
+  ];
+  for (const [label, responder] of transientCases) {
+    const client = makeProbeSupabase(responder);
+    assert.deepEqual(
+      await getExpertClaimAvailabilityResult({ client, flagEnabled: true }),
+      { enabled: false, degraded: true },
+      `${label} must report degraded: true`
+    );
+    assert.equal(
+      await isExpertClaimEnabled({ client, flagEnabled: true }),
+      false
+    );
+  }
+
+  // Explicit HTTP 503 status error object also reports degraded: true
+  assert.deepEqual(
+    await getExpertClaimAvailabilityResult({
+      client: {
+        from() {
+          return {
+            select() {
+              return {
+                async limit() {
+                  return {
+                    data: null,
+                    error: { status: 503, message: 'Service Unavailable' },
+                  };
+                },
+              };
+            },
+          };
+        },
+      },
+      flagEnabled: true,
+    }),
+    { enabled: false, degraded: true }
+  );
+
+  // Cache non-poisoning on default cache path (both runtime URL and CI placeholder URL)
+  const savedFlag = process.env.RATE_EXPERT_CLAIM_ENABLED;
+  try {
+    for (const testUrl of [
+      'https://stub-claim-cache.supabase.test',
+      'https://example.supabase.co',
+    ]) {
+      resetPlacePhotosTestOverrides();
+      resetReviewerProfilesTestOverrides();
+      process.env.RATE_EXPERT_CLAIM_ENABLED = '1';
+
+      let callCount = 0;
+      let failFirst = true;
+      const stubAdminClient = createClient(testUrl, 'service-role-test-key', {
+        global: {
+          fetch: (async () => {
+            callCount += 1;
+            if (failFirst) {
+              return new Response(
+                JSON.stringify({
+                  code: 'PGRST002',
+                  message:
+                    'Could not query the database for the schema cache. Retrying.',
+                }),
+                { status: 500, headers: { 'content-type': 'application/json' } }
+              );
+            }
+            return new Response(JSON.stringify([]), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }) as typeof globalThis.fetch,
+        },
+      });
+      setPlacePhotosTestOverrides({
+        adminClient: stubAdminClient as never,
+      });
+
+      // Transient outage via legacy boolean must not poison cache
+      assert.equal(await isExpertClaimEnabled(), false);
+      assert.equal(callCount, 1);
+
+      // Transient outage via result companion returns degraded: true without caching
+      assert.deepEqual(await getExpertClaimAvailabilityResult(), {
+        enabled: false,
+        degraded: true,
+      });
+      assert.equal(callCount, 2);
+
+      // Recovery hits DB immediately and caches healthy enabled: true
+      failFirst = false;
+      assert.deepEqual(await getExpertClaimAvailabilityResult(), {
+        enabled: true,
+        degraded: false,
+      });
+      assert.equal(callCount, 3);
+
+      // Subsequent call hits cache without extra fetch
+      assert.deepEqual(await getExpertClaimAvailabilityResult(), {
+        enabled: true,
+        degraded: false,
+      });
+      assert.equal(callCount, 3);
+    }
+  } finally {
+    if (savedFlag === undefined) {
+      delete process.env.RATE_EXPERT_CLAIM_ENABLED;
+    } else {
+      process.env.RATE_EXPERT_CLAIM_ENABLED = savedFlag;
+    }
+    resetPlacePhotosTestOverrides();
+    resetReviewerProfilesTestOverrides();
+  }
 });
 
 test('getPublicReviewerProfile loads live achievement_definitions columns (title_en, title_vi, xp_reward)', async () => {

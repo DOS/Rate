@@ -733,25 +733,68 @@ export function getReviewerProfilesAdminClient(): ReviewerQueryClient | null {
   return baseAdmin.schema('rate') as unknown as ReviewerQueryClient;
 }
 
+export interface ExpertClaimAvailabilityResult {
+  readonly enabled: boolean;
+  readonly degraded: boolean;
+}
+
+const NON_OUTAGE_EXPERT_CLAIM_PROBE_CODES = new Set([
+  'PGRST205',
+  'PGRST204',
+  'PGRST200',
+  '42P01',
+  '42703',
+  '42501',
+  '404',
+]);
+
+function isNonOutageExpertClaimProbeError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as Record<string, unknown>;
+  const rawCode =
+    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  if (rawCode.length > 0) {
+    return NON_OUTAGE_EXPERT_CLAIM_PROBE_CODES.has(rawCode);
+  }
+  const status = typeof record.status === 'number' ? record.status : 0;
+  if (status === 401 || status === 403 || status === 404) {
+    return true;
+  }
+  if (status >= 500) {
+    return false;
+  }
+  const message =
+    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    message.includes('could not find the table') ||
+    ((message.includes('relation') ||
+      message.includes('table') ||
+      message.includes('column')) &&
+      message.includes('does not exist'))
+  );
+}
+
 /**
- * Checks whether the expert claim write contract (`RATE_EXPERT_CLAIM_ENABLED=1`
- * AND `rate.expert_claim_requests` with all required columns accessible via the
- * server admin client) is live. Fails closed (`false`) unless both the rollout
- * capability flag is enabled and the full column contract probe succeeds, so
- * SSR never renders a dead claim form during partial or unstarted rollouts.
+ * Status-bearing companion to `isExpertClaimEnabled` that separates disabled
+ * rollout flags, missing admin credentials, and pre-rollout/partial schema
+ * (`degraded: false`) from transient DB/network probe outages (`degraded: true`)
+ * without poisoning the in-memory capability cache.
  */
-export async function isExpertClaimEnabled(deps?: {
+export async function getExpertClaimAvailabilityResult(deps?: {
   client?: ReviewerQueryClient | null;
   flagEnabled?: boolean;
   bypassCache?: boolean;
-}): Promise<boolean> {
+}): Promise<ExpertClaimAvailabilityResult> {
   if (
     deps?.client === undefined &&
     deps?.flagEnabled === undefined &&
     reviewerProfilesTestOverrides &&
     typeof reviewerProfilesTestOverrides.claimEnabled === 'boolean'
   ) {
-    return reviewerProfilesTestOverrides.claimEnabled;
+    return {
+      enabled: reviewerProfilesTestOverrides.claimEnabled,
+      degraded: false,
+    };
   }
 
   const flagEnabled =
@@ -766,13 +809,7 @@ export async function isExpertClaimEnabled(deps?: {
     reviewerProfilesTestOverrides === null;
 
   if (!flagEnabled) {
-    if (canUseCache) {
-      expertClaimCapabilityCache = {
-        enabled: false,
-        expiresAt: Date.now() + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
-      };
-    }
-    return false;
+    return { enabled: false, degraded: false };
   }
 
   const now = Date.now();
@@ -781,20 +818,14 @@ export async function isExpertClaimEnabled(deps?: {
     expertClaimCapabilityCache &&
     expertClaimCapabilityCache.expiresAt > now
   ) {
-    return expertClaimCapabilityCache.enabled;
+    return { enabled: expertClaimCapabilityCache.enabled, degraded: false };
   }
 
   const client =
     deps?.client !== undefined ? deps.client : getReviewerProfilesAdminClient();
 
   if (!client) {
-    if (canUseCache) {
-      expertClaimCapabilityCache = {
-        enabled: false,
-        expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
-      };
-    }
-    return false;
+    return { enabled: false, degraded: false };
   }
 
   try {
@@ -808,23 +839,55 @@ export async function isExpertClaimEnabled(deps?: {
       };
     };
     const res = await query.select(EXPERT_CLAIM_CONTRACT_COLUMNS).limit(1);
-    const enabled = Boolean(res && !res.error && Array.isArray(res.data));
-    if (canUseCache) {
-      expertClaimCapabilityCache = {
-        enabled,
-        expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
-      };
+    if (res && !res.error && Array.isArray(res.data)) {
+      if (canUseCache) {
+        expertClaimCapabilityCache = {
+          enabled: true,
+          expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
+        };
+      }
+      return { enabled: true, degraded: false };
     }
-    return enabled;
-  } catch {
-    if (canUseCache) {
-      expertClaimCapabilityCache = {
-        enabled: false,
-        expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
-      };
+    if (res?.error && isNonOutageExpertClaimProbeError(res.error)) {
+      if (canUseCache) {
+        expertClaimCapabilityCache = {
+          enabled: false,
+          expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
+        };
+      }
+      return { enabled: false, degraded: false };
     }
-    return false;
+    // Transient DB/network outage or unexpected response shape: never cache
+    // `false` so subsequent probes recover immediately once the outage clears.
+    return { enabled: false, degraded: true };
+  } catch (err) {
+    if (isNonOutageExpertClaimProbeError(err)) {
+      if (canUseCache) {
+        expertClaimCapabilityCache = {
+          enabled: false,
+          expiresAt: now + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,
+        };
+      }
+      return { enabled: false, degraded: false };
+    }
+    return { enabled: false, degraded: true };
   }
+}
+
+/**
+ * Checks whether the expert claim write contract (`RATE_EXPERT_CLAIM_ENABLED=1`
+ * AND `rate.expert_claim_requests` with all required columns accessible via the
+ * server admin client) is live. Fails closed (`false`) unless both the rollout
+ * capability flag is enabled and the full column contract probe succeeds, so
+ * SSR never renders a dead claim form during partial or unstarted rollouts.
+ */
+export async function isExpertClaimEnabled(deps?: {
+  client?: ReviewerQueryClient | null;
+  flagEnabled?: boolean;
+  bypassCache?: boolean;
+}): Promise<boolean> {
+  const { enabled } = await getExpertClaimAvailabilityResult(deps);
+  return enabled;
 }
 
 function getDefaultClient(): ReviewerQueryClient | null {

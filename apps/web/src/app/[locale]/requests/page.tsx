@@ -9,6 +9,7 @@ import {
 } from '@/lib/locale-format';
 import { RateDataUnavailableError } from '@/lib/rate-api';
 import {
+  isBuildOrUnconfiguredRateEnv,
   isMissingSchemaTableError,
   shouldRethrowRuntimeRateDataError,
   toRuntimeRateDataUnavailableError,
@@ -28,6 +29,7 @@ import {
   getCachedPopulatedCategorySlugsStrict,
 } from '@/server/rate';
 import {
+  getReviewRequestsWriteAvailabilityResult,
   isReviewRequestsWriteAvailable,
   listReviewRequests,
 } from '@/server/rate/review-requests';
@@ -210,7 +212,21 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
     typeof getCachedPopulatedCategorySlugsStrict === 'function'
       ? getCachedPopulatedCategorySlugsStrict()
       : getCachedPopulatedCategorySlugs(),
-    isReviewRequestsWriteAvailable().catch((err) => {
+    (typeof getReviewRequestsWriteAvailabilityResult === 'function'
+      ? getReviewRequestsWriteAvailabilityResult().then((res) => {
+          if (res.degraded && !isBuildOrUnconfiguredRateEnv()) {
+            throw new RateDataUnavailableError(
+              'review requests write availability',
+              {
+                message:
+                  'review requests write availability probe degraded during ISR revalidation',
+              }
+            );
+          }
+          return res.enabled;
+        })
+      : isReviewRequestsWriteAvailable()
+    ).catch((err) => {
       if (
         !isMissingSchemaTableError(err) &&
         shouldRethrowRuntimeRateDataError(err)
