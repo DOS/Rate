@@ -22,8 +22,8 @@ import {
 } from '@/lib/business-directory';
 import {
   getBusinessesReadClient,
-  getPublicBusinessDetail,
-  getPublicBusinessOrganizationRating,
+  getPublicBusinessDetailResult,
+  getPublicBusinessOrganizationRatingResult,
 } from '@/server/rate/businesses';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -236,6 +236,15 @@ export const ogTruthCardRateLimiter = new BoundedSlidingWindowRateLimiter({
   maxBuckets: 5_000,
 });
 
+type BusinessTruthCardResolution =
+  | {
+      readonly status: 'ok';
+      readonly card: BusinessTruthCardData;
+      readonly degraded?: boolean;
+    }
+  | { readonly status: 'not_found' }
+  | { readonly status: 'degraded' };
+
 export interface OgTruthCardResolvers {
   readonly resolveProduct: (
     slug: string,
@@ -255,7 +264,7 @@ export interface OgTruthCardResolvers {
   readonly resolveBusiness?: (
     slug: string,
     locale?: string | null
-  ) => Promise<BusinessTruthCardData | null>;
+  ) => Promise<BusinessTruthCardData | BusinessTruthCardResolution | null>;
   readonly rateLimiter?: BoundedSlidingWindowRateLimiter;
 }
 
@@ -930,21 +939,27 @@ async function countApprovedBusinessListingsExact(
 async function defaultResolveBusinessTruthCard(
   slug: string,
   _locale?: string | null
-): Promise<BusinessTruthCardData | null> {
+): Promise<BusinessTruthCardResolution> {
   const cleanSlug =
     typeof slug === 'string'
       ? sanitizeLoneSurrogates(slug).trim().toLowerCase()
       : '';
   if (!isValidPublicBusinessSlug(cleanSlug) || !isValidOgSlug(cleanSlug, 120)) {
-    return null;
+    return { status: 'not_found' };
   }
 
-  const detail = await getPublicBusinessDetail(cleanSlug);
-  if (!detail || detail.business.verification_status !== 'verified') {
-    return null;
+  const detailResult = await getPublicBusinessDetailResult(cleanSlug);
+  if (detailResult.status === 'degraded') {
+    return { status: 'degraded' };
+  }
+  if (
+    detailResult.status !== 'ok' ||
+    detailResult.detail.business.verification_status !== 'verified'
+  ) {
+    return { status: 'not_found' };
   }
 
-  const { business, listings } = detail;
+  const { business, listings } = detailResult.detail;
   const canonicalSlug = sanitizeLoneSurrogates(business.slug)
     .trim()
     .toLowerCase();
@@ -952,7 +967,7 @@ async function defaultResolveBusinessTruthCard(
     !isValidPublicBusinessSlug(canonicalSlug) ||
     !isValidOgSlug(canonicalSlug, 120)
   ) {
-    return null;
+    return { status: 'not_found' };
   }
 
   const baseApprovedCount = Math.max(
@@ -963,13 +978,17 @@ async function defaultResolveBusinessTruthCard(
     safeArrayLength(listings) >= BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT &&
     baseApprovedCount <= BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT;
 
-  const [organizationRating, exactApprovedCount] = await Promise.all([
-    getPublicBusinessOrganizationRating(business).catch(() => null),
+  const [orgRatingResult, exactApprovedCount] = await Promise.all([
+    getPublicBusinessOrganizationRatingResult(business).catch(() => ({
+      rating: null,
+      degraded: true,
+    })),
     mayHitDetailPageCap
       ? countApprovedBusinessListingsExact(business.id)
       : Promise.resolve(null),
   ]);
 
+  const organizationRating = orgRatingResult.rating;
   const rawRatingValue = organizationRating?.ratingValue;
   const rawReviewCount = organizationRating?.reviewCount;
   const hasValidRating =
@@ -987,6 +1006,10 @@ async function defaultResolveBusinessTruthCard(
       : baseApprovedCount;
   const approvedListingCountCapped =
     mayHitDetailPageCap && exactApprovedCount === null;
+  const degraded =
+    readOwnProperty(detailResult, 'degraded') === true ||
+    readOwnProperty(orgRatingResult, 'degraded') === true ||
+    approvedListingCountCapped;
 
   const safeDomain =
     typeof business.primary_domain === 'string'
@@ -1005,17 +1028,21 @@ async function defaultResolveBusinessTruthCard(
     Number.isFinite(Date.parse(business.domain_verified_at.trim()));
 
   return {
-    type: 'business',
-    slug: canonicalSlug,
-    name: sanitizeLoneSurrogates(business.name),
-    primaryDomain: safeDomain,
-    primaryType: business.primary_type,
-    countryCode: safeCountryCode,
-    isDomainVerified,
-    approvedListingCount,
-    approvedListingCountCapped,
-    ratingValue5: hasValidRating ? normalizeZero(rawRatingValue) : null,
-    reviewCount: hasValidRating ? normalizeZero(rawReviewCount) : 0,
+    status: 'ok',
+    card: {
+      type: 'business',
+      slug: canonicalSlug,
+      name: sanitizeLoneSurrogates(business.name),
+      primaryDomain: safeDomain,
+      primaryType: business.primary_type,
+      countryCode: safeCountryCode,
+      isDomainVerified,
+      approvedListingCount,
+      approvedListingCountCapped,
+      ratingValue5: hasValidRating ? normalizeZero(rawRatingValue) : null,
+      reviewCount: hasValidRating ? normalizeZero(rawReviewCount) : 0,
+    },
+    ...(degraded ? { degraded: true } : {}),
   };
 }
 
@@ -1083,6 +1110,7 @@ export async function handleOgTruthCardRequest(
 
   try {
     let cardData: OgTruthCardData | null = null;
+    let cardCacheControl: string | undefined;
     if (parsed.type === 'product') {
       const resolveProduct =
         (readOwnProperty(
@@ -1118,7 +1146,38 @@ export async function handleOgTruthCardRequest(
           'resolveBusiness'
         ) as OgTruthCardResolvers['resolveBusiness']) ??
         defaultResolveBusinessTruthCard;
-      cardData = await resolveBusiness(parsed.slug, parsed.locale);
+      const businessRes = await resolveBusiness(parsed.slug, parsed.locale);
+      if (
+        isPlainRecord(businessRes) &&
+        readOwnProperty(businessRes, 'status') !== undefined
+      ) {
+        const status = readOwnProperty(businessRes, 'status');
+        if (status === 'degraded') {
+          return jsonApiError(
+            503,
+            'Business directory is temporarily unavailable.',
+            undefined,
+            {
+              'Cache-Control': 'no-store',
+              'X-Robots-Tag': 'noindex, nofollow',
+            }
+          );
+        }
+        if (status === 'ok') {
+          cardData =
+            (readOwnProperty(
+              businessRes,
+              'card'
+            ) as BusinessTruthCardData | null) ?? null;
+          if (readOwnProperty(businessRes, 'degraded') === true) {
+            cardCacheControl = 'no-store';
+          }
+        } else {
+          cardData = null;
+        }
+      } else {
+        cardData = businessRes as BusinessTruthCardData | null;
+      }
     } else {
       const resolveDeals =
         (readOwnProperty(
@@ -1145,6 +1204,7 @@ export async function handleOgTruthCardRequest(
       format: parsed.format,
       locale: parsed.locale,
       download: parsed.download,
+      ...(cardCacheControl ? { cacheControl: cardCacheControl } : {}),
       extraHeaders: PUBLIC_API_CORS_HEADERS,
     });
   } catch {

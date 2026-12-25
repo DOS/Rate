@@ -1878,7 +1878,8 @@ async function runAsyncTests() {
     };
 
     function makeListMockClient(opts: {
-      listMode?: 'ok' | 'error' | 'throw';
+      listMode?:
+        'ok' | 'error' | 'missing_schema' | 'throw' | 'throw_missing_schema';
       openCountMode?: 'ok' | 'error' | 'reject';
       topMode?: 'ok' | 'error' | 'reject';
       profMode?: 'ok' | 'error' | 'throw';
@@ -1887,6 +1888,15 @@ async function runAsyncTests() {
         from(table: string) {
           if (table === 'review_requests' && opts.listMode === 'throw') {
             throw new Error('simulated transport throw on review_requests');
+          }
+          if (
+            table === 'review_requests' &&
+            opts.listMode === 'throw_missing_schema'
+          ) {
+            throw Object.assign(
+              new Error('relation "rate.review_requests" does not exist'),
+              { code: '42P01' }
+            );
           }
           let isHead = false;
           let hasIn = false;
@@ -1905,6 +1915,16 @@ async function runAsyncTests() {
               return Promise.resolve({ data: null, error: null, count: 42 });
             }
             if (table === 'review_requests') {
+              if (opts.listMode === 'missing_schema') {
+                return Promise.resolve({
+                  data: null,
+                  error: {
+                    code: 'PGRST205',
+                    message: 'Could not find the table in schema cache',
+                  },
+                  count: null,
+                });
+              }
               if (opts.listMode === 'error') {
                 return Promise.resolve({
                   data: null,
@@ -2021,7 +2041,7 @@ async function runAsyncTests() {
       assert.equal(listed.degraded, true);
     }
 
-    // Primary list query error -> schemaReady: false, degraded: true, warning logged
+    // Transient primary list query error -> schemaReady: true, degraded: true, warning logged
     {
       const { result, warns } = await captureWarns(() =>
         listReviewRequests({
@@ -2029,7 +2049,7 @@ async function runAsyncTests() {
           client: makeListMockClient({ listMode: 'error' }),
         })
       );
-      assert.equal(result.schemaReady, false);
+      assert.equal(result.schemaReady, true);
       assert.equal(result.degraded, true);
       assert.deepEqual(result.requests, []);
       assert.ok(
@@ -2037,7 +2057,21 @@ async function runAsyncTests() {
       );
     }
 
-    // Caught throw on primary query -> schemaReady: false, degraded: true, warning logged
+    // Genuine missing-relation primary query error -> schemaReady: false, degraded: true, zero warnings
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({ listMode: 'missing_schema' }),
+        })
+      );
+      assert.equal(result.schemaReady, false);
+      assert.equal(result.degraded, true);
+      assert.deepEqual(result.requests, []);
+      assert.equal(warns.length, 0);
+    }
+
+    // Caught transient throw on primary query -> schemaReady: true, degraded: true, warning logged
     {
       const { result, warns } = await captureWarns(() =>
         listReviewRequests({
@@ -2045,12 +2079,26 @@ async function runAsyncTests() {
           client: makeListMockClient({ listMode: 'throw' }),
         })
       );
-      assert.equal(result.schemaReady, false);
+      assert.equal(result.schemaReady, true);
       assert.equal(result.degraded, true);
       assert.deepEqual(result.requests, []);
       assert.ok(
         warns.some((w) => w.includes('listReviewRequests failed open'))
       );
+    }
+
+    // Caught missing-relation throw on primary query -> schemaReady: false, degraded: true, zero warnings
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({ listMode: 'throw_missing_schema' }),
+        })
+      );
+      assert.equal(result.schemaReady, false);
+      assert.equal(result.degraded, true);
+      assert.deepEqual(result.requests, []);
+      assert.equal(warns.length, 0);
     }
 
     // Auxiliary openCountRes.error -> schemaReady: true, degraded: true, warns, falls back count

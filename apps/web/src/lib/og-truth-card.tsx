@@ -3373,6 +3373,7 @@ function createOgTruthCardResponse(
     readonly format?: OgTruthCardFormat;
     readonly locale?: OgTruthCardLocale;
     readonly download?: boolean;
+    readonly cacheControl?: string;
     readonly extraHeaders?: Record<string, string>;
   }
 ): ImageResponse {
@@ -3400,15 +3401,35 @@ function createOgTruthCardResponse(
   const disposition = options?.download === true ? 'attachment' : 'inline';
   const filename = `rate-truth-card-${baseToken}${suffix}.png`;
 
+  const explicitCacheControl =
+    options &&
+    Object.hasOwn(options, 'cacheControl') &&
+    typeof options.cacheControl === 'string' &&
+    options.cacheControl.trim().length > 0
+      ? options.cacheControl.trim()
+      : null;
+  const responseHeaders = new Headers({
+    'Cache-Control': OG_TRUTH_CARD_CACHE_CONTROL,
+    'Content-Disposition': `${disposition}; filename="${filename}"`,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  if (
+    options &&
+    Object.hasOwn(options, 'extraHeaders') &&
+    options.extraHeaders
+  ) {
+    for (const [key, value] of Object.entries(options.extraHeaders)) {
+      responseHeaders.set(key, value);
+    }
+  }
+  if (explicitCacheControl !== null) {
+    responseHeaders.set('Cache-Control', explicitCacheControl);
+  }
+
   return new ImageResponse(buildOgTruthCardElement(card, format, locale), {
     width,
     height,
-    headers: {
-      'Cache-Control': OG_TRUTH_CARD_CACHE_CONTROL,
-      'Content-Disposition': `${disposition}; filename="${filename}"`,
-      'X-Content-Type-Options': 'nosniff',
-      ...options?.extraHeaders,
-    },
+    headers: responseHeaders,
   });
 }
 
@@ -3432,6 +3453,7 @@ export async function renderOgTruthCardHttpResponse(
     readonly format?: OgTruthCardFormat;
     readonly locale?: OgTruthCardLocale;
     readonly download?: boolean;
+    readonly cacheControl?: string;
     readonly extraHeaders?: Record<string, string>;
   }
 ): Promise<Response> {

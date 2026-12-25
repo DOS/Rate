@@ -37,8 +37,8 @@ import {
 } from '@/server/rate/api-handler';
 import { resolveApiItemContext } from '@/server/rate/item-api';
 import {
-  getPublicBusinessDetail,
-  getPublicBusinessOrganizationRating,
+  getPublicBusinessDetailResult,
+  getPublicBusinessOrganizationRatingResult,
   listPublicBusinesses,
 } from '@/server/rate/businesses';
 import {
@@ -61,7 +61,7 @@ import {
 import { resolveCanonicalItemHref } from '@/lib/item-canonical-href';
 import { sanitizeRelationCategorySlug } from '@/lib/item-relations';
 import {
-  getItemSlugsFor,
+  getItemSlugsForResult,
   groupCatalogRowsByItem,
   whenItemModel,
 } from '@/server/rate/item-directory';
@@ -120,7 +120,7 @@ import {
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 import { isOfferCurrent } from '@/lib/product-market-stats';
-import { getProductOriginProfile } from '@/lib/product-origin-profile';
+import { getProductOriginProfileResult } from '@/lib/product-origin-profile';
 import {
   getRateClient,
   type CanonicalCategorySlug,
@@ -1180,13 +1180,17 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/') {
+      let radarDegraded = false;
       const [stats, radar] = await Promise.all([
         getCachedRatePlatformStats(),
         getCrossPlatformDealRadar({
           categorySlug: 'all',
           platform: 'all',
           limit: 5,
-        }).catch(() => null),
+        }).catch(() => {
+          radarDegraded = true;
+          return null;
+        }),
       ]);
       return markdownResponse(
         renderHomeMarkdown({
@@ -1195,7 +1199,11 @@ export async function GET(request: NextRequest) {
           stats,
           topDeals: radar?.genuineDeals,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(radarDegraded ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 
@@ -1466,15 +1474,17 @@ export async function GET(request: NextRequest) {
       const leaderboardCriterion = normalizeLeaderboardCriterion(
         rawCriterion === null ? null : sanitizeLoneSurrogates(rawCriterion)
       );
+      let enrichmentDegraded = false;
       const [rawAllProducts, rawFilteredReviewCounts] = await Promise.all([
         getCachedMasterProducts({
           categorySlug: leaderboardCategory,
           limit: 500,
           sort: 'rating_desc',
         }),
-        getCachedFilteredReviewCountsByMaster().catch(
-          () => ({}) as Record<string, number>
-        ),
+        getCachedFilteredReviewCountsByMaster().catch(() => {
+          enrichmentDegraded = true;
+          return {} as Record<string, number>;
+        }),
       ]);
       const allProducts =
         collectDenseArrayItems<(typeof rawAllProducts)[number]>(rawAllProducts);
@@ -1511,7 +1521,11 @@ export async function GET(request: NextRequest) {
           criterion: leaderboardCriterion,
           items: topRanked,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(enrichmentDegraded ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 
@@ -1527,23 +1541,41 @@ export async function GET(request: NextRequest) {
           businesses,
           total: result.total,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(readOwnProperty(result, 'degraded') === true
+            ? { cacheControl: 'no-store' }
+            : {}),
+        }
       );
     }
 
     if (cleanPath.startsWith('/businesses/')) {
       const businessSlug = cleanPath.slice('/businesses/'.length);
-      const detail = await getPublicBusinessDetail(businessSlug);
-      if (!detail) {
+      const detailResult = await getPublicBusinessDetailResult(businessSlug);
+      if (detailResult.status === 'degraded') {
+        return jsonApiError(
+          503,
+          'Business directory is temporarily unavailable',
+          undefined,
+          MARKDOWN_ERROR_HEADERS
+        );
+      }
+      if (detailResult.status !== 'ok') {
         return notFoundResponse('Verified business not found', {
           path: cleanPath,
           locale,
           observedAt,
         });
       }
-      const organizationRating = await getPublicBusinessOrganizationRating(
+      const detail = detailResult.detail;
+      const orgRatingResult = await getPublicBusinessOrganizationRatingResult(
         detail.business
-      ).catch(() => null);
+      ).catch(() => ({ rating: null, degraded: true }));
+      const isDegraded =
+        readOwnProperty(detailResult, 'degraded') === true ||
+        readOwnProperty(orgRatingResult, 'degraded') === true;
       const canonicalBusinessPath = `/businesses/${encodeURIComponent(
         sanitizeLoneSurrogates(detail.business.slug)
       )}`;
@@ -1553,9 +1585,13 @@ export async function GET(request: NextRequest) {
           observedAt,
           canonicalPath: canonicalBusinessPath,
           detail,
-          organizationRating,
+          organizationRating: orgRatingResult.rating,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(isDegraded ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 
@@ -1711,10 +1747,13 @@ export async function GET(request: NextRequest) {
           }
         }
       }
-      const itemSlugs =
+      const itemSlugsResult =
         listingSlugs.length > 0
-          ? await getItemSlugsFor(listingSlugs).catch(() => null)
-          : null;
+          ? await getItemSlugsForResult(listingSlugs).catch(() => ({
+              slugs: null,
+              degraded: true,
+            }))
+          : { slugs: null, degraded: false };
       const safeMerchantId = sanitizeLoneSurrogates(
         profile.id || profile.slug || ''
       );
@@ -1727,9 +1766,13 @@ export async function GET(request: NextRequest) {
           observedAt,
           canonicalPath: canonicalMerchantPath,
           profile,
-          itemSlugs,
+          itemSlugs: itemSlugsResult.slugs,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(itemSlugsResult.degraded ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 
@@ -1768,12 +1811,21 @@ export async function GET(request: NextRequest) {
         getMasterProductCategorySlug(orderedB),
         orderedB
       );
-      const [rawFilteredReviewCounts, itemSlugs] = await Promise.all([
-        getCachedFilteredReviewCountsByMaster().catch(
-          () => ({}) as Record<string, number>
-        ),
-        getItemSlugsFor([prodA.slug, prodB.slug]).catch(() => null),
+      let enrichmentDegraded = false;
+      const [rawFilteredReviewCounts, itemSlugsResult] = await Promise.all([
+        getCachedFilteredReviewCountsByMaster().catch(() => {
+          enrichmentDegraded = true;
+          return {} as Record<string, number>;
+        }),
+        getItemSlugsForResult([prodA.slug, prodB.slug]).catch(() => ({
+          slugs: null,
+          degraded: true,
+        })),
       ]);
+      if (itemSlugsResult.degraded) {
+        enrichmentDegraded = true;
+      }
+      const itemSlugs = itemSlugsResult.slugs;
       const filteredReviewCounts = sanitizeFilteredReviewCounts(
         rawFilteredReviewCounts
       );
@@ -1799,7 +1851,11 @@ export async function GET(request: NextRequest) {
           scoreA,
           scoreB,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(enrichmentDegraded ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 
@@ -1885,6 +1941,7 @@ export async function GET(request: NextRequest) {
       const isChainCategory = resolvedCategory === 'chains';
       let placeEnrichmentFailed = false;
       let chainEnrichmentFailed = false;
+      let enrichmentDegraded = false;
       const resolvedChainItemId =
         isChainCategory && !relationItemId
           ? await resolvePublishedChainItemBySlug(slugSeg)
@@ -1909,18 +1966,24 @@ export async function GET(request: NextRequest) {
         placeDetail,
         itemRelations,
         chainBranches,
-        originProfile,
+        originProfileResult,
       ] = await Promise.all([
         isNonRetail
           ? Promise.resolve<MerchantOffer[]>([])
           : getCachedMasterProductOffers(product.id),
-        getCachedMasterProductReviewSummary(product.id).catch(() => null),
+        getCachedMasterProductReviewSummary(product.id).catch(() => {
+          enrichmentDegraded = true;
+          return null;
+        }),
         product.expert_rating != null
           ? getCachedMasterProductExpertCitations(
               product.slug,
               relationItemId,
               product.id
-            ).catch(() => [])
+            ).catch(() => {
+              enrichmentDegraded = true;
+              return [];
+            })
           : Promise.resolve([]),
         isPlace
           ? getCachedMarkdownPlaceDetail(storedProduct.id).catch(() => {
@@ -1945,18 +2008,25 @@ export async function GET(request: NextRequest) {
             })
           : Promise.resolve(null),
         isNonRetail
-          ? Promise.resolve(null)
-          : getProductOriginProfile({
+          ? Promise.resolve({ profile: null, degraded: false })
+          : getProductOriginProfileResult({
               masterProductId: product.id,
               itemId: relationItemId,
-            }).catch(() => null),
+            }).catch(() => ({ profile: null, degraded: true })),
       ]);
+      if (originProfileResult.degraded) {
+        enrichmentDegraded = true;
+      }
+      const originProfile = originProfileResult.profile;
       const offers = collectDenseArrayItems<MerchantOffer>(rawOffers);
 
       const priceHistory: MasterProductPriceHistorySummary | null = isNonRetail
         ? null
         : await getCachedMasterProductPriceHistory(product.id, offers).catch(
-            () => null
+            () => {
+              enrichmentDegraded = true;
+              return null;
+            }
           );
 
       const currentOffers: MerchantOffer[] = [];
@@ -2025,7 +2095,9 @@ export async function GET(request: NextRequest) {
         {
           isNegotiated,
           isCookieCustomized,
-          ...(placeEnrichmentFailed || chainEnrichmentFailed
+          ...(placeEnrichmentFailed ||
+          chainEnrichmentFailed ||
+          enrichmentDegraded
             ? { cacheControl: 'no-store' }
             : {}),
         }

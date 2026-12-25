@@ -2234,6 +2234,10 @@ async function main() {
     );
     assert.equal(bizOkRes.status, 200);
     assert.equal(bizOkRes.headers.get('content-type'), 'image/png');
+    assert.equal(
+      bizOkRes.headers.get('cache-control'),
+      'public, s-maxage=3600, stale-while-revalidate=86400'
+    );
     assert.ok(
       (bizOkRes.headers.get('content-disposition') ?? '').includes(
         'rate-truth-card-business-cellphones-com-vn.png'
@@ -2270,6 +2274,10 @@ async function main() {
       )
     );
     assert.equal(largeBizRes.status, 200);
+    assert.equal(
+      largeBizRes.headers.get('cache-control'),
+      'public, s-maxage=3600, stale-while-revalidate=86400'
+    );
     exactListingCountError = true;
     const largeBizFallbackRes = await GET(
       new NextRequest(
@@ -2278,6 +2286,7 @@ async function main() {
       )
     );
     assert.equal(largeBizFallbackRes.status, 200);
+    assert.equal(largeBizFallbackRes.headers.get('cache-control'), 'no-store');
     exactListingCountOverride = null;
     exactListingCountError = false;
     stubBusinessListings.splice(2);
@@ -2327,7 +2336,7 @@ async function main() {
     assert.equal(badBizRes.status, 400);
     assert.equal(badBizRes.headers.get('cache-control'), 'no-store');
 
-    // Missing DB client / env returns clean 404 without throwing 500 or leaking internal errors.
+    // Missing DB client / env returns 503 no-store instead of poisoning CDN with a false 404.
     setBusinessesTestOverrides({ readClient: null });
     const missingDbRes = await GET(
       new NextRequest(
@@ -2335,13 +2344,15 @@ async function main() {
         { headers: { 'x-forwarded-for': '203.0.113.245' } }
       )
     );
-    assert.equal(missingDbRes.status, 404);
+    assert.equal(missingDbRes.status, 503);
+    assert.equal(missingDbRes.headers.get('cache-control'), 'no-store');
+    assert.equal(missingDbRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     const missingDbBody = (await missingDbRes.json()) as {
       error?: string;
     };
     assert.equal(
       missingDbBody.error,
-      'Catalog entity not found for OG truth card.'
+      'Business directory is temporarily unavailable.'
     );
   } finally {
     resetBusinessesTestOverrides();

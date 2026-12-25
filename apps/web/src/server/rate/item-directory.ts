@@ -908,10 +908,19 @@ export function getItemCount(deps?: ItemDirectoryDeps) {
   });
 }
 
-/** Variant slug to Item slug for the sitemap, or null when off. */
-export function getItemSlugByVariantSlug(deps?: ItemDirectoryDeps) {
+export interface ItemSlugsLookupResult {
+  readonly slugs: Record<string, string> | null;
+  readonly degraded: boolean;
+}
+
+async function readItemSlugByVariantSlugResult(
+  deps?: ItemDirectoryDeps
+): Promise<{
+  readonly map: Map<string, string> | null;
+  readonly degraded: boolean;
+}> {
   const resolvedDeps = resolveDeps(deps);
-  return whenItemModel('sitemap item slugs', async () => {
+  try {
     const entries = resolvedDeps.customGetItemSlugByVariantSlug
       ? normalizeSlugEntries(
           await resolvedDeps.customGetItemSlugByVariantSlug()
@@ -921,8 +930,58 @@ export function getItemSlugByVariantSlug(deps?: ItemDirectoryDeps) {
           ['rate-item-slug-by-variant'],
           { revalidate: 3600, tags: [RATE_CACHE_TAGS.PRODUCTS] }
         )();
-    return new Map(normalizeSlugEntries(entries));
-  });
+    return { map: new Map(normalizeSlugEntries(entries)), degraded: false };
+  } catch (err) {
+    const message = formatErrorMessage(err);
+    if (isItemModelUnavailableError(err)) {
+      log.warn('item model unavailable, showing variants', {
+        what: 'sitemap item slugs',
+        message,
+      });
+      return { map: null, degraded: false };
+    }
+    log.error('item read failed, showing variants', {
+      what: 'sitemap item slugs',
+      message,
+    });
+    return { map: null, degraded: true };
+  }
+}
+
+/** Variant slug to Item slug for the sitemap, or null when off. */
+export function getItemSlugByVariantSlug(deps?: ItemDirectoryDeps) {
+  return readItemSlugByVariantSlugResult(deps).then((res) => res.map);
+}
+
+/**
+ * Result-bearing companion to `getItemSlugsFor` that separates genuine
+ * Item-model unavailability (`degraded: false`) from transient read errors
+ * (`degraded: true`) so CDN-facing routes can avoid caching degraded links.
+ */
+export async function getItemSlugsForResult(
+  slugs: readonly string[],
+  resolvedSelection?: readonly string[] | null,
+  deps?: ItemDirectoryDeps
+): Promise<ItemSlugsLookupResult> {
+  if (resolvedSelection === null) return { slugs: null, degraded: false };
+  const { map, degraded } = await readItemSlugByVariantSlugResult(deps);
+  if (!map) {
+    return {
+      slugs: resolvedSelection === undefined ? null : {},
+      degraded,
+    };
+  }
+  const out: Record<string, string> = {};
+  for (const candidate of denseArrayElements(slugs)) {
+    const slug = readNonEmptyString(candidate);
+    if (!slug || isUnsafeObjectKey(slug)) continue;
+    const mapped = map.get(slug);
+    const safeTarget = mapped && !isUnsafeObjectKey(mapped) ? mapped : slug;
+    defineSafeProp(out, slug, safeTarget);
+  }
+  // A slug with no Item maps to itself: it is resolved, so the compare
+  // workspace does not read it again on the client (#1294).
+  return { slugs: out, degraded: false };
 }
 
 /**
@@ -935,18 +994,10 @@ export async function getItemSlugsFor(
   resolvedSelection?: readonly string[] | null,
   deps?: ItemDirectoryDeps
 ): Promise<Record<string, string> | null> {
-  if (resolvedSelection === null) return null;
-  const map = await getItemSlugByVariantSlug(deps);
-  if (!map) return resolvedSelection === undefined ? null : {};
-  const out: Record<string, string> = {};
-  for (const candidate of denseArrayElements(slugs)) {
-    const slug = readNonEmptyString(candidate);
-    if (!slug || isUnsafeObjectKey(slug)) continue;
-    const mapped = map.get(slug);
-    const safeTarget = mapped && !isUnsafeObjectKey(mapped) ? mapped : slug;
-    defineSafeProp(out, slug, safeTarget);
-  }
-  // A slug with no Item maps to itself: it is resolved, so the compare
-  // workspace does not read it again on the client (#1294).
-  return out;
+  const { slugs: resolved } = await getItemSlugsForResult(
+    slugs,
+    resolvedSelection,
+    deps
+  );
+  return resolved;
 }

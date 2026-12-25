@@ -57,6 +57,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
 
   if (parsed.pathname === '/rest/v1/master_products') {
+    const acceptHeader =
+      init?.headers && !Array.isArray(init.headers)
+        ? String(
+            (init.headers as Record<string, string>)['Accept'] ??
+              (init.headers as Record<string, string>)['accept'] ??
+              ''
+          )
+        : '';
+    const idFilter = parsed.searchParams.get('id');
     const slugFilter = parsed.searchParams.get('slug');
     const wanted = slugFilter?.startsWith('eq.')
       ? [slugFilter.slice(3)]
@@ -66,13 +75,18 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
             .split(',')
             .map((s) => s.replace(/^"|"$/g, ''))
         : null;
-    if (wanted) {
-      return jsonResponse(
-        200,
-        masterRows.filter((row) => wanted.includes(row.slug))
-      );
+    let matched = masterRows;
+    if (idFilter?.startsWith('eq.')) {
+      const targetId = idFilter.slice(3);
+      matched = matched.filter((row) => row.id === targetId);
     }
-    return jsonResponse(200, masterRows);
+    if (wanted) {
+      matched = matched.filter((row) => wanted.includes(row.slug));
+    }
+    if (acceptHeader.includes('application/vnd.pgrst.object+json')) {
+      return jsonResponse(200, matched[0] ?? null);
+    }
+    return jsonResponse(200, matched);
   }
 
   if (parsed.pathname === '/rest/v1/merchants') {
