@@ -375,10 +375,16 @@ describe('/rewards SEO parity and @media screen containment (DOS/Rate#3968)', ()
         assert.equal(webPage.description, expectedDescription);
         assert.equal(webPage.inLanguage, locale);
         assert.deepEqual(webPage.isPartOf, {
+          '@type': 'WebSite',
           '@id': `${SITE_URL}/#website`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.deepEqual(webPage.publisher, {
+          '@type': 'Organization',
           '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
         });
       }
 

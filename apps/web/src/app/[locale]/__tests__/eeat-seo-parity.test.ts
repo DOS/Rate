@@ -551,10 +551,16 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
       assert.equal(bizCollection.url, `${SITE_URL}/businesses`);
       assert.equal(bizCollection.inLanguage, 'en');
       assert.deepEqual(bizCollection.isPartOf, {
+        '@type': 'WebSite',
         '@id': `${SITE_URL}/#website`,
+        name: 'Rate',
+        url: SITE_URL,
       });
       assert.deepEqual(bizCollection.publisher, {
+        '@type': 'Organization',
         '@id': `${SITE_URL}/#organization`,
+        name: 'Rate',
+        url: SITE_URL,
       });
       assert.deepEqual(bizCollection.mainEntity, {
         '@id': `${SITE_URL}/businesses#itemlist`,
@@ -662,10 +668,16 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
         assert.equal(profilePage.inLanguage, locale);
         assert.equal(profilePage.dateCreated, '2026-12-01T00:00:00.000Z');
         assert.deepEqual(profilePage.isPartOf, {
+          '@type': 'WebSite',
           '@id': `${SITE_URL}/#website`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.deepEqual(profilePage.publisher, {
+          '@type': 'Organization',
           '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.deepEqual(profilePage.mainEntity, {
           '@id': `${expectedCanonical}#entity`,

@@ -83,6 +83,8 @@ import {
   isPlainListing,
 } from '@/lib/catalog-listing';
 import {
+  buildRateOrganizationRef,
+  buildRateWebSiteRef,
   buildSpeakableSpecification,
   cleanJsonLdText,
   normalizeCanonicalSiteUrl,
@@ -1231,8 +1233,8 @@ export async function CategoryCatalogContent({
           ? { description: collectionDescription }
           : {}),
         inLanguage: safeLocale,
-        isPartOf: { '@id': `${SITE_URL}/#website` },
-        publisher: { '@id': `${SITE_URL}/#organization` },
+        isPartOf: buildRateWebSiteRef(),
+        publisher: buildRateOrganizationRef(),
         breadcrumb: { '@id': breadcrumbId },
         ...(catalogSpeakable ? { speakable: catalogSpeakable } : {}),
         ...(products.length > 0 ? { mainEntity: { '@id': itemListId } } : {}),

@@ -572,9 +572,12 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
       mainEntityId: `${SITE_URL}/#organization`,
     });
     assert.equal(aboutSchema.dateModified, '2026-12-04T00:00:00.000Z');
-    assert.deepEqual(aboutSchema.mainEntity, {
-      '@id': `${SITE_URL}/#organization`,
-    });
+    assert.deepEqual(aboutSchema.mainEntity, expectedOrg);
+    assert.notEqual(
+      aboutSchema.mainEntity,
+      aboutSchema.publisher,
+      'mainEntity and publisher must be separate fresh plain objects'
+    );
     assert.deepEqual(aboutSchema.speakable, {
       '@type': 'SpeakableSpecification',
       cssSelector: ['h1', '.hero-banner p'],
@@ -647,9 +650,7 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
       assert.equal(graph[0]!['@type'], 'BreadcrumbList');
       assert.equal(graph[1]!['@type'], 'AboutPage');
       assert.equal(graph[1]!.dateModified, '2026-12-04T00:00:00.000Z');
-      assert.deepEqual(graph[1]!.mainEntity, {
-        '@id': `${SITE_URL}/#organization`,
-      });
+      assert.deepEqual(graph[1]!.mainEntity, expectedOrg);
       assert.deepEqual(graph[1]!.speakable, {
         '@type': 'SpeakableSpecification',
         cssSelector: ['h1', '.hero-banner p'],
