@@ -21,6 +21,9 @@ const MAX_COMMENT_SCAN_CHARS = 16_384;
 const MAX_SHINGLE_WORDS = 1_000;
 const MAX_SHINGLE_COMPARE_ITEMS = 500;
 const MAX_JSON_SANITIZE_DEPTH = 12;
+const PRESERVED_FLAGS_IN_CHUNK_SIZE = 100;
+const PRESERVED_FLAGS_PAGE_SIZE = 1_000;
+const PRESERVED_FLAGS_MAX_PAGES = 500;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -3219,51 +3222,101 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
       if (normalized) uniqueSet.add(normalized);
     });
     const uniqueIds = Array.from(uniqueSet);
-    // Chunked so a large batch never exceeds the PostgREST URL length.
-    for (let i = 0; i < uniqueIds.length; i += 150) {
-      const { data, error } = await supabase
-        .from('review_flags')
-        .select('review_id, verdict, flag_category, include_in_rating, fake_probability')
-        .in('review_id', uniqueIds.slice(i, i + 150))
-        .in('detector', [...ANALYZER_PRESERVED_DETECTORS]);
-      if (error) {
-        throw new Error(
-          `[AiReviewAnalyzer] Failed to read existing review_flags: ${error.message}`
-        );
-      }
-      const validVerdicts = new Set<ReviewVerdict>([
-        'authentic',
-        'suspicious',
-        'fake',
-        'unanalyzed',
-      ]);
-      const validCategories = new Set<ReviewFlagCategory>([
-        'authentic',
-        'low_value_coin_spam',
-        'seeding_fake',
-        'competitor_sabotage',
-        'review_bombing',
-      ]);
-      forEachDenseOwnElement(data, MAX_DENSE_ARRAY_ITEMS, row => {
-        if (!isPlainRecord(row)) return;
-        const revId = normalizeSafeDbId(safeGetOwn(row, 'review_id'));
-        if (!revId) return;
-        const rawVerdict = safeGetOwn(row, 'verdict');
-        const rawFlagCat = safeGetOwn(row, 'flag_category');
-        const rawFakeProb = safeGetOwn(row, 'fake_probability');
-        preserved.set(revId, {
-          verdict:
-            typeof rawVerdict === 'string' && validVerdicts.has(rawVerdict as ReviewVerdict)
-              ? (rawVerdict as ReviewVerdict)
-              : 'fake',
-          flag_category:
-            typeof rawFlagCat === 'string' && validCategories.has(rawFlagCat as ReviewFlagCategory)
-              ? (rawFlagCat as ReviewFlagCategory)
-              : 'seeding_fake',
-          include_in_rating: Boolean(safeGetOwn(row, 'include_in_rating')),
-          fake_probability: clamp01(typeof rawFakeProb === 'number' ? rawFakeProb : 0),
+    const validVerdicts = new Set<ReviewVerdict>(['authentic', 'suspicious', 'fake', 'unanalyzed']);
+    const validCategories = new Set<ReviewFlagCategory>([
+      'authentic',
+      'low_value_coin_spam',
+      'seeding_fake',
+      'competitor_sabotage',
+      'review_bombing',
+    ]);
+    // Chunked to <= 100 UUIDs so a large batch never exceeds PostgREST URL limits,
+    // and paginated per chunk so 1-to-many (review_id, detector) rows never truncate at 1,000
+    // (even if PostgREST db-max-rows is lowered below 1,000).
+    for (let i = 0; i < uniqueIds.length; i += PRESERVED_FLAGS_IN_CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(i, i + PRESERVED_FLAGS_IN_CHUNK_SIZE);
+      for (let from = 0, pages = 0, chunkRowsRead = 0; ;) {
+        const baseQuery = supabase
+          .from('review_flags')
+          .select('review_id, verdict, flag_category, include_in_rating, fake_probability', {
+            count: 'exact',
+          })
+          .in('review_id', chunk)
+          .in('detector', [...ANALYZER_PRESERVED_DETECTORS]);
+        const supportsPaging =
+          baseQuery !== null &&
+          typeof baseQuery === 'object' &&
+          typeof (baseQuery as { order?: unknown }).order === 'function' &&
+          typeof (baseQuery as { range?: unknown }).range === 'function';
+        const pagedQuery = supportsPaging
+          ? baseQuery
+              .order('review_id', { ascending: true })
+              .order('detector', { ascending: true })
+              .range(from, from + PRESERVED_FLAGS_PAGE_SIZE - 1)
+          : baseQuery;
+        const res = await pagedQuery;
+        const error =
+          res !== null && typeof res === 'object' && Object.hasOwn(res, 'error')
+            ? (res as { error?: { message?: string; code?: unknown } | null }).error
+            : null;
+        if (error) {
+          const ownCode =
+            typeof error === 'object' && Object.hasOwn(error, 'code')
+              ? (error as { code?: unknown }).code
+              : undefined;
+          if (ownCode === 'PGRST103' && from > 0) {
+            break;
+          }
+          throw new Error(
+            `[AiReviewAnalyzer] Failed to read existing review_flags: ${error.message}`
+          );
+        }
+        const data =
+          res !== null && typeof res === 'object' && Object.hasOwn(res, 'data')
+            ? (res as { data?: unknown }).data
+            : null;
+        const rawCount =
+          res !== null && typeof res === 'object' && Object.hasOwn(res, 'count')
+            ? (res as { count?: unknown }).count
+            : null;
+        const exactCount =
+          typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+            ? rawCount
+            : null;
+        let pageCount = 0;
+        forEachDenseOwnElement(data, MAX_DENSE_ARRAY_ITEMS, row => {
+          pageCount += 1;
+          if (!isPlainRecord(row)) return;
+          const revId = normalizeSafeDbId(safeGetOwn(row, 'review_id'));
+          if (!revId) return;
+          const rawVerdict = safeGetOwn(row, 'verdict');
+          const rawFlagCat = safeGetOwn(row, 'flag_category');
+          const rawFakeProb = safeGetOwn(row, 'fake_probability');
+          preserved.set(revId, {
+            verdict:
+              typeof rawVerdict === 'string' && validVerdicts.has(rawVerdict as ReviewVerdict)
+                ? (rawVerdict as ReviewVerdict)
+                : 'fake',
+            flag_category:
+              typeof rawFlagCat === 'string' &&
+              validCategories.has(rawFlagCat as ReviewFlagCategory)
+                ? (rawFlagCat as ReviewFlagCategory)
+                : 'seeding_fake',
+            include_in_rating: Boolean(safeGetOwn(row, 'include_in_rating')),
+            fake_probability: clamp01(typeof rawFakeProb === 'number' ? rawFakeProb : 0),
+          });
         });
-      });
+        if (pageCount === 0) break;
+        if (++pages > PRESERVED_FLAGS_MAX_PAGES) {
+          throw new Error(
+            `[AiReviewAnalyzer] Failed to read existing review_flags: exceeded ${PRESERVED_FLAGS_MAX_PAGES} pages at offset ${from}`
+          );
+        }
+        chunkRowsRead += pageCount;
+        if (!supportsPaging) break;
+        if (exactCount !== null && chunkRowsRead >= exactCount) break;
+        from += pageCount;
+      }
     }
     return preserved;
   }
