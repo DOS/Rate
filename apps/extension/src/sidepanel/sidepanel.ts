@@ -71,6 +71,7 @@ const MAX_QUERY_LENGTH = 500;
 const MAX_PANEL_TEXT_LENGTH = 500;
 const MAX_SPEC_TEXT_LENGTH = 200;
 const MAX_RETRY_AFTER_SECONDS = 86_400;
+const MAX_JSON_RESPONSE_BYTES = 512 * 1024;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -381,13 +382,157 @@ function releaseResponseBody(
   }
 }
 
-/** Parses a fetch Response as JSON, returning null on malformed bodies. */
-async function readJsonResponseSafely(res: Response): Promise<unknown> {
-  try {
-    return await res.json();
-  } catch {
+/**
+ * Parses a fetch Response as JSON up to `maxBytes`, always cancelling and
+ * releasing the response body on malformed, oversized, or unreadable payloads.
+ */
+async function readJsonResponseSafely(
+  res: Response,
+  maxBytes = MAX_JSON_RESPONSE_BYTES
+): Promise<unknown> {
+  if (!res || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    releaseResponseBody(res);
     return null;
   }
+  try {
+    const rawContentLength = res.headers?.get?.('content-length');
+    if (typeof rawContentLength === 'string') {
+      const trimmedLen = rawContentLength.trim();
+      if (/^\d+$/.test(trimmedLen)) {
+        const declaredBytes = Number(trimmedLen);
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+          releaseResponseBody(res);
+          return null;
+        }
+      }
+    }
+  } catch {
+    // Ignore throwing headers getters; fall through to bounded body read.
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  try {
+    const body = res.body as
+      | { getReader?: () => ReadableStreamDefaultReader<Uint8Array> }
+      | null
+      | undefined;
+    if (body && typeof body.getReader === 'function') {
+      reader = body.getReader();
+    }
+  } catch {
+    releaseResponseBody(res);
+    return null;
+  }
+
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const step = await reader.read();
+        if (step.done) break;
+        const rawChunk: unknown = step.value;
+        let bytes: Uint8Array;
+        if (rawChunk instanceof Uint8Array) {
+          bytes = rawChunk;
+        } else if (ArrayBuffer.isView(rawChunk)) {
+          bytes = new Uint8Array(
+            rawChunk.buffer,
+            rawChunk.byteOffset,
+            rawChunk.byteLength
+          );
+        } else {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore reader cancel errors.
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore lock release errors.
+          }
+          releaseResponseBody(res);
+          return null;
+        }
+        totalBytes += bytes.byteLength;
+        if (totalBytes > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore reader cancel errors.
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore lock release errors.
+          }
+          releaseResponseBody(res);
+          return null;
+        }
+        if (bytes.byteLength > 0) {
+          chunks.push(bytes);
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock release errors after EOF.
+      }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const text = new TextDecoder('utf-8').decode(merged);
+      if (!text.trim()) {
+        releaseResponseBody(res);
+        return null;
+      }
+      return JSON.parse(text) as unknown;
+    } catch {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore reader cancel errors.
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock release errors.
+      }
+      releaseResponseBody(res);
+      return null;
+    }
+  }
+
+  try {
+    if (typeof res.text === 'function') {
+      const text = await res.text();
+      if (typeof text !== 'string' || !text.trim()) {
+        releaseResponseBody(res);
+        return null;
+      }
+      if (
+        text.length > maxBytes ||
+        new TextEncoder().encode(text).byteLength > maxBytes
+      ) {
+        releaseResponseBody(res);
+        return null;
+      }
+      return JSON.parse(text) as unknown;
+    }
+    if (typeof res.json === 'function') {
+      return (await res.json()) as unknown;
+    }
+  } catch {
+    releaseResponseBody(res);
+    return null;
+  }
+
+  releaseResponseBody(res);
+  return null;
 }
 
 function formatPrice(
@@ -940,28 +1085,48 @@ async function refreshPinnedAlertsLivePrices(
   }
 
   try {
-    const signal = safeAbortTimeoutSignal(8_000);
     const batchUpdates = new Map<string, number | null>();
-    await Promise.all(
+    await Promise.allSettled(
       chunks.map(async (chunk) => {
-        const query = chunk
-          .map((s) => encodeSurrogateSafeUriComponent(s, 200))
-          .join(',');
-        const res = await fetch(
-          `${apiBaseAtStart}/api/v1/rate/watchlist?slugs=${query}`,
-          signal ? { redirect: 'error', signal } : { redirect: 'error' }
-        );
-        if (!res.ok) {
-          releaseResponseBody(res);
-          return;
-        }
-        const json: unknown = await readJsonResponseSafely(res);
-        const extracted = extractLivePricesFromWatchlistResponse(json);
-        for (const [slugLower, price] of extracted) {
-          const safeSlugLower = cleanUrlSegment(slugLower, 200).toLowerCase();
-          if (!safeSlugLower) continue;
-          const safePrice = price === null ? null : safePositivePrice(price);
-          batchUpdates.set(safeSlugLower, safePrice);
+        const controller =
+          typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller
+          ? setTimeout(() => {
+              try {
+                controller.abort();
+              } catch {
+                // Ignore abort errors on closed controllers.
+              }
+            }, 8_000)
+          : null;
+        try {
+          const query = chunk
+            .map((s) => encodeSurrogateSafeUriComponent(s, 200))
+            .join(',');
+          const res = await fetch(
+            `${apiBaseAtStart}/api/v1/rate/watchlist?slugs=${query}`,
+            controller
+              ? { redirect: 'error', signal: controller.signal }
+              : { redirect: 'error' }
+          );
+          if (!res || !res.ok) {
+            releaseResponseBody(res);
+            return;
+          }
+          const json: unknown = await readJsonResponseSafely(res);
+          const extracted = extractLivePricesFromWatchlistResponse(json);
+          for (const [slugLower, price] of extracted) {
+            const safeSlugLower = cleanUrlSegment(slugLower, 200).toLowerCase();
+            if (!safeSlugLower) continue;
+            const safePrice = price === null ? null : safePositivePrice(price);
+            batchUpdates.set(safeSlugLower, safePrice);
+          }
+        } catch {
+          // Isolate per-chunk transient fetch failures so surviving chunks still update.
+        } finally {
+          if (timer !== null) {
+            clearTimeout(timer);
+          }
         }
       })
     );

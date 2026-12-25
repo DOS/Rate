@@ -71,6 +71,7 @@ import {
   tHtml,
 } from './i18n.js';
 import {
+  PINNED_ALERTS_STORAGE_KEY,
   buildOfferOutboundAriaLabel,
   buildSvgSparkline,
   cheapestBuyableOfferId,
@@ -3412,6 +3413,613 @@ function testTrustPillViewGuards(): void {
   );
 }
 
+async function testIssue4926HostAndFetchResilienceGuards(): Promise<void> {
+  // 1. Apex lazada.vn host parity in manifest.json and CHROMEWEBSTORE.md
+  const manifestPath = path.resolve(__dirname, '../manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+    host_permissions?: string[];
+    content_scripts?: Array<{ matches?: string[] }>;
+  };
+  const hostPerms = manifest.host_permissions ?? [];
+  const csMatches = manifest.content_scripts?.[0]?.matches ?? [];
+  assert.ok(
+    hostPerms.includes('https://lazada.vn/*'),
+    'manifest.json host_permissions must include https://lazada.vn/*'
+  );
+  assert.ok(
+    hostPerms.includes('https://*.lazada.vn/*'),
+    'manifest.json host_permissions must include https://*.lazada.vn/*'
+  );
+  assert.ok(
+    csMatches.includes('https://lazada.vn/*'),
+    'manifest.json content_scripts[0].matches must include https://lazada.vn/*'
+  );
+  assert.ok(
+    csMatches.includes('https://*.lazada.vn/*'),
+    'manifest.json content_scripts[0].matches must include https://*.lazada.vn/*'
+  );
+
+  const cwsDoc = fs.readFileSync(
+    path.resolve(__dirname, '../CHROMEWEBSTORE.md'),
+    'utf8'
+  );
+  const cwsPermSection = cwsDoc.slice(
+    cwsDoc.indexOf('## 2. Permissions'),
+    cwsDoc.indexOf('## 3.')
+  );
+  assert.ok(
+    cwsPermSection.includes('`https://lazada.vn/*`'),
+    'CHROMEWEBSTORE.md must list `https://lazada.vn/*`'
+  );
+  assert.ok(
+    cwsPermSection.includes('`https://*.lazada.vn/*`'),
+    'CHROMEWEBSTORE.md must list `https://*.lazada.vn/*`'
+  );
+
+  // Verify service-worker.ts has endpoint validation and bounded response parsing
+  const swSource = fs.readFileSync(
+    path.resolve(__dirname, 'background/service-worker.ts'),
+    'utf8'
+  );
+  const baitIdx = swSource.indexOf("msgType === 'RATE_SUBMIT_BAIT_REPORT'");
+  const socialIdx = swSource.indexOf("msgType === 'RATE_SUBMIT_SOCIAL_LINK'");
+  assert.ok(baitIdx > 0 && socialIdx > baitIdx);
+  const baitSlice = swSource.slice(baitIdx, socialIdx);
+  const socialSlice = swSource.slice(socialIdx);
+  assert.ok(baitSlice.includes('if (!apiBaseUrl)'));
+  assert.ok(baitSlice.includes('isSafeHttpOrHttpsUrl(endpoint)'));
+  assert.ok(baitSlice.includes('readBoundedJsonResponse('));
+  assert.equal(baitSlice.includes('await res.json()'), false);
+  assert.ok(socialSlice.includes('if (!apiBaseUrl)'));
+  assert.ok(socialSlice.includes('isSafeHttpOrHttpsUrl(endpoint)'));
+  assert.ok(socialSlice.includes('readBoundedJsonResponse('));
+  assert.equal(socialSlice.includes('await res.json()'), false);
+
+  const g = globalThis as Record<string, unknown>;
+  const prevChrome = g.chrome;
+  const prevFetch = g.fetch;
+  const prevDocument = g.document;
+  const prevDateNow = Date.now;
+
+  // 2. Service-worker submission hardening & apex lazada.vn sender acceptance
+  try {
+    const onMessageListeners: Array<
+      (
+        msg: unknown,
+        sender: unknown,
+        sendResponse: (res: unknown) => void
+      ) => boolean
+    > = [];
+    const seenRequests: Array<{ url: string; body: string }> = [];
+    let nextFetchHandler: (
+      url: string,
+      init?: { body?: string; signal?: AbortSignal }
+    ) => Promise<unknown> = async () =>
+      new Response(JSON.stringify({ ok: true, code: 'OK', data: { id: 1 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    g.fetch = async (
+      url: string,
+      init?: { body?: string; signal?: AbortSignal }
+    ) => {
+      seenRequests.push({ url, body: String(init?.body ?? '') });
+      return nextFetchHandler(url, init);
+    };
+
+    g.chrome = {
+      i18n: { getMessage: () => '' },
+      runtime: {
+        id: 'rate-ext-4926',
+        getManifest: () => ({ version: '2.0.1' }),
+        getURL: (p: string) => `chrome-extension://rate-ext-4926/${p}`,
+        onStartup: { addListener: () => {} },
+        onInstalled: { addListener: () => {} },
+        onMessage: {
+          addListener: (
+            fn: (
+              msg: unknown,
+              sender: unknown,
+              sendResponse: (res: unknown) => void
+            ) => boolean
+          ) => {
+            onMessageListeners.push(fn);
+          },
+        },
+      },
+      sidePanel: { setPanelBehavior: async () => {}, open: async () => {} },
+      action: {
+        setBadgeText: async () => {},
+        setBadgeBackgroundColor: async () => {},
+      },
+      tabs: { create: async () => {}, query: async () => [] },
+      storage: {
+        local: {
+          get: async () => ({ apiBaseUrl: 'https://rate.vn' }),
+          set: async () => {},
+          remove: async () => {},
+        },
+        session: {
+          get: async () => ({}),
+          set: async () => {},
+          remove: async () => {},
+        },
+      },
+    };
+
+    await import(
+      new URL('./background/service-worker.js?case=4926sw', import.meta.url)
+        .href
+    );
+    const onMessage = onMessageListeners[0];
+    assert.ok(onMessage);
+
+    const dispatch = (
+      msg: unknown,
+      sender: unknown
+    ): Promise<Record<string, unknown>> =>
+      new Promise((resolve) => {
+        const ret = onMessage(msg, sender, (res) =>
+          resolve(res as Record<string, unknown>)
+        );
+        if (ret === false) {
+          queueMicrotask(() => resolve({ __noResponse: true }));
+        }
+      });
+
+    const privilegedSender = {
+      id: 'rate-ext-4926',
+      url: 'chrome-extension://rate-ext-4926/sidepanel/sidepanel.html',
+    };
+
+    // Apex lazada.vn sender is accepted
+    const apexLazadaRes = await dispatch(
+      { type: 'RATE_OPEN_SIDE_PANEL' },
+      {
+        id: 'rate-ext-4926',
+        frameId: 0,
+        documentLifecycle: 'active',
+        tab: { id: 12, windowId: 1, active: true },
+        url: 'https://lazada.vn/products/iphone-16-i12345.html',
+      }
+    );
+    assert.equal(apexLazadaRes.ok, true);
+
+    const validUuid = '11111111-1111-4111-8111-111111111111';
+
+    // 2a. RATE_SUBMIT_SOCIAL_LINK rejects non-https, control chars, lone surrogates, credentials, malformed URLs
+    seenRequests.length = 0;
+    for (const badSocialUrl of [
+      null,
+      undefined,
+      123,
+      'http://youtube.com/watch?v=1234567890',
+      'javascript:alert(1)',
+      'https:youtube.com/watch?v=1234567890',
+      'https://user:pass@youtube.com/watch?v=1234567890',
+      'https://user@youtube.com/watch?v=1234567890',
+      'https://@youtube.com/watch?v=1234567890',
+      'https://youtube.com/watch?v=1234\u00005678',
+      'https://youtube.com/watch?v=1234\r\n5678',
+      'https://youtube.com/watch?v=1234\t5678',
+      'https://youtube.com/watch?v=1234\uD8005678',
+      'https://youtube.com/watch?v=1234 5678',
+      'https://localhost/watch?v=1234567890',
+      'https://:::invalid/watch?v=1234567890',
+      'https://a.b',
+    ]) {
+      const badRes = await dispatch(
+        {
+          type: 'RATE_SUBMIT_SOCIAL_LINK',
+          masterProductId: validUuid,
+          url: badSocialUrl,
+        },
+        privilegedSender
+      );
+      assert.equal(
+        badRes.ok,
+        false,
+        `Expected rejection for social URL: ${String(badSocialUrl)}`
+      );
+      assert.equal(badRes.status, 400);
+    }
+    assert.equal(
+      seenRequests.length,
+      0,
+      'Invalid social URLs must not trigger fetch'
+    );
+
+    // 2b. RATE_SUBMIT_SOCIAL_LINK accepts valid https URL (including @ in path) and parses bounded JSON
+    const validSocialUrl =
+      'https://www.tiktok.com/@reviewer/video/7123456789012345678';
+    const validSocialRes = await dispatch(
+      {
+        type: 'RATE_SUBMIT_SOCIAL_LINK',
+        masterProductId: validUuid,
+        url: validSocialUrl,
+      },
+      privilegedSender
+    );
+    assert.equal(validSocialRes.ok, true);
+    assert.equal(validSocialRes.status, 200);
+    assert.equal(validSocialRes.code, 'OK');
+    assert.equal(seenRequests.length, 1);
+    assert.deepEqual(JSON.parse(seenRequests[0]!.body), {
+      url: validSocialUrl,
+    });
+
+    // 2c. Oversized Content-Length in RATE_SUBMIT_BAIT_REPORT cancels body without reading
+    let clCancelCalls = 0;
+    let clGetReaderCalls = 0;
+    nextFetchHandler = async () => ({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'content-length' ? '262144' : null,
+      },
+      body: {
+        getReader: () => {
+          clGetReaderCalls += 1;
+          throw new Error('must not read oversized content-length stream');
+        },
+        cancel: () => {
+          clCancelCalls += 1;
+        },
+      },
+    });
+    const oversizedClBaitRes = await dispatch(
+      {
+        type: 'RATE_SUBMIT_BAIT_REPORT',
+        merchantId: validUuid,
+        action: 'report',
+        reason: 'messaged_out_of_stock',
+      },
+      privilegedSender
+    );
+    assert.equal(oversizedClBaitRes.ok, true);
+    assert.equal(oversizedClBaitRes.status, 200);
+    assert.equal(oversizedClBaitRes.code, '');
+    assert.equal(oversizedClBaitRes.data, null);
+    assert.equal(clGetReaderCalls, 0);
+    assert.equal(clCancelCalls, 1);
+
+    // 2d. Oversized streaming ReadableStream (no Content-Length) in RATE_SUBMIT_SOCIAL_LINK stops early and cancels
+    let streamCancelled = false;
+    let pullCount = 0;
+    const chunk40k = new Uint8Array(40 * 1024).fill(65);
+    nextFetchHandler = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pullCount += 1;
+            if (pullCount <= 5) {
+              controller.enqueue(chunk40k);
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        }),
+        { status: 200 }
+      );
+    const oversizedStreamSocialRes = await dispatch(
+      {
+        type: 'RATE_SUBMIT_SOCIAL_LINK',
+        masterProductId: validUuid,
+        url: validSocialUrl,
+      },
+      privilegedSender
+    );
+    assert.equal(oversizedStreamSocialRes.ok, true);
+    assert.equal(oversizedStreamSocialRes.status, 200);
+    assert.equal(oversizedStreamSocialRes.code, '');
+    assert.equal(oversizedStreamSocialRes.data, null);
+    assert.equal(streamCancelled, true);
+    assert.ok(
+      pullCount < 5,
+      `Oversized stream should abort early (pulls=${pullCount})`
+    );
+
+    // 2e. Malformed JSON in RATE_SUBMIT_BAIT_REPORT releases body cleanly
+    let malformedCancelCalls = 0;
+    nextFetchHandler = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => '{invalid-json',
+      body: {
+        cancel: () => {
+          malformedCancelCalls += 1;
+        },
+      },
+    });
+    const malformedBaitRes = await dispatch(
+      {
+        type: 'RATE_SUBMIT_BAIT_REPORT',
+        merchantId: validUuid,
+        action: 'report',
+        reason: 'messaged_out_of_stock',
+      },
+      privilegedSender
+    );
+    assert.equal(malformedBaitRes.ok, true);
+    assert.equal(malformedBaitRes.code, '');
+    assert.equal(malformedBaitRes.data, null);
+    assert.equal(malformedCancelCalls, 1);
+  } finally {
+    if (prevChrome === undefined) {
+      delete g.chrome;
+    } else {
+      g.chrome = prevChrome;
+    }
+    if (prevFetch === undefined) {
+      delete g.fetch;
+    } else {
+      g.fetch = prevFetch;
+    }
+  }
+
+  // 3. Sidepanel fetch resilience: bounded readJsonResponseSafely + per-chunk error isolation
+  try {
+    interface FakeEl4926 {
+      id: string;
+      innerHTML: string;
+      value: string;
+      checked: boolean;
+      className: string;
+      listeners: Map<string, Array<(e?: unknown) => void>>;
+      attrs: Record<string, string>;
+      setAttribute: (k: string, v: string) => void;
+      getAttribute: (k: string) => string | null;
+      addEventListener: (ev: string, fn: (e?: unknown) => void) => void;
+      querySelector: () => null;
+      querySelectorAll: () => unknown[];
+    }
+    const elements = new Map<string, FakeEl4926>();
+    const makeEl = (id: string): FakeEl4926 => {
+      const el: FakeEl4926 = {
+        id,
+        innerHTML: '',
+        value: '',
+        checked: false,
+        className: '',
+        listeners: new Map(),
+        attrs: {},
+        setAttribute(k: string, v: string) {
+          this.attrs[k] = v;
+        },
+        getAttribute(k: string) {
+          return Object.hasOwn(this.attrs, k) ? this.attrs[k]! : null;
+        },
+        addEventListener(ev: string, fn: (e?: unknown) => void) {
+          const list = this.listeners.get(ev) ?? [];
+          list.push(fn);
+          this.listeners.set(ev, list);
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      elements.set(id, el);
+      return el;
+    };
+
+    makeEl('panel-root');
+    const pinnedSlot = makeEl('pinned-alerts-slot');
+    const dealRadarSlot = makeEl('deal-radar-slot');
+    const merchantSlot = makeEl('merchant-trust-slot');
+    makeEl('btn-refresh');
+    makeEl('form-quick-inspect');
+    makeEl('inp-quick-query');
+    makeEl('chk-crowd-optin');
+    makeEl('chk-checkout-guard');
+    makeEl('inp-api-base');
+
+    const domReadyListeners: Array<() => void> = [];
+    const savedPinnedSnapshots: Array<
+      Array<{ slug: string; currentPriceVnd?: number | null }>
+    > = [];
+    let dealsCancelCalls = 0;
+    let merchantsStreamCancelled = false;
+    const watchlistSignals: Array<AbortSignal | undefined> = [];
+    let watchlistChunkCalls = 0;
+
+    // 22 pinned alerts -> splits into 2 chunks (20 + 2)
+    const initialPinnedAlerts = Array.from({ length: 22 }, (_, i) => ({
+      slug: `pinned-item-${i + 1}`,
+      productName: `Pinned Item ${i + 1}`,
+      categorySlug: 'smartphones',
+      targetPriceVnd: 25_000_000,
+      bestPriceAtPinVnd: 27_000_000,
+      currentPriceVnd: 27_000_000,
+      pinnedAt: '2026-01-01T00:00:00.000Z',
+    }));
+
+    g.document = {
+      documentElement: { lang: 'en' },
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'DOMContentLoaded') domReadyListeners.push(fn);
+      },
+      getElementById: (id: string) => elements.get(id) ?? null,
+      querySelectorAll: () => [],
+    };
+
+    g.fetch = async (url: string, init?: { signal?: AbortSignal }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/v1/rate/deals') {
+        // Malformed JSON mock: readJsonResponseSafely must call releaseResponseBody(res)
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => {
+            throw new SyntaxError('Unexpected token');
+          },
+          body: {
+            cancel: () => {
+              dealsCancelCalls += 1;
+            },
+          },
+        };
+      }
+      if (parsed.pathname === '/api/v1/rate/merchants') {
+        // Oversized streaming body (> 512 KiB): readJsonResponseSafely must cancel and return null
+        let emitted = 0;
+        const chunk200k = new Uint8Array(200 * 1024).fill(65);
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              emitted += 1;
+              if (emitted <= 5) {
+                controller.enqueue(chunk200k);
+              } else {
+                controller.close();
+              }
+            },
+            cancel() {
+              merchantsStreamCancelled = true;
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (parsed.pathname === '/api/v1/rate/watchlist') {
+        watchlistChunkCalls += 1;
+        watchlistSignals.push(init?.signal);
+        const slugsParam = parsed.searchParams.get('slugs') ?? '';
+        // Fail chunk 1 (containing pinned-item-1) transiently; chunk 2 (containing pinned-item-21) succeeds
+        if (slugsParam.includes('pinned-item-1,')) {
+          throw new Error('transient chunk 1 network failure');
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            items: {
+              'pinned-item-21': {
+                current_min_price: 24_500_000,
+                best_offer: { price: 24_500_000, currency: 'VND' },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    g.chrome = {
+      i18n: { getMessage: () => '' },
+      storage: {
+        local: {
+          get: async (keys: string | string[]) => {
+            const list = Array.isArray(keys) ? keys : [keys];
+            const out: Record<string, unknown> = {};
+            if (list.includes(PINNED_ALERTS_STORAGE_KEY)) {
+              out[PINNED_ALERTS_STORAGE_KEY] = initialPinnedAlerts;
+            }
+            if (list.includes('apiBaseUrl')) {
+              out.apiBaseUrl = 'https://rate.vn';
+            }
+            return out;
+          },
+          set: async (items: Record<string, unknown>) => {
+            const savedList = items[PINNED_ALERTS_STORAGE_KEY];
+            if (Array.isArray(savedList)) {
+              savedPinnedSnapshots.push(
+                savedList as Array<{
+                  slug: string;
+                  currentPriceVnd?: number | null;
+                }>
+              );
+            }
+          },
+        },
+        onChanged: { addListener: () => {} },
+      },
+      runtime: {
+        sendMessage: async (msg: Record<string, unknown>) => {
+          if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+            return {
+              ok: true,
+              settings: {
+                apiBaseUrl: 'https://rate.vn',
+                crowdContributeOptIn: false,
+                checkoutGuardEnabled: true,
+              },
+              signal: null,
+              data: null,
+            };
+          }
+          return { ok: false };
+        },
+      },
+    };
+
+    await import(
+      new URL('./sidepanel/sidepanel.js?case=4926sp', import.meta.url).href
+    );
+    const domReadyCb = domReadyListeners[0];
+    assert.ok(domReadyCb);
+    domReadyCb();
+    for (let i = 0; i < 12; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    // Malformed deal radar response released body cleanly
+    assert.equal(dealsCancelCalls, 1);
+    assert.equal(dealRadarSlot.innerHTML, '');
+
+    // Oversized merchant trust stream cancelled cleanly
+    assert.equal(merchantsStreamCancelled, true);
+    assert.equal(merchantSlot.innerHTML, '');
+
+    // Per-chunk isolation in refreshPinnedAlertsLivePrices: 2 chunks ran with distinct signals,
+    // chunk 1 failed, and chunk 2's live price update for pinned-item-21 survived!
+    assert.equal(watchlistChunkCalls, 2);
+    assert.equal(watchlistSignals.length, 2);
+    assert.ok(watchlistSignals[0] instanceof AbortSignal);
+    assert.ok(watchlistSignals[1] instanceof AbortSignal);
+    assert.notEqual(
+      watchlistSignals[0],
+      watchlistSignals[1],
+      'Each watchlist chunk must use its own isolated AbortSignal'
+    );
+    assert.ok(
+      savedPinnedSnapshots.length >= 1,
+      'Surviving watchlist chunk must persist updated pinned alerts'
+    );
+    const latestSaved = savedPinnedSnapshots[savedPinnedSnapshots.length - 1]!;
+    const updatedItem21 = latestSaved.find((a) => a.slug === 'pinned-item-21');
+    assert.ok(updatedItem21);
+    assert.equal(updatedItem21.currentPriceVnd, 24_500_000);
+    assert.ok(
+      pinnedSlot.innerHTML.includes('24,500,000') ||
+        pinnedSlot.innerHTML.includes('24.500.000'),
+      'Pinned alerts UI must render surviving chunk live price'
+    );
+  } finally {
+    Date.now = prevDateNow;
+    if (prevChrome === undefined) {
+      delete g.chrome;
+    } else {
+      g.chrome = prevChrome;
+    }
+    if (prevDocument === undefined) {
+      delete g.document;
+    } else {
+      g.document = prevDocument;
+    }
+    if (prevFetch === undefined) {
+      delete g.fetch;
+    } else {
+      g.fetch = prevFetch;
+    }
+  }
+}
+
 async function main(): Promise<void> {
   await testCheckoutDetectorGuards();
   testEcommerceDetectorGuards();
@@ -3424,8 +4032,9 @@ async function main(): Promise<void> {
   await testServiceWorkerGuards();
   await testContentScriptGuards();
   await testSidepanelGuards();
+  await testIssue4926HostAndFetchResilienceGuards();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (11 modules).\n'
+    'All extension-runtime-guards tests passed (12 modules).\n'
   );
 }
 

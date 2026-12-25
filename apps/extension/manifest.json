@@ -28,6 +28,7 @@
   "permissions": ["storage", "sidePanel"],
   "host_permissions": [
     "https://shopee.vn/*",
+    "https://lazada.vn/*",
     "https://*.lazada.vn/*",
     "https://tiki.vn/*",
     "https://www.tiktok.com/*",
@@ -70,6 +71,7 @@
     {
       "matches": [
         "https://shopee.vn/*",
+        "https://lazada.vn/*",
         "https://*.lazada.vn/*",
         "https://tiki.vn/*",
         "https://www.tiktok.com/view/product/*",

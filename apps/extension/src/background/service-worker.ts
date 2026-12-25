@@ -46,6 +46,7 @@ const MAX_QUICK_QUERY_LENGTH = 500;
 const MAX_VARIANT_LENGTH = 200;
 const MAX_ENDPOINT_URL_LENGTH = 8192;
 const MAX_BARE_URL_LENGTH = 2048;
+const MAX_SUBMIT_RESPONSE_BYTES = 64 * 1024;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -260,6 +261,201 @@ function isSafeHttpOrHttpsUrl(rawUrl: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+function parseSafeSocialReviewUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  if (stripLoneSurrogates(rawUrl) !== rawUrl) return null;
+  if (/\p{Cc}/u.test(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  if (
+    trimmed.length < 12 ||
+    trimmed.length > 1000 ||
+    /\s/.test(trimmed) ||
+    !/^https:\/\//i.test(trimmed)
+  ) {
+    return null;
+  }
+  const authority = trimmed.slice(8).split(/[/?#\\]/, 1)[0] ?? '';
+  if (!authority || authority.includes('@')) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host.startsWith('.') ||
+      host.endsWith('.') ||
+      host.includes('..') ||
+      !host.includes('.')
+    ) {
+      return null;
+    }
+    const normalized = parsed.toString();
+    if (normalized.length < 12 || normalized.length > 1000) {
+      return null;
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads and parses a JSON Response up to `maxBytes`, cancelling and releasing
+ * the response body whenever the payload is malformed, oversized, or unreadable.
+ */
+async function readBoundedJsonResponse(
+  res: Response,
+  maxBytes: number
+): Promise<unknown> {
+  if (!res || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    releaseResponseBody(res);
+    return null;
+  }
+  try {
+    const rawContentLength = res.headers?.get?.('content-length');
+    if (typeof rawContentLength === 'string') {
+      const trimmedLen = rawContentLength.trim();
+      if (/^\d+$/.test(trimmedLen)) {
+        const declaredBytes = Number(trimmedLen);
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+          releaseResponseBody(res);
+          return null;
+        }
+      }
+    }
+  } catch {
+    // Ignore throwing headers getters; fall through to bounded body read.
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  try {
+    const body = res.body as
+      | { getReader?: () => ReadableStreamDefaultReader<Uint8Array> }
+      | null
+      | undefined;
+    if (body && typeof body.getReader === 'function') {
+      reader = body.getReader();
+    }
+  } catch {
+    releaseResponseBody(res);
+    return null;
+  }
+
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const step = await reader.read();
+        if (step.done) break;
+        const rawChunk: unknown = step.value;
+        let bytes: Uint8Array;
+        if (rawChunk instanceof Uint8Array) {
+          bytes = rawChunk;
+        } else if (ArrayBuffer.isView(rawChunk)) {
+          bytes = new Uint8Array(
+            rawChunk.buffer,
+            rawChunk.byteOffset,
+            rawChunk.byteLength
+          );
+        } else {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore reader cancel errors.
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore lock release errors.
+          }
+          releaseResponseBody(res);
+          return null;
+        }
+        totalBytes += bytes.byteLength;
+        if (totalBytes > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore reader cancel errors.
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore lock release errors.
+          }
+          releaseResponseBody(res);
+          return null;
+        }
+        if (bytes.byteLength > 0) {
+          chunks.push(bytes);
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock release errors after EOF.
+      }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const text = new TextDecoder('utf-8').decode(merged);
+      if (!text.trim()) {
+        releaseResponseBody(res);
+        return null;
+      }
+      return JSON.parse(text) as unknown;
+    } catch {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore reader cancel errors.
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock release errors.
+      }
+      releaseResponseBody(res);
+      return null;
+    }
+  }
+
+  try {
+    if (typeof res.text === 'function') {
+      const text = await res.text();
+      if (typeof text !== 'string' || !text.trim()) {
+        releaseResponseBody(res);
+        return null;
+      }
+      if (
+        text.length > maxBytes ||
+        new TextEncoder().encode(text).byteLength > maxBytes
+      ) {
+        releaseResponseBody(res);
+        return null;
+      }
+      return JSON.parse(text) as unknown;
+    }
+    if (typeof res.json === 'function') {
+      return (await res.json()) as unknown;
+    }
+  } catch {
+    releaseResponseBody(res);
+    return null;
+  }
+
+  releaseResponseBody(res);
+  return null;
 }
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -1929,13 +2125,25 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         safeGetOwn(message, 'quotedPriceVnd')
       );
 
-      (async () => {
+      void (async () => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 8_000);
         try {
           const settings = await getSettings();
           const apiBaseUrl = normalizeAllowedApiBaseUrl(settings.apiBaseUrl);
+          if (!apiBaseUrl) {
+            reply({ ok: false, status: 400, error: 'Invalid API base URL' });
+            return;
+          }
           const endpoint = `${apiBaseUrl}/api/v1/rate/merchants/${encodeURIComponent(merchantId)}/bait-report`;
+          if (!isSafeHttpOrHttpsUrl(endpoint)) {
+            reply({
+              ok: false,
+              status: 400,
+              error: 'Invalid API endpoint URL',
+            });
+            return;
+          }
           const payload: Record<string, unknown> = {
             action,
             productId,
@@ -1964,20 +2172,18 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             body: JSON.stringify(payload),
             signal: controller.signal,
           });
-          let parsed: Record<string, unknown> | null = null;
-          try {
-            const rawJson: unknown = await res.json();
-            parsed = isPlainRecord(rawJson) ? rawJson : null;
-          } catch {
-            releaseResponseBody(res);
-          }
+          const rawJson = await readBoundedJsonResponse(
+            res,
+            MAX_SUBMIT_RESPONSE_BYTES
+          );
+          const parsed = isPlainRecord(rawJson) ? rawJson : null;
           const code =
             parsed && typeof safeGetOwn(parsed, 'code') === 'string'
               ? String(safeGetOwn(parsed, 'code'))
               : '';
           reply({
-            ok: res.ok,
-            status: res.status,
+            ok: res.ok === true,
+            status: safeHttpStatus(res.status) ?? 0,
             code,
             data: parsed ? (safeGetOwn(parsed, 'data') ?? null) : null,
           });
@@ -2010,18 +2216,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         reply({ ok: false, status: 400, error: 'Invalid masterProductId' });
         return false;
       }
-      if (
-        typeof rawUrl !== 'string' ||
-        rawUrl.trim().length < 12 ||
-        rawUrl.trim().length > 1000 ||
-        !rawUrl.trim().startsWith('https://')
-      ) {
+      const targetUrl = parseSafeSocialReviewUrl(rawUrl);
+      if (!targetUrl) {
         reply({ ok: false, status: 400, error: 'Invalid social review URL' });
         return false;
       }
 
       const masterId = rawMasterId.trim();
-      const targetUrl = rawUrl.trim();
       void (async () => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 8000);
@@ -2033,6 +2234,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             return;
           }
           const endpoint = `${apiBaseUrl}/api/v1/rate/products/${encodeURIComponent(masterId)}/social-link`;
+          if (!isSafeHttpOrHttpsUrl(endpoint)) {
+            reply({
+              ok: false,
+              status: 400,
+              error: 'Invalid API endpoint URL',
+            });
+            return;
+          }
           const res = await fetch(endpoint, {
             method: 'POST',
             credentials: 'include',
@@ -2044,20 +2253,18 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             body: JSON.stringify({ url: targetUrl }),
             signal: controller.signal,
           });
-          let parsed: Record<string, unknown> | null = null;
-          try {
-            const rawJson: unknown = await res.json();
-            parsed = isPlainRecord(rawJson) ? rawJson : null;
-          } catch {
-            releaseResponseBody(res);
-          }
+          const rawJson = await readBoundedJsonResponse(
+            res,
+            MAX_SUBMIT_RESPONSE_BYTES
+          );
+          const parsed = isPlainRecord(rawJson) ? rawJson : null;
           const code =
             parsed && typeof safeGetOwn(parsed, 'code') === 'string'
               ? String(safeGetOwn(parsed, 'code'))
               : '';
           reply({
-            ok: res.ok,
-            status: res.status,
+            ok: res.ok === true,
+            status: safeHttpStatus(res.status) ?? 0,
             code,
             data: parsed ? (safeGetOwn(parsed, 'data') ?? null) : null,
           });
