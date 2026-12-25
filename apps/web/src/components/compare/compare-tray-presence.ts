@@ -1,6 +1,10 @@
 'use client';
 
-import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
+import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  getMasterProductCategorySlug,
+  type CanonicalCategorySlug,
+} from '@/lib/master-category-slug';
 import {
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
@@ -27,46 +31,7 @@ export const MAX_COMPARE_TRAY_JSON_DEPTH = 32;
 export const MAX_COMPARE_TRAY_INSPECTED_ITEMS = 500;
 
 export const CANONICAL_TRAY_CATEGORIES: ReadonlySet<CanonicalCategorySlug> =
-  new Set([
-    'smartphones',
-    'tablets',
-    'laptops',
-    'smartwatches',
-    'earbuds',
-    'tvs',
-    'air-conditioners',
-    'refrigerators',
-    'washing-machines',
-    'air-purifiers',
-    'bank-savings',
-    'internet-telecom',
-    'supplements',
-    'cosmetics',
-    'mother-baby',
-    'restaurants',
-    'cafes',
-    'hotels',
-    'homestays',
-    'dental-clinics',
-    'gyms-fitness',
-    'spas-aesthetics',
-    'english-centers',
-    'credit-cards',
-    'monitors',
-    'cameras',
-    'vps-hosting',
-    'real-estate-projects',
-    'real-estate-developers',
-    'real-estate-contractors',
-    'property-management',
-    'chains',
-    'banks',
-    'bank-branches',
-    'hosting-providers',
-    'telecom-providers',
-    'hospitals-clinics',
-    'schools',
-  ]);
+  new Set<CanonicalCategorySlug>(ALL_CANONICAL_CATEGORY_SLUGS);
 
 export function isCanonicalTrayCategory(
   value: unknown
@@ -155,7 +120,9 @@ export function parseTrayPresenceCategoryFromPath(
 }
 
 function resolvePresenceEntryCategory(
-  entry: Record<string, unknown>
+  entry: Record<string, unknown>,
+  safeSlug: string,
+  safeName: string
 ): CanonicalCategorySlug {
   const rawCategorySlug = readOwnProp(entry, 'categorySlug');
   const explicitSlug =
@@ -170,7 +137,10 @@ function resolvePresenceEntryCategory(
   }
   return (
     parseTrayPresenceCategoryFromPath(readOwnProp(entry, 'categoryPath')) ??
-    'smartphones'
+    getMasterProductCategorySlug({
+      slug: safeSlug,
+      name: safeName,
+    })
   );
 }
 
@@ -340,10 +310,11 @@ export function parseCompareTrayPresenceEntries(
     const name = sanitizeTrayPresenceName(readOwnProp(entry, 'name'));
     if (!name) continue;
     // Enforce the same single-category normalization invariant as
-    // `normalizeCompareTrayItems()` in `compare-tray.ts` (DOS/Rate#4907):
-    // discard entries outside the first valid category before building the
-    // slug index and applying the 4-item limit.
-    const itemCategory = resolvePresenceEntryCategory(entry);
+    // `normalizeCompareTrayItems()` in `compare-tray.ts` (DOS/Rate#4907,
+    // DOS/Rate#4922): infer legacy uncategorized entries via shared
+    // `getMasterProductCategorySlug()` and discard entries outside the first
+    // valid category before building the slug index and applying the 4-item cap.
+    const itemCategory = resolvePresenceEntryCategory(entry, slug, name);
     if (!primaryCategory) {
       primaryCategory = itemCategory;
     } else if (itemCategory !== primaryCategory) {

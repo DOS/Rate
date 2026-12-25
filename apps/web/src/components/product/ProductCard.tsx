@@ -8,14 +8,14 @@ import { saleStateLabelKey, type SaleState } from '@/lib/sale-state';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import RadarBadge from '@/components/radar/RadarBadge';
-import type { RadarSignal } from '@/lib/deal-radar';
+import type { RadarSignal } from '@/lib/deal-radar-format';
 import {
   MAX_VALID_VND_PRICE,
   isOrganizationCategorySlug,
-  isPlaceCategorySlug,
   isServiceCategorySlug,
-  resolveListingPriceCurrency,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/category-entity-slugs';
+import { isPlaceCategorySlug } from '@/lib/place-category-slugs';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
 import {
   formatListingPrice,
   formatPriceVnd,

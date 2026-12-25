@@ -1,8 +1,11 @@
 import type { EntityType } from '@repo/shared-data';
-import { EMPTY_RADAR_SIGNAL, type RadarSignal } from '@/lib/deal-radar-format';
+import {
+  EMPTY_RADAR_SIGNAL,
+  compactRadarSignalForClient,
+  type RadarSignal,
+} from '@/lib/deal-radar-format';
 import type { SaleState } from '@/lib/sale-state';
 import type { ProductCardProps } from '@/components/product/ProductCard';
-import { compactRadarSignalForClient } from '@/components/product/compact-client-props';
 
 /**
  * Slim per-card RSC wire shape passed from `smartphones/page.tsx` into

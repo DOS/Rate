@@ -1,9 +1,5 @@
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
-import {
-  EMPTY_RADAR_SIGNAL,
-  normalizeRadarVerdict,
-  type RadarSignal,
-} from '@/lib/deal-radar-format';
+export { compactRadarSignalForClient } from '@/lib/deal-radar-format';
 import type { OmnibusReferenceOfferInput } from '@/lib/omnibus-price-audit';
 import type { OfferAvailability } from '@/lib/product-market-stats';
 import type { StoredProductPointRow } from '@/lib/product-points-display';
@@ -173,50 +169,6 @@ function normalizeOfferAvailability(
 const NO_REVIEW_RISK_EVIDENCE_SENTINEL: Readonly<Record<string, number>> = {
   total_reviews: 0,
 };
-
-/**
- * Strips server-only Deal Radar fields before crossing the RSC boundary into
- * Product Detail Client Components (DOS/Rate#3740).
- *
- * Client widgets (`RadarBadge`, `ProductShareAuditButton`, `PriceHistorySection`,
- * `ProductOffersExplorer`, `ProductValueCalculator`) only read the flat verdict
- * and percentage fields plus `genuineDeal.verdict`, `genuineDeal.merchantName`,
- * and `genuineDeal.platform`. Omitting `fakeSaleTrap`, `priceSpread`, and the
- * rest of `genuineDeal` saves ~2.5 KB of serialized RSC flight JSON per signal.
- */
-export function compactRadarSignalForClient(
-  signal: RadarSignal | null | undefined
-): RadarSignal {
-  if (!isPlainOrDelegatedRecord(signal)) return EMPTY_RADAR_SIGNAL;
-
-  const verdict = normalizeRadarVerdict(ownProp(signal, 'verdict'));
-  const rawCurrency = ownProp(signal, 'currency');
-  const currency =
-    rawCurrency === 'VND' || rawCurrency === 'PCT' ? rawCurrency : undefined;
-  const rawGenuine = ownProp(signal, 'genuineDeal');
-  let compactGenuine: RadarSignal['genuineDeal'] = null;
-  if (isPlainOrDelegatedRecord(rawGenuine)) {
-    const dealVerdict = ownProp(rawGenuine, 'verdict');
-    const merchantName = ownProp(rawGenuine, 'merchantName');
-    const platform = ownProp(rawGenuine, 'platform');
-    compactGenuine = {
-      verdict: typeof dealVerdict === 'string' ? dealVerdict : '',
-      merchantName: typeof merchantName === 'string' ? merchantName : '',
-      platform: typeof platform === 'string' ? platform : '',
-    } as unknown as RadarSignal['genuineDeal'];
-  }
-
-  return {
-    verdict,
-    ...(currency !== undefined ? { currency } : {}),
-    savingsPct: finiteNumberOrZero(ownProp(signal, 'savingsPct')),
-    fakeMarkupPct: finiteNumberOrZero(ownProp(signal, 'fakeMarkupPct')),
-    spreadPct: finiteNumberOrZero(ownProp(signal, 'spreadPct')),
-    genuineDeal: compactGenuine,
-    fakeSaleTrap: null,
-    priceSpread: null,
-  };
-}
 
 /**
  * Strips database-only columns (`master_id`, `first_seen`) from stored product
