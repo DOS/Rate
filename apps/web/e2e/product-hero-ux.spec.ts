@@ -39,8 +39,9 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   await expect(colorLinks.nth(0)).toHaveText('Titan Tự Nhiên');
   await expect(colorLinks.nth(1)).toHaveText('Titan Đen');
 
-  // Sidebar scorebox always renders the expert row with 5 muted empty stars
-  // when no expert score exists (DOS/Rate#4832) and omits removed criteria bars.
+  // Sidebar scorebox always renders the expert row with muted icon + muted label + 5 muted empty stars
+  // when no expert score exists (DOS/Rate#4832, #4857), flat rows with aligned star columns,
+  // at most 1 InfoTip, zero Badge pills, and omits removed criteria bars.
   const scorebox = page.getByTestId('pdv-sidebar-score');
   await expect(scorebox).toBeVisible();
   const expertRow = scorebox.locator('.rate-pdv-score-grid-row.is-expert');
@@ -48,6 +49,36 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   await expect(
     expertRow.locator('.rate-pdv-role-ico.is-expert.is-muted')
   ).toHaveCount(1);
+  await expect(
+    expertRow.locator('.rate-pdv-score-role.is-expert.is-muted')
+  ).toHaveCount(1);
+  await expect(scorebox.locator('.rate-infotip')).toHaveCount(1);
+  await expect(scorebox.locator('[data-slot="badge"]')).toHaveCount(0);
+  const scoreLayout = await scorebox.evaluate((box) => {
+    const userStars = box.querySelector('[data-testid="pdv-user-score"]');
+    const expertStars = box.querySelector('[data-testid="pdv-expert-score"]');
+    const expRow = box.querySelector('.rate-pdv-score-grid-row.is-expert');
+    const writeCta = box.querySelector('a[href="#jreviews-section"]');
+    const watchCta = box.querySelector('button[aria-controls]');
+    const expStyle = expRow ? getComputedStyle(expRow) : null;
+    return {
+      userStarsLeft: userStars?.getBoundingClientRect().left ?? -1,
+      expertStarsLeft: expertStars?.getBoundingClientRect().left ?? -1,
+      expertRowBg: expStyle?.backgroundColor ?? '',
+      expertRowRadius: expStyle?.borderRadius ?? '',
+      writeCtaWidth: writeCta?.getBoundingClientRect().width ?? 0,
+      watchCtaWidth: watchCta?.getBoundingClientRect().width ?? 0,
+    };
+  });
+  expect(
+    Math.abs(scoreLayout.userStarsLeft - scoreLayout.expertStarsLeft)
+  ).toBeLessThanOrEqual(1);
+  expect(scoreLayout.expertRowBg).toBe('rgba(0, 0, 0, 0)');
+  expect(scoreLayout.expertRowRadius).toBe('0px');
+  expect(scoreLayout.writeCtaWidth).toBeGreaterThan(200);
+  expect(
+    Math.abs(scoreLayout.writeCtaWidth - scoreLayout.watchCtaWidth)
+  ).toBeLessThanOrEqual(1);
   const expertScore = scorebox.getByTestId('pdv-expert-score');
   await expect(expertScore).toBeVisible();
   await expect(expertScore).toHaveClass(/\bis-empty\b/);

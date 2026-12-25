@@ -663,8 +663,23 @@ async function main() {
     if (req === '@/components/watchlist/PriceWatchButton') {
       return {
         __esModule: true,
-        default: () =>
-          React.createElement('button', { type: 'button' }, 'Watch'),
+        default: ({
+          className,
+          variant,
+        }: {
+          className?: string;
+          variant?: string;
+        }) =>
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              className,
+              'data-testid': 'mock-price-watch-btn',
+              'data-variant': variant ?? 'outline-primary',
+            },
+            'Watch'
+          ),
       };
     }
     if (req === '@/components/compare/CompareQuickToggle') {
@@ -1072,6 +1087,46 @@ async function main() {
         `${locale}: retail product hero must render the Watchlist toggle`
       );
 
+      // DOS/Rate#4857: sidebar scorebox keeps at most 1 InfoTip, zero Badge pills,
+      // and equal full-width neutral outline PriceWatchButton matching Write Review CTA.
+      const richScoreStart = richHtml.indexOf(
+        'data-testid="pdv-sidebar-score"'
+      );
+      const richScoreEnd = richHtml.indexOf(
+        'data-testid="pdv-sidebar-contact"',
+        richScoreStart
+      );
+      assert.ok(
+        richScoreStart > -1 && richScoreEnd > richScoreStart,
+        `${locale}: rich PDV must render pdv-sidebar-score before pdv-sidebar-contact`
+      );
+      const richScoreSlice = richHtml.slice(richScoreStart, richScoreEnd);
+      assert.equal(
+        (richScoreSlice.match(/data-infotip-popover="true"/g) ?? []).length,
+        1,
+        `${locale}: pdv-sidebar-score must render strictly 1 InfoTip`
+      );
+      assert.equal(
+        richScoreSlice.includes('data-testid="pdv-bayesian-info"'),
+        true,
+        `${locale}: pdv-sidebar-score must retain pdv-bayesian-info InfoTip`
+      );
+      assert.equal(
+        richScoreSlice.includes('data-slot="badge"'),
+        false,
+        `${locale}: pdv-sidebar-score must not render noisy Badge pills`
+      );
+      const mockPriceWatchTag = findOpeningTagSlice(
+        richScoreSlice,
+        'button',
+        'data-testid="mock-price-watch-btn"'
+      );
+      assert.ok(
+        mockPriceWatchTag?.includes('data-variant="outline"') &&
+          mockPriceWatchTag.includes('class="w-full"'),
+        `${locale}: sidebar PriceWatchButton must pass neutral variant="outline" and className="w-full"`
+      );
+
       // Zero legacy Bootstrap classes in rendered HTML.
       for (const cls of extractHtmlClasses(richHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} rendered PDV class`);
@@ -1133,6 +1188,13 @@ async function main() {
         sidebarScoreSlice.includes('rate-pdv-role-ico is-user is-muted') &&
           sidebarScoreSlice.includes('rate-pdv-role-ico is-expert is-muted'),
         `${locale}: unrated PDV sidebar must render muted user and expert role icons`
+      );
+      assert.ok(
+        sidebarScoreSlice.includes('rate-pdv-score-role is-user is-muted') &&
+          sidebarScoreSlice.includes(
+            'rate-pdv-score-role rate-pdv-score-label is-expert is-muted'
+          ),
+        `${locale}: unrated PDV sidebar must render muted user and expert role labels`
       );
       assert.equal(
         (sidebarScoreSlice.match(/class="rate-stars-track"/g) ?? []).length,
@@ -1360,10 +1422,28 @@ async function main() {
             currentMinPrice: 28_990_000,
             currency: 'VND',
             size: 'sm',
+            variant: 'outline',
+            className: 'w-full',
             defaultOpen: true,
           })
         )
       )
+    );
+
+    assert.ok(
+      combinedHtml.includes('class="relative block w-full"'),
+      `${locale}: full-width PriceWatchButton must render block w-full container`
+    );
+    const watchTriggerTag = findOpeningTagSlice(
+      combinedHtml,
+      'button',
+      'aria-controls="'
+    );
+    assert.ok(
+      watchTriggerTag?.includes('w-full') &&
+        watchTriggerTag.includes('border-border-strong') &&
+        !watchTriggerTag.includes('border-ink-primary'),
+      `${locale}: outline full-width PriceWatchButton must apply neutral border-border-strong and w-full without red border-ink-primary`
     );
 
     const ids = [...combinedHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]!);

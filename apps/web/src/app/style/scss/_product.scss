@@ -197,25 +197,28 @@
 
 .rate-pdv-score-grid {
   display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  grid-template-columns: minmax(max-content, auto) minmax(0, 1fr);
   align-items: center;
-  gap: 0.5rem 0.625rem;
+  column-gap: 0.75rem;
 }
 
 .rate-pdv-score-grid-row {
   position: relative;
   grid-column: 1 / -1;
   display: grid;
+  grid-template-columns: minmax(max-content, auto) minmax(0, 1fr);
   grid-template-columns: subgrid;
   align-items: center;
-  padding: 0.5rem 0.625rem;
-  background-color: var(--rate-bg-elevated);
-  border: 1px solid var(--rate-border-subtle);
-  border-radius: 8px;
+  padding-block: 0.5rem;
+  border-top: 1px solid var(--rate-border-subtle);
 
-  &.is-expert {
-    background-color: rgba(99, 102, 241, 0.1);
-    border-color: rgba(99, 102, 241, 0.28);
+  &:first-child {
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  &:last-child {
+    padding-bottom: 0;
   }
 
   .rate-stars {
@@ -228,7 +231,7 @@
   align-items: center;
   gap: 0.375rem;
   font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
 
   &.is-user {
@@ -237,6 +240,10 @@
 
   &.is-expert {
     color: var(--rate-ink-expert);
+  }
+
+  &.is-muted {
+    color: var(--rate-fg-muted);
   }
 }
 

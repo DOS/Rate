@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 
 // The scoreboard has no "fake reviews filtered" eyebrow any more; the note is
-// an info (i) button beside the buyer score that opens on hover, keyboard
-// focus and tap (DOS/Rate#1946).
+// a single unified info (i) button on the compact meta line that opens on hover,
+// keyboard focus and tap (DOS/Rate#1946, #4857).
 const PRODUCT = '/smartphones/iphone-16-pro-max-256gb';
 const NOTE = /^Điểm số đã lọc đánh giá ảo/;
 
@@ -14,8 +14,9 @@ test('the scoreboard shows no eyebrow and explains the score on hover and focus'
 
   const board = page.getByTestId('pdv-sidebar-score');
   await expect(board.locator('.rate-eyebrow')).toHaveCount(0);
+  await expect(board.locator('.rate-infotip')).toHaveCount(1);
 
-  const info = page.getByTestId('pdv-score-filter-info');
+  const info = page.getByTestId('pdv-bayesian-info');
   const button = info.getByRole('button', { name: 'Về điểm số này' });
   const bubble = info.getByRole('tooltip');
   await expect(button).toHaveAccessibleDescription(NOTE);
@@ -24,6 +25,7 @@ test('the scoreboard shows no eyebrow and explains the score on hover and focus'
   await button.hover();
   await expect(bubble).toBeVisible();
   await expect(bubble).toHaveText(NOTE);
+  await expect(bubble).toContainText('thang 5 sao');
   // Escape hides a hover-only bubble too (WCAG 1.4.13), until the pointer
   // leaves and comes back.
   await page.keyboard.press('Escape');
@@ -54,7 +56,7 @@ test('a tap on a phone pins the score note open until the next tap', async ({
   const page = await context.newPage();
   expect((await page.goto(PRODUCT))?.status()).toBe(200);
 
-  const info = page.getByTestId('pdv-score-filter-info');
+  const info = page.getByTestId('pdv-bayesian-info');
   const bubble = info.getByRole('tooltip');
   await info.getByRole('button').tap();
   await expect(bubble).toBeVisible();

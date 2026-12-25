@@ -458,6 +458,8 @@ interface PriceWatchButtonProps {
   currency?: 'VND' | 'PCT';
   priceUnit?: string | null;
   size?: 'sm' | 'md';
+  variant?: 'outline-primary' | 'outline';
+  className?: string;
   /** SSR/unit-test fixture override to render the disclosure open (#1693). */
   defaultOpen?: boolean;
 }
@@ -472,6 +474,8 @@ export default function PriceWatchButton({
   currency,
   priceUnit,
   size = 'md',
+  variant = 'outline-primary',
+  className,
   defaultOpen = false,
 }: PriceWatchButtonProps) {
   const t = useTranslations('watchlist');
@@ -592,13 +596,27 @@ export default function PriceWatchButton({
     );
   };
 
+  const safeUnwatchedVariant =
+    variant === 'outline' ? 'outline' : 'outline-primary';
+  const safeClassName =
+    typeof className === 'string'
+      ? sanitizePriceWatchText(className, 256) || undefined
+      : undefined;
+  const isFullWidth = Boolean(
+    safeClassName && /\bw-full\b/.test(safeClassName)
+  );
+  const wrapperClassName = safeClassName
+    ? `relative ${isFullWidth ? 'block' : 'inline-block'} ${safeClassName}`
+    : 'relative inline-block';
+
   return (
-    <div ref={containerRef} className="relative inline-block">
+    <div ref={containerRef} className={wrapperClassName}>
       <Button
         ref={triggerBtnRef}
         type="button"
-        variant={watchedItem ? 'success' : 'outline-primary'}
+        variant={watchedItem ? 'success' : safeUnwatchedVariant}
         size={size === 'sm' ? 'sm' : 'default'}
+        className={isFullWidth ? 'w-full' : undefined}
         aria-expanded={showEditor}
         aria-controls={editorId}
         onPointerEnter={preloadPriceWatchPopover}

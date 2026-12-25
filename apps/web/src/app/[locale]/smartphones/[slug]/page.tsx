@@ -1944,12 +1944,24 @@ export async function ProductDetailView({
     singleVariantLabel ||
     productColors.length > 0
   );
-  const confidenceBadgeVariant =
+  const confidenceDotClass =
     bayesianSummary.confidenceTier === 'high'
-      ? 'success'
+      ? 'bg-status-good-fg'
       : bayesianSummary.confidenceTier === 'medium'
-        ? 'secondary'
-        : 'warning';
+        ? 'bg-fg-muted'
+        : 'bg-status-warn-fg';
+  const sidebarScoreInfoText = `${t('scoreFilterInfo')} ${t(
+    isAutomatedBenchmarkOnly ? 'automatedBenchmarkInfo' : 'expertScoreInfo'
+  )} ${
+    bayesianSummary.effectiveWeightSum > 0
+      ? t('bayesianConfidenceInfoWithPct', {
+          pct: formatPercent(
+            Math.round(bayesianSummary.confidenceRatio * 100),
+            locale
+          ),
+        })
+      : t('bayesianConfidenceInfo')
+  }`;
   const expertReviewCount =
     externalExpertCitations.length > 0 ? externalExpertCitations.length : null;
   const rawProductDescription = (product as { description?: unknown })
@@ -3717,23 +3729,21 @@ export async function ProductDetailView({
               className="flex min-w-0 max-w-full flex-col gap-[16px] self-start"
               data-testid="pdv-sidebar"
             >
-              {/* Card 1: Pixel-Aligned Scorebox */}
+              {/* Card 1: Minimalist Aligned Scorebox (DOS/Rate#4857) */}
               <div
-                className="rate-sb-card flex flex-col gap-[10px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
+                className="rate-sb-card flex flex-col gap-[12px] rounded-[12px] border border-solid border-border-subtle bg-surface p-[14px]"
                 data-testid="pdv-sidebar-score"
               >
                 <div className="rate-pdv-score-grid">
                   <div className="rate-pdv-score-grid-row">
-                    <span className="rate-pdv-score-role is-user">
+                    <span
+                      className={`rate-pdv-score-role is-user${hasSidebarUserScore ? '' : ' is-muted'}`}
+                      title={t('scoreFilterInfo')}
+                    >
                       {hasSidebarUserScore
                         ? userRoleIcon
                         : renderRoleIcon('user', true)}
                       {t('sidebarUserRoleLabel')}
-                      <InfoTip
-                        label={t('scoreFilterInfoLabel')}
-                        text={t('scoreFilterInfo')}
-                        testId="pdv-score-filter-info"
-                      />
                     </span>
                     <StarRating
                       value={displayUserRating}
@@ -3752,24 +3762,18 @@ export async function ProductDetailView({
                     />
                   </div>
                   <div className="rate-pdv-score-grid-row is-expert">
-                    <span className="rate-pdv-score-role rate-pdv-score-label is-expert">
+                    <span
+                      className={`rate-pdv-score-role rate-pdv-score-label is-expert${hasSidebarExpertScore ? '' : ' is-muted'}`}
+                      title={t(
+                        isAutomatedBenchmarkOnly
+                          ? 'automatedBenchmarkInfo'
+                          : 'expertScoreInfo'
+                      )}
+                    >
                       {hasSidebarExpertScore
                         ? expertRoleIcon
                         : renderRoleIcon('expert', true)}
                       {sidebarExpertRoleLabel}
-                      <InfoTip
-                        label={t(
-                          isAutomatedBenchmarkOnly
-                            ? 'automatedBenchmarkInfoLabel'
-                            : 'expertScoreInfoLabel'
-                        )}
-                        text={t(
-                          isAutomatedBenchmarkOnly
-                            ? 'automatedBenchmarkInfo'
-                            : 'expertScoreInfo'
-                        )}
-                        testId="pdv-expert-score-info"
-                      />
                     </span>
                     <StarRating
                       value={sidebarExpertStars5}
@@ -3792,29 +3796,16 @@ export async function ProductDetailView({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-[6px] text-[12px] text-fg-secondary">
-                  <span>
-                    {t('authenticReviewsBadge', { count: authenticCount })}
-                    {ignoredCount > 0 && (
-                      <>
-                        {' · '}
-                        {hasUnloadedReviews
-                          ? t('sidebarFilteredSpamLoadedShort', {
-                              count: ignoredCount,
-                              loaded: reviews.length,
-                            })
-                          : t('sidebarFilteredSpamShort', {
-                              count: ignoredCount,
-                            })}
-                      </>
-                    )}
-                  </span>
-                  <span
-                    data-testid="pdv-bayesian-confidence"
-                    className="inline-flex items-center gap-[4px]"
-                  >
-                    <Badge
-                      variant={confidenceBadgeVariant}
+                <div
+                  data-testid="pdv-bayesian-confidence"
+                  className="flex items-center justify-between gap-[6px] border-t border-solid border-border-subtle pt-[10px] text-[12px] leading-[1.35] text-fg-muted"
+                >
+                  <span className="inline-flex min-w-0 flex-wrap items-center gap-x-[6px] gap-y-[2px]">
+                    <span
+                      aria-hidden="true"
+                      className={`h-[6px] w-[6px] shrink-0 rounded-full ${confidenceDotClass}`}
+                    />
+                    <span
                       className={`rate-pdv-tag is-${bayesianSummary.confidenceTier}`}
                       title={
                         bayesianSummary.effectiveWeightSum > 0
@@ -3830,24 +3821,27 @@ export async function ProductDetailView({
                       }
                     >
                       {t(bayesianTierKey(bayesianSummary))}
-                    </Badge>
-                    <InfoTip
-                      label={t('bayesianConfidenceInfoLabel')}
-                      text={
-                        bayesianSummary.effectiveWeightSum > 0
-                          ? t('bayesianConfidenceInfoWithPct', {
-                              pct: formatPercent(
-                                Math.round(
-                                  bayesianSummary.confidenceRatio * 100
-                                ),
-                                locale
-                              ),
+                    </span>
+                    {ignoredCount > 0 && (
+                      <span>
+                        {'· '}
+                        {hasUnloadedReviews
+                          ? t('sidebarFilteredSpamLoadedShort', {
+                              count: ignoredCount,
+                              loaded: reviews.length,
                             })
-                          : t('bayesianConfidenceInfo')
-                      }
-                      testId="pdv-bayesian-info"
-                    />
+                          : t('sidebarFilteredSpamShort', {
+                              count: ignoredCount,
+                            })}
+                      </span>
+                    )}
                   </span>
+                  <InfoTip
+                    label={t('scoreFilterInfoLabel')}
+                    text={sidebarScoreInfoText}
+                    testId="pdv-bayesian-info"
+                    className="shrink-0"
+                  />
                 </div>
 
                 <div className="flex flex-col gap-[8px]">
@@ -3876,6 +3870,8 @@ export async function ProductDetailView({
                         currency={effectiveCurrency}
                         priceUnit={effectivePriceUnit}
                         size="sm"
+                        variant="outline"
+                        className="w-full"
                       />
                     )}
                 </div>
