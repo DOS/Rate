@@ -731,6 +731,23 @@ async function main() {
           React.createElement('div', { 'data-testid': 'compare-tray' }),
       };
     }
+    if (req === '@/lib/rate-api') {
+      const real = origLoad.call(this, req, parent, isMain) as Record<
+        string,
+        unknown
+      >;
+      return {
+        ...real,
+        fetchProductSocialSummaryResult: async () => ({
+          summary: null,
+          degraded: false,
+        }),
+        getPlacePhotosSummaryResult: async () => ({
+          summary: real.EMPTY_PLACE_PHOTOS_SUMMARY,
+          degraded: false,
+        }),
+      };
+    }
     if (req === '@/server/rate/item-route') {
       return {
         getCachedCategorySlugById: async () =>

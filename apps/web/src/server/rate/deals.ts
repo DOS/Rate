@@ -3019,9 +3019,11 @@ const _getCrossPlatformDealRadarByKey = cache(
 );
 
 /**
- * Companion to `getCrossPlatformDealRadar` that surfaces whether the auxiliary
- * `categories` lookup failed (`categoryMapDegraded: true`) so CDN-facing routes
- * can emit `Cache-Control: no-store` and skip Data Cache poisoning (DOS/Rate#4895).
+ * Companion to `getCrossPlatformDealRadar` that surfaces whether auxiliary
+ * lookups failed (`categoryMapDegraded: true` for `categories`,
+ * `itemLinksDegraded: true` for item links, and combined `degraded: true`) so
+ * CDN-facing routes can emit `Cache-Control: no-store` and skip Data Cache
+ * poisoning (DOS/Rate#4895, DOS/Rate#4908).
  */
 export function getCrossPlatformDealRadarWithStatus(
   options?: {

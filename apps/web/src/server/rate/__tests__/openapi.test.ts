@@ -3115,6 +3115,12 @@ async function main() {
   // newly added public cached route or changed Cache-Control header fails CI.
   const webSrcDir = fileURLToPath(new URL('../../..', import.meta.url));
   const PUBLIC_CDN_CACHE_RE = /public,\s*(?:s-maxage=|max-age=)/;
+  const DEGRADED_NO_STORE_RE =
+    /'[^'\n]*\bno-store\b[^'\n]*'|"[^"\n]*\bno-store\b[^"\n]*"|`[^`\n]*\bno-store\b[^`\n]*`|\b[A-Z0-9_]*NO_STORE[A-Z0-9_]*\b/;
+  assert.match("'no-store'", DEGRADED_NO_STORE_RE);
+  assert.match('"no-store"', DEGRADED_NO_STORE_RE);
+  assert.match('headers: NO_STORE_HEADERS', DEGRADED_NO_STORE_RE);
+  assert.doesNotMatch('// no-store comment only', DEGRADED_NO_STORE_RE);
   const resolveSingleHopImportFiles = (source: string): string[] => {
     const resolved: string[] = [];
     for (const match of source.matchAll(
@@ -3201,9 +3207,9 @@ async function main() {
       `Live route source for GET ${apiPath} must still emit "${contract.healthyCacheControl}"`
     );
     if (contract.degraded200NoStore) {
-      assert.ok(
-        routeSource.includes('no-store') ||
-          combinedSource.includes("'no-store'"),
+      assert.match(
+        combinedSource,
+        DEGRADED_NO_STORE_RE,
         `Live route source for GET ${apiPath} must implement degraded Cache-Control: no-store`
       );
     }
@@ -3293,6 +3299,37 @@ async function main() {
     }
   }
 
+  // DOS/Rate#4924: /api/v1/rate/og and /api/v1/rate/deals 200 Cache-Control
+  // degradedReason docs stay aligned with #4908 degraded no-store triggers.
+  const og200CacheDesc =
+    spec.paths['/api/v1/rate/og']?.get?.responses['200']?.headers?.[
+      'Cache-Control'
+    ]?.description ?? '';
+  assert.match(
+    og200CacheDesc,
+    /`type=deals`/,
+    'GET /api/v1/rate/og 200 Cache-Control degradedReason must cover type=deals'
+  );
+  assert.match(
+    og200CacheDesc,
+    /item-link/i,
+    'GET /api/v1/rate/og 200 Cache-Control degradedReason must cover type=deals item-link degradation'
+  );
+  const deals200CacheDesc =
+    spec.paths['/api/v1/rate/deals']?.get?.responses['200']?.headers?.[
+      'Cache-Control'
+    ]?.description ?? '';
+  assert.match(
+    deals200CacheDesc,
+    /category map/i,
+    'GET /api/v1/rate/deals 200 Cache-Control degradedReason must cover category map degradation'
+  );
+  assert.match(
+    deals200CacheDesc,
+    /item-link/i,
+    'GET /api/v1/rate/deals 200 Cache-Control degradedReason must cover item-link degradation'
+  );
+
   // Verify /api/v1/rate/markdown 429 does not fabricate code: RATE_LIMIT_EXCEEDED
   // (live route calls jsonApiError(429, ...) without a code field).
   assert.doesNotMatch(
@@ -3303,7 +3340,7 @@ async function main() {
   );
 
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924)`
   );
 }
 

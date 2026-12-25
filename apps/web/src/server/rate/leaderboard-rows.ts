@@ -6,6 +6,11 @@ import {
   getCachedMasterProducts,
   getRateClient,
 } from '@/server/rate';
+import { RateDataUnavailableError } from '@/lib/rate-api';
+import {
+  isMissingSchemaTableError,
+  isRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { RATE_CACHE_TAGS, withRateDataCache } from '@/server/rate/cache-tags';
 import { getItemCatalogPageWithStatus } from '@/server/rate/item-directory';
 import { withLeaderboardRow } from '@/lib/hero-products';
@@ -610,7 +615,13 @@ export async function getLeaderboardFilteredCountsWithStatus(
       counts: sanitizeCountsRecord(raw),
       degraded: false,
     };
-  } catch {
+  } catch (err) {
+    if (isMissingSchemaTableError(err)) {
+      return {
+        counts: {},
+        degraded: false,
+      };
+    }
     return {
       counts: {},
       degraded: true,
@@ -745,23 +756,116 @@ type ViewCountsRpcClient = {
   ) => PromiseLike<{ data?: unknown; error?: unknown }>;
 };
 
+const MISSING_VIEW_COUNTS_RPC_CODES = new Set([
+  '42883',
+  'PGRST202',
+  'PGRST205',
+  '42P01',
+  '404',
+]);
+
+class MissingCategoryViewCountsRpcError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MissingCategoryViewCountsRpcError';
+  }
+}
+
+function readSafeErrorOwnProp(error: unknown, key: string): unknown {
+  if (!error || typeof error !== 'object') return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(error, key)
+      ? (error as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readSafeErrorMessage(error: unknown): string {
+  if (typeof error === 'string') return error;
+  try {
+    if (error instanceof Error && typeof error.message === 'string') {
+      return error.message;
+    }
+  } catch {
+    return '';
+  }
+  const ownMsg = readSafeErrorOwnProp(error, 'message');
+  if (typeof ownMsg === 'string') return ownMsg;
+  return '';
+}
+
+function isMissingViewCountsRpcError(error: unknown): boolean {
+  try {
+    if (error instanceof MissingCategoryViewCountsRpcError) return true;
+  } catch {
+    return false;
+  }
+  if (!error || typeof error !== 'object') return false;
+  if (
+    readSafeErrorOwnProp(error, 'name') === 'MissingCategoryViewCountsRpcError'
+  ) {
+    return true;
+  }
+  // An explicit RateDataUnavailableError was already classified as a runtime
+  // outage (stripping its original Postgres/PostgREST code and HTTP status);
+  // never reclassify it as missing schema via substring heuristics.
+  if (isRateDataUnavailableError(error)) {
+    return false;
+  }
+  const rawCode = readSafeErrorOwnProp(error, 'code');
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  if (code) {
+    return MISSING_VIEW_COUNTS_RPC_CODES.has(code);
+  }
+  if (isMissingSchemaTableError(error)) {
+    return true;
+  }
+  const rawStatus = readSafeErrorOwnProp(error, 'status');
+  const status = typeof rawStatus === 'number' ? rawStatus : 0;
+  if (status === 404) return true;
+  if (status >= 500) return false;
+  const message = readSafeErrorMessage(error).toLowerCase();
+  return (
+    message.includes('could not find the function') ||
+    (message.includes('function') && message.includes('does not exist'))
+  );
+}
+
 async function fetchLeaderboardCategoryViewCountsStrict(
   days: number,
   limit: number,
   client: ViewCountsRpcClient | null | undefined
 ): Promise<Record<string, number>> {
   if (!client || typeof client.rpc !== 'function') {
-    throw new Error('rate client rpc unavailable');
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: 'rate client rpc unavailable',
+    });
   }
   const result = await client.rpc('get_most_viewed_categories', {
     p_days: days,
     p_limit: limit,
   });
-  if (!result || result.error || !safeIsArray(result.data)) {
-    throw new Error('get_most_viewed_categories rpc failed');
+  const rpcError = readSafeErrorOwnProp(result, 'error');
+  if (rpcError) {
+    const errMsg =
+      readSafeErrorMessage(rpcError) || 'get_most_viewed_categories rpc failed';
+    if (isMissingViewCountsRpcError(rpcError)) {
+      throw new MissingCategoryViewCountsRpcError(errMsg);
+    }
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: errMsg,
+    });
+  }
+  const rpcData = readSafeErrorOwnProp(result, 'data');
+  if (!result || !safeIsArray(rpcData)) {
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: 'get_most_viewed_categories returned malformed data',
+    });
   }
   const counts: Record<string, number> = {};
-  for (const row of denseArrayElements(result.data, limit)) {
+  for (const row of denseArrayElements(rpcData, limit)) {
     if (!isPlainRecord(row)) continue;
     const rawSlug = safeGetOwn(row, 'category_slug') ?? safeGetOwn(row, 'slug');
     const slug = parseLeaderboardCategory(
@@ -813,16 +917,22 @@ const _getCachedLeaderboardCategoryViewCounts = cache(
     )(days, limit)
 );
 
+export interface LeaderboardCategoryViewCountsResult {
+  readonly counts: Record<string, number>;
+  readonly degraded: boolean;
+}
+
 /**
- * Best-effort 30-day category view counts from `rate.get_most_viewed_categories`.
- * Fails open to `{}` when the RPC is not yet deployed or returns an error so
- * the Hub seamlessly falls back to authentic review + item count activity.
+ * Status-bearing companion to `getLeaderboardCategoryViewCounts` that
+ * distinguishes pre-rollout missing RPC/schema (`42883`, `PGRST202`,
+ * `PGRST205`, `42P01` -> `degraded: false`) from transient runtime DB/RPC
+ * outages (`degraded: true`) without poisoning Data Cache (DOS/Rate#4925).
  */
-export async function getLeaderboardCategoryViewCounts(options?: {
+export async function getLeaderboardCategoryViewCountsWithStatus(options?: {
   readonly days?: number;
   readonly limit?: number;
   readonly client?: ViewCountsRpcClient | null;
-}): Promise<Record<string, number>> {
+}): Promise<LeaderboardCategoryViewCountsResult> {
   const safeOptions = isPlainRecord(options) ? options : null;
   const rawDays = safeOptions ? safeGetOwn(safeOptions, 'days') : undefined;
   const days =
@@ -838,17 +948,44 @@ export async function getLeaderboardCategoryViewCounts(options?: {
     ? safeGetOwn(safeOptions, 'client')
     : undefined;
   try {
-    if (customClient !== undefined) {
-      return await fetchLeaderboardCategoryViewCountsStrict(
-        days,
-        limit,
-        customClient as ViewCountsRpcClient | null
-      );
+    const counts =
+      customClient !== undefined
+        ? await fetchLeaderboardCategoryViewCountsStrict(
+            days,
+            limit,
+            customClient as ViewCountsRpcClient | null
+          )
+        : await _getCachedLeaderboardCategoryViewCounts(days, limit);
+    return {
+      counts,
+      degraded: false,
+    };
+  } catch (err) {
+    if (isMissingViewCountsRpcError(err)) {
+      return {
+        counts: {},
+        degraded: false,
+      };
     }
-    return await _getCachedLeaderboardCategoryViewCounts(days, limit);
-  } catch {
-    return {};
+    return {
+      counts: {},
+      degraded: true,
+    };
   }
+}
+
+/**
+ * Best-effort 30-day category view counts from `rate.get_most_viewed_categories`.
+ * Fails open to `{}` when the RPC is not yet deployed or returns an error so
+ * the Hub seamlessly falls back to authentic review + item count activity.
+ */
+export async function getLeaderboardCategoryViewCounts(options?: {
+  readonly days?: number;
+  readonly limit?: number;
+  readonly client?: ViewCountsRpcClient | null;
+}): Promise<Record<string, number>> {
+  const { counts } = await getLeaderboardCategoryViewCountsWithStatus(options);
+  return counts;
 }
 
 const HUB_PREVIEW_TOP_N = 5;

@@ -143,16 +143,29 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
         };
       }
       if (req === '@/server/rate/leaderboard-rows') {
+        const readProducts = async (slug: string) => {
+          if (slug === 'smartphones') return smartphonesBatch;
+          if (slug === 'laptops') return laptopsBatch;
+          return [];
+        };
         return {
           ...realRowsMod,
-          getLeaderboardCategoryProducts: async (slug: string) => {
-            if (slug === 'smartphones') return smartphonesBatch;
-            if (slug === 'laptops') return laptopsBatch;
-            return [];
-          },
+          getLeaderboardCategoryProducts: readProducts,
+          getLeaderboardCategoryProductsWithStatus: async (slug: string) => ({
+            rows: await readProducts(slug),
+            degraded: false,
+          }),
           getLeaderboardFilteredCounts: async () => ({}),
+          getLeaderboardFilteredCountsWithStatus: async () => ({
+            counts: {},
+            degraded: false,
+          }),
           getLeaderboardCategoryViewCounts: async () => ({
             smartphones: 4_200,
+          }),
+          getLeaderboardCategoryViewCountsWithStatus: async () => ({
+            counts: { smartphones: 4_200 },
+            degraded: false,
           }),
           buildLeaderboardHubPreviews: (
             ...args: Parameters<typeof realRowsMod.buildLeaderboardHubPreviews>

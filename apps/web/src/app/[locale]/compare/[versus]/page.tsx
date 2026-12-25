@@ -11,7 +11,12 @@ import {
   getMasterProductCategorySlug,
   getMasterProductHref,
 } from '@/server/rate';
-import { resolveVersusPlan } from '@/server/rate/item-compare';
+import {
+  resolveVersusPlan,
+  resolveVersusPlanResult,
+} from '@/server/rate/item-compare';
+import { RateDataUnavailableError } from '@/lib/rate-api';
+import { isBuildOrUnconfiguredRateEnv } from '@/lib/isr-guards';
 import {
   canonicalVersusOrder,
   inPairOrder,
@@ -29,7 +34,10 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import { catalogRowSlug, type ItemCatalogRow } from '@/lib/item-directory';
-import { getItemSlugsFor } from '@/server/rate/item-directory';
+import {
+  getItemSlugsFor,
+  getItemSlugsForResult,
+} from '@/server/rate/item-directory';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   SITE_URL,
@@ -74,6 +82,37 @@ import {
 export const revalidate = 1800;
 
 const VERSUS_CANDIDATE_LIMIT = 24;
+
+async function resolveVersusPlanForIsr(
+  slugA: string,
+  slugB: string
+): Promise<Awaited<ReturnType<typeof resolveVersusPlan>>> {
+  if (typeof resolveVersusPlanResult === 'function') {
+    const result = await resolveVersusPlanResult(slugA, slugB);
+    if (result?.degraded === true && !isBuildOrUnconfiguredRateEnv()) {
+      throw new RateDataUnavailableError('versus route plan', {
+        message: 'item versus plan lookup degraded during ISR revalidation',
+      });
+    }
+    return result?.plan ?? null;
+  }
+  return resolveVersusPlan(slugA, slugB);
+}
+
+async function resolveVersusItemSlugsForIsr(
+  slugs: readonly string[]
+): Promise<Record<string, string> | null> {
+  if (typeof getItemSlugsForResult === 'function') {
+    const result = await getItemSlugsForResult(slugs);
+    if (result?.degraded === true && !isBuildOrUnconfiguredRateEnv()) {
+      throw new RateDataUnavailableError('versus item slugs', {
+        message: 'item slug directory lookup degraded during ISR revalidation',
+      });
+    }
+    return result?.slugs ?? null;
+  }
+  return getItemSlugsFor(slugs);
+}
 
 // Nothing is prerendered at build; each versus renders on its first request.
 export function generateStaticParams(): { versus: string }[] {
@@ -135,7 +174,7 @@ export async function generateMetadata({
   // The Item lookup is exact: the slugs go as typed, each side falling back
   // to lower case (DOS/Rate#1383).
   const asTyped = parseVersusSlugs(versus, true) ?? parsed;
-  const plan = await resolveVersusPlan(asTyped[0], asTyped[1]);
+  const plan = await resolveVersusPlanForIsr(asTyped[0], asTyped[1]);
   if (plan?.kind === 'redirect') {
     return {
       alternates: {
@@ -633,7 +672,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   // The Item lookup is exact: the slugs go as typed, each side falling back
   // to lower case (DOS/Rate#1383).
   const asTyped = parseVersusSlugs(versus, true) ?? parsed;
-  const plan = await resolveVersusPlan(asTyped[0], asTyped[1]);
+  const plan = await resolveVersusPlanForIsr(asTyped[0], asTyped[1]);
   if (plan?.kind === 'redirect') permanentRedirect(plan.to);
   if (plan?.kind === 'not_found') notFound();
   // One URL per pair, its slugs sorted: the other order, letter case or
@@ -682,7 +721,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
     ...directory,
   ];
   // RATE_ITEM_MODEL on: in-app versus and product links name Items (DOS/Rate#1290, #1764).
-  const itemSlugBySlug = await getItemSlugsFor([
+  const itemSlugBySlug = await resolveVersusItemSlugsForIsr([
     ...compared.map((p) => p.slug),
     ...mergedDirectory.map((p) => p.slug),
   ]);

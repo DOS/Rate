@@ -9,9 +9,19 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   buildLeaderboardHubPreviews,
   getLeaderboardCategoryProducts,
+  getLeaderboardCategoryProductsWithStatus,
   getLeaderboardCategoryViewCounts,
+  getLeaderboardCategoryViewCountsWithStatus,
   getLeaderboardFilteredCounts,
+  getLeaderboardFilteredCountsWithStatus,
 } from '@/server/rate/leaderboard-rows';
+import { RateDataUnavailableError } from '@/lib/rate-api';
+import {
+  isBuildOrUnconfiguredRateEnv,
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { getMasterProductCategorySlug } from '@/lib/rate-domain-core';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
@@ -79,6 +89,22 @@ export async function generateMetadata({
   };
 }
 
+function isMissingLeaderboardRpcError(error: unknown): boolean {
+  if (isMissingSchemaTableError(error)) return true;
+  if (!error || typeof error !== 'object') return false;
+  try {
+    if (Object.prototype.hasOwnProperty.call(error, 'code')) {
+      const rawCode = (error as { code?: unknown }).code;
+      const code =
+        typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+      return code === '42883' || code === 'PGRST202';
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export default async function LeaderboardPage({ params }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
@@ -93,20 +119,108 @@ export default async function LeaderboardPage({ params }: PageProps) {
   // compact Top-5 hub previews, and the top 15 ItemList. Full category rows
   // (/api/leaderboard-rows) and Deal Radar signals (/api/v1/rate/deals) load
   // on demand only when the visitor opens a category view (DOS/Rate#2229, #3918).
-  const [productsByCategory, filteredReviewCounts, categoryViewCounts] =
-    await Promise.all([
-      Promise.all(
-        VALID_LEADERBOARD_CATEGORIES.map((categorySlug) =>
-          getLeaderboardCategoryProducts(categorySlug)
-        )
-      ),
-      // Real counts of excluded stored reviews (DOS/Rate#1139). On a read
-      // failure no product claims a blocked count, which is still true.
-      getLeaderboardFilteredCounts(),
-      // Best-effort 30-day category view counts; fails open to {} so the Hub
-      // falls back to authentic review + product count activity.
-      getLeaderboardCategoryViewCounts(),
-    ]);
+  const [
+    productsResultsByCategory,
+    filteredReviewCountsResult,
+    categoryViewCountsResult,
+  ] = await Promise.all([
+    Promise.all(
+      VALID_LEADERBOARD_CATEGORIES.map((categorySlug) =>
+        (typeof getLeaderboardCategoryProductsWithStatus === 'function'
+          ? getLeaderboardCategoryProductsWithStatus(categorySlug)
+          : getLeaderboardCategoryProducts(categorySlug).then((rows) => ({
+              rows,
+              degraded: false,
+            }))
+        ).catch((err) => {
+          if (
+            !isMissingSchemaTableError(err) &&
+            shouldRethrowRuntimeRateDataError(err)
+          ) {
+            throw toRuntimeRateDataUnavailableError(
+              `leaderboard category products (${categorySlug})`,
+              err
+            );
+          }
+          return { rows: [], degraded: false };
+        })
+      )
+    ),
+    // Real counts of excluded stored reviews (DOS/Rate#1139). Fail closed
+    // during runtime ISR revalidation when degraded so zeroed counts are
+    // never cached (DOS/Rate#4925).
+    (typeof getLeaderboardFilteredCountsWithStatus === 'function'
+      ? getLeaderboardFilteredCountsWithStatus()
+      : getLeaderboardFilteredCounts().then((counts) => ({
+          counts,
+          degraded: false,
+        }))
+    ).catch((err) => {
+      if (
+        !isMissingSchemaTableError(err) &&
+        shouldRethrowRuntimeRateDataError(err)
+      ) {
+        throw toRuntimeRateDataUnavailableError(
+          'leaderboard filtered review counts',
+          err
+        );
+      }
+      return { counts: {}, degraded: false };
+    }),
+    // 30-day category view counts; pre-rollout missing RPC fails open to {}
+    // while transient runtime DB/RPC outages fail closed on ISR revalidation.
+    (typeof getLeaderboardCategoryViewCountsWithStatus === 'function'
+      ? getLeaderboardCategoryViewCountsWithStatus()
+      : getLeaderboardCategoryViewCounts().then((counts) => ({
+          counts,
+          degraded: false,
+        }))
+    ).catch((err) => {
+      if (
+        !isMissingLeaderboardRpcError(err) &&
+        shouldRethrowRuntimeRateDataError(err)
+      ) {
+        throw toRuntimeRateDataUnavailableError(
+          'leaderboard category view counts',
+          err
+        );
+      }
+      return { counts: {}, degraded: false };
+    }),
+  ]);
+
+  if (!isBuildOrUnconfiguredRateEnv()) {
+    const degradedCategoryIdx = productsResultsByCategory.findIndex(
+      (res) => res?.degraded === true
+    );
+    if (degradedCategoryIdx !== -1) {
+      const degradedSlug =
+        VALID_LEADERBOARD_CATEGORIES[degradedCategoryIdx] ?? 'unknown';
+      throw new RateDataUnavailableError(
+        `leaderboard category products (${degradedSlug})`,
+        {
+          message:
+            'leaderboard item catalog grouping degraded during ISR revalidation',
+        }
+      );
+    }
+    if (filteredReviewCountsResult?.degraded === true) {
+      throw new RateDataUnavailableError('leaderboard filtered review counts', {
+        message:
+          'leaderboard filtered review counts degraded during ISR revalidation',
+      });
+    }
+    if (categoryViewCountsResult?.degraded === true) {
+      throw new RateDataUnavailableError('leaderboard category view counts', {
+        message:
+          'leaderboard category view counts degraded during ISR revalidation',
+      });
+    }
+  }
+
+  const productsByCategory = productsResultsByCategory.map((res) => res.rows);
+  const filteredReviewCounts = filteredReviewCountsResult.counts;
+  const categoryViewCounts = categoryViewCountsResult.counts;
   // Format display titles once per category so both the ItemList and Top-5 hub
   // previews reuse the same formatted rows without double formatting (#4596).
   const formattedByCategory = productsByCategory.map((rows, idx) => {

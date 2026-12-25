@@ -8,10 +8,16 @@ import {
   EMPTY_RATE_PLATFORM_STATS,
   ItemModelUnavailableError,
   RateDataUnavailableError,
+  fetchProductSocialSummary,
+  fetchProductSocialSummaryResult,
+  getPlacePhotosSummary,
+  getPlacePhotosSummaryResult,
   resetRateClientForTests,
   type MerchantProfileDetail,
+  type PlacePhotosSummary,
   type RatePlatformStats,
 } from '@/lib/rate-api';
+import type { ProductSocialSummary } from '@/lib/social-signals';
 import { EMPTY_PRODUCT_ORIGIN_PROFILE } from '@/lib/product-origin-profile';
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
 import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
@@ -87,6 +93,14 @@ const UNCONFIGURED_ENV: Partial<Record<EnvKey, string | undefined>> = {
   NEXT_PHASE: undefined,
   NEXT_PUBLIC_SUPABASE_URL: undefined,
   NEXT_PUBLIC_SUPABASE_ANON_KEY: undefined,
+  SUPABASE_URL: undefined,
+  SUPABASE_ANON_KEY: undefined,
+};
+
+const CI_PLACEHOLDER_ENV: Partial<Record<EnvKey, string | undefined>> = {
+  NEXT_PHASE: undefined,
+  NEXT_PUBLIC_SUPABASE_URL: 'https://example.supabase.co',
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: 'ci-placeholder-anon-key',
   SUPABASE_URL: undefined,
   SUPABASE_ANON_KEY: undefined,
 };
@@ -180,7 +194,19 @@ function makeMerchant(): MerchantProfileDetail {
       coin_spam_count: 0,
       sabotage_or_bombing_count: 0,
     },
-    listings: [],
+    listings: [
+      {
+        id: 'offer-1',
+        product_id: '11111111-1111-4111-8111-111111111111',
+        price: 29_990_000,
+        original_price: 31_990_000,
+        currency: 'VND',
+        availability: 'in_stock',
+        url: 'https://shopee.vn/item-1',
+        last_crawled_at: '2026-12-25T00:00:00Z',
+        master_product: makeProduct(),
+      },
+    ],
     recent_reviews: [],
     url: 'https://shopee.vn/test-flagship',
     logo_url: null,
@@ -259,6 +285,357 @@ function makeHealthyRewardsSummary(): RewardsHubSummary {
     rankPerks: [],
   } as unknown as RewardsHubSummary;
 }
+
+describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult and getPlacePhotosSummaryResult (DOS/Rate#4923)', () => {
+  it('distinguishes transient RPC/DB outages from empty data, unconfigured env, and missing schema across runtime and CI placeholder env', async () => {
+    const origFetch = globalThis.fetch;
+    const masterId = '11111111-1111-4111-8111-111111111111';
+    let socialMode:
+      | 'ok'
+      | 'empty'
+      | '42883'
+      | 'PGRST202'
+      | 'PGRST205'
+      | '42P01'
+      | '42501'
+      | 'http404Codeless'
+      | '57014'
+      | 'PGRST002'
+      | 'http502'
+      | 'nonArray'
+      | 'http204'
+      | 'network' = 'ok';
+    let photoMode:
+      | 'ok'
+      | 'empty'
+      | 'PGRST205'
+      | '42P01'
+      | '42501'
+      | 'http404Codeless'
+      | '57014'
+      | 'PGRST002'
+      | 'http502'
+      | 'nonArray'
+      | 'http204'
+      | 'network' = 'ok';
+    let fetchCount = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      fetchCount += 1;
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+
+      if (url.includes('/rest/v1/rpc/get_product_social_summary')) {
+        if (socialMode === 'network') {
+          throw new TypeError('fetch failed');
+        }
+        if (socialMode === 'http502') {
+          return new Response('Bad Gateway', { status: 502 });
+        }
+        if (socialMode === '57014') {
+          return new Response(
+            JSON.stringify({
+              code: '57014',
+              message: 'canceling statement due to statement timeout',
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (socialMode === 'PGRST002') {
+          return new Response(
+            JSON.stringify({
+              code: 'PGRST002',
+              message:
+                'Could not query the database for the schema cache. Retrying.',
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (socialMode === 'http204') {
+          return new Response(null, { status: 204 });
+        }
+        if (socialMode === 'nonArray') {
+          return new Response(JSON.stringify({ unexpected: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (socialMode === 'http404Codeless') {
+          return new Response(JSON.stringify({ message: 'Not Found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (
+          socialMode === '42883' ||
+          socialMode === 'PGRST202' ||
+          socialMode === 'PGRST205' ||
+          socialMode === '42P01' ||
+          socialMode === '42501'
+        ) {
+          return new Response(
+            JSON.stringify({
+              code: socialMode,
+              message: `missing schema or grant ${socialMode}`,
+            }),
+            {
+              status: socialMode === '42501' ? 403 : 404,
+              headers: { 'content-type': 'application/json' },
+            }
+          );
+        }
+        if (socialMode === 'empty') {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              master_product_id: masterId,
+              social_review_count: 3,
+              social_rating_weighted: 4.2,
+              social_weight_total: 2.5,
+              source_breakdown: { youtube: 1, reddit: 2 },
+              criteria_averages: { battery: 4.5 },
+              top_highlights: [
+                {
+                  source_platform: 'youtube',
+                  source_kind: 'video_review',
+                  sentiment: 'pro',
+                  ai_rating_5: 4.5,
+                  ai_summary: 'Great battery life across 30 days.',
+                  canonical_url: 'https://www.youtube.com/watch?v=abc123',
+                },
+              ],
+              recurring_warnings: [],
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+
+      if (url.includes('/rest/v1/place_photos')) {
+        if (photoMode === 'network') {
+          throw new TypeError('fetch failed');
+        }
+        if (photoMode === 'http502') {
+          return new Response('Bad Gateway', { status: 502 });
+        }
+        if (photoMode === '57014') {
+          return new Response(
+            JSON.stringify({
+              code: '57014',
+              message: 'canceling statement due to statement timeout',
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (photoMode === 'PGRST002') {
+          return new Response(
+            JSON.stringify({
+              code: 'PGRST002',
+              message:
+                'Could not query the database for the schema cache. Retrying.',
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (photoMode === 'http204') {
+          return new Response(null, { status: 204 });
+        }
+        if (photoMode === 'nonArray') {
+          return new Response(JSON.stringify({ unexpected: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (photoMode === 'http404Codeless') {
+          return new Response(JSON.stringify({ message: 'Not Found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (
+          photoMode === 'PGRST205' ||
+          photoMode === '42P01' ||
+          photoMode === '42501'
+        ) {
+          return new Response(
+            JSON.stringify({
+              code: photoMode,
+              message: `missing schema or grant ${photoMode}`,
+            }),
+            {
+              status: photoMode === '42501' ? 403 : 404,
+              headers: { 'content-type': 'application/json' },
+            }
+          );
+        }
+        if (photoMode === 'empty') {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'photo-1',
+              place_id: masterId,
+              uploader_display_name: 'Minh',
+              source: 'review',
+              review_id: null,
+              storage_path: `${masterId}/front.webp`,
+              thumb_storage_path: `${masterId}/front-thumb.webp`,
+              width: 1200,
+              height: 800,
+              status: 'approved',
+              is_primary: true,
+              created_at: '2026-12-25T00:00:00Z',
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    }) as typeof fetch;
+
+    try {
+      for (const { env, expectedPhotoCount } of [
+        { env: RUNTIME_ENV, expectedPhotoCount: 1 },
+        { env: CI_PLACEHOLDER_ENV, expectedPhotoCount: 0 },
+      ]) {
+        await withEnv(env, async () => {
+          // 1. Social summary: ok & genuine empty
+          socialMode = 'ok';
+          const okSocial = await fetchProductSocialSummaryResult(masterId);
+          assert.equal(okSocial.degraded, false);
+          assert.equal(okSocial.summary?.social_review_count, 3);
+          assert.equal(
+            (await fetchProductSocialSummary(masterId))?.social_review_count,
+            3
+          );
+
+          socialMode = 'empty';
+          assert.deepEqual(await fetchProductSocialSummaryResult(masterId), {
+            summary: null,
+            degraded: false,
+          });
+
+          // 2. Social summary: missing RPC/table codes, missing grant (42501), & code-less 404 fail open (degraded: false)
+          for (const code of [
+            '42883',
+            'PGRST202',
+            'PGRST205',
+            '42P01',
+            '42501',
+            'http404Codeless',
+          ] as const) {
+            socialMode = code;
+            assert.deepEqual(
+              await fetchProductSocialSummaryResult(masterId),
+              { summary: null, degraded: false },
+              `social summary ${code} must be non-degraded`
+            );
+          }
+
+          // 3. Social summary: transient DB/RPC outages & malformed non-array payloads set degraded: true while legacy stays null
+          for (const mode of [
+            '57014',
+            'PGRST002',
+            'http502',
+            'nonArray',
+            'http204',
+            'network',
+          ] as const) {
+            socialMode = mode;
+            assert.deepEqual(
+              await fetchProductSocialSummaryResult(masterId),
+              { summary: null, degraded: true },
+              `social summary ${mode} must be degraded`
+            );
+            assert.equal(await fetchProductSocialSummary(masterId), null);
+          }
+
+          // 4. Place photos: ok & genuine empty
+          photoMode = 'ok';
+          const okPhotos = await getPlacePhotosSummaryResult(masterId);
+          assert.equal(okPhotos.degraded, false);
+          assert.equal(okPhotos.summary.ownPhotoCount, expectedPhotoCount);
+          assert.equal(
+            (await getPlacePhotosSummary(masterId)).ownPhotoCount,
+            expectedPhotoCount
+          );
+
+          photoMode = 'empty';
+          assert.deepEqual(await getPlacePhotosSummaryResult(masterId), {
+            summary: { ownPhotoCount: 0, photos: [] },
+            degraded: false,
+          });
+
+          // 5. Place photos: missing optional schema, missing grant (42501), & code-less 404 fail open (degraded: false)
+          for (const code of [
+            'PGRST205',
+            '42P01',
+            '42501',
+            'http404Codeless',
+          ] as const) {
+            photoMode = code;
+            assert.deepEqual(
+              await getPlacePhotosSummaryResult(masterId),
+              { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: false },
+              `place photos ${code} must be non-degraded`
+            );
+          }
+
+          // 6. Place photos: transient DB outages & malformed non-array payloads set degraded: true while legacy stays empty
+          for (const mode of [
+            '57014',
+            'PGRST002',
+            'http502',
+            'nonArray',
+            'http204',
+            'network',
+          ] as const) {
+            photoMode = mode;
+            assert.deepEqual(
+              await getPlacePhotosSummaryResult(masterId),
+              { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true },
+              `place photos ${mode} must be degraded`
+            );
+            assert.deepEqual(
+              await getPlacePhotosSummary(masterId),
+              EMPTY_PLACE_PHOTOS_SUMMARY
+            );
+          }
+        });
+      }
+
+      // Unconfigured env returns non-degraded empty without calling fetch
+      await withEnv(UNCONFIGURED_ENV, async () => {
+        const beforeCount = fetchCount;
+        assert.deepEqual(await fetchProductSocialSummaryResult(masterId), {
+          summary: null,
+          degraded: false,
+        });
+        assert.deepEqual(await getPlacePhotosSummaryResult(masterId), {
+          summary: EMPTY_PLACE_PHOTOS_SUMMARY,
+          degraded: false,
+        });
+        assert.equal(fetchCount, beforeCount);
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
 
 describe('getCachedPopulatedCategorySlugs & getCachedPopulatedCategorySlugsStrict ISR outage guards (DOS/Rate#4909, #4918)', () => {
   it('keeps getCachedPopulatedCategorySlugs fail-open on runtime DB outages while getCachedPopulatedCategorySlugsStrict fails closed at runtime and fails open on build/unconfigured/missing-schema', async () => {
@@ -495,7 +872,12 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
   let pdpReviewCategoryFn: () => Promise<{
     category: string | null;
   }> = async () => ({ category: 'smartphones' });
-  let pdpSocialSummaryFn: () => Promise<unknown> = async () => null;
+  let pdpSocialSummaryFn: () => Promise<ProductSocialSummary | null> =
+    async () => null;
+  let pdpSocialSummaryResultFn: () => Promise<{
+    summary: ProductSocialSummary | null;
+    degraded: boolean;
+  }> = async () => ({ summary: null, degraded: false });
   let pdpOriginProfileResultFn: () => Promise<{
     profile: typeof EMPTY_PRODUCT_ORIGIN_PROFILE;
     degraded: boolean;
@@ -508,10 +890,32 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     EMPTY_ITEM_RELATIONS;
   let pdpChainBranchesFn: () => Promise<unknown> = async () =>
     EMPTY_CHAIN_BRANCHES_PAYLOAD;
-  let pdpPlacePhotosFn: () => Promise<unknown> = async () =>
+  let pdpPlacePhotosFn: () => Promise<PlacePhotosSummary> = async () =>
     EMPTY_PLACE_PHOTOS_SUMMARY;
+  let pdpPlacePhotosResultFn: () => Promise<{
+    summary: PlacePhotosSummary;
+    degraded: boolean;
+  }> = async () => ({
+    summary: EMPTY_PLACE_PHOTOS_SUMMARY,
+    degraded: false,
+  });
+  let merchantItemSlugsResultFn: () => Promise<{
+    slugs: Record<string, string> | null;
+    degraded: boolean;
+  }> = async () => ({
+    slugs: { 'iphone-16-pro-max-256gb': 'iphone-16-pro-max' },
+    degraded: false,
+  });
   let reviewRequestsWriteAvailableFn: () => Promise<boolean> = async () => true;
+  let reviewRequestsWriteAvailabilityResultFn: () => Promise<{
+    enabled: boolean;
+    degraded: boolean;
+  }> = async () => ({ enabled: true, degraded: false });
   let expertClaimEnabledFn: () => Promise<boolean> = async () => true;
+  let expertClaimAvailabilityResultFn: () => Promise<{
+    enabled: boolean;
+    degraded: boolean;
+  }> = async () => ({ enabled: true, degraded: false });
 
   function resetMockHandlers() {
     homeMasterProducts = [makeProduct()];
@@ -571,6 +975,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     pdpPlaceDetailFn = async () => null;
     pdpReviewCategoryFn = async () => ({ category: 'smartphones' });
     pdpSocialSummaryFn = async () => null;
+    pdpSocialSummaryResultFn = async () => ({
+      summary: null,
+      degraded: false,
+    });
     pdpOriginProfileResultFn = async () => ({
       profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
       degraded: false,
@@ -579,8 +987,24 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     pdpItemRelationsFn = async () => EMPTY_ITEM_RELATIONS;
     pdpChainBranchesFn = async () => EMPTY_CHAIN_BRANCHES_PAYLOAD;
     pdpPlacePhotosFn = async () => EMPTY_PLACE_PHOTOS_SUMMARY;
+    pdpPlacePhotosResultFn = async () => ({
+      summary: EMPTY_PLACE_PHOTOS_SUMMARY,
+      degraded: false,
+    });
+    merchantItemSlugsResultFn = async () => ({
+      slugs: { 'iphone-16-pro-max-256gb': 'iphone-16-pro-max' },
+      degraded: false,
+    });
     reviewRequestsWriteAvailableFn = async () => true;
+    reviewRequestsWriteAvailabilityResultFn = async () => ({
+      enabled: true,
+      degraded: false,
+    });
     expertClaimEnabledFn = async () => true;
+    expertClaimAvailabilityResultFn = async () => ({
+      enabled: true,
+      degraded: false,
+    });
   }
 
   let HomeMod: typeof import('../page');
@@ -634,7 +1058,9 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         return {
           ...real,
           fetchProductSocialSummary: () => pdpSocialSummaryFn(),
+          fetchProductSocialSummaryResult: () => pdpSocialSummaryResultFn(),
           getPlacePhotosSummary: () => pdpPlacePhotosFn(),
+          getPlacePhotosSummaryResult: () => pdpPlacePhotosResultFn(),
         };
       }
       if (req === '@/lib/product-origin-profile') {
@@ -664,7 +1090,9 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       }
       if (req === '@/server/rate/item-directory') {
         return {
-          getItemSlugsFor: async () => ({}),
+          getItemSlugsFor: async () =>
+            (await merchantItemSlugsResultFn()).slugs,
+          getItemSlugsForResult: () => merchantItemSlugsResultFn(),
         };
       }
       if (req === '@/server/rate/item-compare') {
@@ -720,12 +1148,16 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           }),
           isReviewRequestsWriteAvailable: () =>
             reviewRequestsWriteAvailableFn(),
+          getReviewRequestsWriteAvailabilityResult: () =>
+            reviewRequestsWriteAvailabilityResultFn(),
         };
       }
       if (req === '@/server/rate/reviewer-profiles') {
         return {
           getPublicReviewerProfile: async () => makeExternalExpertProfile(),
           isExpertClaimEnabled: () => expertClaimEnabledFn(),
+          getExpertClaimAvailabilityResult: () =>
+            expertClaimAvailabilityResultFn(),
           isValidReviewerSlug: () => true,
         };
       }
@@ -1081,6 +1513,27 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           isRateUnavailable
         );
       }
+
+      // Item-slug lookup degraded -> RateDataUnavailableError at runtime (DOS/Rate#4923)
+      resetMockHandlers();
+      merchantItemSlugsResultFn = async () => ({
+        slugs: null,
+        degraded: true,
+      });
+      await assert.rejects(
+        () => MerchantMod.default({ params: params() }),
+        isRateUnavailable
+      );
+
+      // Item-slug lookup unavailable (Item model off / missing schema) -> fail open
+      resetMockHandlers();
+      merchantItemSlugsResultFn = async () => ({
+        slugs: null,
+        degraded: false,
+      });
+      assert.ok(
+        React.isValidElement(await MerchantMod.default({ params: params() }))
+      );
     });
 
     for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
@@ -1093,6 +1546,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           radar: EMPTY_DEAL_RADAR,
           categoryMapDegraded: false,
           itemLinksDegraded: true,
+          degraded: true,
+        });
+        merchantItemSlugsResultFn = async () => ({
+          slugs: null,
           degraded: true,
         });
         assert.ok(
@@ -1180,9 +1637,18 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           },
         },
         {
-          name: 'fetchProductSocialSummary',
+          name: 'fetchProductSocialSummaryResult (degraded: true)',
           inject: () => {
-            pdpSocialSummaryFn = async () => {
+            pdpSocialSummaryResultFn = async () => ({
+              summary: null,
+              degraded: true,
+            });
+          },
+        },
+        {
+          name: 'fetchProductSocialSummaryResult (rejected)',
+          inject: () => {
+            pdpSocialSummaryResultFn = async () => {
               throw RUNTIME_TIMEOUT_ERR;
             };
           },
@@ -1250,10 +1716,23 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         isRateUnavailable
       );
 
-      // ProductDetailView: getPlacePhotosSummary runtime outage on place
+      // ProductDetailView: getPlacePhotosSummaryResult runtime outage on place (degraded & rejected)
       resetMockHandlers();
       pdpProduct = placeProduct;
-      pdpPlacePhotosFn = async () => {
+      pdpPlacePhotosResultFn = async () => ({
+        summary: EMPTY_PLACE_PHOTOS_SUMMARY,
+        degraded: true,
+      });
+      await assert.rejects(
+        () =>
+          PdpMod.ProductDetailView({
+            params: Promise.resolve({ locale: 'vi', slug: placeProduct.slug }),
+            categoryBasePath: '/cafes',
+          }),
+        isRateUnavailable
+      );
+
+      pdpPlacePhotosResultFn = async () => {
         throw RUNTIME_TIMEOUT_ERR;
       };
       await assert.rejects(
@@ -1265,15 +1744,30 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         isRateUnavailable
       );
 
+      // ProductDetailView: missing place_photos schema (degraded: false) fails open
+      pdpPlacePhotosResultFn = async () => ({
+        summary: EMPTY_PLACE_PHOTOS_SUMMARY,
+        degraded: false,
+      });
+      assert.ok(
+        React.isValidElement(
+          await PdpMod.ProductDetailView({
+            params: Promise.resolve({ locale: 'vi', slug: placeProduct.slug }),
+            categoryBasePath: '/cafes',
+          })
+        )
+      );
+
       // ProductDetailView: pre-rollout missing schema errors fail open
       resetMockHandlers();
       pdpProduct = baseProduct;
       pdpReviewCategoryFn = async () => {
         throw MISSING_PGRST205;
       };
-      pdpSocialSummaryFn = async () => {
-        throw MISSING_42P01;
-      };
+      pdpSocialSummaryResultFn = async () => ({
+        summary: null,
+        degraded: false,
+      });
       pdpOriginProfileResultFn = async () => ({
         profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
         degraded: false,
@@ -1310,9 +1804,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         pdpReviewCategoryFn = async () => {
           throw RUNTIME_TIMEOUT_ERR;
         };
-        pdpSocialSummaryFn = async () => {
-          throw RUNTIME_TIMEOUT_ERR;
-        };
+        pdpSocialSummaryResultFn = async () => ({
+          summary: null,
+          degraded: true,
+        });
         pdpOriginProfileResultFn = async () => ({
           profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
           degraded: true,
@@ -1326,6 +1821,24 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
             await PdpMod.ProductDetailView({
               params: Promise.resolve({ locale: 'en', slug: baseProduct.slug }),
               categoryBasePath: '/smartphones',
+            })
+          )
+        );
+
+        resetMockHandlers();
+        pdpProduct = placeProduct;
+        pdpPlacePhotosResultFn = async () => ({
+          summary: EMPTY_PLACE_PHOTOS_SUMMARY,
+          degraded: true,
+        });
+        assert.ok(
+          React.isValidElement(
+            await PdpMod.ProductDetailView({
+              params: Promise.resolve({
+                locale: 'en',
+                slug: placeProduct.slug,
+              }),
+              categoryBasePath: '/cafes',
             })
           )
         );
@@ -1375,7 +1888,18 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         isRateUnavailable
       );
       resetMockHandlers();
-      reviewRequestsWriteAvailableFn = async () => {
+      reviewRequestsWriteAvailabilityResultFn = async () => ({
+        enabled: false,
+        degraded: true,
+      });
+      await assert.rejects(
+        () =>
+          RequestsMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          }),
+        isRateUnavailable
+      );
+      reviewRequestsWriteAvailabilityResultFn = async () => {
         throw RUNTIME_TIMEOUT_ERR;
       };
       await assert.rejects(
@@ -1385,9 +1909,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           }),
         isRateUnavailable
       );
-      reviewRequestsWriteAvailableFn = async () => {
-        throw MISSING_42P01;
-      };
+      reviewRequestsWriteAvailabilityResultFn = async () => ({
+        enabled: false,
+        degraded: false,
+      });
       assert.ok(
         React.isValidElement(
           await RequestsMod.default({
@@ -1409,7 +1934,18 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         isRateUnavailable
       );
       resetMockHandlers();
-      expertClaimEnabledFn = async () => {
+      expertClaimAvailabilityResultFn = async () => ({
+        enabled: false,
+        degraded: true,
+      });
+      await assert.rejects(
+        () =>
+          ReviewerMod.default({
+            params: Promise.resolve({ locale: 'vi', slug: 'gsmarena' }),
+          }),
+        isRateUnavailable
+      );
+      expertClaimAvailabilityResultFn = async () => {
         throw RUNTIME_TIMEOUT_ERR;
       };
       await assert.rejects(
@@ -1419,9 +1955,10 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           }),
         isRateUnavailable
       );
-      expertClaimEnabledFn = async () => {
-        throw MISSING_PGRST205;
-      };
+      expertClaimAvailabilityResultFn = async () => ({
+        enabled: false,
+        degraded: false,
+      });
       assert.ok(
         React.isValidElement(
           await ReviewerMod.default({
@@ -1533,12 +2070,14 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       await withEnv(env, async () => {
         resetMockHandlers();
         populatedCategorySlugsStrictFn = async () => [];
-        reviewRequestsWriteAvailableFn = async () => {
-          throw RUNTIME_TIMEOUT_ERR;
-        };
-        expertClaimEnabledFn = async () => {
-          throw RUNTIME_TIMEOUT_ERR;
-        };
+        reviewRequestsWriteAvailabilityResultFn = async () => ({
+          enabled: false,
+          degraded: true,
+        });
+        expertClaimAvailabilityResultFn = async () => ({
+          enabled: false,
+          degraded: true,
+        });
 
         assert.ok(
           React.isValidElement(
