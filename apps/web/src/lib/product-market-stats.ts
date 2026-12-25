@@ -17,7 +17,7 @@ import {
   isObservationStale,
   plausibleMinPrice,
 } from '@repo/shared-data/rules';
-import { MAX_VALID_VND_PRICE } from './rate-domain-shell';
+import { MAX_VALID_VND_PRICE } from './category-entity-slugs';
 import {
   appendItem,
   isPlainRecord,

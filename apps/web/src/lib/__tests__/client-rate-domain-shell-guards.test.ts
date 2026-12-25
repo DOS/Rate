@@ -15,22 +15,33 @@ const webSrcDir = resolve(here, '..', '..');
 const TARGET_MODULES = [
   {
     relPath: 'lib/discount-verdict-copy.ts',
-    expectedShellSymbols: ['MAX_VALID_VND_PRICE'],
+    expectedShellSymbols: [] as readonly string[],
+    expectedCategorySlugSymbols: ['MAX_VALID_VND_PRICE'] as readonly string[],
+    expectedListingCurrencySymbols: [] as readonly string[],
+    expectedMerchantRiskSymbols: [] as readonly string[],
     expectedRadarClientSymbols: [] as readonly string[],
     expectsRateApiTypeOnly: true,
   },
   {
     relPath: 'components/price-history/PriceHistorySection.tsx',
-    expectedShellSymbols: [
-      'MAX_VALID_VND_PRICE',
+    expectedShellSymbols: [] as readonly string[],
+    expectedCategorySlugSymbols: ['MAX_VALID_VND_PRICE'] as readonly string[],
+    expectedListingCurrencySymbols: [
       'resolveListingPriceCurrency',
-    ],
+    ] as readonly string[],
+    expectedMerchantRiskSymbols: [] as readonly string[],
     expectedRadarClientSymbols: [] as readonly string[],
     expectsRateApiTypeOnly: false,
   },
   {
     relPath: 'components/leaderboard/ProductOffersExplorer.tsx',
-    expectedShellSymbols: ['MAX_VALID_VND_PRICE'],
+    expectedShellSymbols: [] as readonly string[],
+    expectedCategorySlugSymbols: ['MAX_VALID_VND_PRICE'] as readonly string[],
+    expectedListingCurrencySymbols: [] as readonly string[],
+    expectedMerchantRiskSymbols: [
+      'formatMerchantPricingRiskSummaryText',
+      'resolveMerchantPricingRisk',
+    ] as readonly string[],
     expectedRadarClientSymbols: [] as readonly string[],
     expectsRateApiTypeOnly: false,
   },
@@ -43,6 +54,9 @@ const TARGET_MODULES = [
       'resolveListingPriceCurrency',
       'usableImageUrls',
     ],
+    expectedCategorySlugSymbols: [] as readonly string[],
+    expectedListingCurrencySymbols: [] as readonly string[],
+    expectedMerchantRiskSymbols: [] as readonly string[],
     expectedRadarClientSymbols: ['getRadarSignal'],
     expectsRateApiTypeOnly: false,
   },
@@ -55,6 +69,21 @@ const BANNED_RUNTIME_BASES = [
 ] as const;
 
 const RATE_DOMAIN_SHELL_BASE = resolve(webSrcDir, 'lib', 'rate-domain-shell');
+const CATEGORY_ENTITY_SLUGS_BASE = resolve(
+  webSrcDir,
+  'lib',
+  'category-entity-slugs'
+);
+const LISTING_PRICE_CURRENCY_BASE = resolve(
+  webSrcDir,
+  'lib',
+  'listing-price-currency'
+);
+const MERCHANT_PRICING_RISK_BASE = resolve(
+  webSrcDir,
+  'lib',
+  'merchant-pricing-risk'
+);
 const DEAL_RADAR_CLIENT_BASE = resolve(webSrcDir, 'lib', 'deal-radar-client');
 const RATE_API_BASE = resolve(webSrcDir, 'lib', 'rate-api');
 
@@ -316,10 +345,54 @@ describe('client-rate-domain-shell-guards (DOS/Rate#3992)', () => {
         src,
         RATE_DOMAIN_SHELL_BASE
       );
-      for (const expected of target.expectedShellSymbols) {
+      if (target.expectedShellSymbols.length === 0) {
+        assert.equal(
+          shellSymbols.size,
+          0,
+          `${target.relPath} must not import from @/lib/rate-domain-shell`
+        );
+      } else {
+        for (const expected of target.expectedShellSymbols) {
+          assert.ok(
+            shellSymbols.has(expected),
+            `${target.relPath} must import ${expected} from @/lib/rate-domain-shell`
+          );
+        }
+      }
+
+      const categorySlugSymbols = collectRuntimeImportedSymbolsFrom(
+        fullPath,
+        src,
+        CATEGORY_ENTITY_SLUGS_BASE
+      );
+      for (const expected of target.expectedCategorySlugSymbols) {
         assert.ok(
-          shellSymbols.has(expected),
-          `${target.relPath} must import ${expected} from @/lib/rate-domain-shell`
+          categorySlugSymbols.has(expected),
+          `${target.relPath} must import ${expected} from @/lib/category-entity-slugs`
+        );
+      }
+
+      const listingCurrencySymbols = collectRuntimeImportedSymbolsFrom(
+        fullPath,
+        src,
+        LISTING_PRICE_CURRENCY_BASE
+      );
+      for (const expected of target.expectedListingCurrencySymbols) {
+        assert.ok(
+          listingCurrencySymbols.has(expected),
+          `${target.relPath} must import ${expected} from @/lib/listing-price-currency`
+        );
+      }
+
+      const merchantRiskSymbols = collectRuntimeImportedSymbolsFrom(
+        fullPath,
+        src,
+        MERCHANT_PRICING_RISK_BASE
+      );
+      for (const expected of target.expectedMerchantRiskSymbols) {
+        assert.ok(
+          merchantRiskSymbols.has(expected),
+          `${target.relPath} must import ${expected} from @/lib/merchant-pricing-risk`
         );
       }
 

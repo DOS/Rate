@@ -24,11 +24,11 @@ import {
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import {
-  MAX_VALID_VND_PRICE,
   formatMerchantPricingRiskSummaryText,
   resolveMerchantPricingRisk,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/merchant-pricing-risk';
 import type {
   MasterProductPriceHistorySummary,
   MerchantOffer,

@@ -1,6 +1,6 @@
 'use client';
 
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import type {
   SavedShoppingIntent,
   ShoppingIntentDiffSummary,

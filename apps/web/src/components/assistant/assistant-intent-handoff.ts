@@ -20,7 +20,7 @@ import {
 } from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { formatListingPrice } from '@/lib/locale-format';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import type {
   SavedShoppingIntent,
   ShoppingIntentCriteria,
