@@ -10948,6 +10948,20 @@ async function executeGetMerchantTrustProfile(
     };
   });
 
+  const rawBaitSignal = safeGetOwn(profileRec, 'bait_price_signal');
+  const baitSignalRec = isPlainRecord(rawBaitSignal) ? rawBaitSignal : null;
+  const baitPriceWarning =
+    safeBoolean(safeGetOwn(profileRec, 'bait_price_warning')) ||
+    (baitSignalRec
+      ? safeBoolean(safeGetOwn(baitSignalRec, 'hasAnyBaitWarning'))
+      : false);
+  const communityBaitReporters90d = baitSignalRec
+    ? toSafeNonNegativeInt(
+        safeGetOwn(baitSignalRec, 'communityReporters90d'),
+        0
+      )
+    : 0;
+
   const merchantPayload = {
     id: safeId,
     slug: safeSlug,
@@ -10971,6 +10985,8 @@ async function executeGetMerchantTrustProfile(
     dosafe_risk_score: dosafeRiskScore,
     pricing_risk_score: resolveMerchantPricingRisk(profileRec)?.score ?? null,
     pricing_risk: resolveMerchantPricingRisk(profileRec),
+    bait_price_warning: baitPriceWarning,
+    community_bait_reporters_90d: communityBaitReporters90d,
     review_risk_score: reviewRiskScore,
     risk_score: riskScore,
     trust_score: trustScore,

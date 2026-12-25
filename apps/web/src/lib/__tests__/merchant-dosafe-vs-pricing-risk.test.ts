@@ -2778,5 +2778,147 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
     } finally {
       globalThis.fetch = originalFetch;
     }
+
+    // (g) getMerchantProfileBase also fails closed when get_merchant_bait_report_summary
+    // returns 5xx (so Data Cache never stores a degraded profile missing community bait warnings).
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('/rest/v1/rpc/get_merchant_bait_report_summary')) {
+        return new Response(
+          JSON.stringify({ code: '57014', message: 'statement timeout' }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/rest/v1/merchants')) {
+        return new Response(
+          JSON.stringify({
+            id: HUAWEI_MERCHANT_ID,
+            platform: 'shopee',
+            platform_shop_id: 'huawei-vn',
+            name: 'Huawei Flagship Store',
+            slug: 'huawei-flagship-store',
+            url: 'https://shopee.vn/huawei',
+            is_official: true,
+            rating_star: 4.9,
+            follower_count: 50_000,
+            location: 'HCM',
+            risk_score: 5,
+            review_risk_score: 5,
+            review_risk_breakdown: { total_reviews: 20 },
+            metadata: {},
+            updated_at: nowIso,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    try {
+      await assert.rejects(
+        () => getMerchantProfileBase(HUAWEI_MERCHANT_ID),
+        RateDataUnavailableError,
+        'getMerchantProfileBase must fail closed on 5xx bait summary RPC errors'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // (h) MCP get_merchant_trust_profile surfaces bait_price_warning and community_bait_reporters_90d.
+    const mcpProfileBaitReq = new Request('https://rate.vn/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4819,
+        method: 'tools/call',
+        params: {
+          name: 'get_merchant_trust_profile',
+          arguments: { id: HUAWEI_MERCHANT_ID },
+        },
+      }),
+    });
+    const mcpProfileBaitRes = await handleMcpHttpPost(mcpProfileBaitReq, {
+      readers: {
+        getCachedMerchantProfileById: async () =>
+          ({
+            id: HUAWEI_MERCHANT_ID,
+            platform: 'shopee',
+            platform_shop_id: 'bait-store',
+            name: 'Community Bait Store',
+            slug: 'community-bait-store',
+            url: 'https://shopee.vn/community-bait-store',
+            is_official: false,
+            rating_star: 4.8,
+            follower_count: 10_000,
+            location: 'HCM',
+            dosafe_risk_score: 5,
+            dosafe_risk_known: true,
+            pricing_risk_score: 28,
+            pricing_risk: {
+              score: 28,
+              source: 'rate_pricing_heuristics',
+              algo: 'merchant_dual_risk_v2',
+              reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+            },
+            review_risk_score: 5,
+            risk_score: 5,
+            trust_score: 95,
+            product_count: 1,
+            min_price: 1_000_000,
+            max_price: 2_000_000,
+            review_risk_breakdown: { total_reviews: 20 },
+            bait_price_signal: {
+              hasHighBaitPriceRatio: true,
+              hasSeoBaitOutOfStock: false,
+              baitPriceCount: 3,
+              baitPriceRatioPct: 30,
+              seoBaitOosCount: 0,
+              seoBaitOosRatioPct: 0,
+              communityReporters90d: 4,
+              communityMessagedOosCount: 2,
+              communityQuotedHigherCount: 2,
+              communityBaitSwitchCount: 0,
+              hasCommunityBaitWarning: true,
+              hasAnyBaitWarning: true,
+            },
+            updated_at: nowIso,
+            listings: [],
+            recent_reviews: [],
+          }) as never,
+      } as never,
+    });
+    const mcpProfileBaitJson = (await mcpProfileBaitRes.json()) as {
+      result?: {
+        structuredContent?: {
+          merchant?: {
+            bait_price_warning?: boolean;
+            community_bait_reporters_90d?: number;
+          };
+        };
+      };
+    };
+    assert.equal(
+      mcpProfileBaitJson.result?.structuredContent?.merchant
+        ?.bait_price_warning,
+      true,
+      'MCP get_merchant_trust_profile must expose bait_price_warning'
+    );
+    assert.equal(
+      mcpProfileBaitJson.result?.structuredContent?.merchant
+        ?.community_bait_reporters_90d,
+      4,
+      'MCP get_merchant_trust_profile must expose community_bait_reporters_90d'
+    );
   });
 });

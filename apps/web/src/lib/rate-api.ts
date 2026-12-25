@@ -6112,9 +6112,11 @@ export async function getMerchantProfileBase(
         merchantRow.review_risk_breakdown,
         merchantRow.metadata
       ),
-      (await fetchMerchantBaitReportSummaries([merchantRow.id])).get(
-        merchantRow.id
-      )
+      (
+        await fetchMerchantBaitReportSummaries([merchantRow.id], {
+          failClosed: true,
+        })
+      ).get(merchantRow.id)
     ),
     updated_at: merchantRow.updated_at || merchantRow.created_at || null,
     listings,
