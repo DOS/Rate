@@ -297,18 +297,24 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
       | 'PGRST202'
       | 'PGRST205'
       | '42P01'
+      | 'http404Codeless'
       | '57014'
       | 'PGRST002'
       | 'http502'
+      | 'nonArray'
+      | 'http204'
       | 'network' = 'ok';
     let photoMode:
       | 'ok'
       | 'empty'
       | 'PGRST205'
       | '42P01'
+      | 'http404Codeless'
       | '57014'
       | 'PGRST002'
       | 'http502'
+      | 'nonArray'
+      | 'http204'
       | 'network' = 'ok';
     let fetchCount = 0;
 
@@ -346,6 +352,21 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             }),
             { status: 500, headers: { 'content-type': 'application/json' } }
           );
+        }
+        if (socialMode === 'http204') {
+          return new Response(null, { status: 204 });
+        }
+        if (socialMode === 'nonArray') {
+          return new Response(JSON.stringify({ unexpected: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (socialMode === 'http404Codeless') {
+          return new Response(JSON.stringify({ message: 'Not Found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          });
         }
         if (
           socialMode === '42883' ||
@@ -419,6 +440,21 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             { status: 500, headers: { 'content-type': 'application/json' } }
           );
         }
+        if (photoMode === 'http204') {
+          return new Response(null, { status: 204 });
+        }
+        if (photoMode === 'nonArray') {
+          return new Response(JSON.stringify({ unexpected: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (photoMode === 'http404Codeless') {
+          return new Response(JSON.stringify({ message: 'Not Found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
         if (photoMode === 'PGRST205' || photoMode === '42P01') {
           return new Response(
             JSON.stringify({
@@ -480,12 +516,13 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             degraded: false,
           });
 
-          // 2. Social summary: missing RPC/table codes fail open (degraded: false)
+          // 2. Social summary: missing RPC/table codes & code-less 404 fail open (degraded: false)
           for (const code of [
             '42883',
             'PGRST202',
             'PGRST205',
             '42P01',
+            'http404Codeless',
           ] as const) {
             socialMode = code;
             assert.deepEqual(
@@ -495,11 +532,13 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             );
           }
 
-          // 3. Social summary: transient DB/RPC outages set degraded: true while legacy stays null
+          // 3. Social summary: transient DB/RPC outages & malformed non-array payloads set degraded: true while legacy stays null
           for (const mode of [
             '57014',
             'PGRST002',
             'http502',
+            'nonArray',
+            'http204',
             'network',
           ] as const) {
             socialMode = mode;
@@ -527,8 +566,12 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             degraded: false,
           });
 
-          // 5. Place photos: missing optional schema fails open (degraded: false)
-          for (const code of ['PGRST205', '42P01'] as const) {
+          // 5. Place photos: missing optional schema & code-less 404 fail open (degraded: false)
+          for (const code of [
+            'PGRST205',
+            '42P01',
+            'http404Codeless',
+          ] as const) {
             photoMode = code;
             assert.deepEqual(
               await getPlacePhotosSummaryResult(masterId),
@@ -537,11 +580,13 @@ describe('Direct Supabase/RPC outage guards for fetchProductSocialSummaryResult 
             );
           }
 
-          // 6. Place photos: transient DB outages set degraded: true while legacy stays empty
+          // 6. Place photos: transient DB outages & malformed non-array payloads set degraded: true while legacy stays empty
           for (const mode of [
             '57014',
             'PGRST002',
             'http502',
+            'nonArray',
+            'http204',
             'network',
           ] as const) {
             photoMode = mode;

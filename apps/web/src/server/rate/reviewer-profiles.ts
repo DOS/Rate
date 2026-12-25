@@ -616,6 +616,7 @@ interface QueryResult<T> {
   readonly data: readonly T[] | null;
   readonly error: unknown;
   readonly count?: number | null;
+  readonly status?: number | null;
 }
 
 interface ReviewerQueryClient {
@@ -742,22 +743,41 @@ const NON_OUTAGE_EXPERT_CLAIM_PROBE_CODES = new Set([
   'PGRST205',
   'PGRST204',
   'PGRST200',
+  'PGRST301',
+  'PGRST302',
+  'PGRST303',
   '42P01',
   '42703',
   '42501',
+  '401',
+  '403',
   '404',
 ]);
 
-function isNonOutageExpertClaimProbeError(error: unknown): boolean {
+function isNonOutageExpertClaimProbeError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
   if (!error || typeof error !== 'object') return false;
   const record = error as Record<string, unknown>;
+  const status =
+    typeof record.status === 'number'
+      ? record.status
+      : typeof responseStatus === 'number'
+        ? responseStatus
+        : 0;
+  // Revoked, rotated, or invalid admin credentials (HTTP 401/403) are
+  // deterministic auth failures, never transient DB outages, even when
+  // PostgREST returns a JWT code (e.g. PGRST301) or code-less gateway body.
+  if (status === 401 || status === 403) {
+    return true;
+  }
   const rawCode =
     typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
   if (rawCode.length > 0) {
     return NON_OUTAGE_EXPERT_CLAIM_PROBE_CODES.has(rawCode);
   }
-  const status = typeof record.status === 'number' ? record.status : 0;
-  if (status === 401 || status === 403 || status === 404) {
+  if (status === 404) {
     return true;
   }
   if (status >= 500) {
@@ -835,7 +855,11 @@ export async function getExpertClaimAvailabilityResult(deps?: {
     // lacking required insert columns.
     const query = client.from('expert_claim_requests') as {
       select: (cols: string) => {
-        limit: (n: number) => Promise<{ data?: unknown; error?: unknown }>;
+        limit: (n: number) => Promise<{
+          data?: unknown;
+          error?: unknown;
+          status?: number | null;
+        }>;
       };
     };
     const res = await query.select(EXPERT_CLAIM_CONTRACT_COLUMNS).limit(1);
@@ -848,7 +872,7 @@ export async function getExpertClaimAvailabilityResult(deps?: {
       }
       return { enabled: true, degraded: false };
     }
-    if (res?.error && isNonOutageExpertClaimProbeError(res.error)) {
+    if (res?.error && isNonOutageExpertClaimProbeError(res.error, res.status)) {
       if (canUseCache) {
         expertClaimCapabilityCache = {
           enabled: false,

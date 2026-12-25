@@ -1821,6 +1821,57 @@ async function runAsyncTests() {
       );
     }
 
+    // Revoked/rotated admin key & code-less HTTP 401/403/404 responses on real @supabase/supabase-js
+    // (HTTP status lives on top-level res.status, not res.error.status) -> non-degraded false
+    const authAndMissingHttpCases: Array<[string, () => Promise<Response>]> = [
+      [
+        '401-invalid-api-key',
+        async () =>
+          new Response(
+            JSON.stringify({
+              message: 'Invalid API key',
+              hint: 'Double check your Supabase key',
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } }
+          ),
+      ],
+      [
+        '401-PGRST301',
+        async () =>
+          new Response(
+            JSON.stringify({
+              code: 'PGRST301',
+              message: 'JWT expired',
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } }
+          ),
+      ],
+      [
+        '403-codeless',
+        async () =>
+          new Response(JSON.stringify({ message: 'Forbidden' }), {
+            status: 403,
+            headers: { 'content-type': 'application/json' },
+          }),
+      ],
+      [
+        '404-codeless',
+        async () =>
+          new Response(JSON.stringify({ message: 'Not Found' }), {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }),
+      ],
+    ];
+    for (const [label, responder] of authAndMissingHttpCases) {
+      const client = makeRealSupabaseProbeClient(responder);
+      assert.deepEqual(
+        await getReviewRequestsWriteAvailabilityResult({ client }),
+        { enabled: false, degraded: false },
+        `${label} must return non-degraded false`
+      );
+    }
+
     // Transient DB outages (57014, PGRST002, HTTP 503, network throw) -> degraded true, legacy boolean stays false
     const transientResponders: Array<[string, () => Promise<Response>]> = [
       [

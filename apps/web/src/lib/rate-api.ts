@@ -2650,7 +2650,10 @@ const PRODUCT_SOCIAL_MISSING_SCHEMA_CODES = new Set([
   '404',
 ]);
 
-function isMissingProductSocialRpcError(error: unknown): boolean {
+function isMissingProductSocialRpcError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
   if (!error || typeof error !== 'object') return false;
   const record = error as {
     code?: unknown;
@@ -2662,7 +2665,12 @@ function isMissingProductSocialRpcError(error: unknown): boolean {
   if (rawCode.length > 0) {
     return PRODUCT_SOCIAL_MISSING_SCHEMA_CODES.has(rawCode);
   }
-  const status = typeof record.status === 'number' ? record.status : 0;
+  const status =
+    typeof record.status === 'number'
+      ? record.status
+      : typeof responseStatus === 'number'
+        ? responseStatus
+        : 0;
   if (status === 404) return true;
   if (status >= 500) return false;
   const message =
@@ -2702,14 +2710,17 @@ export async function fetchProductSocialSummaryResult(
     const rpcRes = (await supabase.rpc(
       'get_product_social_summary' as never,
       { p_master_ids: [trimmed] } as never
-    )) as { data: unknown; error: unknown };
+    )) as { data: unknown; error: unknown; status?: number | null };
     if (rpcRes.error) {
-      if (isMissingProductSocialRpcError(rpcRes.error)) {
+      if (isMissingProductSocialRpcError(rpcRes.error, rpcRes.status)) {
         return { summary: null, degraded: false };
       }
       return { summary: null, degraded: true };
     }
-    if (!safeIsArray(rpcRes.data) || rpcRes.data.length === 0) {
+    if (!safeIsArray(rpcRes.data)) {
+      return { summary: null, degraded: true };
+    }
+    if (rpcRes.data.length === 0) {
       return { summary: null, degraded: false };
     }
     return {
@@ -8079,10 +8090,12 @@ type UntypedRateQuery = {
   maybeSingle: () => PromiseLike<{
     data: unknown;
     error: { message: string; code?: string } | null;
+    status?: number | null;
   }>;
 } & PromiseLike<{
   data: unknown[] | null;
   error: { message: string; code?: string } | null;
+  status?: number | null;
 }>;
 const untypedRate = (): { from: (table: string) => UntypedRateQuery } =>
   getRateClient() as unknown as { from: (table: string) => UntypedRateQuery };
@@ -9666,7 +9679,10 @@ export interface PlacePhotosSummaryResult {
 
 const PLACE_PHOTOS_MISSING_SCHEMA_CODES = new Set(['PGRST205', '42P01', '404']);
 
-function isMissingPlacePhotosSchemaError(error: unknown): boolean {
+function isMissingPlacePhotosSchemaError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
   if (!error || typeof error !== 'object') return false;
   const record = error as {
     code?: unknown;
@@ -9678,7 +9694,12 @@ function isMissingPlacePhotosSchemaError(error: unknown): boolean {
   if (rawCode.length > 0) {
     return PLACE_PHOTOS_MISSING_SCHEMA_CODES.has(rawCode);
   }
-  const status = typeof record.status === 'number' ? record.status : 0;
+  const status =
+    typeof record.status === 'number'
+      ? record.status
+      : typeof responseStatus === 'number'
+        ? responseStatus
+        : 0;
   if (status === 404) return true;
   if (status >= 500) return false;
   const message =
@@ -9711,7 +9732,7 @@ export async function getPlacePhotosSummaryResult(
   }
 
   try {
-    const { data, error } = await untypedRate()
+    const { data, error, status } = await untypedRate()
       .from('place_photos')
       .select(
         'id, place_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, created_at'
@@ -9723,14 +9744,18 @@ export async function getPlacePhotosSummaryResult(
       .limit(24);
 
     if (error) {
-      if (isMissingPlacePhotosSchemaError(error)) {
+      if (isMissingPlacePhotosSchemaError(error, status)) {
         return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: false };
       }
       return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
     }
 
+    if (!Array.isArray(data)) {
+      return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
+    }
+
     const photos: PlacePhotoItem[] = [];
-    for (const raw of Array.isArray(data) ? data : []) {
+    for (const raw of data) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
       const row = raw as Record<string, unknown>;
       const id = typeof row.id === 'string' ? row.id : '';

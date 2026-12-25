@@ -69,6 +69,7 @@ interface PostgrestLikeResult<T = unknown> {
   data: T | null;
   error: PostgrestLikeError | null;
   count?: number | null;
+  status?: number | null;
 }
 
 interface PostgrestQueryBuilder {
@@ -287,22 +288,41 @@ const NON_OUTAGE_WRITE_PROBE_CODES = new Set([
   'PGRST205',
   'PGRST204',
   'PGRST200',
+  'PGRST301',
+  'PGRST302',
+  'PGRST303',
   '42P01',
   '42703',
   '42501',
+  '401',
+  '403',
   '404',
 ]);
 
-function isNonOutageWriteCapabilityProbeError(error: unknown): boolean {
+function isNonOutageWriteCapabilityProbeError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
   if (!error || typeof error !== 'object') return false;
   const err = error as PostgrestLikeError;
+  const status =
+    typeof err.status === 'number'
+      ? err.status
+      : typeof responseStatus === 'number'
+        ? responseStatus
+        : 0;
+  // Revoked, rotated, or invalid admin credentials (HTTP 401/403) are
+  // deterministic auth failures, never transient DB outages, even when
+  // PostgREST returns a JWT code (e.g. PGRST301) or code-less gateway body.
+  if (status === 401 || status === 403) {
+    return true;
+  }
   const rawCode =
     typeof err.code === 'string' ? err.code.trim().toUpperCase() : '';
   if (rawCode.length > 0) {
     return NON_OUTAGE_WRITE_PROBE_CODES.has(rawCode);
   }
-  const status = typeof err.status === 'number' ? err.status : 0;
-  if (status === 401 || status === 403 || status === 404) {
+  if (status === 404) {
     return true;
   }
   if (status >= 500) {
@@ -361,7 +381,10 @@ export async function getReviewRequestsWriteAvailabilityResult(deps?: {
       }
       return { enabled: true, degraded: false };
     }
-    if (res?.error && isNonOutageWriteCapabilityProbeError(res.error)) {
+    if (
+      res?.error &&
+      isNonOutageWriteCapabilityProbeError(res.error, res.status)
+    ) {
       if (canUseCache) {
         writeCapabilityCache = {
           enabled: false,
