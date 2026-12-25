@@ -37,6 +37,7 @@ export interface DosChainOriginVerifyDrawerProps {
   readonly expectedGtins?: readonly string[] | null;
   readonly labels: DosChainOriginVerifyLabels;
   readonly compact?: boolean;
+  readonly autoOpenOnMount?: boolean;
 }
 
 function statusBadgeVariant(
@@ -325,8 +326,9 @@ export default function DosChainOriginVerifyDrawer({
   expectedGtins,
   labels,
   compact = false,
+  autoOpenOnMount = false,
 }: DosChainOriginVerifyDrawerProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(autoOpenOnMount));
   const [verifying, setVerifying] = useState(false);
   const [liveAttestation, setLiveAttestation] =
     useState<ProductAttestationSummary>(attestation);
@@ -335,6 +337,8 @@ export default function DosChainOriginVerifyDrawer({
   );
   const abortRef = useRef<AbortController | null>(null);
   const liveAttestationRef = useRef<ProductAttestationSummary>(attestation);
+  const verifyButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusOnFirstCloseRef = useRef(Boolean(autoOpenOnMount));
 
   const cancelInFlight = useCallback(() => {
     if (abortRef.current) {
@@ -422,6 +426,20 @@ export default function DosChainOriginVerifyDrawer({
     }
   }, [expectedMasterProductId, expectedGtin, expectedGtins, cancelInFlight]);
 
+  const runVerificationRef = useRef(runVerification);
+  useEffect(() => {
+    runVerificationRef.current = runVerification;
+  }, [runVerification]);
+
+  useEffect(() => {
+    if (!autoOpenOnMount) return;
+    setOpen(true);
+    void runVerificationRef.current();
+    return () => {
+      cancelInFlight();
+    };
+  }, [autoOpenOnMount, cancelInFlight]);
+
   const handleOpenAndVerify = useCallback(() => {
     setOpen(true);
     void runVerification();
@@ -433,6 +451,16 @@ export default function DosChainOriginVerifyDrawer({
       if (!nextOpen) {
         cancelInFlight();
         setVerifying(false);
+        if (restoreFocusOnFirstCloseRef.current) {
+          restoreFocusOnFirstCloseRef.current = false;
+          queueMicrotask(() => {
+            try {
+              verifyButtonRef.current?.focus();
+            } catch {
+              // Ignore focus errors in restricted environments.
+            }
+          });
+        }
       }
     },
     [cancelInFlight]
@@ -484,6 +512,7 @@ export default function DosChainOriginVerifyDrawer({
         </div>
 
         <Button
+          ref={verifyButtonRef}
           type="button"
           variant={
             isDangerStatus

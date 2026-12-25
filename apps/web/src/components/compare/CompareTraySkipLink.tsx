@@ -1,7 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { getCompareTray, subscribeCompareTray } from './compare-tray';
+import {
+  hasCompareTrayItems,
+  subscribeCompareTrayPresence,
+} from './compare-tray-presence';
 
 const DEFAULT_TARGET_ID = 'rate-compare-tray';
 const LONE_SURROGATE_RE =
@@ -67,15 +70,14 @@ export default function CompareTraySkipLink({
   useEffect(() => {
     const sync = () => {
       try {
-        const tray = getCompareTray();
-        setHasItems(Array.isArray(tray) && tray.length > 0);
+        setHasItems(hasCompareTrayItems());
       } catch {
         setHasItems(false);
       }
     };
     sync();
     try {
-      return subscribeCompareTray(sync);
+      return subscribeCompareTrayPresence(sync);
     } catch {
       return undefined;
     }

@@ -17,8 +17,8 @@ import type {
   ProductCertificationVerificationStatus,
   ProductOriginProvenance,
 } from '@/lib/product-origin-profile';
-import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-client';
-import DosChainOriginVerifyDrawer from '@/components/product/DosChainOriginVerifyDrawer';
+import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-meta';
+import LazyDosChainOriginVerifyDrawer from '@/components/product/LazyDosChainOriginVerifyDrawer';
 import {
   resolveCatalogDisplayOrigin,
   type OriginCatalogLookupOutcome,
@@ -461,11 +461,12 @@ export default function OriginCatalogMatchCard({
               )}
 
               {outcome.match.attestation && (
-                <DosChainOriginVerifyDrawer
+                <LazyDosChainOriginVerifyDrawer
                   attestation={outcome.match.attestation}
                   expectedMasterProductId={outcome.match.masterProductId}
                   expectedGtin={outcome.gtin}
                   labels={buildDosChainVerifyLabels(t, 'originCatalogDosChain')}
+                  locale={locale}
                   compact
                 />
               )}

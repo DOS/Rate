@@ -12,11 +12,11 @@ import {
   normalizeGtinQuery,
   resolveCanonicalDisplayOrigin,
 } from '@/lib/product-origin-profile';
-import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-client';
+import { buildDosChainVerifyLabels } from '@/lib/product-origin-verify-meta';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import DosChainOriginVerifyDrawer from '@/components/product/DosChainOriginVerifyDrawer';
+import LazyDosChainOriginVerifyDrawer from '@/components/product/LazyDosChainOriginVerifyDrawer';
 
 export type OriginTranslator = (key: string) => string;
 
@@ -543,7 +543,7 @@ export default function ProductOriginRegulatorySection({
 
       {attestation && (
         <div className="mb-[16px]">
-          <DosChainOriginVerifyDrawer
+          <LazyDosChainOriginVerifyDrawer
             attestation={attestation}
             expectedMasterProductId={
               masterProductId ?? profile.identifiers[0]?.masterProductId ?? null
@@ -558,6 +558,7 @@ export default function ProductOriginRegulatorySection({
               )
             )}
             labels={buildDosChainVerifyLabels(t, 'dosChain')}
+            locale={locale}
           />
         </div>
       )}
