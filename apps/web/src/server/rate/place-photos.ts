@@ -369,24 +369,46 @@ export function isLegacyApiKeyDisabledError(error: unknown): boolean {
   return msg.includes('legacy api keys are disabled');
 }
 
-export function isSchemaUnavailableError(error: unknown): boolean {
+const SCHEMA_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
+  '42P01',
+  '42703',
+  'PGRST205',
+  'PGRST204',
+  'PGRST202',
+]);
+
+export function isSchemaUnavailableError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
   if (!error || typeof error !== 'object') return false;
   const rec = error as Record<string, unknown>;
-  const code = typeof rec.code === 'string' ? rec.code.toUpperCase() : '';
-  if (
-    code === '42P01' ||
-    code === '42703' ||
-    code === 'PGRST205' ||
-    code === 'PGRST204' ||
-    code === 'PGRST202'
-  ) {
+  const status =
+    typeof rec.status === 'number' && Number.isFinite(rec.status)
+      ? rec.status
+      : typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+        ? responseStatus
+        : 0;
+  if (status >= 500) {
+    return false;
+  }
+  const code =
+    typeof rec.code === 'string' ? rec.code.trim().toUpperCase() : '';
+  if (code.length > 0) {
+    return SCHEMA_UNAVAILABLE_CODES.has(code);
+  }
+  if (status === 404) {
     return true;
   }
   const msg = typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
   return (
-    msg.includes('does not exist') ||
     msg.includes('could not find the table') ||
-    msg.includes('schema cache')
+    msg.includes('could not find the function') ||
+    ((msg.includes('relation') ||
+      msg.includes('table') ||
+      msg.includes('column') ||
+      msg.includes('function')) &&
+      msg.includes('does not exist'))
   );
 }
 
@@ -726,7 +748,7 @@ async function lookupPlaceItemIdStrict(
       readonly error: string;
     }
 > {
-  const { data, error } = await client
+  const { data, error, status } = await client
     .schema('rate')
     .from('master_products')
     .select('item_id')
@@ -734,7 +756,7 @@ async function lookupPlaceItemIdStrict(
     .maybeSingle();
 
   if (error) {
-    if (isSchemaUnavailableError(error)) {
+    if (isSchemaUnavailableError(error, status)) {
       return {
         ok: false,
         status: 503,
@@ -781,7 +803,11 @@ export async function verifyReviewForPlaceAndAuthor(
     }
 > {
   try {
-    const { data: review, error: reviewError } = await client
+    const {
+      data: review,
+      error: reviewError,
+      status: reviewStatus,
+    } = await client
       .schema('rate')
       .from('reviews')
       .select('id, item_id, product_id')
@@ -789,7 +815,7 @@ export async function verifyReviewForPlaceAndAuthor(
       .maybeSingle();
 
     if (reviewError) {
-      if (isSchemaUnavailableError(reviewError)) {
+      if (isSchemaUnavailableError(reviewError, reviewStatus)) {
         return {
           ok: false,
           status: 503,
@@ -843,7 +869,11 @@ export async function verifyReviewForPlaceAndAuthor(
       isValidUuid(review.product_id)
     ) {
       const reviewProductId = review.product_id.trim();
-      const { data: productRow, error: productError } = await client
+      const {
+        data: productRow,
+        error: productError,
+        status: productStatus,
+      } = await client
         .schema('rate')
         .from('products')
         .select('cluster_id, item_id')
@@ -851,7 +881,7 @@ export async function verifyReviewForPlaceAndAuthor(
         .maybeSingle();
 
       if (productError) {
-        if (isSchemaUnavailableError(productError)) {
+        if (isSchemaUnavailableError(productError, productStatus)) {
           return {
             ok: false,
             status: 503,
@@ -895,7 +925,11 @@ export async function verifyReviewForPlaceAndAuthor(
       };
     }
 
-    const { data: authorRow, error: authorError } = await client
+    const {
+      data: authorRow,
+      error: authorError,
+      status: authorStatus,
+    } = await client
       .schema('rate')
       .from('review_authors')
       .select('author_user_id')
@@ -903,7 +937,7 @@ export async function verifyReviewForPlaceAndAuthor(
       .maybeSingle();
 
     if (authorError) {
-      if (isSchemaUnavailableError(authorError)) {
+      if (isSchemaUnavailableError(authorError, authorStatus)) {
         return {
           ok: false,
           status: 503,
@@ -962,7 +996,7 @@ export async function checkPlaceExists(
   placeId: string
 ): Promise<{ exists: boolean; schemaUnavailable: boolean }> {
   try {
-    const { data, error } = await client
+    const { data, error, status } = await client
       .schema('rate')
       .from('place_details')
       .select('master_id')
@@ -971,7 +1005,7 @@ export async function checkPlaceExists(
     if (error) {
       return {
         exists: false,
-        schemaUnavailable: isSchemaUnavailableError(error),
+        schemaUnavailable: isSchemaUnavailableError(error, status),
       };
     }
     return { exists: Boolean(data), schemaUnavailable: false };

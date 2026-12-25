@@ -168,21 +168,59 @@ function safeErrorMessage(err: unknown): string {
   }
 }
 
-function readDbResponse(raw: unknown): {
+function readDbResponse(
+  raw: unknown,
+  errorSubject: string
+): {
   data: unknown;
   error: unknown;
+  status: number | undefined;
   hasError: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false };
+    log.error('malformed database response envelope', {
+      subject: errorSubject,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Malformed database response envelope',
+    });
   }
   const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const rawStatus = ownProp(raw, 'status');
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : undefined;
+  const hasError = Boolean(rawError) || (status !== undefined && status >= 500);
   return {
     data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
+    error: rawError
+      ? rawError
+      : status !== undefined && status >= 500
+        ? { status, message: `HTTP ${status}` }
+        : null,
+    status,
     hasError,
   };
+}
+
+function isOptionalChainRelationPermissionDenied(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!isPlainRecord(error)) return false;
+  const errStatus = ownProp(error, 'status');
+  const effectiveStatus =
+    typeof errStatus === 'number' && Number.isFinite(errStatus)
+      ? errStatus
+      : typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+        ? responseStatus
+        : 0;
+  if (effectiveStatus >= 500) return false;
+  const rawCode = ownProp(error, 'code');
+  return (
+    typeof rawCode === 'string' && rawCode.trim().toUpperCase() === '42501'
+  );
 }
 
 function readErrorDetails(error: unknown): {
@@ -294,11 +332,13 @@ export interface ChainBranchesQuery {
   range: (from: number, to: number) => ChainBranchesQuery;
   maybeSingle: () => PromiseLike<{
     data: unknown;
-    error: { message: string; code?: string } | null;
+    error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>;
   then: PromiseLike<{
     data: unknown[] | null;
-    error: { message: string; code?: string } | null;
+    error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>['then'];
 }
 
@@ -308,7 +348,8 @@ export interface ChainBranchesClient {
     args?: Record<string, unknown>
   ) => Promise<{
     data: unknown;
-    error: { message: string; code?: string } | null;
+    error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>;
   from: (table: string) => ChainBranchesQuery;
 }
@@ -670,7 +711,7 @@ export async function getChainBranches(
   const limit = clampBranchLimit(ownProp(safeOptions, 'limit'));
   const offset = parseNonNegativeInt(ownProp(safeOptions, 'offset'), 0);
 
-  const { data, error, hasError } = readDbResponse(
+  const { data, error, status, hasError } = readDbResponse(
     await resolveClient(deps).rpc('get_chain_branches', {
       p_chain_item_id: cleanItemId,
       ...(provinceCode ? { p_province_code: provinceCode } : {}),
@@ -678,17 +719,25 @@ export async function getChainBranches(
       p_sort: sort,
       p_limit: limit,
       p_offset: offset,
-    })
+    }),
+    'chain branches'
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
+      return EMPTY_CHAIN_BRANCHES_PAYLOAD;
+    }
+    if (isOptionalChainRelationPermissionDenied(error, status)) {
+      log.warn('get_chain_branches RPC permission denied (42501)', {
+        chainItemId: cleanItemId,
+      });
       return EMPTY_CHAIN_BRANCHES_PAYLOAD;
     }
     const { code, message } = readErrorDetails(error);
     log.error('get_chain_branches RPC failed', {
       chainItemId: cleanItemId,
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -744,21 +793,29 @@ export async function getPlaceLocationFacets(
   if (!cleanCategory) return EMPTY_PLACE_LOCATION_FACETS;
   const cleanProvince = cleanAdminCode(provinceCode);
 
-  const { data, error, hasError } = readDbResponse(
+  const { data, error, status, hasError } = readDbResponse(
     await resolveClient(deps).rpc('get_place_location_facets', {
       p_category_slug: cleanCategory,
       ...(cleanProvince ? { p_province_code: cleanProvince } : {}),
-    })
+    }),
+    'place location facets'
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
+      return EMPTY_PLACE_LOCATION_FACETS;
+    }
+    if (isOptionalChainRelationPermissionDenied(error, status)) {
+      log.warn('get_place_location_facets RPC permission denied (42501)', {
+        categorySlug: cleanCategory,
+      });
       return EMPTY_PLACE_LOCATION_FACETS;
     }
     const { code, message } = readErrorDetails(error);
     log.error('get_place_location_facets RPC failed', {
       categorySlug: cleanCategory,
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -781,16 +838,24 @@ export async function getPlaceItemIdsByLocation(
   if (!cleanCategory || !cleanProvince) return [];
   const cleanDistrict = cleanAdminCode(districtCode);
 
-  const { data, error, hasError } = readDbResponse(
+  const { data, error, status, hasError } = readDbResponse(
     await resolveClient(deps).rpc('get_place_item_ids_by_location', {
       p_category_slug: cleanCategory,
       p_province_code: cleanProvince,
       ...(cleanDistrict ? { p_district_code: cleanDistrict } : {}),
-    })
+    }),
+    'place location filter'
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
+      return [];
+    }
+    if (isOptionalChainRelationPermissionDenied(error, status)) {
+      log.warn('get_place_item_ids_by_location RPC permission denied (42501)', {
+        categorySlug: cleanCategory,
+        provinceCode: cleanProvince,
+      });
       return [];
     }
     const { code, message } = readErrorDetails(error);
@@ -798,6 +863,7 @@ export async function getPlaceItemIdsByLocation(
       categorySlug: cleanCategory,
       provinceCode: cleanProvince,
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -812,17 +878,23 @@ export async function getPlaceItemIdsByLocation(
 export async function getChainSectorFacets(deps?: {
   readonly client?: ChainBranchesClient;
 }): Promise<ChainSectorFacet[]> {
-  const { data, error, hasError } = readDbResponse(
-    await resolveClient(deps).rpc('get_chain_sector_facets', {})
+  const { data, error, status, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_chain_sector_facets', {}),
+    'chain sector facets'
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
+      return [];
+    }
+    if (isOptionalChainRelationPermissionDenied(error, status)) {
+      log.warn('get_chain_sector_facets RPC permission denied (42501)');
       return [];
     }
     const { code, message } = readErrorDetails(error);
     log.error('get_chain_sector_facets RPC failed', {
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -841,20 +913,28 @@ export async function getChainItemIdsBySector(
   const cleanSector = sanitizeRelationCategorySlug(sectorSlug);
   if (!cleanSector) return [];
 
-  const { data, error, hasError } = readDbResponse(
+  const { data, error, status, hasError } = readDbResponse(
     await resolveClient(deps).rpc('get_chain_item_ids_by_sector', {
       p_sector_slug: cleanSector,
-    })
+    }),
+    'chain sector filter'
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
+      return [];
+    }
+    if (isOptionalChainRelationPermissionDenied(error, status)) {
+      log.warn('get_chain_item_ids_by_sector RPC permission denied (42501)', {
+        sectorSlug: cleanSector,
+      });
       return [];
     }
     const { code, message } = readErrorDetails(error);
     log.error('get_chain_item_ids_by_sector RPC failed', {
       sectorSlug: cleanSector,
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -882,18 +962,20 @@ async function resolveChainsCategoryId(
   db: ChainBranchesClient,
   context: string
 ): Promise<string | null> {
-  const { data, error, hasError } = readDbResponse(
-    await db.from('categories').select('id').eq('slug', 'chains').maybeSingle()
+  const { data, error, status, hasError } = readDbResponse(
+    await db.from('categories').select('id').eq('slug', 'chains').maybeSingle(),
+    context
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
       return null;
     }
     const { code, message } = readErrorDetails(error);
     log.error('chains category lookup failed', {
       context,
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -911,21 +993,23 @@ async function resolveChainParentCategories(
   db: ChainBranchesClient,
   context: string
 ): Promise<Map<string, ChainBranchParentCategorySlug>> {
-  const { data, error, hasError } = readDbResponse(
+  const { data, error, status, hasError } = readDbResponse(
     await db
       .from('categories')
       .select('id, slug')
-      .in('slug', CHAIN_BRANCH_PARENT_CATEGORY_SLUGS)
+      .in('slug', CHAIN_BRANCH_PARENT_CATEGORY_SLUGS),
+    context
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
       return new Map();
     }
     const { code, message } = readErrorDetails(error);
     log.error('chains/banks category lookup failed', {
       context,
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -973,16 +1057,17 @@ export async function resolvePublishedChainItemBySlug(
       .maybeSingle(),
     resolveChainParentCategories(db, 'chains/banks category lookup'),
   ]);
-  const itemRes = readDbResponse(rawItemRes);
+  const itemRes = readDbResponse(rawItemRes, 'chain item lookup');
 
   if (itemRes.hasError) {
-    if (isItemRelationsMissingSchemaError(itemRes.error)) {
+    if (isItemRelationsMissingSchemaError(itemRes.error, itemRes.status)) {
       return null;
     }
     const { code, message } = readErrorDetails(itemRes.error);
     log.error('chain item lookup failed', {
       slug: cleanSlug,
       code,
+      ...(itemRes.status !== undefined ? { status: itemRes.status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -1044,22 +1129,24 @@ export async function getChainBranchCountsBatch(
 
   for (let i = 0; i < cleanSlugs.length; i += BRANCH_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + BRANCH_COUNT_CHUNK_SIZE);
-    const { data, error, hasError } = readDbResponse(
+    const { data, error, status, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, slug')
         .eq('status', 'published')
         .eq('category_id', chainsCategoryId)
-        .in('slug', chunk)
+        .in('slug', chunk),
+      'chain branch counts'
     );
 
     if (hasError) {
-      if (isItemRelationsMissingSchemaError(error)) {
+      if (isItemRelationsMissingSchemaError(error, status)) {
         return emptyNullProtoRecord();
       }
       const { code, message } = readErrorDetails(error);
       log.error('chain branch count items lookup failed', {
         code,
+        ...(status !== undefined ? { status } : {}),
         message,
       });
       throw new RateDataUnavailableError(
@@ -1090,7 +1177,7 @@ export async function getChainBranchCountsBatch(
     for (let page = 0; page < BRANCH_REL_MAX_PAGES; page++) {
       const from = page * BRANCH_REL_PAGE_SIZE;
       const to = from + BRANCH_REL_PAGE_SIZE - 1;
-      const { data, error, hasError } = readDbResponse(
+      const { data, error, status, hasError } = readDbResponse(
         await db
           .from('item_relations')
           .select('target_item_id, source_item_id')
@@ -1099,16 +1186,22 @@ export async function getChainBranchCountsBatch(
           .in('target_item_id', chunk)
           .order('target_item_id', { ascending: true })
           .order('source_item_id', { ascending: true })
-          .range(from, to)
+          .range(from, to),
+        'chain branch counts'
       );
 
       if (hasError) {
-        if (isItemRelationsMissingSchemaError(error)) {
+        if (isItemRelationsMissingSchemaError(error, status)) {
+          return emptyNullProtoRecord();
+        }
+        if (isOptionalChainRelationPermissionDenied(error, status)) {
+          log.warn('chain branch count relations permission denied (42501)');
           return emptyNullProtoRecord();
         }
         const { code, message } = readErrorDetails(error);
         log.error('chain branch count relations lookup failed', {
           code,
+          ...(status !== undefined ? { status } : {}),
           message,
         });
         throw new RateDataUnavailableError(
@@ -1143,21 +1236,23 @@ export async function getChainBranchCountsBatch(
   const candidateSources = Array.from(allSourceIds);
   for (let i = 0; i < candidateSources.length; i += BRANCH_SOURCE_CHUNK_SIZE) {
     const sourceChunk = candidateSources.slice(i, i + BRANCH_SOURCE_CHUNK_SIZE);
-    const { data, error, hasError } = readDbResponse(
+    const { data, error, status, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id')
         .eq('status', 'published')
-        .in('id', sourceChunk)
+        .in('id', sourceChunk),
+      'chain branch counts'
     );
 
     if (hasError) {
-      if (isItemRelationsMissingSchemaError(error)) {
+      if (isItemRelationsMissingSchemaError(error, status)) {
         return emptyNullProtoRecord();
       }
       const { code, message } = readErrorDetails(error);
       log.error('chain branch source status verification failed', {
         code,
+        ...(status !== undefined ? { status } : {}),
         message,
       });
       throw new RateDataUnavailableError(

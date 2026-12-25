@@ -12,11 +12,7 @@ import {
   sanitizeHostingProviderType,
   sanitizeTelecomProviderType,
 } from './service-provider-type-format';
-import {
-  isItemRelationsMissingSchemaError,
-  sanitizeRelationSlug,
-  sanitizeRelationUuid,
-} from './item-relations';
+import { sanitizeRelationSlug, sanitizeRelationUuid } from './item-relations';
 import { createLogger } from './logger';
 import { getRateClient, RateDataUnavailableError } from './rate-api';
 import {
@@ -53,6 +49,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const MISSING_SERVICE_PROVIDER_RPC_OR_SCHEMA_CODES: ReadonlySet<string> =
+  new Set(['42883', '42P01', 'PGRST200', 'PGRST202', 'PGRST204', 'PGRST205']);
+const MISSING_SCHEMA_MESSAGE_RE =
+  /could not find the (?:function|table)|(?:function|relation|table)\b[^\n]*\bdoes not exist/i;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -187,6 +187,7 @@ export interface ServiceProviderDirectoryQuery {
   then: PromiseLike<{
     data: unknown[] | null;
     error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>['then'];
 }
 
@@ -197,6 +198,7 @@ export interface ServiceProviderDirectoryClient {
   ) => Promise<{
     data: unknown;
     error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>;
   from: (table: string) => ServiceProviderDirectoryQuery;
 }
@@ -277,19 +279,38 @@ function emptyNullProtoRecord(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
 
-function readDbResponse(raw: unknown): {
+function readDbResponse(
+  raw: unknown,
+  errorSubject: string
+): {
   data: unknown;
   error: unknown;
+  status: number | undefined;
   hasError: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false };
+    log.error('malformed database response envelope', {
+      subject: errorSubject,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Malformed database response envelope',
+    });
   }
   const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const rawStatus = ownProp(raw, 'status');
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : undefined;
+  const hasError = Boolean(rawError) || (status !== undefined && status >= 500);
   return {
     data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
+    error: rawError
+      ? rawError
+      : status !== undefined && status >= 500
+        ? { status, message: `HTTP ${status}` }
+        : null,
+    status,
     hasError,
   };
 }
@@ -352,19 +373,56 @@ function readErrorDetails(error: unknown): {
   return { code: undefined, message: undefined, status: undefined };
 }
 
-function isMissingServiceProviderRpcOrSchemaError(error: unknown): boolean {
-  if (isPlainRecord(error) && isItemRelationsMissingSchemaError(error)) {
-    return true;
+function isSafeErrorInstance(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function resolveEffectiveStatus(
+  errorStatus: unknown,
+  responseStatus: unknown
+): number {
+  if (typeof errorStatus === 'number' && Number.isFinite(errorStatus)) {
+    return errorStatus;
+  }
+  if (typeof responseStatus === 'number' && Number.isFinite(responseStatus)) {
+    return responseStatus;
+  }
+  return 0;
+}
+
+function isMissingServiceProviderRpcOrSchemaError(
+  error: unknown,
+  responseStatus?: unknown,
+  options?: { readonly allowPermissionDenied?: boolean }
+): boolean {
+  if (
+    !isPlainRecord(error) &&
+    !isSafeErrorInstance(error) &&
+    typeof error !== 'string'
+  ) {
+    return false;
   }
   const { code, message, status } = readErrorDetails(error);
-  if (typeof code === 'string' && isItemRelationsMissingSchemaError({ code })) {
+  const effectiveStatus = resolveEffectiveStatus(status, responseStatus);
+  if (effectiveStatus >= 500) {
+    return false;
+  }
+  const normalizedCode =
+    typeof code === 'string' ? code.trim().toUpperCase() : '';
+  if (normalizedCode.length > 0) {
+    if (options?.allowPermissionDenied && normalizedCode === '42501') {
+      return true;
+    }
+    return MISSING_SERVICE_PROVIDER_RPC_OR_SCHEMA_CODES.has(normalizedCode);
+  }
+  if (effectiveStatus === 404) {
     return true;
   }
-  if (status === 404) return true;
-  if (
-    typeof message === 'string' &&
-    /could not find the function|schema cache|does not exist/i.test(message)
-  ) {
+  if (typeof message === 'string' && MISSING_SCHEMA_MESSAGE_RE.test(message)) {
     return true;
   }
   return false;
@@ -374,15 +432,30 @@ function throwOrIgnoreMissingSchema(
   error: unknown,
   logMessage: string,
   errorSubject: string,
-  extraContext?: Record<string, unknown>
+  extraContext?: Record<string, unknown>,
+  responseStatus?: number,
+  options?: { readonly allowPermissionDenied?: boolean }
 ): void {
-  if (isMissingServiceProviderRpcOrSchemaError(error)) {
+  const { code, message, status } = readErrorDetails(error);
+  const effectiveStatus = resolveEffectiveStatus(status, responseStatus);
+  if (
+    isMissingServiceProviderRpcOrSchemaError(error, responseStatus, options)
+  ) {
+    const normalizedCode =
+      typeof code === 'string' ? code.trim().toUpperCase() : '';
+    if (normalizedCode === '42501') {
+      log.warn(`${logMessage} (permission denied 42501)`, {
+        ...extraContext,
+        code: normalizedCode,
+        ...(effectiveStatus > 0 ? { status: effectiveStatus } : {}),
+      });
+    }
     return;
   }
-  const { code, message } = readErrorDetails(error);
   log.error(logMessage, {
     ...extraContext,
     code,
+    ...(effectiveStatus > 0 ? { status: effectiveStatus } : {}),
     message,
   });
   throw new RateDataUnavailableError(
@@ -481,12 +554,20 @@ async function fetchProviderTypeFacets<TFacet>(
   normalize: (raw: unknown) => TFacet[],
   deps?: { readonly client?: ServiceProviderDirectoryClient }
 ): Promise<TFacet[]> {
-  const { data, error, hasError } = readDbResponse(
-    await resolveClient(deps).rpc(rpcName, {})
+  const { data, error, status, hasError } = readDbResponse(
+    await resolveClient(deps).rpc(rpcName, {}),
+    errorSubject
   );
 
   if (hasError) {
-    throwOrIgnoreMissingSchema(error, `${rpcName} RPC failed`, errorSubject);
+    throwOrIgnoreMissingSchema(
+      error,
+      `${rpcName} RPC failed`,
+      errorSubject,
+      undefined,
+      status,
+      { allowPermissionDenied: true }
+    );
     return [];
   }
 
@@ -505,14 +586,20 @@ async function fetchProviderItemIdsByType<TCode extends string>(
   const cleanType = sanitizeType(providerType);
   if (!cleanType) return [];
 
-  const { data, error, hasError } = readDbResponse(
-    await resolveClient(deps).rpc(rpcName, { p_provider_type: cleanType })
+  const { data, error, status, hasError } = readDbResponse(
+    await resolveClient(deps).rpc(rpcName, { p_provider_type: cleanType }),
+    errorSubject
   );
 
   if (hasError) {
-    throwOrIgnoreMissingSchema(error, `${rpcName} RPC failed`, errorSubject, {
-      providerType: cleanType,
-    });
+    throwOrIgnoreMissingSchema(
+      error,
+      `${rpcName} RPC failed`,
+      errorSubject,
+      { providerType: cleanType },
+      status,
+      { allowPermissionDenied: true }
+    );
     return [];
   }
 
@@ -657,12 +744,14 @@ export async function getProviderServiceCountsBatch(
   const {
     data: catRows,
     error: catError,
+    status: catStatus,
     hasError: hasCatError,
   } = readDbResponse(
     await db
       .from('categories')
       .select('id, slug')
-      .in('slug', [orgCategorySlug, sourceCategorySlug])
+      .in('slug', [orgCategorySlug, sourceCategorySlug]),
+    'provider service counts'
   );
 
   if (hasCatError) {
@@ -670,7 +759,8 @@ export async function getProviderServiceCountsBatch(
       catError,
       'provider service count category lookup failed',
       'provider service counts',
-      { orgCategorySlug }
+      { orgCategorySlug },
+      catStatus
     );
     return emptyNullProtoRecord();
   }
@@ -702,13 +792,14 @@ export async function getProviderServiceCountsBatch(
   const itemIdToSlug = new Map<string, string>();
   for (let i = 0; i < cleanSlugs.length; i += PROVIDER_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + PROVIDER_COUNT_CHUNK_SIZE);
-    const { data, error, hasError } = readDbResponse(
+    const { data, error, status, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, slug')
         .eq('status', 'published')
         .eq('category_id', orgCategoryId)
-        .in('slug', chunk)
+        .in('slug', chunk),
+      'provider service counts'
     );
 
     if (hasError) {
@@ -716,7 +807,8 @@ export async function getProviderServiceCountsBatch(
         error,
         'provider service count target items lookup failed',
         'provider service counts',
-        { orgCategorySlug }
+        { orgCategorySlug },
+        status
       );
       return emptyNullProtoRecord();
     }
@@ -746,7 +838,7 @@ export async function getProviderServiceCountsBatch(
     for (let page = 0; page < PROVIDER_REL_MAX_PAGES; page++) {
       const from = page * PROVIDER_REL_PAGE_SIZE;
       const to = from + PROVIDER_REL_PAGE_SIZE - 1;
-      const { data, error, hasError } = readDbResponse(
+      const { data, error, status, hasError } = readDbResponse(
         await db
           .from('item_relations')
           .select('target_item_id, source_item_id')
@@ -755,7 +847,8 @@ export async function getProviderServiceCountsBatch(
           .in('target_item_id', chunk)
           .order('target_item_id', { ascending: true })
           .order('source_item_id', { ascending: true })
-          .range(from, to)
+          .range(from, to),
+        'provider service counts'
       );
 
       if (hasError) {
@@ -763,7 +856,9 @@ export async function getProviderServiceCountsBatch(
           error,
           'provider service count relations lookup failed',
           'provider service counts',
-          { orgCategorySlug }
+          { orgCategorySlug },
+          status,
+          { allowPermissionDenied: true }
         );
         return emptyNullProtoRecord();
       }
@@ -808,13 +903,14 @@ export async function getProviderServiceCountsBatch(
       i,
       i + PROVIDER_SOURCE_CHUNK_SIZE
     );
-    const { data, error, hasError } = readDbResponse(
+    const { data, error, status, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, category_id')
         .eq('status', 'published')
         .eq('category_id', sourceCategoryId)
-        .in('id', sourceChunk)
+        .in('id', sourceChunk),
+      'provider service counts'
     );
 
     if (hasError) {
@@ -822,7 +918,8 @@ export async function getProviderServiceCountsBatch(
         error,
         'provider service source verification failed',
         'provider service counts',
-        { orgCategorySlug }
+        { orgCategorySlug },
+        status
       );
       return emptyNullProtoRecord();
     }

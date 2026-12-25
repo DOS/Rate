@@ -2560,11 +2560,52 @@ const BAIT_SUMMARY_CHUNK_SIZE = 200;
  * the RPC is not deployed in the target environment or fails transiently.
  */
 const BAIT_SUMMARY_MISSING_RPC_CODES = new Set([
-  'PGRST202',
   '42883',
-  '42P01',
+  'PGRST202',
   'PGRST205',
+  '42P01',
+  '42501',
+  '404',
 ]);
+
+function isMissingBaitSummaryRpcError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as {
+    code?: unknown;
+    status?: unknown;
+    message?: unknown;
+  };
+  const status =
+    typeof record.status === 'number' && Number.isFinite(record.status)
+      ? record.status
+      : typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+        ? responseStatus
+        : 0;
+  if (status >= 500) {
+    return false;
+  }
+  const rawCode =
+    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  if (rawCode.length > 0) {
+    return BAIT_SUMMARY_MISSING_RPC_CODES.has(rawCode);
+  }
+  if (status === 404) {
+    return true;
+  }
+  const message =
+    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    message.includes('could not find the function') ||
+    message.includes('could not find the table') ||
+    ((message.includes('function') ||
+      message.includes('relation') ||
+      message.includes('table')) &&
+      message.includes('does not exist'))
+  );
+}
 
 export async function fetchMerchantBaitReportSummaries(
   merchantIds: readonly string[],
@@ -2591,17 +2632,44 @@ export async function fetchMerchantBaitReportSummaries(
       const rpcRes = (await supabase.rpc(
         'get_merchant_bait_report_summary' as never,
         { p_merchant_ids: chunk } as never
-      )) as { data: unknown; error: unknown };
-      if (rpcRes.error) {
-        const errObj =
-          typeof rpcRes.error === 'object' && rpcRes.error !== null
-            ? (rpcRes.error as { code?: unknown; message?: unknown })
-            : null;
-        const errCode = typeof errObj?.code === 'string' ? errObj.code : '';
-        if (BAIT_SUMMARY_MISSING_RPC_CODES.has(errCode)) {
+      )) as
+        | { data: unknown; error: unknown; status?: number | null }
+        | null
+        | undefined;
+      if (!rpcRes || typeof rpcRes !== 'object' || safeIsArray(rpcRes)) {
+        if (failClosed) {
+          throw new RateDataUnavailableError('merchant bait report summary', {
+            message: 'Malformed RPC response envelope',
+          });
+        }
+        continue;
+      }
+      const responseStatus =
+        typeof rpcRes.status === 'number' && Number.isFinite(rpcRes.status)
+          ? rpcRes.status
+          : 0;
+      if (rpcRes.error || responseStatus >= 500) {
+        if (
+          rpcRes.error &&
+          isMissingBaitSummaryRpcError(rpcRes.error, rpcRes.status)
+        ) {
+          if (isPermissionDeniedErrorCode(rpcRes.error)) {
+            log.warn(
+              'merchant bait report summary RPC permission denied (42501)',
+              { merchantCount: uniqueIds.length }
+            );
+          }
           break;
         }
         if (failClosed) {
+          const errObj =
+            typeof rpcRes.error === 'object' && rpcRes.error !== null
+              ? (rpcRes.error as { code?: unknown; message?: unknown })
+              : null;
+          const errCode =
+            typeof errObj?.code === 'string'
+              ? errObj.code.trim().toUpperCase()
+              : '';
           throw new RateDataUnavailableError(
             'merchant bait report summary',
             errObj && typeof errObj.message === 'string'
@@ -2609,12 +2677,25 @@ export async function fetchMerchantBaitReportSummaries(
                   message: errObj.message,
                   ...(errCode ? { code: errCode } : {}),
                 }
-              : { message: 'RPC failed' }
+              : {
+                  message:
+                    responseStatus >= 500
+                      ? `HTTP ${responseStatus}`
+                      : 'RPC failed',
+                  ...(errCode ? { code: errCode } : {}),
+                }
           );
         }
         continue;
       }
-      if (!safeIsArray(rpcRes.data)) continue;
+      if (!safeIsArray(rpcRes.data)) {
+        if (failClosed) {
+          throw new RateDataUnavailableError('merchant bait report summary', {
+            message: 'Unexpected non-array RPC response',
+          });
+        }
+        continue;
+      }
       for (let j = 0; j < rpcRes.data.length; j += 1) {
         const parsed = parseCommunityBaitSummaryRow(rpcRes.data[j]);
         if (parsed) {

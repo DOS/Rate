@@ -643,7 +643,9 @@ async function resolveCallerProfileId(
       .maybeSingle();
 
     if (bindingRes.error) {
-      if (isMissingReviewRequestsSchemaError(bindingRes.error)) {
+      if (
+        isMissingReviewRequestsSchemaError(bindingRes.error, bindingRes.status)
+      ) {
         return {
           kind: 'error',
           response: {
@@ -722,7 +724,9 @@ async function resolveCallerProfileId(
       if (isUniqueViolationError(profileRes.error)) {
         continue;
       }
-      if (isMissingReviewRequestsSchemaError(profileRes.error)) {
+      if (
+        isMissingReviewRequestsSchemaError(profileRes.error, profileRes.status)
+      ) {
         return {
           ok: false,
           status: 503,
@@ -793,7 +797,8 @@ async function resolveCallerProfileId(
   }
 
   const resolveBindingInsertFailure = async (
-    failure: unknown
+    failure: unknown,
+    failureStatus?: unknown
   ): Promise<ResolveCallerProfileResult> => {
     // Both thrown transport errors and resolved PostgREST fetch failures
     // (`{ error, status: 0 }`) can occur AFTER PostgreSQL already committed.
@@ -810,7 +815,7 @@ async function resolveCallerProfileId(
       }
       if (verify.kind === 'missing') {
         await cleanupOrphanProfile();
-        if (isMissingReviewRequestsSchemaError(failure)) {
+        if (isMissingReviewRequestsSchemaError(failure, failureStatus)) {
           return {
             ok: false,
             status: 503,
@@ -869,7 +874,7 @@ async function resolveCallerProfileId(
     return { ok: true, profileId: createdProfileId };
   }
 
-  return resolveBindingInsertFailure(bindRes.error);
+  return resolveBindingInsertFailure(bindRes.error, bindRes.status);
 }
 
 function asSchemaClient(raw: unknown): ReviewRequestsSchemaClient | null {
@@ -904,27 +909,41 @@ export function isMissingReviewRequestsSchemaError(
   error: unknown,
   httpStatus?: unknown
 ): boolean {
-  if (httpStatus === 404) return true;
-  if (typeof error !== 'object' || error === null) return false;
-  const err = error as PostgrestLikeError;
-  if (err.status === 404) return true;
-  if (
-    typeof err.code === 'string' &&
-    MISSING_SCHEMA_CODES.has(err.code.toUpperCase())
-  ) {
+  const err =
+    typeof error === 'object' && error !== null
+      ? (error as PostgrestLikeError)
+      : null;
+  const status =
+    typeof err?.status === 'number' && Number.isFinite(err.status)
+      ? err.status
+      : typeof httpStatus === 'number' && Number.isFinite(httpStatus)
+        ? httpStatus
+        : 0;
+  if (status >= 500) {
+    return false;
+  }
+  if (!err) {
+    return status === 404;
+  }
+  const rawCode =
+    typeof err.code === 'string' ? err.code.trim().toUpperCase() : '';
+  if (rawCode.length > 0) {
+    return MISSING_SCHEMA_CODES.has(rawCode);
+  }
+  if (status === 404) {
     return true;
   }
   if (typeof err.message === 'string') {
     const lower = err.message.toLowerCase();
-    if (
+    return (
       lower.includes('could not find the table') ||
-      lower.includes('does not exist') ||
-      lower.includes('schema cache') ||
       lower.includes('pgrst205') ||
-      lower.includes('42p01')
-    ) {
-      return true;
-    }
+      lower.includes('42p01') ||
+      ((lower.includes('relation') ||
+        lower.includes('table') ||
+        lower.includes('column')) &&
+        lower.includes('does not exist'))
+    );
   }
   return false;
 }
@@ -1140,8 +1159,14 @@ export async function listReviewRequests(
         })),
     ]);
 
-    if (listRes.error) {
-      if (isMissingReviewRequestsSchemaError(listRes.error)) {
+    if (
+      listRes.error ||
+      (typeof listRes.status === 'number' && listRes.status >= 500)
+    ) {
+      if (
+        listRes.error &&
+        isMissingReviewRequestsSchemaError(listRes.error, listRes.status)
+      ) {
         return {
           ok: true,
           requests: [],
@@ -1154,7 +1179,10 @@ export async function listReviewRequests(
         };
       }
       log.warn('listReviewRequests query error', {
-        code: listRes.error.code,
+        code: listRes.error?.code,
+        ...(typeof listRes.status === 'number'
+          ? { status: listRes.status }
+          : {}),
       });
       return {
         ok: true,
@@ -1341,7 +1369,7 @@ export async function createReviewRequest(
         .eq('status', 'published')
         .maybeSingle();
       if (itemRes.error) {
-        if (isMissingReviewRequestsSchemaError(itemRes.error)) {
+        if (isMissingReviewRequestsSchemaError(itemRes.error, itemRes.status)) {
           return {
             ok: false,
             status: 503,
@@ -1377,7 +1405,12 @@ export async function createReviewRequest(
         .eq('slug', validated.data.category_slug)
         .maybeSingle();
       if (categoryRes.error) {
-        if (isMissingReviewRequestsSchemaError(categoryRes.error)) {
+        if (
+          isMissingReviewRequestsSchemaError(
+            categoryRes.error,
+            categoryRes.status
+          )
+        ) {
           return {
             ok: false,
             status: 503,
@@ -1435,7 +1468,9 @@ export async function createReviewRequest(
           error: 'Invalid item_id or category_slug.',
         };
       }
-      if (isMissingReviewRequestsSchemaError(insertRes.error)) {
+      if (
+        isMissingReviewRequestsSchemaError(insertRes.error, insertRes.status)
+      ) {
         return {
           ok: false,
           status: 503,
@@ -1731,7 +1766,9 @@ export async function toggleReviewRequestWatch(
       .maybeSingle();
 
     if (targetRes.error) {
-      if (isMissingReviewRequestsSchemaError(targetRes.error)) {
+      if (
+        isMissingReviewRequestsSchemaError(targetRes.error, targetRes.status)
+      ) {
         return {
           ok: false,
           status: 503,
@@ -1790,7 +1827,12 @@ export async function toggleReviewRequestWatch(
         .eq('user_id', normalizedUserId)
         .maybeSingle();
       if (existingBinding.error) {
-        if (isMissingReviewRequestsSchemaError(existingBinding.error)) {
+        if (
+          isMissingReviewRequestsSchemaError(
+            existingBinding.error,
+            existingBinding.status
+          )
+        ) {
           return {
             ok: false,
             status: 503,
@@ -1847,7 +1889,12 @@ export async function toggleReviewRequestWatch(
           .maybeSingle();
 
         if (existingRes.error) {
-          if (isMissingReviewRequestsSchemaError(existingRes.error)) {
+          if (
+            isMissingReviewRequestsSchemaError(
+              existingRes.error,
+              existingRes.status
+            )
+          ) {
             return {
               ok: false,
               status: 503,
@@ -1877,7 +1924,7 @@ export async function toggleReviewRequestWatch(
           .eq('request_id', normalizedId)
           .eq('profile_id', profileId);
         if (delRes.error) {
-          if (isMissingReviewRequestsSchemaError(delRes.error)) {
+          if (isMissingReviewRequestsSchemaError(delRes.error, delRes.status)) {
             return {
               ok: false,
               status: 503,
@@ -1911,7 +1958,9 @@ export async function toggleReviewRequestWatch(
               code: 'REQUEST_NOT_FOUND',
               error: 'Review request not found.',
             };
-          } else if (isMissingReviewRequestsSchemaError(insRes.error)) {
+          } else if (
+            isMissingReviewRequestsSchemaError(insRes.error, insRes.status)
+          ) {
             return {
               ok: false,
               status: 503,
@@ -2055,7 +2104,10 @@ export async function listCallerWatchedRequestIds(
       return {
         ok: false,
         status: 503,
-        code: isMissingReviewRequestsSchemaError(bindingRes.error)
+        code: isMissingReviewRequestsSchemaError(
+          bindingRes.error,
+          bindingRes.status
+        )
           ? 'SCHEMA_NOT_READY'
           : 'WATCH_LOOKUP_UNAVAILABLE',
         error: 'Unable to read watch status right now.',
@@ -2090,7 +2142,10 @@ export async function listCallerWatchedRequestIds(
       return {
         ok: false,
         status: 503,
-        code: isMissingReviewRequestsSchemaError(watchRes.error)
+        code: isMissingReviewRequestsSchemaError(
+          watchRes.error,
+          watchRes.status
+        )
           ? 'SCHEMA_NOT_READY'
           : 'WATCH_LOOKUP_UNAVAILABLE',
         error: 'Unable to read watch status right now.',

@@ -178,19 +178,38 @@ function safeErrorMessage(err: unknown): string {
   }
 }
 
-function readDbResponse(raw: unknown): {
+function readDbResponse(
+  raw: unknown,
+  errorSubject: string
+): {
   data: unknown;
   error: unknown;
+  status: number | undefined;
   hasError: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false };
+    log.error('malformed database response envelope', {
+      subject: errorSubject,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Malformed database response envelope',
+    });
   }
   const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const rawStatus = ownProp(raw, 'status');
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : undefined;
+  const hasError = Boolean(rawError) || (status !== undefined && status >= 500);
   return {
     data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
+    error: rawError
+      ? rawError
+      : status !== undefined && status >= 500
+        ? { status, message: `HTTP ${status}` }
+        : null,
+    status,
     hasError,
   };
 }
@@ -247,11 +266,44 @@ function readErrorDetails(error: unknown): {
   return { code: undefined, message: undefined };
 }
 
-export function isItemRelationsMissingSchemaError(error: unknown): boolean {
+function resolveEffectiveStatus(
+  error: unknown,
+  responseStatus?: unknown
+): number {
+  const errStatus = isPlainRecord(error) ? ownProp(error, 'status') : undefined;
+  if (typeof errStatus === 'number' && Number.isFinite(errStatus)) {
+    return errStatus;
+  }
+  if (typeof responseStatus === 'number' && Number.isFinite(responseStatus)) {
+    return responseStatus;
+  }
+  return 0;
+}
+
+export function isItemRelationsMissingSchemaError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
   if (!isPlainRecord(error)) return false;
-  const code = ownProp(error, 'code');
+  if (resolveEffectiveStatus(error, responseStatus) >= 500) {
+    return false;
+  }
+  const rawCode = ownProp(error, 'code');
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  return code.length > 0 && ITEM_RELATIONS_MISSING_SCHEMA_CODES.has(code);
+}
+
+function isOptionalRelationPermissionDenied(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!isPlainRecord(error)) return false;
+  if (resolveEffectiveStatus(error, responseStatus) >= 500) {
+    return false;
+  }
+  const rawCode = ownProp(error, 'code');
   return (
-    typeof code === 'string' && ITEM_RELATIONS_MISSING_SCHEMA_CODES.has(code)
+    typeof rawCode === 'string' && rawCode.trim().toUpperCase() === '42501'
   );
 }
 
@@ -686,7 +738,8 @@ interface UntypedRelationQuery {
   range: (from: number, to: number) => UntypedRelationQuery;
   then: PromiseLike<{
     data: unknown[] | null;
-    error: { message: string; code?: string } | null;
+    error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>['then'];
 }
 
@@ -696,7 +749,8 @@ interface UntypedRelationClient {
     args: Record<string, unknown>
   ) => Promise<{
     data: unknown;
-    error: { message: string; code?: string } | null;
+    error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>;
   from: (table: string) => UntypedRelationQuery;
 }
@@ -714,20 +768,28 @@ async function getItemRelations(itemId: string): Promise<ItemRelationsPayload> {
   const cleanItemId = sanitizeRelationUuid(itemId);
   if (!cleanItemId) return EMPTY_ITEM_RELATIONS;
 
-  const { data, error, hasError } = readDbResponse(
+  const { data, error, status, hasError } = readDbResponse(
     await getUntypedRelationClient().rpc('get_item_relations', {
       p_item_id: cleanItemId,
-    })
+    }),
+    'item relations'
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
+      return EMPTY_ITEM_RELATIONS;
+    }
+    if (isOptionalRelationPermissionDenied(error, status)) {
+      log.warn('get_item_relations RPC permission denied (42501)', {
+        itemId: cleanItemId,
+      });
       return EMPTY_ITEM_RELATIONS;
     }
     const { code, message } = readErrorDetails(error);
     log.error('get_item_relations RPC failed', {
       itemId: cleanItemId,
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -827,20 +889,28 @@ async function getCategoryRelationFacets(
   const cleanSlug = sanitizeRelationCategorySlug(categorySlug);
   if (!cleanSlug) return [];
 
-  const { data, error, hasError } = readDbResponse(
+  const { data, error, status, hasError } = readDbResponse(
     await getUntypedRelationClient().rpc('get_category_relation_facets', {
       p_category_slug: cleanSlug,
-    })
+    }),
+    'category relation facets'
   );
 
   if (hasError) {
-    if (isItemRelationsMissingSchemaError(error)) {
+    if (isItemRelationsMissingSchemaError(error, status)) {
+      return [];
+    }
+    if (isOptionalRelationPermissionDenied(error, status)) {
+      log.warn('get_category_relation_facets RPC permission denied (42501)', {
+        categorySlug: cleanSlug,
+      });
       return [];
     }
     const { code, message } = readErrorDetails(error);
     log.error('get_category_relation_facets RPC failed', {
       categorySlug: cleanSlug,
       code,
+      ...(status !== undefined ? { status } : {}),
       message,
     });
     throw new RateDataUnavailableError(
@@ -942,16 +1012,18 @@ export async function getItemIdsByRelationFilters(
     const slugList = Array.from(allSlugs);
     for (let i = 0; i < slugList.length; i += RELATION_QUERY_CHUNK_SIZE) {
       const chunk = slugList.slice(i, i + RELATION_QUERY_CHUNK_SIZE);
-      const { data, error, hasError } = readDbResponse(
-        await db.from('items').select('id, slug').in('slug', chunk)
+      const { data, error, status, hasError } = readDbResponse(
+        await db.from('items').select('id, slug').in('slug', chunk),
+        'relation filter targets'
       );
       if (hasError) {
-        if (isItemRelationsMissingSchemaError(error)) {
+        if (isItemRelationsMissingSchemaError(error, status)) {
           return [];
         }
         const { code, message } = readErrorDetails(error);
         log.error('relation filter target item slug lookup failed', {
           code,
+          ...(status !== undefined ? { status } : {}),
           message,
         });
         throw new RateDataUnavailableError(
@@ -993,7 +1065,7 @@ export async function getItemIdsByRelationFilters(
       for (let page = 0; page < RELATION_MAX_PAGES; page++) {
         const from = page * RELATION_PAGE_SIZE;
         const to = from + RELATION_PAGE_SIZE - 1;
-        const { data, error, hasError } = readDbResponse(
+        const { data, error, status, hasError } = readDbResponse(
           await db
             .from('item_relations')
             .select('source_item_id')
@@ -1001,17 +1073,25 @@ export async function getItemIdsByRelationFilters(
             .eq('relation_type', entry.relationType)
             .in('target_item_id', chunk)
             .order('source_item_id', { ascending: true })
-            .range(from, to)
+            .range(from, to),
+          'item_relations filter'
         );
 
         if (hasError) {
-          if (isItemRelationsMissingSchemaError(error)) {
+          if (isItemRelationsMissingSchemaError(error, status)) {
+            return [];
+          }
+          if (isOptionalRelationPermissionDenied(error, status)) {
+            log.warn('item_relations filter permission denied (42501)', {
+              relationType: entry.relationType,
+            });
             return [];
           }
           const { code, message } = readErrorDetails(error);
           log.error('item_relations filter query failed', {
             relationType: entry.relationType,
             code,
+            ...(status !== undefined ? { status } : {}),
             message,
           });
           throw new RateDataUnavailableError(
