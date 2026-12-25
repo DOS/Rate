@@ -586,6 +586,7 @@ async function main() {
     'versus',
     'deals',
     'combo',
+    'business',
   ]);
   const ogItemsParam = ogGet.parameters?.find((p) => p.name === 'items');
   assert.doesNotMatch(
@@ -2939,8 +2940,370 @@ async function main() {
     `Unresolved OpenAPI $ref pointers found: ${unresolvedRefs.join(', ')}`
   );
 
+  // DOS/Rate#4910: OpenAPI parity guard for all 27 public cached GET endpoints
+  // (Cache-Control healthy + degraded no-store semantics and exact 4xx/500/503 contracts).
+  const cacheControlComponent = spec.components.headers['Cache-Control'];
+  assert.ok(
+    cacheControlComponent,
+    'components.headers["Cache-Control"] must be declared'
+  );
+  assert.match(cacheControlComponent.description, /s-maxage/);
+  assert.match(cacheControlComponent.description, /no-store/);
+
+  interface PublicCachedRouteContract {
+    healthyCacheControl: string;
+    degraded200NoStore: boolean;
+    expectedStatuses: readonly string[];
+    notFoundCacheControl?: string;
+    cacheSourceFile?: string;
+  }
+
+  const PUBLIC_CACHED_GET_CONTRACTS: Record<string, PublicCachedRouteContract> =
+    {
+      '/api/v1/rate/products': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '429', '500'],
+      },
+      '/api/v1/rate/products/{slug}': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '404', '500'],
+      },
+      '/api/v1/rate/item-size/{slug}': {
+        healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '404', '500'],
+      },
+      '/api/v1/rate/og': {
+        healthyCacheControl:
+          'public, s-maxage=3600, stale-while-revalidate=86400',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '400', '404', '429', '500', '503'],
+        notFoundCacheControl: 'public, max-age=0, s-maxage=60',
+        cacheSourceFile: 'lib/og-truth-card.tsx',
+      },
+      '/api/v1/rate/markdown': {
+        healthyCacheControl:
+          'public, s-maxage=300, stale-while-revalidate=3600',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '400', '404', '429', '500', '503'],
+      },
+      '/api/v1/rate/chains/{slug}/branches': {
+        healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '404', '500'],
+        cacheSourceFile: 'server/rate/chain-branches-api.ts',
+      },
+      '/api/v1/rate/compare': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '500'],
+      },
+      '/api/v1/rate/versus': {
+        healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '400', '404', '500'],
+      },
+      '/api/v1/rate/watchlist': {
+        healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '500'],
+      },
+      '/api/v1/rate/combo-cart': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '429', '500'],
+      },
+      '/api/v1/rate/lookup': {
+        healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '429', '500'],
+      },
+      '/api/v1/rate/origin-evidence/{uid}': {
+        healthyCacheControl: 'public, max-age=31536000, immutable',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '404', '429', '500'],
+        notFoundCacheControl: 'public, s-maxage=60, stale-while-revalidate=120',
+      },
+      '/api/v1/rate/origin-lookup': {
+        healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=900',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '400', '429', '500'],
+      },
+      '/api/v1/rate/inspect': {
+        healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '429', '500'],
+      },
+      '/api/v1/rate/extension/lookup': {
+        healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '429', '500'],
+      },
+      '/api/v1/rate/merchants': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '500'],
+      },
+      '/api/v1/rate/merchants/directory': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '500'],
+      },
+      '/api/v1/rate/merchants/{id}': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '404', '500'],
+      },
+      '/api/v1/rate/reviews': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '400', '404', '429', '500'],
+      },
+      '/api/v1/rate/stats': {
+        healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '500'],
+      },
+      '/api/v1/rate/leaderboard': {
+        healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '500'],
+      },
+      '/api/v1/rate/deals': {
+        healthyCacheControl: 'public, s-maxage=120, stale-while-revalidate=300',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '500'],
+      },
+      '/api/v1/rate/requests': {
+        healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=60',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '500'],
+      },
+      '/api/v1/rate/businesses': {
+        healthyCacheControl: 'public, s-maxage=120, stale-while-revalidate=300',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '400', '500'],
+        cacheSourceFile: 'server/rate/businesses.ts',
+      },
+      '/api/v1/rate/businesses/{slug}': {
+        healthyCacheControl: 'public, s-maxage=120, stale-while-revalidate=300',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '400', '404', '500', '503'],
+        cacheSourceFile: 'server/rate/businesses.ts',
+      },
+      '/api/v1/rate/openapi': {
+        healthyCacheControl:
+          'public, s-maxage=3600, stale-while-revalidate=86400',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '500'],
+        cacheSourceFile: 'server/rate/openapi-route.ts',
+      },
+      '/api/v1/rate/openapi.json': {
+        healthyCacheControl:
+          'public, s-maxage=3600, stale-while-revalidate=86400',
+        degraded200NoStore: false,
+        expectedStatuses: ['200', '500'],
+        cacheSourceFile: 'server/rate/openapi-route.ts',
+      },
+    };
+
+  // Exhaustively partition every /api/v1/rate/**/route.ts exporting GET into
+  // either PUBLIC_CACHED_GET_CONTRACTS or NON_PUBLIC_CACHED_GET_ROUTES, and
+  // cross-check live route/delegated source files against each contract so a
+  // newly added public cached route or changed Cache-Control header fails CI.
+  const webSrcDir = fileURLToPath(new URL('../../..', import.meta.url));
+  const PUBLIC_CDN_CACHE_RE = /public,\s*(?:s-maxage=|max-age=)/;
+  const resolveSingleHopImportFiles = (source: string): string[] => {
+    const resolved: string[] = [];
+    for (const match of source.matchAll(
+      /from\s+['"]@\/((?:server\/rate|lib)\/[^'"]+)['"]/g
+    )) {
+      const rel = match[1];
+      if (!rel) continue;
+      for (const ext of ['.ts', '.tsx']) {
+        const candidate = path.join(webSrcDir, `${rel}${ext}`);
+        if (fs.existsSync(candidate)) {
+          resolved.push(candidate);
+          break;
+        }
+      }
+    }
+    return resolved;
+  };
+  const routeFilePathForApiPath = (apiPath: string): string => {
+    const relSegments = apiPath
+      .replace(/^\/api\/v1\/rate\//, '')
+      .split('/')
+      .map((seg) => seg.replace(/^\{([^}]+)\}$/, '[$1]'));
+    return path.join(apiV1RateDir, ...relSegments, 'route.ts');
+  };
+
+  const NON_PUBLIC_CACHED_GET_ROUTES = new Set<string>([
+    '/api/v1/rate/admin/businesses',
+    '/api/v1/rate/admin/place-claims',
+    '/api/v1/rate/admin/place-photos',
+    '/api/v1/rate/admin/reviews',
+    '/api/v1/rate/assistant/sessions',
+    '/api/v1/rate/business',
+    '/api/v1/rate/business/listings',
+    '/api/v1/rate/email/preferences',
+    '/api/v1/rate/email/unsubscribe',
+    '/api/v1/rate/merchants/{id}/bait-report',
+    '/api/v1/rate/places/{id}/claim',
+    '/api/v1/rate/places/{id}/google-photos',
+    '/api/v1/rate/places/{id}/photos',
+    '/api/v1/rate/products/{slug}/social-link',
+    '/api/v1/rate/rewards/summary',
+    '/api/v1/rate/watchlist/unsubscribe',
+  ]);
+
+  const discoveredGetRoutes = discoveredRoutes
+    .filter((r) => r.methods.includes('get'))
+    .map((r) => r.apiPath);
+  for (const apiPath of discoveredGetRoutes) {
+    const isPublicCached = Object.prototype.hasOwnProperty.call(
+      PUBLIC_CACHED_GET_CONTRACTS,
+      apiPath
+    );
+    const isNonPublicCached = NON_PUBLIC_CACHED_GET_ROUTES.has(apiPath);
+    assert.ok(
+      isPublicCached !== isNonPublicCached,
+      `GET ${apiPath} must belong to exactly one of PUBLIC_CACHED_GET_CONTRACTS or NON_PUBLIC_CACHED_GET_ROUTES`
+    );
+
+    const routeFile = routeFilePathForApiPath(apiPath);
+    const routeSource = fs.readFileSync(routeFile, 'utf8');
+    if (isNonPublicCached) {
+      assert.equal(
+        PUBLIC_CDN_CACHE_RE.test(routeSource),
+        false,
+        `Non-public-cached route ${apiPath} must not emit public s-maxage/max-age directly`
+      );
+      continue;
+    }
+
+    const contract = PUBLIC_CACHED_GET_CONTRACTS[apiPath]!;
+    const sourceTexts = [routeSource];
+    if (contract.cacheSourceFile) {
+      sourceTexts.push(
+        fs.readFileSync(path.join(webSrcDir, contract.cacheSourceFile), 'utf8')
+      );
+    } else {
+      for (const hop of resolveSingleHopImportFiles(routeSource)) {
+        sourceTexts.push(fs.readFileSync(hop, 'utf8'));
+      }
+    }
+    const combinedSource = sourceTexts.join('\n');
+    assert.ok(
+      combinedSource.includes(contract.healthyCacheControl),
+      `Live route source for GET ${apiPath} must still emit "${contract.healthyCacheControl}"`
+    );
+    if (contract.degraded200NoStore) {
+      assert.ok(
+        routeSource.includes('no-store') ||
+          combinedSource.includes("'no-store'"),
+        `Live route source for GET ${apiPath} must implement degraded Cache-Control: no-store`
+      );
+    }
+    if (contract.notFoundCacheControl) {
+      assert.ok(
+        routeSource.includes(contract.notFoundCacheControl),
+        `Live route source for GET ${apiPath} must still emit 404 Cache-Control "${contract.notFoundCacheControl}"`
+      );
+    }
+  }
+
+  for (const [apiPath, contract] of Object.entries(
+    PUBLIC_CACHED_GET_CONTRACTS
+  )) {
+    const getOp = spec.paths[apiPath]?.get;
+    assert.ok(getOp, `GET ${apiPath} must exist in OpenAPI spec`);
+
+    const documentedStatuses = Object.keys(getOp.responses).sort();
+    assert.deepEqual(
+      documentedStatuses,
+      [...contract.expectedStatuses].sort(),
+      `GET ${apiPath} documented HTTP statuses must match live route handler exactly`
+    );
+
+    const resp200 = getOp.responses['200'];
+    const cc200 = resp200?.headers?.['Cache-Control'];
+    assert.ok(
+      cc200,
+      `GET ${apiPath} 200 response must document Cache-Control header`
+    );
+    assert.equal(
+      cc200.schema.example,
+      contract.healthyCacheControl,
+      `GET ${apiPath} 200 Cache-Control example must match healthy route header`
+    );
+    assert.match(
+      cc200.description,
+      /no-store/,
+      `GET ${apiPath} 200 Cache-Control description must document no-store policy`
+    );
+    if (contract.degraded200NoStore) {
+      assert.match(
+        cc200.description,
+        /Returns `no-store` when/i,
+        `GET ${apiPath} 200 Cache-Control description must explicitly document degraded no-store trigger`
+      );
+    }
+
+    for (const status of contract.expectedStatuses) {
+      if (status === '200') continue;
+      const errResp: (typeof getOp.responses)[string] | undefined =
+        getOp.responses[status];
+      assert.ok(errResp, `GET ${apiPath} must document HTTP ${status}`);
+      const errCc:
+        | {
+            description: string;
+            schema: { type: string; example?: string | number };
+          }
+        | undefined = errResp.headers?.['Cache-Control'];
+      assert.ok(
+        errCc,
+        `GET ${apiPath} HTTP ${status} must document Cache-Control header`
+      );
+      const expectedErrCc =
+        status === '404' && contract.notFoundCacheControl
+          ? contract.notFoundCacheControl
+          : 'no-store';
+      assert.equal(
+        errCc.schema.example,
+        expectedErrCc,
+        `GET ${apiPath} HTTP ${status} Cache-Control example must match route behavior`
+      );
+      if (status === '404' && apiPath === '/api/v1/rate/og') {
+        assert.match(
+          errCc.description,
+          /no-store/,
+          'GET /api/v1/rate/og 404 Cache-Control must document degraded no-store fallback'
+        );
+      }
+      const jsonSchema = errResp.content?.['application/json']?.schema as
+        { $ref?: string } | undefined;
+      assert.equal(
+        jsonSchema?.$ref,
+        '#/components/schemas/ApiError',
+        `GET ${apiPath} HTTP ${status} must reference ApiError schema`
+      );
+    }
+  }
+
+  // Verify /api/v1/rate/markdown 429 does not fabricate code: RATE_LIMIT_EXCEEDED
+  // (live route calls jsonApiError(429, ...) without a code field).
+  assert.doesNotMatch(
+    spec.paths['/api/v1/rate/markdown']?.get?.responses['429']?.description ??
+      '',
+    /RATE_LIMIT_EXCEEDED/,
+    'GET /api/v1/rate/markdown 429 must not claim code: RATE_LIMIT_EXCEEDED'
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910)`
   );
 }
 

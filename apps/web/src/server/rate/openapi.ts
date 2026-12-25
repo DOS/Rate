@@ -148,12 +148,52 @@ function reviewMutationResponseBody() {
   });
 }
 
-/** A 4xx answer: every error body is an `ApiError` (DOS/Rate#1359). */
-function errorResponse(description: string): OpenApiResponse {
+const NO_STORE_CACHE_CONTROL_HEADER = {
+  description:
+    'Disables browser and CDN caching (`no-store`) so error responses never poison shared edge caches.',
+  schema: { type: 'string', example: 'no-store' },
+} as const;
+
+function publicCacheControlHeader(
+  healthyValue: string,
+  options?: {
+    degradedReason?: string;
+    extraNotes?: string;
+    errorNote?: string;
+  }
+) {
+  const parts = [
+    `Public CDN cache policy (\`${healthyValue}\`) on healthy reads.`,
+  ];
+  if (options?.degradedReason) {
+    parts.push(`Returns \`no-store\` when ${options.degradedReason}.`);
+  }
+  if (options?.extraNotes) {
+    parts.push(options.extraNotes);
+  }
+  parts.push(options?.errorNote ?? 'Error responses return `no-store`.');
+  return {
+    description: parts.join(' '),
+    schema: { type: 'string', example: healthyValue },
+  };
+}
+
+/** A 4xx/5xx answer: every error body is an `ApiError` (DOS/Rate#1359). */
+function errorResponse(
+  description: string,
+  headers?: OpenApiResponse['headers']
+): OpenApiResponse {
   return {
     description,
+    ...(headers ? { headers } : {}),
     content: { 'application/json': { schema: { ...API_ERROR_REF } } },
   };
+}
+
+function publicNoStoreErrorResponse(description: string): OpenApiResponse {
+  return errorResponse(description, {
+    'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+  });
 }
 
 const PUBLIC_RATE_LIMIT_RESPONSE_HEADERS: Record<
@@ -185,6 +225,14 @@ const OPENAPI_COMPONENT_HEADERS: Record<
   { description: string; schema: { type: string; example?: string | number } }
 > = {
   ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+  'Cache-Control': {
+    description:
+      'Edge and browser cache directive: `public, s-maxage=...` on healthy public reads, `no-store` when auxiliary DB reads degrade or on error responses (`private, no-store` on authenticated or cookie-customized responses).',
+    schema: {
+      type: 'string',
+      example: 'public, s-maxage=60, stale-while-revalidate=300',
+    },
+  },
   'Retry-After': {
     description: 'Seconds to wait before retrying after HTTP 429 or 503.',
     schema: { type: 'integer', example: 60 },
@@ -207,13 +255,16 @@ const OPENAPI_COMPONENT_HEADERS: Record<
  */
 function rateLimitedResponse(
   description: string,
-  retryAfterSeconds = 60
+  retryAfterSeconds = 60,
+  maxRequests = 60,
+  extraHeaders?: OpenApiResponse['headers']
 ): OpenApiResponse {
   return {
     ...errorResponse(
       `${description} The body has \`code: "RATE_LIMIT_EXCEEDED"\`.`
     ),
     headers: {
+      ...(extraHeaders ?? {}),
       'Retry-After': {
         description: 'Seconds to wait before retrying.',
         schema: { type: 'integer', example: retryAfterSeconds },
@@ -221,7 +272,7 @@ function rateLimitedResponse(
       'RateLimit-Limit': {
         description:
           'Maximum requests permitted in the active rate-limit window.',
-        schema: { type: 'integer', example: 60 },
+        schema: { type: 'integer', example: maxRequests },
       },
       'RateLimit-Remaining': {
         description:
@@ -235,19 +286,35 @@ function rateLimitedResponse(
       'RateLimit-Policy': {
         description:
           'Structured RFC RateLimit-Policy header advertising quota and window duration in seconds.',
-        schema: { type: 'string', example: `60;w=${retryAfterSeconds}` },
+        schema: {
+          type: 'string',
+          example: `${maxRequests};w=${retryAfterSeconds}`,
+        },
       },
     },
   };
 }
 
+function publicRateLimitedResponse(
+  description: string,
+  retryAfterSeconds = 60,
+  maxRequests = 60
+): OpenApiResponse {
+  return rateLimitedResponse(description, retryAfterSeconds, maxRequests, {
+    'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+  });
+}
+
 /**
- * The 429 of the inspection routes (`/lookup`, `/inspect`): 30 requests per
- * minute per client IP, counted on each server instance (DOS/Rate#1307).
+ * The 429 of the inspection routes (`/lookup`, `/inspect`, `/origin-lookup`,
+ * `/origin-evidence/{uid}`): 30 requests per minute per client IP, counted on
+ * each server instance (DOS/Rate#1307).
  */
 function inspectRateLimitedResponse(): OpenApiResponse {
-  return rateLimitedResponse(
-    'More than 30 requests per minute from this client IP (shared by `/lookup` and `/inspect`, counted on each server instance).'
+  return publicRateLimitedResponse(
+    'More than 30 requests per minute from this client IP (shared by `/lookup`, `/inspect`, `/origin-lookup`, and `/origin-evidence/{uid}`, counted on each server instance).',
+    60,
+    30
   );
 }
 
@@ -1034,6 +1101,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Paginated list of standardized master products with optional facet counts. Each product carries its Deal Radar signal as `deal_radar`.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -1075,8 +1147,16 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'Invalid category, price range, or location/sector/bankType filter, or a spec/location/bankType filter the category or group=item does not support.'
+            ),
+            '429': publicRateLimitedResponse(
+              'More than 120 product catalog requests per minute from this client IP (counted on each server instance).',
+              60,
+              120
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while listing master products.'
             ),
           },
         },
@@ -1105,6 +1185,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Full product detail payload with standardized specs, offers, price history, review summary, AI-audited reviews and the Deal Radar signal (`data.radarSignal`).',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -1171,9 +1256,12 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Invalid product slug.'),
-            '404': errorResponse(
+            '400': publicNoStoreErrorResponse('Invalid product slug.'),
+            '404': publicNoStoreErrorResponse(
               'Master product not found (`code: "NOT_FOUND"`).'
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while loading master product details.'
             ),
           },
         },
@@ -1202,14 +1290,9 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Variant size panel payload with product summary, offers, price history, Deal Radar signal, market stats, and sale state.',
               headers: {
-                'Cache-Control': {
-                  description:
-                    'Edge cache policy (5 min fresh, 10 min stale-while-revalidate).',
-                  schema: {
-                    type: 'string',
-                    example: 'public, s-maxage=300, stale-while-revalidate=600',
-                  },
-                },
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=300, stale-while-revalidate=600'
+                ),
               },
               content: jsonBody({
                 type: 'object',
@@ -1220,9 +1303,11 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Invalid product slug.'),
-            '404': errorResponse('Product not found (`code: "NOT_FOUND"`).'),
-            '500': errorResponse('Failed to load the size.'),
+            '400': publicNoStoreErrorResponse('Invalid product slug.'),
+            '404': publicNoStoreErrorResponse(
+              'Product not found (`code: "NOT_FOUND"`).'
+            ),
+            '500': publicNoStoreErrorResponse('Failed to load the size.'),
           },
         },
       },
@@ -1230,9 +1315,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getOgTruthCard',
           summary:
-            'Render dynamic PNG OpenGraph and 4:5 social truth cards for products, versus, deals, and combos',
+            'Render dynamic PNG OpenGraph and 4:5 social truth cards for products, versus, deals, combos, and businesses',
           description:
-            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, or combo-cart data. Uses strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, or query strings exceeding 512 chars (800 chars for `type=combo`) return 400. All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance).',
+            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Uses strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, or query strings exceeding 512 chars (800 chars for `type=combo`) return 400. All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance).',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1242,7 +1327,7 @@ function buildBaseRateOpenApiSpec(
               description: 'Truth card entity type to render.',
               schema: {
                 type: 'string',
-                enum: ['product', 'versus', 'deals', 'combo'],
+                enum: ['product', 'versus', 'deals', 'combo', 'business'],
               },
             },
             {
@@ -1250,7 +1335,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Catalog product or Item slug (required when `type=product`, max 120 chars; rejected on other types).',
+                'Catalog product/Item slug (required when `type=product`, max 120 chars) or verified business slug/domain (required when `type=business`); rejected on other types.',
               schema: { type: 'string', maxLength: 120 },
             },
             {
@@ -1355,15 +1440,15 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description: 'Rendered PNG truth card image (`image/png`).',
               headers: {
-                'Cache-Control': {
-                  description:
-                    'Edge and browser cache policy (1 hour fresh, 24 hours stale-while-revalidate).',
-                  schema: {
-                    type: 'string',
-                    example:
-                      'public, s-maxage=3600, stale-while-revalidate=86400',
-                  },
-                },
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=3600, stale-while-revalidate=86400',
+                  {
+                    degradedReason:
+                      'auxiliary DB reads degrade on `type=product` (filtered review counts, category lookup, or place location), `type=versus` (category lookup or place location), or `type=business` (business listings, organization rating, or approved listing count)',
+                    errorNote:
+                      '400, 429, 500, and 503 responses return `no-store`; clean 404 responses return `public, max-age=0, s-maxage=60` (or `no-store` when degraded).',
+                  }
+                ),
                 'Content-Disposition': {
                   description:
                     'Inline display or attachment download filename.',
@@ -1384,14 +1469,33 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'Invalid or unsupported OG truth card query parameters.'
             ),
-            '404': errorResponse('Catalog entity not found for OG truth card.'),
-            '429': rateLimitedResponse(
-              'More than 60 OG card renders per minute from this client IP.'
+            '404': errorResponse(
+              'Catalog entity not found for OG truth card.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Short edge cache (`public, max-age=0, s-maxage=60`) on clean misses; returns `no-store` when auxiliary reads degraded.',
+                  schema: {
+                    type: 'string',
+                    example: 'public, max-age=0, s-maxage=60',
+                  },
+                },
+              }
             ),
-            '500': errorResponse('Failed to generate OG truth card.'),
+            '429': publicRateLimitedResponse(
+              'More than 60 OG card renders per minute from this client IP.',
+              60,
+              60
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Failed to generate OG truth card.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Business directory is temporarily unavailable while resolving a `type=business` OG truth card.'
+            ),
           },
         },
       },
@@ -1429,15 +1533,15 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Clean Markdown document (`text/markdown; charset=utf-8`) with canonical URL, `Observed At` timestamp, VND pricing, and 5-star ratings.',
               headers: {
-                'Cache-Control': {
-                  description:
-                    'Public CDN cache policy (5 minutes fresh, 1 hour stale-while-revalidate).',
-                  schema: {
-                    type: 'string',
-                    example:
-                      'public, s-maxage=300, stale-while-revalidate=3600',
-                  },
-                },
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=300, stale-while-revalidate=3600',
+                  {
+                    degradedReason:
+                      'primary or auxiliary DB reads degrade (covering `/`, `/categories`, `/chains`, `/deals`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/requests`, `/merchants/{slug}`, `/compare/{a}-vs-{b}`, `/{category}`, and `/{category}/{slug}`)',
+                    extraNotes:
+                      'Static routes (`/compare`, `/developers`, `/inspect`, `/faq`, `/about-us`, `/methodology`, `/privacy-policy`, `/terms`, `/contact-us`, and `/combo-cart` without `items`) use `public, s-maxage=3600, stale-while-revalidate=86400`; `/combo-cart?items=...` uses `public, s-maxage=60, stale-while-revalidate=300`; cookie-customized negotiated requests return `private, no-store`.',
+                  }
+                ),
                 Vary: {
                   description:
                     'Indicates content negotiation varies on `Accept`.',
@@ -1455,11 +1559,14 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': errorResponse('Invalid or non-negotiable path parameter.'),
+            '400': publicNoStoreErrorResponse(
+              'Invalid or non-negotiable path parameter, or invalid `/combo-cart` query parameters.'
+            ),
             '404': {
               description:
                 'Agent-friendly HTTP 404 Markdown document (`text/markdown; charset=utf-8`) when the requested product, business, comparison, or merchant entity is not found.',
               headers: {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 Vary: {
                   description:
                     'Indicates content negotiation varies on `Accept`.',
@@ -1479,7 +1586,42 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '500': errorResponse('Failed to render Markdown view.'),
+            '429': errorResponse(
+              'More than 120 direct Markdown API requests per minute from this client IP (or 60 requests per minute for `/combo-cart?items=...`).',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'Retry-After': {
+                  description: 'Seconds to wait before retrying.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active rate-limit window.',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window (0 on 429).',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising quota and window duration in seconds.',
+                  schema: { type: 'string', example: '120;w=60' },
+                },
+              }
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Failed to render Markdown view.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Business directory is temporarily unavailable while rendering `path=/businesses/{slug}`.'
+            ),
           },
         },
       },
@@ -1558,14 +1700,9 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Paginated chain or bank branches payload with `chain.category_slug` (`chains` | `banks`), additive `display_name` fields, and province/district facet counts.',
               headers: {
-                'Cache-Control': {
-                  description:
-                    'Edge cache policy (5 min fresh, 10 min stale-while-revalidate).',
-                  schema: {
-                    type: 'string',
-                    example: 'public, s-maxage=300, stale-while-revalidate=600',
-                  },
-                },
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=300, stale-while-revalidate=600'
+                ),
               },
               content: jsonBody({
                 type: 'object',
@@ -1592,11 +1729,14 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'Invalid chain or bank slug or query parameter.'
             ),
-            '404': errorResponse(
+            '404': publicNoStoreErrorResponse(
               'Chain or bank not found (`code: "NOT_FOUND"`).'
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while loading chain or bank branches.'
             ),
           },
         },
@@ -1625,6 +1765,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Side-by-side comparison matrix for up to 4 same-category models. Each product in `data` carries its Deal Radar signal as `deal_radar`.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -1670,8 +1815,11 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'Missing or invalid `slugs` (give 1 to 4 comma-separated master product slugs).'
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while comparing master products.'
             ),
           },
         },
@@ -1773,6 +1921,15 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 '1v1 head-to-head Rate verdict, v7/v8 category criteria breakdown (`category_criteria_head_to_head`, `category_criteria_keys`, `category_criteria_scores`), legacy 5-criteria breakdown, Deal Radar signals (`deal_radar`), and price comparison.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=300, stale-while-revalidate=600',
+                  {
+                    degradedReason:
+                      'auxiliary filtered review count or item-slug lookups degrade',
+                  }
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 additionalProperties: true,
@@ -1954,9 +2111,14 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Missing or invalid 1v1 pair parameters.'),
-            '404': errorResponse(
+            '400': publicNoStoreErrorResponse(
+              'Missing or invalid 1v1 pair parameters.'
+            ),
+            '404': publicNoStoreErrorResponse(
               'Products not found or violated Same-Category Comparison Lock. The body adds `requested_pair` (the two slugs asked for).'
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while computing 1v1 versus comparison.'
             ),
           },
         },
@@ -1983,6 +2145,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Live watchlist status keyed by slug, each item with `deal_radar` and `radar_signal`.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=30, stale-while-revalidate=120'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -1998,6 +2165,9 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while fetching watchlist products.'
+            ),
           },
         },
         post: {
@@ -3013,6 +3183,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Exact single-store and multi-store combo plans, savings metrics, per-item diagnostics, and live merchant trust badges.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -3138,13 +3313,15 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'Invalid `items`, `officialOnly`, `minTrust`, `maxStores`, `shippingVnd`, or duplicate resolved products (`code: "INVALID_QUERY"`).'
             ),
-            '429': rateLimitedResponse(
-              'More than 60 combo-cart requests per minute from this client IP.'
+            '429': publicRateLimitedResponse(
+              'More than 60 combo-cart requests per minute from this client IP.',
+              60,
+              60
             ),
-            '500': errorResponse('Failed to optimize combo cart.'),
+            '500': publicNoStoreErrorResponse('Failed to optimize combo cart.'),
           },
         },
       },
@@ -3179,6 +3356,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Parsed URL metadata, matched master product, offers, merchant audit summary, and `data.radarSignal`.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=30, stale-while-revalidate=120'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -3187,8 +3369,13 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Neither `q` nor `url` was given.'),
+            '400': publicNoStoreErrorResponse(
+              'Neither `q` nor `url` was given.'
+            ),
             '429': inspectRateLimitedResponse(),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while looking up product or merchant.'
+            ),
           },
         },
       },
@@ -3230,6 +3417,14 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Immutable RFC 8785 (JCS) canonical JSON evidence bundle returned verbatim with `Cache-Control: public, max-age=31536000, immutable` and `X-Content-SHA256: 0x<64-hex>`.',
               headers: {
+                'Cache-Control': {
+                  description:
+                    'Immutable edge and browser cache policy (`public, max-age=31536000, immutable`) for verified canonical evidence bundles. 400, 429, and 500 responses return `no-store`; 404 responses return `public, s-maxage=60, stale-while-revalidate=120`.',
+                  schema: {
+                    type: 'string',
+                    example: 'public, max-age=31536000, immutable',
+                  },
+                },
                 'X-Content-SHA256': {
                   description:
                     'Lowercase `0x`-prefixed SHA-256 digest computed over the exact UTF-8 RFC 8785 response bytes, matching on-chain `certBundleHash`.',
@@ -3294,13 +3489,24 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'Invalid attestation UID format (expected 0x followed by 64 hex characters, optional .json suffix) or invalid chain query parameter (expected mainnet, testnet, 7979, or 3939).'
             ),
             '404': errorResponse(
-              'Origin evidence bundle not found or attestation storage not provisioned yet.'
+              'Origin evidence bundle not found or attestation storage not provisioned yet.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Short edge cache policy (`public, s-maxage=60, stale-while-revalidate=120`) for missing evidence bundles.',
+                  schema: {
+                    type: 'string',
+                    example: 'public, s-maxage=60, stale-while-revalidate=120',
+                  },
+                },
+              }
             ),
-            '500': errorResponse(
+            '429': inspectRateLimitedResponse(),
+            '500': publicNoStoreErrorResponse(
               'Evidence bundle integrity hash mismatch or unexpected read failure.'
             ),
           },
@@ -3331,6 +3537,17 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'GTIN catalog lookup result (`matched: true` with master product summary, identifiers, and certifications, or `matched: false` when not indexed yet).',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=300, stale-while-revalidate=900',
+                  {
+                    degradedReason:
+                      '`?fresh=1` bypasses edge caching or any auxiliary DB read fails (certifications, sibling identifiers, attestations, or origin profile)',
+                    extraNotes:
+                      'Uses `public, s-maxage=60, stale-while-revalidate=60` when regulatory certifications or on-chain attestations are present, and `public, s-maxage=60, stale-while-revalidate=120` when `schemaReady` is `false`.',
+                  }
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -3676,11 +3893,17 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'Missing, malformed, invalid-checksum GTIN, or rejected IMEI/serial code.'
             ),
-            '429': inspectRateLimitedResponse(),
-            '500': errorResponse('Origin lookup failed unexpectedly.'),
+            '429': publicRateLimitedResponse(
+              'More than 30 requests per minute from this client IP (shared with `/lookup`, `/inspect`, and `/origin-evidence/{uid}`), or more than 10 live origin lookups per minute when `?fresh=1` is set (counted on each server instance).',
+              60,
+              30
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Origin lookup failed unexpectedly.'
+            ),
           },
         },
       },
@@ -3741,6 +3964,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Complete inspection payload: the lookup result plus `canonicalUrl`, the accessory `gatekeeper`, the `priceVerdict` (`PriceVerdictLevel`) and `radarSignal`, all under `data`.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=30, stale-while-revalidate=120'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -3778,8 +4006,13 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Neither `q` nor `url` was given.'),
+            '400': publicNoStoreErrorResponse(
+              'Neither `q` nor `url` was given.'
+            ),
             '429': inspectRateLimitedResponse(),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while inspecting product URL or query.'
+            ),
           },
         },
       },
@@ -3908,6 +4141,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Extension lookup verdict, matched master product, `data.radarSignal`, cross-marketplace offers, and merchant trust summary.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=30, stale-while-revalidate=120'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -4093,13 +4331,17 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'None of `url`, `title` or `externalId` was given. The body adds `capabilities` (the platform capability matrix).'
             ),
-            '429': rateLimitedResponse(
-              'Per-IP sliding-window rate limit exceeded (max 60 requests/min, counted on each server instance).'
+            '429': publicRateLimitedResponse(
+              'Per-IP sliding-window rate limit exceeded (max 60 requests/min, counted on each server instance).',
+              60,
+              60
             ),
-            '500': errorResponse('Failed to lookup extension product.'),
+            '500': publicNoStoreErrorResponse(
+              'Failed to lookup extension product.'
+            ),
           },
         },
       },
@@ -4396,6 +4638,11 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Array of merchant trust profiles.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -4405,7 +4652,12 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Unknown `platform` filter value.'),
+            '400': publicNoStoreErrorResponse(
+              'Unknown `platform` filter value.'
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while listing merchants.'
+            ),
           },
         },
       },
@@ -4495,6 +4747,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Paginated merchant directory slice with total matched count.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -4513,6 +4770,9 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while loading merchant directory.'
+            ),
           },
         },
       },
@@ -4549,6 +4809,11 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Detailed merchant audit profile with active listings (additive `listings[].master_product.display_name`) and recent reviews (additive `recent_reviews[].product_display_name`).',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -4630,8 +4895,13 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Invalid merchant identifier.'),
-            '404': errorResponse('Merchant not found (`code: "NOT_FOUND"`).'),
+            '400': publicNoStoreErrorResponse('Invalid merchant identifier.'),
+            '404': publicNoStoreErrorResponse(
+              'Merchant not found (`code: "NOT_FOUND"`).'
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while loading merchant profile.'
+            ),
           },
         },
       },
@@ -4857,6 +5127,11 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Paginated list of audited reviews.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 properties: {
@@ -4895,14 +5170,19 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': publicNoStoreErrorResponse(
               'Neither `slug` nor a valid `masterProductId` was given, or `limit` / `cursor` is invalid.'
             ),
-            '404': errorResponse(
+            '404': publicNoStoreErrorResponse(
               'Product not found, or not published (`code: "NOT_FOUND"`).'
             ),
-            '429': rateLimitedResponse(
-              'More than 60 requests per minute from this client IP (counted on each server instance).'
+            '429': publicRateLimitedResponse(
+              'More than 60 requests per minute from this client IP, or more than 20 cursor-paginated requests per minute per client / 300 per minute globally when `?cursor=` is used (counted on each server instance).',
+              60,
+              60
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while listing product reviews.'
             ),
           },
         },
@@ -5791,6 +6071,11 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Live platform telemetry object.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=60, stale-while-revalidate=300'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -5800,6 +6085,9 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while loading platform statistics.'
+            ),
           },
         },
       },
@@ -6017,6 +6305,15 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 '4-Tier Rate Leaderboard ranking with Top 3 Podium, per-item `deal_radar` and `radar_signal` (both the four export fields) under `data.items`, and Same-Category compare URL. The same payload is also repeated at the top level (`items`, `category`, ...) for older clients; read it from `data` (DOS/Rate#1377).',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=300, stale-while-revalidate=600',
+                  {
+                    degradedReason:
+                      'auxiliary filtered review count lookups degrade',
+                  }
+                ),
+              },
               content: {
                 'application/json': {
                   schema: {
@@ -6033,6 +6330,9 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server or database error while loading leaderboard rankings.'
+            ),
           },
         },
       },
@@ -6081,6 +6381,15 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Genuine deal radar and fake-sale trap list across 22 retailers.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=120, stale-while-revalidate=300',
+                  {
+                    degradedReason:
+                      'the auxiliary category map lookup degrades',
+                  }
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -6169,7 +6478,9 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '500': errorResponse('Failed to load Cross-Platform Deal Radar.'),
+            '500': publicNoStoreErrorResponse(
+              'Failed to load Cross-Platform Deal Radar.'
+            ),
           },
         },
       },
@@ -6206,6 +6517,15 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'List of community review requests.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=30, stale-while-revalidate=60',
+                  {
+                    degradedReason:
+                      '`schema_ready` is `false` or `degraded` is `true` (primary or auxiliary review-request DB reads fail transiently)',
+                  }
+                ),
+              },
               content: {
                 'application/json': {
                   schema: {
@@ -6283,6 +6603,9 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server error while loading community review requests.'
+            ),
           },
         },
         post: {
@@ -6508,6 +6831,11 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'OpenAPI 3.1.0 JSON document.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=3600, stale-while-revalidate=86400'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['openapi', 'info', 'paths'],
@@ -6530,7 +6858,9 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '500': errorResponse('Failed to build OpenAPI specification.'),
+            '500': publicNoStoreErrorResponse(
+              'Failed to build OpenAPI specification.'
+            ),
           },
         },
       },
@@ -6545,6 +6875,11 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'OpenAPI 3.1.0 JSON document.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=3600, stale-while-revalidate=86400'
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['openapi', 'info', 'paths'],
@@ -6567,7 +6902,9 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '500': errorResponse('Failed to build OpenAPI specification.'),
+            '500': publicNoStoreErrorResponse(
+              'Failed to build OpenAPI specification.'
+            ),
           },
         },
       },
@@ -7115,6 +7452,15 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Verified businesses matching the query.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=120, stale-while-revalidate=300',
+                  {
+                    degradedReason:
+                      'the read client is unavailable, primary business queries fail, or approved listing count aggregation degrades',
+                  }
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -7138,7 +7484,12 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Invalid type or role filter.'),
+            '400': publicNoStoreErrorResponse(
+              'Invalid type or role filter (`code: "INVALID_TYPE" | "INVALID_ROLE"`).'
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Internal server error while listing verified businesses (`code: "INTERNAL_ERROR"`).'
+            ),
           },
         },
       },
@@ -7164,6 +7515,15 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Verified business profile and approved related listings.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=120, stale-while-revalidate=300',
+                  {
+                    degradedReason:
+                      'auxiliary approved listings or listing enrichment reads degrade',
+                  }
+                ),
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -7187,8 +7547,18 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Invalid business slug or domain.'),
-            '404': errorResponse('Verified business not found.'),
+            '400': publicNoStoreErrorResponse(
+              'Invalid business slug or domain (`code: "INVALID_SLUG"`).'
+            ),
+            '404': publicNoStoreErrorResponse(
+              'Verified business not found (`code: "BUSINESS_NOT_FOUND"`).'
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Internal server error while loading business profile (`code: "INTERNAL_ERROR"`).'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Business directory is temporarily unavailable (`code: "SERVICE_UNAVAILABLE"`).'
+            ),
           },
         },
       },
