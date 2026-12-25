@@ -509,6 +509,35 @@ export function detectVariantCondition(models: unknown): ProductCondition {
 }
 
 /**
+ * Wording of a unit whose warranty is already running (DOS/Rate#4818): "(kích t12)", "kích tháng
+ * 12", "kích BH", "đã kích", "đã kích hoạt", "đã active". A negated or hedged phrase ("chưa kích
+ * hoạt", "có thể đã kích hoạt"), an offer to activate for the buyer ("hỗ trợ kích BH") and an
+ * activated licence or SIM ("đã kích hoạt Windows bản quyền") say nothing of the kind.
+ */
+const NOT_ACTIVATED_BEFORE = String.raw`(?<![\p{L}\p{N}])(?<!(?:chưa|không|hỗ\s*trợ|giúp|tự|sẽ|cần|cách|để|được|nếu|khi|có\s*thể)\s+)(?<!(?:nếu|khi|có\s*thể|trường\s*hợp|đổi|trả|hoàn|với)\s+(?:(?:sản\s*phẩm|máy|hàng|thiết\s*bị)\s+)?)`;
+const LICENCE_OR_SIM_AFTER = String.raw`(?!\s*(?:sẵn\s*)?(?:win(?:dows)?|office|bản\s*quyền|key|e?sim|gói|data|tài\s*khoản)(?![\p{L}]))`;
+const ACTIVATED_TITLE = new RegExp(
+  NOT_ACTIVATED_BEFORE +
+    String.raw`(?:k[íi]ch\s*(?:hoạt\s*)?(?:t|tháng\s*)(?:1[0-2]|0?[1-9])(?![\p{L}\p{N}])` +
+    String.raw`|k[íi]ch\s*(?:bh|bảo\s*hành)(?![\p{L}\p{N}])(?!\s*(?:khi|sau|tại|cho)(?![\p{L}]))` +
+    String.raw`|đã\s*(?:được\s*)?(?:kích\s*hoạt|kích(?!\s*(?:hoạt|thước|thích|cỡ|ứng))|active[d]?|activated)(?![\p{L}\p{N}])` +
+    LICENCE_OR_SIM_AFTER +
+    ')',
+  'iu'
+);
+/** Only the full sentence counts in a description: return terms there also say "đã ACTIVE". */
+const ACTIVATED_DESCRIPTION = new RegExp(
+  NOT_ACTIVATED_BEFORE + String.raw`đã\s*được\s*kích\s*hoạt\s*bảo\s*hành(?![\p{L}\p{N}])`,
+  'iu'
+);
+const SIM_TITLE = /^[^\p{L}\p{N}]*(?:thẻ\s*)?e?sim(?![\p{L}\p{N}])/iu;
+
+function isActivatedTitle(title: string): boolean {
+  const composed = title.normalize('NFC');
+  return !SIM_TITLE.test(composed) && ACTIVATED_TITLE.test(composed);
+}
+
+/**
  * Detect listing physical condition from product title and optional description (Audit C6).
  * Strips promotional trade-in phrases ("thu cũ đổi mới", "thu máy cũ lên đời") before matching
  * so new retail listings offering trade-in programs are not misclassified as used devices; a
@@ -547,6 +576,7 @@ export function detectProductCondition(title: string, description?: string): Pro
 
   const fromTitle = checkSource(cleanTitle);
   if (fromTitle) return fromTitle;
+  if (isActivatedTitle(cleanTitle)) return 'like_new_99';
 
   const explicitlyNewInTitle =
     /(?:mới\s*100%|nguyên\s*seal|fullbox\s*nguyên\s*seal|chưa\s*active|chưa\s*kích\s*hoạt)/i.test(
@@ -555,6 +585,7 @@ export function detectProductCondition(title: string, description?: string): Pro
   if (!explicitlyNewInTitle && cleanDesc) {
     const fromDesc = checkSource(cleanDesc);
     if (fromDesc) return fromDesc;
+    if (ACTIVATED_DESCRIPTION.test(cleanDesc.normalize('NFC'))) return 'like_new_99';
   }
 
   return 'new';

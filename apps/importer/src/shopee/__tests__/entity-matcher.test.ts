@@ -347,6 +347,60 @@ async function runEntityMatcherSuite() {
     'refurbished'
   );
 
+  // A unit whose warranty is already running is not a new device (DOS/Rate#4818).
+  const activatedTitle =
+    '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng';
+  for (const title of [
+    activatedTitle,
+    activatedTitle.normalize('NFD'),
+    'Samsung Galaxy S25 Ultra 256GB Kích T1',
+    'Samsung Galaxy S25 Ultra 256GB kich t12/2026',
+    'Samsung Galaxy S25 Ultra 256GB kích hoạt tháng 12',
+    'Samsung Galaxy S25 Ultra 256GB kích tháng 9',
+    'Samsung Galaxy S25 Ultra 256GB nguyên seal, kích BH',
+    'Samsung Galaxy S25 Ultra 256GB [Đã kích]',
+    'iPhone 16 128GB Đã kích hoạt online',
+    'iPhone 16 128GB đã được kích hoạt',
+    'iPhone 16 128GB ĐÃ ACTIVE',
+  ]) {
+    assert.equal(detectProductCondition(title), 'like_new_99', `${title} is an activated unit`);
+  }
+  for (const title of [
+    'Samsung Galaxy S25 Ultra 256GB chưa kích hoạt',
+    'Samsung Galaxy S25 Ultra 256GB chưa kích BH',
+    'Samsung Galaxy S25 Ultra 256GB chưa được kích hoạt bảo hành',
+    'iPhone 16 128GB chưa active',
+    'iPhone 16 128GB hỗ trợ kích hoạt bảo hành',
+    'iPhone 16 128GB hỗ trợ kích BH',
+    'iPhone 16 128GB có thể đã kích hoạt',
+    'Tivi Samsung 55 inch kích thước 1230 x 707 mm',
+    'Kích thước T12 - Đèn LED 1m2',
+    'Kích thủy lực 12 tấn',
+    'Tã dán Huggies Skin Perfect giảm kích ứng da',
+    'Tai nghe Bluetooth Xiaomi Redmi Buds 8 Active',
+    'Laptop Dell Inspiron 15 đã kích hoạt Windows 11 bản quyền',
+    'SIM 4G Viettel đã kích hoạt',
+  ]) {
+    assert.equal(detectProductCondition(title), 'new', `${title} is not an activated unit`);
+  }
+  const plainTitle = 'Điện thoại Samsung Galaxy S25 Ultra 256GB';
+  assert.equal(
+    detectProductCondition(
+      plainTitle,
+      'Sản phẩm mới nguyên seal, chưa qua sử dụng đã được kích hoạt bảo hành điện tử online'
+    ),
+    'like_new_99'
+  );
+  for (const description of [
+    'Sản phẩm có thể đã được kích hoạt bảo hành điện tử để hưởng ưu đãi',
+    'Trong một số trường hợp sản phẩm đã được kích hoạt bảo hành tham gia khuyến mãi',
+    'Không đổi trả sản phẩm đã được kích hoạt bảo hành',
+    'Không đổi trả khi đã bóc seal, đã qua kiểm tra và đã ACTIVE.',
+    'Bảo hành 12 tháng kể từ ngày kích hoạt bảo hành',
+  ]) {
+    assert.equal(detectProductCondition(plainTitle, description), 'new', description);
+  }
+
   assert.equal(
     detectProductOrigin('Điện thoại Apple iPhone 16 Pro Max 256GB Chính hãng VN/A'),
     'official_vna'
