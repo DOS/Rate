@@ -45,6 +45,20 @@ function makeReplyClient(options: MockReplyDbOptions): BusinessesClient {
           let isUpdate = false;
           let updatePayload: Record<string, unknown> | null = null;
           let eqCol = '';
+          let orFilter: string | null = null;
+          const filterListings = (
+            rows: readonly Record<string, unknown>[]
+          ): readonly Record<string, unknown>[] => {
+            if (!orFilter) return rows;
+            const clauses = orFilter.split(',').filter(Boolean);
+            return rows.filter((row) =>
+              clauses.some((clause) => {
+                const [col, op, ...rest] = clause.split('.');
+                if (op !== 'eq' || !col) return false;
+                return String(row[col] ?? '') === rest.join('.');
+              })
+            );
+          };
           const builder: Record<string, unknown> = {
             select() {
               return builder;
@@ -58,7 +72,18 @@ function makeReplyClient(options: MockReplyDbOptions): BusinessesClient {
               eqCol = col;
               return builder;
             },
-            limit() {
+            or(expr: string) {
+              orFilter = expr;
+              return builder;
+            },
+            limit(n?: number) {
+              if (table === 'business_listings') {
+                const matched = filterListings(options.listingsRows ?? []);
+                return Promise.resolve({
+                  data: typeof n === 'number' ? matched.slice(0, n) : matched,
+                  error: null,
+                });
+              }
               if (table === 'business_claims') {
                 return Promise.resolve({
                   data: options.claimRows ?? [],
