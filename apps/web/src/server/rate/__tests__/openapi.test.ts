@@ -1642,13 +1642,91 @@ async function main() {
     '/api/v1/rate/markdown 404 response must document text/markdown schema'
   );
 
-  // DOS/Rate#3729: OpenAPI response schema coverage >= 80% + explicit versioning policy
+  // DOS/Rate#3729 & #4812: OpenAPI 3.1.0 response schema coverage >= 95% (100% of JSON ops),
+  // zero bare untyped `data` stubs, and explicit versioning policy.
+  assert.equal(spec.openapi, '3.1.0', 'OpenAPI version must be 3.1.0');
+  const ALLOWED_FREEFORM_DATA_OPS = new Set<string>([
+    'POST /api/v1/rate/assistant/messages',
+  ]);
+  const hasTypedObjectOrUnionSchema = (
+    schema: Record<string, unknown> | undefined
+  ): boolean => {
+    if (!schema || typeof schema !== 'object') return false;
+    const hasProps =
+      typeof schema.properties === 'object' &&
+      schema.properties !== null &&
+      Object.keys(schema.properties as Record<string, unknown>).length > 0;
+    return Boolean(
+      schema.$ref || hasProps || schema.oneOf || schema.anyOf || schema.allOf
+    );
+  };
+  const hasTypedItemsSchema = (items: unknown): boolean => {
+    if (!items || typeof items !== 'object') return false;
+    const rec = items as Record<string, unknown>;
+    return Boolean(rec.$ref || rec.type || hasTypedObjectOrUnionSchema(rec));
+  };
+  const schemaIncludesType = (schemaType: unknown, target: string): boolean =>
+    schemaType === target ||
+    (Array.isArray(schemaType) && schemaType.includes(target));
+
   let totalResponses = 0;
   let responsesWithSchema = 0;
   let total2xx = 0;
   let twoXxWithSchema = 0;
-  for (const [, methods] of Object.entries(spec.paths)) {
-    for (const [, op] of Object.entries(methods)) {
+  let totalOps = 0;
+  let opsWithTyped2xxSchema = 0;
+  let jsonOps = 0;
+  let jsonOpsWithTyped2xxSchema = 0;
+  const untypedDataOps: string[] = [];
+
+  for (const [apiPath, methods] of Object.entries(spec.paths)) {
+    for (const [method, op] of Object.entries(methods)) {
+      totalOps += 1;
+      const opKey = `${method.toUpperCase()} ${apiPath}`;
+      const twoXxEntries = Object.entries(op.responses).filter(([status]) =>
+        status.startsWith('2')
+      );
+      if (
+        twoXxEntries.length > 0 &&
+        twoXxEntries.every(([, response]) =>
+          Boolean(
+            response.content &&
+            Object.values(response.content).some((media) => {
+              const s = media?.schema as Record<string, unknown> | undefined;
+              return Boolean(
+                s && (s.type || s.items || hasTypedObjectOrUnionSchema(s))
+              );
+            })
+          )
+        )
+      ) {
+        opsWithTyped2xxSchema += 1;
+      }
+
+      const isNonJsonOp =
+        twoXxEntries.length === 0 ||
+        twoXxEntries.every(([, response]) => {
+          const mediaTypes = Object.keys(response.content ?? {});
+          return (
+            mediaTypes.length > 0 && !mediaTypes.includes('application/json')
+          );
+        });
+      if (!isNonJsonOp) {
+        jsonOps += 1;
+        const all2xxJsonResponsesTyped = twoXxEntries.every(([, response]) => {
+          const schema = response.content?.['application/json']?.schema as
+            Record<string, unknown> | undefined;
+          if (!schema) return false;
+          return Boolean(
+            hasTypedObjectOrUnionSchema(schema) ||
+            hasTypedItemsSchema(schema.items)
+          );
+        });
+        if (all2xxJsonResponsesTyped) {
+          jsonOpsWithTyped2xxSchema += 1;
+        }
+      }
+
       for (const [status, response] of Object.entries(op.responses)) {
         totalResponses += 1;
         const hasSchema = Boolean(
@@ -1662,6 +1740,34 @@ async function main() {
         if (status.startsWith('2')) {
           total2xx += 1;
           if (hasSchema) twoXxWithSchema += 1;
+
+          const jsonSchema = response.content?.['application/json']?.schema as
+            | { properties?: Record<string, Record<string, unknown>> }
+            | undefined;
+          const dataSchema = jsonSchema?.properties?.data;
+          if (
+            dataSchema &&
+            typeof dataSchema === 'object' &&
+            !ALLOWED_FREEFORM_DATA_OPS.has(opKey)
+          ) {
+            const hasRefOrCombinator = Boolean(
+              dataSchema.$ref ||
+              dataSchema.oneOf ||
+              dataSchema.anyOf ||
+              dataSchema.allOf
+            );
+            const hasExplicitType = dataSchema.type !== undefined;
+            const isBareObject =
+              schemaIncludesType(dataSchema.type, 'object') &&
+              !hasTypedObjectOrUnionSchema(dataSchema);
+            const isBareArray =
+              schemaIncludesType(dataSchema.type, 'array') &&
+              !hasTypedItemsSchema(dataSchema.items);
+            const isCompletelyUntyped = !hasExplicitType && !hasRefOrCombinator;
+            if (isCompletelyUntyped || isBareObject || isBareArray) {
+              untypedDataOps.push(`${opKey} (${op.operationId}) [${status}]`);
+            }
+          }
         }
       }
     }
@@ -1669,13 +1775,41 @@ async function main() {
   const totalCoverage =
     totalResponses > 0 ? responsesWithSchema / totalResponses : 0;
   const twoXxCoverage = total2xx > 0 ? twoXxWithSchema / total2xx : 0;
+  const jsonOpCoverage = jsonOps > 0 ? jsonOpsWithTyped2xxSchema / jsonOps : 0;
+  const allOp2xxCoverage = totalOps > 0 ? opsWithTyped2xxSchema / totalOps : 0;
   assert.ok(
-    totalCoverage >= 0.8,
-    `OpenAPI total response schema coverage must be >= 80%, got ${(totalCoverage * 100).toFixed(1)}% (${responsesWithSchema}/${totalResponses})`
+    totalCoverage >= 0.95,
+    `OpenAPI total response schema coverage must be >= 95%, got ${(totalCoverage * 100).toFixed(1)}% (${responsesWithSchema}/${totalResponses})`
   );
   assert.ok(
-    twoXxCoverage >= 0.8,
-    `OpenAPI 2xx response schema coverage must be >= 80%, got ${(twoXxCoverage * 100).toFixed(1)}% (${twoXxWithSchema}/${total2xx})`
+    twoXxCoverage >= 0.95,
+    `OpenAPI 2xx response schema coverage must be >= 95%, got ${(twoXxCoverage * 100).toFixed(1)}% (${twoXxWithSchema}/${total2xx})`
+  );
+  assert.equal(
+    jsonOpCoverage,
+    1,
+    `100% of JSON operations must declare typed application/json schemas on all 2xx responses, got ${(jsonOpCoverage * 100).toFixed(1)}% (${jsonOpsWithTyped2xxSchema}/${jsonOps})`
+  );
+  assert.ok(
+    allOp2xxCoverage >= 0.95,
+    `Overall operations with typed 2xx response schemas must be >= 95%, got ${(allOp2xxCoverage * 100).toFixed(1)}% (${opsWithTyped2xxSchema}/${totalOps})`
+  );
+  assert.deepEqual(
+    untypedDataOps,
+    [],
+    `2xx application/json data schemas must not be bare untyped stubs: ${untypedDataOps.join(', ')}`
+  );
+
+  // Binary PNG endpoint stays explicitly typed as image/png.
+  const ogGet200 = spec.paths['/api/v1/rate/og']?.get?.responses['200'];
+  assert.deepEqual(ogGet200?.content?.['image/png']?.schema, {
+    type: 'string',
+    format: 'binary',
+  });
+  assert.equal(
+    ogGet200?.content?.['application/json'],
+    undefined,
+    'getOgTruthCard 200 response must remain binary image/png, not application/json'
   );
   assert.match(spec.info.description, /Versioning & Deprecation Policy/i);
   assert.match(spec.info.description, /Deprecation/);
@@ -1991,8 +2125,196 @@ async function main() {
     'integer'
   );
 
+  // DOS/Rate#4812: GET and PATCH /api/v1/rate/admin/businesses declare strictly typed
+  // oneOf data schemas referencing AdminBusinessRow and AdminBusinessListingRow.
+  const {
+    BUSINESS_LISTING_STATUSES,
+    BUSINESS_TYPES,
+    BUSINESS_VERIFICATION_STATUSES,
+    LISTING_KINDS,
+    LISTING_RELATIONSHIP_ROLES,
+  } = await import('@/lib/business-directory');
+
+  const adminBusinessRowSchema = spec.components.schemas.AdminBusinessRow as
+    | {
+        type?: unknown;
+        required?: string[];
+        properties?: Record<string, OpenApiPropertyDoc>;
+      }
+    | undefined;
+  assert.ok(
+    adminBusinessRowSchema,
+    'components.schemas.AdminBusinessRow must exist'
+  );
+  assert.equal(adminBusinessRowSchema.type, 'object');
+  assert.deepEqual(adminBusinessRowSchema.required, [
+    'id',
+    'slug',
+    'name',
+    'legal_name',
+    'primary_type',
+    'business_roles',
+    'country_code',
+    'website_url',
+    'primary_domain',
+    'contact_email',
+    'contact_phone',
+    'tax_id',
+    'description',
+    'verification_status',
+    'domain_verified_at',
+    'verified_at',
+    'verified_by',
+    'created_by',
+    'created_at',
+    'updated_at',
+  ]);
+  assert.deepEqual(adminBusinessRowSchema.properties?.primary_type?.enum, [
+    ...BUSINESS_TYPES,
+  ]);
+  assert.deepEqual(
+    (
+      adminBusinessRowSchema.properties?.business_roles?.items as
+        { enum?: unknown } | undefined
+    )?.enum,
+    [...BUSINESS_TYPES]
+  );
+  assert.deepEqual(
+    adminBusinessRowSchema.properties?.verification_status?.enum,
+    [...BUSINESS_VERIFICATION_STATUSES]
+  );
+
+  const adminBusinessListingRowSchema = spec.components.schemas
+    .AdminBusinessListingRow as
+    | {
+        type?: unknown;
+        required?: string[];
+        properties?: Record<string, OpenApiPropertyDoc>;
+      }
+    | undefined;
+  assert.ok(
+    adminBusinessListingRowSchema,
+    'components.schemas.AdminBusinessListingRow must exist'
+  );
+  assert.equal(adminBusinessListingRowSchema.type, 'object');
+  assert.deepEqual(adminBusinessListingRowSchema.required, [
+    'id',
+    'business_id',
+    'business_name',
+    'business_domain',
+    'item_id',
+    'master_product_id',
+    'merchant_id',
+    'claim_id',
+    'listing_kind',
+    'relationship_role',
+    'title',
+    'category_slug',
+    'summary',
+    'website_url',
+    'address',
+    'province',
+    'price_vnd',
+    'status',
+    'moderation_note',
+    'reviewed_by',
+    'reviewed_at',
+    'created_by',
+    'created_at',
+    'updated_at',
+  ]);
+  assert.deepEqual(
+    adminBusinessListingRowSchema.properties?.listing_kind?.enum,
+    [...LISTING_KINDS]
+  );
+  assert.deepEqual(
+    adminBusinessListingRowSchema.properties?.relationship_role?.enum,
+    [...LISTING_RELATIONSHIP_ROLES]
+  );
+  assert.deepEqual(adminBusinessListingRowSchema.properties?.status?.enum, [
+    ...BUSINESS_LISTING_STATUSES,
+  ]);
+
+  const adminBusinessesGetData = (
+    spec.paths['/api/v1/rate/admin/businesses']?.get?.responses['200']
+      ?.content?.['application/json']?.schema as
+      | {
+          properties?: {
+            data?: {
+              oneOf?: Array<{
+                required?: string[];
+                additionalProperties?: boolean;
+                properties?: Record<string, OpenApiPropertyDoc>;
+              }>;
+            };
+          };
+        }
+      | undefined
+  )?.properties?.data;
+  assert.equal(
+    adminBusinessesGetData?.oneOf?.length,
+    2,
+    'GET /api/v1/rate/admin/businesses data must declare 2 oneOf variants'
+  );
+  assert.deepEqual(adminBusinessesGetData?.oneOf?.[0]?.required, [
+    'businesses',
+  ]);
+  assert.equal(adminBusinessesGetData?.oneOf?.[0]?.additionalProperties, false);
+  assert.equal(
+    adminBusinessesGetData?.oneOf?.[0]?.properties?.businesses?.items?.$ref,
+    '#/components/schemas/AdminBusinessRow'
+  );
+  assert.deepEqual(adminBusinessesGetData?.oneOf?.[1]?.required, ['listings']);
+  assert.equal(adminBusinessesGetData?.oneOf?.[1]?.additionalProperties, false);
+  assert.equal(
+    adminBusinessesGetData?.oneOf?.[1]?.properties?.listings?.items?.$ref,
+    '#/components/schemas/AdminBusinessListingRow'
+  );
+
+  const adminBusinessesPatchData = (
+    spec.paths['/api/v1/rate/admin/businesses']?.patch?.responses['200']
+      ?.content?.['application/json']?.schema as
+      | {
+          properties?: {
+            data?: {
+              oneOf?: Array<{
+                required?: string[];
+                additionalProperties?: boolean;
+                properties?: Record<string, OpenApiPropertyDoc>;
+              }>;
+            };
+          };
+        }
+      | undefined
+  )?.properties?.data;
+  assert.equal(
+    adminBusinessesPatchData?.oneOf?.length,
+    2,
+    'PATCH /api/v1/rate/admin/businesses data must declare 2 oneOf variants'
+  );
+  assert.deepEqual(adminBusinessesPatchData?.oneOf?.[0]?.required, [
+    'business',
+  ]);
+  assert.equal(
+    adminBusinessesPatchData?.oneOf?.[0]?.additionalProperties,
+    false
+  );
+  assert.equal(
+    adminBusinessesPatchData?.oneOf?.[0]?.properties?.business?.$ref,
+    '#/components/schemas/AdminBusinessRow'
+  );
+  assert.deepEqual(adminBusinessesPatchData?.oneOf?.[1]?.required, ['listing']);
+  assert.equal(
+    adminBusinessesPatchData?.oneOf?.[1]?.additionalProperties,
+    false
+  );
+  assert.equal(
+    adminBusinessesPatchData?.oneOf?.[1]?.properties?.listing?.$ref,
+    '#/components/schemas/AdminBusinessListingRow'
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812)`
   );
 }
 

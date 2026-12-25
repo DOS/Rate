@@ -1,6 +1,13 @@
 import 'server-only';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
+  BUSINESS_LISTING_STATUSES,
+  BUSINESS_TYPES,
+  BUSINESS_VERIFICATION_STATUSES,
+  LISTING_KINDS,
+  LISTING_RELATIONSHIP_ROLES,
+} from '@/lib/business-directory';
+import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   MAX_VALID_VND_PRICE,
   isOrganizationCategorySlug,
@@ -7667,7 +7674,40 @@ function buildBaseRateOpenApiSpec(
                 required: ['ok', 'data'],
                 properties: {
                   ok: { type: 'boolean', example: true },
-                  data: { type: 'object', additionalProperties: true },
+                  data: {
+                    description:
+                      'Returns `{ businesses }` when `entity=businesses` (default) or `{ listings }` when `entity=listings`.',
+                    oneOf: [
+                      {
+                        title: 'AdminBusinessesQueue',
+                        type: 'object',
+                        required: ['businesses'],
+                        additionalProperties: false,
+                        properties: {
+                          businesses: {
+                            type: 'array',
+                            items: {
+                              $ref: '#/components/schemas/AdminBusinessRow',
+                            },
+                          },
+                        },
+                      },
+                      {
+                        title: 'AdminBusinessListingsQueue',
+                        type: 'object',
+                        required: ['listings'],
+                        additionalProperties: false,
+                        properties: {
+                          listings: {
+                            type: 'array',
+                            items: {
+                              $ref: '#/components/schemas/AdminBusinessListingRow',
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
                 },
               }),
             },
@@ -7715,7 +7755,34 @@ function buildBaseRateOpenApiSpec(
                 required: ['ok', 'data'],
                 properties: {
                   ok: { type: 'boolean', example: true },
-                  data: { type: 'object', additionalProperties: true },
+                  data: {
+                    description:
+                      'Returns `{ business }` when `entity="business"` or `{ listing }` when `entity="listing"`.',
+                    oneOf: [
+                      {
+                        title: 'AdminModeratedBusiness',
+                        type: 'object',
+                        required: ['business'],
+                        additionalProperties: false,
+                        properties: {
+                          business: {
+                            $ref: '#/components/schemas/AdminBusinessRow',
+                          },
+                        },
+                      },
+                      {
+                        title: 'AdminModeratedBusinessListing',
+                        type: 'object',
+                        required: ['listing'],
+                        additionalProperties: false,
+                        properties: {
+                          listing: {
+                            $ref: '#/components/schemas/AdminBusinessListingRow',
+                          },
+                        },
+                      },
+                    ],
+                  },
                 },
               }),
             },
@@ -9761,6 +9828,124 @@ function buildBaseRateOpenApiSpec(
             priciestPlatform: { type: 'string' },
             priciestMerchantName: { type: 'string' },
             explanationVi: { type: 'string' },
+          },
+        },
+        AdminBusinessRow: {
+          type: 'object',
+          description:
+            'Business profile row returned by admin moderation endpoints (`GET`/`PATCH /api/v1/rate/admin/businesses`).',
+          required: [
+            'id',
+            'slug',
+            'name',
+            'legal_name',
+            'primary_type',
+            'business_roles',
+            'country_code',
+            'website_url',
+            'primary_domain',
+            'contact_email',
+            'contact_phone',
+            'tax_id',
+            'description',
+            'verification_status',
+            'domain_verified_at',
+            'verified_at',
+            'verified_by',
+            'created_by',
+            'created_at',
+            'updated_at',
+          ],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            slug: { type: 'string' },
+            name: { type: 'string' },
+            legal_name: { type: ['string', 'null'] },
+            primary_type: { type: 'string', enum: [...BUSINESS_TYPES] },
+            business_roles: {
+              type: 'array',
+              items: { type: 'string', enum: [...BUSINESS_TYPES] },
+            },
+            country_code: { type: 'string' },
+            website_url: { type: ['string', 'null'] },
+            primary_domain: { type: ['string', 'null'] },
+            contact_email: { type: ['string', 'null'] },
+            contact_phone: { type: ['string', 'null'] },
+            tax_id: { type: ['string', 'null'] },
+            description: { type: ['string', 'null'] },
+            verification_status: {
+              type: 'string',
+              enum: [...BUSINESS_VERIFICATION_STATUSES],
+            },
+            domain_verified_at: {
+              type: ['string', 'null'],
+              format: 'date-time',
+            },
+            verified_at: { type: ['string', 'null'], format: 'date-time' },
+            verified_by: { type: ['string', 'null'] },
+            created_by: { type: 'string' },
+            created_at: { type: 'string', format: 'date-time' },
+            updated_at: { type: 'string', format: 'date-time' },
+          },
+        },
+        AdminBusinessListingRow: {
+          type: 'object',
+          description:
+            'Business listing row returned by admin moderation endpoints (`GET`/`PATCH /api/v1/rate/admin/businesses`).',
+          required: [
+            'id',
+            'business_id',
+            'business_name',
+            'business_domain',
+            'item_id',
+            'master_product_id',
+            'merchant_id',
+            'claim_id',
+            'listing_kind',
+            'relationship_role',
+            'title',
+            'category_slug',
+            'summary',
+            'website_url',
+            'address',
+            'province',
+            'price_vnd',
+            'status',
+            'moderation_note',
+            'reviewed_by',
+            'reviewed_at',
+            'created_by',
+            'created_at',
+            'updated_at',
+          ],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+            business_id: { type: 'string', format: 'uuid' },
+            business_name: { type: ['string', 'null'] },
+            business_domain: { type: ['string', 'null'] },
+            item_id: { type: ['string', 'null'], format: 'uuid' },
+            master_product_id: { type: ['string', 'null'], format: 'uuid' },
+            merchant_id: { type: ['string', 'null'], format: 'uuid' },
+            claim_id: { type: ['string', 'null'], format: 'uuid' },
+            listing_kind: { type: 'string', enum: [...LISTING_KINDS] },
+            relationship_role: {
+              type: 'string',
+              enum: [...LISTING_RELATIONSHIP_ROLES],
+            },
+            title: { type: 'string' },
+            category_slug: { type: ['string', 'null'] },
+            summary: { type: ['string', 'null'] },
+            website_url: { type: ['string', 'null'] },
+            address: { type: ['string', 'null'] },
+            province: { type: ['string', 'null'] },
+            price_vnd: { type: ['number', 'null'] },
+            status: { type: 'string', enum: [...BUSINESS_LISTING_STATUSES] },
+            moderation_note: { type: ['string', 'null'] },
+            reviewed_by: { type: ['string', 'null'] },
+            reviewed_at: { type: ['string', 'null'], format: 'date-time' },
+            created_by: { type: 'string' },
+            created_at: { type: 'string', format: 'date-time' },
+            updated_at: { type: 'string', format: 'date-time' },
           },
         },
       },
