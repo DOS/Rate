@@ -12,6 +12,7 @@ import {
   formatListingPrice,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
+import { resolveMerchantPricingRisk } from '@/lib/merchant-pricing-risk';
 import { evaluateMerchantTrustBadge } from '@/lib/merchant-trust-badge';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
@@ -2269,6 +2270,7 @@ interface EvaluatedOffer {
   readonly baitPriceWarning: boolean;
   readonly trustScore: number | null;
   readonly effectiveRiskScore: number | null;
+  readonly pricingRiskScore: number | null;
   readonly url: string;
   readonly observedAt: string;
 }
@@ -2358,6 +2360,7 @@ function evaluateSelectedOfferDealSignal(
 
   if (
     (offer.effectiveRiskScore ?? 100) <= 30 &&
+    (offer.pricingRiskScore === null || offer.pricingRiskScore <= 30) &&
     offer.priceVnd < marketMedianPriceVnd
   ) {
     const rawSavVnd = Math.round(marketMedianPriceVnd - offer.priceVnd);
@@ -2526,12 +2529,16 @@ function evaluatePlausibleOffers(
 
     const dosafeRisk = badge?.signals.dosafeRiskScore ?? null;
     const reviewRisk = badge?.signals.reviewRiskScore ?? null;
+    const pricingRisk = merchantObj
+      ? (resolveMerchantPricingRisk(merchantObj)?.score ?? null)
+      : null;
     const trustScore = badge?.signals.combinedTrustScore ?? null;
     const verifiedSafe = !baitPriceWarning && badge?.verifiedSafe === true;
     const hasElevatedRisk =
       baitPriceWarning ||
       (dosafeRisk !== null && dosafeRisk > 20) ||
-      (reviewRisk !== null && reviewRisk > 25);
+      (reviewRisk !== null && reviewRisk > 25) ||
+      (pricingRisk !== null && pricingRisk > 20);
     const isTrustedMerchant =
       !baitPriceWarning &&
       !hasElevatedRisk &&
@@ -2573,6 +2580,7 @@ function evaluatePlausibleOffers(
       baitPriceWarning,
       trustScore,
       effectiveRiskScore,
+      pricingRiskScore: pricingRisk,
       url: isSafeHttpOfferUrl(ownProp(src, 'url')),
       observedAt: item.observed_at,
     });

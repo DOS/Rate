@@ -1611,12 +1611,17 @@ export function computeCrossPlatformDealRadarFromData(
       }
     }
 
-    const bestOffer = sortedByPrice.find(
-      (o) =>
-        (resolveEffectiveMerchantRisk(o.merchant) ?? 100) <= 30 &&
+    const bestOffer = sortedByPrice.find((o) => {
+      const effectiveRisk = resolveEffectiveMerchantRisk(o.merchant);
+      const pricingRiskScore =
+        resolveMerchantPricingRisk(o.merchant)?.score ?? null;
+      return (
+        (effectiveRisk ?? 100) <= 30 &&
+        (pricingRiskScore === null || pricingRiskScore <= 30) &&
         (platformFilter === 'all' ||
           o.platform.toLowerCase() === platformFilter)
-    );
+      );
+    });
 
     if (bestOffer && bestOffer.price_current < marketMedianPrice) {
       const savingsVsMedianVnd = normalizeFiniteNumber(

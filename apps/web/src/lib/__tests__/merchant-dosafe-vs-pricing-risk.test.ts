@@ -31,7 +31,12 @@ import {
 import { merchantAuditMessages as auditEn } from '../../components/merchants/merchant-audit-locale-en';
 import { merchantAuditMessages as auditVi } from '../../components/merchants/merchant-audit-locale-vi';
 import { withPublicReviewRisk } from '../../server/rate/api-handler';
-import { getCrossPlatformDealRadar } from '../../server/rate/deals';
+import {
+  computeCrossPlatformDealRadarFromData,
+  getCrossPlatformDealRadar,
+} from '../../server/rate/deals';
+import { matchShoppingIntent } from '../../server/rate/shopping-intent';
+import { extractMerchantBaitSignal } from '../merchant-bait-signals';
 import { buildRateOpenApiSpec } from '../../server/rate/openapi';
 import { handleMcpHttpPost } from '../../server/rate/mcp';
 import {
@@ -1083,5 +1088,237 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
       true,
       'positive control: the exact same offer WITH verified low DOSafe risk must qualify for genuineDeals'
     );
+
+    // 6. High metadata-only pricing risk (> 20 trusted / > 30 genuine deal)
+    // must block BOTH official stores (even with dosafe_risk_score: null) and
+    // low-review-risk sellers from trusted-merchant and genuine-deal gates,
+    // and top-level metadata bait signals must set hasAnyBaitWarning.
+    const topMetaBait = extractMerchantBaitSignal(null, {
+      dosafe_risk_score: 85,
+      reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+      bait_price_ratio_pct: 65,
+      bait_price_count: 4,
+    });
+    assert.equal(topMetaBait.hasAnyBaitWarning, true);
+
+    const highPricingLowReviewOffer = mapTrustViewRowToMerchantOffer(
+      {
+        id: 'off-high-pricing-low-review',
+        merchant_id: HUAWEI_MERCHANT_ID,
+        platform: 'shopee',
+        title: 'Huawei Watch Fit 3',
+        price_current: 1_800_000,
+        price_original: 2_500_000,
+        stock: 10,
+        rating_star: 4.9,
+        rating_count: 40,
+        url: 'https://shopee.vn/product/1/8585',
+        merchant_name: 'High Pricing Official',
+        merchant_is_official: true,
+        threat_source: null,
+        dosafe_risk_score: 85,
+        threat_risk_score: 85,
+        review_risk_score: 5,
+        review_risk_breakdown: { total_reviews: 20 },
+      },
+      undefined,
+      {
+        dosafe_risk_score: 85,
+        algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+        reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+        fake_sale_ratio_pct: 80,
+      }
+    );
+    assert.equal(highPricingLowReviewOffer.merchant.dosafe_risk_score, null);
+    assert.equal(highPricingLowReviewOffer.merchant.risk_score, 5);
+    assert.equal(highPricingLowReviewOffer.merchant.pricing_risk_score, 85);
+
+    const peerCleanOffer1 = mapTrustViewRowToMerchantOffer({
+      id: 'off-peer-clean-1',
+      merchant_id: VERIFIED_CLEAN_MERCHANT_ID,
+      platform: 'lazada',
+      title: 'Huawei Watch Fit 3',
+      price_current: 2_600_000,
+      price_original: 2_700_000,
+      stock: 10,
+      rating_star: 4.8,
+      rating_count: 20,
+      url: 'https://www.lazada.vn/products/p-i701.html',
+      merchant_name: 'Clean Mall 1',
+      merchant_is_official: true,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 20 },
+    });
+    const peerCleanOffer2 = mapTrustViewRowToMerchantOffer({
+      id: 'off-peer-clean-2',
+      merchant_id: TIKI_MERCHANT_ID,
+      platform: 'tiki',
+      title: 'Huawei Watch Fit 3',
+      price_current: 2_700_000,
+      price_original: 2_800_000,
+      stock: 10,
+      rating_star: 4.9,
+      rating_count: 30,
+      url: 'https://tiki.vn/p-702.html',
+      merchant_name: 'Clean Mall 2',
+      merchant_is_official: true,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 30 },
+    });
+
+    const radarBlockedHighPricing = computeCrossPlatformDealRadarFromData(
+      [
+        {
+          master: dealMaster,
+          offers: [highPricingLowReviewOffer, peerCleanOffer1, peerCleanOffer2],
+        },
+      ],
+      { limit: 10 }
+    );
+    assert.equal(
+      radarBlockedHighPricing.genuineDeals.some(
+        (d) => d.merchantName === 'High Pricing Official'
+      ),
+      false,
+      'seller with low review risk (5) but high pricing risk (85) must not enter genuineDeals'
+    );
+
+    const intentDeps = {
+      getMasterProducts: async () => [dealMaster],
+      getMasterProductOffersBatch: async () =>
+        new Map([
+          [
+            'mp-1',
+            [
+              {
+                ...highPricingLowReviewOffer,
+                observed_at: new Date().toISOString(),
+              },
+              { ...peerCleanOffer1, observed_at: new Date().toISOString() },
+              { ...peerCleanOffer2, observed_at: new Date().toISOString() },
+            ],
+          ],
+        ]),
+      getItemLinksForMasters: async () => new Map(),
+    };
+    const baseCriteria = {
+      categorySlug: null,
+      minPriceVnd: null,
+      maxPriceVnd: null,
+      minRamGb: null,
+      minStorageGb: null,
+      brands: [],
+      minStars5: null,
+      keywords: ['huawei', 'watch', 'fit', '3'],
+    };
+
+    const trustedOnlyMatch = await matchShoppingIntent(
+      {
+        criteria: {
+          ...baseCriteria,
+          trustedMerchantsOnly: true,
+          genuineDealsOnly: false,
+        },
+        locale: 'en',
+        limit: 5,
+      },
+      intentDeps
+    );
+    assert.equal(
+      trustedOnlyMatch.matches.some(
+        (m) => m.bestOffer?.merchantName === 'High Pricing Official'
+      ),
+      false,
+      'official store with pricing_risk_score 85 must be rejected by trustedMerchantsOnly'
+    );
+
+    const dealsOnlyMatch = await matchShoppingIntent(
+      {
+        criteria: {
+          ...baseCriteria,
+          trustedMerchantsOnly: false,
+          genuineDealsOnly: true,
+        },
+        locale: 'en',
+        limit: 5,
+      },
+      intentDeps
+    );
+    assert.equal(
+      dealsOnlyMatch.matches.some(
+        (m) => m.bestOffer?.merchantName === 'High Pricing Official'
+      ),
+      false,
+      'low-review-risk seller with pricing_risk_score 85 must be rejected by genuineDealsOnly'
+    );
+
+    // 7. Transient 500 on merchants extras lookup fails closed instead of
+    // silently returning pricing_risk: null for cacheable offer reads.
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const table = url.pathname.replace('/rest/v1/', '');
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      if (offset > 0) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (table === 'v_products_with_merchant_trust') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'off-extras-500',
+              cluster_id: masterId,
+              merchant_id: HUAWEI_MERCHANT_ID,
+              platform: 'shopee',
+              title: 'Huawei Watch Fit 3',
+              price_current: 2_590_000,
+              price_original: 3_590_000,
+              stock: 10,
+              rating_star: 4.9,
+              rating_count: 100,
+              url: 'https://shopee.vn/product/1/481799',
+              merchant_name: 'Huawei Flagship Store',
+              merchant_is_official: true,
+              threat_source: null,
+              dosafe_risk_score: 32,
+              review_risk_score: 12,
+              review_risk_breakdown: { total_reviews: 20 },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (table === 'merchants') {
+        return new Response(
+          JSON.stringify({ message: 'merchants read timeout' }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      await assert.rejects(
+        () => getMasterProductOffers(masterId),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

@@ -173,6 +173,8 @@ export function extractMerchantBaitSignal(
       ownProp(fallbackMetadata, 'review_risk_breakdown')
     );
     if (fromMeta) return fromMeta;
+    const fromTopMeta = parseCandidate(fallbackMetadata);
+    if (fromTopMeta) return fromTopMeta;
   }
   return EMPTY_MERCHANT_BAIT_SIGNAL;
 }

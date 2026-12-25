@@ -1837,6 +1837,13 @@ function trustViewDosafeRisk(row: unknown): number | null {
  * transient DB error can never downgrade a flagged scam merchant to "no data"
  * and be cached for 1800-3600s (DOS/Rate#329, #4817).
  */
+/**
+ * Reads verified DOSafe scam risk scores from `v_products_with_merchant_trust`
+ * strictly where `threat_source` is non-empty (DOS/Rate#4817).
+ * Note: `v_products_with_merchant_trust` inner-joins `rate.products` with
+ * `origin = 'crawl'`, so a merchant without crawled listings cannot match here
+ * until a merchant-level provenance view/RPC is added via `DOS/DOS.Me`.
+ */
 async function fetchDosafeProvenanceByMerchantIds(
   merchantIds: readonly string[]
 ): Promise<Map<string, number>> {
@@ -1964,31 +1971,49 @@ async function sellerExtrasForTrustViewRows(
   };
   const ids = Array.from(neededIds);
   if (ids.length === 0) return extras;
-  try {
-    const supabase = getRateClient();
-    for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK_SIZE) {
-      const chunk = ids.slice(i, i + IN_FILTER_CHUNK_SIZE);
-      const { data, error } = await supabase
+  const supabase = getRateClient();
+  for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + IN_FILTER_CHUNK_SIZE);
+    let data: unknown = null;
+    let error: { message?: string; code?: string } | null = null;
+    try {
+      const res = await supabase
         .from('merchants')
         .select('id, follower_count, metadata')
         .in('id', chunk);
-      if (error || !data) return extras;
-      for (const m of data as unknown as Array<{
-        id: string;
-        follower_count: number | string | null;
-        metadata?: unknown;
-      }>) {
-        if (unscored.has(m.id)) {
-          extras.followerCounts.set(m.id, Number(m.follower_count) || 0);
-        }
-        const safeMeta = cloneSafePlainRecord(m.metadata);
-        if (safeMeta) {
-          extras.metadataByMerchantId.set(m.id, safeMeta);
-        }
+      data = res.data;
+      error = res.error;
+    } catch (err) {
+      log.error('merchant pricing metadata lookup threw', {
+        count: chunk.length,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      throw new RateDataUnavailableError(
+        'merchant pricing metadata',
+        err instanceof Error ? err : { message: String(err) }
+      );
+    }
+    if (error) {
+      log.error('merchant pricing metadata lookup failed', {
+        count: chunk.length,
+        message: error.message,
+      });
+      throw new RateDataUnavailableError('merchant pricing metadata', error);
+    }
+    if (!data) continue;
+    for (const m of data as unknown as Array<{
+      id: string;
+      follower_count: number | string | null;
+      metadata?: unknown;
+    }>) {
+      if (unscored.has(m.id)) {
+        extras.followerCounts.set(m.id, Number(m.follower_count) || 0);
+      }
+      const safeMeta = cloneSafePlainRecord(m.metadata);
+      if (safeMeta) {
+        extras.metadataByMerchantId.set(m.id, safeMeta);
       }
     }
-  } catch {
-    // Without them the baseline still renders.
   }
   return extras;
 }
