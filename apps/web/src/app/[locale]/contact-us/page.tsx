@@ -260,7 +260,10 @@ export default async function ContactUsPage({
                         asChild
                         className="min-h-[44px] sm:min-h-9"
                       >
-                        <IntentLink href="/inspect?q=">
+                        <IntentLink
+                          href="/inspect?q="
+                          data-quarantine-inspect-link="true"
+                        >
                           {t('quarantineOpenInspectBtn')}
                         </IntentLink>
                       </Button>
