@@ -2677,7 +2677,7 @@ const priceHistoryWindowMemoryCache = new Map<
   PriceHistoryWindowMemoryCacheEntry
 >();
 
-function buildOffersWindowCacheFingerprint(
+export function buildOffersWindowCacheFingerprint(
   offers: readonly MerchantOffer[]
 ): string {
   if (offers.length === 0) return 'offers:0';
@@ -2693,13 +2693,26 @@ function buildOffersWindowCacheFingerprint(
       parseFiniteDecimalInput(safeGetOwn(off, 'price_current')),
       cur
     );
+    const parsedOrig = parseFiniteDecimalInput(
+      safeGetOwn(off, 'price_original')
+    );
+    const sanitizedOrig =
+      Number.isFinite(parsedOrig) && parsedOrig > 0
+        ? sanitizeCurrencyPriceValue(parsedOrig, cur)
+        : 0;
+    const origPrice = sanitizedOrig > 0 ? sanitizedOrig : '';
     const avail = safeStringOrEmpty(safeGetOwn(off, 'availability'));
     const obs =
       safeStringOrEmpty(safeGetOwn(off, 'price_observed_at')) ||
       safeStringOrEmpty(safeGetOwn(off, 'observed_at')) ||
       safeStringOrEmpty(safeGetOwn(off, 'last_crawled_at'));
+    const nonNew = isOfferNonNew(off) ? '1' : '0';
+    const merchant = safeGetOwn(off, 'merchant');
+    const baitWarning = safeBoolean(safeGetOwn(merchant, 'bait_price_warning'))
+      ? '1'
+      : '0';
     parts.push(
-      `${id}:${cur}:${Number.isFinite(price) ? price : 0}:${avail}:${obs}`
+      `${id}:${cur}:${Number.isFinite(price) ? price : 0}:${origPrice}:${avail}:${obs}:${nonNew}:${baitWarning}`
     );
   }
   const digest = createHash('sha256')
@@ -2786,7 +2799,8 @@ export async function getCachedMasterProductPriceHistoryWindow(
         bucketedEndIso
       ),
     [
-      'rate-mcp-price-history-window',
+      // v2: include non-new, bait_price_warning, and price_original in offers fingerprint (DOS/Rate#4842).
+      'rate-mcp-price-history-window-v2',
       cleanMasterId,
       offersFingerprint,
       bucketedStartIso,
