@@ -2332,10 +2332,10 @@ function matchTiktokSkuByVariant(
 
 const TIKTOK_ALLOWED_VND_CURRENCIES = new Set([
   'VND',
-  'VNĐ',
-  'Đ',
+  'VN\u0110',
+  '\u0110',
   'D',
-  '₫',
+  '\u20ab',
 ]);
 
 const TIKTOK_NON_VND_TEXT_RE =
