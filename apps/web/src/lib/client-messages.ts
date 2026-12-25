@@ -552,6 +552,89 @@ export const REVIEWERS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
   'metaAutomatedBenchmarkDescription',
 ]);
 
+// Verified server-only or unused keys in `watchlist` that are never read by
+// any Client Component anywhere in the app (DOS/Rate#4814).
+export const WATCHLIST_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaTitle',
+  'metaDescription',
+  'noImg',
+]);
+
+// Keys in `watchlist` read solely by `PriceWatchButton` and `PriceWatchPopover`
+// (mounted on PDP and `/inspect` via `PRICE_WATCH_BUTTON_PICKS`, never mounted
+// on `/watchlist`). Note: `targetInputLabel` is intentionally kept because
+// `WatchlistWorkspace.tsx` reads `t('targetInputLabel')` directly
+// (DOS/Rate#4814).
+export const WATCHLIST_POPOVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'btnTitle',
+  'btnWatching',
+  'btnWatchingCurrency',
+  'btnWatch',
+  'editorTitle',
+  'closeAria',
+  'currentBestPrice',
+  'preset5Pct',
+  'preset10Pct',
+  'unwatchBtn',
+  'viewWatchlistLink',
+  'saveTargetBtn',
+]);
+
+// Combined omit set for the `/watchlist` route delta (`WatchlistWorkspace`,
+// `WatchlistComboOptimizer`, `ShoppingIntentPanel`, `LazyWatchlistWorkspace`).
+// Shared `quickToggle*` keys are already subtracted from the root provider
+// (DOS/Rate#4814).
+export const WATCHLIST_ROUTE_OMIT_KEYS: ReadonlySet<string> = new Set([
+  ...WATCHLIST_SERVER_ONLY_KEYS,
+  ...WATCHLIST_POPOVER_ONLY_KEYS,
+]);
+
+// Verified server-only SEO metadata keys in `rewards` read solely by
+// `app/[locale]/rewards/page.tsx` and never read by `RewardsHubClient`.
+// All dynamic template keys (`quests.items.*`, `quests.frequency.*`,
+// `tiers.*`, `ledger.types.*`, `spend.items.*`) are preserved (DOS/Rate#4814).
+export const REWARDS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaTitle',
+  'metaDescription',
+]);
+
+// Verified server-only SEO metadata keys in `requests` read solely by
+// `app/[locale]/requests/page.tsx` and never read by `ReviewRequestsClient`
+// (DOS/Rate#4814).
+export const REQUESTS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaTitle',
+  'metaDescription',
+]);
+
+// Verified server-only SEO/Suspense fallback keys (read solely by auth route
+// pages) and unused keys (`signInBtnLabel`, `signOutBtnLabel`) in `authPortal`
+// never read by `RateAuthPortal` (DOS/Rate#4814).
+export const AUTH_PORTAL_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaLoginTitle',
+  'metaRegisterTitle',
+  'metaForgotTitle',
+  'metaOtpTitle',
+  'loadingFallback',
+  'signInBtnLabel',
+  'signOutBtnLabel',
+]);
+
+// Verified server-only SEO metadata keys in `emailPreferences` read solely by
+// `app/[locale]/email/preferences/page.tsx` and never read by
+// `EmailPreferencesCard`. All dynamic `feedback.key` and
+// `resolveOnboardingStatusKey` keys are preserved (DOS/Rate#4814).
+export const EMAIL_PREFERENCES_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'metaTitle',
+  'metaDescription',
+]);
+
+// Verified server-only SEO metadata keys in `emailUnsubscribed` read solely by
+// `app/[locale]/email/unsubscribed/page.tsx` and never read by
+// `EmailUnsubscribeCard` (DOS/Rate#4814).
+export const EMAIL_UNSUBSCRIBED_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set(
+  ['metaTitle', 'metaDescription']
+);
+
 // Verified client allowlist for `developers` (read solely by ApiPlaygroundClient).
 // All other ~150 keys in `developers` are read only by Server Components on
 // `/developers` and stay off the hydrated RSC Flight payload (DOS/Rate#4785).
@@ -878,12 +961,29 @@ function pickRecordKeys(
   return out;
 }
 
+function omitDeltaNamespaceKeys(
+  delta: Messages,
+  namespace: string,
+  omitKeys: ReadonlySet<string>
+): void {
+  if (UNSAFE_KEYS.has(namespace)) return;
+  const ns = ownProp(delta, namespace);
+  if (!isPlainOrDelegatedRecord(ns)) return;
+  const pruned = omitRecordKeys(ns, omitKeys);
+  if (safeOwnKeys(pruned).length > 0) {
+    setOwnProperty(delta, namespace, pruned);
+  } else {
+    Reflect.deleteProperty(delta, namespace);
+  }
+}
+
 /**
  * Picks ONLY the route-specific delta messages by subtracting
  * `CLIENT_MESSAGE_SCOPES.shared` (already serialized once by `LocaleLayout`)
- * and pruning verified server-only keys for `deals`, `leaderboard`,
- * `developers`, `merchants`, `contact`, and `reviewers`
- * (DOS/Rate#4765, DOS/Rate#4785, DOS/Rate#4804).
+ * and pruning verified server-only, unused, or off-route keys across all
+ * route scopes (`deals`, `leaderboard`, `developers`, `merchants`, `contact`,
+ * `reviewers`, `watchlist`, `rewards`, `requests`, `auth`, `emailPreferences`,
+ * and `emailUnsubscribed`) (DOS/Rate#4765, #4785, #4804, #4814).
  */
 export function pickClientMessagesDelta(
   messages: Messages,
@@ -905,28 +1005,9 @@ export function pickClientMessagesDelta(
   const delta = subtractSharedMessages(picked, shared);
 
   if (safeScope === 'deals') {
-    const dealsNs = ownProp(delta, 'deals');
-    if (isPlainOrDelegatedRecord(dealsNs)) {
-      const pruned = omitRecordKeys(dealsNs, DEALS_SERVER_ONLY_KEYS);
-      if (safeOwnKeys(pruned).length > 0) {
-        setOwnProperty(delta, 'deals', pruned);
-      } else {
-        delete delta.deals;
-      }
-    }
+    omitDeltaNamespaceKeys(delta, 'deals', DEALS_SERVER_ONLY_KEYS);
   } else if (safeScope === 'leaderboard') {
-    const leaderboardNs = ownProp(delta, 'leaderboard');
-    if (isPlainOrDelegatedRecord(leaderboardNs)) {
-      const pruned = omitRecordKeys(
-        leaderboardNs,
-        LEADERBOARD_SERVER_ONLY_KEYS
-      );
-      if (safeOwnKeys(pruned).length > 0) {
-        setOwnProperty(delta, 'leaderboard', pruned);
-      } else {
-        delete delta.leaderboard;
-      }
-    }
+    omitDeltaNamespaceKeys(delta, 'leaderboard', LEADERBOARD_SERVER_ONLY_KEYS);
   } else if (safeScope === 'developers') {
     const developersNs = ownProp(delta, 'developers');
     if (isPlainOrDelegatedRecord(developersNs)) {
@@ -961,15 +1042,27 @@ export function pickClientMessagesDelta(
       }
     }
   } else if (safeScope === 'reviewers') {
-    const reviewersNs = ownProp(delta, 'reviewers');
-    if (isPlainOrDelegatedRecord(reviewersNs)) {
-      const pruned = omitRecordKeys(reviewersNs, REVIEWERS_SERVER_ONLY_KEYS);
-      if (safeOwnKeys(pruned).length > 0) {
-        setOwnProperty(delta, 'reviewers', pruned);
-      } else {
-        delete delta.reviewers;
-      }
-    }
+    omitDeltaNamespaceKeys(delta, 'reviewers', REVIEWERS_SERVER_ONLY_KEYS);
+  } else if (safeScope === 'watchlist') {
+    omitDeltaNamespaceKeys(delta, 'watchlist', WATCHLIST_ROUTE_OMIT_KEYS);
+  } else if (safeScope === 'rewards') {
+    omitDeltaNamespaceKeys(delta, 'rewards', REWARDS_SERVER_ONLY_KEYS);
+  } else if (safeScope === 'requests') {
+    omitDeltaNamespaceKeys(delta, 'requests', REQUESTS_SERVER_ONLY_KEYS);
+  } else if (safeScope === 'auth') {
+    omitDeltaNamespaceKeys(delta, 'authPortal', AUTH_PORTAL_SERVER_ONLY_KEYS);
+  } else if (safeScope === 'emailPreferences') {
+    omitDeltaNamespaceKeys(
+      delta,
+      'emailPreferences',
+      EMAIL_PREFERENCES_SERVER_ONLY_KEYS
+    );
+  } else if (safeScope === 'emailUnsubscribed') {
+    omitDeltaNamespaceKeys(
+      delta,
+      'emailUnsubscribed',
+      EMAIL_UNSUBSCRIBED_SERVER_ONLY_KEYS
+    );
   }
 
   return delta;

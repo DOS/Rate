@@ -3,13 +3,21 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  AUTH_PORTAL_SERVER_ONLY_KEYS,
   CLIENT_MESSAGE_SCOPES,
   DEALS_SERVER_ONLY_KEYS,
   DEVELOPERS_CLIENT_KEYS,
+  EMAIL_PREFERENCES_SERVER_ONLY_KEYS,
+  EMAIL_UNSUBSCRIBED_SERVER_ONLY_KEYS,
   HERO_PRICE_VERDICT_KEYS,
   LEADERBOARD_SERVER_ONLY_KEYS,
   MERCHANTS_DIRECTORY_CLIENT_KEYS,
+  REQUESTS_SERVER_ONLY_KEYS,
   REVIEWERS_SERVER_ONLY_KEYS,
+  REWARDS_SERVER_ONLY_KEYS,
+  WATCHLIST_POPOVER_ONLY_KEYS,
+  WATCHLIST_ROUTE_OMIT_KEYS,
+  WATCHLIST_SERVER_ONLY_KEYS,
   pickClientMessages,
   pickClientMessagesDelta,
 } from '../client-messages';
@@ -751,6 +759,324 @@ function main() {
           `Client file ${file.slice(srcDir.length)} reads merchants.${key} which is missing from MERCHANTS_DIRECTORY_CLIENT_KEYS`
         );
       }
+    }
+  }
+
+  // DOS/Rate#4814: verify static-scan client parity for the final 6 pruned
+  // delta scopes (watchlist, rewards, requests, auth, emailPreferences,
+  // emailUnsubscribed).
+  const watchlistRouteClientFiles = new Set([
+    'LazyWatchlistWorkspace.tsx',
+    'WatchlistWorkspace.tsx',
+    'WatchlistComboOptimizer.tsx',
+    'ShoppingIntentPanel.tsx',
+  ]);
+  const finalSixStaticChecks: ReadonlyArray<{
+    readonly ns: string;
+    readonly omitKeys: ReadonlySet<string>;
+  }> = [
+    { ns: 'watchlist', omitKeys: WATCHLIST_SERVER_ONLY_KEYS },
+    { ns: 'rewards', omitKeys: REWARDS_SERVER_ONLY_KEYS },
+    { ns: 'requests', omitKeys: REQUESTS_SERVER_ONLY_KEYS },
+    { ns: 'authPortal', omitKeys: AUTH_PORTAL_SERVER_ONLY_KEYS },
+    { ns: 'emailPreferences', omitKeys: EMAIL_PREFERENCES_SERVER_ONLY_KEYS },
+    { ns: 'emailUnsubscribed', omitKeys: EMAIL_UNSUBSCRIBED_SERVER_ONLY_KEYS },
+  ];
+  for (const file of walk(srcDir)) {
+    const src = readFileSync(file, 'utf8');
+    if (!/^['"]use client['"]/m.test(src)) continue;
+    const rel = file.slice(srcDir.length);
+    const base = rel.split('/').pop() ?? '';
+
+    for (const { ns, omitKeys } of finalSixStaticChecks) {
+      const bindings = [
+        ...src.matchAll(
+          new RegExp(
+            `(?:const|let|var)\\s+(\\w+)\\s*=\\s*useTranslations(?:<[^>]*>)?\\(\\s*['"]${ns}['"]`,
+            'g'
+          )
+        ),
+      ].map((m) => m[1]!);
+      if (bindings.length === 0) continue;
+      const fnPattern = `(?:${bindings.join('|')})`;
+      for (const key of omitKeys) {
+        assert.equal(
+          new RegExp(
+            `\\b${fnPattern}(?:\\.(?:rich|raw|has|markup))?\\s*\\(\\s*['"]${key}['"]`
+          ).test(src),
+          false,
+          `Client file ${rel} must not read server-only ${ns}.${key}`
+        );
+      }
+      if (ns === 'watchlist' && watchlistRouteClientFiles.has(base)) {
+        for (const key of WATCHLIST_ROUTE_OMIT_KEYS) {
+          assert.equal(
+            new RegExp(`['"]${key}['"]`).test(src),
+            false,
+            `/watchlist client file ${rel} must not reference omitted watchlist.${key}`
+          );
+        }
+      }
+    }
+  }
+
+  // DOS/Rate#4814: verify concrete byte-reduction thresholds and 100% client
+  // key preservation across en and vi for the final 6 pruned delta scopes.
+  for (const [localeName, catalog] of [
+    ['en', en],
+    ['vi', vi],
+  ] as const) {
+    // Watchlist: >= 6.5 KB (en) / >= 7.2 KB (vi) total legacy -> delta savings
+    // and >= 1.0 KB (en) / >= 1.15 KB (vi) namespace savings (shared quickToggle* + 15 omitted keys)
+    const wlLegacy = pickClientMessages(catalog, 'watchlist');
+    const wlDelta = pickClientMessagesDelta(catalog, 'watchlist');
+    const wlTotalSaved =
+      Buffer.byteLength(JSON.stringify(wlLegacy), 'utf8') -
+      Buffer.byteLength(JSON.stringify(wlDelta), 'utf8');
+    assert.ok(
+      wlTotalSaved >= (localeName === 'vi' ? 7_200 : 6_500),
+      `${localeName}/watchlist: expected >= ${localeName === 'vi' ? '7.2' : '6.5'} KB total delta savings, got ${wlTotalSaved} B`
+    );
+    const wlLegacyNs = wlLegacy.watchlist as Record<string, unknown>;
+    const wlDeltaNs = wlDelta.watchlist as Record<string, unknown>;
+    const wlNsSaved =
+      Buffer.byteLength(JSON.stringify(wlLegacyNs), 'utf8') -
+      Buffer.byteLength(JSON.stringify(wlDeltaNs), 'utf8');
+    assert.ok(
+      wlNsSaved >= (localeName === 'vi' ? 1_150 : 1_000),
+      `${localeName}/watchlist: expected >= ${localeName === 'vi' ? '1.15' : '1.0'} KB namespace savings, got ${wlNsSaved} B`
+    );
+    for (const omittedKey of WATCHLIST_ROUTE_OMIT_KEYS) {
+      assert.equal(
+        Object.hasOwn(wlDeltaNs, omittedKey),
+        false,
+        `${localeName}/watchlist: omitted key ${omittedKey} must stay off /watchlist delta`
+      );
+    }
+    for (const key of Object.keys(wlDeltaNs)) {
+      assert.equal(
+        key.startsWith('quickToggle'),
+        false,
+        `${localeName}/watchlist: shared watchlist.${key} must stay off delta`
+      );
+    }
+    for (const keptKey of [
+      'targetInputLabel',
+      'heroTitle',
+      'intentDrawerSortDefault',
+      'intentDrawerSortPriceAsc',
+      'intentDrawerSortDiscountDesc',
+      'intentDrawerSortRatingDesc',
+      'comboRateLimitError',
+      'comboInvalidRequestError',
+      'comboFetchError',
+      'comboExportOgPngBtn',
+      'radarGenuineBadge',
+      'radarBelowMedianBadge',
+    ]) {
+      assert.equal(
+        Object.hasOwn(wlDeltaNs, keptKey),
+        true,
+        `${localeName}/watchlist: active client key ${keptKey} must be preserved`
+      );
+    }
+    // PriceWatchButton / PriceWatchPopover scopes (PDP, chain, bank, inspect) still retain all 12 popover keys + targetInputLabel
+    for (const popoverScope of [
+      'productDetail',
+      'chainDetail',
+      'bankDetail',
+      'inspect',
+    ] as const) {
+      const popoverDelta = pickClientMessagesDelta(catalog, popoverScope);
+      const popoverWl = popoverDelta.watchlist as Record<string, unknown>;
+      for (const popoverKey of [
+        ...WATCHLIST_POPOVER_ONLY_KEYS,
+        'targetInputLabel',
+      ]) {
+        assert.equal(
+          Object.hasOwn(popoverWl, popoverKey),
+          true,
+          `${localeName}/${popoverScope}: delta must preserve PriceWatchButton key ${popoverKey}`
+        );
+      }
+    }
+
+    // Rewards: omit server-only metaTitle/metaDescription while keeping all dynamic nested tables
+    const rewardsLegacy = pickClientMessages(catalog, 'rewards');
+    const rewardsDelta = pickClientMessagesDelta(catalog, 'rewards');
+    const rewardsNsSaved =
+      Buffer.byteLength(JSON.stringify(rewardsLegacy.rewards), 'utf8') -
+      Buffer.byteLength(JSON.stringify(rewardsDelta.rewards), 'utf8');
+    assert.ok(
+      rewardsNsSaved >= (localeName === 'vi' ? 200 : 150),
+      `${localeName}/rewards: expected >= ${localeName === 'vi' ? '200' : '150'} B namespace savings, got ${rewardsNsSaved} B`
+    );
+    const rewardsDeltaNs = rewardsDelta.rewards as Record<string, unknown>;
+    for (const omittedKey of REWARDS_SERVER_ONLY_KEYS) {
+      assert.equal(
+        Object.hasOwn(rewardsDeltaNs, omittedKey),
+        false,
+        `${localeName}/rewards: server-only key ${omittedKey} must be omitted`
+      );
+    }
+    for (const keptKey of [
+      'title',
+      'hud',
+      'quests',
+      'tiers',
+      'ledger',
+      'spend',
+      'ranks',
+    ]) {
+      assert.equal(
+        Object.hasOwn(rewardsDeltaNs, keptKey),
+        true,
+        `${localeName}/rewards: dynamic/active key ${keptKey} must be preserved`
+      );
+    }
+    for (const tier of ['bronze', 'silver', 'gold', 'platinum', 'diamond']) {
+      assert.equal(
+        Object.hasOwn(rewardsDeltaNs.tiers as Record<string, unknown>, tier),
+        true,
+        `${localeName}/rewards: dynamic tier ${tier} must be preserved`
+      );
+    }
+
+    // Requests: omit server-only metaTitle/metaDescription
+    const reqLegacy = pickClientMessages(catalog, 'requests');
+    const reqDelta = pickClientMessagesDelta(catalog, 'requests');
+    const reqNsSaved =
+      Buffer.byteLength(JSON.stringify(reqLegacy.requests), 'utf8') -
+      Buffer.byteLength(JSON.stringify(reqDelta.requests), 'utf8');
+    assert.ok(
+      reqNsSaved >= (localeName === 'vi' ? 170 : 140),
+      `${localeName}/requests: expected >= ${localeName === 'vi' ? '170' : '140'} B namespace savings, got ${reqNsSaved} B`
+    );
+    const reqDeltaNs = reqDelta.requests as Record<string, unknown>;
+    for (const omittedKey of REQUESTS_SERVER_ONLY_KEYS) {
+      assert.equal(
+        Object.hasOwn(reqDeltaNs, omittedKey),
+        false,
+        `${localeName}/requests: server-only key ${omittedKey} must be omitted`
+      );
+    }
+    for (const keptKey of [
+      'submitBtn',
+      'sortHot',
+      'writeReviewCta',
+      'errorInvalidUrl',
+      'emptyPendingTitle',
+    ]) {
+      assert.equal(
+        Object.hasOwn(reqDeltaNs, keptKey),
+        true,
+        `${localeName}/requests: active client key ${keptKey} must be preserved`
+      );
+    }
+
+    // Auth (authPortal): omit 5 server-only + 2 unused keys
+    const authLegacy = pickClientMessages(catalog, 'auth');
+    const authDelta = pickClientMessagesDelta(catalog, 'auth');
+    const authNsSaved =
+      Buffer.byteLength(JSON.stringify(authLegacy.authPortal), 'utf8') -
+      Buffer.byteLength(JSON.stringify(authDelta.authPortal), 'utf8');
+    assert.ok(
+      authNsSaved >= (localeName === 'vi' ? 270 : 220),
+      `${localeName}/auth: expected >= ${localeName === 'vi' ? '270' : '220'} B namespace savings, got ${authNsSaved} B`
+    );
+    const authDeltaNs = authDelta.authPortal as Record<string, unknown>;
+    for (const omittedKey of AUTH_PORTAL_SERVER_ONLY_KEYS) {
+      assert.equal(
+        Object.hasOwn(authDeltaNs, omittedKey),
+        false,
+        `${localeName}/auth: server-only/unused key ${omittedKey} must be omitted`
+      );
+    }
+    for (const keptKey of [
+      'badge',
+      'loginBtn',
+      'registerBtn',
+      'otpVerifyBtn',
+      'tabLogin',
+      'pillWatchlist',
+      'errPasswordShort',
+    ]) {
+      assert.equal(
+        Object.hasOwn(authDeltaNs, keptKey),
+        true,
+        `${localeName}/auth: active client key ${keptKey} must be preserved`
+      );
+    }
+
+    // Email preferences: omit server-only metaTitle/metaDescription while keeping all dynamic keys
+    const epLegacy = pickClientMessages(catalog, 'emailPreferences');
+    const epDelta = pickClientMessagesDelta(catalog, 'emailPreferences');
+    const epNsSaved =
+      Buffer.byteLength(JSON.stringify(epLegacy.emailPreferences), 'utf8') -
+      Buffer.byteLength(JSON.stringify(epDelta.emailPreferences), 'utf8');
+    assert.ok(
+      epNsSaved >= (localeName === 'vi' ? 150 : 120),
+      `${localeName}/emailPreferences: expected >= ${localeName === 'vi' ? '150' : '120'} B namespace savings, got ${epNsSaved} B`
+    );
+    const epDeltaNs = epDelta.emailPreferences as Record<string, unknown>;
+    for (const omittedKey of EMAIL_PREFERENCES_SERVER_ONLY_KEYS) {
+      assert.equal(
+        Object.hasOwn(epDeltaNs, omittedKey),
+        false,
+        `${localeName}/emailPreferences: server-only key ${omittedKey} must be omitted`
+      );
+    }
+    for (const keptKey of [
+      'saveRateLimited',
+      'saveRolloutUnavailable',
+      'saveGenericError',
+      'saveSuccessOn',
+      'saveSuccessOff',
+      'onboardingStatusSent',
+      'onboardingStatusPending',
+      'onboardingStatusSending',
+      'onboardingStatusFailed',
+      'onboardingStatusSkipped',
+      'onboardingStatusNone',
+    ]) {
+      assert.equal(
+        Object.hasOwn(epDeltaNs, keptKey),
+        true,
+        `${localeName}/emailPreferences: dynamic client key ${keptKey} must be preserved`
+      );
+    }
+
+    // Email unsubscribed: omit server-only metaTitle/metaDescription
+    const euLegacy = pickClientMessages(catalog, 'emailUnsubscribed');
+    const euDelta = pickClientMessagesDelta(catalog, 'emailUnsubscribed');
+    const euNsSaved =
+      Buffer.byteLength(JSON.stringify(euLegacy.emailUnsubscribed), 'utf8') -
+      Buffer.byteLength(JSON.stringify(euDelta.emailUnsubscribed), 'utf8');
+    assert.ok(
+      euNsSaved >= (localeName === 'vi' ? 120 : 100),
+      `${localeName}/emailUnsubscribed: expected >= ${localeName === 'vi' ? '120' : '100'} B namespace savings, got ${euNsSaved} B`
+    );
+    const euDeltaNs = euDelta.emailUnsubscribed as Record<string, unknown>;
+    for (const omittedKey of EMAIL_UNSUBSCRIBED_SERVER_ONLY_KEYS) {
+      assert.equal(
+        Object.hasOwn(euDeltaNs, omittedKey),
+        false,
+        `${localeName}/emailUnsubscribed: server-only key ${omittedKey} must be omitted`
+      );
+    }
+    for (const keptKey of [
+      'badge',
+      'readyTitle',
+      'confirmButton',
+      'confirmedTitle',
+      'dosIdNoteTitle',
+      'backHomeButton',
+    ]) {
+      assert.equal(
+        Object.hasOwn(euDeltaNs, keptKey),
+        true,
+        `${localeName}/emailUnsubscribed: active client key ${keptKey} must be preserved`
+      );
     }
   }
 

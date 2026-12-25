@@ -347,8 +347,10 @@ async function main() {
         `${locale}: breadcrumb links must opt out of style.scss via data-slot="link"`
       );
       assert.ok(
-        html.includes('min-h-[24px]'),
-        `${locale}: breadcrumb links must meet 24px mobile touch-target height`
+        html.includes('min-h-[44px]') &&
+          html.includes('sm:min-h-[24px]') &&
+          html.includes('lg:min-h-0'),
+        `${locale}: breadcrumb links must enforce 3-tier 44px mobile / 24px tablet / 0px desktop touch targets`
       );
       assert.ok(
         html.includes('rate-eyebrow'),
