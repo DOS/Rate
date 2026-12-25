@@ -2226,6 +2226,26 @@ function collectTiktokProductContainers(
   return containers;
 }
 
+function extractExplicitTiktokProductId(
+  rec: Record<string, unknown>
+): string | null {
+  for (const idKey of ['product_id', 'item_id']) {
+    const raw = safeGetOwn(rec, idKey);
+    if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) {
+      const s = String(normalizeZero(raw));
+      if (s.length <= 24) return s;
+    } else if (typeof raw === 'string' && raw.length <= 64) {
+      const trimmed = stripLoneSurrogates(raw)
+        .replace(/\p{Cc}+/gu, '')
+        .trim();
+      if (/^\d{1,24}$/.test(trimmed) && !/^0+$/.test(trimmed)) {
+        return trimmed;
+      }
+    }
+  }
+  return null;
+}
+
 function extractTiktokContainersProductId(
   containers: readonly Record<string, unknown>[]
 ): string | null {
@@ -2877,22 +2897,34 @@ export function extractTiktokRehydrationData(
 
   // Collect known TikTok PDP roots first so large app-context/i18n subtrees cannot exhaust the 500-node DFS budget
   const collectPriorityProductRoots = (
-    parsedRoot: unknown
-  ): Record<string, unknown>[] => {
+    parsedRoot: unknown,
+    rootDisallowed: boolean
+  ): Array<{ node: Record<string, unknown>; currencyDisallowed: boolean }> => {
     if (!isPlainRecord(parsedRoot)) return [];
     if (hasMismatchedProductId(parsedRoot)) return [];
-    const roots: Record<string, unknown>[] = [];
+    const roots: Array<{
+      node: Record<string, unknown>;
+      currencyDisallowed: boolean;
+    }> = [];
     const defaultScope = safeGetOwn(parsedRoot, '__DEFAULT_SCOPE__');
     if (isPlainRecord(defaultScope) && !hasMismatchedProductId(defaultScope)) {
+      const scopeDisallowed =
+        rootDisallowed || hasDisallowedTiktokCurrency(defaultScope);
       for (const scopeKey of ['webapp.pdp', 'webapp.product-detail']) {
         const candidate = safeGetOwn(defaultScope, scopeKey);
         if (isPlainRecord(candidate) && !hasMismatchedProductId(candidate)) {
-          roots.push(candidate);
+          roots.push({
+            node: candidate,
+            currencyDisallowed:
+              scopeDisallowed || hasDisallowedTiktokCurrency(candidate),
+          });
         }
       }
     }
     const loaderData = safeGetOwn(parsedRoot, 'loaderData');
     if (isPlainRecord(loaderData) && !hasMismatchedProductId(loaderData)) {
+      const loaderDisallowed =
+        rootDisallowed || hasDisallowedTiktokCurrency(loaderData);
       let loaderKeys: string[] = [];
       try {
         loaderKeys = Object.keys(loaderData);
@@ -2904,21 +2936,31 @@ export function extractTiktokRehydrationData(
         if (UNSAFE_OBJECT_KEYS.has(lk)) continue;
         const entry = safeGetOwn(loaderData, lk);
         if (!isPlainRecord(entry) || hasMismatchedProductId(entry)) continue;
+        const entryDisallowed =
+          loaderDisallowed || hasDisallowedTiktokCurrency(entry);
         for (const subKey of ['pdp', 'product_info', 'productInfo', 'pageData']) {
           const sub = safeGetOwn(entry, subKey);
           if (isPlainRecord(sub) && !hasMismatchedProductId(sub)) {
-            roots.push(sub);
+            roots.push({
+              node: sub,
+              currencyDisallowed:
+                entryDisallowed || hasDisallowedTiktokCurrency(sub),
+            });
           }
         }
         if (isLikelyTiktokProductNode(entry)) {
-          roots.push(entry);
+          roots.push({ node: entry, currencyDisallowed: entryDisallowed });
         }
       }
     }
     for (const directKey of ['product_info', 'productInfo', 'pdp', 'product_base']) {
       const candidate = safeGetOwn(parsedRoot, directKey);
       if (isPlainRecord(candidate) && !hasMismatchedProductId(candidate)) {
-        roots.push(candidate);
+        roots.push({
+          node: candidate,
+          currencyDisallowed:
+            rootDisallowed || hasDisallowedTiktokCurrency(candidate),
+        });
       }
     }
     return roots;
@@ -2952,8 +2994,13 @@ export function extractTiktokRehydrationData(
       isPlainRecord(parsedRoot) && hasDisallowedTiktokCurrency(parsedRoot);
 
     // Phase 1: check known TikTok PDP paths directly
-    for (const candidate of collectPriorityProductRoots(parsedRoot)) {
-      if (absorbSingleProductRoot(candidate, rootCurrencyDisallowed)) {
+    for (const candidate of collectPriorityProductRoots(
+      parsedRoot,
+      rootCurrencyDisallowed
+    )) {
+      if (
+        absorbSingleProductRoot(candidate.node, candidate.currencyDisallowed)
+      ) {
         matchedProduct = true;
         break;
       }
@@ -2993,6 +3040,14 @@ export function extractTiktokRehydrationData(
       }
 
       if (!isPlainRecord(node)) return;
+
+      if (expectedItemId !== null) {
+        const explicitId = extractExplicitTiktokProductId(node);
+        if (explicitId !== null && explicitId !== expectedItemId) {
+          // Prune any wrapper subtree (e.g. loaderData entry with pdp/pageData) bearing a stale product_id/item_id
+          return;
+        }
+      }
 
       const currencyDisallowed =
         parentCurrencyDisallowed || hasDisallowedTiktokCurrency(node);

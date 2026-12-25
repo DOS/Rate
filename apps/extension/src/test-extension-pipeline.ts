@@ -26092,29 +26092,54 @@ async function runTests() {
     assert.equal(jsonLdMultiConflict.stockState, 'unknown');
     assert.equal(jsonLdMultiConflict.skuId, null);
 
-    // 7j. Stale product_id only on parent loaderData entry rejects child product_info
-    const parentStaleDoc = makeMockTiktokDoc({
+    // 7j. Stale product_id only on parent loaderData entry rejects child product_info and pdp wrappers
+    for (const wrapperKey of ['product_info', 'pdp', 'productInfo', 'pageData']) {
+      const parentStaleDoc = makeMockTiktokDoc({
+        scriptsById: {
+          __MODERN_ROUTER_DATA__: JSON.stringify({
+            loaderData: {
+              'pdp/page': {
+                product_id: '1010101010101',
+                [wrapperKey]: {
+                  title: 'Stale Parent ID Product',
+                  price_info: { real_price: '12.345.000₫' },
+                },
+              },
+            },
+          }),
+        },
+      });
+      assert.equal(
+        extractTiktokRehydrationData(parentStaleDoc, {
+          expectedItemId: '2020202020202',
+        }).title,
+        null,
+        `Stale parent product_id must prune ${wrapperKey} subtree in both Phase 1 and Phase 2`
+      );
+    }
+
+    // 7k. Intermediate wrapper non-VND currency propagates through Phase 1 priority roots
+    const wrapperCurrencyDoc = makeMockTiktokDoc({
       scriptsById: {
         __MODERN_ROUTER_DATA__: JSON.stringify({
           loaderData: {
             'pdp/page': {
-              product_id: '1010101010101',
-              product_info: {
-                product_base: {
-                  title: 'Stale Parent ID Product',
-                  price_info: { real_price: '12.345.000₫' },
-                },
+              currency: 'USD',
+              pdp: {
+                title: 'US Market Product',
+                price_info: { real_price: '29900' },
               },
             },
           },
         }),
       },
     });
+    const wrapperCurrencyData = extractTiktokRehydrationData(wrapperCurrencyDoc);
+    assert.equal(wrapperCurrencyData.title, 'US Market Product');
     assert.equal(
-      extractTiktokRehydrationData(parentStaleDoc, {
-        expectedItemId: '2020202020202',
-      }).title,
-      null
+      wrapperCurrencyData.price,
+      null,
+      'Wrapper-level USD currency must reject child price in Phase 1'
     );
 
     // 8. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
