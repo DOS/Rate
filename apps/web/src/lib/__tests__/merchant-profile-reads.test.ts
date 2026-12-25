@@ -1572,6 +1572,148 @@ async function main() {
         );
       }
     }
+
+    // 9f. Full-merchant offer audit (`auditMerchantProfileOffers`) evaluates
+    //     strikethrough discounts outside the 10-row display window so clean
+    //     official stores with a discounted listing at index 12 still qualify
+    //     for verified_safe while out-of-window fake discounts are caught, and
+    //     stale `observed_at` listings are excluded from activeOfferCount.
+    {
+      const { auditMerchantProfileOffers } = await import('../rate-api');
+      const { evaluateMerchantTrustBadge } =
+        await import('../merchant-trust-badge');
+      const freshIso = new Date().toISOString();
+      const staleIso = '2024-01-01T00:00:00.000Z';
+
+      const makeBase = (
+        overrides: Partial<{
+          outOfWindowVerdict: 'genuine_deal' | 'fake_discount' | null;
+          allStale: boolean;
+        }> = {}
+      ) => {
+        const listingMasterIds: Record<string, string> = {};
+        const listings = Array.from({ length: 14 }, (_, idx) => {
+          const id = makeUuid('b481', idx + 1);
+          const masterId = makeUuid('c481', idx + 1);
+          listingMasterIds[id] = masterId;
+          const isDiscountedOutOfWindow = idx === 12;
+          return {
+            id,
+            platform: 'shopee',
+            platform_item_id: `item-${idx + 1}`,
+            title: `Phone #${idx + 1}`,
+            price_current: (idx + 1) * 1_000_000,
+            price_original: isDiscountedOutOfWindow
+              ? (idx + 1) * 1_000_000 + 2_000_000
+              : null,
+            currency: 'VND' as const,
+            stock: 10,
+            historical_sold: 5,
+            historical_sold_display: null,
+            rating_star: 4.9,
+            rating_count: 20,
+            url: `https://shopee.vn/p-i.1.${idx + 1}`,
+            image: null,
+            availability: 'in_stock' as const,
+            observed_at: overrides.allStale ? staleIso : freshIso,
+            master_product: null,
+            discount_analysis: null,
+          };
+        });
+        const baseForAudit = {
+          profile: {
+            ...base.profile,
+            listings,
+          },
+          listingMasterIds,
+        };
+        const auditedMasters: string[] = [];
+        const readers = {
+          offers: async (masterId: string) => {
+            auditedMasters.push(masterId);
+            return [];
+          },
+          priceHistory: async (masterId: string) => {
+            const targetId = makeUuid('b481', 13);
+            if (
+              masterId === makeUuid('c481', 13) &&
+              overrides.outOfWindowVerdict
+            ) {
+              return {
+                ...emptyHistory,
+                byOffer: {
+                  [targetId]: {
+                    product_id: targetId,
+                    merchant_name: 'Shop',
+                    platform: 'shopee',
+                    price_current: 13_000_000,
+                    price_original: 15_000_000,
+                    claimed_discount_pct: 13.3,
+                    real_discount_vs_median_pct: 10,
+                    historical_min_price: 13_000_000,
+                    historical_max_price: 15_000_000,
+                    historical_median_price: 14_500_000,
+                    observation_count: 5,
+                    verdict: overrides.outOfWindowVerdict,
+                    badge_label: overrides.outOfWindowVerdict,
+                    explanation: 'audited',
+                  },
+                },
+              };
+            }
+            return { ...emptyHistory, byOffer: {} };
+          },
+        };
+        return { baseForAudit, readers, auditedMasters };
+      };
+
+      // Clean out-of-window discounted listing (index 12) audits ONLY master #13
+      // and allows verified_safe to pass.
+      const cleanCase = makeBase({ outOfWindowVerdict: 'genuine_deal' });
+      const cleanAudit = await auditMerchantProfileOffers(
+        cleanCase.baseForAudit,
+        cleanCase.readers
+      );
+      assert.deepEqual(cleanCase.auditedMasters, [makeUuid('c481', 13)]);
+      assert.deepEqual(cleanAudit, {
+        activeOfferCount: 14,
+        fakeDiscountCount: 0,
+        hasUnauditedDiscount: false,
+      });
+      const cleanBadge = evaluateMerchantTrustBadge({
+        dosafe_risk_score: 5,
+        dosafe_risk_known: true,
+        review_risk_score: 5,
+        review_risk_breakdown: { total_reviews: 20 },
+        pricing_risk_score: 5,
+        trust_score: 95,
+        is_official: true,
+        offerCount: cleanAudit.activeOfferCount,
+        activeFakeDiscountCount: 0,
+      });
+      assert.equal(cleanBadge.verifiedSafe, true);
+
+      // Fake discount outside the 10-row window is caught.
+      const fakeCase = makeBase({ outOfWindowVerdict: 'fake_discount' });
+      const fakeAudit = await auditMerchantProfileOffers(
+        fakeCase.baseForAudit,
+        fakeCase.readers
+      );
+      assert.equal(fakeAudit.fakeDiscountCount, 1);
+      assert.equal(fakeAudit.hasUnauditedDiscount, false);
+
+      // Stale observed_at listings are excluded from activeOfferCount.
+      const staleCase = makeBase({
+        outOfWindowVerdict: 'genuine_deal',
+        allStale: true,
+      });
+      const staleAudit = await auditMerchantProfileOffers(
+        staleCase.baseForAudit,
+        staleCase.readers
+      );
+      assert.equal(staleAudit.activeOfferCount, 0);
+      assert.equal(staleCase.auditedMasters.length, 0);
+    }
   }
 
   console.warn('  ✅ merchant profile reads suite passed');

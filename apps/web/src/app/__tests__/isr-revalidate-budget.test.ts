@@ -128,7 +128,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/index.ts',
-    anchor: "'rate-merchant-profile-base-v2'",
+    anchor: "'rate-merchant-profile-base-v3'",
     minTtl: 1800,
   },
   {

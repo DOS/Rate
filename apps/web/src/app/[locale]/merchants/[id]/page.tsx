@@ -24,6 +24,7 @@ import {
 import { deviceImageSrcSet } from '@/lib/device-images';
 import {
   getCachedMerchantProfileById,
+  getCachedMerchantProfileOfferAudit,
   getCachedPopulatedCategorySlugs,
   getCrossPlatformDealRadar,
 } from '@/server/rate';
@@ -786,19 +787,23 @@ export default async function MerchantProfilePage({
   // page writes (DOS/Rate#1344). The key is the merchant id from the URL,
   // cut short: any string reaches this page.
   const timing = startRenderTiming('merchant', id.slice(0, 64));
-  const [merchant, dealRadar, populatedCategorySlugs] = await Promise.all([
-    timing.time(
-      'merchant',
-      getCachedMerchantProfileById(id, {
-        window: { offset: 0, limit: MERCHANT_LISTINGS_PAGE_SIZE },
-      })
-    ),
-    timing.time(
-      'dealRadar',
-      getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 })
-    ),
-    timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
-  ]);
+  const [merchant, fullOfferAudit, dealRadar, populatedCategorySlugs] =
+    await Promise.all([
+      timing.time(
+        'merchant',
+        getCachedMerchantProfileById(id, {
+          window: { offset: 0, limit: MERCHANT_LISTINGS_PAGE_SIZE },
+        })
+      ),
+      typeof getCachedMerchantProfileOfferAudit === 'function'
+        ? timing.time('offerAudit', getCachedMerchantProfileOfferAudit(id))
+        : Promise.resolve(null),
+      timing.time(
+        'dealRadar',
+        getCrossPlatformDealRadar({ categorySlug: 'all', limit: 50 })
+      ),
+      timing.time('populatedCategories', getCachedPopulatedCategorySlugs()),
+    ]);
 
   if (!merchant) {
     timing.done();
@@ -898,11 +903,27 @@ export default async function MerchantProfilePage({
   // Verified-safe labels require passing evaluateMerchantTrustBadge checks
   // (verified DOSafe provenance + pricing risk <= 20 + no active traps).
   const trustScore = normalizeMerchantTrustScore(merchant.trust_score);
-  const offerAudit = summarizeMerchantProfileOfferAudit({
-    listings: merchant.listings,
-    isCurrentOffer: isOfferCurrent,
-    radarFakeTrapCount: merchantFakeTraps.length,
-  });
+  const offerAudit = fullOfferAudit
+    ? (() => {
+        const knownFakeCount = Math.max(
+          fullOfferAudit.fakeDiscountCount,
+          merchantFakeTraps.length
+        );
+        return {
+          activeOfferCount: fullOfferAudit.activeOfferCount,
+          activeFakeDiscountCount:
+            knownFakeCount > 0
+              ? knownFakeCount
+              : fullOfferAudit.hasUnauditedDiscount
+                ? null
+                : 0,
+        };
+      })()
+    : summarizeMerchantProfileOfferAudit({
+        listings: merchant.listings,
+        isCurrentOffer: isOfferCurrent,
+        radarFakeTrapCount: merchantFakeTraps.length,
+      });
   const trustBadge = evaluateMerchantTrustBadge({
     dosafe_risk_score: dosafeScore,
     dosafe_risk_known: dosafeScore !== null,

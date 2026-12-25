@@ -4337,6 +4337,8 @@ export interface MerchantProductListing {
   image: string | null;
   /** As the retailer last reported it; null when unknown (counts as in stock). */
   availability: OfferAvailability | null;
+  /** Last crawler observation timestamp (`rate.products.last_crawled_at`). */
+  observed_at?: string | null;
   master_product: {
     id: string;
     slug: string;
@@ -4500,6 +4502,7 @@ interface RawProductRow {
   url: string;
   cluster_id?: string | null;
   availability?: string | null;
+  last_crawled_at?: string | null;
 }
 
 // Category id to slug, read at most every 5 minutes per server instance
@@ -5674,6 +5677,92 @@ export async function attachMerchantDiscountAnalysis(
   };
 }
 
+export interface MerchantProfileOfferAuditResult {
+  readonly activeOfferCount: number;
+  readonly fakeDiscountCount: number;
+  readonly hasUnauditedDiscount: boolean;
+}
+
+/**
+ * Audits all current listings of a merchant profile for fake/suspicious
+ * strikethrough discounts independently of the 10-row UI display window.
+ * Only reads offers/price history for masters of current listings that
+ * actually advertise a strikethrough discount, hitting shared warm caches.
+ */
+export async function auditMerchantProfileOffers(
+  base: MerchantProfileBase,
+  readers: MerchantProfileMasterReaders
+): Promise<MerchantProfileOfferAuditResult> {
+  const activeListings = base.profile.listings.filter((l) => isOfferCurrent(l));
+  const activeOfferCount = activeListings.length;
+  const discountedListings = activeListings.filter((l) => {
+    const current =
+      typeof l.price_current === 'number' && Number.isFinite(l.price_current)
+        ? Math.max(0, l.price_current)
+        : 0;
+    return (
+      typeof l.price_original === 'number' &&
+      Number.isFinite(l.price_original) &&
+      l.price_original > current
+    );
+  });
+
+  if (discountedListings.length === 0) {
+    return {
+      activeOfferCount,
+      fakeDiscountCount: 0,
+      hasUnauditedDiscount: false,
+    };
+  }
+
+  let hasUnauditedDiscount = false;
+  const masterIdSet = new Set<string>();
+  for (const listing of discountedListings) {
+    const masterId = Object.hasOwn(base.listingMasterIds, listing.id)
+      ? base.listingMasterIds[listing.id]
+      : undefined;
+    if (masterId) {
+      masterIdSet.add(masterId);
+    } else {
+      hasUnauditedDiscount = true;
+    }
+  }
+
+  const discountByOfferId = new Map<string, OfferDiscountAnalysis>();
+  await forEachWithConcurrency(
+    Array.from(masterIdSet),
+    PRICE_HISTORY_CONCURRENCY,
+    async (masterId) => {
+      const offers = await readers.offers(masterId);
+      const ph = await readers.priceHistory(masterId, offers);
+      for (const [offerId, analysis] of Object.entries(ph.byOffer)) {
+        discountByOfferId.set(offerId, analysis);
+      }
+    }
+  );
+
+  let fakeDiscountCount = 0;
+  for (const listing of discountedListings) {
+    const analysis = discountByOfferId.get(listing.id) ?? null;
+    if (!analysis?.verdict) {
+      hasUnauditedDiscount = true;
+      continue;
+    }
+    if (
+      analysis.verdict === 'fake_discount' ||
+      analysis.verdict === 'suspicious_discount'
+    ) {
+      fakeDiscountCount += 1;
+    }
+  }
+
+  return {
+    activeOfferCount,
+    fakeDiscountCount,
+    hasUnauditedDiscount,
+  };
+}
+
 // Linear single-pass check for merchant UUIDs, slugs, and dotted handles
 // (e.g. `anker.vn`, `viettel.store`); `..` and trailing `.` are rejected below.
 const MERCHANT_IDENTIFIER_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
@@ -5726,7 +5815,7 @@ export async function getMerchantProfileBase(
         supabase
           .from('products')
           .select(
-            'id, merchant_id, platform, platform_item_id, title, price_current, price_original, currency, stock, historical_sold, historical_sold_display, rating_star, rating_count, images, url, cluster_id, availability'
+            'id, merchant_id, platform, platform_item_id, title, price_current, price_original, currency, stock, historical_sold, historical_sold_display, rating_star, rating_count, images, url, cluster_id, availability, last_crawled_at'
           )
           .eq('merchant_id', merchantId)
           .order('price_current', { ascending: true })
@@ -5914,6 +6003,7 @@ export async function getMerchantProfileBase(
       url: sanitizeOfferUrl(p.url),
       image: firstImageUrl(p.images),
       availability: toOfferAvailability(p.availability),
+      observed_at: toOptionalOfferIsoTimestamp(p.last_crawled_at),
       master_product: masterInfo,
       discount_analysis: null,
     };
