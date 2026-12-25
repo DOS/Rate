@@ -2436,7 +2436,8 @@ async function attachCommunityBaitSummariesToOffers(
 ): Promise<MerchantOffer[]> {
   if (offers.length === 0) return offers;
   const communityBaitSummaries = await fetchMerchantBaitReportSummaries(
-    offers.map((o) => o.merchant.id)
+    offers.map((o) => o.merchant.id),
+    { failClosed: true }
   );
   if (communityBaitSummaries.size === 0) {
     return offers;
@@ -2466,11 +2467,20 @@ const BAIT_SUMMARY_CHUNK_SIZE = 200;
  * community bait flags past the first 200 merchants. Returns an empty map if
  * the RPC is not deployed in the target environment or fails transiently.
  */
+const BAIT_SUMMARY_MISSING_RPC_CODES = new Set([
+  'PGRST202',
+  '42883',
+  '42P01',
+  'PGRST205',
+]);
+
 export async function fetchMerchantBaitReportSummaries(
-  merchantIds: readonly string[]
+  merchantIds: readonly string[],
+  options?: { failClosed?: boolean }
 ): Promise<Map<string, CommunityBaitReportSummary>> {
   const result = new Map<string, CommunityBaitReportSummary>();
   if (!safeIsArray(merchantIds) || merchantIds.length === 0) return result;
+  const failClosed = options?.failClosed === true;
   const uniqueIds: string[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < merchantIds.length; i += 1) {
@@ -2490,7 +2500,29 @@ export async function fetchMerchantBaitReportSummaries(
         'get_merchant_bait_report_summary' as never,
         { p_merchant_ids: chunk } as never
       )) as { data: unknown; error: unknown };
-      if (rpcRes.error || !safeIsArray(rpcRes.data)) continue;
+      if (rpcRes.error) {
+        const errObj =
+          typeof rpcRes.error === 'object' && rpcRes.error !== null
+            ? (rpcRes.error as { code?: unknown; message?: unknown })
+            : null;
+        const errCode = typeof errObj?.code === 'string' ? errObj.code : '';
+        if (BAIT_SUMMARY_MISSING_RPC_CODES.has(errCode)) {
+          continue;
+        }
+        if (failClosed) {
+          throw new RateDataUnavailableError(
+            'merchant bait report summary',
+            errObj && typeof errObj.message === 'string'
+              ? {
+                  message: errObj.message,
+                  ...(errCode ? { code: errCode } : {}),
+                }
+              : { message: 'RPC failed' }
+          );
+        }
+        continue;
+      }
+      if (!safeIsArray(rpcRes.data)) continue;
       for (let j = 0; j < rpcRes.data.length; j += 1) {
         const parsed = parseCommunityBaitSummaryRow(rpcRes.data[j]);
         if (parsed) {
@@ -2498,8 +2530,17 @@ export async function fetchMerchantBaitReportSummaries(
         }
       }
     }
-  } catch {
-    // Fail-soft so pages render normally before the DOS.Me migration reaches all envs.
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    if (failClosed) {
+      throw new RateDataUnavailableError(
+        'merchant bait report summary',
+        err instanceof Error ? err : { message: String(err) }
+      );
+    }
+    // Fail-soft for non-cached callers so pages render before the migration reaches all envs.
   }
   return result;
 }
@@ -2665,8 +2706,12 @@ export async function getMasterProductOffersBatch(
       if (offer.merchant.id) allMerchantIds.push(offer.merchant.id);
     }
   }
-  const communityBaitSummaries =
-    await fetchMerchantBaitReportSummaries(allMerchantIds);
+  const communityBaitSummaries = await fetchMerchantBaitReportSummaries(
+    allMerchantIds,
+    {
+      failClosed: true,
+    }
+  );
   if (communityBaitSummaries.size > 0) {
     for (const [cid, list] of offersByMaster.entries()) {
       let changed = false;
@@ -5120,17 +5165,19 @@ export async function getMerchantsList(
   if (merchants.length === 0) return [];
 
   const merchantIds = merchants.map((m) => m.id);
-  const [prodRows, dosafeByMerchantId] = await Promise.all([
-    fetchAllRowsInChunks('products', merchantIds, (chunk, from, to) =>
-      supabase
-        .from('products')
-        .select('id, merchant_id, price_current, availability')
-        .in('merchant_id', chunk)
-        .order('id')
-        .range(from, to)
-    ),
-    fetchDosafeProvenanceByMerchantIds(merchantIds),
-  ]);
+  const [prodRows, dosafeByMerchantId, communityBaitSummaries] =
+    await Promise.all([
+      fetchAllRowsInChunks('products', merchantIds, (chunk, from, to) =>
+        supabase
+          .from('products')
+          .select('id, merchant_id, price_current, availability')
+          .in('merchant_id', chunk)
+          .order('id')
+          .range(from, to)
+      ),
+      fetchDosafeProvenanceByMerchantIds(merchantIds),
+      fetchMerchantBaitReportSummaries(merchantIds, { failClosed: true }),
+    ]);
 
   const products =
     (prodRows as Array<{
@@ -5281,6 +5328,9 @@ export async function getMerchantsList(
       m.review_risk_breakdown,
       meta
     );
+    const hasBaitWarning =
+      extractMerchantBaitSignal(m.review_risk_breakdown, meta)
+        .hasAnyBaitWarning || communityBaitSummaries.has(m.id);
     const rowRecord = m as unknown as Record<string, unknown>;
     const rowHasDosafeProvenance = hasDosafeProvenance(
       safeGetOwn(rowRecord, 'threat_source')
@@ -5355,6 +5405,7 @@ export async function getMerchantsList(
       dosafe_risk_known: dosafeKnown,
       pricing_risk_score: pricingRisk?.score ?? null,
       pricing_risk: pricingRisk,
+      ...(hasBaitWarning ? { bait_price_warning: true } : {}),
       review_risk_score: effectiveReviewRisk,
       risk_score: combinedRisk,
       trust_score: trustScore,

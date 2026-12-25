@@ -349,6 +349,12 @@ export interface MerchantSummary {
    */
   pricing_risk_score?: number | null;
   pricing_risk?: MerchantPricingRisk | null;
+  /**
+   * True when persisted bait-price/SEO-bait signals or >= 3 community bait
+   * reports flag this merchant (used to gate verified_safe in directories and
+   * offer lists, DOS/Rate#4817).
+   */
+  bait_price_warning?: boolean;
   review_risk_score: number;
   /**
    * Combined risk and trust from the signals that are known: the DOSafe score

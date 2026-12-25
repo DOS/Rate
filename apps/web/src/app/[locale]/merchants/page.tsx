@@ -363,6 +363,9 @@ export function toPublicMerchantDirectoryPage(
         : undefined;
 
       const pricingRisk = resolveMerchantPricingRisk(pub);
+      const hasBaitWarning =
+        (pub as { bait_price_warning?: unknown }).bait_price_warning === true ||
+        rec.bait_price_warning === true;
       const projected: MerchantDirectoryExplorerItem = {
         id: typeof pub.id === 'string' ? pub.id : '',
         platform: typeof pub.platform === 'string' ? pub.platform : 'shopee',
@@ -380,6 +383,7 @@ export function toPublicMerchantDirectoryPage(
               pricing_risk: pricingRisk,
             }
           : {}),
+        ...(hasBaitWarning ? { bait_price_warning: true } : {}),
         review_risk_score:
           rawReview == null ? null : clampServerScore100(rawReview),
         risk_score: rawRisk == null ? null : clampServerScore100(rawRisk),
@@ -904,6 +908,10 @@ export default async function MerchantsDirectoryPage({
                           dosafe_risk_known: merchant.dosafe_risk_known,
                           review_risk_score: merchant.review_risk_score,
                           review_risk_breakdown: merchant.review_risk_breakdown,
+                          bait_price_signal:
+                            merchant.bait_price_warning === true
+                              ? { hasAnyBaitWarning: true }
+                              : undefined,
                           risk_score: merchant.risk_score,
                           trust_score: merchant.trust_score,
                           is_official: merchant.is_official,

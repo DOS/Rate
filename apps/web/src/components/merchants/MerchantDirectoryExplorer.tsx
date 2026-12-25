@@ -427,6 +427,9 @@ export function sanitizeMerchantDirectoryItem(
   if (dosafeRiskKnown !== undefined) {
     item.dosafe_risk_known = dosafeRiskKnown;
   }
+  if (readSafeOwnProp(raw, 'bait_price_warning') === true) {
+    item.bait_price_warning = true;
+  }
   const rawOfferCount = readSafeOwnProp(raw, 'offerCount');
   if (rawOfferCount !== undefined) {
     item.offerCount = toNonNegativeCountOrNull(rawOfferCount);
@@ -1005,6 +1008,10 @@ export function evaluateMerchantDirectoryTrustBadge(
     review_risk_breakdown: isPlainRecord(rawBreakdown)
       ? sanitizeMerchantDirectoryBreakdown(rawBreakdown)
       : undefined,
+    bait_price_signal:
+      readSafeOwnProp(merchant, 'bait_price_warning') === true
+        ? { hasAnyBaitWarning: true }
+        : undefined,
     risk_score: sanitizeMerchantDirectoryScore100(
       readSafeOwnProp(merchant, 'risk_score')
     ),

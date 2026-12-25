@@ -9009,7 +9009,8 @@ function formatMcpMerchantBadge(
         safeGetOwn(sig, 'dosafeRiskScore')
       ),
       pricing_risk_score: toSafeFiniteNumberOrNull(
-        safeGetOwn(sig, 'pricingRiskScore')
+        safeGetOwn(rec, 'pricingRiskScore') ??
+          safeGetOwn(sig, 'pricingRiskScore')
       ),
       review_risk_score: toSafeFiniteNumberOrNull(
         safeGetOwn(sig, 'reviewRiskScore')

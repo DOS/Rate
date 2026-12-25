@@ -12,6 +12,7 @@ import {
   sanitizeMerchantPricingRisk,
 } from '../merchant-pricing-risk';
 import {
+  fetchMerchantBaitReportSummaries,
   getItemUnknownVariantOffers,
   getMasterProductOffers,
   getMasterProductOffersBatch,
@@ -43,6 +44,11 @@ import { lookupExtensionProduct } from '../../server/rate/extension';
 import { extractMerchantBaitSignal } from '../merchant-bait-signals';
 import { buildRateOpenApiSpec } from '../../server/rate/openapi';
 import { handleMcpHttpPost } from '../../server/rate/mcp';
+import { toPublicMerchantDirectoryPage } from '../../app/[locale]/merchants/page';
+import {
+  evaluateMerchantDirectoryTrustBadge,
+  sanitizeMerchantDirectoryItem,
+} from '../../components/merchants/MerchantDirectoryExplorer';
 import {
   parseMerchantTrustFeedPayload,
   renderMerchantTrustDirectoryCardHtml,
@@ -2382,18 +2388,395 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
       'client-backed Deal Radar must hydrate merchants.metadata and exclude sellers with pricingRisk > 30'
     );
 
-    // (d) MCP formatMcpMerchantBadge preserves pricing_risk_score alongside dosafe_risk_score.
-    const mcpSource = readFileSync(
-      new URL('../../server/rate/mcp.ts', import.meta.url),
-      'utf8'
+    // (d) Real end-to-end MCP optimize_combo_cart output preserves pricing_risk_score
+    // from badge.pricingRiskScore (never null when the seller has a known pricing score).
+    const mcpComboReq = new Request('https://rate.vn/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4818,
+        method: 'tools/call',
+        params: {
+          name: 'optimize_combo_cart',
+          arguments: {
+            items: ['huawei-watch-fit-3', 'apple-airpods-pro-2'],
+            minTrust: 40,
+          },
+        },
+      }),
+    });
+    const mcpComboMasterA = {
+      id: 'aaaa1111-1111-4111-8111-111111114818',
+      slug: 'huawei-watch-fit-3',
+      name: 'Huawei Watch Fit 3',
+      brand: 'Huawei',
+      model: 'Watch Fit 3',
+      category_id: 'cat-wearables',
+      category_slug: 'wearables',
+      min_price: 2_000_000,
+      max_price: 2_500_000,
+      merchant_count: 1,
+      status: 'published',
+    };
+    const mcpComboMasterB = {
+      id: 'bbbb2222-2222-4222-8222-222222224818',
+      slug: 'apple-airpods-pro-2',
+      name: 'Apple AirPods Pro 2',
+      brand: 'Apple',
+      model: 'AirPods Pro 2',
+      category_id: 'cat-audio',
+      category_slug: 'headphones',
+      min_price: 5_000_000,
+      max_price: 5_500_000,
+      merchant_count: 1,
+      status: 'published',
+    };
+    const mcpComboMerchant = {
+      id: HUAWEI_MERCHANT_ID,
+      name: 'High Pricing Risk Mall',
+      platform: 'shopee',
+      is_official: false,
+      risk_score: 5,
+      dosafe_risk_score: 5,
+      pricing_risk_score: 48,
+      pricing_risk: {
+        score: 48,
+        source: 'rate_pricing_heuristics',
+        algo: 'merchant_dual_risk_v2',
+        reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+      },
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 25 },
+    };
+    const mcpComboRes = await handleMcpHttpPost(mcpComboReq, {
+      readers: {
+        getCachedMasterProductBySlug: async (slug: string) =>
+          (slug === 'huawei-watch-fit-3'
+            ? mcpComboMasterA
+            : slug === 'apple-airpods-pro-2'
+              ? mcpComboMasterB
+              : null) as never,
+        getMasterProductOffersBatch: async () =>
+          new Map([
+            [
+              mcpComboMasterA.id,
+              [
+                {
+                  id: 'mcp-combo-off-a',
+                  platform: 'shopee',
+                  title: 'Huawei Watch Fit 3',
+                  price_current: 2_000_000,
+                  price_original: 2_500_000,
+                  stock: 5,
+                  availability: 'in_stock',
+                  url: 'https://shopee.vn/product/1/4818a',
+                  observed_at: nowIso,
+                  merchant: mcpComboMerchant,
+                },
+              ],
+            ],
+            [
+              mcpComboMasterB.id,
+              [
+                {
+                  id: 'mcp-combo-off-b',
+                  platform: 'shopee',
+                  title: 'Apple AirPods Pro 2',
+                  price_current: 5_000_000,
+                  price_original: 5_500_000,
+                  stock: 5,
+                  availability: 'in_stock',
+                  url: 'https://shopee.vn/product/1/4818b',
+                  observed_at: nowIso,
+                  merchant: mcpComboMerchant,
+                },
+              ],
+            ],
+          ]) as never,
+        getCachedMerchantProfileById: async () => null,
+        getCachedCategorySlugById: async (id: string) =>
+          id === 'cat-audio' ? 'headphones' : 'wearables',
+      } as never,
+    });
+    const mcpComboJson = (await mcpComboRes.json()) as {
+      result?: {
+        structuredContent?: {
+          merchant_badges?: Array<{
+            merchant_id?: string | null;
+            signals?: {
+              dosafe_risk_score?: number | null;
+              pricing_risk_score?: number | null;
+            };
+          }>;
+        };
+      };
+    };
+    const mcpBadge =
+      mcpComboJson.result?.structuredContent?.merchant_badges?.[0];
+    assert.equal(mcpBadge?.merchant_id, HUAWEI_MERCHANT_ID);
+    assert.equal(mcpBadge?.signals?.dosafe_risk_score, 5);
+    assert.equal(
+      mcpBadge?.signals?.pricing_risk_score,
+      48,
+      'MCP optimize_combo_cart badge must emit pricing_risk_score from badge.pricingRiskScore'
     );
-    const badgeStart = mcpSource.indexOf('function formatMcpMerchantBadge(');
-    assert.ok(badgeStart > 0);
-    const badgeBlock = mcpSource.slice(badgeStart, badgeStart + 1600);
-    assert.ok(
-      badgeBlock.includes('pricing_risk_score: toSafeFiniteNumberOrNull(') &&
-        badgeBlock.includes("safeGetOwn(sig, 'pricingRiskScore')"),
-      'formatMcpMerchantBadge must emit pricing_risk_score from signals.pricingRiskScore'
-    );
+
+    // (e) Merchant Directory bait gate end-to-end:
+    //   getMerchantsList -> toPublicMerchantDirectoryPage -> sanitizeMerchantDirectoryItem
+    //   -> evaluateMerchantDirectoryTrustBadge denies verified_safe for a low-DOSafe
+    //   bait seller while granting verified_safe to the clean positive control.
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('/rest/v1/merchants')) {
+        if (url.includes('offset=2')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: HUAWEI_MERCHANT_ID,
+              platform: 'shopee',
+              platform_shop_id: 'bait-shop',
+              name: 'Low DOSafe Bait Shop',
+              slug: 'low-dosafe-bait-shop',
+              url: 'https://shopee.vn/low-dosafe-bait-shop',
+              is_official: true,
+              rating_star: 4.9,
+              follower_count: 50_000,
+              location: 'HCM',
+              risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: {
+                total_reviews: 40,
+                authentic_count: 38,
+                coin_spam_count: 2,
+                seeding_fake_count: 0,
+                sabotage_or_bombing_count: 0,
+                suspicious_ratio_pct: 5,
+              },
+              metadata: {
+                dosafe_risk_score: 25,
+                algorithm_meta: { algo: 'merchant_dual_risk_v2' },
+                reason_codes: ['HIGH_BAIT_PRICE_LISTING_RATIO'],
+                bait_price_count: 4,
+                bait_price_ratio_pct: 40,
+              },
+              updated_at: nowIso,
+            },
+            {
+              id: VERIFIED_CLEAN_MERCHANT_ID,
+              platform: 'shopee',
+              platform_shop_id: 'clean-shop',
+              name: 'Verified Clean Shop',
+              slug: 'verified-clean-shop',
+              url: 'https://shopee.vn/verified-clean-shop',
+              is_official: true,
+              rating_star: 4.9,
+              follower_count: 50_000,
+              location: 'HCM',
+              risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: {
+                total_reviews: 40,
+                authentic_count: 38,
+                coin_spam_count: 2,
+                seeding_fake_count: 0,
+                sabotage_or_bombing_count: 0,
+                suspicious_ratio_pct: 5,
+              },
+              metadata: {},
+              updated_at: nowIso,
+            },
+          ]),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'content-range': '0-1/2',
+            },
+          }
+        );
+      }
+      if (url.includes('/rest/v1/products')) {
+        if (url.includes('offset=2')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'dir-prod-1',
+              merchant_id: HUAWEI_MERCHANT_ID,
+              price_current: 2_000_000,
+              availability: 'in_stock',
+            },
+            {
+              id: 'dir-prod-2',
+              merchant_id: VERIFIED_CLEAN_MERCHANT_ID,
+              price_current: 2_500_000,
+              availability: 'in_stock',
+            },
+          ]),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'content-range': '0-1/2',
+            },
+          }
+        );
+      }
+      if (url.includes('/rest/v1/v_products_with_merchant_trust')) {
+        if (url.includes('offset=2')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              merchant_id: HUAWEI_MERCHANT_ID,
+              threat_source: 'dosafe',
+              dosafe_risk_score: 5,
+            },
+            {
+              merchant_id: VERIFIED_CLEAN_MERCHANT_ID,
+              threat_source: 'dosafe',
+              dosafe_risk_score: 5,
+            },
+          ]),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'content-range': '0-1/2',
+            },
+          }
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const dirList = await getMerchantsList();
+      const baitMerchant = dirList.find((m) => m.id === HUAWEI_MERCHANT_ID);
+      const cleanMerchant = dirList.find(
+        (m) => m.id === VERIFIED_CLEAN_MERCHANT_ID
+      );
+      assert.equal(baitMerchant?.bait_price_warning, true);
+      assert.equal(cleanMerchant?.bait_price_warning, undefined);
+
+      const projectedPage = toPublicMerchantDirectoryPage({
+        items: dirList.map((m) => ({
+          ...m,
+          activeFakeDiscountCount: 0,
+        })),
+        matched: dirList.length,
+        offset: 0,
+      });
+      const projectedBait = sanitizeMerchantDirectoryItem(
+        projectedPage.items.find((m) => m.id === HUAWEI_MERCHANT_ID)
+      );
+      const projectedClean = sanitizeMerchantDirectoryItem(
+        projectedPage.items.find((m) => m.id === VERIFIED_CLEAN_MERCHANT_ID)
+      );
+      assert.equal(projectedBait?.bait_price_warning, true);
+      assert.equal(projectedClean?.bait_price_warning, undefined);
+
+      const emptyRadar = {
+        generatedAt: nowIso,
+        categoryFilter: 'all' as const,
+        totalClustersAnalyzed: 0,
+        totalOffersAnalyzed: 0,
+        totalMerchantsAnalyzed: 0,
+        genuineDeals: [],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      };
+      const baitBadge = evaluateMerchantDirectoryTrustBadge(
+        projectedBait!,
+        emptyRadar
+      );
+      const cleanBadge = evaluateMerchantDirectoryTrustBadge(
+        projectedClean!,
+        emptyRadar
+      );
+      assert.equal(
+        baitBadge.verifiedSafe,
+        false,
+        'Directory must deny verifiedSafe to a bait-flagged seller even with low DOSafe/review risk'
+      );
+      assert.ok(
+        baitBadge.failedReasons.includes('bait_price_pattern_detected'),
+        'Directory badge failure reason must explicitly cite bait_price_pattern_detected'
+      );
+      assert.equal(
+        cleanBadge.verifiedSafe,
+        true,
+        'Directory positive control: clean verified seller passes verifiedSafe'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // (f) fetchMerchantBaitReportSummaries({ failClosed: true }) throws
+    // RateDataUnavailableError on 5xx while tolerating missing-RPC PGRST202.
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ code: '57014', message: 'db timeout' }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    try {
+      await assert.rejects(
+        () =>
+          fetchMerchantBaitReportSummaries([HUAWEI_MERCHANT_ID], {
+            failClosed: true,
+          }),
+        RateDataUnavailableError,
+        'failClosed bait summary lookup must throw on 5xx RPC errors'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          code: 'PGRST202',
+          message: 'Could not find the function',
+        }),
+        { status: 404, headers: { 'content-type': 'application/json' } }
+      )) as typeof fetch;
+    try {
+      const missingRpcMap = await fetchMerchantBaitReportSummaries(
+        [HUAWEI_MERCHANT_ID],
+        { failClosed: true }
+      );
+      assert.equal(
+        missingRpcMap.size,
+        0,
+        'failClosed bait summary lookup still tolerates PGRST202 missing RPC'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
