@@ -427,6 +427,37 @@ function main() {
       productScss.includes('.rate-pdv-hero-score'),
     '_product.scss must define hero polish styles'
   );
+  // DOS/Rate#4857: flat aligned sidebar score rows with muted unrated role ink
+  // and zero nested colored/bordered boxes or purple tint on .rate-pdv-score-grid-row.
+  const scoreGridRowStart = productScss.indexOf('.rate-pdv-score-grid-row {');
+  const scoreRoleStart = productScss.indexOf('.rate-pdv-score-role {');
+  assert.ok(
+    scoreGridRowStart > -1 && scoreRoleStart > scoreGridRowStart,
+    '_product.scss must define .rate-pdv-score-grid-row before .rate-pdv-score-role'
+  );
+  const scoreGridRowBlock = productScss.slice(
+    scoreGridRowStart,
+    scoreRoleStart
+  );
+  assert.doesNotMatch(
+    scoreGridRowBlock,
+    /background-color:|border-radius:|rgba\(99,\s*102,\s*241/,
+    '.rate-pdv-score-grid-row must be flat with zero nested background box, border-radius, or purple tint'
+  );
+  assert.match(
+    scoreGridRowBlock,
+    /grid-template-columns:\s*subgrid/,
+    '.rate-pdv-score-grid-row must align columns via CSS subgrid'
+  );
+  const scoreRoleBlock = productScss.slice(
+    scoreRoleStart,
+    scoreRoleStart + 360
+  );
+  assert.match(
+    scoreRoleBlock,
+    /&\.is-muted\s*\{\s*color:\s*var\(--rate-fg-muted\)/,
+    '.rate-pdv-score-role must mute unrated role labels with var(--rate-fg-muted)'
+  );
   assert.ok(
     !/[\u2013\u2014]/.test(productScss),
     '_product.scss must contain zero em-dashes or en-dashes'
