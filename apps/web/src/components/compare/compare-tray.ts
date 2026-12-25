@@ -14,6 +14,10 @@ import {
   safeIsArray,
   sanitizeLoneSurrogates,
 } from '@/lib/client-guards';
+import {
+  COMPARE_TRAY_EVENT_NAME,
+  COMPARE_TRAY_STORAGE_KEY,
+} from './compare-tray-presence';
 
 export interface CompareTrayItem {
   slug: string;
@@ -26,8 +30,8 @@ export interface CompareTrayItem {
   categoryPath?: string;
 }
 
-const STORAGE_KEY = 'rate_compare_tray_v1';
-const EVENT_NAME = 'rate:compare-tray-change';
+const STORAGE_KEY = COMPARE_TRAY_STORAGE_KEY;
+const EVENT_NAME = COMPARE_TRAY_EVENT_NAME;
 const TRAY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =

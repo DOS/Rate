@@ -2782,6 +2782,7 @@ export default function LeaderboardExplorer({
                                   loading="lazy"
                                   decoding="async"
                                   src={item.thumbnail}
+                                  resizeWidth={128}
                                   alt=""
                                   width={isPlaceCover ? 48 : 42}
                                   height={isPlaceCover ? 48 : 42}
@@ -3439,6 +3440,7 @@ export default function LeaderboardExplorer({
                                   : {})}
                                 decoding="async"
                                 src={entry.thumbnail}
+                                resizeWidth={128}
                                 alt=""
                                 width={56}
                                 height={56}
@@ -3823,6 +3825,7 @@ export default function LeaderboardExplorer({
                             loading="lazy"
                             decoding="async"
                             src={entry.thumbnail}
+                            resizeWidth={128}
                             alt=""
                             width={56}
                             height={56}

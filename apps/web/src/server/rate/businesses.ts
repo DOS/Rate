@@ -853,18 +853,22 @@ async function fetchAllOwnerWorkspaceListings(
   readonly truncated: boolean;
 }> {
   const rows: Record<string, unknown>[] = [];
-  let offset = 0;
+  let lastId: string | null = null;
   let pagesFetched = 0;
 
   while (pagesFetched < BUSINESS_LISTINGS_MAX_PAGES) {
     pagesFetched += 1;
-    const { data, error } = await adminClient
+    let query = adminClient
       .schema('rate')
       .from('business_listings')
       .select('id, business_id, item_id, title, status')
-      .in('business_id', [...businessIds])
+      .in('business_id', [...businessIds]);
+    if (lastId !== null) {
+      query = query.gt('id', lastId);
+    }
+    const { data, error } = await query
       .order('id', { ascending: true })
-      .range(offset, offset + BUSINESS_LISTINGS_PAGE_SIZE - 1);
+      .limit(BUSINESS_LISTINGS_PAGE_SIZE);
 
     if (error) {
       return { rows, error, truncated: false };
@@ -877,16 +881,37 @@ async function fetchAllOwnerWorkspaceListings(
       };
     }
 
+    let pageLastId: string | null = null;
     for (const row of data) {
       if (row && typeof row === 'object') {
-        rows.push(row as Record<string, unknown>);
+        const rec = row as Record<string, unknown>;
+        rows.push(rec);
+        const rowId = asString(rec.id);
+        if (rowId) {
+          pageLastId = rowId;
+        }
       }
     }
 
     if (data.length < BUSINESS_LISTINGS_PAGE_SIZE) {
       return { rows, error: null, truncated: false };
     }
-    offset += data.length;
+    if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
+      return { rows, error: null, truncated: true };
+    }
+    if (
+      !pageLastId ||
+      (lastId !== null && pageLastId.toLowerCase() <= lastId.toLowerCase())
+    ) {
+      return {
+        rows,
+        error: new Error(
+          'Business listings keyset pagination failed to advance cursor.'
+        ),
+        truncated: false,
+      };
+    }
+    lastId = pageLastId;
   }
 
   return { rows, error: null, truncated: true };
@@ -962,50 +987,66 @@ async function loadPublicBusinessesUncached(
     let listingCountDegraded = false;
     if (businessIds.length > 0) {
       try {
-        let listingOffset = 0;
+        let lastListingId: string | null = null;
         let pagesFetched = 0;
         while (pagesFetched < BUSINESS_LISTINGS_MAX_PAGES) {
           pagesFetched += 1;
-          const { data: listingRows, error: listingErr } = await readClient
+          let listingQuery = readClient
             .schema('rate')
             .from('business_listings')
-            .select('business_id')
+            .select('id, business_id')
             .in('business_id', businessIds)
-            .eq('status', 'approved')
+            .eq('status', 'approved');
+          if (lastListingId !== null) {
+            listingQuery = listingQuery.gt('id', lastListingId);
+          }
+          const { data: listingRows, error: listingErr } = await listingQuery
             .order('id', { ascending: true })
-            .range(
-              listingOffset,
-              listingOffset + BUSINESS_LISTINGS_PAGE_SIZE - 1
-            );
+            .limit(BUSINESS_LISTINGS_PAGE_SIZE);
 
           if (listingErr || !Array.isArray(listingRows)) {
             listingCountDegraded = true;
             break;
           }
 
+          let pageLastId: string | null = null;
           for (const row of listingRows) {
-            const bid =
-              row && typeof row === 'object'
-                ? asString((row as Record<string, unknown>).business_id)
-                : null;
-            if (bid) {
-              listingCountByBusiness.set(
-                bid,
-                (listingCountByBusiness.get(bid) ?? 0) + 1
-              );
+            if (row && typeof row === 'object') {
+              const rec = row as Record<string, unknown>;
+              const bid = asString(rec.business_id);
+              if (bid) {
+                listingCountByBusiness.set(
+                  bid,
+                  (listingCountByBusiness.get(bid) ?? 0) + 1
+                );
+              }
+              const rowId = asString(rec.id);
+              if (rowId) {
+                pageLastId = rowId;
+              }
             }
           }
 
           if (listingRows.length < BUSINESS_LISTINGS_PAGE_SIZE) {
             break;
           }
-          listingOffset += listingRows.length;
 
           // If we hit the page cap while still receiving full pages, mark
           // degraded so truncated counts are not cached as authoritative.
           if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
             listingCountDegraded = true;
+            break;
           }
+
+          if (
+            !pageLastId ||
+            (lastListingId !== null &&
+              pageLastId.toLowerCase() <= lastListingId.toLowerCase())
+          ) {
+            listingCountDegraded = true;
+            break;
+          }
+          lastListingId = pageLastId;
         }
       } catch {
         // Fail-open listing count
@@ -1701,6 +1742,7 @@ export async function getOwnerBusinessWorkspace(
       readonly businesses: readonly OwnerBusinessSummary[];
       readonly legacy_claims: readonly OwnerLegacyClaim[];
       readonly reviews: readonly OwnerBusinessReviewItem[];
+      readonly reviews_degraded?: boolean;
     }
   | ServiceError
 > {
@@ -1807,6 +1849,24 @@ export async function getOwnerBusinessWorkspace(
         };
       }
 
+      // Build verifiedBusinessIds before populating listingByItemId so an
+      // unverified business listing with a higher UUID can never overwrite a
+      // verified business listing for the same item.
+      if (Array.isArray(bizRows)) {
+        for (const row of bizRows) {
+          if (!row || typeof row !== 'object') continue;
+          const rec = row as Record<string, unknown>;
+          const id = asString(rec.id);
+          if (!id) continue;
+          if (
+            isBusinessVerificationStatus(rec.verification_status) &&
+            rec.verification_status === 'verified'
+          ) {
+            verifiedBusinessIds.add(id);
+          }
+        }
+      }
+
       const listingRows = listingsPageResult.rows;
 
       const countsByBiz = new Map<
@@ -1844,7 +1904,13 @@ export async function getOwnerBusinessWorkspace(
 
           const itemId = asString(rec.item_id);
           const listingId = asString(rec.id);
-          if (status === 'approved' && itemId && listingId) {
+          if (
+            status === 'approved' &&
+            itemId &&
+            listingId &&
+            verifiedBusinessIds.has(bid) &&
+            !listingByItemId.has(itemId)
+          ) {
             listingByItemId.set(itemId, {
               businessId: bid,
               listingId,
@@ -1870,9 +1936,6 @@ export async function getOwnerBusinessWorkspace(
           )
             ? rec.verification_status
             : 'pending';
-          if (verificationStatus === 'verified') {
-            verifiedBusinessIds.add(id);
-          }
 
           businesses.push({
             id,
@@ -1973,6 +2036,7 @@ export async function getOwnerBusinessWorkspace(
 
     // Load recent customer reviews on verified businesses' approved linked items.
     const reviews: OwnerBusinessReviewItem[] = [];
+    let reviewsDegraded = false;
     const verifiedItemIds = Array.from(listingByItemId.entries())
       .filter(([, entry]) => verifiedBusinessIds.has(entry.businessId))
       .map(([itemId]) => itemId);
@@ -1981,6 +2045,9 @@ export async function getOwnerBusinessWorkspace(
       try {
         const maxItems =
           OWNER_INBOX_ITEM_CHUNK_SIZE * OWNER_INBOX_MAX_ITEM_CHUNKS;
+        if (verifiedItemIds.length > maxItems) {
+          reviewsDegraded = true;
+        }
         const boundedVerifiedItemIds = verifiedItemIds.slice(0, maxItems);
         const chunks: string[][] = [];
         for (
@@ -2007,6 +2074,35 @@ export async function getOwnerBusinessWorkspace(
           }
         >();
 
+        const fetchReviewChunkWithRetry = async (
+          chunk: readonly string[]
+        ): Promise<{
+          readonly ok: boolean;
+          readonly rows: readonly unknown[];
+        }> => {
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              const { data: reviewRows, error: revErr } = await adminClient
+                .schema('rate')
+                .from('reviews')
+                .select(
+                  'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
+                )
+                .in('item_id', [...chunk])
+                .order('created_at', { ascending: false, nullsFirst: false })
+                .order('id', { ascending: false })
+                .limit(OWNER_INBOX_REVIEW_LIMIT);
+
+              if (!revErr && Array.isArray(reviewRows)) {
+                return { ok: true, rows: reviewRows };
+              }
+            } catch {
+              // Retry once on transient chunk failure
+            }
+          }
+          return { ok: false, rows: [] };
+        };
+
         for (
           let batchStart = 0;
           batchStart < chunks.length;
@@ -2017,24 +2113,15 @@ export async function getOwnerBusinessWorkspace(
             batchStart + OWNER_INBOX_CHUNK_CONCURRENCY
           );
           const settled = await Promise.allSettled(
-            batchChunks.map((chunk) =>
-              adminClient
-                .schema('rate')
-                .from('reviews')
-                .select(
-                  'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
-                )
-                .in('item_id', chunk)
-                .order('created_at', { ascending: false })
-                .limit(OWNER_INBOX_REVIEW_LIMIT)
-            )
+            batchChunks.map((chunk) => fetchReviewChunkWithRetry(chunk))
           );
 
           for (const outcome of settled) {
-            if (outcome.status !== 'fulfilled') continue;
-            const { data: reviewRows, error: revErr } = outcome.value;
-            if (revErr || !Array.isArray(reviewRows)) continue;
-            for (const row of reviewRows) {
+            if (outcome.status !== 'fulfilled' || !outcome.value.ok) {
+              reviewsDegraded = true;
+              continue;
+            }
+            for (const row of outcome.value.rows) {
               if (!row || typeof row !== 'object') continue;
               const rec = row as Record<string, unknown>;
               const id = asString(rec.id);
@@ -2060,11 +2147,12 @@ export async function getOwnerBusinessWorkspace(
 
         const topReviews = Array.from(candidateById.values())
           .sort((a, b) => {
-            const timeDiff =
-              parseReviewTimestampMs(b.createdAt) -
-              parseReviewTimestampMs(a.createdAt);
-            if (timeDiff !== 0) return timeDiff;
-            return b.id.localeCompare(a.id);
+            const aTime = parseReviewTimestampMs(a.createdAt);
+            const bTime = parseReviewTimestampMs(b.createdAt);
+            if (aTime !== bTime) {
+              return bTime > aTime ? 1 : -1;
+            }
+            return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
           })
           .slice(0, OWNER_INBOX_REVIEW_LIMIT);
 
@@ -2103,7 +2191,8 @@ export async function getOwnerBusinessWorkspace(
           });
         }
       } catch {
-        // Fail-open reviews inbox
+        // Fail-open reviews inbox while signaling partial/missing data
+        reviewsDegraded = true;
       }
     }
 
@@ -2112,6 +2201,7 @@ export async function getOwnerBusinessWorkspace(
       businesses,
       legacy_claims: legacyClaims,
       reviews,
+      ...(reviewsDegraded ? { reviews_degraded: true } : {}),
     };
   } catch (error) {
     if (isSchemaUnavailableError(error)) {
@@ -3970,12 +4060,22 @@ export async function replyToBusinessReview(
         };
       }
 
+      const validReviewItemId =
+        reviewItemId && isValidUuid(reviewItemId) ? reviewItemId : null;
       const listingAuthClauses: string[] = [];
-      if (reviewItemId && isValidUuid(reviewItemId)) {
-        listingAuthClauses.push(`item_id.eq.${reviewItemId}`);
+      if (validReviewItemId) {
+        listingAuthClauses.push(`item_id.eq.${validReviewItemId}`);
       }
       if (reviewClusterId && isValidUuid(reviewClusterId)) {
-        listingAuthClauses.push(`master_product_id.eq.${reviewClusterId}`);
+        // When the review resolves to a specific item_id, only allow master-only
+        // listings (item_id IS NULL) to authorize via master_product_id so a
+        // listing reassigned to a different item_id can never match via a stale
+        // master_product_id link.
+        listingAuthClauses.push(
+          validReviewItemId
+            ? `and(item_id.is.null,master_product_id.eq.${reviewClusterId})`
+            : `master_product_id.eq.${reviewClusterId}`
+        );
       }
       if (reviewMerchantId && isValidUuid(reviewMerchantId)) {
         listingAuthClauses.push(`merchant_id.eq.${reviewMerchantId}`);
@@ -4590,8 +4690,20 @@ export async function moderateAdminBusinessListing(
           )
         : null;
     }
-    if (input.itemId) {
-      updates.item_id = input.itemId;
+    const existingItemId = asString(
+      (existing as Record<string, unknown>).item_id
+    );
+    const normalizedItemId = input.itemId ? input.itemId.trim() : null;
+    if (normalizedItemId) {
+      updates.item_id = normalizedItemId;
+      // Clear stale master_product_id whenever moderator reassigns item_id so
+      // an old master cluster link cannot linger after reassignment.
+      if (
+        !existingItemId ||
+        normalizedItemId.toLowerCase() !== existingItemId.toLowerCase()
+      ) {
+        updates.master_product_id = null;
+      }
     }
 
     const { data: updated, error: updateErr } = await adminClient

@@ -71,6 +71,7 @@ export default function ThumbImage({
 }: ThumbImageProps) {
   const safeSize = sanitizeThumbSize(size);
   const intrinsicSize = Math.max(1, Math.round(safeSize));
+  const resizeWidth = Math.min(320, Math.max(128, intrinsicSize * 3));
   const safeAlt = sanitizeText(alt);
   const safeClassName = sanitizeText(className);
   const safeLoading = sanitizeLoading(loading);
@@ -83,6 +84,7 @@ export default function ThumbImage({
       width={intrinsicSize}
       height={intrinsicSize}
       src={src}
+      resizeWidth={resizeWidth}
       alt={safeAlt}
       {...(safeClassName ? { className: safeClassName } : {})}
       style={{ width: safeSize, height: safeSize, objectFit: 'contain' }}

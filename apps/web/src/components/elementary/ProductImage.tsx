@@ -6,6 +6,7 @@ import ImagePlaceholder, {
 } from '@/components/elementary/ImagePlaceholder';
 import { nextUnfailedImage } from '@/lib/image-placeholder';
 import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
+import { sizedStoreImageUrl } from '@/lib/store-image-url';
 
 export interface ProductImageProps extends Omit<
   React.ImgHTMLAttributes<HTMLImageElement>,
@@ -28,6 +29,8 @@ export interface ProductImageProps extends Omit<
   readonly logoClassName?: string;
   /** Official logo URL from metadata.image_source so opaque logo fallbacks switch to `logoClassName`. */
   readonly officialLogoUrl?: string | null;
+  /** Target pixel width (including DPR) for CDN-side thumbnail resizing; original `src` is kept as the first fallback on error (DOS/Rate#4862). */
+  readonly resizeWidth?: number;
 }
 
 /**
@@ -179,6 +182,51 @@ function sanitizeStyleDimensions(
   return changed ? next : style;
 }
 
+export interface ResolvedProductImageCandidates {
+  readonly safeSrc: string | null;
+  readonly safeResizedPrimary: string | null;
+  readonly candidates: readonly string[];
+}
+
+export function resolveProductImageCandidates(
+  src: unknown,
+  fallbackSrcs?: readonly unknown[],
+  resizeWidth?: unknown
+): ResolvedProductImageCandidates {
+  const safeSrc = sanitizeImageUrl(src);
+  const safeFallbackSrcs = Array.isArray(fallbackSrcs)
+    ? fallbackSrcs
+        .map((url) => sanitizeImageUrl(url))
+        .filter((url): url is string => url !== null)
+    : [];
+  const safeResizeWidth =
+    typeof resizeWidth === 'number' &&
+    Number.isFinite(resizeWidth) &&
+    resizeWidth > 0
+      ? resizeWidth
+      : undefined;
+  const resizedPrimaryRaw =
+    safeSrc && safeResizeWidth !== undefined
+      ? sizedStoreImageUrl(safeSrc, safeResizeWidth)
+      : null;
+  const safeResizedPrimary =
+    resizedPrimaryRaw && resizedPrimaryRaw !== safeSrc
+      ? sanitizeImageUrl(resizedPrimaryRaw)
+      : null;
+  const candidates = safeSrc
+    ? safeResizedPrimary
+      ? [
+          safeResizedPrimary,
+          safeSrc,
+          ...safeFallbackSrcs.filter(
+            (url) => url !== safeSrc && url !== safeResizedPrimary
+          ),
+        ]
+      : [safeSrc, ...safeFallbackSrcs]
+    : safeFallbackSrcs;
+  return { safeSrc, safeResizedPrimary, candidates };
+}
+
 export default function ProductImage({
   src,
   srcSet,
@@ -190,20 +238,21 @@ export default function ProductImage({
   onDisplaySrcChange,
   logoClassName,
   officialLogoUrl,
+  resizeWidth,
   ...imgProps
 }: ProductImageProps) {
   const [failed, setFailed] = useState<readonly string[]>([]);
+  // When a `srcSet` entry fails (e.g. a CDN-resized hero rendition), drop
+  // `srcSet` first and retry the original `src` before advancing to fallbacks.
+  const [srcSetFailedFor, setSrcSetFailedFor] = useState<string | null>(null);
   const ref = useRef<HTMLImageElement>(null);
-  const safeSrc = sanitizeImageUrl(src);
-  const safeFallbackSrcs = Array.isArray(fallbackSrcs)
-    ? fallbackSrcs
-        .map((url) => sanitizeImageUrl(url))
-        .filter((url): url is string => url !== null)
-    : [];
-  const candidates = safeSrc
-    ? [safeSrc, ...safeFallbackSrcs]
-    : safeFallbackSrcs;
+  const { safeSrc, safeResizedPrimary, candidates } =
+    resolveProductImageCandidates(src, fallbackSrcs, resizeWidth);
   const current = nextUnfailedImage(candidates, failed);
+  const safeSrcSet =
+    current !== null && current === safeSrc && srcSetFailedFor !== safeSrc
+      ? sanitizeSrcSet(srcSet)
+      : undefined;
 
   useEffect(() => {
     onDisplaySrcChange?.(current);
@@ -212,9 +261,15 @@ export default function ProductImage({
   useEffect(() => {
     const el = ref.current;
     if (current && el && el.complete && el.naturalWidth === 0) {
-      setFailed((prev) => (prev.includes(current) ? prev : [...prev, current]));
+      if (safeSrcSet) {
+        setSrcSetFailedFor(current);
+      } else {
+        setFailed((prev) =>
+          prev.includes(current) ? prev : [...prev, current]
+        );
+      }
     }
-  }, [current]);
+  }, [current, safeSrcSet]);
 
   const trimmedOfficialLogo =
     typeof officialLogoUrl === 'string' ? officialLogoUrl.trim() : '';
@@ -222,7 +277,14 @@ export default function ProductImage({
     Boolean(logoClassName) &&
     current !== null &&
     (isLikelyLogoImageUrl(current) ||
-      (trimmedOfficialLogo !== '' && current.trim() === trimmedOfficialLogo));
+      (current === safeResizedPrimary &&
+        safeSrc !== null &&
+        isLikelyLogoImageUrl(safeSrc)) ||
+      (trimmedOfficialLogo !== '' &&
+        (current.trim() === trimmedOfficialLogo ||
+          (current === safeResizedPrimary &&
+            safeSrc !== null &&
+            safeSrc.trim() === trimmedOfficialLogo))));
   const safeClassName = sanitizeOptionalText(
     isDisplayedLogo ? logoClassName : imgProps.className
   );
@@ -255,9 +317,13 @@ export default function ProductImage({
     }
     return placeholder;
   }
-  const markFailed = () =>
-    setFailed((prev) => (prev.includes(current) ? prev : [...prev, current]));
-  const safeSrcSet = current === safeSrc ? sanitizeSrcSet(srcSet) : undefined;
+  const markFailed = () => {
+    if (safeSrcSet) {
+      setSrcSetFailedFor(current);
+    } else {
+      setFailed((prev) => (prev.includes(current) ? prev : [...prev, current]));
+    }
+  };
   const safeAlt = sanitizeText(imgProps.alt ?? '');
   const safeTitle = sanitizeOptionalText(imgProps.title);
   const safeWidth = sanitizeDimensionAttr(imgProps.width);
@@ -274,7 +340,7 @@ export default function ProductImage({
       width={safeWidth}
       height={safeHeight}
       style={safeStyle}
-      key={current}
+      key={safeSrcSet ? `${current}|srcset` : current}
       ref={ref}
       srcSet={safeSrcSet}
       src={current}

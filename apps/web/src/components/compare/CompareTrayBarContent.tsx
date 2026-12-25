@@ -480,6 +480,7 @@ export default function CompareTrayBarContent({
                           loading="lazy"
                           decoding="async"
                           src={safeThumb}
+                          resizeWidth={128}
                           alt={safeName}
                           className="max-h-full max-w-full object-contain"
                           fallback={

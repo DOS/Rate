@@ -97,7 +97,11 @@ interface FakeState {
     product_id: string | null;
   }>;
   reviewAuthors: Array<{ review_id: string; author_user_id: string }>;
-  products: Array<{ id: string; master_product_id: string }>;
+  products: Array<{
+    id: string;
+    cluster_id: string | null;
+    item_id: string | null;
+  }>;
   photos: PhotoRow[];
   reports: ReportRow[];
   storageObjects: Map<string, Buffer>;
@@ -105,7 +109,48 @@ interface FakeState {
   masterProductsLookupError?:
     { code?: string; message: string } | 'throw' | null;
   masterProductsInLookups?: Array<readonly unknown[]>;
+  productsLookupError?: { code?: string; message: string } | 'throw' | null;
+  productsSelectedCols?: string[];
+  reviewsLookupError?: { code?: string; message: string } | 'throw' | null;
+  reviewAuthorsLookupError?:
+    { code?: string; message: string } | 'throw' | null;
 }
+
+const REAL_RATE_PRODUCTS_COLUMNS: ReadonlySet<string> = new Set([
+  'id',
+  'merchant_id',
+  'platform',
+  'platform_item_id',
+  'title',
+  'description',
+  'category_id',
+  'brand',
+  'price_current',
+  'price_original',
+  'price_min',
+  'price_max',
+  'currency',
+  'historical_sold',
+  'historical_sold_display',
+  'stock',
+  'rating_star',
+  'rating_count',
+  'images',
+  'models',
+  'attributes',
+  'url',
+  'cluster_id',
+  'item_id',
+  'variant_source',
+  'availability',
+  'availability_checked_at',
+  'origin',
+  'last_crawled_at',
+  'last_crawl_job_id',
+  'metadata',
+  'created_at',
+  'updated_at',
+]);
 
 function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
   const missingErr = {
@@ -119,6 +164,7 @@ function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
     let limitCount: number | null = null;
     let isHead = false;
     let wantCount = false;
+    let selectedCols: string | null = null;
     let mode: 'select' | 'insert' | 'update' | 'delete' = 'select';
     let payload: Record<string, unknown> | null = null;
 
@@ -165,6 +211,64 @@ function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
         return {
           data: null,
           error: state.masterProductsLookupError,
+          count: null,
+        };
+      }
+      if (table === 'products' && mode === 'select') {
+        if (selectedCols !== null) {
+          const requestedCols = selectedCols
+            .split(',')
+            .map((col) => col.trim())
+            .filter(Boolean);
+          for (const col of requestedCols) {
+            if (col !== '*' && !REAL_RATE_PRODUCTS_COLUMNS.has(col)) {
+              return {
+                data: null,
+                error: {
+                  code: '42703',
+                  message: `column products.${col} does not exist`,
+                },
+                count: null,
+              };
+            }
+          }
+        }
+        if (state.productsLookupError) {
+          if (state.productsLookupError === 'throw') {
+            throw new Error('simulated products network failure');
+          }
+          return {
+            data: null,
+            error: state.productsLookupError,
+            count: null,
+          };
+        }
+      }
+      if (
+        table === 'reviews' &&
+        mode === 'select' &&
+        state.reviewsLookupError
+      ) {
+        if (state.reviewsLookupError === 'throw') {
+          throw new Error('simulated reviews network failure');
+        }
+        return {
+          data: null,
+          error: state.reviewsLookupError,
+          count: null,
+        };
+      }
+      if (
+        table === 'review_authors' &&
+        mode === 'select' &&
+        state.reviewAuthorsLookupError
+      ) {
+        if (state.reviewAuthorsLookupError === 'throw') {
+          throw new Error('simulated review_authors network failure');
+        }
+        return {
+          data: null,
+          error: state.reviewAuthorsLookupError,
           count: null,
         };
       }
@@ -289,6 +393,24 @@ function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
         rows = rows.slice(0, limitCount);
       }
 
+      if (table === 'products' && selectedCols !== null) {
+        const requestedCols = selectedCols
+          .split(',')
+          .map((col) => col.trim())
+          .filter(Boolean);
+        if (!requestedCols.includes('*')) {
+          rows = rows.map((row) => {
+            const projected: Record<string, unknown> = {};
+            for (const col of requestedCols) {
+              if (Object.prototype.hasOwnProperty.call(row, col)) {
+                projected[col] = row[col];
+              }
+            }
+            return projected;
+          });
+        }
+      }
+
       if (expectSingle === 'maybeSingle') {
         return {
           data: rows[0] ?? null,
@@ -311,7 +433,11 @@ function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
     };
 
     const builder: Record<string, unknown> = {
-      select(_cols: string, opts?: { count?: string; head?: boolean }) {
+      select(cols: string, opts?: { count?: string; head?: boolean }) {
+        selectedCols = cols;
+        if (table === 'products') {
+          state.productsSelectedCols?.push(cols);
+        }
         if (opts?.count === 'exact') wantCount = true;
         if (opts?.head) isHead = true;
         return builder;
@@ -1880,6 +2006,350 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
         ok: true,
         data: { photos: [] },
       });
+    } finally {
+      console.error = origError;
+    }
+  });
+
+  it('verifies listing-linked place reviews via rate.products.cluster_id and item_id and never selects master_product_id (DOS/Rate#4866)', async () => {
+    const jpeg = await createSampleJpegBuffer();
+    const OTHER_PLACE_ID = '55555555-5555-4555-8555-555555555555';
+    const PRODUCT_CLUSTER_MATCH_ID = '66666666-6666-4666-8666-666666666601';
+    const PRODUCT_ITEM_MATCH_ID = '66666666-6666-4666-8666-666666666602';
+    const PRODUCT_MISMATCH_ID = '66666666-6666-4666-8666-666666666603';
+    const PRODUCT_MISSING_ID = '66666666-6666-4666-8666-666666666604';
+    const PRODUCT_SAME_ID_MATCH = '66666666-6666-4666-8666-666666666605';
+    const REVIEW_CLUSTER_MATCH_ID = '77777777-7777-4777-8777-777777777711';
+    const REVIEW_ITEM_MATCH_ID = '77777777-7777-4777-8777-777777777712';
+    const REVIEW_MISMATCH_ID = '77777777-7777-4777-8777-777777777713';
+    const REVIEW_MISSING_PRODUCT_ID = '77777777-7777-4777-8777-777777777714';
+    const REVIEW_SAME_ID_MATCH_ID = '77777777-7777-4777-8777-777777777715';
+
+    state.productsSelectedCols = [];
+    state.products = [
+      {
+        id: PRODUCT_CLUSTER_MATCH_ID,
+        cluster_id: PLACE_ID,
+        item_id: null,
+      },
+      {
+        id: PRODUCT_ITEM_MATCH_ID,
+        cluster_id: null,
+        item_id: PLACE_ITEM_ID,
+      },
+      {
+        id: PRODUCT_MISMATCH_ID,
+        cluster_id: OTHER_PLACE_ID,
+        item_id: OTHER_PLACE_ITEM_ID,
+      },
+      {
+        id: PRODUCT_SAME_ID_MATCH,
+        cluster_id: null,
+        item_id: PLACE_ID,
+      },
+    ];
+    state.reviews.push(
+      {
+        id: REVIEW_CLUSTER_MATCH_ID,
+        item_id: null,
+        product_id: PRODUCT_CLUSTER_MATCH_ID,
+      },
+      {
+        id: REVIEW_ITEM_MATCH_ID,
+        item_id: null,
+        product_id: PRODUCT_ITEM_MATCH_ID,
+      },
+      {
+        id: REVIEW_MISMATCH_ID,
+        item_id: null,
+        product_id: PRODUCT_MISMATCH_ID,
+      },
+      {
+        id: REVIEW_MISSING_PRODUCT_ID,
+        item_id: null,
+        product_id: PRODUCT_MISSING_ID,
+      },
+      {
+        id: REVIEW_SAME_ID_MATCH_ID,
+        item_id: null,
+        product_id: PRODUCT_SAME_ID_MATCH,
+      }
+    );
+    state.reviewAuthors.push(
+      { review_id: REVIEW_CLUSTER_MATCH_ID, author_user_id: USER_A },
+      { review_id: REVIEW_ITEM_MATCH_ID, author_user_id: USER_A },
+      { review_id: REVIEW_MISMATCH_ID, author_user_id: USER_A },
+      { review_id: REVIEW_MISSING_PRODUCT_ID, author_user_id: USER_A },
+      { review_id: REVIEW_SAME_ID_MATCH_ID, author_user_id: USER_A }
+    );
+
+    const uploadForReview = async (
+      reviewId: string,
+      token = 'token-user-a'
+    ) => {
+      const fd = new FormData();
+      fd.set(
+        'file',
+        new File([new Uint8Array(jpeg)], 'listing-review.jpg', {
+          type: 'image/jpeg',
+        })
+      );
+      fd.set('rights_granted', 'true');
+      fd.set('source', 'review');
+      fd.set('review_id', reviewId);
+      return postPhoto(
+        new NextRequest(
+          `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: fd,
+          }
+        ),
+        { params: Promise.resolve({ id: PLACE_ID }) }
+      );
+    };
+
+    // 1. Listing-linked review matching via products.cluster_id -> 201 (with uppercase UUID normalization)
+    state.products[0]!.cluster_id = PLACE_ID.toUpperCase();
+    const clusterRes = await uploadForReview(REVIEW_CLUSTER_MATCH_ID);
+    assert.equal(clusterRes.status, 201);
+    const clusterJson = (await clusterRes.json()) as {
+      ok: boolean;
+      data: { photo: { review_id: string; status: string } };
+    };
+    assert.equal(clusterJson.ok, true);
+    assert.equal(clusterJson.data.photo.review_id, REVIEW_CLUSTER_MATCH_ID);
+    assert.equal(clusterJson.data.photo.status, 'pending');
+    state.products[0]!.cluster_id = PLACE_ID;
+
+    // 1b. Non-author attempting to attach photo to a valid listing-linked review -> 403 REVIEW_AUTHOR_FORBIDDEN
+    const nonAuthorClusterRes = await uploadForReview(
+      REVIEW_CLUSTER_MATCH_ID,
+      'token-user-b'
+    );
+    assert.equal(nonAuthorClusterRes.status, 403);
+    const nonAuthorClusterJson = (await nonAuthorClusterRes.json()) as {
+      code: string;
+    };
+    assert.equal(nonAuthorClusterJson.code, 'REVIEW_AUTHOR_FORBIDDEN');
+
+    // 2. Listing-linked review matching via products.item_id -> 201
+    const itemRes = await uploadForReview(REVIEW_ITEM_MATCH_ID);
+    assert.equal(itemRes.status, 201);
+    const itemJson = (await itemRes.json()) as {
+      ok: boolean;
+      data: { photo: { review_id: string } };
+    };
+    assert.equal(itemJson.ok, true);
+    assert.equal(itemJson.data.photo.review_id, REVIEW_ITEM_MATCH_ID);
+
+    // 3. Edge case: master_products.item_id === placeId and products.item_id matches -> 201
+    state.masterProducts = [{ id: PLACE_ID, item_id: PLACE_ID }];
+    const sameIdRes = await uploadForReview(REVIEW_SAME_ID_MATCH_ID);
+    assert.equal(sameIdRes.status, 201);
+
+    // 3b. Edge case: master_products.item_id === null does NOT alias placeId onto products.item_id
+    state.masterProducts = [{ id: PLACE_ID, item_id: null }];
+    const nullItemIdNoAliasRes = await uploadForReview(REVIEW_SAME_ID_MATCH_ID);
+    assert.equal(nullItemIdNoAliasRes.status, 404);
+    const nullItemIdNoAliasJson = (await nullItemIdNoAliasRes.json()) as {
+      code: string;
+    };
+    assert.equal(nullItemIdNoAliasJson.code, 'REVIEW_PLACE_MISMATCH');
+    // cluster_id match still succeeds when master_products.item_id === null
+    const nullItemIdClusterRes = await uploadForReview(REVIEW_CLUSTER_MATCH_ID);
+    assert.equal(nullItemIdClusterRes.status, 201);
+    state.masterProducts = [{ id: PLACE_ID, item_id: PLACE_ITEM_ID }];
+
+    // 4. Listing-linked review with mismatched cluster_id and item_id -> 404 REVIEW_PLACE_MISMATCH
+    const mismatchRes = await uploadForReview(REVIEW_MISMATCH_ID);
+    assert.equal(mismatchRes.status, 404);
+    const mismatchJson = (await mismatchRes.json()) as { code: string };
+    assert.equal(mismatchJson.code, 'REVIEW_PLACE_MISMATCH');
+
+    // 5. Listing-linked review whose product row no longer exists -> 404 REVIEW_PLACE_MISMATCH
+    const missingProductRes = await uploadForReview(REVIEW_MISSING_PRODUCT_ID);
+    assert.equal(missingProductRes.status, 404);
+    const missingProductJson = (await missingProductRes.json()) as {
+      code: string;
+    };
+    assert.equal(missingProductJson.code, 'REVIEW_PLACE_MISMATCH');
+
+    // 6. Assert products queries selected real columns only (cluster_id, item_id) and never master_product_id
+    assert.ok(state.productsSelectedCols.length >= 5);
+    for (const selectExpr of state.productsSelectedCols) {
+      const cols = selectExpr
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean);
+      assert.deepEqual(cols, ['cluster_id', 'item_id']);
+      assert.equal(cols.includes('master_product_id'), false);
+    }
+
+    // 7. Static guard: place-photos.ts must never select master_product_id on rate.products
+    const placePhotosSrc = readFileSync(
+      resolve(__dirname, '../../../../../server/rate/place-photos.ts'),
+      'utf8'
+    );
+    assert.equal(
+      placePhotosSrc.includes('master_product_id'),
+      false,
+      'place-photos.ts must never reference nonexistent rate.products.master_product_id'
+    );
+  });
+
+  it('propagates rate.products DB and schema errors cleanly instead of masking them as REVIEW_PLACE_MISMATCH (DOS/Rate#4866)', async () => {
+    const origError = console.error;
+    console.error = () => undefined;
+    try {
+      const jpeg = await createSampleJpegBuffer();
+      const PRODUCT_ID = '66666666-6666-4666-8666-666666666699';
+      const LISTING_REVIEW_ID = '77777777-7777-4777-8777-777777777799';
+
+      state.reviews.push({
+        id: LISTING_REVIEW_ID,
+        item_id: null,
+        product_id: PRODUCT_ID,
+      });
+      state.reviewAuthors.push({
+        review_id: LISTING_REVIEW_ID,
+        author_user_id: USER_A,
+      });
+
+      const uploadForReview = async () => {
+        const fd = new FormData();
+        fd.set(
+          'file',
+          new File([new Uint8Array(jpeg)], 'err-test.jpg', {
+            type: 'image/jpeg',
+          })
+        );
+        fd.set('rights_granted', 'true');
+        fd.set('source', 'review');
+        fd.set('review_id', LISTING_REVIEW_ID);
+        return postPhoto(
+          new NextRequest(
+            `http://localhost/api/v1/rate/places/${PLACE_ID}/photos`,
+            {
+              method: 'POST',
+              headers: { Authorization: 'Bearer token-user-a' },
+              body: fd,
+            }
+          ),
+          { params: Promise.resolve({ id: PLACE_ID }) }
+        );
+      };
+
+      // 1. Schema error (42703 undefined column) -> 503 schema_unavailable
+      state.productsLookupError = {
+        code: '42703',
+        message: 'column products.cluster_id does not exist',
+      };
+      const schemaColErrRes = await uploadForReview();
+      assert.equal(schemaColErrRes.status, 503);
+      assertPrivateNoStore(schemaColErrRes, 'POST products 42703 -> 503');
+      const schemaColErrJson = (await schemaColErrRes.json()) as {
+        ok: boolean;
+        code: string;
+      };
+      assert.equal(schemaColErrJson.ok, false);
+      assert.equal(schemaColErrJson.code, 'schema_unavailable');
+
+      // 2. Schema error (42P01 missing relation) -> 503 schema_unavailable
+      state.productsLookupError = {
+        code: '42P01',
+        message: 'relation "rate.products" does not exist',
+      };
+      const schemaTableErrRes = await uploadForReview();
+      assert.equal(schemaTableErrRes.status, 503);
+      const schemaTableErrJson = (await schemaTableErrRes.json()) as {
+        code: string;
+      };
+      assert.equal(schemaTableErrJson.code, 'schema_unavailable');
+
+      // 3. Unexpected DB error (statement timeout) -> 500 REVIEW_VERIFICATION_FAILED
+      state.productsLookupError = {
+        code: '57014',
+        message: 'canceling statement due to statement timeout',
+      };
+      const dbErrRes = await uploadForReview();
+      assert.equal(dbErrRes.status, 500);
+      assertPrivateNoStore(dbErrRes, 'POST products 57014 -> 500');
+      const dbErrJson = (await dbErrRes.json()) as {
+        ok: boolean;
+        code: string;
+      };
+      assert.equal(dbErrJson.ok, false);
+      assert.equal(dbErrJson.code, 'REVIEW_VERIFICATION_FAILED');
+
+      // 4. Thrown transport error -> 500 REVIEW_VERIFICATION_FAILED (never 403/404)
+      state.productsLookupError = 'throw';
+      const throwErrRes = await uploadForReview();
+      assert.equal(throwErrRes.status, 500);
+      assertPrivateNoStore(throwErrRes, 'POST products throw -> 500');
+      const throwErrJson = (await throwErrRes.json()) as {
+        ok: boolean;
+        code: string;
+      };
+      assert.equal(throwErrJson.ok, false);
+      assert.equal(throwErrJson.code, 'REVIEW_VERIFICATION_FAILED');
+      state.productsLookupError = null;
+
+      // 5. master_products DB and schema errors propagate instead of masking as 404 REVIEW_PLACE_MISMATCH
+      state.masterProductsLookupError = {
+        code: '57014',
+        message: 'statement timeout on master_products',
+      };
+      const mpTimeoutRes = await uploadForReview();
+      assert.equal(mpTimeoutRes.status, 500);
+      assert.equal(
+        ((await mpTimeoutRes.json()) as { code: string }).code,
+        'REVIEW_VERIFICATION_FAILED'
+      );
+
+      state.masterProductsLookupError = {
+        code: '42P01',
+        message: 'relation "rate.master_products" does not exist',
+      };
+      const mpSchemaRes = await uploadForReview();
+      assert.equal(mpSchemaRes.status, 503);
+      assert.equal(
+        ((await mpSchemaRes.json()) as { code: string }).code,
+        'schema_unavailable'
+      );
+      state.masterProductsLookupError = null;
+
+      // 6. reviews DB error propagates as 500 instead of 404 REVIEW_NOT_FOUND
+      state.reviewsLookupError = {
+        code: '57014',
+        message: 'statement timeout on reviews',
+      };
+      const reviewsErrRes = await uploadForReview();
+      assert.equal(reviewsErrRes.status, 500);
+      assert.equal(
+        ((await reviewsErrRes.json()) as { code: string }).code,
+        'REVIEW_VERIFICATION_FAILED'
+      );
+      state.reviewsLookupError = null;
+
+      // 7. review_authors DB error propagates as 500 instead of 403 REVIEW_AUTHOR_FORBIDDEN
+      state.products.push({
+        id: PRODUCT_ID,
+        cluster_id: PLACE_ID,
+        item_id: null,
+      });
+      state.reviewAuthorsLookupError = {
+        code: '57014',
+        message: 'statement timeout on review_authors',
+      };
+      const authorsErrRes = await uploadForReview();
+      assert.equal(authorsErrRes.status, 500);
+      assert.equal(
+        ((await authorsErrRes.json()) as { code: string }).code,
+        'REVIEW_VERIFICATION_FAILED'
+      );
+      state.reviewAuthorsLookupError = null;
     } finally {
       console.error = origError;
     }

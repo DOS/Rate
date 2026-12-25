@@ -71,7 +71,10 @@ export async function GET(request: NextRequest) {
       },
       {
         status: 200,
-        headers: result.schemaReady ? GET_CACHE_HEADERS : GET_NO_STORE_HEADERS,
+        headers:
+          !result.schemaReady || result.degraded
+            ? GET_NO_STORE_HEADERS
+            : GET_CACHE_HEADERS,
       }
     );
   } catch (error) {

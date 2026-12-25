@@ -592,6 +592,7 @@ export default function LeaderboardHubSsrFacade({
                               loading="lazy"
                               decoding="async"
                               src={item.thumbnail}
+                              resizeWidth={128}
                               alt=""
                               width={isPlaceCover ? 48 : 42}
                               height={isPlaceCover ? 48 : 42}
