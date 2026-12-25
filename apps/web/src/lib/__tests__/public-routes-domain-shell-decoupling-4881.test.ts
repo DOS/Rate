@@ -379,10 +379,25 @@ describe('DOS/Rate#4881: ProductImage & CompareTrayBar decoupling from rate-doma
       'components/compare/compare-tray-presence.ts'
     );
     assert.deepEqual(
-      presenceInfo.staticSpecifiers,
-      ['@/lib/client-guards'],
-      'compare-tray-presence.ts must only import @/lib/client-guards'
+      [...presenceInfo.staticSpecifiers].sort(),
+      ['@/lib/client-guards', '@/lib/master-category-slug'],
+      'compare-tray-presence.ts must only import zero-domain @/lib/client-guards and @/lib/master-category-slug'
     );
+    for (const forbidden of [
+      'lib/rate-domain-shell.ts',
+      'lib/merchant-pricing-risk.ts',
+      'lib/rate-domain-core.ts',
+      'lib/rate-domain.ts',
+    ] as const) {
+      assert.deepEqual(
+        findStaticPaths(
+          'components/compare/compare-tray-presence.ts',
+          forbidden
+        ),
+        [],
+        `compare-tray-presence.ts must have zero transitive reachability to ${forbidden}`
+      );
+    }
 
     const trayBarInfo = parseModuleEdges(
       'components/compare/CompareTrayBar.tsx'

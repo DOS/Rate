@@ -30,6 +30,26 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const NON_DECIMAL_RADIX_RE = /^[+-]?0[xbo]/i;
+
+function finiteNumberOrNull(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return normalizeZero(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || NON_DECIMAL_RADIX_RE.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return null;
+    return normalizeZero(parsed);
+  }
+  return null;
+}
+
+function finiteNumberOrZero(value: unknown): number {
+  return finiteNumberOrNull(value) ?? 0;
+}
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
@@ -90,6 +110,51 @@ export const EMPTY_RADAR_SIGNAL: RadarSignal = Object.freeze({
   fakeSaleTrap: null,
   priceSpread: null,
 });
+
+/**
+ * Strips server-only Deal Radar fields before crossing the RSC boundary into
+ * Product Detail and Category Listing Client Components (DOS/Rate#3740,
+ * DOS/Rate#4922).
+ *
+ * Client widgets (`RadarBadge`, `ProductShareAuditButton`, `PriceHistorySection`,
+ * `ProductOffersExplorer`, `ProductValueCalculator`) only read the flat verdict
+ * and percentage fields plus `genuineDeal.verdict`, `genuineDeal.merchantName`,
+ * and `genuineDeal.platform`. Omitting `fakeSaleTrap`, `priceSpread`, and the
+ * rest of `genuineDeal` saves ~2.5 KB of serialized RSC flight JSON per signal.
+ */
+export function compactRadarSignalForClient(
+  signal: RadarSignal | null | undefined
+): RadarSignal {
+  if (!isPlainOrDelegatedRecord(signal)) return EMPTY_RADAR_SIGNAL;
+
+  const verdict = normalizeRadarVerdict(ownProp(signal, 'verdict'));
+  const rawCurrency = ownProp(signal, 'currency');
+  const currency =
+    rawCurrency === 'VND' || rawCurrency === 'PCT' ? rawCurrency : undefined;
+  const rawGenuine = ownProp(signal, 'genuineDeal');
+  let compactGenuine: RadarSignal['genuineDeal'] = null;
+  if (isPlainOrDelegatedRecord(rawGenuine)) {
+    const dealVerdict = ownProp(rawGenuine, 'verdict');
+    const merchantName = ownProp(rawGenuine, 'merchantName');
+    const platform = ownProp(rawGenuine, 'platform');
+    compactGenuine = {
+      verdict: typeof dealVerdict === 'string' ? dealVerdict : '',
+      merchantName: typeof merchantName === 'string' ? merchantName : '',
+      platform: typeof platform === 'string' ? platform : '',
+    } as unknown as RadarSignal['genuineDeal'];
+  }
+
+  return {
+    verdict,
+    ...(currency !== undefined ? { currency } : {}),
+    savingsPct: finiteNumberOrZero(ownProp(signal, 'savingsPct')),
+    fakeMarkupPct: finiteNumberOrZero(ownProp(signal, 'fakeMarkupPct')),
+    spreadPct: finiteNumberOrZero(ownProp(signal, 'spreadPct')),
+    genuineDeal: compactGenuine,
+    fakeSaleTrap: null,
+    priceSpread: null,
+  };
+}
 
 /** Flat fields used by every Markdown/CSV/JSON export. */
 export function radarExportFields(signal?: RadarSignal | null) {
