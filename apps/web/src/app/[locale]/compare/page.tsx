@@ -25,6 +25,8 @@ import {
   SITE_URL,
   buildBreadcrumbListNode,
   buildDatasetJsonLd,
+  buildRateOrganizationRef,
+  buildRateWebSiteRef,
   buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
@@ -530,8 +532,8 @@ export default async function ComparePhonesPage({
       name: hubName,
       ...(hubDescription ? { description: hubDescription } : {}),
       inLanguage: lang,
-      isPartOf: { '@id': `${SITE_URL}/#website` },
-      publisher: { '@id': `${SITE_URL}/#organization` },
+      isPartOf: buildRateWebSiteRef(),
+      publisher: buildRateOrganizationRef(),
       ...(compareHubDateModified
         ? { dateModified: compareHubDateModified }
         : {}),

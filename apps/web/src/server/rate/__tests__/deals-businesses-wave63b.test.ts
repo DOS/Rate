@@ -1192,6 +1192,18 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       assert.equal(dataset.url, 'https://rate.vn/deals');
       assert.equal(dataset.dateModified, '2026-12-19T10:30:00.000Z');
       assert.equal(dataset.inLanguage, 'en');
+      assert.deepEqual(dataset.creator, {
+        '@type': 'Organization',
+        '@id': 'https://rate.vn/#organization',
+        name: 'Rate',
+        url: 'https://rate.vn',
+      });
+      assert.deepEqual(dataset.publisher, {
+        '@type': 'Organization',
+        '@id': 'https://rate.vn/#organization',
+        name: 'Rate',
+        url: 'https://rate.vn',
+      });
       const distribution = dataset.distribution as Array<
         Record<string, unknown>
       >;

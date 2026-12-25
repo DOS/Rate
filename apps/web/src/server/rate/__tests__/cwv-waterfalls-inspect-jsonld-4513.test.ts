@@ -1164,10 +1164,16 @@ describe('DOS/Rate#4513: Parallel SSR awaits on Home, PDV, and /inspect + WebApp
           priceCurrency: 'VND',
         });
         assert.deepEqual(webApp!.provider, {
+          '@type': 'Organization',
           '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.deepEqual(webApp!.publisher, {
+          '@type': 'Organization',
           '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
         });
         assert.equal(webApp!.dateModified, expectedDateModified);
         assert.ok(

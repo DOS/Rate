@@ -10,6 +10,8 @@ import {
   absoluteUrl,
   buildAggregateRatingJsonLd,
   buildBreadcrumbListNode,
+  buildRateOrganizationRef,
+  buildRateWebSiteRef,
   buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
@@ -19,6 +21,8 @@ import {
   sanitizePublicHttpsUrl,
   type AggregateRatingJsonLdNode,
   type BreadcrumbListNode,
+  type RateOrganizationRef,
+  type RateWebSiteRef,
   type SpeakableSpecificationNode,
   type SummaryItemListInputItem,
   type SummaryItemListNode,
@@ -820,8 +824,8 @@ export interface BusinessProfilePageJsonLdNode {
   readonly inLanguage: 'vi' | 'en';
   readonly dateCreated?: string;
   readonly dateModified?: string;
-  readonly isPartOf: { readonly '@id': string };
-  readonly publisher: { readonly '@id': string };
+  readonly isPartOf: RateWebSiteRef;
+  readonly publisher: RateOrganizationRef;
   readonly breadcrumb?: { readonly '@id': string };
   readonly mainEntity: { readonly '@id': string };
   readonly speakable?: SpeakableSpecificationNode;
@@ -966,8 +970,8 @@ export function buildBusinessDetailJsonLd(
     inLanguage: safeLocale,
     ...(safeDateCreated ? { dateCreated: safeDateCreated } : {}),
     ...(safeDateModified ? { dateModified: safeDateModified } : {}),
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     ...(breadcrumb?.['@id']
       ? { breadcrumb: { '@id': breadcrumb['@id'] } }
       : {}),

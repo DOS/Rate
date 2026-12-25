@@ -4,6 +4,8 @@ import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   SITE_URL,
   buildBreadcrumbListNode,
+  buildRateOrganizationRef,
+  buildRateWebSiteRef,
   buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
@@ -501,8 +503,8 @@ export default async function MerchantsDirectoryPage({
     ...(collectionName ? { name: collectionName } : {}),
     ...(collectionDescription ? { description: collectionDescription } : {}),
     inLanguage: resolvedLocale,
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
     ...(breadcrumbNode?.['@id']
       ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
       : {}),

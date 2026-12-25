@@ -923,6 +923,11 @@ function normalizeItemJsonLdImages(entries: unknown): ItemJsonLdImage[] {
  * The schema.org `ProductGroup` node of an Item page: one Product per priced
  * size, each with its own sku and AggregateOffer, and one Item-level rating
  * (Q4). A size with no price is left out: a variant Product needs an offer.
+ * When no variant has a price (`hasVariant` would be empty), falls back to a
+ * plain `Product` node without `variesBy`, `productGroupID`, or `hasVariant`
+ * so Google Search Console never flags a variantless `ProductGroup` (#4843).
+ * Empty/whitespace-only brands omit `brand` completely instead of emitting
+ * `{ "@type": "Brand", "name": "" }`.
  * The variant URLs carry `?v=`, and the group URL is the canonical (Q1).
  * Credited `ImageObject` entries from `deviceImageJsonLd` keep their CC BY-SA
  * licence and creator fields on both `ProductGroup` and `hasVariant` (#1819).
@@ -947,21 +952,17 @@ export function buildItemProductGroupNode(input: {
 }): Record<string, unknown> {
   if (!isPlainOrDelegatedRecord(input)) {
     return {
-      '@type': 'ProductGroup',
+      '@type': 'Product',
       name: '',
-      brand: { '@type': 'Brand', name: '' },
-      productGroupID: '',
       url: '',
       description: '',
-      variesBy: ['https://schema.org/size'],
     };
   }
   const rawItemKey = safeGetOwn(input, 'itemKey');
   const itemKey = typeof rawItemKey === 'string' ? rawItemKey : '';
   const rawName = safeGetOwn(input, 'name');
   const name = typeof rawName === 'string' ? rawName : '';
-  const rawBrand = safeGetOwn(input, 'brand');
-  const brand = typeof rawBrand === 'string' ? rawBrand : '';
+  const brand = cleanJsonLdText(safeGetOwn(input, 'brand'), 120);
   const rawCanonicalUrl = safeGetOwn(input, 'canonicalUrl');
   const canonicalUrl =
     typeof rawCanonicalUrl === 'string' ? rawCanonicalUrl : '';
@@ -1114,10 +1115,28 @@ export function buildItemProductGroupNode(input: {
     const copied = copyNonEmptyOwnRecord(entry);
     if (copied !== null) appendItem(review, copied);
   });
+  if (hasVariant.length === 0) {
+    return {
+      '@type': 'Product',
+      name,
+      ...(brand ? { brand: { '@type': 'Brand', name: brand } } : {}),
+      ...(category ? { category } : {}),
+      ...(countryOfOrigin ? { countryOfOrigin } : {}),
+      url: canonicalUrl,
+      description,
+      ...(groupImages.length > 0
+        ? { image: groupImages.map(cloneItemJsonLdImage) }
+        : {}),
+      ...(aggregateRating ? { aggregateRating } : {}),
+      ...(positiveNotes ? { positiveNotes } : {}),
+      ...(negativeNotes ? { negativeNotes } : {}),
+      ...(review.length > 0 ? { review } : {}),
+    };
+  }
   return {
     '@type': 'ProductGroup',
     name,
-    brand: { '@type': 'Brand', name: brand },
+    ...(brand ? { brand: { '@type': 'Brand', name: brand } } : {}),
     ...(category ? { category } : {}),
     ...(countryOfOrigin ? { countryOfOrigin } : {}),
     productGroupID: itemKey,
@@ -1127,7 +1146,7 @@ export function buildItemProductGroupNode(input: {
       ? { image: groupImages.map(cloneItemJsonLdImage) }
       : {}),
     variesBy: ['https://schema.org/size'],
-    ...(hasVariant.length > 0 ? { hasVariant } : {}),
+    hasVariant,
     ...(aggregateRating ? { aggregateRating } : {}),
     ...(positiveNotes ? { positiveNotes } : {}),
     ...(negativeNotes ? { negativeNotes } : {}),

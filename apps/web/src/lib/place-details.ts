@@ -1997,6 +1997,8 @@ export function buildPlaceStructuredData(params: {
           starRating: {
             '@type': 'Rating',
             ratingValue: lodgingStarRating,
+            bestRating: 5,
+            worstRating: 1,
           },
         }
       : {}),

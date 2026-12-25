@@ -1,3 +1,4 @@
+import { isNonNewListingTitle } from '@repo/shared-data/rules';
 import {
   CANONICAL_CATEGORY_SLUGS,
   type CheckoutPriceTrapWarning,
@@ -1644,7 +1645,12 @@ function collectVerifiedOfficialOffers(
     if (!isPlainRecord(off)) continue;
     if (ownProp(off, 'availability') !== 'in_stock') continue;
     if (ownProp(off, 'implausiblyLow')) continue;
-    if (ownProp(off, 'isNonNew') === true) continue;
+    if (
+      ownProp(off, 'isNonNew') === true ||
+      isNonNewListingTitle(ownProp(off, 'title'))
+    ) {
+      continue;
+    }
     const rawMerchant = ownProp(off, 'merchant');
     if (
       !isPlainRecord(rawMerchant) ||

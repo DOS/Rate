@@ -14035,13 +14035,18 @@ async function runTests() {
       'savings < 5% must not warn even when >= 200,000 VND'
     );
 
-    // Non-official, out_of_stock, or implausiblyLow offers must never trigger cheaper_official
+    // Non-official, out_of_stock, implausiblyLow, isNonNew, or non-new-title
+    // offers must never trigger cheaper_official (DOS/Rate#4842)
     for (const disqualifiedOffer of [
       makeOffer({
         merchant: { ...makeOffer({}).merchant!, is_official: false },
       }),
       makeOffer({ availability: 'out_of_stock' }),
       makeOffer({ implausiblyLow: true }),
+      makeOffer({ isNonNew: true }),
+      makeOffer({
+        title: '(kích t12) Điện thoại iPhone 16 Pro 256GB - Hàng Chính Hãng',
+      }),
     ]) {
       assert.equal(
         evaluateCheckoutItemTrap(
@@ -14056,6 +14061,36 @@ async function runTests() {
         null
       );
     }
+
+    // When a cheaper activated-title offer (without isNonNew: true) sits next
+    // to a valid new-unit official offer, checkout must ignore the activated
+    // listing and recommend the new-unit offer instead.
+    const filteredNonNewHit = evaluateCheckoutItemTrap(
+      {
+        title: 'iPhone 16 Pro 256GB',
+        productUrl: 'https://shopee.vn/iPhone-16-Pro-i.1.2',
+        unitPriceVnd: 20_000_000,
+      },
+      baseLookupFixture({
+        allOffers: [
+          makeOffer({
+            id: 'off-activated-title-only',
+            title: '(kích t12) iPhone 16 Pro 256GB Chính Hãng',
+            price_current: 16_500_000,
+          }),
+          makeOffer({
+            id: 'off-new-official',
+            title: 'iPhone 16 Pro 256GB Chính Hãng VN/A',
+            price_current: 18_800_000,
+          }),
+        ],
+      }),
+      { currentPlatform: 'shopee' }
+    );
+    assert.ok(filteredNonNewHit);
+    assert.equal(filteredNonNewHit.reason, 'cheaper_official');
+    assert.equal(filteredNonNewHit.referencePriceVnd, 18_800_000);
+    assert.equal(filteredNonNewHit.savingsVnd, 1_200_000);
 
     // Markup trap: exact +15.0% over verified median triggers markup_trap; +14.9% stays silent
     const markupHit = evaluateCheckoutItemTrap(

@@ -820,8 +820,18 @@ function main() {
     url: `${SITE_URL}/merchants/shopee-anker-official`,
     name: 'Anker Official Store',
     inLanguage: 'vi',
-    isPartOf: { '@id': `${SITE_URL}/#website` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    isPartOf: {
+      '@type': 'WebSite',
+      '@id': `${SITE_URL}/#website`,
+      name: 'Rate',
+      url: SITE_URL,
+    },
+    publisher: {
+      '@type': 'Organization',
+      '@id': `${SITE_URL}/#organization`,
+      name: 'Rate',
+      url: SITE_URL,
+    },
     breadcrumb: {
       '@id': `${SITE_URL}/merchants/shopee-anker-official#breadcrumb`,
     },
@@ -885,9 +895,17 @@ function main() {
     assert.equal(profilePage.url, `${SITE_URL}/merchants/tiki-trading`);
     assert.equal(profilePage.name, 'Tiki Trading');
     assert.equal(profilePage.description, 'Official Tiki store profile.');
-    assert.deepEqual(profilePage.isPartOf, { '@id': `${SITE_URL}/#website` });
+    assert.deepEqual(profilePage.isPartOf, {
+      '@type': 'WebSite',
+      '@id': `${SITE_URL}/#website`,
+      name: 'Rate',
+      url: SITE_URL,
+    });
     assert.deepEqual(profilePage.publisher, {
+      '@type': 'Organization',
       '@id': `${SITE_URL}/#organization`,
+      name: 'Rate',
+      url: SITE_URL,
     });
     assert.deepEqual(profilePage.mainEntity, {
       '@id': `${SITE_URL}/merchants/tiki-trading#store`,
@@ -1978,8 +1996,18 @@ function main() {
   assert.equal(faqLd['@type'], 'FAQPage');
   assert.equal(faqLd.url, 'https://rate.vn/faq');
   assert.equal(faqLd['@id'], 'https://rate.vn/faq#webpage');
-  assert.deepEqual(faqLd.isPartOf, { '@id': 'https://rate.vn/#website' });
-  assert.deepEqual(faqLd.publisher, { '@id': 'https://rate.vn/#organization' });
+  assert.deepEqual(faqLd.isPartOf, {
+    '@type': 'WebSite',
+    '@id': 'https://rate.vn/#website',
+    name: 'Rate',
+    url: 'https://rate.vn',
+  });
+  assert.deepEqual(faqLd.publisher, {
+    '@type': 'Organization',
+    '@id': 'https://rate.vn/#organization',
+    name: 'Rate',
+    url: 'https://rate.vn',
+  });
   assert.deepEqual(
     (faqLd as { mainEntity: unknown }).mainEntity,
     [
@@ -2231,8 +2259,18 @@ function main() {
     name: 'REST API v1 docs for developers | Rate',
     description: 'Open-Core REST API and MCP documentation.',
     inLanguage: 'en',
-    isPartOf: { '@id': 'https://rate.vn/#website' },
-    publisher: { '@id': 'https://rate.vn/#organization' },
+    isPartOf: {
+      '@type': 'WebSite',
+      '@id': 'https://rate.vn/#website',
+      name: 'Rate',
+      url: 'https://rate.vn',
+    },
+    publisher: {
+      '@type': 'Organization',
+      '@id': 'https://rate.vn/#organization',
+      name: 'Rate',
+      url: 'https://rate.vn',
+    },
     breadcrumb: { '@id': 'https://rate.vn/developers#breadcrumb' },
     mainEntity: { '@id': 'https://rate.vn/developers#webapi' },
     speakable: {
@@ -2249,7 +2287,12 @@ function main() {
     documentation: 'https://rate.vn/developers',
     termsOfService: 'https://rate.vn/privacy-policy',
     inLanguage: 'en',
-    provider: { '@id': 'https://rate.vn/#organization' },
+    provider: {
+      '@type': 'Organization',
+      '@id': 'https://rate.vn/#organization',
+      name: 'Rate',
+      url: 'https://rate.vn',
+    },
   });
   for (const node of devWebApi['@graph']) {
     assert.equal(

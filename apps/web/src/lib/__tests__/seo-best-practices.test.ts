@@ -355,8 +355,18 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
       assert.equal(faq['@type'], 'FAQPage');
       assert.equal(faq['@id'], `${SITE_URL}/faq#webpage`);
       assert.equal(faq.inLanguage, 'en');
-      assert.deepEqual(faq.isPartOf, { '@id': `${SITE_URL}/#website` });
-      assert.deepEqual(faq.publisher, { '@id': `${SITE_URL}/#organization` });
+      assert.deepEqual(faq.isPartOf, {
+        '@type': 'WebSite',
+        '@id': `${SITE_URL}/#website`,
+        name: 'Rate',
+        url: SITE_URL,
+      });
+      assert.deepEqual(faq.publisher, {
+        '@type': 'Organization',
+        '@id': `${SITE_URL}/#organization`,
+        name: 'Rate',
+        url: SITE_URL,
+      });
       assert.equal(faq.mainEntity?.length, 1);
 
       const emptyFaq = staticPageJsonLd({
@@ -547,9 +557,17 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
       );
       assert.equal(webPage.inLanguage, 'vi');
       assert.equal(webPage.dateModified, '2026-12-09T12:30:00.000Z');
-      assert.deepEqual(webPage.isPartOf, { '@id': `${SITE_URL}/#website` });
+      assert.deepEqual(webPage.isPartOf, {
+        '@type': 'WebSite',
+        '@id': `${SITE_URL}/#website`,
+        name: 'Rate',
+        url: SITE_URL,
+      });
       assert.deepEqual(webPage.publisher, {
+        '@type': 'Organization',
         '@id': `${SITE_URL}/#organization`,
+        name: 'Rate',
+        url: SITE_URL,
       });
       assert.deepEqual(webPage.mainEntity, {
         '@id': `${SITE_URL}/smartphones/iphone-16-pro-max#product`,
@@ -1177,8 +1195,18 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         name: 'iPhone 16 Pro Max vs Samsung Galaxy S25',
         description: 'Side-by-side price and verified review comparison.',
         inLanguage: 'en',
-        isPartOf: { '@id': `${SITE_URL}/#website` },
-        publisher: { '@id': `${SITE_URL}/#organization` },
+        isPartOf: {
+          '@type': 'WebSite',
+          '@id': `${SITE_URL}/#website`,
+          name: 'Rate',
+          url: SITE_URL,
+        },
+        publisher: {
+          '@type': 'Organization',
+          '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
+        },
         breadcrumb: {
           '@id':
             'https://rate.vn/compare/iphone-16-pro-max-vs-samsung-galaxy-s25#breadcrumb',

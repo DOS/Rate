@@ -1,6 +1,6 @@
 import {
-  SITE_URL,
   absoluteUrl,
+  buildRateOrganizationRef,
   cleanJsonLdText,
   resolveJsonLdDateModified,
 } from '@/lib/seo';
@@ -52,8 +52,8 @@ export function buildInspectWebApplicationNode(input: {
       priceCurrency: 'VND',
     },
     featureList: [...INSPECT_FEATURE_LIST],
-    provider: { '@id': `${SITE_URL}/#organization` },
-    publisher: { '@id': `${SITE_URL}/#organization` },
+    provider: buildRateOrganizationRef(),
+    publisher: buildRateOrganizationRef(),
     ...(input.dateModified ? { dateModified: input.dateModified } : {}),
   };
 }

@@ -839,10 +839,16 @@ async function main(): Promise<void> {
     assert.equal(profilePage.dateCreated, '2026-12-01T00:00:00.000Z');
     assert.equal(profilePage.dateModified, '2026-12-10T00:00:00.000Z');
     assert.deepEqual(profilePage.isPartOf, {
+      '@type': 'WebSite',
       '@id': 'https://rate.vn/#website',
+      name: 'Rate',
+      url: 'https://rate.vn',
     });
     assert.deepEqual(profilePage.publisher, {
+      '@type': 'Organization',
       '@id': 'https://rate.vn/#organization',
+      name: 'Rate',
+      url: 'https://rate.vn',
     });
     assert.deepEqual(profilePage.mainEntity, {
       '@id': 'https://rate.vn/businesses/cellphones-com-vn#organization',
