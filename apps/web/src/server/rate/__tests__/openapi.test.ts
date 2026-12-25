@@ -2313,8 +2313,634 @@ async function main() {
     '#/components/schemas/AdminBusinessListingRow'
   );
 
+  // DOS/Rate#4855: Type all remaining OpenAPI 3.1.0 entity endpoints and enforce
+  // a zero-untyped-entity anti-regression guard across /api/v1/rate/* operations.
+  const { BUSINESS_MEMBER_ROLES } = await import('@/lib/business-directory');
+  const { PLACE_PHOTO_SOURCES, PLACE_PHOTO_STATUSES } =
+    await import('@/server/rate/place-photos');
+  const { PLACE_CLAIM_STATUSES, PLACE_CLAIM_VERIFICATION_METHODS } =
+    await import('@/server/rate/place-claims');
+
+  const getComponentSchema = (name: string) =>
+    spec.components.schemas[name] as
+      | {
+          type?: unknown;
+          required?: string[];
+          properties?: Record<
+            string,
+            OpenApiPropertyDoc & {
+              anyOf?: Array<Record<string, unknown>>;
+              oneOf?: Array<Record<string, unknown>>;
+            }
+          >;
+        }
+      | undefined;
+
+  const expectedRequiredSchemas: Record<string, string[]> = {
+    ComboCartItemDiagnostic: [
+      'slug',
+      'name',
+      'totalOffers',
+      'inStockValidOffers',
+      'baitExcludedCount',
+      'qualifyingOfferCount',
+      'candidateStoreCount',
+      'covered',
+    ],
+    PublicBusinessProfile: [
+      'id',
+      'slug',
+      'name',
+      'legal_name',
+      'primary_type',
+      'business_roles',
+      'country_code',
+      'website_url',
+      'primary_domain',
+      'additional_domains',
+      'logo_url',
+      'description',
+      'verification_status',
+      'domain_verified_at',
+      'verified_at',
+      'approved_listing_count',
+      'created_at',
+      'updated_at',
+    ],
+    PublicBusinessListing: [
+      'id',
+      'business_id',
+      'item_id',
+      'master_product_id',
+      'merchant_id',
+      'listing_kind',
+      'relationship_role',
+      'title',
+      'category_slug',
+      'summary',
+      'website_url',
+      'address',
+      'province',
+      'price_vnd',
+      'status',
+      'item_slug',
+      'item_name',
+      'item_entity_type',
+      'item_category_slug',
+      'item_thumbnail',
+      'average_rating',
+      'user_rating_weighted',
+      'authentic_review_count',
+      'total_reviews',
+      'min_price',
+      'public_href',
+      'created_at',
+      'updated_at',
+    ],
+    OwnerBusinessListingCounts: [
+      'total',
+      'draft',
+      'pending_review',
+      'approved',
+      'rejected',
+      'archived',
+    ],
+    OwnerBusinessSummary: [
+      'id',
+      'slug',
+      'name',
+      'legal_name',
+      'primary_type',
+      'business_roles',
+      'country_code',
+      'website_url',
+      'primary_domain',
+      'additional_domains',
+      'contact_email',
+      'contact_phone',
+      'tax_id',
+      'logo_url',
+      'description',
+      'verification_status',
+      'domain_verified_at',
+      'verified_at',
+      'member_role',
+      'listing_counts',
+      'created_at',
+      'updated_at',
+    ],
+    OwnerBusinessListing: [
+      'id',
+      'business_id',
+      'item_id',
+      'master_product_id',
+      'merchant_id',
+      'claim_id',
+      'listing_kind',
+      'relationship_role',
+      'title',
+      'category_slug',
+      'summary',
+      'website_url',
+      'address',
+      'province',
+      'price_vnd',
+      'status',
+      'moderation_note',
+      'reviewed_at',
+      'item_slug',
+      'item_name',
+      'item_entity_type',
+      'item_category_slug',
+      'item_thumbnail',
+      'average_rating',
+      'user_rating_weighted',
+      'authentic_review_count',
+      'total_reviews',
+      'min_price',
+      'public_href',
+      'created_at',
+      'updated_at',
+    ],
+    OwnerLegacyClaim: [
+      'id',
+      'item_id',
+      'merchant_id',
+      'business_id',
+      'business_email',
+      'verification_method',
+      'status',
+      'verified_at',
+      'created_at',
+      'item_slug',
+      'item_name',
+      'item_category_slug',
+      'public_href',
+    ],
+    OwnerBusinessReviewItem: [
+      'id',
+      'business_id',
+      'listing_id',
+      'item_id',
+      'item_name',
+      'public_href',
+      'author_name',
+      'rating_star',
+      'comment',
+      'seller_reply',
+      'seller_reply_at',
+      'created_at',
+    ],
+    PlacePhotoItem: [
+      'id',
+      'place_id',
+      'uploader_display_name',
+      'source',
+      'review_id',
+      'url',
+      'thumb_url',
+      'width',
+      'height',
+      'status',
+      'is_primary',
+      'created_at',
+    ],
+    PlaceClaimItem: [
+      'id',
+      'item_id',
+      'merchant_id',
+      'business_email',
+      'verification_method',
+      'status',
+      'verified_at',
+      'revoked_at',
+      'reviewed_by',
+      'metadata',
+      'created_at',
+      'updated_at',
+    ],
+    AdminCommunityReviewItem: [
+      'id',
+      'product_id',
+      'master_product_id',
+      'item_id',
+      'target_title',
+      'target_slug',
+      'author_name',
+      'rating_star',
+      'rating_exact',
+      'comment',
+      'writer_verdict',
+      'variation',
+      'writer_pros',
+      'writer_cons',
+      'writer_criterion_points',
+      'created_at',
+      'edited_at',
+      'helpfulness_weight',
+      'generation',
+      'input_hash',
+      'verdict',
+      'flag_category',
+      'include_in_rating',
+      'reason',
+      'signals',
+      'detector',
+      'detector_version',
+      'analyzed_at',
+    ],
+    AdminCommunityReviewModerationResult: [
+      'applied',
+      'review_id',
+      'master_product_id',
+      'item_id',
+      'verdict',
+      'flag_category',
+      'include_in_rating',
+      'reason',
+      'helpfulness_weight',
+    ],
+  };
+
+  for (const [schemaName, expectedRequired] of Object.entries(
+    expectedRequiredSchemas
+  )) {
+    const schema = getComponentSchema(schemaName);
+    assert.ok(schema, `components.schemas.${schemaName} must exist`);
+    assert.equal(schema.type, 'object');
+    assert.deepEqual(schema.required, expectedRequired);
+    for (const reqField of expectedRequired) {
+      assert.ok(
+        schema.properties && reqField in schema.properties,
+        `components.schemas.${schemaName} must define property ${reqField}`
+      );
+    }
+  }
+
+  const assistantEventSchema = getComponentSchema('AssistantSessionEvent');
+  assert.ok(
+    assistantEventSchema,
+    'components.schemas.AssistantSessionEvent must exist'
+  );
+  assert.equal(assistantEventSchema.type, 'object');
+  assert.equal(assistantEventSchema.required, undefined);
+  for (const field of [
+    'id',
+    'type',
+    'run_id',
+    'runId',
+    'text',
+    'delta',
+    'content',
+    'citations',
+    'stop_reason',
+    'created_at',
+  ] as const) {
+    assert.ok(
+      assistantEventSchema.properties &&
+        field in assistantEventSchema.properties,
+      `components.schemas.AssistantSessionEvent must define property ${field}`
+    );
+  }
+
+  // Enum and 5-star rating parity checks on newly typed schemas.
+  assert.deepEqual(
+    getComponentSchema('OwnerBusinessSummary')?.properties?.member_role?.enum,
+    [...BUSINESS_MEMBER_ROLES]
+  );
+  assert.equal(
+    getComponentSchema('OwnerBusinessSummary')?.properties?.listing_counts
+      ?.$ref,
+    '#/components/schemas/OwnerBusinessListingCounts'
+  );
+  assert.deepEqual(
+    getComponentSchema('PlacePhotoItem')?.properties?.source?.enum,
+    [...PLACE_PHOTO_SOURCES]
+  );
+  assert.deepEqual(
+    getComponentSchema('PlacePhotoItem')?.properties?.status?.enum,
+    [...PLACE_PHOTO_STATUSES]
+  );
+  assert.deepEqual(
+    getComponentSchema('PlaceClaimItem')?.properties?.verification_method?.enum,
+    [...PLACE_CLAIM_VERIFICATION_METHODS]
+  );
+  assert.deepEqual(
+    getComponentSchema('PlaceClaimItem')?.properties?.status?.enum,
+    [...PLACE_CLAIM_STATUSES]
+  );
+  assert.equal(
+    getComponentSchema('OwnerBusinessReviewItem')?.properties?.rating_star
+      ?.maximum,
+    5
+  );
+  assert.equal(
+    getComponentSchema('AdminCommunityReviewItem')?.properties?.rating_star
+      ?.maximum,
+    5
+  );
+  assert.equal(
+    getComponentSchema('AdminCommunityReviewItem')?.properties?.rating_exact
+      ?.maximum,
+    5
+  );
+
+  // Verify $ref wiring across all newly typed public, owner, admin, and assistant endpoints.
+  const get2xxData = (
+    apiPath: string,
+    method: 'get' | 'post' | 'patch',
+    status = '200'
+  ) =>
+    (
+      spec.paths[apiPath]?.[method]?.responses[status]?.content?.[
+        'application/json'
+      ]?.schema as
+        | {
+            properties?: {
+              data?: OpenApiPropertyDoc & {
+                oneOf?: Array<{
+                  required?: string[];
+                  additionalProperties?: boolean;
+                  properties?: Record<
+                    string,
+                    OpenApiPropertyDoc & {
+                      anyOf?: Array<Record<string, unknown>>;
+                    }
+                  >;
+                }>;
+                properties?: Record<
+                  string,
+                  OpenApiPropertyDoc & {
+                    anyOf?: Array<Record<string, unknown>>;
+                  }
+                >;
+              };
+            };
+          }
+        | undefined
+    )?.properties?.data;
+
+  assert.equal(
+    get2xxData('/api/v1/rate/combo-cart', 'get')?.properties?.diagnostics
+      ?.properties?.itemDiagnostics?.items?.$ref,
+    '#/components/schemas/ComboCartItemDiagnostic'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/businesses', 'get')?.properties?.businesses?.items
+      ?.$ref,
+    '#/components/schemas/PublicBusinessProfile'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/businesses/{slug}', 'get')?.properties?.business
+      ?.$ref,
+    '#/components/schemas/PublicBusinessProfile'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/businesses/{slug}', 'get')?.properties?.listings
+      ?.items?.$ref,
+    '#/components/schemas/PublicBusinessListing'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/places/{id}/photos', 'get')?.properties?.photos
+      ?.items?.$ref,
+    '#/components/schemas/PlacePhotoItem'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/places/{id}/photos', 'get')?.properties?.my_photos
+      ?.items?.$ref,
+    '#/components/schemas/PlacePhotoItem'
+  );
+  assert.deepEqual(
+    get2xxData('/api/v1/rate/places/{id}/photos', 'post', '201')?.properties
+      ?.photo?.anyOf,
+    [{ $ref: '#/components/schemas/PlacePhotoItem' }, { type: 'null' }]
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/places/{id}/photos/{photoId}', 'patch')?.properties
+      ?.photo?.$ref,
+    '#/components/schemas/PlacePhotoItem'
+  );
+  assert.deepEqual(
+    get2xxData('/api/v1/rate/places/{id}/claim', 'get')?.properties?.my_claim
+      ?.anyOf,
+    [{ $ref: '#/components/schemas/PlaceClaimItem' }, { type: 'null' }]
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/places/{id}/claim', 'post', '201')?.properties
+      ?.claim?.$ref,
+    '#/components/schemas/PlaceClaimItem'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/places/{id}/claim', 'patch')?.properties?.claim
+      ?.$ref,
+    '#/components/schemas/PlaceClaimItem'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/business', 'get')?.properties?.businesses?.items
+      ?.$ref,
+    '#/components/schemas/OwnerBusinessSummary'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/business', 'get')?.properties?.legacy_claims?.items
+      ?.$ref,
+    '#/components/schemas/OwnerLegacyClaim'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/business', 'get')?.properties?.reviews?.items
+      ?.$ref,
+    '#/components/schemas/OwnerBusinessReviewItem'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/business', 'post', '201')?.properties?.business
+      ?.$ref,
+    '#/components/schemas/OwnerBusinessSummary'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/business', 'patch')?.properties?.business?.$ref,
+    '#/components/schemas/OwnerBusinessSummary'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/business/listings', 'get')?.properties?.listings
+      ?.items?.$ref,
+    '#/components/schemas/OwnerBusinessListing'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/business/listings', 'post', '201')?.properties
+      ?.listing?.$ref,
+    '#/components/schemas/OwnerBusinessListing'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/business/listings', 'patch')?.properties?.listing
+      ?.$ref,
+    '#/components/schemas/OwnerBusinessListing'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/admin/place-claims', 'get')?.properties?.claims
+      ?.items?.$ref,
+    '#/components/schemas/PlaceClaimItem'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/admin/place-claims', 'patch')?.properties?.claim
+      ?.$ref,
+    '#/components/schemas/PlaceClaimItem'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/admin/place-photos', 'get')?.properties?.photos
+      ?.items?.$ref,
+    '#/components/schemas/PlacePhotoItem'
+  );
+  const adminPlacePhotosPatchData = get2xxData(
+    '/api/v1/rate/admin/place-photos',
+    'patch'
+  );
+  assert.equal(adminPlacePhotosPatchData?.oneOf?.length, 2);
+  assert.deepEqual(
+    adminPlacePhotosPatchData?.oneOf?.[0]?.properties?.photo?.anyOf,
+    [{ $ref: '#/components/schemas/PlacePhotoItem' }, { type: 'null' }]
+  );
+  assert.deepEqual(adminPlacePhotosPatchData?.oneOf?.[1]?.required, [
+    'deleted',
+    'id',
+  ]);
+  assert.equal(
+    get2xxData('/api/v1/rate/admin/reviews', 'get')?.properties?.reviews?.items
+      ?.$ref,
+    '#/components/schemas/AdminCommunityReviewItem'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/admin/reviews', 'patch')?.properties?.review?.$ref,
+    '#/components/schemas/AdminCommunityReviewModerationResult'
+  );
+  assert.equal(
+    get2xxData('/api/v1/rate/assistant/sessions', 'get')?.properties?.events
+      ?.items?.$ref,
+    '#/components/schemas/AssistantSessionEvent'
+  );
+
+  // Anti-regression guard: zero bare untyped entity schemas across /api/v1/rate/*
+  // responses (excluding meta-spec /openapi* routes), explicit allowlist only for
+  // intentional dynamic key-value maps in components.schemas, and 100% valid $refs.
+  const META_OPENAPI_PATHS = new Set<string>([
+    '/api/v1/rate/openapi',
+    '/api/v1/rate/openapi.json',
+  ]);
+  const ALLOWED_DYNAMIC_MAP_COMPONENT_PATHS = new Set<string>([
+    'components.schemas.MerchantRecentReviewItem.properties.signals',
+    'components.schemas.MerchantRecentReviewItem.properties.trust_assessment.properties.breakdown',
+    'components.schemas.RecentReviewSampleItem.properties.signals',
+    'components.schemas.RecentReviewSampleItem.properties.trust_assessment.properties.breakdown',
+    'components.schemas.AdminCommunityReviewItem.properties.signals',
+  ]);
+  const hasTypedAdditionalProperties = (ap: unknown): boolean =>
+    typeof ap === 'object' &&
+    ap !== null &&
+    !Array.isArray(ap) &&
+    Object.keys(ap as Record<string, unknown>).length > 0;
+  const collectBareObjectsAndRefs = (
+    node: unknown,
+    loc: string,
+    bareHits: string[],
+    unresolvedRefs: string[]
+  ): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach((el, idx) =>
+        collectBareObjectsAndRefs(
+          el,
+          `${loc}[${idx}]`,
+          bareHits,
+          unresolvedRefs
+        )
+      );
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    if (typeof rec.$ref === 'string') {
+      const prefix = '#/components/schemas/';
+      if (rec.$ref.startsWith(prefix)) {
+        const refName = rec.$ref.slice(prefix.length);
+        if (
+          !Object.prototype.hasOwnProperty.call(
+            spec.components.schemas,
+            refName
+          )
+        ) {
+          unresolvedRefs.push(`${loc} -> ${rec.$ref}`);
+        }
+      }
+    }
+    const isObj = schemaIncludesType(rec.type, 'object');
+    const hasProps =
+      typeof rec.properties === 'object' &&
+      rec.properties !== null &&
+      Object.keys(rec.properties as Record<string, unknown>).length > 0;
+    const hasComb = Boolean(rec.$ref || rec.oneOf || rec.anyOf || rec.allOf);
+    if (
+      isObj &&
+      !hasProps &&
+      !hasComb &&
+      !hasTypedAdditionalProperties(rec.additionalProperties)
+    ) {
+      bareHits.push(loc);
+    }
+    for (const [k, v] of Object.entries(rec)) {
+      collectBareObjectsAndRefs(v, `${loc}.${k}`, bareHits, unresolvedRefs);
+    }
+  };
+
+  const barePathResponseHits: string[] = [];
+  const unresolvedRefs: string[] = [];
+  for (const [apiPath, methods] of Object.entries(spec.paths)) {
+    if (!apiPath.startsWith('/api/v1/rate/')) continue;
+    if (META_OPENAPI_PATHS.has(apiPath)) continue;
+    for (const [method, op] of Object.entries(methods)) {
+      collectBareObjectsAndRefs(
+        op.responses,
+        `${method.toUpperCase()} ${apiPath} responses`,
+        barePathResponseHits,
+        unresolvedRefs
+      );
+    }
+  }
+  assert.deepEqual(
+    barePathResponseHits,
+    [],
+    `Bare untyped entity objects are forbidden on /api/v1/rate/* responses: ${barePathResponseHits.join(', ')}`
+  );
+
+  const bareComponentHits: string[] = [];
+  for (const [schemaName, schema] of Object.entries(spec.components.schemas)) {
+    collectBareObjectsAndRefs(
+      schema,
+      `components.schemas.${schemaName}`,
+      bareComponentHits,
+      unresolvedRefs
+    );
+  }
+  const unexpectedComponentBareHits = bareComponentHits.filter(
+    (loc) => !ALLOWED_DYNAMIC_MAP_COMPONENT_PATHS.has(loc)
+  );
+  assert.deepEqual(
+    unexpectedComponentBareHits,
+    [],
+    `Unexpected bare untyped objects in components.schemas: ${unexpectedComponentBareHits.join(', ')}`
+  );
+  const staleAllowlistEntries = [...ALLOWED_DYNAMIC_MAP_COMPONENT_PATHS].filter(
+    (loc) => !bareComponentHits.includes(loc)
+  );
+  assert.deepEqual(
+    staleAllowlistEntries,
+    [],
+    `Stale entries in ALLOWED_DYNAMIC_MAP_COMPONENT_PATHS: ${staleAllowlistEntries.join(', ')}`
+  );
+  assert.deepEqual(
+    unresolvedRefs,
+    [],
+    `Unresolved OpenAPI $ref pointers found: ${unresolvedRefs.join(', ')}`
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855)`
   );
 }
 
