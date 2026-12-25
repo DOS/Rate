@@ -1180,13 +1180,17 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/') {
+      let radarDegraded = false;
       const [stats, radar] = await Promise.all([
         getCachedRatePlatformStats(),
         getCrossPlatformDealRadar({
           categorySlug: 'all',
           platform: 'all',
           limit: 5,
-        }).catch(() => null),
+        }).catch(() => {
+          radarDegraded = true;
+          return null;
+        }),
       ]);
       return markdownResponse(
         renderHomeMarkdown({
@@ -1195,7 +1199,11 @@ export async function GET(request: NextRequest) {
           stats,
           topDeals: radar?.genuineDeals,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(radarDegraded ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 
@@ -1536,7 +1544,9 @@ export async function GET(request: NextRequest) {
         {
           isNegotiated,
           isCookieCustomized,
-          ...(result.degraded ? { cacheControl: 'no-store' } : {}),
+          ...(readOwnProperty(result, 'degraded') === true
+            ? { cacheControl: 'no-store' }
+            : {}),
         }
       );
     }
@@ -1564,7 +1574,8 @@ export async function GET(request: NextRequest) {
         detail.business
       ).catch(() => ({ rating: null, degraded: true }));
       const isDegraded =
-        detailResult.degraded === true || orgRatingResult.degraded === true;
+        readOwnProperty(detailResult, 'degraded') === true ||
+        readOwnProperty(orgRatingResult, 'degraded') === true;
       const canonicalBusinessPath = `/businesses/${encodeURIComponent(
         sanitizeLoneSurrogates(detail.business.slug)
       )}`;

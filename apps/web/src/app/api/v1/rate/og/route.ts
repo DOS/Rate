@@ -1007,8 +1007,8 @@ async function defaultResolveBusinessTruthCard(
   const approvedListingCountCapped =
     mayHitDetailPageCap && exactApprovedCount === null;
   const degraded =
-    detailResult.degraded === true ||
-    orgRatingResult.degraded === true ||
+    readOwnProperty(detailResult, 'degraded') === true ||
+    readOwnProperty(orgRatingResult, 'degraded') === true ||
     approvedListingCountCapped;
 
   const safeDomain =
