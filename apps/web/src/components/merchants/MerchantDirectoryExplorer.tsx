@@ -996,6 +996,16 @@ export function evaluateMerchantDirectoryTrustBadge(
   const rawOfferCount = readSafeOwnProp(merchant, 'offerCount');
   const rawDosafeKnown = readSafeOwnProp(merchant, 'dosafe_risk_known');
   const rawBreakdown = readSafeOwnProp(merchant, 'review_risk_breakdown');
+  const rawPricingRisk = readSafeOwnProp(merchant, 'pricing_risk');
+  const pricingRiskScore =
+    sanitizeMerchantDirectoryScore100(
+      readSafeOwnProp(merchant, 'pricing_risk_score')
+    ) ??
+    (isPlainRecord(rawPricingRisk)
+      ? sanitizeMerchantDirectoryScore100(
+          readSafeOwnProp(rawPricingRisk, 'score')
+        )
+      : null);
   return evaluateMerchantTrustBadge({
     dosafe_risk_score: sanitizeMerchantDirectoryScore100(
       readSafeOwnProp(merchant, 'dosafe_risk_score')
@@ -1008,6 +1018,7 @@ export function evaluateMerchantDirectoryTrustBadge(
     review_risk_breakdown: isPlainRecord(rawBreakdown)
       ? sanitizeMerchantDirectoryBreakdown(rawBreakdown)
       : undefined,
+    pricing_risk_score: pricingRiskScore,
     bait_price_signal:
       readSafeOwnProp(merchant, 'bait_price_warning') === true
         ? { hasAnyBaitWarning: true }

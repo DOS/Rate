@@ -908,6 +908,10 @@ export default async function MerchantsDirectoryPage({
                           dosafe_risk_known: merchant.dosafe_risk_known,
                           review_risk_score: merchant.review_risk_score,
                           review_risk_breakdown: merchant.review_risk_breakdown,
+                          pricing_risk_score:
+                            merchant.pricing_risk_score ??
+                            merchant.pricing_risk?.score ??
+                            null,
                           bait_price_signal:
                             merchant.bait_price_warning === true
                               ? { hasAnyBaitWarning: true }

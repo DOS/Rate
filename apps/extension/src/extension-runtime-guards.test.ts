@@ -2976,6 +2976,14 @@ async function testSidepanelGuards(): Promise<void> {
           risk_score: 999,
           dosafe_risk_score: -10,
           review_risk_score: NaN,
+          pricing_risk_score: 30,
+          pricing_risk: {
+            score: 30,
+            reason_codes: ['LOW_STORE_RATING_PENALTY'],
+            fake_sale_ratio_pct: null,
+            bait_price_ratio_pct: null,
+            seo_bait_oos_ratio_pct: null,
+          },
         },
         priceHistory: {
           lowestEverPrice: -50_000,
@@ -3053,6 +3061,12 @@ async function testSidepanelGuards(): Promise<void> {
       assert.equal(parsed.protocol, 'https:');
       assert.equal(parsed.hostname, 'rate.vn');
     }
+
+    // Verify stored pricing_risk reason_codes array renders even when ratio fields are null (#4817)
+    assert.ok(
+      panelRoot.innerHTML.includes(t('pricingReasonLowStoreRating')),
+      'sidepanel must render array-backed pricing_risk reason_codes even with null ratios'
+    );
 
     // Verify merchant slug '__proto__' / id '../evil' fell back safely to /merchants
     assert.equal(merchantSlot.innerHTML.includes('__proto__'), false);

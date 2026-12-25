@@ -2539,6 +2539,7 @@ export async function executeComboCartOptimization(
       dosafe_risk_score: agg.dosafeRiskScore,
       review_risk_score: agg.reviewRiskScore,
       review_risk_breakdown: agg.reviewRiskBreakdown,
+      pricing_risk_score: agg.pricingRiskScore,
       bait_price_signal: agg.hasBaitWarning
         ? { hasAnyBaitWarning: true }
         : null,

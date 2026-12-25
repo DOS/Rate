@@ -1253,18 +1253,14 @@ function renderPanelContent(
     const out: string[] = [];
     const seen = new Set<string>();
     const rawCodes = safeGetOwn(rawPricing, 'reason_codes');
-    if (safeIsArray(rawCodes)) {
-      const len = Math.min(rawCodes.length, 20);
-      for (let i = 0; i < len; i += 1) {
-        const code = safeGetOwn(rawCodes, String(i));
-        if (typeof code !== 'string' || seen.has(code)) continue;
-        const label = labelFor(code);
-        if (label) {
-          seen.add(code);
-          out.push(label);
-        }
+    forEachOwnArrayItem(rawCodes, 20, (code) => {
+      if (typeof code !== 'string' || seen.has(code)) return;
+      const label = labelFor(code);
+      if (label) {
+        seen.add(code);
+        out.push(label);
       }
-    }
+    });
     if (out.length === 0 && score >= 20) {
       if (fakePct) out.push(labelFor('ELEVATED_FAKE_SALE_RATIO')!);
       if (baitPct) out.push(labelFor('HIGH_BAIT_PRICE_LISTING_RATIO')!);

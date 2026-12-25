@@ -2920,5 +2920,184 @@ describe('DOS/Rate#4817: Strict DOSafe provenance gate vs separate Rate Pricing 
       4,
       'MCP get_merchant_trust_profile must expose community_bait_reporters_90d'
     );
+
+    // (i) evaluateMerchantTrustBadge blocks verified_safe when pricing_risk_score > 20
+    // even when DOSafe, review, official, and fake-discount checks all pass (#4817).
+    const highPricingBadge = evaluateMerchantTrustBadge({
+      dosafe_risk_score: 4,
+      dosafe_risk_known: true,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 20 },
+      pricing_risk_score: 48,
+      is_official: true,
+      offerCount: 10,
+      activeFakeDiscountCount: 0,
+    });
+    assert.equal(highPricingBadge.verifiedSafe, false);
+    assert.ok(
+      highPricingBadge.failedReasons.includes('pricing_risk_too_high'),
+      'elevated pricing_risk_score > 20 must fail verifiedSafe with pricing_risk_too_high'
+    );
+
+    const cleanPricingBadge = evaluateMerchantTrustBadge({
+      dosafe_risk_score: 4,
+      dosafe_risk_known: true,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 20 },
+      pricing_risk_score: 12,
+      is_official: true,
+      offerCount: 10,
+      activeFakeDiscountCount: 0,
+    });
+    assert.equal(cleanPricingBadge.verifiedSafe, true);
+    assert.deepEqual(cleanPricingBadge.failedReasons, []);
+
+    const invalidPricingBadge = evaluateMerchantTrustBadge({
+      dosafe_risk_score: 4,
+      dosafe_risk_known: true,
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 20 },
+      pricing_risk_score: 'not-a-score',
+      is_official: true,
+      offerCount: 10,
+      activeFakeDiscountCount: 0,
+    });
+    assert.equal(invalidPricingBadge.verifiedSafe, false);
+    assert.ok(
+      invalidPricingBadge.failedReasons.includes('invalid_pricing_score')
+    );
+
+    // (j) Deal Radar default client extracts nested metadata.review_risk_breakdown.pricing_risk_score
+    // so elevated nested pricing risk blocks genuineDeals even when trust-view breakdown omits it.
+    const nestedMetaDealClient = {
+      from(table: string) {
+        if (table === 'merchants') {
+          return {
+            select() {
+              return {
+                in: async () => ({
+                  data: [
+                    {
+                      id: HUAWEI_MERCHANT_ID,
+                      metadata: {
+                        review_risk_breakdown: {
+                          pricing_risk_score: 48,
+                          reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+                        },
+                      },
+                    },
+                  ],
+                  error: null,
+                }),
+              };
+            },
+          };
+        }
+        return {
+          select() {
+            return {
+              in() {
+                return {
+                  order() {
+                    return {
+                      order() {
+                        return {
+                          range: async (from: number) => ({
+                            data:
+                              from > 0
+                                ? []
+                                : [
+                                    {
+                                      id: 'offer-nested-pricing',
+                                      cluster_id: masterId,
+                                      merchant_id: HUAWEI_MERCHANT_ID,
+                                      platform: 'shopee',
+                                      title: 'Huawei Watch Fit 3',
+                                      price_current: 1_800_000,
+                                      price_original: 2_500_000,
+                                      stock: 10,
+                                      rating_star: 4.9,
+                                      rating_count: 40,
+                                      url: 'https://shopee.vn/product/1/4848',
+                                      merchant_name: 'Nested Pricing Store',
+                                      merchant_is_official: true,
+                                      threat_source: 'dosafe',
+                                      dosafe_risk_score: 5,
+                                      review_risk_score: 5,
+                                      review_risk_breakdown: {
+                                        total_reviews: 20,
+                                      },
+                                    },
+                                    {
+                                      id: 'offer-nested-peer-1',
+                                      cluster_id: masterId,
+                                      merchant_id: VERIFIED_CLEAN_MERCHANT_ID,
+                                      platform: 'lazada',
+                                      title: 'Huawei Watch Fit 3',
+                                      price_current: 2_600_000,
+                                      price_original: 2_700_000,
+                                      stock: 10,
+                                      rating_star: 4.8,
+                                      rating_count: 20,
+                                      url: 'https://www.lazada.vn/products/p-i4849.html',
+                                      merchant_name: 'Clean Peer A',
+                                      merchant_is_official: true,
+                                      threat_source: 'dosafe',
+                                      dosafe_risk_score: 5,
+                                      review_risk_score: 5,
+                                      review_risk_breakdown: {
+                                        total_reviews: 20,
+                                      },
+                                    },
+                                    {
+                                      id: 'offer-nested-peer-2',
+                                      cluster_id: masterId,
+                                      merchant_id: TIKI_MERCHANT_ID,
+                                      platform: 'tiki',
+                                      title: 'Huawei Watch Fit 3',
+                                      price_current: 2_700_000,
+                                      price_original: 2_800_000,
+                                      stock: 10,
+                                      rating_star: 4.9,
+                                      rating_count: 30,
+                                      url: 'https://tiki.vn/p-4850.html',
+                                      merchant_name: 'Clean Peer B',
+                                      merchant_is_official: true,
+                                      threat_source: 'dosafe',
+                                      dosafe_risk_score: 5,
+                                      review_risk_score: 5,
+                                      review_risk_breakdown: {
+                                        total_reviews: 30,
+                                      },
+                                    },
+                                  ],
+                            error: null,
+                          }),
+                        };
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+      rpc: async () => ({ data: [], error: null }),
+    };
+    const dealRadarNestedPricing = await getCrossPlatformDealRadar(
+      { limit: 10 },
+      {
+        getMasterProducts: async () => [dealMaster],
+        client: nestedMetaDealClient,
+      }
+    );
+    assert.equal(
+      dealRadarNestedPricing.genuineDeals.some(
+        (d) => d.merchantName === 'Nested Pricing Store'
+      ),
+      false,
+      'nested metadata.review_risk_breakdown.pricing_risk_score=48 must block genuineDeals'
+    );
   });
 });

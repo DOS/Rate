@@ -2064,9 +2064,7 @@ function normalizeClientOfferRow(
   const safeMetadata = isPlainRecord(merchantMetadata)
     ? (copySafeOwnValue(merchantMetadata) as Record<string, unknown>)
     : null;
-  const pricingRisk =
-    extractMerchantPricingRisk(safeBreakdown) ??
-    extractMerchantPricingRisk(safeMetadata);
+  const pricingRisk = extractMerchantPricingRisk(safeBreakdown, safeMetadata);
   const splitCombined = readFiniteNumberOrNull(
     safeBreakdown ? ownProp(safeBreakdown, 'combined_risk_score') : null
   );

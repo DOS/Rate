@@ -2496,6 +2496,10 @@ function evaluatePlausibleOffers(
       ? ownProp(merchantObj, 'is_official') === true
       : false;
 
+    const pricingRisk = merchantObj
+      ? (resolveMerchantPricingRisk(merchantObj)?.score ?? null)
+      : null;
+
     const badge = merchantObj
       ? evaluateMerchantTrustBadge({
           dosafe_risk_score: ownProp(merchantObj, 'dosafe_risk_score') as
@@ -2514,6 +2518,10 @@ function evaluatePlausibleOffers(
                 reason_codes?: unknown;
               })
             : null,
+          pricing_risk_score: pricingRisk,
+          bait_price_signal: baitPriceWarning
+            ? { hasAnyBaitWarning: true }
+            : null,
           risk_score: ownProp(merchantObj, 'risk_score') as
             number | string | null | undefined,
           trust_score: ownProp(merchantObj, 'trust_score') as
@@ -2529,9 +2537,6 @@ function evaluatePlausibleOffers(
 
     const dosafeRisk = badge?.signals.dosafeRiskScore ?? null;
     const reviewRisk = badge?.signals.reviewRiskScore ?? null;
-    const pricingRisk = merchantObj
-      ? (resolveMerchantPricingRisk(merchantObj)?.score ?? null)
-      : null;
     const trustScore = badge?.signals.combinedTrustScore ?? null;
     const verifiedSafe = !baitPriceWarning && badge?.verifiedSafe === true;
     const hasElevatedRisk =

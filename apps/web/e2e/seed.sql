@@ -14,13 +14,29 @@ VALUES
   -- Its listing query fails on purpose (FAULT_MARKERS in scripts/e2e/run.mjs).
   ('eeeeeeee-eeee-4eee-8eee-eeeeeeeefa17', 'shopee', 'shop_fault', 'Faulty Listings Store', 'faulty-listings-store', false);
 
--- DOSafe scores on both sides of the shared risk cut-off, with no reviews: a
--- 4/100 store is not a scam warning and 0 reviews is not "100% authentic";
--- a 60/100 store is (DOS/Rate#1140).
-INSERT INTO rate.merchants (id, platform, platform_shop_id, name, slug, is_official, risk_score)
+-- DOSafe scores on both sides of the shared risk cut-off, with real DOSafe
+-- threat_intel provenance and no reviews: a 4/100 store is not a scam warning
+-- and 0 reviews is not "100% authentic"; a 60/100 store is (DOS/Rate#1140, #4817).
+INSERT INTO rate.merchants (id, platform, platform_shop_id, name, slug, is_official, risk_score, entity_hash)
 VALUES
-  ('11111111-1111-4111-8111-111111111140', 'shopee', 'shop_low_risk', 'Low Risk Store', 'low-risk-store', true, 4),
-  ('11111111-1111-4111-8111-111111111160', 'shopee', 'shop_high_risk', 'High Risk Store', 'high-risk-store', false, 60);
+  ('11111111-1111-4111-8111-111111111140', 'shopee', 'shop_low_risk', 'Low Risk Store', 'low-risk-store', true, 4, 'e2e_dosafe_low_risk_4'),
+  ('11111111-1111-4111-8111-111111111160', 'shopee', 'shop_high_risk', 'High Risk Store', 'high-risk-store', false, 60, 'e2e_dosafe_high_risk_60');
+
+INSERT INTO dosafe.threat_intel (entity_hash, risk_score, category, source)
+VALUES
+  ('e2e_dosafe_low_risk_4', 4, 'clean', 'dosafe'),
+  ('e2e_dosafe_high_risk_60', 60, 'scam', 'dosafe');
+
+-- Unclustered crawled listings so v_products_with_merchant_trust exposes real
+-- DOSafe threat_source provenance without affecting any master product or deals.
+INSERT INTO rate.products (id, merchant_id, platform, platform_item_id, title, category_id, price_current, url, cluster_id, created_at)
+VALUES
+  ('33333333-3333-4333-8333-333333331140', '11111111-1111-4111-8111-111111111140', 'shopee', 'e2e_dosafe_low_4',
+   'E2E Low Risk Reference Item', 'c0000000-0000-4000-8000-000000000001', 1000000,
+   'https://shopee.vn/e2e-dosafe-low-4', NULL, timestamptz '2026-01-01 00:00:00+00'),
+  ('33333333-3333-4333-8333-333333331160', '11111111-1111-4111-8111-111111111160', 'shopee', 'e2e_dosafe_high_60',
+   'E2E High Risk Reference Item', 'c0000000-0000-4000-8000-000000000001', 1000000,
+   'https://shopee.vn/e2e-dosafe-high-60', NULL, timestamptz '2026-01-01 00:00:00+00');
 
 INSERT INTO rate.master_products
   (id, category_id, brand, model, model_key, name, slug, ram_gb, storage_gb, screen_size_inch, battery_mah, has_5g,
@@ -297,14 +313,21 @@ VALUES ('cccccccc-cccc-4ccc-8ccc-ccccccc07692', 'Draft Links', 4, 'Máy dùng �
 -- name, the medium ones the short forms that keep the score or the price. The
 -- phones have no offers and no reviews, so they stay off the deals and the
 -- leaderboard, and their old created_at keeps them last in default orderings.
--- The medium-name store has a DOSafe score, so its title keeps a trust score; a store
--- with no data has none (DOS/Rate#1484).
-INSERT INTO rate.merchants (id, platform, platform_shop_id, name, slug, is_official, risk_score)
+-- The medium-name store has a real DOSafe threat_intel score, so its title
+-- keeps a trust score; a store with no data has none (DOS/Rate#1484, #4817).
+INSERT INTO rate.merchants (id, platform, platform_shop_id, name, slug, is_official, risk_score, entity_hash)
 VALUES
   ('ffffffff-ffff-4fff-8fff-ffffffff0782', 'shopee', 'shop_long_name',
-   'Cửa Hàng Ủy Quyền Chính Hãng Điện Thoại Di Động Toàn Quốc', 'long-name-store', false, 0),
+   'Cửa Hàng Ủy Quyền Chính Hãng Điện Thoại Di Động Toàn Quốc', 'long-name-store', false, 0, NULL),
   ('ffffffff-ffff-4fff-8fff-ffffffff0783', 'shopee', 'shop_medium_name',
-   'Cửa Hàng Điện Thoại Chính Hãng Hà Nội 24h', 'medium-name-store', false, 12);
+   'Cửa Hàng Điện Thoại Chính Hãng Hà Nội 24h', 'medium-name-store', false, 12, 'e2e_dosafe_medium_name_12');
+INSERT INTO dosafe.threat_intel (entity_hash, risk_score, category, source)
+VALUES ('e2e_dosafe_medium_name_12', 12, 'clean', 'dosafe');
+INSERT INTO rate.products (id, merchant_id, platform, platform_item_id, title, category_id, price_current, url, cluster_id, created_at)
+VALUES
+  ('33333333-3333-4333-8333-333333330783', 'ffffffff-ffff-4fff-8fff-ffffffff0783', 'shopee', 'e2e_dosafe_med_12',
+   'E2E Medium Name Reference Item', 'c0000000-0000-4000-8000-000000000001', 1000000,
+   'https://shopee.vn/e2e-dosafe-med-12', NULL, timestamptz '2026-01-01 00:00:00+00');
 INSERT INTO rate.master_products
   (id, category_id, brand, model, model_key, name, slug, min_price, max_price, merchant_count, status, metadata, created_at)
 VALUES
