@@ -347,6 +347,120 @@ async function runEntityMatcherSuite() {
     'refurbished'
   );
 
+  // A unit whose warranty is already running is not a new device (DOS/Rate#4818).
+  const activatedTitle =
+    '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng';
+  for (const title of [
+    activatedTitle,
+    activatedTitle.normalize('NFD'),
+    'Samsung Galaxy S25 Ultra 256GB Kích T1',
+    'Samsung Galaxy S25 Ultra 256GB kich t12/2026',
+    'Samsung Galaxy S25 Ultra 256GB kích hoạt tháng 12',
+    'Samsung Galaxy S25 Ultra 256GB kích tháng 9',
+    'Samsung Galaxy S25 Ultra 256GB nguyên seal, kích BH',
+    'Samsung Galaxy S25 Ultra 256GB [Đã kích]',
+    'iPhone 16 128GB Đã kích hoạt online',
+    'iPhone 16 128GB đã được kích hoạt',
+    'iPhone 16 128GB ĐÃ ACTIVE',
+    'iPhone 16 128GB 2 sim đã kích hoạt',
+    'iPhone 16 active tháng 12',
+    'iPhone 16 Active T12',
+    'iPhone 16 kích hoạt bảo hành tháng 12',
+    'iPhone 16 (kích 12/2026)',
+    'iPhone 16 (KÍCH T.12)',
+    'iPhone 16 đã bị kích hoạt',
+    'Samsung S25 Ultra 12/256GB (kích t12)',
+    'Samsung Z Fold7 đã kích hoạt',
+    'Samsung Tab S10 kích BH',
+    'iPhone 16 kích bảo hành 12/2026',
+    'iPhone 16 (kích BH) nguyên seal',
+    'iPhone 16 hàng đổi trả đã kích hoạt',
+    '{ Kích T10 } Điện Thoại Samsung Galaxy S26 Ultra 5G 12GB/256GB Chính Hãng',
+    'Samsung Galaxy S25 256GB tặng SIM 4G đã kích hoạt, máy kích t12',
+  ]) {
+    assert.equal(detectProductCondition(title), 'like_new_99', `${title} is an activated unit`);
+  }
+  for (const title of [
+    'Samsung Galaxy S25 Ultra 256GB chưa kích hoạt',
+    'Samsung Galaxy S25 Ultra 256GB chưa kích BH',
+    'Samsung Galaxy S25 Ultra 256GB chưa được kích hoạt bảo hành',
+    'iPhone 16 128GB chưa active',
+    'iPhone 16 128GB hỗ trợ kích hoạt bảo hành',
+    'iPhone 16 128GB hỗ trợ kích BH',
+    'iPhone 16 128GB có thể đã kích hoạt',
+    'Tivi Samsung 55 inch kích thước 1230 x 707 mm',
+    'Kích thước T12 - Đèn LED 1m2',
+    'Kích thủy lực 12 tấn',
+    'Tã dán Huggies Skin Perfect giảm kích ứng da',
+    'Tai nghe Bluetooth Xiaomi Redmi Buds 8 Active',
+    'Laptop Dell Inspiron 15 đã kích hoạt Windows 11 bản quyền',
+    'SIM 4G Viettel đã kích hoạt',
+    'Samsung Galaxy S25 nguyên seal chưa hề kích BH',
+    'iPhone 16 chưa từng kích BH',
+    'iPhone 16 chưa bị kích bảo hành',
+    'iPhone 16 ko kích bh',
+    'iPhone 16 hàng mới k kích bảo hành',
+    'iPhone 16 chưa hề kích tháng 12',
+    'iPhone 16 chưa-kích BH',
+    'Cam kết không phải hàng đã kích hoạt - iPhone 16',
+    'iPhone 16 chính hãng, không bán máy đã kích',
+    'Điện thoại Samsung Galaxy A16 - Kích bảo hành điện tử',
+    'Máy lọc nước Karofi - Kích bảo hành 36 tháng',
+    'iPhone 16 miễn phí kích BH',
+    'iPhone 16 hỗ trợ khách kích BH',
+    'Mua iPhone 16 kích hoạt tháng 12 nhận quà',
+    'Galaxy S25 ưu đãi kích hoạt tháng 1 tặng Samsung Care+',
+    'MacBook Air M4 cài sẵn Office đã kích hoạt',
+    'Laptop Asus Vivobook Windows 11 bản quyền đã kích hoạt',
+    'Laptop Dell đã kích hoạt Microsoft Office Home',
+    'Đồng hồ định vị trẻ em tặng SIM đã kích hoạt',
+    'Camera Imou đã kích hoạt cloud 1 năm',
+    'Con đội ô tô kích T2',
+    'Loa kéo đã kích bass',
+    'iPhone 16 chưa active/kích BH',
+    'iPhone 16 tặng SIM 4G/5G đã kích hoạt',
+    'Điện thoại Nokia 105 kèm 1 SIM 4G đã kích hoạt',
+    'Samsung Galaxy S25 - Kích BH 12T',
+    'iPhone 16 Nguyên seal - Kích BH Apple 12 tháng',
+    'iPhone 16 Chính hãng VN/A, Kích bảo hành toàn cầu',
+    'Điện thoại Nokia 105 4G - Kích BH bằng SMS',
+    'iPhone 16 128GB - Kích hoạt tháng 12 - Nhận quà 2 triệu',
+    'Samsung Galaxy S25 [Kích T12 - Nhận Ngay Samsung Care+]',
+    'Samsung Galaxy S25 (Kích hoạt từ tháng 12) nhận e-voucher',
+    'iPhone 16 128GB - Giảm 500K kích hoạt tháng 12',
+    'iPhone 16 Deal kích hoạt tháng 12',
+    'Tai nghe Xiaomi Redmi Buds 6 Active Tháng 12 sale',
+    'Đồng hồ thông minh Xiaomi Redmi Watch 5 Active T12',
+    'Tai nghe Xiaomi đã Active Noise Cancelling',
+    'Điện thoại Samsung Galaxy A16 128GB tặng SIM 4G đã kích hoạt',
+  ]) {
+    assert.equal(detectProductCondition(title), 'new', `${title} is not an activated unit`);
+  }
+  const plainTitle = 'Điện thoại Samsung Galaxy S25 Ultra 256GB';
+  assert.equal(
+    detectProductCondition(
+      plainTitle,
+      'Sản phẩm mới nguyên seal, chưa qua sử dụng đã được kích hoạt bảo hành điện tử online'
+    ),
+    'like_new_99'
+  );
+  for (const description of [
+    'Sản phẩm có thể đã được kích hoạt bảo hành điện tử để hưởng ưu đãi',
+    'Trong một số trường hợp sản phẩm đã được kích hoạt bảo hành tham gia khuyến mãi',
+    'Không đổi trả sản phẩm đã được kích hoạt bảo hành',
+    'Những sản phẩm đã được kích hoạt bảo hành sẽ không được đổi trả',
+    'Không áp dụng cho máy đã được kích hoạt bảo hành',
+    'Đối với các sản phẩm đã được kích hoạt bảo hành',
+    'Quý khách không được trả lại sản phẩm nguyên hộp đã được kích hoạt bảo hành',
+    'Sản phẩm đã được kích hoạt bảo hành sẽ không được đổi trả',
+    'Kiểm tra máy đã được kích hoạt bảo hành hay chưa',
+    'Không áp dụng đổi trả:\n- Sản phẩm đã được kích hoạt bảo hành',
+    'Không đổi trả khi đã bóc seal, đã qua kiểm tra và đã ACTIVE.',
+    'Bảo hành 12 tháng kể từ ngày kích hoạt bảo hành',
+  ]) {
+    assert.equal(detectProductCondition(plainTitle, description), 'new', description);
+  }
+
   assert.equal(
     detectProductOrigin('Điện thoại Apple iPhone 16 Pro Max 256GB Chính hãng VN/A'),
     'official_vna'
