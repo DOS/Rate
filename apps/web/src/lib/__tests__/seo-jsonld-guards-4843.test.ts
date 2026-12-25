@@ -473,5 +473,225 @@ describe('JSON-LD Brand, variantless ProductGroup, and lodging starRating guards
       /\.\.\.\(cleanProductBrand\s*\?\s*\{\s*brand:\s*\{\s*['"]@type['"]:\s*['"]Brand['"],\s*name:\s*cleanProductBrand,\s*\},\s*\}\s*:\s*\{\}\)/,
       'smartphones/[slug]/page.tsx must conditionally emit Brand JSON-LD only when cleanProductBrand is non-empty'
     );
+    assert.match(
+      pageSrc,
+      /\.\.\.\(cleanProductBrand\s*\?\s*\{\s*provider:\s*\{\s*['"]@type['"]:\s*['"]Organization['"],\s*name:\s*cleanProductBrand,\s*\},\s*\}\s*:\s*\{\}\)/,
+      'smartphones/[slug]/page.tsx must conditionally emit Service provider JSON-LD only when cleanProductBrand is non-empty'
+    );
+    assert.match(
+      pageSrc,
+      /const\s+resolvedItemBrand\s*=\s*itemPage\s*\?\s*cleanJsonLdText\(itemPage\.item\.brand,\s*120\)\s*\|\|\s*cleanProductBrand\s*:\s*cleanProductBrand/,
+      'smartphones/[slug]/page.tsx must clean itemPage.item.brand before falling back to cleanProductBrand'
+    );
+  });
+
+  it('strictly allowlists Brand and Service provider fields against cyclic/hostile/XSS payloads', () => {
+    const { proxy: revokedNested, revoke } = Proxy.revocable({}, {});
+    revoke();
+
+    const hostileBrand: Record<string, unknown> = {
+      '@type': 'Brand',
+      name: '  Sony  ',
+      url: 'javascript:alert(1)',
+      logo: 'data:text/html,<script>alert(1)</script>',
+      sameAs: ['http://127.0.0.1/internal', 'https://www.sony.com'],
+      extraNested: { '@context': 'https://evil.example', bad: revokedNested },
+      big: BigInt(42),
+      'bad\u0000key': 'bad\uD800val',
+    };
+    hostileBrand.self = hostileBrand;
+
+    const brandDoc = buildProductDetailJsonLd({
+      canonicalUrl: `${SITE_URL}/smartphones/sony-hardened`,
+      locale: 'en',
+      name: 'Sony Hardened',
+      entityNode: {
+        '@type': 'Product',
+        name: 'Sony Hardened',
+        brand: hostileBrand,
+      },
+    });
+    const brandSerialized = serializeJsonLd(brandDoc);
+    assert.notEqual(brandSerialized, '{}');
+    assert.equal(brandSerialized.includes('javascript:'), false);
+    assert.equal(brandSerialized.includes('data:text/html'), false);
+    assert.equal(brandSerialized.includes('127.0.0.1'), false);
+    assert.equal(brandSerialized.includes('evil.example'), false);
+    const brandEntity = (
+      brandDoc['@graph'] as Array<Record<string, unknown>>
+    ).find((n) => n['@type'] === 'Product')!;
+    assert.deepEqual(brandEntity.brand, {
+      '@type': 'Brand',
+      name: 'Sony',
+      sameAs: ['https://www.sony.com/'],
+    });
+
+    // Service.provider strips empty/hostile entries and normalizes single/array providers.
+    const emptyProviderDoc = buildProductDetailJsonLd({
+      canonicalUrl: `${SITE_URL}/vps-hosting/unbranded-vps`,
+      locale: 'en',
+      name: 'Unbranded VPS',
+      entityNode: {
+        '@type': 'Service',
+        name: 'Unbranded VPS',
+        provider: { '@type': 'Organization', name: '   ' },
+      },
+    });
+    const emptyService = (
+      emptyProviderDoc['@graph'] as Array<Record<string, unknown>>
+    ).find((n) => n['@type'] === 'Service')!;
+    assert.equal('provider' in emptyService, false);
+
+    const mixedProviderDoc = buildProductDetailJsonLd({
+      canonicalUrl: `${SITE_URL}/vps-hosting/multi-provider-vps`,
+      locale: 'en',
+      name: 'Multi Provider VPS',
+      entityNode: {
+        '@type': 'Service',
+        name: 'Multi Provider VPS',
+        provider: [
+          { '@type': 'Organization', name: '' },
+          {
+            '@type': 'Organization',
+            name: '  Viettel IDC  ',
+            url: 'https://viettelidc.com.vn',
+            evil: BigInt(1),
+          },
+          {
+            '@type': 'Organization',
+            name: 'FPT Cloud',
+            url: 'javascript:alert(1)',
+          },
+        ],
+      },
+    });
+    const mixedService = (
+      mixedProviderDoc['@graph'] as Array<Record<string, unknown>>
+    ).find((n) => n['@type'] === 'Service')!;
+    assert.deepEqual(mixedService.provider, [
+      {
+        '@type': 'Organization',
+        name: 'Viettel IDC',
+        url: 'https://viettelidc.com.vn/',
+      },
+      {
+        '@type': 'Organization',
+        name: 'FPT Cloud',
+      },
+    ]);
+  });
+
+  it('sanitizes starRating in buildProductDetailJsonLd and downgrades empty-object ProductGroup variants while preserving retail IDs', () => {
+    // 1. Unbounded Hotel starRating gets explicit bestRating: 5 and worstRating: 1.
+    const unboundedHotelDoc = buildProductDetailJsonLd({
+      canonicalUrl: `${SITE_URL}/hotels/unbounded-hotel`,
+      locale: 'en',
+      name: 'Unbounded Hotel',
+      entityNode: {
+        '@type': 'Hotel',
+        name: 'Unbounded Hotel',
+        starRating: { '@type': 'Rating', ratingValue: 4 },
+      },
+    });
+    const unboundedHotel = (
+      unboundedHotelDoc['@graph'] as Array<Record<string, unknown>>
+    ).find((n) => n['@type'] === 'Hotel')!;
+    assert.deepEqual(unboundedHotel.starRating, {
+      '@type': 'Rating',
+      ratingValue: 4,
+      bestRating: 5,
+      worstRating: 1,
+    });
+
+    // 2. Non-5-star bounds, out-of-range values, non-lodging entities, and cyclic/revoked starRating are stripped.
+    const cyclicStar: Record<string, unknown> = {
+      '@type': 'Rating',
+      ratingValue: 4,
+    };
+    cyclicStar.self = cyclicStar;
+    const { proxy: revokedStar, revoke: revokeStar } = Proxy.revocable({}, {});
+    revokeStar();
+
+    for (const [entityType, rawStar] of [
+      ['Hotel', { '@type': 'Rating', ratingValue: 8, bestRating: 10 }],
+      ['Hotel', { '@type': 'Rating', ratingValue: 4, bestRating: 10 }],
+      ['Hotel', { '@type': 'Rating', ratingValue: 0, worstRating: 0 }],
+      ['Hotel', { '@type': 'Rating', ratingValue: 6 }],
+      ['Hotel', revokedStar],
+      ['Product', { '@type': 'Rating', ratingValue: 5 }],
+      ['Restaurant', { '@type': 'Rating', ratingValue: 5 }],
+    ] as const) {
+      const doc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/hotels/bad-star-check`,
+        locale: 'en',
+        name: 'Bad Star Check',
+        entityNode: {
+          '@type': entityType,
+          name: 'Bad Star Check',
+          starRating: rawStar,
+        },
+      });
+      assert.notEqual(serializeJsonLd(doc), '{}');
+      const entity = (doc['@graph'] as Array<Record<string, unknown>>).find(
+        (n) => n['@type'] === entityType
+      )!;
+      assert.equal(
+        'starRating' in entity,
+        false,
+        `starRating must be stripped for ${entityType} with invalid payload`
+      );
+    }
+
+    // Cyclic extra keys on a valid Hotel starRating are dropped cleanly via allowlist.
+    const cyclicHotelDoc = buildProductDetailJsonLd({
+      canonicalUrl: `${SITE_URL}/hotels/cyclic-star-hotel`,
+      locale: 'en',
+      name: 'Cyclic Star Hotel',
+      entityNode: {
+        '@type': 'Hotel',
+        name: 'Cyclic Star Hotel',
+        starRating: cyclicStar,
+      },
+    });
+    assert.notEqual(serializeJsonLd(cyclicHotelDoc), '{}');
+    const cyclicHotel = (
+      cyclicHotelDoc['@graph'] as Array<Record<string, unknown>>
+    ).find((n) => n['@type'] === 'Hotel')!;
+    assert.deepEqual(cyclicHotel.starRating, {
+      '@type': 'Rating',
+      ratingValue: 4,
+      bestRating: 5,
+      worstRating: 1,
+    });
+
+    // 3. Empty/malformed plain objects in hasVariant trigger Product downgrade and preserve valid Product SKU/MPN.
+    const emptyObjGroupDoc = buildProductDetailJsonLd({
+      canonicalUrl: `${SITE_URL}/smartphones/empty-obj-variants`,
+      locale: 'en',
+      name: 'Empty Obj Variants',
+      entityNode: {
+        '@type': 'ProductGroup',
+        name: 'Empty Obj Variants',
+        sku: 'nokia-3310',
+        mpn: 'TA-1030',
+        variesBy: ['https://schema.org/size'],
+        productGroupID: 'nokia:3310',
+        hasVariant: [
+          {},
+          { '@context': 'https://schema.org' },
+          { '@type': 'Product' },
+          { '@type': 'Organization', name: 'Not a product' },
+        ],
+      },
+    });
+    const downgradedProduct = (
+      emptyObjGroupDoc['@graph'] as Array<Record<string, unknown>>
+    ).find((n) => n['@type'] === 'Product')!;
+    assert.ok(downgradedProduct);
+    assert.equal('hasVariant' in downgradedProduct, false);
+    assert.equal('variesBy' in downgradedProduct, false);
+    assert.equal('productGroupID' in downgradedProduct, false);
+    assert.equal(downgradedProduct.sku, 'nokia-3310');
+    assert.equal(downgradedProduct.mpn, 'TA-1030');
   });
 });

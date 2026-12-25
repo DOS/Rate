@@ -1335,19 +1335,22 @@ export async function ProductDetailView({
         })
       : {};
 
+  const resolvedItemBrand = itemPage
+    ? cleanJsonLdText(itemPage.item.brand, 120) || cleanProductBrand
+    : cleanProductBrand;
   const itemGroupNode =
     itemPage && isItemGroup
       ? applyItemRelationsToStructuredDataNode(
           buildItemProductGroupNode({
             itemKey: itemPage.item.item_key,
             name: displayName,
-            brand: itemPage.item.brand || product.brand,
+            brand: resolvedItemBrand,
             canonicalUrl,
             description: resolveEntityMetaDescription(t, {
               isOrganization,
               hasPrice: heroStats.minPrice > 0,
               name: displayName,
-              brand: itemPage.item.brand || product.brand,
+              brand: resolvedItemBrand,
               merchantCount: heroStats.sellerCount,
               hasReviews: authenticCount > 0,
             }),
