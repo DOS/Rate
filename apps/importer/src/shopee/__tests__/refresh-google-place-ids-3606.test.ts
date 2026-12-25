@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { GoogleStopError, type SearchCandidate } from '../jobs/resolve-google-place-ids.js';
 import {
   createGoogleIdCheck,
+  createSupabaseRefreshStore,
   formatChangeAudit,
   formatRefreshPlan,
   parseRefreshArgs,
@@ -393,5 +394,94 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
       assert.equal(plan.calls, made, `maxCalls ${maxCalls}: counted ${plan.calls}, made ${made}`);
       assert.match(plan.stoppedEarly ?? '', new RegExp(`--max-calls ${maxCalls}`));
     }
+  });
+
+  it('createSupabaseRefreshStore chunks >150 --only model_keys to <= 100 per .in() query and merges deterministically (DOS/Rate#4898)', async () => {
+    const total = 175;
+    const dbRows = Array.from({ length: total }, (_, idx) => {
+      const rev = total - 1 - idx;
+      return {
+        master_id: `id-${String(rev + 1).padStart(4, '0')}`,
+        address: `${idx + 1} Nguyen Hue`,
+        geo_lat: 10.7769,
+        geo_lng: 106.7009,
+        google_place_id: `ChIJplace${String(idx + 1).padStart(12, '0')}`,
+        master_products: {
+          model_key: `place:key-${String(idx + 1).padStart(3, '0')}`,
+          name: `Place ${idx + 1}`,
+          status: 'published',
+          entity_type: 'place',
+        },
+      };
+    });
+    const inCalls: Array<{ col: string; size: number }> = [];
+
+    const makeQuery = () => {
+      let rows = [...dbRows];
+      let rangeBounds: [number, number] | null = null;
+      const q: Record<string, unknown> = {
+        select() {
+          return q;
+        },
+        not() {
+          return q;
+        },
+        eq() {
+          return q;
+        },
+        order() {
+          rows.sort((a, b) => (a.master_id < b.master_id ? -1 : a.master_id > b.master_id ? 1 : 0));
+          return q;
+        },
+        range(from: number, to: number) {
+          rangeBounds = [from, to];
+          return q;
+        },
+        in(col: string, vals: unknown[]) {
+          inCalls.push({ col, size: vals.length });
+          rows = rows.filter(r => vals.includes(r.master_products.model_key));
+          return q;
+        },
+        then(resolve: (value: { data: typeof dbRows; error: null }) => unknown) {
+          const page = rangeBounds ? rows.slice(rangeBounds[0], rangeBounds[1] + 1) : rows;
+          return Promise.resolve({ data: page, error: null }).then(resolve);
+        },
+      };
+      return q;
+    };
+
+    const fakeClient = {
+      from() {
+        return makeQuery();
+      },
+    };
+
+    const store = createSupabaseRefreshStore(
+      fakeClient as unknown as Parameters<typeof createSupabaseRefreshStore>[0]
+    );
+    const keysWithDuplicates = [
+      ...dbRows.map(r => r.master_products.model_key),
+      dbRows[0]!.master_products.model_key,
+      dbRows[150]!.master_products.model_key,
+    ];
+
+    const resolved = await store.listResolved(keysWithDuplicates);
+    assert.equal(inCalls.length, 2, '175 unique keys should split into 2 .in() chunks');
+    for (const call of inCalls) {
+      assert.equal(call.col, 'master_products.model_key');
+      assert.ok(
+        call.size > 0 && call.size <= 100,
+        `expected <= 100 keys per .in() query, got ${call.size}`
+      );
+    }
+    assert.equal(resolved.length, total);
+    assert.deepEqual(
+      resolved.map(r => r.masterId),
+      dbRows.map(r => r.master_id).sort()
+    );
+
+    inCalls.length = 0;
+    assert.deepEqual(await store.listResolved([]), []);
+    assert.equal(inCalls.length, 0);
   });
 });
