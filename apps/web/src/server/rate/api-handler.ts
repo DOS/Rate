@@ -973,9 +973,14 @@ export function withPlausibleMinPrice<T extends { min_price?: unknown }>(
     price_current: number;
     availability?: OfferAvailability | null;
   }[] = [];
+  let sawNonNew = false;
   forEachOwnArrayItem(offers, (entry) => {
     const snap = sanitizeCandidateOfferSnapshot(entry);
     if (!snap) return;
+    if (isOfferNonNew(snap.source)) {
+      sawNonNew = true;
+      return;
+    }
     if (isOfferCurrent(snap)) {
       safeOffers.push({
         price_current: snap.price_current,
@@ -987,7 +992,7 @@ export function withPlausibleMinPrice<T extends { min_price?: unknown }>(
     ? copyOwnPlainProps(safeMaster, new Set(['min_price']))
     : {};
   const computedMin = plausibleMinPrice(
-    Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0,
+    !sawNonNew && Number.isFinite(rawMin) && rawMin > 0 ? rawMin : 0,
     safeOffers
   );
   setOwnProperty(

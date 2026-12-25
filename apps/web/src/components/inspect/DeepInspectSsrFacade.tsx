@@ -77,6 +77,7 @@ import { isSensitiveSerialOrImei } from '@/lib/origin-code-verify';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -515,6 +516,7 @@ function resolveMasterMinPriceVnd(params: {
   allOffers?:
     | readonly {
         id: string;
+        title?: unknown;
         price_current: number;
         availability?: OfferAvailability | null;
         implausiblyLow?: boolean | null;
@@ -523,6 +525,7 @@ function resolveMasterMinPriceVnd(params: {
   inStockOffers?:
     | readonly {
         id?: string | null;
+        title?: unknown;
         price_current: number;
         availability?: OfferAvailability | null;
         implausiblyLow?: boolean | null;
@@ -581,7 +584,7 @@ function resolveMasterMinPriceVnd(params: {
 
   const pricedNonBaitInStock = candidateOffers.filter((o) => {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
-    if (!isOfferCurrent(o)) return false;
+    if (!isOfferCurrent(o) || isOfferNonNew(o)) return false;
     if (o.implausiblyLow === true) return false;
     const price = sanitizePriceVnd(o.price_current, currency);
     if (price <= 0 || (minFloorVnd > 0 && price < minFloorVnd)) return false;
@@ -616,6 +619,7 @@ function resolvePriceVerdictPrices(params: {
   allOffers?:
     | readonly {
         id: string;
+        title?: unknown;
         price_current: number;
         availability?: OfferAvailability | null;
         implausiblyLow?: boolean | null;
@@ -624,6 +628,7 @@ function resolvePriceVerdictPrices(params: {
   inStockOffers?:
     | readonly {
         id?: string | null;
+        title?: unknown;
         price_current: number;
         availability?: OfferAvailability | null;
         implausiblyLow?: boolean | null;

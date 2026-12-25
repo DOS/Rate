@@ -12,9 +12,13 @@ import {
 } from '@/lib/rate-api';
 import { sanitizeJsonLdOffers } from '@/lib/seo';
 import { optimizeComboCart } from '@/lib/combo-cart-optimizer';
+import { selectEffectivePriceBaseOffers } from '@/lib/effective-price';
+import { resolveHeroInspectBestPriceVnd } from '@/components/home/HeroInspectPanel';
+import { resolveInspectMasterMinPriceVnd } from '@/components/inspect/DeepInspectWorkspace';
 import {
   resolveWatchlistMasterPriceBounds,
   selectBestOfferFromListings,
+  withPlausibleMinPrice,
 } from '../api-handler';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import {
@@ -2620,6 +2624,39 @@ test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and 
   );
   assert.equal(comboPhoneAlloc?.offerId, 'o-jsonld-new');
   assert.equal(comboPhoneAlloc?.priceVnd, 23_990_000);
+
+  // Effective-price tier selection must exclude activated listings (even with
+  // "Hàng Chính Hãng" in the title) from both bestPlausibleOffer and bestOfficialVnaOffer.
+  const effSelection = selectEffectivePriceBaseOffers(
+    [activatedOffer, newOffer],
+    0
+  );
+  assert.equal(effSelection.bestPlausibleOffer?.offer.id, 'o-jsonld-new');
+  assert.equal(effSelection.bestPlausiblePriceVnd, 23_990_000);
+  assert.equal(effSelection.bestOfficialVnaOffer?.offer.id, 'o-jsonld-new');
+  assert.equal(effSelection.bestOfficialVnaPriceVnd, 23_990_000);
+
+  // Home HeroInspectPanel and /inspect best-price resolvers must exclude activated listings.
+  assert.equal(
+    resolveHeroInspectBestPriceVnd({
+      masterProduct: { min_price: 18_000_000, name: s25Master.name },
+      allOffers: [activatedOffer, newOffer],
+    }),
+    23_990_000
+  );
+  assert.equal(
+    resolveInspectMasterMinPriceVnd({
+      matchedOffer: activatedOffer,
+      allOffers: [activatedOffer, newOffer],
+      master: { min_price: 18_000_000 },
+    }),
+    23_990_000
+  );
+  assert.equal(
+    withPlausibleMinPrice({ min_price: 18_000_000 }, [activatedOffer, newOffer])
+      .min_price,
+    23_990_000
+  );
 
   const clientEstablishedRes = await getCrossPlatformDealRadar(
     { limit: 10 },

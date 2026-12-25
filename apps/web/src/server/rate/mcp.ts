@@ -111,9 +111,11 @@ import {
   resolveCategoryPreset,
 } from '@/lib/use-case-weights';
 import {
+  freshMarketStats,
   isOfferCurrent,
   isOfferNonNew,
   isOfferUnavailable,
+  productMarketStats,
 } from '@/lib/product-market-stats';
 import {
   normalizePriceCurrency,
@@ -9635,9 +9637,13 @@ async function executeCalculateEffectivePrice(
     getMasterProductHref(product)
   );
 
+  const fallbackBasePriceVnd =
+    mmPin || specPin
+      ? 0
+      : freshMarketStats(productMarketStats(product), publicOffers).minPrice;
   const selection = selectEffectivePriceBaseOffers(
     publicOffers,
-    mmPin || specPin ? 0 : (product.min_price ?? 0)
+    fallbackBasePriceVnd
   );
   if (selection.bestPlausiblePriceVnd <= 0) {
     return buildToolCallResult(
