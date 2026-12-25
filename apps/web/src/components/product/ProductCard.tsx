@@ -296,6 +296,7 @@ export default function ProductCard({
           srcSet={deviceImageSrcSet(thumbnail) ?? undefined}
           {...(cardSizes ? { sizes: cardSizes } : {})}
           src={thumbnail}
+          resizeWidth={280}
           {...(safeImageFallbacks ? { fallbackSrcs: safeImageFallbacks } : {})}
           {...(isPlaceCover ? { logoClassName: 'object-contain' } : {})}
           {...(isPlaceCover && trimmedOfficialLogoUrl
