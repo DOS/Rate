@@ -17,7 +17,7 @@ import {
   type RateItem,
   type RateItemVariant,
 } from '../../lib/rate-api';
-import { whenItemModel } from './item-directory';
+import { whenItemModel, whenItemModelResult } from './item-directory';
 import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
@@ -866,14 +866,29 @@ export async function resolveCompareSlugs(
   return targets?.map((target) => target.variantSlug) ?? null;
 }
 
-/** The versus route for two URL slugs; null while the Item model is off. */
-export function resolveVersusPlan(
+export interface VersusPlanResult {
+  readonly plan: VersusPlan | null;
+  /** True when the Item model tables are available (not pre-rollout missing schema). */
+  readonly itemModelActive: boolean;
+  /**
+   * True when a transient DB/network/runtime error caused the Item versus plan
+   * read to fail so ISR routes can fail closed instead of caching a false 404.
+   */
+  readonly degraded: boolean;
+}
+
+/**
+ * Status-bearing companion to `resolveVersusPlan` that distinguishes genuine
+ * Item-model schema unavailability (`itemModelActive: false, degraded: false`)
+ * from transient runtime `items` DB outages (`itemModelActive: true, degraded: true`).
+ */
+export async function resolveVersusPlanResult(
   slugA: string,
   slugB: string,
   deps?: ItemCompareDeps
-): Promise<VersusPlan | null> {
+): Promise<VersusPlanResult> {
   const resolvedDeps = resolveDeps(deps);
-  return whenItemModel('versus route', async () => {
+  const result = await whenItemModelResult('versus route', async () => {
     if (resolvedDeps.invalidClient) {
       throw new RateDataUnavailableError('versus route', {
         message: 'Invalid item compare client',
@@ -885,7 +900,7 @@ export function resolveVersusPlan(
       isUnsafeCompareToken(slugA) ||
       isUnsafeCompareToken(slugB)
     ) {
-      return { kind: 'not_found' };
+      return { kind: 'not_found' } as VersusPlan;
     }
     // Each side is looked up as typed, then lower-cased, and is planned under
     // the slug it was found under, so an unlinked side keeps the case the
@@ -897,6 +912,21 @@ export function resolveVersusPlan(
     const plan = planVersusRoute(sideA, sideB);
     return plan.kind === 'legacy' ? null : plan;
   });
+  return {
+    plan: result.value,
+    itemModelActive: result.itemModelActive,
+    degraded: result.degraded,
+  };
+}
+
+/** The versus route for two URL slugs; null while the Item model is off. */
+export async function resolveVersusPlan(
+  slugA: string,
+  slugB: string,
+  deps?: ItemCompareDeps
+): Promise<VersusPlan | null> {
+  const { plan } = await resolveVersusPlanResult(slugA, slugB, deps);
+  return plan;
 }
 
 /**
