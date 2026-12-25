@@ -553,7 +553,9 @@ export async function fetchAllRows<T>(
   }>,
   pageSize = 1000,
   /** False for a speculative read whose caller logs a failure if it uses it. */
-  logFailure = true
+  logFailure = true,
+  /** When true and the server returns no count, a short page ends the read. */
+  stopOnShortPage = false
 ): Promise<T[]> {
   if (typeof buildPage !== 'function') return [];
   const safeLabel = sanitizeBoundedText(label, 120) || 'unknown';
@@ -563,6 +565,7 @@ export async function fetchAllRows<T>(
       ? Math.min(10_000, Math.floor(parsedPageSize))
       : 1000;
   const shouldLogFailure = Boolean(logFailure);
+  const shouldStopOnShortPage = Boolean(stopOnShortPage);
   const rows: T[] = [];
   for (let from = 0, pages = 0; ;) {
     const rawResult = await buildPage(from, from + safePageSize - 1);
@@ -609,6 +612,9 @@ export async function fetchAllRows<T>(
     from += page.length;
     // The server said how many rows match: no request for an empty page.
     if (count !== null && rows.length >= count) return rows;
+    if (shouldStopOnShortPage && count === null && page.length < safePageSize) {
+      return rows;
+    }
   }
 }
 
@@ -3707,27 +3713,41 @@ export async function getMasterProductReviewSummary(
     `review summary listings for master ${masterId}`
   );
   if (productIds.length > 0) {
+    const uniqueProductIds = Array.from(new Set(productIds));
     const supabase = getRateClient();
-    const analysisRows = await readInChunks(
-      productIds,
+    const analysisRows = await fetchAllRowsInChunks(
       `review analysis for master ${masterId}`,
-      (chunk) =>
+      uniqueProductIds,
+      (chunk, from, to) =>
         supabase
           .from('review_analysis')
-          .select('*')
+          .select('*', { count: 'exact' })
           .in('product_id', chunk)
           .order('analyzed_at', { ascending: false })
+          .order('product_id', { ascending: true })
+          .range(from, to),
+      {
+        chunkSize: REVIEW_ANALYSIS_IN_CHUNK_SIZE,
+        stopOnShortPage: true,
+      }
     );
 
     const analyses = (
       analysisRows as unknown as Array<
-        RawReviewAnalysisRow & { analyzed_at?: string | null }
+        RawReviewAnalysisRow & {
+          analyzed_at?: string | null;
+          product_id?: string | null;
+        }
       >
-    ).sort(
-      (a, b) =>
+    ).sort((a, b) => {
+      const timeDiff =
         (Date.parse(b.analyzed_at ?? '') || 0) -
-        (Date.parse(a.analyzed_at ?? '') || 0)
-    );
+        (Date.parse(a.analyzed_at ?? '') || 0);
+      if (timeDiff !== 0) return timeDiff;
+      const aPid = typeof a.product_id === 'string' ? a.product_id : '';
+      const bPid = typeof b.product_id === 'string' ? b.product_id : '';
+      return aPid < bPid ? -1 : aPid > bPid ? 1 : 0;
+    });
 
     if (analyses.length > 0) {
       const typedAnalyses = analyses as unknown as RawReviewAnalysisRow[];
@@ -3952,14 +3972,31 @@ async function fetchAllRowsInChunks<T>(
     data: T[] | null;
     error: { message: string; code?: string } | null;
     count?: number | null;
-  }>
+  }>,
+  options?: {
+    chunkSize?: number;
+    pageSize?: number;
+    logFailure?: boolean;
+    stopOnShortPage?: boolean;
+  }
 ): Promise<T[]> {
+  const parsedChunkSize = safeFiniteNumber(options?.chunkSize);
+  const chunkSize =
+    parsedChunkSize !== null && parsedChunkSize >= 1
+      ? Math.min(IN_FILTER_CHUNK_SIZE, Math.floor(parsedChunkSize))
+      : IN_FILTER_CHUNK_SIZE;
   const rows: T[] = [];
-  for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK_SIZE) {
-    const chunk = ids.slice(i, i + IN_FILTER_CHUNK_SIZE);
+  for (let i = 0; i < ids.length; i += chunkSize) {
+    const chunk = ids.slice(i, i + chunkSize);
     appendAllItems(
       rows,
-      await fetchAllRows(label, (from, to) => buildPage(chunk, from, to))
+      await fetchAllRows(
+        label,
+        (from, to) => buildPage(chunk, from, to),
+        options?.pageSize,
+        options?.logFailure,
+        options?.stopOnShortPage
+      )
     );
   }
   return rows;
@@ -5640,6 +5677,8 @@ export async function getMerchantsList(
 // Ids per in.() filter: a merchant can list hundreds of products, and one
 // in.() with all of them overflows the gateway's request-line limit (#290).
 const IN_FILTER_CHUNK_SIZE = 150;
+// Tighter UUID budget for paginated review_analysis .in() chunks (DOS/Rate#4911).
+const REVIEW_ANALYSIS_IN_CHUNK_SIZE = 100;
 
 // Parallel price-history reads per merchant profile. Each one is a paged
 // offers read plus chunked price_history reads, so a large store listing
