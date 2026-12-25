@@ -509,32 +509,84 @@ export function detectVariantCondition(models: unknown): ProductCondition {
 }
 
 /**
- * Wording of a unit whose warranty is already running (DOS/Rate#4818): "(kích t12)", "kích tháng
- * 12", "kích BH", "đã kích", "đã kích hoạt", "đã active". A negated or hedged phrase ("chưa kích
- * hoạt", "có thể đã kích hoạt"), an offer to activate for the buyer ("hỗ trợ kích BH") and an
- * activated licence or SIM ("đã kích hoạt Windows bản quyền") say nothing of the kind.
+ * Wording of a unit whose warranty is already running (DOS/Rate#4818): "(kích t12)", "kích hoạt
+ * tháng 12", "kích BH", "đã kích", "đã kích hoạt", "đã active". A title hit rejects the listing,
+ * so the rule prefers a miss to a new device dropped: the title must name a phone, tablet, watch
+ * or Apple device, and the clause around the phrase must not negate it ("chưa hề kích BH"),
+ * offer it ("hỗ trợ kích BH", "tặng ... kích hoạt tháng 12") or say it of a licence or a SIM.
  */
-const NOT_ACTIVATED_BEFORE = String.raw`(?<![\p{L}\p{N}])(?<!(?:chưa|không|hỗ\s*trợ|giúp|tự|sẽ|cần|cách|để|được|nếu|khi|có\s*thể)\s+)(?<!(?:nếu|khi|có\s*thể|trường\s*hợp|đổi|trả|hoàn|với)\s+(?:(?:sản\s*phẩm|máy|hàng|thiết\s*bị)\s+)?)`;
-const LICENCE_OR_SIM_AFTER = String.raw`(?!\s*(?:sẵn\s*)?(?:win(?:dows)?|office|bản\s*quyền|key|e?sim|gói|data|tài\s*khoản)(?![\p{L}]))`;
-const ACTIVATED_TITLE = new RegExp(
-  NOT_ACTIVATED_BEFORE +
-    String.raw`(?:k[íi]ch\s*(?:hoạt\s*)?(?:t|tháng\s*)(?:1[0-2]|0?[1-9])(?![\p{L}\p{N}])` +
-    String.raw`|k[íi]ch\s*(?:bh|bảo\s*hành)(?![\p{L}\p{N}])(?!\s*(?:khi|sau|tại|cho)(?![\p{L}]))` +
-    String.raw`|đã\s*(?:được\s*)?(?:kích\s*hoạt|kích(?!\s*(?:hoạt|thước|thích|cỡ|ứng))|active[d]?|activated)(?![\p{L}\p{N}])` +
-    LICENCE_OR_SIM_AFTER +
+const WORD_START = String.raw`(?<![\p{L}\p{N}])`;
+const WORD_END = String.raw`(?![\p{L}\p{N}])`;
+const MONTH = String.raw`(?:t\s*\.?|tháng)\s*(?:1[0-2]|0?[1-9])${WORD_END}`;
+const WARRANTY = String.raw`(?:bh|bảo\s*hành)`;
+const ACTIVATED_PHRASE = new RegExp(
+  WORD_START +
+    '(?:' +
+    [
+      String.raw`(?:k[íi]ch(?:\s*hoạt)?|active)\s*(?:${WARRANTY}\s*)?(?:từ\s*)?${MONTH}`,
+      String.raw`k[íi]ch\s*(?:1[0-2]|0?[1-9])/20\d\d${WORD_END}`,
+      String.raw`k[íi]ch\s*${WARRANTY}${WORD_END}(?!\s*(?:điện\s*tử|online|qua|khi|sau|tại|cho|chính\s*hãng|\d+)${WORD_END})`,
+      String.raw`đã\s*(?:(?:được|bị)\s*)?(?:kích\s*hoạt|actived?|activated)${WORD_END}(?!\s*noise)`,
+      String.raw`đã\s*(?:(?:được|bị)\s*)?kích(?=\s*(?:$|[^\p{L}\p{N}\s]|(?:online|sẵn)${WORD_END}))`,
+    ].join('|') +
     ')',
+  'giu'
+);
+const ACTIVATED_DEVICE = new RegExp(
+  `${WORD_START}(?:điện\\s*thoại|smartphone|máy\\s*tính\\s*bảng|tablet|iphone|ipad|macbook|airpods|apple\\s*watch|galaxy|xiaomi|redmi|poco|oppo|vivo|realme|honor|oneplus|pixel|nokia|tecno|infinix)(?!\\p{L})`,
+  'iu'
+);
+const NOT_ACTIVATED_BEFORE = new RegExp(
+  `${WORD_START}(?:chưa|không|ko|k|chẳng|hỗ\\s*trợ|giúp|tự|sẽ|cần|cách|để|nếu|khi|có\\s*thể|tặng|nhận|mua|ưu\\s*đãi|miễn\\s*phí|hướng\\s*dẫn|đăng\\s*ký|tem|qr|win(?:dows)?|office|bản\\s*quyền|(?<!(?:\\d|dual|hai)\\s*)e?sim)${WORD_END}`,
+  'iu'
+);
+const NOT_ACTIVATED_AFTER = new RegExp(
+  `${WORD_START}(?:win(?:dows)?|office|microsoft|bản\\s*quyền|key|e?sim|gói|data|tài\\s*khoản|cloud|nhận|tặng|ưu\\s*đãi)${WORD_END}`,
   'iu'
 );
 /** Only the full sentence counts in a description: return terms there also say "đã ACTIVE". */
-const ACTIVATED_DESCRIPTION = new RegExp(
-  NOT_ACTIVATED_BEFORE + String.raw`đã\s*được\s*kích\s*hoạt\s*bảo\s*hành(?![\p{L}\p{N}])`,
+const ACTIVATED_SENTENCE = new RegExp(
+  String.raw`${WORD_START}đã\s*được\s*kích\s*hoạt\s*bảo\s*hành${WORD_END}`,
+  'giu'
+);
+const NOT_ACTIVATED_SENTENCE_BEFORE = new RegExp(
+  `${WORD_START}(?:chưa|không|nếu|khi|có\\s*thể|hoặc|trường\\s*hợp|đổi|trả|hoàn|với|cho|những|các|mọi)${WORD_END}`,
   'iu'
 );
-const SIM_TITLE = /^[^\p{L}\p{N}]*(?:thẻ\s*)?e?sim(?![\p{L}\p{N}])/iu;
+const NOT_ACTIVATED_SENTENCE_AFTER = new RegExp(`${WORD_START}(?:không|miễn)${WORD_END}`, 'iu');
+const CLAUSE_BREAK = /[,.;:|()[\]{}/+!\n]|\s-\s/u;
+const CLAUSE_WINDOW = 80;
+
+/** True when `phrase` occurs in a clause that neither `before` nor `after` disarms. */
+function statesActivated(text: string, phrase: RegExp, before: RegExp, after: RegExp): boolean {
+  for (const match of text.matchAll(phrase)) {
+    const end = match.index + match[0].length;
+    const lead = text.slice(Math.max(0, match.index - CLAUSE_WINDOW), match.index);
+    const tail = text.slice(end, end + CLAUSE_WINDOW);
+    const clauseLead = lead.split(CLAUSE_BREAK).at(-1) ?? '';
+    const clauseTail = tail.split(CLAUSE_BREAK)[0] ?? '';
+    // "Chưa qua sử dụng" describes the unit's use, not its warranty.
+    const ownLead = clauseLead.replace(/chưa\s*(?:qua\s*)?sử\s*dụng/giu, ' ');
+    if (!before.test(ownLead) && !after.test(clauseTail)) return true;
+  }
+  return false;
+}
 
 function isActivatedTitle(title: string): boolean {
-  const composed = title.normalize('NFC');
-  return !SIM_TITLE.test(composed) && ACTIVATED_TITLE.test(composed);
+  const text = title.normalize('NFC');
+  return (
+    ACTIVATED_DEVICE.test(text) &&
+    statesActivated(text, ACTIVATED_PHRASE, NOT_ACTIVATED_BEFORE, NOT_ACTIVATED_AFTER)
+  );
+}
+
+function isActivatedDescription(description: string): boolean {
+  return statesActivated(
+    description.normalize('NFC'),
+    ACTIVATED_SENTENCE,
+    NOT_ACTIVATED_SENTENCE_BEFORE,
+    NOT_ACTIVATED_SENTENCE_AFTER
+  );
 }
 
 /**
@@ -585,7 +637,7 @@ export function detectProductCondition(title: string, description?: string): Pro
   if (!explicitlyNewInTitle && cleanDesc) {
     const fromDesc = checkSource(cleanDesc);
     if (fromDesc) return fromDesc;
-    if (ACTIVATED_DESCRIPTION.test(cleanDesc.normalize('NFC'))) return 'like_new_99';
+    if (isActivatedDescription(cleanDesc)) return 'like_new_99';
   }
 
   return 'new';
