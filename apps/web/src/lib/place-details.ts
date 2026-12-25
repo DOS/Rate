@@ -23,9 +23,7 @@ import {
 import { isCanonicalCategorySlug } from './rate-domain-shell';
 import { formatScoreFixed } from './rating-display';
 import {
-  sanitizeProductNotesItemList,
   sanitizeVerifiedReviewJsonLdNodes,
-  type ProductNotesItemList,
   type VerifiedReviewJsonLdNode,
 } from './seo';
 import { trimTrailingChars } from './string-trim';
@@ -1743,8 +1741,6 @@ export function buildOrganizationStructuredData(params: {
   readonly ratingCount?: number | null;
   readonly itemRelations?: ItemRelationsJsonLdInput;
   readonly baseUrl?: string | null;
-  readonly positiveNotes?: ProductNotesItemList | null;
-  readonly negativeNotes?: ProductNotesItemList | null;
   readonly review?: readonly VerifiedReviewJsonLdNode[] | null;
 }): Record<string, unknown> {
   if (!isPlainOrDelegatedRecord(params)) return {};
@@ -1780,12 +1776,8 @@ export function buildOrganizationStructuredData(params: {
     ownOptionalFiniteNumber(params, 'ratingValue'),
     ownOptionalFiniteNumber(params, 'ratingCount')
   );
-  const positiveNotes = sanitizeProductNotesItemList(
-    safeGetOwn(params, 'positiveNotes')
-  );
-  const negativeNotes = sanitizeProductNotesItemList(
-    safeGetOwn(params, 'negativeNotes')
-  );
+  // Schema.org restricts positiveNotes/negativeNotes to Product, ProductGroup,
+  // Review, and Recommendation; never emit them top-level on Organization/BankOrCreditUnion (#4939).
   const verifiedReviews = sanitizeVerifiedReviewJsonLdNodes(
     safeGetOwn(params, 'review'),
     3
@@ -1821,8 +1813,6 @@ export function buildOrganizationStructuredData(params: {
     ...(safePhone ? { telephone: safePhone.display } : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
-    ...(positiveNotes ? { positiveNotes } : {}),
-    ...(negativeNotes ? { negativeNotes } : {}),
     ...(verifiedReviews.length > 0 ? { review: verifiedReviews } : {}),
     ...relationLinks,
   };
@@ -1842,8 +1832,6 @@ export function buildPlaceStructuredData(params: {
   readonly ratingCount?: number | null;
   readonly itemRelations?: ItemRelationsJsonLdInput;
   readonly baseUrl?: string | null;
-  readonly positiveNotes?: ProductNotesItemList | null;
-  readonly negativeNotes?: ProductNotesItemList | null;
   readonly review?: readonly VerifiedReviewJsonLdNode[] | null;
 }): Record<string, unknown> {
   if (!isPlainOrDelegatedRecord(params)) return {};
@@ -1932,12 +1920,8 @@ export function buildPlaceStructuredData(params: {
     ownOptionalFiniteNumber(params, 'ratingValue'),
     ownOptionalFiniteNumber(params, 'ratingCount')
   );
-  const positiveNotes = sanitizeProductNotesItemList(
-    safeGetOwn(params, 'positiveNotes')
-  );
-  const negativeNotes = sanitizeProductNotesItemList(
-    safeGetOwn(params, 'negativeNotes')
-  );
+  // Schema.org restricts positiveNotes/negativeNotes to Product, ProductGroup,
+  // Review, and Recommendation; never emit them top-level on Place/LocalBusiness (#4939).
   const verifiedReviews = sanitizeVerifiedReviewJsonLdNodes(
     safeGetOwn(params, 'review'),
     3
@@ -2005,8 +1989,6 @@ export function buildPlaceStructuredData(params: {
     ...(amenityFeature.length > 0 ? { amenityFeature } : {}),
     ...(safeWebsite ? { sameAs: safeWebsite } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
-    ...(positiveNotes ? { positiveNotes } : {}),
-    ...(negativeNotes ? { negativeNotes } : {}),
     ...(verifiedReviews.length > 0 ? { review: verifiedReviews } : {}),
     ...relationLinks,
   };

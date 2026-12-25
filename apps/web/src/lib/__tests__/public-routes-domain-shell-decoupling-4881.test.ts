@@ -375,13 +375,42 @@ describe('DOS/Rate#4881: ProductImage & CompareTrayBar decoupling from rate-doma
   });
 
   it('keeps CompareTrayBar.tsx statically decoupled from compare-tray.ts and rate-domain-shell.ts across all 9 public routes', () => {
+    const hasItemsInfo = parseModuleEdges(
+      'components/compare/compare-tray-has-items.ts'
+    );
+    assert.deepEqual(
+      [...hasItemsInfo.staticSpecifiers].sort(),
+      ['@/lib/client-guards'],
+      'compare-tray-has-items.ts must only import zero-domain @/lib/client-guards'
+    );
+    for (const forbidden of [
+      'lib/master-category-slug.ts',
+      'lib/rate-domain-shell.ts',
+      'lib/merchant-pricing-risk.ts',
+      'lib/rate-domain-core.ts',
+      'lib/rate-domain.ts',
+    ] as const) {
+      assert.deepEqual(
+        findStaticPaths(
+          'components/compare/CompareTraySkipLink.tsx',
+          forbidden
+        ),
+        [],
+        `CompareTraySkipLink.tsx must have zero transitive reachability to ${forbidden}`
+      );
+    }
+
     const presenceInfo = parseModuleEdges(
       'components/compare/compare-tray-presence.ts'
     );
     assert.deepEqual(
       [...presenceInfo.staticSpecifiers].sort(),
-      ['@/lib/client-guards', '@/lib/master-category-slug'],
-      'compare-tray-presence.ts must only import zero-domain @/lib/client-guards and @/lib/master-category-slug'
+      [
+        './compare-tray-has-items',
+        '@/lib/client-guards',
+        '@/lib/master-category-slug',
+      ],
+      'compare-tray-presence.ts must only import zero-domain ./compare-tray-has-items, @/lib/client-guards, and @/lib/master-category-slug'
     );
     for (const forbidden of [
       'lib/rate-domain-shell.ts',
@@ -790,6 +819,7 @@ describe('DOS/Rate#4881: ProductImage & CompareTrayBar decoupling from rate-doma
       'lib/logo-image-url.ts',
       'lib/product-gallery.ts',
       'components/elementary/ProductImage.tsx',
+      'components/compare/compare-tray-has-items.ts',
       'components/compare/compare-tray-presence.ts',
       'components/compare/CompareTrayBar.tsx',
       'lib/__tests__/public-routes-domain-shell-decoupling-4881.test.ts',

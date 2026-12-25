@@ -42,7 +42,13 @@ const TARGET_FILES = [
   },
   {
     rel: 'components/places/PlacePhotoInteractivePanel.tsx',
-    expectedShellSymbols: ['REVIEW_IMAGES_MAX'],
+    expectedShellSymbols: [] as readonly string[],
+    expectedLeafImports: [
+      {
+        specifier: '@/lib/review-constants',
+        symbols: ['REVIEW_IMAGES_MAX'],
+      },
+    ],
     expectedRadarClientSymbols: [],
   },
   {
@@ -306,18 +312,47 @@ describe('Catalog toolbar, place photos & reverse links rate-domain-shell migrat
       const shellImports = runtimeImports.filter(
         (imp) => imp.specifier === SHELL_SPECIFIER
       );
-      assert.ok(
-        shellImports.length > 0,
-        `${target.rel} must import its lightweight domain helpers from ${SHELL_SPECIFIER}`
-      );
-      const shellNames = new Set(
-        shellImports.flatMap((imp) => imp.importedNames)
-      );
-      for (const sym of target.expectedShellSymbols) {
+      if (target.expectedShellSymbols.length > 0) {
         assert.ok(
-          shellNames.has(sym),
-          `${target.rel} must import ${sym} from ${SHELL_SPECIFIER}`
+          shellImports.length > 0,
+          `${target.rel} must import its lightweight domain helpers from ${SHELL_SPECIFIER}`
         );
+        const shellNames = new Set(
+          shellImports.flatMap((imp) => imp.importedNames)
+        );
+        for (const sym of target.expectedShellSymbols) {
+          assert.ok(
+            shellNames.has(sym),
+            `${target.rel} must import ${sym} from ${SHELL_SPECIFIER}`
+          );
+        }
+      } else {
+        assert.deepEqual(
+          shellImports,
+          [],
+          `${target.rel} must not import from ${SHELL_SPECIFIER}`
+        );
+      }
+
+      if ('expectedLeafImports' in target) {
+        for (const leaf of target.expectedLeafImports) {
+          const leafImports = runtimeImports.filter(
+            (imp) => imp.specifier === leaf.specifier
+          );
+          assert.ok(
+            leafImports.length > 0,
+            `${target.rel} must import its zero-domain leaf helpers from ${leaf.specifier}`
+          );
+          const leafNames = new Set(
+            leafImports.flatMap((imp) => imp.importedNames)
+          );
+          for (const sym of leaf.symbols) {
+            assert.ok(
+              leafNames.has(sym),
+              `${target.rel} must import ${sym} from ${leaf.specifier}`
+            );
+          }
+        }
       }
 
       if (target.expectedRadarClientSymbols.length > 0) {

@@ -28,7 +28,7 @@ import {
   formatNumber,
   formatPercent,
 } from '@/lib/locale-format';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import { buildShoppingIntentSummary } from '@/lib/shopping-intent-summary';
 import type {
   SavedShoppingIntent,

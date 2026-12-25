@@ -32,22 +32,27 @@ const testFilePath = fileURLToPath(import.meta.url);
 const TARGET_FILES = [
   {
     rel: 'components/contact/CommunityQuarantineSubmitForm.tsx',
-    expectedShellSymbols: ['MAX_VALID_VND_PRICE'],
+    expectedSpecifier: '@/lib/category-entity-slugs',
+    expectedSymbols: ['MAX_VALID_VND_PRICE'],
+    banShellImport: true,
   },
   {
     rel: 'components/leaderboard/ProductValueCalculator.tsx',
-    expectedShellSymbols: ['MAX_VALID_VND_PRICE'],
+    expectedSpecifier: '@/lib/category-entity-slugs',
+    expectedSymbols: ['MAX_VALID_VND_PRICE'],
+    banShellImport: true,
   },
   {
     rel: 'components/leaderboard/ProductShareAuditButton.tsx',
-    expectedShellSymbols: [
-      'ALL_CANONICAL_CATEGORY_SLUGS',
-      'MAX_VALID_VND_PRICE',
-    ],
+    expectedSpecifier: '@/lib/rate-domain-shell',
+    expectedSymbols: ['ALL_CANONICAL_CATEGORY_SLUGS', 'MAX_VALID_VND_PRICE'],
+    banShellImport: false,
   },
   {
     rel: 'components/product/item/ItemLazySizePanel.tsx',
-    expectedShellSymbols: ['resolveListingPriceCurrency'],
+    expectedSpecifier: '@/lib/listing-price-currency',
+    expectedSymbols: ['resolveListingPriceCurrency'],
+    banShellImport: true,
   },
 ] as const;
 
@@ -271,20 +276,31 @@ describe('Contact form & remaining PDV chunks rate-domain-shell migration (DOS/R
         `${target.rel} must not have runtime imports from rate-domain / rate-domain-core / rate-api / shared-data/rules`
       );
 
-      const shellImports = runtimeImports.filter(
-        (imp) => imp.specifier === SHELL_SPECIFIER
+      if (target.banShellImport) {
+        const shellImports = runtimeImports.filter(
+          (imp) => imp.specifier === SHELL_SPECIFIER
+        );
+        assert.deepEqual(
+          shellImports,
+          [],
+          `${target.rel} must not import from ${SHELL_SPECIFIER}`
+        );
+      }
+
+      const expectedImports = runtimeImports.filter(
+        (imp) => imp.specifier === target.expectedSpecifier
       );
       assert.ok(
-        shellImports.length > 0,
-        `${target.rel} must import its lightweight domain helpers from ${SHELL_SPECIFIER}`
+        expectedImports.length > 0,
+        `${target.rel} must import its lightweight domain helpers from ${target.expectedSpecifier}`
       );
-      const shellNames = new Set(
-        shellImports.flatMap((imp) => imp.importedNames)
+      const importedNames = new Set(
+        expectedImports.flatMap((imp) => imp.importedNames)
       );
-      for (const sym of target.expectedShellSymbols) {
+      for (const sym of target.expectedSymbols) {
         assert.ok(
-          shellNames.has(sym),
-          `${target.rel} must import ${sym} from ${SHELL_SPECIFIER}`
+          importedNames.has(sym),
+          `${target.rel} must import ${sym} from ${target.expectedSpecifier}`
         );
       }
 

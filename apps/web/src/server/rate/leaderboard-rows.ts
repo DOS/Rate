@@ -7,6 +7,7 @@ import {
   getRateClient,
 } from '@/server/rate';
 import { RateDataUnavailableError } from '@/lib/rate-api';
+import { createLogger } from '@/lib/logger';
 import {
   isMissingSchemaTableError,
   isRateDataUnavailableError,
@@ -753,14 +754,17 @@ type ViewCountsRpcClient = {
   rpc?: (
     fn: string,
     args: Record<string, unknown>
-  ) => PromiseLike<{ data?: unknown; error?: unknown }>;
+  ) => PromiseLike<{ data?: unknown; error?: unknown; status?: unknown }>;
 };
+
+const log = createLogger('server.rate.leaderboard-rows');
 
 const MISSING_VIEW_COUNTS_RPC_CODES = new Set([
   '42883',
   'PGRST202',
   'PGRST205',
   '42P01',
+  '42501',
   '404',
 ]);
 
@@ -782,6 +786,13 @@ function readSafeErrorOwnProp(error: unknown, key: string): unknown {
   }
 }
 
+function isPermissionDeniedErrorCode(error: unknown): boolean {
+  const rawCode = readSafeErrorOwnProp(error, 'code');
+  return (
+    typeof rawCode === 'string' && rawCode.trim().toUpperCase() === '42501'
+  );
+}
+
 function readSafeErrorMessage(error: unknown): string {
   if (typeof error === 'string') return error;
   try {
@@ -796,7 +807,10 @@ function readSafeErrorMessage(error: unknown): string {
   return '';
 }
 
-function isMissingViewCountsRpcError(error: unknown): boolean {
+function isMissingViewCountsRpcError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
   try {
     if (error instanceof MissingCategoryViewCountsRpcError) return true;
   } catch {
@@ -819,13 +833,20 @@ function isMissingViewCountsRpcError(error: unknown): boolean {
   if (code) {
     return MISSING_VIEW_COUNTS_RPC_CODES.has(code);
   }
+  const rawStatus = readSafeErrorOwnProp(error, 'status');
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus) && rawStatus > 0
+      ? rawStatus
+      : typeof responseStatus === 'number' &&
+          Number.isFinite(responseStatus) &&
+          responseStatus > 0
+        ? responseStatus
+        : 0;
+  if (status === 404) return true;
+  if (status >= 500) return false;
   if (isMissingSchemaTableError(error)) {
     return true;
   }
-  const rawStatus = readSafeErrorOwnProp(error, 'status');
-  const status = typeof rawStatus === 'number' ? rawStatus : 0;
-  if (status === 404) return true;
-  if (status >= 500) return false;
   const message = readSafeErrorMessage(error).toLowerCase();
   return (
     message.includes('could not find the function') ||
@@ -851,7 +872,17 @@ async function fetchLeaderboardCategoryViewCountsStrict(
   if (rpcError) {
     const errMsg =
       readSafeErrorMessage(rpcError) || 'get_most_viewed_categories rpc failed';
-    if (isMissingViewCountsRpcError(rpcError)) {
+    const envelopeStatus = readSafeErrorOwnProp(result, 'status');
+    if (isMissingViewCountsRpcError(rpcError, envelopeStatus)) {
+      if (isPermissionDeniedErrorCode(rpcError)) {
+        log.warn(
+          'leaderboard category view counts RPC permission denied (42501)',
+          {
+            days,
+            limit,
+          }
+        );
+      }
       throw new MissingCategoryViewCountsRpcError(errMsg);
     }
     throw new RateDataUnavailableError('leaderboard category view counts', {
@@ -925,8 +956,9 @@ export interface LeaderboardCategoryViewCountsResult {
 /**
  * Status-bearing companion to `getLeaderboardCategoryViewCounts` that
  * distinguishes pre-rollout missing RPC/schema (`42883`, `PGRST202`,
- * `PGRST205`, `42P01` -> `degraded: false`) from transient runtime DB/RPC
- * outages (`degraded: true`) without poisoning Data Cache (DOS/Rate#4925).
+ * `PGRST205`, `42P01`, `42501` -> `degraded: false`) from transient runtime
+ * DB/RPC outages (`degraded: true`) without poisoning Data Cache
+ * (DOS/Rate#4925, #4936).
  */
 export async function getLeaderboardCategoryViewCountsWithStatus(options?: {
   readonly days?: number;
@@ -962,6 +994,15 @@ export async function getLeaderboardCategoryViewCountsWithStatus(options?: {
     };
   } catch (err) {
     if (isMissingViewCountsRpcError(err)) {
+      if (isPermissionDeniedErrorCode(err)) {
+        log.warn(
+          'leaderboard category view counts RPC permission denied (42501)',
+          {
+            days,
+            limit,
+          }
+        );
+      }
       return {
         counts: {},
         degraded: false,

@@ -3253,7 +3253,15 @@ async function runTests() {
     );
     assert.equal(
       normalizeAllowedApiBaseUrl('https://www.rate.vn/'),
-      'https://www.rate.vn'
+      DEFAULT_API_BASE_URL
+    );
+    assert.equal(
+      normalizeAllowedApiBaseUrl('https://www.rate.vn'),
+      DEFAULT_API_BASE_URL
+    );
+    assert.equal(
+      normalizeAllowedApiBaseUrl('https://WWW.RATE.VN///'),
+      DEFAULT_API_BASE_URL
     );
 
     const badSig = sanitizeExtensionProductSignal({

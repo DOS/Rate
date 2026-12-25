@@ -101,6 +101,7 @@ import {
   parseMerchantDirectoryUrlState,
   syncMerchantDirectoryHistory,
 } from '@/lib/merchant-directory-url';
+import { RateDataUnavailableError } from '@/lib/rate-api';
 import type { MerchantSummary } from '@/lib/rate-domain';
 import {
   getHostingProviderItemIdsByType,
@@ -236,7 +237,7 @@ describe('chain-branches guards', () => {
     watch.assertNoHoleScan();
   });
 
-  it('handles malformed DB responses and missing-schema errors safely', async () => {
+  it('fails closed on malformed non-record DB response envelopes (#4937)', async () => {
     const nullResponseClient: ChainBranchesClient = {
       rpc: async () => null as unknown as { data: unknown; error: null },
       from: () => {
@@ -265,43 +266,49 @@ describe('chain-branches guards', () => {
       },
     };
 
-    assert.deepEqual(
-      await getChainBranches(VALID_UUID_A, undefined, {
-        client: nullResponseClient,
-      }),
-      EMPTY_CHAIN_BRANCHES_PAYLOAD
+    await assert.rejects(
+      () =>
+        getChainBranches(VALID_UUID_A, undefined, {
+          client: nullResponseClient,
+        }),
+      RateDataUnavailableError
     );
-    assert.deepEqual(
-      await getPlaceLocationFacets('cafes', 'hcm', {
-        client: nullResponseClient,
-      }),
-      EMPTY_PLACE_LOCATION_FACETS
+    await assert.rejects(
+      () =>
+        getPlaceLocationFacets('cafes', 'hcm', {
+          client: nullResponseClient,
+        }),
+      RateDataUnavailableError
     );
-    assert.deepEqual(
-      await getPlaceItemIdsByLocation('cafes', 'hcm', 'quan-1', {
-        client: nullResponseClient,
-      }),
-      []
+    await assert.rejects(
+      () =>
+        getPlaceItemIdsByLocation('cafes', 'hcm', 'quan-1', {
+          client: nullResponseClient,
+        }),
+      RateDataUnavailableError
     );
-    assert.deepEqual(
-      await getChainSectorFacets({ client: nullResponseClient }),
-      []
+    await assert.rejects(
+      () => getChainSectorFacets({ client: nullResponseClient }),
+      RateDataUnavailableError
     );
-    assert.deepEqual(
-      await getChainItemIdsBySector('cafes', { client: nullResponseClient }),
-      []
+    await assert.rejects(
+      () => getChainItemIdsBySector('cafes', { client: nullResponseClient }),
+      RateDataUnavailableError
     );
-    assert.equal(
-      await resolvePublishedChainItemBySlug('highlands', {
-        client: nullResponseClient,
-      }),
-      null
+    await assert.rejects(
+      () =>
+        resolvePublishedChainItemBySlug('highlands', {
+          client: nullResponseClient,
+        }),
+      RateDataUnavailableError
     );
-    const counts = await getChainBranchCountsBatch(['highlands'], {
-      client: nullResponseClient,
-    });
-    assert.equal(Object.getPrototypeOf(counts), null);
-    assert.deepEqual(Object.keys(counts), []);
+    await assert.rejects(
+      () =>
+        getChainBranchCountsBatch(['highlands'], {
+          client: nullResponseClient,
+        }),
+      RateDataUnavailableError
+    );
   });
 });
 

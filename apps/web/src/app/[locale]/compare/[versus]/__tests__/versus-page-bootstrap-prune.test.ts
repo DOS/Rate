@@ -734,10 +734,20 @@ async function main() {
     /from\s+['"]@\/lib\/rate-domain-shell['"];/,
     'VersusMatchupSwitcher.tsx must import shell helpers from @/lib/rate-domain-shell'
   );
-  assert.match(
+  assert.doesNotMatch(
     scoreboardSrc,
     /from\s+['"]@\/lib\/rate-domain-shell['"];/,
-    'VersusInteractiveScoreboard.tsx must import shell helpers from @/lib/rate-domain-shell'
+    'VersusInteractiveScoreboard.tsx must not directly import @/lib/rate-domain-shell'
+  );
+  assert.match(
+    scoreboardSrc,
+    /from\s+['"]@\/lib\/category-entity-slugs['"];/,
+    'VersusInteractiveScoreboard.tsx must import MAX_VALID_VND_PRICE from @/lib/category-entity-slugs'
+  );
+  assert.match(
+    scoreboardSrc,
+    /from\s+['"]@\/lib\/listing-price-currency['"];/,
+    'VersusInteractiveScoreboard.tsx must import resolveListingPriceCurrency from @/lib/listing-price-currency'
   );
   assert.match(
     scoreboardSrc,

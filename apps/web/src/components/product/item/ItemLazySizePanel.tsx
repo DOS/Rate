@@ -31,7 +31,7 @@ import {
   formatNumber,
   hasListingUnitSuffix,
 } from '@/lib/locale-format';
-import { resolveListingPriceCurrency } from '@/lib/rate-domain-shell';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
 import { toFormatLocale } from '@/lib/locale-format';
 import type { SupportedRateLocale } from '@/lib/rate-i18n';
 import {

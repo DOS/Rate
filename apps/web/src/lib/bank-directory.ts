@@ -6,11 +6,7 @@ import {
   type BankTypeFacet,
 } from '@repo/shared-data/rules';
 import { sanitizeBankType } from './bank-type-format';
-import {
-  isItemRelationsMissingSchemaError,
-  sanitizeRelationSlug,
-  sanitizeRelationUuid,
-} from './item-relations';
+import { sanitizeRelationSlug, sanitizeRelationUuid } from './item-relations';
 import { createLogger } from './logger';
 import { getRateClient, RateDataUnavailableError } from './rate-api';
 import {
@@ -46,8 +42,16 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const MISSING_BANK_RPC_OR_SCHEMA_CODES: ReadonlySet<string> = new Set([
+  '42883',
+  '42P01',
+  'PGRST200',
+  'PGRST202',
+  'PGRST204',
+  'PGRST205',
+]);
 const MISSING_SCHEMA_MESSAGE_RE =
-  /could not find the function|schema cache|does not exist/i;
+  /could not find the (?:function|table)|(?:function|relation|table)\b[^\n]*\bdoes not exist/i;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -60,6 +64,7 @@ export interface BankDirectoryQuery {
   then: PromiseLike<{
     data: unknown[] | null;
     error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>['then'];
 }
 
@@ -70,6 +75,7 @@ export interface BankDirectoryClient {
   ) => Promise<{
     data: unknown;
     error: { message: string; code?: string; status?: number } | null;
+    status?: number | null;
   }>;
   from: (table: string) => BankDirectoryQuery;
 }
@@ -221,19 +227,38 @@ function emptyNullProtoRecord(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
 
-function readDbResponse(raw: unknown): {
+function readDbResponse(
+  raw: unknown,
+  errorSubject: string
+): {
   data: unknown;
   error: unknown;
+  status: number | undefined;
   hasError: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false };
+    log.error('malformed database response envelope', {
+      subject: errorSubject,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Malformed database response envelope',
+    });
   }
   const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const rawStatus = ownProp(raw, 'status');
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : undefined;
+  const hasError = Boolean(rawError) || (status !== undefined && status >= 500);
   return {
     data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
+    error: rawError
+      ? rawError
+      : status !== undefined && status >= 500
+        ? { status, message: `HTTP ${status}` }
+        : null,
+    status,
     hasError,
   };
 }
@@ -296,15 +321,59 @@ function readErrorDetails(error: unknown): {
   return { code: undefined, message: undefined, status: undefined };
 }
 
-function isMissingBankRpcOrSchemaError(error: unknown): boolean {
-  if (isPlainRecord(error) && isItemRelationsMissingSchemaError(error)) {
-    return true;
+function isSafeErrorInstance(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+function resolveEffectiveStatus(
+  errorStatus: unknown,
+  responseStatus: unknown
+): number {
+  const errNum =
+    typeof errorStatus === 'number' && Number.isFinite(errorStatus)
+      ? errorStatus
+      : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500) return errNum;
+  if (resNum >= 500) return resNum;
+  return errNum > 0 ? errNum : resNum;
+}
+
+function isMissingBankRpcOrSchemaError(
+  error: unknown,
+  responseStatus?: unknown,
+  options?: { readonly allowPermissionDenied?: boolean }
+): boolean {
+  if (
+    !isPlainRecord(error) &&
+    !isSafeErrorInstance(error) &&
+    typeof error !== 'string'
+  ) {
+    return false;
   }
   const { code, message, status } = readErrorDetails(error);
-  if (typeof code === 'string' && isItemRelationsMissingSchemaError({ code })) {
+  const effectiveStatus = resolveEffectiveStatus(status, responseStatus);
+  if (effectiveStatus >= 500) {
+    return false;
+  }
+  const normalizedCode =
+    typeof code === 'string' ? code.trim().toUpperCase() : '';
+  if (normalizedCode.length > 0) {
+    if (options?.allowPermissionDenied && normalizedCode === '42501') {
+      return true;
+    }
+    return MISSING_BANK_RPC_OR_SCHEMA_CODES.has(normalizedCode);
+  }
+  if (effectiveStatus === 404) {
     return true;
   }
-  if (status === 404) return true;
   if (typeof message === 'string' && MISSING_SCHEMA_MESSAGE_RE.test(message)) {
     return true;
   }
@@ -315,15 +384,28 @@ function throwOrIgnoreMissingSchema(
   error: unknown,
   logMessage: string,
   errorSubject: string,
-  extraContext?: Record<string, unknown>
+  extraContext?: Record<string, unknown>,
+  responseStatus?: number,
+  options?: { readonly allowPermissionDenied?: boolean }
 ): void {
-  if (isMissingBankRpcOrSchemaError(error)) {
+  const { code, message, status } = readErrorDetails(error);
+  const effectiveStatus = resolveEffectiveStatus(status, responseStatus);
+  if (isMissingBankRpcOrSchemaError(error, responseStatus, options)) {
+    const normalizedCode =
+      typeof code === 'string' ? code.trim().toUpperCase() : '';
+    if (normalizedCode === '42501') {
+      log.warn(`${logMessage} (permission denied 42501)`, {
+        ...extraContext,
+        code: normalizedCode,
+        ...(effectiveStatus > 0 ? { status: effectiveStatus } : {}),
+      });
+    }
     return;
   }
-  const { code, message } = readErrorDetails(error);
   log.error(logMessage, {
     ...extraContext,
     code,
+    ...(effectiveStatus > 0 ? { status: effectiveStatus } : {}),
     message,
   });
   throw new RateDataUnavailableError(
@@ -420,15 +502,19 @@ function normalizeUuidList(raw: unknown): string[] {
 export async function getBankTypeFacets(deps?: {
   readonly client?: BankDirectoryClient;
 }): Promise<BankTypeFacet[]> {
-  const { data, error, hasError } = readDbResponse(
-    await resolveClient(deps).rpc('get_bank_type_facets', {})
+  const { data, error, status, hasError } = readDbResponse(
+    await resolveClient(deps).rpc('get_bank_type_facets', {}),
+    'bank type facets'
   );
 
   if (hasError) {
     throwOrIgnoreMissingSchema(
       error,
       'get_bank_type_facets RPC failed',
-      'bank type facets'
+      'bank type facets',
+      undefined,
+      status,
+      { allowPermissionDenied: true }
     );
     return [];
   }
@@ -447,10 +533,11 @@ export async function getBankItemIdsByType(
   const cleanType = sanitizeBankType(bankType);
   if (!cleanType) return [];
 
-  const { data, error, hasError } = readDbResponse(
+  const { data, error, status, hasError } = readDbResponse(
     await resolveClient(deps).rpc('get_bank_item_ids_by_type', {
       p_bank_type: cleanType,
-    })
+    }),
+    'bank type filter'
   );
 
   if (hasError) {
@@ -458,7 +545,9 @@ export async function getBankItemIdsByType(
       error,
       'get_bank_item_ids_by_type RPC failed',
       'bank type filter',
-      { bankType: cleanType }
+      { bankType: cleanType },
+      status,
+      { allowPermissionDenied: true }
     );
     return [];
   }
@@ -507,19 +596,23 @@ export async function getBankProductCountsBatch(
   const {
     data: catRows,
     error: catError,
+    status: catStatus,
     hasError: hasCatError,
   } = readDbResponse(
     await db
       .from('categories')
       .select('id, slug')
-      .in('slug', ['banks', ...BANK_PRODUCT_SOURCE_CATEGORIES])
+      .in('slug', ['banks', ...BANK_PRODUCT_SOURCE_CATEGORIES]),
+    'bank product counts'
   );
 
   if (hasCatError) {
     throwOrIgnoreMissingSchema(
       catError,
       'bank product count category lookup failed',
-      'bank product counts'
+      'bank product counts',
+      undefined,
+      catStatus
     );
     return emptyNullProtoRecord();
   }
@@ -551,20 +644,23 @@ export async function getBankProductCountsBatch(
   const itemIdToSlug = new Map<string, string>();
   for (let i = 0; i < cleanSlugs.length; i += BANK_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + BANK_COUNT_CHUNK_SIZE);
-    const { data, error, hasError } = readDbResponse(
+    const { data, error, status, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, slug')
         .eq('status', 'published')
         .eq('category_id', banksCategoryId)
-        .in('slug', chunk)
+        .in('slug', chunk),
+      'bank product counts'
     );
 
     if (hasError) {
       throwOrIgnoreMissingSchema(
         error,
         'bank product count target items lookup failed',
-        'bank product counts'
+        'bank product counts',
+        undefined,
+        status
       );
       return emptyNullProtoRecord();
     }
@@ -594,7 +690,7 @@ export async function getBankProductCountsBatch(
     for (let page = 0; page < BANK_REL_MAX_PAGES; page++) {
       const from = page * BANK_REL_PAGE_SIZE;
       const to = from + BANK_REL_PAGE_SIZE - 1;
-      const { data, error, hasError } = readDbResponse(
+      const { data, error, status, hasError } = readDbResponse(
         await db
           .from('item_relations')
           .select('target_item_id, source_item_id')
@@ -603,14 +699,18 @@ export async function getBankProductCountsBatch(
           .in('target_item_id', chunk)
           .order('target_item_id', { ascending: true })
           .order('source_item_id', { ascending: true })
-          .range(from, to)
+          .range(from, to),
+        'bank product counts'
       );
 
       if (hasError) {
         throwOrIgnoreMissingSchema(
           error,
           'bank product count relations lookup failed',
-          'bank product counts'
+          'bank product counts',
+          undefined,
+          status,
+          { allowPermissionDenied: true }
         );
         return emptyNullProtoRecord();
       }
@@ -652,20 +752,23 @@ export async function getBankProductCountsBatch(
   }
   for (let i = 0; i < candidateSources.length; i += BANK_SOURCE_CHUNK_SIZE) {
     const sourceChunk = candidateSources.slice(i, i + BANK_SOURCE_CHUNK_SIZE);
-    const { data, error, hasError } = readDbResponse(
+    const { data, error, status, hasError } = readDbResponse(
       await db
         .from('items')
         .select('id, category_id')
         .eq('status', 'published')
         .in('category_id', allowedCategoryIdList)
-        .in('id', sourceChunk)
+        .in('id', sourceChunk),
+      'bank product counts'
     );
 
     if (hasError) {
       throwOrIgnoreMissingSchema(
         error,
         'bank product source verification failed',
-        'bank product counts'
+        'bank product counts',
+        undefined,
+        status
       );
       return emptyNullProtoRecord();
     }

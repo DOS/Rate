@@ -237,24 +237,26 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
         []
       );
 
-      // Non-plain RPC response wrapper (excluding revoked Proxy, which JS Promise resolution rejects on .then lookup)
+      // Non-plain RPC response wrapper fails closed with RateDataUnavailableError (#4937)
+      // (excluding revoked Proxy, which JS Promise resolution rejects on .then lookup)
       if (bad !== revObj.proxy) {
         const badRespClient = createStubClient({
           rpc: async () => bad as unknown as { data: unknown; error: null },
         });
-        assert.deepEqual(
-          await getHostingProviderTypeFacets({ client: badRespClient }),
-          []
+        await assert.rejects(
+          () => getHostingProviderTypeFacets({ client: badRespClient }),
+          RateDataUnavailableError
         );
-        assert.deepEqual(
-          await getTelecomProviderTypeFacets({ client: badRespClient }),
-          []
+        await assert.rejects(
+          () => getTelecomProviderTypeFacets({ client: badRespClient }),
+          RateDataUnavailableError
         );
-        assert.deepEqual(
-          await getTelecomProviderItemIdsByType('full_service_carrier', {
-            client: badRespClient,
-          }),
-          []
+        await assert.rejects(
+          () =>
+            getTelecomProviderItemIdsByType('full_service_carrier', {
+              client: badRespClient,
+            }),
+          RateDataUnavailableError
         );
       }
     }

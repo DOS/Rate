@@ -6,29 +6,56 @@ import {
   type CanonicalCategorySlug,
 } from '@/lib/master-category-slug';
 import {
+  ARRAY_INDEX_RE,
+  CONTROL_CHARS_RE,
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
-  safeIsArray,
   sanitizeLoneSurrogates,
-  sliceUtf16Safe,
 } from '@/lib/client-guards';
+import {
+  COMPARE_TRAY_EVENT_NAME,
+  COMPARE_TRAY_STORAGE_KEY,
+  MAX_COMPARE_TRAY_INSPECTED_ITEMS,
+  MAX_COMPARE_TRAY_ITEMS,
+  MAX_COMPARE_TRAY_JSON_DEPTH,
+  MAX_COMPARE_TRAY_STORAGE_BYTES,
+  hasCompareTrayItems,
+  parseCompareTrayHasItems,
+  parseSafeCompareTrayJsonArray,
+  readTrayOwnProp,
+  registerCompareTrayCacheInvalidator,
+  sanitizeTrayPresenceName,
+  sanitizeTrayPresenceSlug,
+  subscribeCompareTrayHasItems,
+  subscribeCompareTrayPresence,
+} from './compare-tray-has-items';
 
 /**
  * Lightweight, zero-domain-import Compare Tray presence reader and subscriber
- * (DOS/Rate#4869, DOS/Rate#4894).
+ * (DOS/Rate#4869, DOS/Rate#4894, DOS/Rate#4935).
  *
  * Kept strictly free of `@/lib/rate-domain-shell`, `@/lib/locale-format`, and
- * `@/lib/merchant-pricing-risk` so `CompareTraySkipLink`, `CompareTrayBar`,
- * and `CompareQuickToggle` never pull catalog domain bundles onto idle routes.
+ * `@/lib/merchant-pricing-risk` so `CompareTrayBar` and `CompareQuickToggle`
+ * never pull catalog domain bundles onto idle routes. Pure boolean presence
+ * helpers (`hasCompareTrayItems`, `subscribeCompareTrayHasItems`) live in
+ * `./compare-tray-has-items` so `CompareTraySkipLink` stays completely free of
+ * `master-category-slug.ts`.
  */
 
-export const COMPARE_TRAY_STORAGE_KEY = 'rate_compare_tray_v1';
-export const COMPARE_TRAY_EVENT_NAME = 'rate:compare-tray-change';
-
-export const MAX_COMPARE_TRAY_ITEMS = 4;
-export const MAX_COMPARE_TRAY_STORAGE_BYTES = 65_536;
-export const MAX_COMPARE_TRAY_JSON_DEPTH = 32;
-export const MAX_COMPARE_TRAY_INSPECTED_ITEMS = 500;
+export {
+  COMPARE_TRAY_EVENT_NAME,
+  COMPARE_TRAY_STORAGE_KEY,
+  MAX_COMPARE_TRAY_INSPECTED_ITEMS,
+  MAX_COMPARE_TRAY_ITEMS,
+  MAX_COMPARE_TRAY_JSON_DEPTH,
+  MAX_COMPARE_TRAY_STORAGE_BYTES,
+  hasCompareTrayItems,
+  parseCompareTrayHasItems,
+  sanitizeTrayPresenceName,
+  sanitizeTrayPresenceSlug,
+  subscribeCompareTrayHasItems,
+  subscribeCompareTrayPresence,
+};
 
 export const CANONICAL_TRAY_CATEGORIES: ReadonlySet<CanonicalCategorySlug> =
   new Set<CanonicalCategorySlug>(ALL_CANONICAL_CATEGORY_SLUGS);
@@ -47,14 +74,7 @@ export interface CompareTrayPresenceEntry {
   readonly name: string;
 }
 
-const MAX_RAW_TEXT_LEN = 16_384;
-const MAX_RAW_SLUG_LEN = 4_096;
 const MAX_RAW_PATH_LEN = 512;
-const MAX_SANITIZED_SLUG_LEN = 160;
-const MAX_SANITIZED_NAME_LEN = 200;
-
-const TRAY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
-const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
 function trimOuterSlashes(value: string): string {
   let start = 0;
@@ -83,10 +103,7 @@ export function parseTrayPresenceCategoryFromPath(
     return undefined;
   }
   const withoutQueryOrHash =
-    categoryPath
-      .replace(TRAY_CONTROL_CHARS_RE, '')
-      .trim()
-      .split(/[?#]/, 1)[0] ?? '';
+    categoryPath.replace(CONTROL_CHARS_RE, '').trim().split(/[?#]/, 1)[0] ?? '';
   if (
     !withoutQueryOrHash ||
     /\s/.test(withoutQueryOrHash) ||
@@ -124,11 +141,11 @@ function resolvePresenceEntryCategory(
   safeSlug: string,
   safeName: string
 ): CanonicalCategorySlug {
-  const rawCategorySlug = readOwnProp(entry, 'categorySlug');
+  const rawCategorySlug = readTrayOwnProp(entry, 'categorySlug');
   const explicitSlug =
     typeof rawCategorySlug === 'string' && rawCategorySlug.length <= 128
       ? sanitizeLoneSurrogates(rawCategorySlug)
-          .replace(TRAY_CONTROL_CHARS_RE, '')
+          .replace(CONTROL_CHARS_RE, '')
           .trim()
           .toLowerCase()
       : '';
@@ -136,115 +153,12 @@ function resolvePresenceEntryCategory(
     return explicitSlug;
   }
   return (
-    parseTrayPresenceCategoryFromPath(readOwnProp(entry, 'categoryPath')) ??
+    parseTrayPresenceCategoryFromPath(readTrayOwnProp(entry, 'categoryPath')) ??
     getMasterProductCategorySlug({
       slug: safeSlug,
       name: safeName,
     })
   );
-}
-
-const RESERVED_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'object.prototype',
-]);
-
-function readOwnProp(obj: Record<string, unknown>, key: string): unknown {
-  if (RESERVED_KEYS.has(key.toLowerCase())) return undefined;
-  try {
-    return Object.hasOwn(obj, key) ? obj[key] : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function sanitizeTrayPresenceSlug(
-  value: unknown,
-  maxLen = MAX_SANITIZED_SLUG_LEN
-): string {
-  if (typeof value !== 'string') return '';
-  const bounded =
-    value.length > MAX_RAW_SLUG_LEN ? value.slice(0, MAX_RAW_SLUG_LEN) : value;
-  const cleaned = sanitizeLoneSurrogates(bounded)
-    .replace(TRAY_CONTROL_CHARS_RE, '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-');
-  const sliced = sliceUtf16Safe(cleaned, maxLen);
-  return RESERVED_KEYS.has(sliced) ? '' : sliced;
-}
-
-export function sanitizeTrayPresenceName(
-  value: unknown,
-  maxLen = MAX_SANITIZED_NAME_LEN
-): string {
-  if (typeof value !== 'string') return '';
-  const bounded =
-    value.length > MAX_RAW_TEXT_LEN ? value.slice(0, MAX_RAW_TEXT_LEN) : value;
-  const cleaned = sanitizeLoneSurrogates(bounded)
-    .replace(TRAY_CONTROL_CHARS_RE, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return sliceUtf16Safe(cleaned, maxLen);
-}
-
-function isSafeJsonDepth(raw: string, maxDepth: number): boolean {
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (code === 0x5c) {
-        escaped = true;
-      } else if (code === 0x22) {
-        inString = false;
-      }
-      continue;
-    }
-    if (code === 0x22) {
-      inString = true;
-    } else if (code === 0x5b || code === 0x7b) {
-      depth += 1;
-      if (depth > maxDepth) return false;
-    } else if (code === 0x5d || code === 0x7d) {
-      depth = depth > 0 ? depth - 1 : 0;
-    }
-  }
-  return true;
-}
-
-function parseSafeJsonArray(raw: unknown): readonly unknown[] | null {
-  if (
-    typeof raw !== 'string' ||
-    raw.length === 0 ||
-    raw.length > MAX_COMPARE_TRAY_STORAGE_BYTES
-  ) {
-    return null;
-  }
-  if (!isSafeJsonDepth(raw, MAX_COMPARE_TRAY_JSON_DEPTH)) {
-    return null;
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw, (key, value) => {
-      if (
-        key === '__proto__' ||
-        key === 'constructor' ||
-        key === 'prototype' ||
-        key === 'Object.prototype'
-      ) {
-        return undefined;
-      }
-      return value;
-    });
-    return safeIsArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -261,7 +175,7 @@ export function parseCompareTrayPresenceEntries(
       : MAX_COMPARE_TRAY_ITEMS;
   if (limit === 0) return [];
 
-  const parsed = parseSafeJsonArray(raw);
+  const parsed = parseSafeCompareTrayJsonArray(raw);
   if (!parsed) return [];
 
   let len = 0;
@@ -305,9 +219,9 @@ export function parseCompareTrayPresenceEntries(
       continue;
     }
     if (!isPlainRecord(entry)) continue;
-    const slug = sanitizeTrayPresenceSlug(readOwnProp(entry, 'slug'));
+    const slug = sanitizeTrayPresenceSlug(readTrayOwnProp(entry, 'slug'));
     if (!slug || seen.has(slug)) continue;
-    const name = sanitizeTrayPresenceName(readOwnProp(entry, 'name'));
+    const name = sanitizeTrayPresenceName(readTrayOwnProp(entry, 'name'));
     if (!name) continue;
     // Enforce the same single-category normalization invariant as
     // `normalizeCompareTrayItems()` in `compare-tray.ts` (DOS/Rate#4907,
@@ -328,23 +242,11 @@ export function parseCompareTrayPresenceEntries(
   return entries;
 }
 
-/**
- * Pure presence check mirroring `normalizeCompareTrayItems(parsed).length > 0`
- * without pulling category, image, or currency domain helpers.
- */
-export function parseCompareTrayHasItems(raw: unknown): boolean {
-  return parseCompareTrayPresenceEntries(raw, 1).length > 0;
-}
-
 interface PresenceSnapshotCache {
   initialized: boolean;
   raw: string | null;
   entries: readonly CompareTrayPresenceEntry[];
   slugs: ReadonlySet<string>;
-}
-
-interface PresenceSubscription {
-  readonly callback: () => void;
 }
 
 const EMPTY_PRESENCE_ENTRIES: readonly CompareTrayPresenceEntry[] = [];
@@ -357,15 +259,14 @@ const presenceCache: PresenceSnapshotCache = {
   slugs: EMPTY_PRESENCE_SLUGS,
 };
 
-const presenceSubscribers = new Set<PresenceSubscription>();
-let boundPresenceWindow: Window | null = null;
-
 function invalidatePresenceCache(): void {
   presenceCache.initialized = false;
   presenceCache.raw = null;
   presenceCache.entries = EMPTY_PRESENCE_ENTRIES;
   presenceCache.slugs = EMPTY_PRESENCE_SLUGS;
 }
+
+registerCompareTrayCacheInvalidator(invalidatePresenceCache);
 
 function readWindowPresenceSnapshot(): {
   readonly entries: readonly CompareTrayPresenceEntry[];
@@ -419,113 +320,6 @@ function readWindowPresenceSnapshot(): {
   return { entries, slugs };
 }
 
-function notifyPresenceSubscribers(): void {
-  const snapshot = Array.from(presenceSubscribers);
-  for (let i = 0; i < snapshot.length; i += 1) {
-    const subscription = snapshot[i]!;
-    if (!presenceSubscribers.has(subscription)) continue;
-    try {
-      subscription.callback();
-    } catch {
-      // Isolate subscriber errors so remaining listeners still receive updates.
-    }
-  }
-}
-
-function handlePresenceCustomEvent(): void {
-  invalidatePresenceCache();
-  notifyPresenceSubscribers();
-}
-
-function handlePresenceStorageEvent(event: Event): void {
-  try {
-    if (event && typeof event === 'object' && 'key' in event) {
-      const storageKey = (event as StorageEvent).key;
-      if (
-        typeof storageKey === 'string' &&
-        storageKey !== COMPARE_TRAY_STORAGE_KEY
-      ) {
-        return;
-      }
-    }
-  } catch {
-    // Fall through and refresh subscribers if reading event.key throws.
-  }
-  invalidatePresenceCache();
-  notifyPresenceSubscribers();
-}
-
-function detachPresenceWindowListeners(): void {
-  const targetWindow = boundPresenceWindow;
-  if (!targetWindow) return;
-  boundPresenceWindow = null;
-  try {
-    targetWindow.removeEventListener(
-      COMPARE_TRAY_EVENT_NAME,
-      handlePresenceCustomEvent
-    );
-  } catch {
-    // Ignore cleanup errors.
-  }
-  try {
-    targetWindow.removeEventListener('storage', handlePresenceStorageEvent);
-  } catch {
-    // Ignore cleanup errors.
-  }
-}
-
-function attachPresenceWindowListeners(targetWindow: Window): boolean {
-  if (boundPresenceWindow === targetWindow) return true;
-  if (boundPresenceWindow !== null) {
-    detachPresenceWindowListeners();
-    presenceSubscribers.clear();
-  }
-  let customAttached = false;
-  try {
-    targetWindow.addEventListener(
-      COMPARE_TRAY_EVENT_NAME,
-      handlePresenceCustomEvent
-    );
-    customAttached = true;
-    targetWindow.addEventListener('storage', handlePresenceStorageEvent);
-    boundPresenceWindow = targetWindow;
-    return true;
-  } catch {
-    if (customAttached) {
-      try {
-        targetWindow.removeEventListener(
-          COMPARE_TRAY_EVENT_NAME,
-          handlePresenceCustomEvent
-        );
-      } catch {
-        // Ignore rollback cleanup errors.
-      }
-    }
-    return false;
-  }
-}
-
-/**
- * Returns `true` when `localStorage[rate_compare_tray_v1]` contains at least
- * one valid Compare Tray item (`slug` + `name`). Always returns `false` on SSR
- * or when storage is unavailable, malformed, or oversized.
- */
-export function hasCompareTrayItems(
-  storage?: Pick<Storage, 'getItem'> | null
-): boolean {
-  if (storage !== undefined) {
-    if (!storage || typeof storage.getItem !== 'function') return false;
-    try {
-      return parseCompareTrayHasItems(
-        storage.getItem(COMPARE_TRAY_STORAGE_KEY)
-      );
-    } catch {
-      return false;
-    }
-  }
-  return readWindowPresenceSnapshot().entries.length > 0;
-}
-
 /**
  * Returns `true` when `slug` is currently present in
  * `localStorage[rate_compare_tray_v1]` without importing domain modules.
@@ -569,32 +363,4 @@ export function readCompareTrayPresenceEntries(
   }
   const { entries } = readWindowPresenceSnapshot();
   return entries.map((entry) => ({ ...entry }));
-}
-
-/**
- * Subscribes to same-tab (`rate:compare-tray-change`) and cross-tab
- * (`storage`) updates for `rate_compare_tray_v1`.
- */
-export function subscribeCompareTrayPresence(callback: () => void): () => void {
-  if (typeof window === 'undefined' || typeof callback !== 'function') {
-    return () => {};
-  }
-  const targetWindow = window;
-  if (!attachPresenceWindowListeners(targetWindow)) {
-    return () => {};
-  }
-  const subscription: PresenceSubscription = { callback };
-  presenceSubscribers.add(subscription);
-  let active = true;
-  return () => {
-    if (!active) return;
-    active = false;
-    presenceSubscribers.delete(subscription);
-    if (
-      presenceSubscribers.size === 0 &&
-      boundPresenceWindow === targetWindow
-    ) {
-      detachPresenceWindowListeners();
-    }
-  };
 }

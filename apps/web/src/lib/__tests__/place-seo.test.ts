@@ -1100,9 +1100,14 @@ const sampleVerifiedReviews = buildVerifiedReviewJsonLdNodes([
     author_name: 'Linh Tran',
     rating_star: 5,
     comment: 'Consistent espresso and calm atmosphere.',
+    writer_pros: ['Consistent espresso'],
+    writer_cons: ['Limited parking'],
     created_at: '2026-11-10T08:00:00Z',
   },
 ]);
+// DOS/Rate#4939: Schema.org forbids top-level positiveNotes/negativeNotes on
+// LocalBusiness subtypes and Organization/BankOrCreditUnion; even if passed by
+// untyped callers, they must be omitted while valid nested Review nodes stay intact.
 const enrichedPlace = buildPlaceStructuredData({
   name: 'Cafe Yen',
   categorySlug: 'cafes',
@@ -1110,10 +1115,14 @@ const enrichedPlace = buildPlaceStructuredData({
   positiveNotes: samplePositiveNotes,
   negativeNotes: sampleNegativeNotes,
   review: sampleVerifiedReviews,
-});
-assert.deepEqual(enrichedPlace.positiveNotes, samplePositiveNotes);
-assert.deepEqual(enrichedPlace.negativeNotes, sampleNegativeNotes);
+} as Parameters<typeof buildPlaceStructuredData>[0]);
+assert.equal('positiveNotes' in enrichedPlace, false);
+assert.equal('negativeNotes' in enrichedPlace, false);
 assert.deepEqual(enrichedPlace.review, sampleVerifiedReviews);
+assert.ok(
+  (enrichedPlace.review as ReadonlyArray<{ positiveNotes?: unknown }>)[0]!
+    .positiveNotes
+);
 
 const enrichedOrg = buildOrganizationStructuredData({
   name: 'Vietcombank',
@@ -1122,10 +1131,14 @@ const enrichedOrg = buildOrganizationStructuredData({
   positiveNotes: samplePositiveNotes,
   negativeNotes: sampleNegativeNotes,
   review: sampleVerifiedReviews,
-});
-assert.deepEqual(enrichedOrg.positiveNotes, samplePositiveNotes);
-assert.deepEqual(enrichedOrg.negativeNotes, sampleNegativeNotes);
+} as Parameters<typeof buildOrganizationStructuredData>[0]);
+assert.equal('positiveNotes' in enrichedOrg, false);
+assert.equal('negativeNotes' in enrichedOrg, false);
 assert.deepEqual(enrichedOrg.review, sampleVerifiedReviews);
+assert.ok(
+  (enrichedOrg.review as ReadonlyArray<{ positiveNotes?: unknown }>)[0]!
+    .positiveNotes
+);
 
 assert.deepEqual(
   buildPlaceStructuredData(
@@ -1136,7 +1149,7 @@ assert.deepEqual(
       positiveNotes: toNullProto(samplePositiveNotes!),
       negativeNotes: toNullProto(sampleNegativeNotes!),
       review: [toNullProto(sampleVerifiedReviews[0]!)],
-    })
+    }) as Parameters<typeof buildPlaceStructuredData>[0]
   ),
   enrichedPlace
 );
@@ -1149,7 +1162,7 @@ assert.deepEqual(
       positiveNotes: toNullProto(samplePositiveNotes!),
       negativeNotes: toNullProto(sampleNegativeNotes!),
       review: [toNullProto(sampleVerifiedReviews[0]!)],
-    })
+    }) as Parameters<typeof buildOrganizationStructuredData>[0]
   ),
   enrichedOrg
 );

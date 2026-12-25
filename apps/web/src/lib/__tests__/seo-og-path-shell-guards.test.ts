@@ -669,17 +669,25 @@ describe('seo.ts shell migration & og-truth-card-path extraction (DOS/Rate#4009)
       readFileSync(join(webSrcDir, 'lib/product-market-stats.ts'), 'utf8'),
       false
     );
-    const statsShellSymbols = new Set(
+    const statsShellImports = statsImports.filter(
+      (imp) => imp.kind === 'import' && imp.specifier === './rate-domain-shell'
+    );
+    assert.deepEqual(
+      statsShellImports,
+      [],
+      'product-market-stats.ts must not import ./rate-domain-shell'
+    );
+    const statsLeafSymbols = new Set(
       statsImports
         .filter(
           (imp) =>
-            imp.kind === 'import' && imp.specifier === './rate-domain-shell'
+            imp.kind === 'import' && imp.specifier === './category-entity-slugs'
         )
         .flatMap((imp) => imp.importedNames)
     );
     assert.ok(
-      statsShellSymbols.has('MAX_VALID_VND_PRICE'),
-      'product-market-stats.ts must import MAX_VALID_VND_PRICE from ./rate-domain-shell'
+      statsLeafSymbols.has('MAX_VALID_VND_PRICE'),
+      'product-market-stats.ts must import MAX_VALID_VND_PRICE from ./category-entity-slugs'
     );
 
     // 4. ProductShareAuditButton.tsx: bans @/lib/seo directly and transitively

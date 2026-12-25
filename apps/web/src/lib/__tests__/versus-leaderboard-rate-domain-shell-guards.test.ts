@@ -23,6 +23,16 @@ const testFilePath = fileURLToPath(import.meta.url);
 const RATE_DOMAIN_CORE_BASE = resolve(webSrcDir, 'lib', 'rate-domain-core');
 const RATE_DOMAIN_BASE = resolve(webSrcDir, 'lib', 'rate-domain');
 const RATE_DOMAIN_SHELL_BASE = resolve(webSrcDir, 'lib', 'rate-domain-shell');
+const CATEGORY_ENTITY_SLUGS_BASE = resolve(
+  webSrcDir,
+  'lib',
+  'category-entity-slugs'
+);
+const LISTING_PRICE_CURRENCY_BASE = resolve(
+  webSrcDir,
+  'lib',
+  'listing-price-currency'
+);
 const ITEM_DIRECTORY_BASE = resolve(webSrcDir, 'lib', 'item-directory');
 
 const BANNED_DOMAIN_BASES: readonly string[] = [
@@ -46,9 +56,18 @@ const DASH_RE = /[\u2013\u2014]|&[mn]dash;/i;
 const DIRECT_GUARD_TARGETS = [
   {
     rel: 'components/compare/VersusInteractiveScoreboard.tsx',
-    expectedShellSymbols: [
-      'MAX_VALID_VND_PRICE',
-      'resolveListingPriceCurrency',
+    expectedShellSymbols: [] as readonly string[],
+    expectedLeafBases: [
+      {
+        base: CATEGORY_ENTITY_SLUGS_BASE,
+        label: 'category-entity-slugs',
+        symbols: ['MAX_VALID_VND_PRICE'],
+      },
+      {
+        base: LISTING_PRICE_CURRENCY_BASE,
+        label: 'listing-price-currency',
+        symbols: ['resolveListingPriceCurrency'],
+      },
     ],
     banItemDirectoryRuntime: true,
     requireTransitiveClean: true,
@@ -589,18 +608,47 @@ describe('Versus & leaderboard client helpers rate-domain-shell migration (DOS/R
           resolveSpecifierBase(fullPath, imp.specifier) ===
           RATE_DOMAIN_SHELL_BASE
       );
-      assert.ok(
-        shellRuntimeImports.length > 0,
-        `${target.rel} must import its lightweight domain helpers from rate-domain-shell`
-      );
-      const importedShellSymbols = new Set(
-        shellRuntimeImports.flatMap((imp) => imp.importedNames)
-      );
-      for (const expectedSymbol of target.expectedShellSymbols) {
+      if (target.expectedShellSymbols.length > 0) {
         assert.ok(
-          importedShellSymbols.has(expectedSymbol),
-          `${target.rel} must import ${expectedSymbol} from rate-domain-shell`
+          shellRuntimeImports.length > 0,
+          `${target.rel} must import its lightweight domain helpers from rate-domain-shell`
         );
+        const importedShellSymbols = new Set(
+          shellRuntimeImports.flatMap((imp) => imp.importedNames)
+        );
+        for (const expectedSymbol of target.expectedShellSymbols) {
+          assert.ok(
+            importedShellSymbols.has(expectedSymbol),
+            `${target.rel} must import ${expectedSymbol} from rate-domain-shell`
+          );
+        }
+      } else {
+        assert.deepEqual(
+          shellRuntimeImports,
+          [],
+          `${target.rel} must not directly import rate-domain-shell`
+        );
+      }
+
+      if ('expectedLeafBases' in target) {
+        for (const leaf of target.expectedLeafBases) {
+          const leafRuntimeImports = runtimeImports.filter(
+            (imp) => resolveSpecifierBase(fullPath, imp.specifier) === leaf.base
+          );
+          assert.ok(
+            leafRuntimeImports.length > 0,
+            `${target.rel} must import its zero-domain helpers from ${leaf.label}`
+          );
+          const importedLeafSymbols = new Set(
+            leafRuntimeImports.flatMap((imp) => imp.importedNames)
+          );
+          for (const expectedSymbol of leaf.symbols) {
+            assert.ok(
+              importedLeafSymbols.has(expectedSymbol),
+              `${target.rel} must import ${expectedSymbol} from ${leaf.label}`
+            );
+          }
+        }
       }
     }
   });

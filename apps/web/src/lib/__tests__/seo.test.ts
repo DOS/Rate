@@ -2082,11 +2082,19 @@ function main() {
     ),
     'Service JSON-LD AggregateOffer must emit InStock availability when sellerCount > 0'
   );
+  assert.equal(
+    serviceJsonLdMatch[1]!.includes('positiveNotes'),
+    false,
+    'Service JSON-LD branch must not emit top-level positiveNotes (#4939)'
+  );
+  assert.equal(
+    serviceJsonLdMatch[1]!.includes('negativeNotes'),
+    false,
+    'Service JSON-LD branch must not emit top-level negativeNotes (#4939)'
+  );
   assert.ok(
-    serviceJsonLdMatch[1]!.includes('positiveNotes') &&
-      serviceJsonLdMatch[1]!.includes('negativeNotes') &&
-      serviceJsonLdMatch[1]!.includes('review: jsonLdReviews'),
-    'Service JSON-LD branch must attach positiveNotes, negativeNotes, and verified review nodes'
+    serviceJsonLdMatch[1]!.includes('review: jsonLdReviews'),
+    'Service JSON-LD branch must attach verified review nodes'
   );
   assert.equal(
     /const\s+pointsSelection\s*=\s*!isNonRetailEntity/.test(detailPageSrc),
@@ -2098,21 +2106,62 @@ function main() {
     false,
     'jsonLdReviews must not be gated off for Place, Organization, or Service entities (#2989)'
   );
-  assert.match(
-    detailPageSrc,
-    /buildPlaceStructuredData\(\{[\s\S]*?positiveNotes[\s\S]*?negativeNotes[\s\S]*?review:\s*jsonLdReviews/
+  const placeJsonLdCall = detailPageSrc.match(
+    /buildPlaceStructuredData\(\{([\s\S]*?)\n\s*\}\)\s*\n\s*:\s*isOrganization/
   );
-  assert.match(
-    detailPageSrc,
-    /buildOrganizationStructuredData\(\{[\s\S]*?positiveNotes[\s\S]*?negativeNotes[\s\S]*?review:\s*jsonLdReviews/
+  assert.ok(
+    placeJsonLdCall,
+    'smartphones/[slug]/page.tsx must call buildPlaceStructuredData'
   );
-  assert.match(
-    detailPageSrc,
-    /buildItemProductGroupNode\(\{[\s\S]*?category:\s*cleanCategoryLabel/
+  assert.equal(
+    placeJsonLdCall[1]!.includes('positiveNotes'),
+    false,
+    'Place/LocalBusiness JSON-LD must not emit top-level positiveNotes (#4939)'
   );
+  assert.equal(
+    placeJsonLdCall[1]!.includes('negativeNotes'),
+    false,
+    'Place/LocalBusiness JSON-LD must not emit top-level negativeNotes (#4939)'
+  );
+  assert.match(placeJsonLdCall[1]!, /review:\s*jsonLdReviews/);
+
+  const orgJsonLdCall = detailPageSrc.match(
+    /buildOrganizationStructuredData\(\{([\s\S]*?)\n\s*\}\);/
+  );
+  assert.ok(
+    orgJsonLdCall,
+    'smartphones/[slug]/page.tsx must call buildOrganizationStructuredData'
+  );
+  assert.equal(
+    orgJsonLdCall[1]!.includes('positiveNotes'),
+    false,
+    'Organization/BankOrCreditUnion JSON-LD must not emit top-level positiveNotes (#4939)'
+  );
+  assert.equal(
+    orgJsonLdCall[1]!.includes('negativeNotes'),
+    false,
+    'Organization/BankOrCreditUnion JSON-LD must not emit top-level negativeNotes (#4939)'
+  );
+  assert.match(orgJsonLdCall[1]!, /review:\s*jsonLdReviews/);
+
+  const productGroupCall = detailPageSrc.match(
+    /buildItemProductGroupNode\(\{([\s\S]*?)\n\s*\}\),\s*\n\s*itemRelations/
+  );
+  assert.ok(
+    productGroupCall,
+    'smartphones/[slug]/page.tsx must call buildItemProductGroupNode'
+  );
+  assert.match(productGroupCall[1]!, /category:\s*cleanCategoryLabel/);
+  assert.match(
+    productGroupCall[1]!,
+    /priceValidUntil:[\s\S]*?offerPriceValidUntil/
+  );
+  assert.match(productGroupCall[1]!, /positiveNotes/);
+  assert.match(productGroupCall[1]!, /negativeNotes/);
+
   assert.match(
     detailPageSrc,
-    /'@type':\s*'Product'[\s\S]*?category:\s*cleanCategoryLabel/
+    /'@type':\s*'Product'[\s\S]*?category:\s*cleanCategoryLabel[\s\S]*?priceValidUntil:\s*offerPriceValidUntil[\s\S]*?positiveNotes[\s\S]*?negativeNotes/
   );
   // DOS/Rate#3870: buyer-primary precedence with strict 5-star expert JSON-LD fallback.
   assert.match(

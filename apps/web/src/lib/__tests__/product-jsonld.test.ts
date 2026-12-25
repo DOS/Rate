@@ -1148,6 +1148,185 @@ async function runItemPageGuardTests(): Promise<void> {
       `${sample.canonicalUrl}: WebPage.breadcrumb must reference <canonical>#breadcrumb`
     );
   }
+  // 6. DOS/Rate#4939: ProductGroup.hasVariant[].offers.priceValidUntil parity
+  //    and zero top-level positiveNotes/negativeNotes on non-Product entities.
+  const futureGroupValidUntil = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  const futureVariantValidUntil = new Date(
+    Date.now() + 20 * 24 * 60 * 60 * 1000
+  )
+    .toISOString()
+    .slice(0, 10);
+  const pricedGroupWithValidity = buildItemProductGroupNode({
+    itemKey: 'apple:iphone-17-pro',
+    name: 'Apple iPhone 17 Pro',
+    brand: 'Apple',
+    canonicalUrl: 'https://rate.vn/smartphones/apple-iphone-17-pro',
+    description: 'Flagship smartphone',
+    images: ['https://rate.vn/img/iphone-17-pro.webp'],
+    categorySlug: 'smartphones',
+    priceValidUntil: `  ${futureGroupValidUntil}  `,
+    positiveNotes: buildProductNotesItemList(['Bright LTPO display']),
+    negativeNotes: buildProductNotesItemList(['High launch price']),
+    variants: [
+      {
+        variantKey: '256gb',
+        label: '256GB',
+        minPrice: 28_990_000,
+        maxPrice: 30_490_000,
+        sellerCount: 4,
+      },
+      {
+        variantKey: '512gb',
+        label: '512GB',
+        minPrice: 34_990_000,
+        maxPrice: 36_490_000,
+        sellerCount: 3,
+        priceValidUntil: futureVariantValidUntil,
+      },
+      {
+        variantKey: '1tb',
+        label: '1TB',
+        minPrice: 40_990_000,
+        maxPrice: 42_990_000,
+        sellerCount: 2,
+        priceValidUntil: '2026-02-31',
+      },
+    ],
+  });
+  assert.equal(pricedGroupWithValidity['@type'], 'ProductGroup');
+  assert.ok(pricedGroupWithValidity.positiveNotes);
+  assert.ok(pricedGroupWithValidity.negativeNotes);
+  const pricedVariantsWithValidity =
+    pricedGroupWithValidity.hasVariant as Array<{
+      offers: Record<string, unknown>;
+    }>;
+  assert.equal(pricedVariantsWithValidity.length, 3);
+  assert.equal(
+    pricedVariantsWithValidity[0]!.offers.priceValidUntil,
+    futureGroupValidUntil
+  );
+  assert.equal(
+    pricedVariantsWithValidity[1]!.offers.priceValidUntil,
+    futureVariantValidUntil
+  );
+  // Invalid per-variant calendar date falls back to validated group-level priceValidUntil.
+  assert.equal(
+    pricedVariantsWithValidity[2]!.offers.priceValidUntil,
+    futureGroupValidUntil
+  );
+
+  // Invalid, past, far-future, control-char, lone-surrogate, inherited, and throwing priceValidUntil are omitted.
+  for (const badValidUntil of [
+    '',
+    '   ',
+    '2026/12/31',
+    '2026-12-31T00:00:00Z',
+    '2026-02-31',
+    '2024-01-01',
+    '2099-01-01',
+    `\u0000${futureGroupValidUntil}`,
+    `${futureGroupValidUntil}\uD800`,
+    null,
+    12345,
+  ]) {
+    const invalidDateGroup = buildItemProductGroupNode({
+      itemKey: 'test:bad-date',
+      name: 'Test Bad Date',
+      brand: 'Test',
+      canonicalUrl: 'https://rate.vn/smartphones/test-bad-date',
+      description: 'desc',
+      images: [],
+      categorySlug: 'smartphones',
+      priceValidUntil: badValidUntil as never,
+      variants: [
+        {
+          variantKey: '128gb',
+          label: '128GB',
+          minPrice: 5_000_000,
+          maxPrice: 5_500_000,
+          sellerCount: 1,
+        },
+      ],
+    });
+    const invalidDateVariants = invalidDateGroup.hasVariant as Array<{
+      offers: Record<string, unknown>;
+    }>;
+    assert.equal('priceValidUntil' in invalidDateVariants[0]!.offers, false);
+  }
+
+  const inheritedValidUntilInput = Object.assign(
+    Object.create({ priceValidUntil: futureGroupValidUntil }),
+    {
+      itemKey: 'test:inherited-date',
+      name: 'Test Inherited Date',
+      brand: 'Test',
+      canonicalUrl: 'https://rate.vn/smartphones/test-inherited-date',
+      description: 'desc',
+      images: [],
+      categorySlug: 'smartphones',
+      variants: [
+        {
+          variantKey: '128gb',
+          label: '128GB',
+          minPrice: 5_000_000,
+          maxPrice: 5_500_000,
+          sellerCount: 1,
+        },
+      ],
+    }
+  );
+  const inheritedDateVariants = buildItemProductGroupNode(
+    inheritedValidUntilInput as never
+  ).hasVariant as Array<{ offers: Record<string, unknown> }>;
+  assert.equal('priceValidUntil' in inheritedDateVariants[0]!.offers, false);
+
+  // Null-prototype input preserves valid priceValidUntil cleanly.
+  const nullProtoValidUntilGroup = buildItemProductGroupNode(
+    toNullProtoRecord({
+      itemKey: 'test:null-proto-date',
+      name: 'Null Proto Phone',
+      brand: 'Test',
+      canonicalUrl: 'https://rate.vn/smartphones/null-proto-phone',
+      description: 'desc',
+      images: [],
+      categorySlug: 'smartphones',
+      priceValidUntil: futureGroupValidUntil,
+      variants: [
+        toNullProtoRecord({
+          variantKey: '256gb',
+          label: '256GB',
+          minPrice: 10_000_000,
+          maxPrice: 11_000_000,
+          sellerCount: 2,
+        }),
+      ],
+    }) as never
+  );
+  assert.equal(
+    (
+      nullProtoValidUntilGroup.hasVariant as Array<{
+        offers: Record<string, unknown>;
+      }>
+    )[0]!.offers.priceValidUntil,
+    futureGroupValidUntil
+  );
+
+  // Unpriced Product fallback never leaks priceValidUntil without offers.
+  const unpricedWithValidUntil = buildItemProductGroupNode({
+    itemKey: 'test:unpriced-valid-until',
+    name: 'Unpriced Item',
+    brand: 'Test',
+    canonicalUrl: 'https://rate.vn/smartphones/unpriced-item',
+    description: 'desc',
+    images: [],
+    priceValidUntil: futureGroupValidUntil,
+    variants: [],
+  });
+  assert.equal(unpricedWithValidUntil['@type'], 'Product');
+  assert.equal('priceValidUntil' in unpricedWithValidUntil, false);
+  assert.equal('offers' in unpricedWithValidUntil, false);
 }
 
 void runItemPageGuardTests()

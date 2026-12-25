@@ -90,9 +90,16 @@ const TARGET_MODULES = [
   },
   {
     rel: 'components/compare/VersusInteractiveScoreboard.tsx',
-    expectedShellSymbols: [
-      'MAX_VALID_VND_PRICE',
-      'resolveListingPriceCurrency',
+    expectedShellSymbols: [] as readonly string[],
+    expectedLeafImports: [
+      {
+        targetRel: 'lib/category-entity-slugs.ts',
+        symbols: ['MAX_VALID_VND_PRICE'],
+      },
+      {
+        targetRel: 'lib/listing-price-currency.ts',
+        symbols: ['resolveListingPriceCurrency'],
+      },
     ],
     expectedRadarClientSymbols: [
       'RADAR_CSV_HEADERS',
@@ -647,11 +654,36 @@ describe('compare-spec-extractors & watchlist/versus/inspect shell guards (DOS/R
         isTsx,
         'lib/rate-domain-shell.ts'
       );
-      for (const expected of target.expectedShellSymbols) {
-        assert.ok(
-          shellSymbols.has(expected),
-          `${target.rel} must import ${expected} from rate-domain-shell`
+      if (
+        target.expectedShellSymbols.length === 0 &&
+        'expectedLeafImports' in target
+      ) {
+        assert.equal(
+          shellSymbols.size,
+          0,
+          `${target.rel} must not directly import rate-domain-shell`
         );
+        for (const leaf of target.expectedLeafImports) {
+          const leafSymbols = collectRuntimeSymbolsForTargetRel(
+            fullPath,
+            src,
+            isTsx,
+            leaf.targetRel
+          );
+          for (const expected of leaf.symbols) {
+            assert.ok(
+              leafSymbols.has(expected),
+              `${target.rel} must import ${expected} from ${leaf.targetRel}`
+            );
+          }
+        }
+      } else {
+        for (const expected of target.expectedShellSymbols) {
+          assert.ok(
+            shellSymbols.has(expected),
+            `${target.rel} must import ${expected} from rate-domain-shell`
+          );
+        }
       }
 
       const radarClientSymbols = collectRuntimeSymbolsForTargetRel(
