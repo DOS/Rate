@@ -1444,7 +1444,7 @@ function buildBaseRateOpenApiSpec(
                   'public, s-maxage=3600, stale-while-revalidate=86400',
                   {
                     degradedReason:
-                      'auxiliary DB reads degrade on `type=product` (filtered review counts, category lookup, or place location), `type=versus` (category lookup or place location), or `type=business` (business listings, organization rating, or approved listing count)',
+                      'auxiliary DB reads degrade on `type=product` (filtered review counts, category lookup, or place location), `type=versus` (category lookup or place location), `type=deals` (category map or item-link lookup), or `type=business` (business listings, organization rating, or approved listing count)',
                     errorNote:
                       '400, 429, 500, and 503 responses return `no-store`; clean 404 responses return `public, max-age=0, s-maxage=60` (or `no-store` when degraded).',
                   }
@@ -6386,7 +6386,7 @@ function buildBaseRateOpenApiSpec(
                   'public, s-maxage=120, stale-while-revalidate=300',
                   {
                     degradedReason:
-                      'the auxiliary category map lookup degrades',
+                      'the auxiliary category map or item-link lookup degrades',
                   }
                 ),
               },
