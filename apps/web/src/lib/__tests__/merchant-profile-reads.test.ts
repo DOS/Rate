@@ -957,7 +957,7 @@ async function main() {
         resolveMerchantReviewRiskScore,
       } = await import('../../app/[locale]/merchants/[id]/page');
       const { buildMerchantAuditCsv, buildMerchantAuditJson } =
-        await import('../../components/merchants/MerchantShareAuditButton');
+        await import('../../components/merchants/merchant-audit-export');
 
       const base = await getMerchantProfileBase(MERCHANT_ID);
       assert.ok(base);

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { setRequestLocale } from 'next-intl/server';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
-import PlaceModerationConsole from '@/components/admin/PlaceModerationConsole';
+import LazyPlaceModerationConsole from '@/components/admin/LazyPlaceModerationConsole';
 import PageShell from '../../components/page-shell';
 
 export const dynamic = 'force-dynamic';
@@ -57,7 +57,7 @@ export default async function AdminModerationPage({
       footerTop={false}
       populatedCategorySlugs={populatedCategorySlugs}
     >
-      <PlaceModerationConsole locale={lang} />
+      <LazyPlaceModerationConsole locale={lang} />
     </PageShell>
   );
 }

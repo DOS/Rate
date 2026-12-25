@@ -31,7 +31,7 @@ import {
   sanitizeMerchantScore100,
   sanitizeNullableMerchantScore100,
   type MerchantShareAuditButtonProps,
-} from '../../merchants/MerchantShareAuditButton';
+} from '../../merchants/merchant-audit-export';
 import { MAX_VALID_VND_PRICE } from '../../../lib/rate-domain';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));

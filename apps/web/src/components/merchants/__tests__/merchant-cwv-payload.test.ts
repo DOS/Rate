@@ -13,15 +13,14 @@ import { MerchantIcon, type MerchantIconName } from '../MerchantIcon';
 import { BaitPriceReportDialog } from '../BaitPriceReportModal';
 import MerchantBaitReportButton from '../MerchantBaitReportButton';
 import {
-  createMerchantAuditTranslator,
-  readSafeOwnProp,
-} from '../merchant-audit-export';
-import MerchantShareAuditButton, {
   buildMerchantAuditMarkdown,
+  createMerchantAuditTranslator,
   MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
+  readSafeOwnProp,
   resolvePreRenderedMerchantAuditMarkdown,
   type MerchantShareAuditLabelsTuple,
-} from '../MerchantShareAuditButton';
+} from '../merchant-audit-export';
+import MerchantShareAuditButton from '../MerchantShareAuditButton';
 
 const WEB_ROOT = resolve(import.meta.dirname, '../../../..');
 
