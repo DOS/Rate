@@ -2,15 +2,49 @@ import { RateDataUnavailableError } from '@/lib/rate-api';
 
 const PHASE_PRODUCTION_BUILD = 'phase-production-build';
 
-function safeOwnProp(obj: unknown, key: string): unknown {
-  if (!obj || typeof obj !== 'object') return undefined;
+function safeIsArray(value: unknown): boolean {
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    return Array.isArray(value);
   } catch {
-    return undefined;
+    return false;
   }
+}
+
+function tryReadOwnProp(
+  obj: unknown,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: Object.prototype.hasOwnProperty.call(obj, key)
+        ? (obj as Record<string, unknown>)[key]
+        : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
+function safeOwnProp(obj: unknown, key: string): unknown {
+  const res = tryReadOwnProp(obj, key);
+  return res.ok ? res.value : undefined;
 }
 
 function safeErrorMessage(error: unknown): string {
@@ -83,9 +117,22 @@ export function isRateDataUnavailableError(
  * prepared-statement errors, HTTP 5xx, network failures).
  */
 export function isMissingSchemaTableError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const rawCode = safeOwnProp(error, 'code');
-  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (isRateDataUnavailableError(error)) return false;
+  const nameProp = tryReadOwnProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
+    return false;
+  }
+  const statusProp = tryReadOwnProp(error, 'status');
+  if (!statusProp.ok) return false;
+  const status = parseHttpStatus(statusProp.value);
+  if (status >= 500) return false;
+  const codeProp = tryReadOwnProp(error, 'code');
+  if (!codeProp.ok) return false;
+  const code =
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
   if (code === 'PGRST205' || code === '42P01' || code === '404') {
     return true;
   }
@@ -95,10 +142,9 @@ export function isMissingSchemaTableError(error: unknown): boolean {
   if (code) {
     return false;
   }
-  const rawStatus = safeOwnProp(error, 'status');
-  const status = typeof rawStatus === 'number' ? rawStatus : 0;
   if (status === 404) return true;
-  if (status >= 500) return false;
+  const msgProp = tryReadOwnProp(error, 'message');
+  if (!msgProp.ok) return false;
   const message = safeErrorMessage(error).toLowerCase();
   return (
     message.includes('could not find the table') ||

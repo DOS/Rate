@@ -22,6 +22,7 @@
 
 import { cache } from 'react';
 import { createLogger, serializeError } from './logger';
+import { isRateDataUnavailableError } from './isr-guards';
 import {
   RATE_CACHE_TAGS,
   productCacheTag,
@@ -433,6 +434,7 @@ const ORIGIN_PROFILE_SELECT_COLUMNS =
 interface ProductOriginProfilesQueryResult {
   readonly data: readonly unknown[] | null;
   readonly error: unknown;
+  readonly status?: number | null;
 }
 
 interface ProductOriginProfilesQueryBuilder {
@@ -612,27 +614,138 @@ function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value.trim());
 }
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function tryReadOwnProp(
+  obj: unknown,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(obj, key)
+        ? (obj as Record<string, unknown>)[key]
+        : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
+function resolveEffectiveErrorStatus(
+  error: unknown,
+  responseStatus?: unknown
+): { ok: true; status: number } | { ok: false } {
+  const statusProp = tryReadOwnProp(error, 'status');
+  if (!statusProp.ok) return { ok: false };
+  const errNum = parseHttpStatus(statusProp.value);
+  const resNum = parseHttpStatus(responseStatus);
+  if (errNum >= 500) return { ok: true, status: errNum };
+  if (resNum >= 500) return { ok: true, status: resNum };
+  return { ok: true, status: errNum > 0 ? errNum : resNum };
+}
+
+type ParsedQueryEnvelope =
+  | { readonly ok: false; readonly reason: string }
+  | {
+      readonly ok: true;
+      readonly data: unknown;
+      readonly error: unknown;
+      readonly status: number;
+      readonly rawStatus: unknown;
+    };
+
+function parseQueryEnvelope(raw: unknown): ParsedQueryEnvelope {
+  if (!raw || typeof raw !== 'object' || safeIsArray(raw)) {
+    return { ok: false, reason: 'Malformed query response envelope' };
+  }
+  const statusProp = tryReadOwnProp(raw, 'status');
+  const errorProp = tryReadOwnProp(raw, 'error');
+  const dataProp = tryReadOwnProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return { ok: false, reason: 'Unreadable query response envelope' };
+  }
+  let hasDataOrError = false;
+  try {
+    hasDataOrError = Object.hasOwn(raw, 'data') || Object.hasOwn(raw, 'error');
+  } catch {
+    return { ok: false, reason: 'Unreadable query response envelope' };
+  }
+  if (!hasDataOrError) {
+    return { ok: false, reason: 'Empty query response envelope' };
+  }
+  return {
+    ok: true,
+    data: dataProp.value,
+    error: errorProp.value,
+    status: parseHttpStatus(statusProp.value),
+    rawStatus: statusProp.value,
+  };
+}
+
 /**
  * Returns true ONLY when PostgREST / PostgreSQL signals a genuine missing
  * relation (`PGRST205`, `42P01`, or a missing-relation / missing-table message).
  *
- * Column-drift errors (e.g. `42703 column ... does not exist` or `PGRST204`
- * missing column in schema cache) return `false` so post-migration schema
+ * `RateDataUnavailableError`, HTTP 5xx responses, and column-drift errors
+ * (e.g. `42703 column ... does not exist` or `PGRST204` missing column in
+ * schema cache) return `false` so runtime outages and post-migration schema
  * regressions fail visibly in logs instead of degrading silently.
  */
-export function isOriginSchemaMissingError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const record = error as Record<string, unknown>;
+export function isOriginSchemaMissingError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (isRateDataUnavailableError(error)) return false;
+  const nameProp = tryReadOwnProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
+    return false;
+  }
+  const effective = resolveEffectiveErrorStatus(error, responseStatus);
+  if (!effective.ok || effective.status >= 500) {
+    return false;
+  }
+  const codeProp = tryReadOwnProp(error, 'code');
+  if (!codeProp.ok) return false;
   const code =
-    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
   if (code === 'PGRST205' || code === '42P01') {
     return true;
   }
   if (code.length > 0) {
     return false;
   }
+  const messageProp = tryReadOwnProp(error, 'message');
+  if (!messageProp.ok) return false;
   const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+    typeof messageProp.value === 'string'
+      ? messageProp.value.toLowerCase()
+      : '';
   if (!message) return false;
   if (message.includes('could not find the table')) {
     return true;
@@ -1114,7 +1227,7 @@ async function fetchLatestProductAttestation(
   }
 
   try {
-    const res = await client
+    const rawRes: unknown = await client
       .from('product_attestations')
       .select(ATTESTATION_SELECT_COLUMNS)
       .eq('master_product_id', masterProductId)
@@ -1123,8 +1236,21 @@ async function fetchLatestProductAttestation(
       .order('attestation_uid', { ascending: false })
       .limit(MAX_ATTESTATIONS_PER_PRODUCT);
 
-    if (res.error) {
-      const schemaMissing = isOriginSchemaMissingError(res.error);
+    const parsed = parseQueryEnvelope(rawRes);
+    if (!parsed.ok) {
+      log.warn('product_attestations query returned malformed envelope', {
+        masterProductId,
+        chainId: targetChainId,
+        reason: parsed.reason,
+      });
+      return { value: null, cacheable: false };
+    }
+
+    if (parsed.error) {
+      const schemaMissing = isOriginSchemaMissingError(
+        parsed.error,
+        parsed.rawStatus
+      );
       if (schemaMissing) {
         markOriginAttestationsSchemaMissing();
       }
@@ -1135,18 +1261,27 @@ async function fetchLatestProductAttestation(
         {
           masterProductId,
           chainId: targetChainId,
-          error: serializeError(res.error),
+          error: serializeError(parsed.error),
         }
       );
       return { value: null, cacheable: schemaMissing };
     }
 
-    if (!Array.isArray(res.data) || res.data.length === 0) {
+    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+      log.warn('product_attestations query degraded without error payload', {
+        masterProductId,
+        chainId: targetChainId,
+        status: parsed.status,
+      });
+      return { value: null, cacheable: false };
+    }
+
+    if (parsed.data.length === 0) {
       return { value: null, cacheable: true };
     }
 
     return {
-      value: selectLatestAttestationSummary(res.data, {
+      value: selectLatestAttestationSummary(parsed.data as unknown[], {
         preferredChainId: targetChainId,
         strictChainFilter: true,
       }),
@@ -1438,34 +1573,59 @@ async function fetchStandaloneOriginProfile(
   }
 
   try {
-    const res = await (client as unknown as RateOriginProfilesTableClient)
+    const rawRes: unknown = await (
+      client as unknown as RateOriginProfilesTableClient
+    )
       .from('product_origin_profiles')
       .select(ORIGIN_PROFILE_SELECT_COLUMNS)
       .eq('master_product_id', masterProductId)
       .limit(1);
 
-    if (res.error) {
-      const schemaMissing = isOriginSchemaMissingError(res.error);
+    const parsed = parseQueryEnvelope(rawRes);
+    if (!parsed.ok) {
+      log.error('product_origin_profiles query returned malformed envelope', {
+        masterProductId,
+        reason: parsed.reason,
+      });
+      return { value: null, cacheable: false };
+    }
+
+    if (parsed.error) {
+      const schemaMissing = isOriginSchemaMissingError(
+        parsed.error,
+        parsed.rawStatus
+      );
       if (schemaMissing) {
         markOriginProfilesSchemaMissing();
         log.warn('product_origin_profiles schema unavailable', {
           masterProductId,
-          error: serializeError(res.error),
+          error: serializeError(parsed.error),
         });
       } else {
         log.error('product_origin_profiles query failed', {
           masterProductId,
-          error: serializeError(res.error),
+          error: serializeError(parsed.error),
         });
       }
       return { value: null, cacheable: schemaMissing };
     }
 
-    if (!Array.isArray(res.data) || res.data.length === 0) {
+    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+      log.error(
+        'product_origin_profiles query degraded without error payload',
+        {
+          masterProductId,
+          status: parsed.status,
+        }
+      );
+      return { value: null, cacheable: false };
+    }
+
+    if (parsed.data.length === 0) {
       return { value: null, cacheable: true };
     }
 
-    const normalized = normalizeOriginProfileRow(res.data[0]);
+    const normalized = normalizeOriginProfileRow(parsed.data[0]);
     if (!normalized || normalized.masterProductId !== masterProductId) {
       return { value: null, cacheable: true };
     }
@@ -1542,7 +1702,7 @@ async function fetchProductOriginProfileWithCacheability(
       certQuery.eq('item_id', itemId);
     }
 
-    const [idRes, certRes, attestationResult, originProfileResult] =
+    const [idRawRes, certRawRes, attestationResult, originProfileResult] =
       await Promise.all([
         idQuery,
         certQuery,
@@ -1550,15 +1710,45 @@ async function fetchProductOriginProfileWithCacheability(
         fetchStandaloneOriginProfile(client, masterId),
       ]);
 
+    const idParsed = parseQueryEnvelope(idRawRes);
+    const certParsed = parseQueryEnvelope(certRawRes);
+
     const idMissing = Boolean(
-      idRes.error && isOriginSchemaMissingError(idRes.error)
+      idParsed.ok &&
+      idParsed.error &&
+      isOriginSchemaMissingError(idParsed.error, idParsed.rawStatus)
     );
     const certMissing = Boolean(
-      certRes.error && isOriginSchemaMissingError(certRes.error)
+      certParsed.ok &&
+      certParsed.error &&
+      isOriginSchemaMissingError(certParsed.error, certParsed.rawStatus)
     );
-    const idUnexpectedError = idRes.error && !idMissing ? idRes.error : null;
-    const certUnexpectedError =
-      certRes.error && !certMissing ? certRes.error : null;
+    const idUnexpectedError = !idParsed.ok
+      ? { message: idParsed.reason }
+      : idParsed.error && !idMissing
+        ? idParsed.error
+        : !idParsed.error &&
+            (idParsed.status >= 500 || !safeIsArray(idParsed.data))
+          ? {
+              message:
+                idParsed.status >= 500
+                  ? `HTTP ${idParsed.status}`
+                  : 'Unexpected non-array product_identifiers payload',
+            }
+          : null;
+    const certUnexpectedError = !certParsed.ok
+      ? { message: certParsed.reason }
+      : certParsed.error && !certMissing
+        ? certParsed.error
+        : !certParsed.error &&
+            (certParsed.status >= 500 || !safeIsArray(certParsed.data))
+          ? {
+              message:
+                certParsed.status >= 500
+                  ? `HTTP ${certParsed.status}`
+                  : 'Unexpected non-array product_certifications payload',
+            }
+          : null;
 
     if (idUnexpectedError || certUnexpectedError) {
       log.error('getProductOriginProfile query failed', {
@@ -1597,9 +1787,14 @@ async function fetchProductOriginProfileWithCacheability(
       };
     }
 
+    const idRows =
+      idParsed.ok && safeIsArray(idParsed.data) ? idParsed.data : [];
+    const certRows =
+      certParsed.ok && safeIsArray(certParsed.data) ? certParsed.data : [];
+
     const identifiers = sortByProvenanceDesc(
       dedupeById(
-        (Array.isArray(idRes.data) ? idRes.data : [])
+        idRows
           .map(normalizeIdentifierRow)
           .filter((row): row is ProductIdentifierRecord => row !== null)
       )
@@ -1608,7 +1803,7 @@ async function fetchProductOriginProfileWithCacheability(
     const todayVn = getTodayIsoDateVn();
     const certifications = sortByProvenanceDesc(
       dedupeById(
-        (Array.isArray(certRes.data) ? certRes.data : [])
+        certRows
           .map((row) => normalizeCertificationRow(row, todayVn))
           .filter((row): row is ProductCertificationRecord => row !== null)
       )
@@ -1857,7 +2052,7 @@ export async function lookupMasterProductByGtin(
   }
 
   try {
-    const idRes = await client
+    const idRawRes: unknown = await client
       .from('product_identifiers')
       .select(IDENTIFIER_SELECT_COLUMNS)
       .in('identifier_type', [...GTIN_IDENTIFIER_TYPES])
@@ -1867,12 +2062,16 @@ export async function lookupMasterProductByGtin(
       .order('id', { ascending: true })
       .limit(MAX_GTIN_LOOKUP_CANDIDATES);
 
-    if (idRes.error) {
-      if (isOriginSchemaMissingError(idRes.error)) {
+    const idParsed = parseQueryEnvelope(idRawRes);
+    if (!idParsed.ok) {
+      throw new Error(idParsed.reason);
+    }
+    if (idParsed.error) {
+      if (isOriginSchemaMissingError(idParsed.error, idParsed.rawStatus)) {
         markOriginSchemaMissing();
         log.warn('lookupMasterProductByGtin origin schema unavailable', {
           gtinKind: validated.kind,
-          error: serializeError(idRes.error),
+          error: serializeError(idParsed.error),
         });
         return {
           matched: false,
@@ -1882,11 +2081,18 @@ export async function lookupMasterProductByGtin(
           match: null,
         };
       }
-      throw idRes.error;
+      throw idParsed.error;
+    }
+    if (idParsed.status >= 500 || !safeIsArray(idParsed.data)) {
+      throw new Error(
+        idParsed.status >= 500
+          ? `product_identifiers HTTP ${idParsed.status}`
+          : 'Unexpected non-array product_identifiers payload'
+      );
     }
 
     const rankedCandidates: RankedIdentifierLookupCandidate[] = [];
-    for (const rawRow of Array.isArray(idRes.data) ? idRes.data : []) {
+    for (const rawRow of idParsed.data) {
       const record = normalizeIdentifierRow(rawRow);
       if (!record) continue;
       const createdAtMs =
@@ -1917,19 +2123,30 @@ export async function lookupMasterProductByGtin(
       ...new Set(candidates.map((row) => row.masterProductId)),
     ];
 
-    const mpRes = await client
+    const mpRawRes: unknown = await client
       .from('master_products')
       .select(MASTER_PRODUCT_LOOKUP_COLUMNS)
       .in('id', uniqueMasterIds)
       .eq('status', 'published')
       .limit(uniqueMasterIds.length);
 
-    if (mpRes.error) {
-      throw mpRes.error;
+    const mpParsed = parseQueryEnvelope(mpRawRes);
+    if (!mpParsed.ok) {
+      throw new Error(mpParsed.reason);
+    }
+    if (mpParsed.error) {
+      throw mpParsed.error;
+    }
+    if (mpParsed.status >= 500 || !safeIsArray(mpParsed.data)) {
+      throw new Error(
+        mpParsed.status >= 500
+          ? `master_products HTTP ${mpParsed.status}`
+          : 'Unexpected non-array master_products payload'
+      );
     }
 
     const publishedById = new Map<string, MasterProduct>();
-    for (const rawRow of Array.isArray(mpRes.data) ? mpRes.data : []) {
+    for (const rawRow of mpParsed.data) {
       if (!rawRow || typeof rawRow !== 'object') continue;
       const row = rawRow as unknown as MasterProduct;
       if (typeof row.id === 'string' && typeof row.slug === 'string') {
@@ -1981,13 +2198,27 @@ export async function lookupMasterProductByGtin(
         } else {
           certQuery = certQuery.eq('master_product_id', masterRow.id);
         }
-        const certRes = await certQuery
+        const certRawRes: unknown = await certQuery
           .order('verification_status')
           .order('id')
           .limit(MAX_CERTIFICATIONS_PER_PRODUCT);
 
-        if (certRes.error) {
-          const certsSchemaMissing = isOriginSchemaMissingError(certRes.error);
+        const certParsed = parseQueryEnvelope(certRawRes);
+        if (!certParsed.ok) {
+          log.warn(
+            'lookupMasterProductByGtin certifications returned malformed envelope',
+            {
+              masterProductId: masterRow.id,
+              reason: certParsed.reason,
+            }
+          );
+          return { value: [], cacheable: false };
+        }
+        if (certParsed.error) {
+          const certsSchemaMissing = isOriginSchemaMissingError(
+            certParsed.error,
+            certParsed.rawStatus
+          );
           if (certsSchemaMissing) {
             markOriginCertsSchemaMissing();
           }
@@ -1997,27 +2228,34 @@ export async function lookupMasterProductByGtin(
               : 'lookupMasterProductByGtin certifications query failed',
             {
               masterProductId: masterRow.id,
-              error: serializeError(certRes.error),
+              error: serializeError(certParsed.error),
             }
           );
           return { value: [], cacheable: certsSchemaMissing };
         }
-        if (Array.isArray(certRes.data)) {
-          const todayVn = getTodayIsoDateVn();
-          return {
-            value: sortByProvenanceDesc(
-              dedupeById(
-                certRes.data
-                  .map((row) => normalizeCertificationRow(row, todayVn))
-                  .filter(
-                    (row): row is ProductCertificationRecord => row !== null
-                  )
-              )
-            ),
-            cacheable: true,
-          };
+        if (certParsed.status >= 500 || !safeIsArray(certParsed.data)) {
+          log.warn(
+            'lookupMasterProductByGtin certifications degraded without error payload',
+            {
+              masterProductId: masterRow.id,
+              status: certParsed.status,
+            }
+          );
+          return { value: [], cacheable: false };
         }
-        return { value: [], cacheable: true };
+        const todayVn = getTodayIsoDateVn();
+        return {
+          value: sortByProvenanceDesc(
+            dedupeById(
+              certParsed.data
+                .map((row) => normalizeCertificationRow(row, todayVn))
+                .filter(
+                  (row): row is ProductCertificationRecord => row !== null
+                )
+            )
+          ),
+          cacheable: true,
+        };
       } catch (certError) {
         const certsSchemaMissing = isOriginSchemaMissingError(certError);
         if (certsSchemaMissing) {
@@ -2041,7 +2279,7 @@ export async function lookupMasterProductByGtin(
       readonly cacheable: boolean;
     }> => {
       try {
-        const siblingRes = await client
+        const siblingRawRes: unknown = await client
           .from('product_identifiers')
           .select(IDENTIFIER_SELECT_COLUMNS)
           .eq('master_product_id', masterRow.id)
@@ -2050,8 +2288,22 @@ export async function lookupMasterProductByGtin(
           .order('id', { ascending: true })
           .limit(MAX_IDENTIFIERS_PER_PRODUCT);
 
-        if (siblingRes.error) {
-          const schemaMissing = isOriginSchemaMissingError(siblingRes.error);
+        const siblingParsed = parseQueryEnvelope(siblingRawRes);
+        if (!siblingParsed.ok) {
+          log.warn(
+            'lookupMasterProductByGtin sibling identifiers returned malformed envelope',
+            {
+              masterProductId: masterRow.id,
+              reason: siblingParsed.reason,
+            }
+          );
+          return { value: [matchedIdentifier], cacheable: false };
+        }
+        if (siblingParsed.error) {
+          const schemaMissing = isOriginSchemaMissingError(
+            siblingParsed.error,
+            siblingParsed.rawStatus
+          );
           if (schemaMissing) {
             markOriginSchemaMissing();
           }
@@ -2061,13 +2313,23 @@ export async function lookupMasterProductByGtin(
               : 'lookupMasterProductByGtin sibling identifiers query failed',
             {
               masterProductId: masterRow.id,
-              error: serializeError(siblingRes.error),
+              error: serializeError(siblingParsed.error),
             }
           );
           return { value: [matchedIdentifier], cacheable: schemaMissing };
         }
+        if (siblingParsed.status >= 500 || !safeIsArray(siblingParsed.data)) {
+          log.warn(
+            'lookupMasterProductByGtin sibling identifiers degraded without error payload',
+            {
+              masterProductId: masterRow.id,
+              status: siblingParsed.status,
+            }
+          );
+          return { value: [matchedIdentifier], cacheable: false };
+        }
 
-        const siblings = (Array.isArray(siblingRes.data) ? siblingRes.data : [])
+        const siblings = siblingParsed.data
           .map(normalizeIdentifierRow)
           .filter(
             (row): row is ProductIdentifierRecord =>
