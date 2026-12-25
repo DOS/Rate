@@ -292,6 +292,7 @@ import {
 import {
   freshMarketStats,
   isOfferCurrent,
+  isOfferNonNew,
   productMarketStats,
 } from '@/lib/product-market-stats';
 import {
@@ -2066,9 +2067,12 @@ export async function ProductDetailView({
     placeDetail?.geo_lat,
     placeDetail?.geo_lng
   );
-  const sidebarBaitIds = implausiblyLowOfferIds(inStockOffers);
+  const comparableInStockOffers = inStockOffers.filter(
+    (o) => !isOfferNonNew(o)
+  );
+  const sidebarBaitIds = implausiblyLowOfferIds(comparableInStockOffers);
   const sidebarCheapestOffers = !isNonRetailEntity
-    ? inStockOffers
+    ? comparableInStockOffers
         .filter(
           (o) =>
             typeof o.price_current === 'number' &&
@@ -2076,7 +2080,7 @@ export async function ProductDetailView({
             o.price_current > 0 &&
             !isOfferImplausiblyLowAgainstInStock(
               o,
-              inStockOffers,
+              comparableInStockOffers,
               sidebarBaitIds
             )
         )

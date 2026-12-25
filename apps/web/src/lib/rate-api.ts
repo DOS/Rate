@@ -135,6 +135,7 @@ import {
 } from './merchant-bait-signals';
 import {
   isOfferCurrent,
+  isOfferNonNew,
   isOfferUnavailable,
   type OfferAvailability,
   toOfferAvailability,
@@ -1943,7 +1944,7 @@ interface TrustViewSellerExtras {
 }
 
 /**
- * Follower counts (for unscored sellers, #685) and merchant metadata (for
+ * Follower counts (for all sellers, #685 & #4818) and merchant metadata (for
  * Rate's separate pricing risk when absent from the view's breakdown, #4817).
  * Never promotes `merchants.metadata.dosafe_risk_score` to DOSafe scam risk.
  * Missing data leaves an entry out.
@@ -1951,22 +1952,10 @@ interface TrustViewSellerExtras {
 async function sellerExtrasForTrustViewRows(
   rows: readonly RawTrustViewRow[]
 ): Promise<TrustViewSellerExtras> {
-  const unscored = new Set<string>();
   const neededIds = new Set<string>();
   for (const row of rows) {
     if (!row.merchant_id) continue;
-    if (isUnscoredTrustViewRow(row)) {
-      unscored.add(row.merchant_id);
-      neededIds.add(row.merchant_id);
-      continue;
-    }
-    const breakdown = cloneSafePlainRecord(row.review_risk_breakdown);
-    if (
-      extractMerchantPricingRisk(breakdown) === null ||
-      !extractMerchantBaitSignal(breakdown).hasAnyBaitWarning
-    ) {
-      neededIds.add(row.merchant_id);
-    }
+    neededIds.add(row.merchant_id);
   }
   const extras: TrustViewSellerExtras = {
     followerCounts: new Map(),
@@ -2009,9 +1998,10 @@ async function sellerExtrasForTrustViewRows(
       follower_count: number | string | null;
       metadata?: unknown;
     }>) {
-      if (unscored.has(m.id)) {
-        extras.followerCounts.set(m.id, Number(m.follower_count) || 0);
-      }
+      extras.followerCounts.set(
+        m.id,
+        toSafeNonNegativeVoteCount(m.follower_count, 100_000_000)
+      );
       const safeMeta = cloneSafePlainRecord(m.metadata);
       if (safeMeta) {
         extras.metadataByMerchantId.set(m.id, safeMeta);
@@ -3921,9 +3911,11 @@ export async function getMasterProductPriceHistory(
       : [];
   // Bait prices are judged among the in-stock listings, as the stored
   // min_price is; a sold-out listing keeps its chart unless it is itself a
-  // bait listing (DOS/Rate#1141, #1697).
-  const safeRawOffers = rawOffers.filter((o): o is MerchantOffer =>
-    isPlainOrDelegatedRecord(o)
+  // bait listing (DOS/Rate#1141, #1697). Exclude non-new / already-activated
+  // listing titles so they cannot set lowest-ever or current-min prices
+  // before re-ingest removes them (DOS/Rate#4818).
+  const safeRawOffers = rawOffers.filter(
+    (o): o is MerchantOffer => isPlainOrDelegatedRecord(o) && !isOfferNonNew(o)
   );
   const inStockOffers = safeRawOffers.filter((o) => isOfferCurrent(o));
   const baitIds = implausiblyLowOfferIds(inStockOffers);
@@ -7115,7 +7107,9 @@ export async function inspectProductOrShopUrl(
               (canonicalMatchedProdId !== '' &&
                 normalizeOfferId(o.id) === canonicalMatchedProdId)
           ) ||
-          plausibleOffers(offers.filter((o) => isOfferCurrent(o)))[0] ||
+          plausibleOffers(
+            offers.filter((o) => isOfferCurrent(o) && !isOfferNonNew(o))
+          )[0] ||
           null;
         const discountAnalysis = matchedOffer
           ? lookupOfferDiscountAnalysis(priceHistory.byOffer, matchedOffer.id)

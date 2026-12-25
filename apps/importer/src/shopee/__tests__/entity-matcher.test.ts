@@ -377,6 +377,18 @@ async function runEntityMatcherSuite() {
     'iPhone 16 hàng đổi trả đã kích hoạt',
     '{ Kích T10 } Điện Thoại Samsung Galaxy S26 Ultra 5G 12GB/256GB Chính Hãng',
     'Samsung Galaxy S25 256GB tặng SIM 4G đã kích hoạt, máy kích t12',
+    'Samsung Galaxy S25 Ultra 256GB kích hoạt t10',
+    'Samsung Galaxy S25 Ultra 256GB máy kích',
+    'iPhone 16 128GB (máy kích)',
+    'iPhone 16 128GB máy kích online',
+    'Samsung Galaxy S25 Ultra 256GB active online',
+    'iPhone 16 128GB Active Online',
+    'iPhone 16 128GB đã kích hoạt, tặng ốp lưng',
+    'iPhone 16 128GB đã kích hoạt giảm 500K',
+    'MacBook Air M1 256GB cài sẵn Office bản quyền (kích t12)',
+    'MacBook Air M1 256GB cài sẵn Office bản quyền (kích BH)',
+    'MacBook Air M1 256GB (đã kích hoạt)',
+    'MacBook Air M1 256GB cài sẵn Office bản quyền, máy (đã kích hoạt)',
   ]) {
     assert.equal(detectProductCondition(title), 'like_new_99', `${title} is an activated unit`);
   }
@@ -433,6 +445,17 @@ async function runEntityMatcherSuite() {
     'Đồng hồ thông minh Xiaomi Redmi Watch 5 Active T12',
     'Tai nghe Xiaomi đã Active Noise Cancelling',
     'Điện thoại Samsung Galaxy A16 128GB tặng SIM 4G đã kích hoạt',
+    // PR #4830 P2 refinements: comma-separated activation promo / inline discount and parenthetical software license notes.
+    'iPhone 16 128GB - Kích hoạt tháng 12, tặng Care+',
+    'iPhone 16 128GB - Kích hoạt tháng 12 giảm 500K',
+    'iPhone 16 128GB - Kích hoạt tháng 12, giảm 500K',
+    'MacBook Air M1 256GB cài sẵn Office bản quyền (đã kích hoạt)',
+    'MacBook Air M4 cài sẵn Office 365 (đã kích hoạt sẵn)',
+    'Laptop Asus Vivobook Windows 11 bản quyền [đã active]',
+    'iPhone 16 128GB hỗ trợ active online',
+    'iPhone 16 128GB chưa active online',
+    'iPhone 16 128GB không bán máy kích',
+    'Máy kích điện 12V 1000W',
   ]) {
     assert.equal(detectProductCondition(title), 'new', `${title} is not an activated unit`);
   }

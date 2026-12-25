@@ -670,7 +670,7 @@ export function pickRenderedSize(
 const _getCachedUnknownOffers = cache((itemId: string, itemSlug: string) =>
   withRateDataCache(
     _getItemUnknownVariantOffers,
-    ['rate-item-unknown-v2', itemId],
+    ['rate-item-unknown-v3', itemId],
     {
       revalidate: 1800,
       tags: [

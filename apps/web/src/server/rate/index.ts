@@ -890,7 +890,7 @@ export const getCachedCategoryDirectoryFacets = cache(
 const _getCachedMasterProductOffersByKey = cache((cleanId: string) =>
   withRateDataCache(
     _getMasterProductOffers,
-    ['rate-master-product-offers-v2', cleanId],
+    ['rate-master-product-offers-v3', cleanId],
     {
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.OFFERS, RATE_CACHE_TAGS.DEALS],

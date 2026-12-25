@@ -83,7 +83,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/index.ts',
-    anchor: "'rate-master-product-offers-v2'",
+    anchor: "'rate-master-product-offers-v3'",
     minTtl: 1800,
   },
   {
@@ -133,7 +133,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/deals.ts',
-    anchor: "'rate-cross-platform-deal-radar-v9'",
+    anchor: "'rate-cross-platform-deal-radar-v10'",
     minTtl: 1800,
   },
   {
@@ -148,7 +148,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/item-page.ts',
-    anchor: "'rate-item-unknown-v2'",
+    anchor: "'rate-item-unknown-v3'",
     minTtl: 1800,
   },
   {

@@ -13,6 +13,7 @@
 import {
   IMPLAUSIBLY_LOW_RATIO,
   MIN_OFFERS_FOR_OUTLIER,
+  isNonNewListingTitle,
   isObservationStale,
   plausibleMinPrice,
 } from '@repo/shared-data/rules';
@@ -269,16 +270,37 @@ export function isOfferCurrent(
 }
 
 /**
- * The stored stats, minus stale offers. The database rolls the stats up without
- * an age limit until the DOS-Me change in
- * `Docs/Proposals/2026-12-03-offer-freshness-market-stats.md` lands, so the page
- * recomputes them from its own current offers whenever at least one in-stock offer
- * is stale. With no stale offer the stored stats are returned as they are, so every
- * product whose listings are all fresh reads the same figures as before.
+ * Whether a listing title indicates an already-activated, like-new, open-box,
+ * refurbished, or used unit (DOS/Rate#4818 defense in depth). Such listings
+ * must not set the product's "from" price, cheapest seller highlight, or
+ * cross-store spread even before re-ingest removes them.
+ */
+export function isOfferNonNew(
+  offer: { title?: unknown } | null | undefined
+): boolean {
+  const title = ownProp(offer, 'title');
+  if (typeof title !== 'string' || title.trim().length === 0) return false;
+  try {
+    return isNonNewListingTitle(title);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The stored stats, minus stale and non-new/already-activated offers. The
+ * database rolls the stats up without an age limit until the DOS-Me change in
+ * `Docs/Proposals/2026-12-03-offer-freshness-market-stats.md` lands, and may
+ * also retain legacy non-new rows until crawlers re-ingest them
+ * (DOS/Rate#4818). The page recomputes stats from its own current new offers
+ * whenever at least one in-stock offer is stale or non-new. With no stale or
+ * non-new offer the stored stats are returned as they are, so every product
+ * whose listings are all fresh and new reads the same figures as before.
  */
 export function freshMarketStats(
   stored: ProductMarketStats,
   offers: readonly (OfferFreshnessInput & {
+    title?: unknown;
     price_current: number;
     merchant?: { id?: string | null } | null;
   })[],
@@ -288,22 +310,30 @@ export function freshMarketStats(
     ? stored
     : { minPrice: 0, maxPrice: 0, sellerCount: 0 };
   const denseOffers = readDenseOwnArray(offers);
-  let hasStale = false;
+  let needsRecompute = false;
   for (let i = 0; i < denseOffers.length; i += 1) {
     const candidate = denseOffers[i];
-    if (isPlainRecord(candidate) && isOfferStale(candidate, now)) {
-      hasStale = true;
+    if (
+      isPlainRecord(candidate) &&
+      (isOfferStale(candidate, now) ||
+        (!isOfferUnavailable(candidate) && isOfferNonNew(candidate)))
+    ) {
+      needsRecompute = true;
       break;
     }
   }
-  if (!hasStale) return fallbackStored;
+  if (!needsRecompute) return fallbackStored;
 
   const currentForMin: { price_current: number }[] = [];
   const currentPrices: number[] = [];
   const merchants = new Set<string>();
   for (let i = 0; i < denseOffers.length; i += 1) {
     const candidate = denseOffers[i];
-    if (!isPlainRecord(candidate) || !isOfferCurrent(candidate, now)) {
+    if (
+      !isPlainRecord(candidate) ||
+      !isOfferCurrent(candidate, now) ||
+      isOfferNonNew(candidate)
+    ) {
       continue;
     }
     const price = toStoredPrice(ownProp(candidate, 'price_current'));
