@@ -26,10 +26,8 @@ import {
   isRecordAutomatedBenchmarkOnly,
   isSubjectiveAutomatedBenchmarkCriterion,
 } from '@/lib/expert-citations';
-import {
-  MAX_VALID_VND_PRICE,
-  resolveListingPriceCurrency,
-} from '@/lib/rate-domain-shell';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
 import {
   CRITERION_RANK_WRITERS,
   comparePositiveMinPrices,

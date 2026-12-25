@@ -12,7 +12,7 @@ import { useSearchParams } from 'next/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import type { MerchantSummary } from '@/lib/rate-domain';
 import {
   MERCHANT_PAGE_SIZE,

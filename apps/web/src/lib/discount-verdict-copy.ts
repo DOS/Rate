@@ -1,4 +1,4 @@
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import type { OfferDiscountAnalysis } from '@/lib/rate-api';
 import {
   formatListingPrice,

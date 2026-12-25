@@ -8,7 +8,7 @@ import {
   MAX_EXTERNAL_HTTP_URL_CODE_POINTS,
   safeExternalHttpUrl,
 } from '@/lib/client-guards';
-import { REVIEW_IMAGES_MAX } from '@/lib/rate-domain-shell';
+import { REVIEW_IMAGES_MAX } from '@/lib/review-constants';
 import type { PlacePhotoItem } from '@/lib/place-photo-urls';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';

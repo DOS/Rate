@@ -2,11 +2,11 @@
 
 import {
   MAX_VALID_VND_PRICE,
-  isCanonicalCategorySlug,
   isOrganizationCategorySlug,
-  isPlaceCategorySlug,
-  type CanonicalCategorySlug,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/category-entity-slugs';
+import { CANONICAL_CURRENCY_CATEGORY_SLUGS } from '@/lib/listing-price-currency';
+import type { CanonicalCategorySlug } from '@/lib/master-category-slug';
+import { isPlaceCategorySlug } from '@/lib/place-category-slugs';
 import { roundScore } from '@/lib/rating-display';
 import type {
   SavedShoppingIntent,
@@ -218,12 +218,18 @@ function parseOptionalStars5(raw: unknown): number | null {
   return rounded >= 0.1 && rounded <= 5 ? normalizeZero(rounded) : null;
 }
 
+function isKnownCanonicalCategorySlug(
+  value: string
+): value is CanonicalCategorySlug {
+  return CANONICAL_CURRENCY_CATEGORY_SLUGS.has(value);
+}
+
 function sanitizeRetailCategorySlug(
   raw: unknown
 ): CanonicalCategorySlug | null {
   if (raw === null || raw === undefined || raw === '') return null;
   const cleaned = cleanBoundedText(raw, 64).toLowerCase();
-  if (!cleaned || !isCanonicalCategorySlug(cleaned)) return null;
+  if (!cleaned || !isKnownCanonicalCategorySlug(cleaned)) return null;
   if (isPlaceCategorySlug(cleaned) || isOrganizationCategorySlug(cleaned)) {
     return null;
   }

@@ -12,7 +12,7 @@ import { InspectIcon } from '@/components/inspect/InspectIcon';
 import { formatListingPrice } from '@/lib/locale-format';
 import { formatOriginCountryLabel } from '@/lib/origin-code-verify';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
-import { resolveListingPriceCurrency } from '@/lib/rate-domain-shell';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
 import type {
   ProductCertificationVerificationStatus,
   ProductOriginProvenance,
