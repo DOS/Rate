@@ -11,11 +11,13 @@ import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import PageShell from '../components/page-shell';
-import HeroSearchInspector from '@/components/home/HeroSearchInspector';
-import CommunityQuarantineSubmitForm from '@/components/contact/CommunityQuarantineSubmitForm';
+import HeroSearchSsrFacade from '@/components/home/HeroSearchSsrFacade';
+import LazyHeroSearchInspector from '@/components/home/LazyHeroSearchInspector';
+import LazyCommunityQuarantineSubmitForm from '@/components/contact/LazyCommunityQuarantineSubmitForm';
 import { Badge } from '@/components/ui/badge';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { getCachedMasterProducts, getCachedMerchantsList } from '@/server/rate';
 import {
   TrustPageIcon,
@@ -220,11 +222,12 @@ export default async function ContactUsPage({
             </div>
 
             <div className="mx-auto max-w-[960px]">
-              <HeroSearchInspector
+              <LazyHeroSearchInspector
                 initialProducts={toHeroProductSuggestions(products)}
                 initialMerchants={toHeroMerchantSuggestions(
                   merchants.slice(0, HERO_MERCHANT_PRELOAD)
                 )}
+                ssrFallback={<HeroSearchSsrFacade />}
               />
             </div>
           </div>
@@ -233,7 +236,183 @@ export default async function ContactUsPage({
         <section className="bg-canvas py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mb-[24px]">
-              <CommunityQuarantineSubmitForm />
+              <LazyCommunityQuarantineSubmitForm
+                loadErrorMessage={t('quarantineOutcome.failed')}
+              >
+                <Card>
+                  <CardContent className="p-[20px] sm:p-[28px] md:p-[36px]">
+                    <div className="mb-[20px] flex flex-wrap items-center justify-between gap-[12px]">
+                      <div>
+                        <Badge variant="brand" className="mb-[8px]">
+                          {t('quarantineBadge')}
+                        </Badge>
+                        <h2 className="mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[22px]!">
+                          {t('quarantineTitle')}
+                        </h2>
+                        <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                          {t('quarantineSubtitle')}
+                        </p>
+                      </div>
+                      <Button
+                        variant="outline-primary"
+                        size="sm"
+                        wrap
+                        asChild
+                        className="min-h-[44px] sm:min-h-9"
+                      >
+                        <IntentLink href="/inspect?q=">
+                          {t('quarantineOpenInspectBtn')}
+                        </IntentLink>
+                      </Button>
+                    </div>
+
+                    <form
+                      data-quarantine-facade-form="true"
+                      className="grid grid-cols-1 gap-[14px] sm:grid-cols-2 md:grid-cols-12"
+                    >
+                      <div className="sm:col-span-2 md:col-span-7">
+                        <label
+                          className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+                          htmlFor="community-quarantine-url"
+                        >
+                          {t('quarantineUrlLabel')}
+                        </label>
+                        <Input
+                          id="community-quarantine-url"
+                          type="url"
+                          required
+                          maxLength={1024}
+                          defaultValue=""
+                          data-quarantine-field="url"
+                          className="h-[44px] sm:h-10"
+                          placeholder={t('quarantineUrlPlaceholder')}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 md:col-span-5">
+                        <label
+                          className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+                          htmlFor="community-quarantine-title"
+                        >
+                          {t('quarantineTitleLabel')}
+                        </label>
+                        <Input
+                          id="community-quarantine-title"
+                          type="text"
+                          required
+                          minLength={3}
+                          maxLength={320}
+                          defaultValue=""
+                          data-quarantine-field="title"
+                          className="h-[44px] sm:h-10"
+                          placeholder={t('quarantineTitlePlaceholder')}
+                        />
+                      </div>
+
+                      <div className="md:col-span-4">
+                        <label
+                          className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+                          htmlFor="community-quarantine-current-price"
+                        >
+                          {t('quarantineCurrentPriceLabel')}
+                        </label>
+                        <Input
+                          id="community-quarantine-current-price"
+                          type="number"
+                          required
+                          min={50000}
+                          inputMode="numeric"
+                          defaultValue=""
+                          data-quarantine-field="currentPrice"
+                          className="rate-tabular h-[44px] sm:h-10"
+                        />
+                      </div>
+
+                      <div className="md:col-span-4">
+                        <label
+                          className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+                          htmlFor="community-quarantine-original-price"
+                        >
+                          {t('quarantineOriginalPriceLabel')}
+                        </label>
+                        <Input
+                          id="community-quarantine-original-price"
+                          type="number"
+                          min={1000}
+                          inputMode="numeric"
+                          defaultValue=""
+                          data-quarantine-field="originalPrice"
+                          className="rate-tabular h-[44px] sm:h-10"
+                          placeholder={t('quarantineOptionalPlaceholder')}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 md:col-span-4">
+                        <label
+                          className="mb-[6px] block text-[13px] font-bold text-fg-secondary"
+                          htmlFor="community-quarantine-sku"
+                        >
+                          {t('quarantineSkuLabel')}
+                        </label>
+                        <Input
+                          id="community-quarantine-sku"
+                          type="text"
+                          maxLength={160}
+                          defaultValue=""
+                          data-quarantine-field="sku"
+                          className="h-[44px] sm:h-10"
+                          placeholder={t('quarantineSkuPlaceholder')}
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2 md:col-span-12">
+                        <div className="flex items-start gap-[10px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                          <input
+                            id="community-quarantine-consent"
+                            type="checkbox"
+                            required
+                            defaultChecked={false}
+                            data-quarantine-field="consent"
+                            className="mt-[2px] h-[18px] w-[18px] shrink-0 cursor-pointer accent-[var(--rate-brand)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+                          />
+                          <label
+                            htmlFor="community-quarantine-consent"
+                            className="min-h-[44px] cursor-pointer text-[13px] leading-[1.5] text-fg-secondary sm:min-h-0"
+                          >
+                            <strong className="font-semibold text-fg-primary">
+                              {t('quarantineConsentStrong')}
+                            </strong>{' '}
+                            {t('quarantineConsentText')}
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-[12px] sm:col-span-2 md:col-span-12">
+                        <div className="flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                          <TrustPageIcon
+                            name="shieldCheck"
+                            className="shrink-0 text-[18px] text-ink-success"
+                            aria-hidden="true"
+                          />
+                          <span>{t('quarantineAccessoryNote')}</span>
+                        </div>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          wrap
+                          data-quarantine-submit="true"
+                          className="min-h-[44px] px-[20px] sm:min-h-10"
+                        >
+                          <TrustPageIcon name="sendFill" aria-hidden="true" />
+                          <span>{t('quarantineSubmitBtn')}</span>
+                        </Button>
+                      </div>
+                    </form>
+
+                    <div role="status" aria-live="polite" />
+                  </CardContent>
+                </Card>
+              </LazyCommunityQuarantineSubmitForm>
             </div>
 
             <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-3">

@@ -2882,7 +2882,10 @@ async function runTrustAndMerchantsJsonLdSuite() {
     }
     if (
       req === '@/components/home/HeroSearchInspector' ||
+      req === '@/components/home/LazyHeroSearchInspector' ||
+      req === '@/components/home/HeroSearchSsrFacade' ||
       req === '@/components/contact/CommunityQuarantineSubmitForm' ||
+      req === '@/components/contact/LazyCommunityQuarantineSubmitForm' ||
       req === '@/components/inspect/DeepInspectWorkspace' ||
       req === '@/components/inspect/LazyDeepInspectWorkspace' ||
       req === '@/components/inspect/DeepInspectSsrFacade' ||
