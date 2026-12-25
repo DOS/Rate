@@ -44,6 +44,11 @@ import {
   sanitizeExternalDomainUrl,
   sanitizePublicHttpsUrl,
 } from '@/lib/seo';
+import {
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
   getPublicReviewerProfile,
@@ -1456,7 +1461,18 @@ export default async function ReviewerProfilePage({
 
   const [profile, populatedCategorySlugs, t, tNav, tStars] = await Promise.all([
     getPublicReviewerProfile(slug),
-    getCachedPopulatedCategorySlugs().catch(() => [] as string[]),
+    getCachedPopulatedCategorySlugs().catch((err) => {
+      if (
+        !isMissingSchemaTableError(err) &&
+        shouldRethrowRuntimeRateDataError(err)
+      ) {
+        throw toRuntimeRateDataUnavailableError(
+          'reviewer profile populated categories',
+          err
+        );
+      }
+      return [] as string[];
+    }),
     getTranslations({ locale: lang, namespace: 'reviewers' }),
     getTranslations({ locale: lang, namespace: 'rate.nav' }).catch(() => null),
     getTranslations({ locale: lang, namespace: 'starRating' }).catch(
@@ -1471,7 +1487,18 @@ export default async function ReviewerProfilePage({
   const isAutomatedBenchmark = isAutomatedBenchmarkReviewerProfile(profile);
   const claimEnabled =
     !isAutomatedBenchmark && profile.profileKind === 'external_expert'
-      ? await isExpertClaimEnabled().catch(() => false)
+      ? await isExpertClaimEnabled().catch((err) => {
+          if (
+            !isMissingSchemaTableError(err) &&
+            shouldRethrowRuntimeRateDataError(err)
+          ) {
+            throw toRuntimeRateDataUnavailableError(
+              'reviewer profile expert claim availability',
+              err
+            );
+          }
+          return false;
+        })
       : false;
 
   const safeSlug = isValidReviewerSlug(profile.slug) ? profile.slug : slug;
