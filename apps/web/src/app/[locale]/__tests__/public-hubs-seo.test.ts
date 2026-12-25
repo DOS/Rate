@@ -504,6 +504,18 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       assert.equal(lbDataset['@id'], `${SITE_URL}/leaderboard#dataset`);
       assert.equal(lbDataset.url, `${SITE_URL}/leaderboard`);
       assert.equal(lbDataset.isAccessibleForFree, true);
+      assert.deepEqual(lbDataset.creator, {
+        '@type': 'Organization',
+        '@id': `${SITE_URL}/#organization`,
+        name: 'Rate',
+        url: SITE_URL,
+      });
+      assert.deepEqual(lbDataset.publisher, {
+        '@type': 'Organization',
+        '@id': `${SITE_URL}/#organization`,
+        name: 'Rate',
+        url: SITE_URL,
+      });
       assert.equal(lbDataset.license, 'https://github.com/DOS/Rate');
       assert.deepEqual(lbDataset.distribution, [
         {
@@ -728,6 +740,18 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       const cmpDataset = cmpGraph[3]!;
       assert.equal(cmpDataset['@type'], 'Dataset');
       assert.equal(cmpDataset['@id'], `${SITE_URL}/compare#dataset`);
+      assert.deepEqual(cmpDataset.creator, {
+        '@type': 'Organization',
+        '@id': `${SITE_URL}/#organization`,
+        name: 'Rate',
+        url: SITE_URL,
+      });
+      assert.deepEqual(cmpDataset.publisher, {
+        '@type': 'Organization',
+        '@id': `${SITE_URL}/#organization`,
+        name: 'Rate',
+        url: SITE_URL,
+      });
       assert.equal(cmpDataset.license, 'https://github.com/DOS/Rate');
       assert.deepEqual(cmpDataset.distribution, [
         {

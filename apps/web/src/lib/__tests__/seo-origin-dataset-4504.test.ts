@@ -492,6 +492,19 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
     assert.equal(dataset.inLanguage, 'en');
     assert.equal(dataset.dateModified, '2026-12-16T00:00:00.000Z');
     assert.equal(dataset.isAccessibleForFree, true);
+    const expectedOrg = {
+      '@type': 'Organization',
+      '@id': `${SITE_URL}/#organization`,
+      name: 'Rate',
+      url: SITE_URL,
+    };
+    assert.deepEqual(dataset.creator, expectedOrg);
+    assert.deepEqual(dataset.publisher, expectedOrg);
+    assert.notEqual(
+      dataset.creator,
+      dataset.publisher,
+      'creator and publisher must be separate fresh plain objects'
+    );
     assert.equal(dataset.license, RATE_OPEN_CORE_LICENSE_URL);
     assert.deepEqual(dataset.distribution, [
       {
@@ -644,6 +657,8 @@ describe('Wave 63B SEO JSON-LD & origin enrichment (DOS/Rate#4504)', () => {
       assert.equal(graph[2]!['@type'], 'Dataset');
       assert.equal(graph[2]!['@id'], `${SITE_URL}/about-us#dataset`);
       assert.equal(graph[2]!.dateModified, '2026-12-04T00:00:00.000Z');
+      assert.deepEqual(graph[2]!.creator, expectedOrg);
+      assert.deepEqual(graph[2]!.publisher, expectedOrg);
     } finally {
       mod._load = origLoad;
     }

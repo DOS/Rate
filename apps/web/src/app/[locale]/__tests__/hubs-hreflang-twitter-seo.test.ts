@@ -780,6 +780,18 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         assert.equal(dealsDataset['@id'], `${SITE_URL}/deals#dataset`);
         assert.equal(dealsDataset.url, `${SITE_URL}/deals`);
         assert.equal(dealsDataset.isAccessibleForFree, true);
+        assert.deepEqual(dealsDataset.creator, {
+          '@type': 'Organization',
+          '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
+        });
+        assert.deepEqual(dealsDataset.publisher, {
+          '@type': 'Organization',
+          '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
+        });
 
         // 1b. /deals empty: omits ItemList and CollectionPage.mainEntity
         mockDealRadar = {

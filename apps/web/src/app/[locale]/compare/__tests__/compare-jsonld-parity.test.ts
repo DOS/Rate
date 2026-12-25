@@ -365,6 +365,18 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
         assert.equal(datasetNode!['@type'], 'Dataset');
         assert.equal(datasetNode!['@id'], `${canonicalVersusUrl}#dataset`);
         assert.equal(datasetNode!.dateModified, '2026-12-01T00:00:00.000Z');
+        assert.deepEqual(datasetNode!.creator, {
+          '@type': 'Organization',
+          '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
+        });
+        assert.deepEqual(datasetNode!.publisher, {
+          '@type': 'Organization',
+          '@id': `${SITE_URL}/#organization`,
+          name: 'Rate',
+          url: SITE_URL,
+        });
         assert.equal(datasetNode!.license, 'https://github.com/DOS/Rate');
         assert.deepEqual(datasetNode!.distribution, [
           {
@@ -490,6 +502,18 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           );
           assert.equal(datasetNode!['@id'], `${canonicalCompareUrl}#dataset`);
           assert.equal(datasetNode!.dateModified, '2026-12-01T00:00:00.000Z');
+          assert.deepEqual(datasetNode!.creator, {
+            '@type': 'Organization',
+            '@id': `${SITE_URL}/#organization`,
+            name: 'Rate',
+            url: SITE_URL,
+          });
+          assert.deepEqual(datasetNode!.publisher, {
+            '@type': 'Organization',
+            '@id': `${SITE_URL}/#organization`,
+            name: 'Rate',
+            url: SITE_URL,
+          });
         }
       }
 
