@@ -337,12 +337,22 @@ export async function listPublicReviewerSitemapRows(
           };
         };
       };
-      const { data, error } = await query
+      const { data, error, status } = await query
         .select(REVIEWER_PROFILE_SITEMAP_SELECT)
         .eq('is_public', true)
         .order('created_at', { ascending: false })
         .order('slug', { ascending: true })
         .range(profileOffset, profileOffset + pageLimit - 1);
+
+      if (typeof status === 'number' && status >= 500) {
+        if (!failClosed) {
+          break;
+        }
+        throw toRuntimeRateDataUnavailableError(
+          'reviewer profiles sitemap rows',
+          error ?? { status, message: `HTTP ${status}` }
+        );
+      }
 
       if (error) {
         if (isMissingSchemaTableError(error) || !failClosed) {
@@ -443,11 +453,21 @@ export async function listPublicReviewerSitemapRows(
           };
         };
       };
-      const { data, error } = await query
+      const { data, error, status } = await query
         .select(EXPERT_SOURCE_SITEMAP_SELECT)
         .eq('is_active', true)
         .order('slug', { ascending: true })
         .range(sourceOffset, sourceOffset + pageLimit - 1);
+
+      if (typeof status === 'number' && status >= 500) {
+        if (!failClosed) {
+          break;
+        }
+        throw toRuntimeRateDataUnavailableError(
+          'expert sources sitemap rows',
+          error ?? { status, message: `HTTP ${status}` }
+        );
+      }
 
       if (error) {
         if (isMissingSchemaTableError(error) || !failClosed) {
@@ -591,24 +611,61 @@ export function identityLevelKey(level: number): ReviewerIdentityLevelKey {
   return 'unverified';
 }
 
-export function isMissingReviewerSchemaError(error: unknown): boolean {
+function safeReadErrorProp(error: unknown, key: string): unknown {
+  if (!error || typeof error !== 'object') return undefined;
+  try {
+    return (error as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveCombinedStatus(
+  errorStatus: unknown,
+  responseStatus: unknown
+): number {
+  const errNum =
+    typeof errorStatus === 'number' && Number.isFinite(errorStatus)
+      ? errorStatus
+      : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500) return errNum;
+  if (resNum >= 500) return resNum;
+  return errNum > 0 ? errNum : resNum;
+}
+
+export function isMissingReviewerSchemaError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
   if (!error || typeof error !== 'object') return false;
-  const record = error as Record<string, unknown>;
-  const code = typeof record.code === 'string' ? record.code.trim() : '';
-  if (/^PGRST00\d$/i.test(code)) {
+  const status = resolveCombinedStatus(
+    safeReadErrorProp(error, 'status'),
+    responseStatus
+  );
+  if (status >= 500) {
     return false;
   }
-  if (EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code)) {
+  const rawCode = safeReadErrorProp(error, 'code');
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  if (code.length > 0) {
+    return EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code);
+  }
+  if (status === 404) {
     return true;
   }
-  const status = typeof record.status === 'number' ? record.status : null;
-  if (status === 503) return false;
-  if (status === 404) return true;
+  const rawMessage = safeReadErrorProp(error, 'message');
   const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+    typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
   return (
-    message.includes('does not exist') ||
-    message.includes('could not find the table')
+    message.includes('could not find the table') ||
+    ((message.includes('relation') ||
+      message.includes('table') ||
+      message.includes('column')) &&
+      message.includes('does not exist'))
   );
 }
 
@@ -759,32 +816,30 @@ function isNonOutageExpertClaimProbeError(
   responseStatus?: unknown
 ): boolean {
   if (!error || typeof error !== 'object') return false;
-  const record = error as Record<string, unknown>;
-  const status =
-    typeof record.status === 'number'
-      ? record.status
-      : typeof responseStatus === 'number'
-        ? responseStatus
-        : 0;
+  const status = resolveCombinedStatus(
+    safeReadErrorProp(error, 'status'),
+    responseStatus
+  );
+  if (status >= 500) {
+    return false;
+  }
   // Revoked, rotated, or invalid admin credentials (HTTP 401/403) are
   // deterministic auth failures, never transient DB outages, even when
   // PostgREST returns a JWT code (e.g. PGRST301) or code-less gateway body.
   if (status === 401 || status === 403) {
     return true;
   }
+  const codeField = safeReadErrorProp(error, 'code');
   const rawCode =
-    typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+    typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
   if (rawCode.length > 0) {
     return NON_OUTAGE_EXPERT_CLAIM_PROBE_CODES.has(rawCode);
   }
   if (status === 404) {
     return true;
   }
-  if (status >= 500) {
-    return false;
-  }
-  const message =
-    typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  const msgField = safeReadErrorProp(error, 'message');
+  const message = typeof msgField === 'string' ? msgField.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
     ((message.includes('relation') ||
@@ -863,7 +918,16 @@ export async function getExpertClaimAvailabilityResult(deps?: {
       };
     };
     const res = await query.select(EXPERT_CLAIM_CONTRACT_COLUMNS).limit(1);
-    if (res && !res.error && Array.isArray(res.data)) {
+    if (
+      res &&
+      !res.error &&
+      !(
+        typeof res.status === 'number' &&
+        Number.isFinite(res.status) &&
+        res.status >= 500
+      ) &&
+      Array.isArray(res.data)
+    ) {
       if (canUseCache) {
         expertClaimCapabilityCache = {
           enabled: true,
@@ -954,19 +1018,19 @@ async function fetchPublicProfileRow(
         };
       };
     };
-    const { data, error } = await query
+    const { data, error, status } = await query
       .select(REVIEWER_PROFILE_PUBLIC_SELECT)
       .eq('slug', slug)
       .eq('is_public', true)
       .limit(1);
 
-    if (error) {
-      if (isMissingReviewerSchemaError(error)) {
+    if (error || (typeof status === 'number' && status >= 500)) {
+      if (error && isMissingReviewerSchemaError(error, status)) {
         return { row: null, missingSchema: true };
       }
       throw new RateDataUnavailableError(
         'Reviewer profile lookup unavailable during ISR render',
-        error
+        error ?? { message: `HTTP ${status}` }
       );
     }
     if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
@@ -1007,18 +1071,18 @@ async function fetchExpertSourceBySlug(
         };
       };
     };
-    const { data, error } = await query
+    const { data, error, status } = await query
       .select(EXPERT_SOURCE_PUBLIC_SELECT)
       .eq('slug', slug)
       .eq('is_active', true)
       .limit(1);
-    if (error) {
-      if (isMissingReviewerSchemaError(error)) {
+    if (error || (typeof status === 'number' && status >= 500)) {
+      if (error && isMissingReviewerSchemaError(error, status)) {
         return null;
       }
       throw new RateDataUnavailableError(
         'Expert source lookup unavailable during ISR render',
-        error
+        error ?? { message: `HTTP ${status}` }
       );
     }
     if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
@@ -1054,17 +1118,17 @@ async function fetchExpertSourceById(
         };
       };
     };
-    const { data, error } = await query
+    const { data, error, status } = await query
       .select(EXPERT_SOURCE_PUBLIC_SELECT)
       .eq('id', sourceId)
       .limit(1);
-    if (error) {
-      if (isMissingReviewerSchemaError(error)) {
+    if (error || (typeof status === 'number' && status >= 500)) {
+      if (error && isMissingReviewerSchemaError(error, status)) {
         return null;
       }
       throw new RateDataUnavailableError(
         'Expert source by-id lookup unavailable during ISR render',
-        error
+        error ?? { message: `HTTP ${status}` }
       );
     }
     if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
@@ -1121,7 +1185,7 @@ async function fetchExpertCitationsForSource(
         };
       };
     };
-    const { data, error, count } = await query
+    const { data, error, count, status } = await query
       .select(
         'id, source_url, normalized_score_5, tested_variant_note, published_at, master_products(name, slug, category_id), items(name, slug, category_id)',
         { count: 'exact' }
@@ -1131,13 +1195,13 @@ async function fetchExpertCitationsForSource(
       .order('published_at', { ascending: false })
       .limit(12);
 
-    if (error) {
-      if (isMissingReviewerSchemaError(error)) {
+    if (error || (typeof status === 'number' && status >= 500)) {
+      if (error && isMissingReviewerSchemaError(error, status)) {
         return { items: [], totalCount: 0 };
       }
       throw new RateDataUnavailableError(
         'Expert citations lookup unavailable during ISR render',
-        error
+        error ?? { message: `HTTP ${status}` }
       );
     }
     if (!Array.isArray(data)) {
@@ -1272,15 +1336,36 @@ async function fetchProfileAchievements(
         .limit(50),
     ]);
 
-    const achievementError = unlockedRes.error ?? defsRes.error;
-    if (achievementError) {
-      if (isMissingReviewerSchemaError(achievementError)) {
-        return [];
+    const unlockedFailed =
+      Boolean(unlockedRes.error) ||
+      (typeof unlockedRes.status === 'number' && unlockedRes.status >= 500);
+    const defsFailed =
+      Boolean(defsRes.error) ||
+      (typeof defsRes.status === 'number' && defsRes.status >= 500);
+
+    if (unlockedFailed || defsFailed) {
+      const unlockedMissingSchema =
+        unlockedRes.error !== null &&
+        unlockedRes.error !== undefined &&
+        isMissingReviewerSchemaError(unlockedRes.error, unlockedRes.status);
+      const defsMissingSchema =
+        defsRes.error !== null &&
+        defsRes.error !== undefined &&
+        isMissingReviewerSchemaError(defsRes.error, defsRes.status);
+
+      if (unlockedFailed && !unlockedMissingSchema) {
+        throw new RateDataUnavailableError(
+          'Reviewer achievements lookup unavailable during ISR render',
+          unlockedRes.error ?? { message: `HTTP ${unlockedRes.status}` }
+        );
       }
-      throw new RateDataUnavailableError(
-        'Reviewer achievements lookup unavailable during ISR render',
-        achievementError
-      );
+      if (defsFailed && !defsMissingSchema) {
+        throw new RateDataUnavailableError(
+          'Reviewer achievements lookup unavailable during ISR render',
+          defsRes.error ?? { message: `HTTP ${defsRes.status}` }
+        );
+      }
+      return [];
     }
     if (!Array.isArray(defsRes.data)) {
       return [];
@@ -1754,12 +1839,13 @@ export async function initiateExpertClaim(
           single: () => Promise<{
             data: Record<string, unknown> | null;
             error: unknown;
+            status?: number | null;
           }>;
         };
       };
     };
 
-    const { data, error } = await insertQuery
+    const { data, error, status } = await insertQuery
       .insert({
         claimant_user_id: caller.userId,
         profile_slug: slug,
@@ -1772,14 +1858,19 @@ export async function initiateExpertClaim(
       .select('id, created_at')
       .single();
 
-    if (error) {
+    if (error || (typeof status === 'number' && status >= 500)) {
+      const codeField = safeReadErrorProp(error, 'code');
       const errCode =
-        typeof error === 'object' &&
-        error !== null &&
-        typeof (error as Record<string, unknown>).code === 'string'
-          ? ((error as Record<string, unknown>).code as string).trim()
-          : '';
-      if (isMissingReviewerSchemaError(error) || errCode === '42501') {
+        typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
+      const errStatus = resolveCombinedStatus(
+        safeReadErrorProp(error, 'status'),
+        status
+      );
+      if (
+        error &&
+        (isMissingReviewerSchemaError(error, status) ||
+          (errCode === '42501' && errStatus < 500))
+      ) {
         expertClaimCapabilityCache = {
           enabled: false,
           expiresAt: Date.now() + EXPERT_CLAIM_CAPABILITY_CACHE_TTL_MS,

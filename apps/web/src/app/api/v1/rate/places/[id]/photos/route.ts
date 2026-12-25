@@ -518,6 +518,16 @@ export async function POST(
         { status: 503, headers }
       );
     }
+    if (placeCheck.lookupFailed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Unable to verify place right now. Please try again.',
+          code: 'PLACE_LOOKUP_FAILED',
+        },
+        { status: 503, headers }
+      );
+    }
     if (!placeCheck.exists) {
       return NextResponse.json(
         { ok: false, error: 'Place not found', code: 'PLACE_NOT_FOUND' },

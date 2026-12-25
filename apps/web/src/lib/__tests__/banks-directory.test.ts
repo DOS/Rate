@@ -883,8 +883,9 @@ async function main() {
     ])
   );
 
-  // Malformed RPC responses and non-plain/primitive error objects
-  const malformedRpcResponses: unknown[] = [
+  // Malformed non-record RPC response envelopes must fail closed (RateDataUnavailableError, #4937),
+  // while valid plain-record envelopes with non-array data degrade cleanly to [].
+  const nonRecordRpcResponses: unknown[] = [
     null,
     undefined,
     'not-an-object',
@@ -894,10 +895,26 @@ async function main() {
       data: [{ bank_type: 'state_owned', count: 4 }],
       error: null,
     }),
+  ];
+  for (const resp of nonRecordRpcResponses) {
+    const stub = createBankStubClient({
+      rpc: async () =>
+        resp as { data: unknown; error: { message: string } | null },
+    });
+    await assert.rejects(
+      () => getBankTypeFacets({ client: stub }),
+      RateDataUnavailableError
+    );
+    await assert.rejects(
+      () => getBankItemIdsByType('state_owned', { client: stub }),
+      RateDataUnavailableError
+    );
+  }
+  const nonArrayDataRpcResponses: unknown[] = [
     { data: 'not-an-array', error: null },
     { data: { bank_type: 'state_owned', count: 4 }, error: null },
   ];
-  for (const resp of malformedRpcResponses) {
+  for (const resp of nonArrayDataRpcResponses) {
     const stub = createBankStubClient({
       rpc: async () =>
         resp as { data: unknown; error: { message: string } | null },
@@ -1009,7 +1026,8 @@ async function main() {
     assert.equal(Object.keys(cachedRes).length, 0);
   }
 
-  // Non-plain DB error and malformed DB response in getBankProductCountsBatch
+  // Non-plain DB error and malformed non-record DB response in getBankProductCountsBatch
+  // both fail closed with RateDataUnavailableError (#4937).
   const malformedDbQueryClient = createBankStubClient({
     from: () =>
       makeStubQuery(
@@ -1020,11 +1038,13 @@ async function main() {
           }) as { data: unknown[] | null; error: null }
       ),
   });
-  const malformedDbRes = await getBankProductCountsBatch(['bank-1'], {
-    client: malformedDbQueryClient,
-  });
-  assert.equal(Object.getPrototypeOf(malformedDbRes), null);
-  assert.equal(Object.keys(malformedDbRes).length, 0);
+  await assert.rejects(
+    () =>
+      getBankProductCountsBatch(['bank-1'], {
+        client: malformedDbQueryClient,
+      }),
+    RateDataUnavailableError
+  );
 
   const nonPlainDbErrClient = createBankStubClient({
     from: () =>

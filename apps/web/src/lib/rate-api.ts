@@ -2560,11 +2560,70 @@ const BAIT_SUMMARY_CHUNK_SIZE = 200;
  * the RPC is not deployed in the target environment or fails transiently.
  */
 const BAIT_SUMMARY_MISSING_RPC_CODES = new Set([
-  'PGRST202',
   '42883',
-  '42P01',
+  'PGRST202',
   'PGRST205',
+  '42P01',
+  '42501',
+  '404',
 ]);
+
+function safeReadErrorField(error: unknown, key: string): unknown {
+  if (!error || typeof error !== 'object') return undefined;
+  try {
+    return (error as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeStringifyError(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return err.message;
+    }
+    return typeof err === 'string' ? err : String(err);
+  } catch {
+    return 'RPC failed';
+  }
+}
+
+function isMissingBaitSummaryRpcError(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errStatus = safeReadErrorField(error, 'status');
+  const errNum =
+    typeof errStatus === 'number' && Number.isFinite(errStatus) ? errStatus : 0;
+  const resNum =
+    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
+      ? responseStatus
+      : 0;
+  if (errNum >= 500 || resNum >= 500) {
+    return false;
+  }
+  const effectiveStatus = errNum > 0 ? errNum : resNum;
+  const codeField = safeReadErrorField(error, 'code');
+  const rawCode =
+    typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
+  if (rawCode.length > 0) {
+    return BAIT_SUMMARY_MISSING_RPC_CODES.has(rawCode);
+  }
+  if (effectiveStatus === 404) {
+    return true;
+  }
+  const msgField = safeReadErrorField(error, 'message');
+  const message = typeof msgField === 'string' ? msgField.toLowerCase() : '';
+  return (
+    message.includes('could not find the function') ||
+    message.includes('could not find the table') ||
+    ((message.includes('function') ||
+      message.includes('relation') ||
+      message.includes('table')) &&
+      message.includes('does not exist'))
+  );
+}
 
 export async function fetchMerchantBaitReportSummaries(
   merchantIds: readonly string[],
@@ -2591,30 +2650,66 @@ export async function fetchMerchantBaitReportSummaries(
       const rpcRes = (await supabase.rpc(
         'get_merchant_bait_report_summary' as never,
         { p_merchant_ids: chunk } as never
-      )) as { data: unknown; error: unknown };
-      if (rpcRes.error) {
-        const errObj =
-          typeof rpcRes.error === 'object' && rpcRes.error !== null
-            ? (rpcRes.error as { code?: unknown; message?: unknown })
-            : null;
-        const errCode = typeof errObj?.code === 'string' ? errObj.code : '';
-        if (BAIT_SUMMARY_MISSING_RPC_CODES.has(errCode)) {
+      )) as
+        | { data: unknown; error: unknown; status?: number | null }
+        | null
+        | undefined;
+      if (!rpcRes || typeof rpcRes !== 'object' || safeIsArray(rpcRes)) {
+        if (failClosed) {
+          throw new RateDataUnavailableError('merchant bait report summary', {
+            message: 'Malformed RPC response envelope',
+          });
+        }
+        continue;
+      }
+      const responseStatus =
+        typeof rpcRes.status === 'number' && Number.isFinite(rpcRes.status)
+          ? rpcRes.status
+          : 0;
+      if (rpcRes.error || responseStatus >= 500) {
+        if (
+          rpcRes.error &&
+          isMissingBaitSummaryRpcError(rpcRes.error, rpcRes.status)
+        ) {
+          if (isPermissionDeniedErrorCode(rpcRes.error)) {
+            log.warn(
+              'merchant bait report summary RPC permission denied (42501)',
+              { merchantCount: uniqueIds.length }
+            );
+          }
           break;
         }
         if (failClosed) {
+          const codeField = safeReadErrorField(rpcRes.error, 'code');
+          const msgField = safeReadErrorField(rpcRes.error, 'message');
+          const errCode =
+            typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
           throw new RateDataUnavailableError(
             'merchant bait report summary',
-            errObj && typeof errObj.message === 'string'
+            typeof msgField === 'string'
               ? {
-                  message: errObj.message,
+                  message: msgField,
                   ...(errCode ? { code: errCode } : {}),
                 }
-              : { message: 'RPC failed' }
+              : {
+                  message:
+                    responseStatus >= 500
+                      ? `HTTP ${responseStatus}`
+                      : 'RPC failed',
+                  ...(errCode ? { code: errCode } : {}),
+                }
           );
         }
         continue;
       }
-      if (!safeIsArray(rpcRes.data)) continue;
+      if (!safeIsArray(rpcRes.data)) {
+        if (failClosed) {
+          throw new RateDataUnavailableError('merchant bait report summary', {
+            message: 'Unexpected non-array RPC response',
+          });
+        }
+        continue;
+      }
       for (let j = 0; j < rpcRes.data.length; j += 1) {
         const parsed = parseCommunityBaitSummaryRow(rpcRes.data[j]);
         if (parsed) {
@@ -2627,10 +2722,9 @@ export async function fetchMerchantBaitReportSummaries(
       throw err;
     }
     if (failClosed) {
-      throw new RateDataUnavailableError(
-        'merchant bait report summary',
-        err instanceof Error ? err : { message: String(err) }
-      );
+      throw new RateDataUnavailableError('merchant bait report summary', {
+        message: safeStringifyError(err),
+      });
     }
     // Fail-soft for non-cached callers so pages render before the migration reaches all envs.
   }
@@ -2652,8 +2746,7 @@ const PRODUCT_SOCIAL_MISSING_SCHEMA_CODES = new Set([
 ]);
 
 function isPermissionDeniedErrorCode(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const code = (error as { code?: unknown }).code;
+  const code = safeReadErrorField(error, 'code');
   return typeof code === 'string' && code.trim().toUpperCase() === '42501';
 }
 
