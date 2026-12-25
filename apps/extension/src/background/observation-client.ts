@@ -47,6 +47,7 @@ const OBSERVATION_RETRY_AFTER_OPTIONS = {
 const MAX_PENDING_ERASURES = 20;
 const MAX_PENDING_SCAN = 200;
 const MAX_HOLD_ENTRIES_SCAN = 200;
+const MAX_OBSERVATION_RESPONSE_BYTES = 64 * 1024;
 const TIMEOUT_MS = 8_000;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -65,6 +66,159 @@ export function releaseResponseBody(
   } catch {
     // Ignore stream cleanup failures on unread responses.
   }
+}
+
+/**
+ * Reads and parses a JSON Response up to `maxBytes`, cancelling and releasing
+ * the response body whenever the payload is malformed, oversized, or unreadable.
+ */
+export async function readBoundedJsonResponse(
+  res: Response,
+  maxBytes: number
+): Promise<unknown> {
+  if (!res || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    releaseResponseBody(res);
+    return null;
+  }
+  try {
+    const rawContentLength = res.headers?.get?.('content-length');
+    if (typeof rawContentLength === 'string') {
+      const trimmedLen = rawContentLength.trim();
+      if (/^\d+$/.test(trimmedLen)) {
+        const declaredBytes = Number(trimmedLen);
+        if (!Number.isSafeInteger(declaredBytes) || declaredBytes > maxBytes) {
+          releaseResponseBody(res);
+          return null;
+        }
+      }
+    }
+  } catch {
+    // Ignore throwing headers getters; fall through to bounded body read.
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  try {
+    const body = res.body as
+      | { getReader?: () => ReadableStreamDefaultReader<Uint8Array> }
+      | null
+      | undefined;
+    if (body && typeof body.getReader === 'function') {
+      reader = body.getReader();
+    }
+  } catch {
+    releaseResponseBody(res);
+    return null;
+  }
+
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const step = await reader.read();
+        if (step.done) break;
+        const rawChunk: unknown = step.value;
+        let bytes: Uint8Array;
+        if (rawChunk instanceof Uint8Array) {
+          bytes = rawChunk;
+        } else if (ArrayBuffer.isView(rawChunk)) {
+          bytes = new Uint8Array(
+            rawChunk.buffer,
+            rawChunk.byteOffset,
+            rawChunk.byteLength
+          );
+        } else {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore reader cancel errors.
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore lock release errors.
+          }
+          releaseResponseBody(res);
+          return null;
+        }
+        totalBytes += bytes.byteLength;
+        if (totalBytes > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore reader cancel errors.
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore lock release errors.
+          }
+          releaseResponseBody(res);
+          return null;
+        }
+        if (bytes.byteLength > 0) {
+          chunks.push(bytes);
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock release errors after EOF.
+      }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const text = new TextDecoder('utf-8').decode(merged);
+      if (!text.trim()) {
+        releaseResponseBody(res);
+        return null;
+      }
+      return JSON.parse(text) as unknown;
+    } catch {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore reader cancel errors.
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore lock release errors.
+      }
+      releaseResponseBody(res);
+      return null;
+    }
+  }
+
+  try {
+    if (typeof res.text === 'function') {
+      const text = await res.text();
+      if (typeof text !== 'string' || !text.trim()) {
+        releaseResponseBody(res);
+        return null;
+      }
+      if (
+        text.length > maxBytes ||
+        new TextEncoder().encode(text).byteLength > maxBytes
+      ) {
+        releaseResponseBody(res);
+        return null;
+      }
+      return JSON.parse(text) as unknown;
+    }
+    if (typeof res.json === 'function') {
+      return (await res.json()) as unknown;
+    }
+  } catch {
+    releaseResponseBody(res);
+    return null;
+  }
+
+  releaseResponseBody(res);
+  return null;
 }
 
 interface SubmitterRecord {
@@ -338,10 +492,17 @@ export class ObservationClient {
   }
 
   private async code(res: Response): Promise<string | null> {
-    const body: unknown = await res.json().catch(() => null);
-    if (!isPlainRecord(body)) return null;
-    const code = ownProp(body, 'code');
-    return typeof code === 'string' ? code : null;
+    try {
+      const body: unknown = await readBoundedJsonResponse(
+        res,
+        MAX_OBSERVATION_RESPONSE_BYTES
+      );
+      if (!isPlainRecord(body)) return null;
+      const code = ownProp(body, 'code');
+      return typeof code === 'string' ? code : null;
+    } finally {
+      releaseResponseBody(res);
+    }
   }
 
   private async pending(): Promise<SubmitterRecord[]> {
@@ -474,8 +635,8 @@ export class ObservationClient {
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (!res.ok) {
-      try {
+    try {
+      if (!res.ok) {
         if (res.status === 404) {
           // NOT_ENABLED: the routes are off; ask again in an hour (or Retry-After).
           const retryAfter = parseRetryAfterSeconds(
@@ -490,15 +651,18 @@ export class ObservationClient {
         } else {
           await this.holdFor(apiBaseUrl, res);
         }
-      } finally {
-        releaseResponseBody(res);
+        return null;
       }
-      return null;
+      const body: unknown = await readBoundedJsonResponse(
+        res,
+        MAX_OBSERVATION_RESPONSE_BYTES
+      );
+      if (!isPlainRecord(body)) return null;
+      const id = ownProp(body, 'submitterId');
+      return typeof id === 'string' && ID_RE.test(id) ? id : null;
+    } finally {
+      releaseResponseBody(res);
     }
-    const body: unknown = await res.json().catch(() => null);
-    if (!isPlainRecord(body)) return null;
-    const id = ownProp(body, 'submitterId');
-    return typeof id === 'string' && ID_RE.test(id) ? id : null;
   }
 
   /** Sends one observation for an opted-in install; never throws. */
@@ -537,23 +701,26 @@ export class ObservationClient {
           body: JSON.stringify({ submitterId: id, observation }),
         });
         if (res.status === 404) {
-          const code = await this.code(res);
-          releaseResponseBody(res);
-          if (code === 'UNKNOWN_SUBMITTER') {
-            // Deleted or purged on the server: get a new id next time.
-            await this.deps.storage.remove(SUBMITTER_KEY);
-          } else if (code === 'NOT_ENABLED') {
-            const retryAfter = parseRetryAfterSeconds(
-              safeGetHeader(res, 'Retry-After'),
-              this.safeNow(),
-              OBSERVATION_RETRY_AFTER_OPTIONS
-            );
-            await this.hold(
-              apiBaseUrl,
-              retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
-            );
-          } else {
-            await this.holdFor(apiBaseUrl, res);
+          try {
+            const code = await this.code(res);
+            if (code === 'UNKNOWN_SUBMITTER') {
+              // Deleted or purged on the server: get a new id next time.
+              await this.deps.storage.remove(SUBMITTER_KEY);
+            } else if (code === 'NOT_ENABLED') {
+              const retryAfter = parseRetryAfterSeconds(
+                safeGetHeader(res, 'Retry-After'),
+                this.safeNow(),
+                OBSERVATION_RETRY_AFTER_OPTIONS
+              );
+              await this.hold(
+                apiBaseUrl,
+                retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
+              );
+            } else {
+              await this.holdFor(apiBaseUrl, res);
+            }
+          } finally {
+            releaseResponseBody(res);
           }
         } else if (!res.ok) {
           try {
