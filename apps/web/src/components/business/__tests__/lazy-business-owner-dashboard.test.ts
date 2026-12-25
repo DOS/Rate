@@ -14,6 +14,8 @@ import LazyBusinessOwnerDashboard, {
   BusinessOwnerDashboardShell,
   createRetryableDashboardLoader,
   observeBeforePrintMount,
+  reloadBusinessDashboardPage,
+  shouldOfferFullPageReload,
 } from '../LazyBusinessOwnerDashboard';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -470,6 +472,49 @@ describe('LazyBusinessOwnerDashboard & /business SSR shell (DOS/Rate#4844)', () 
           retryBtnMatch[1],
           locale === 'vi' ? 'Thử tải lại' : 'Retry loading'
         );
+        assert.equal(
+          errorHtml.includes('data-testid="business-dashboard-reload-btn"'),
+          false,
+          `[${locale}] First transient error must not show full-page reload button yet`
+        );
+
+        // Repeated failure (retryCount >= 1) surfaces bilingual full-page reload recovery button alongside in-place retry.
+        const repeatedErrorHtml = renderToStaticMarkup(
+          React.createElement(BusinessOwnerDashboardShell, {
+            locale,
+            error: true,
+            retryCount: 1,
+            onRetry: () => {},
+            onReloadPage: () => {},
+          })
+        );
+        for (const token of extractClassTokens(repeatedErrorHtml)) {
+          collectedClasses.add(token);
+        }
+        assert.ok(!repeatedErrorHtml.includes('\uFFFD'));
+        assert.match(
+          repeatedErrorHtml,
+          /data-testid="business-dashboard-stale-chunk-hint"/
+        );
+        const reloadBtnMatch = repeatedErrorHtml.match(
+          /<button\b[^>]*data-testid="business-dashboard-reload-btn"[^>]*>([\s\S]*?)<\/button>/
+        );
+        assert.ok(
+          reloadBtnMatch,
+          `[${locale}] Repeated error shell must render full-page reload button`
+        );
+        assert.match(reloadBtnMatch[0], /\btype="button"/);
+        assert.match(reloadBtnMatch[0], /\bdata-slot="button"/);
+        assert.match(reloadBtnMatch[0], /\bmin-h-\[44px\]/);
+        assert.match(reloadBtnMatch[0], /rounded-\[var\(--rate-radius-btn\)\]/);
+        assert.equal(
+          reloadBtnMatch[1],
+          locale === 'vi' ? 'Tải lại trang' : 'Reload page'
+        );
+        assert.match(
+          repeatedErrorHtml,
+          /data-testid="business-dashboard-retry-btn"/
+        );
       }
 
       // Tailwind v4 compiles all semantic layout/theme classes cleanly.
@@ -723,6 +768,65 @@ describe('LazyBusinessOwnerDashboard & /business SSR shell (DOS/Rate#4844)', () 
       assert.equal(listeners.get('beforeprint')?.size, 1);
       stopEarly();
       assert.equal(listeners.get('beforeprint')?.size, 0);
+    } finally {
+      (globalThis as unknown as { window: typeof originalWindow }).window =
+        originalWindow;
+    }
+  });
+
+  it('offers full-page reload recovery only after repeated chunk failure and invokes window.location.reload safely (DOS/Rate#4851)', () => {
+    assert.equal(shouldOfferFullPageReload(undefined), false);
+    assert.equal(shouldOfferFullPageReload(0), false);
+    assert.equal(shouldOfferFullPageReload(-1), false);
+    assert.equal(shouldOfferFullPageReload(Number.NaN), false);
+    assert.equal(shouldOfferFullPageReload(1), true);
+    assert.equal(shouldOfferFullPageReload(2), true);
+
+    // Invokes location.reload with proper `this` binding on mock window.
+    let reloadCalls = 0;
+    let boundToLocation = false;
+    const mockLocation = {
+      reload(this: unknown) {
+        reloadCalls += 1;
+        boundToLocation = this === mockLocation;
+      },
+    };
+    const invoked = reloadBusinessDashboardPage({
+      location: mockLocation as unknown as Location,
+    });
+    assert.equal(invoked, true);
+    assert.equal(reloadCalls, 1);
+    assert.equal(boundToLocation, true);
+
+    // Handles missing window/location or throwing reload gracefully without crashing.
+    assert.equal(reloadBusinessDashboardPage(null), false);
+    assert.equal(reloadBusinessDashboardPage(undefined), false);
+    const throwingInvoked = reloadBusinessDashboardPage({
+      location: {
+        reload() {
+          throw new Error('SecurityError');
+        },
+      } as unknown as Location,
+    });
+    assert.equal(throwingInvoked, false);
+
+    // Works via globalThis.window when no explicit window argument is passed.
+    const originalWindow = globalThis.window;
+    let globalReloadCalls = 0;
+    (
+      globalThis as unknown as {
+        window: { location: { reload: () => void } };
+      }
+    ).window = {
+      location: {
+        reload() {
+          globalReloadCalls += 1;
+        },
+      },
+    };
+    try {
+      assert.equal(reloadBusinessDashboardPage(), true);
+      assert.equal(globalReloadCalls, 1);
     } finally {
       (globalThis as unknown as { window: typeof originalWindow }).window =
         originalWindow;

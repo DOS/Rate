@@ -4338,9 +4338,15 @@ function sanitizeNestedVariantNodes(
   rawVariants: unknown,
   defaultPriceValidUntil?: string
 ): unknown[] {
+  const normalizedVariants = safeIsArray(rawVariants)
+    ? rawVariants
+    : isPlainOrDelegatedRecord(rawVariants)
+      ? [rawVariants]
+      : null;
+  if (!normalizedVariants) return [];
   const out: unknown[] = [];
   let inspected = 0;
-  forEachOwnArrayItem(rawVariants, (entry) => {
+  forEachOwnArrayItem(normalizedVariants, (entry) => {
     inspected += 1;
     if (isPlainOrDelegatedRecord(entry)) {
       const variantType = cleanJsonLdText(ownProp(entry, '@type'), 60);
@@ -4694,9 +4700,10 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
     let effectiveEntityType = rawEntityType;
     if (rawEntityType === 'ProductGroup') {
       const rawHasVariant = ownProp(cloned, 'hasVariant');
-      const sanitizedVariants = safeIsArray(rawHasVariant)
-        ? sanitizeNestedVariantNodes(rawHasVariant, defaultPriceValidUntil)
-        : [];
+      const sanitizedVariants =
+        rawHasVariant !== undefined
+          ? sanitizeNestedVariantNodes(rawHasVariant, defaultPriceValidUntil)
+          : [];
       if (sanitizedVariants.length > 0) {
         setOwnProperty(cloned, 'hasVariant', sanitizedVariants);
       } else {
