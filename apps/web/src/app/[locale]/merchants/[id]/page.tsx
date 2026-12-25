@@ -82,7 +82,11 @@ import {
   formatMerchantPricingRiskSummaryText,
   resolveMerchantPricingRisk,
 } from '@/lib/merchant-pricing-risk';
-import { isOfferCurrent, isOfferUnavailable } from '@/lib/product-market-stats';
+import {
+  isOfferCurrent,
+  isOfferNonNew,
+  isOfferUnavailable,
+} from '@/lib/product-market-stats';
 import ContentText from '@/components/elementary/ContentText';
 import { contentLang } from '@/lib/content-lang';
 import JsonLd from '@/components/seo/JsonLd';
@@ -796,7 +800,10 @@ export default async function MerchantProfilePage({
         })
       ),
       typeof getCachedMerchantProfileOfferAudit === 'function'
-        ? timing.time('offerAudit', getCachedMerchantProfileOfferAudit(id))
+        ? timing.time(
+            'offerAudit',
+            getCachedMerchantProfileOfferAudit(id).catch(() => null)
+          )
         : Promise.resolve(null),
       timing.time(
         'dealRadar',
@@ -922,6 +929,7 @@ export default async function MerchantProfilePage({
     : summarizeMerchantProfileOfferAudit({
         listings: merchant.listings,
         isCurrentOffer: isOfferCurrent,
+        isNonNewOffer: isOfferNonNew,
         radarFakeTrapCount: merchantFakeTraps.length,
       });
   const trustBadge = evaluateMerchantTrustBadge({

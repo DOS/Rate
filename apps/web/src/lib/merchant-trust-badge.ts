@@ -388,6 +388,7 @@ export function summarizeMerchantProfileOfferAudit<
 >(params: {
   readonly listings: readonly T[];
   readonly isCurrentOffer: (listing: T) => boolean;
+  readonly isNonNewOffer?: (listing: T) => boolean;
   readonly radarFakeTrapCount: number;
 }): {
   readonly activeOfferCount: number;
@@ -403,6 +404,7 @@ export function summarizeMerchantProfileOfferAudit<
       l.discount_analysis?.verdict === 'suspicious_discount'
   ).length;
   const hasUnauditedActiveDiscount = activeListings.some((l) => {
+    if (params.isNonNewOffer?.(l)) return false;
     const current =
       typeof l.price_current === 'number' && Number.isFinite(l.price_current)
         ? Math.max(0, l.price_current)

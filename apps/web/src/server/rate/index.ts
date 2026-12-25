@@ -1411,7 +1411,7 @@ export async function getCachedMerchantsList(
 // the product pages' cached offers and price history. Read inside the
 // profile's unstable_cache those would skip their cache (nested entries do),
 // so a cold profile would re-read every master (DOS/Rate#1217).
-const _getCachedMerchantProfileBaseByKey = (cleanId: string) =>
+const _getCachedMerchantProfileBaseByKey = cache((cleanId: string) =>
   withRateDataCache(
     _getMerchantProfileBase,
     ['rate-merchant-profile-base-v3', cleanId],
@@ -1419,7 +1419,8 @@ const _getCachedMerchantProfileBaseByKey = (cleanId: string) =>
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],
     }
-  )(cleanId);
+  )(cleanId)
+);
 
 const CACHED_MASTER_READERS = {
   offers: getCachedMasterProductOffers,

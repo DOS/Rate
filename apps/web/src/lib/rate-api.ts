@@ -5683,19 +5683,48 @@ export interface MerchantProfileOfferAuditResult {
   readonly hasUnauditedDiscount: boolean;
 }
 
+export interface AuditMerchantProfileOffersOptions {
+  readonly maxMasters?: number;
+  readonly timeoutMs?: number;
+}
+
+const DEFAULT_MERCHANT_OFFER_AUDIT_MAX_MASTERS = 24;
+const DEFAULT_MERCHANT_OFFER_AUDIT_TIMEOUT_MS = 1_500;
+
 /**
- * Audits all current listings of a merchant profile for fake/suspicious
- * strikethrough discounts independently of the 10-row UI display window.
- * Only reads offers/price history for masters of current listings that
- * actually advertise a strikethrough discount, hitting shared warm caches.
+ * Audits current new-unit strikethrough listings of a merchant profile for
+ * fake/suspicious discounts independently of the 10-row UI display window.
+ * Bounded by `maxMasters` and `timeoutMs` so large stores never re-introduce
+ * unbounded SSR fan-out (#4302): skipped, over-cap, or errored masters mark
+ * `hasUnauditedDiscount = true` (fail-closed for `verified_safe`) without
+ * failing the page render.
  */
 export async function auditMerchantProfileOffers(
   base: MerchantProfileBase,
-  readers: MerchantProfileMasterReaders
+  readers: MerchantProfileMasterReaders,
+  options?: AuditMerchantProfileOffersOptions
 ): Promise<MerchantProfileOfferAuditResult> {
+  const maxMasters =
+    typeof options?.maxMasters === 'number' &&
+    Number.isFinite(options.maxMasters) &&
+    options.maxMasters >= 0
+      ? Math.floor(options.maxMasters)
+      : DEFAULT_MERCHANT_OFFER_AUDIT_MAX_MASTERS;
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs >= 0
+      ? options.timeoutMs
+      : DEFAULT_MERCHANT_OFFER_AUDIT_TIMEOUT_MS;
+  const deadlineMs = Date.now() + timeoutMs;
+
   const activeListings = base.profile.listings.filter((l) => isOfferCurrent(l));
   const activeOfferCount = activeListings.length;
+  // Non-new / already-activated listings are excluded from new-unit price
+  // history (`byOffer`), so they must not permanently mark a clean merchant as
+  // having unaudited discounts (DOS/Rate#4818).
   const discountedListings = activeListings.filter((l) => {
+    if (isOfferNonNew(l)) return false;
     const current =
       typeof l.price_current === 'number' && Number.isFinite(l.price_current)
         ? Math.max(0, l.price_current)
@@ -5728,15 +5757,36 @@ export async function auditMerchantProfileOffers(
     }
   }
 
+  const allMasterIds = Array.from(masterIdSet);
+  const cappedMasterIds =
+    allMasterIds.length > maxMasters
+      ? allMasterIds.slice(0, maxMasters)
+      : allMasterIds;
+  if (allMasterIds.length > maxMasters) {
+    hasUnauditedDiscount = true;
+  }
+
   const discountByOfferId = new Map<string, OfferDiscountAnalysis>();
   await forEachWithConcurrency(
-    Array.from(masterIdSet),
+    cappedMasterIds,
     PRICE_HISTORY_CONCURRENCY,
     async (masterId) => {
-      const offers = await readers.offers(masterId);
-      const ph = await readers.priceHistory(masterId, offers);
-      for (const [offerId, analysis] of Object.entries(ph.byOffer)) {
-        discountByOfferId.set(offerId, analysis);
+      if (Date.now() >= deadlineMs) {
+        hasUnauditedDiscount = true;
+        return;
+      }
+      try {
+        const offers = await readers.offers(masterId);
+        if (Date.now() >= deadlineMs) {
+          hasUnauditedDiscount = true;
+          return;
+        }
+        const ph = await readers.priceHistory(masterId, offers);
+        for (const [offerId, analysis] of Object.entries(ph.byOffer)) {
+          discountByOfferId.set(offerId, analysis);
+        }
+      } catch {
+        hasUnauditedDiscount = true;
       }
     }
   );

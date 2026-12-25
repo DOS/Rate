@@ -1713,6 +1713,51 @@ async function main() {
       );
       assert.equal(staleAudit.activeOfferCount, 0);
       assert.equal(staleCase.auditedMasters.length, 0);
+
+      // Throwing reader on one master must not fail the audit and must fail
+      // closed (`hasUnauditedDiscount = true`).
+      const throwingCase = makeBase({ outOfWindowVerdict: 'genuine_deal' });
+      const throwingAudit = await auditMerchantProfileOffers(
+        throwingCase.baseForAudit,
+        {
+          offers: async () => {
+            throw new Error('transient DB timeout');
+          },
+          priceHistory: throwingCase.readers.priceHistory,
+        }
+      );
+      assert.equal(throwingAudit.activeOfferCount, 14);
+      assert.equal(throwingAudit.fakeDiscountCount, 0);
+      assert.equal(throwingAudit.hasUnauditedDiscount, true);
+
+      // Merchant exceeding maxMasters cap audits at most `maxMasters` masters
+      // and marks `hasUnauditedDiscount = true` without unbounded fan-out.
+      const overCapBase = makeBase({ outOfWindowVerdict: 'genuine_deal' });
+      for (let i = 0; i < 6; i += 1) {
+        const l = overCapBase.baseForAudit.profile.listings[i]!;
+        l.price_original = l.price_current + 1_000_000;
+      }
+      const overCapAudit = await auditMerchantProfileOffers(
+        overCapBase.baseForAudit,
+        overCapBase.readers,
+        { maxMasters: 3 }
+      );
+      assert.equal(overCapBase.auditedMasters.length, 3);
+      assert.equal(overCapAudit.hasUnauditedDiscount, true);
+
+      // Activated / non-new listing with a strikethrough price must not force
+      // `hasUnauditedDiscount = true` for an otherwise clean merchant.
+      const nonNewDiscountCase = makeBase({
+        outOfWindowVerdict: 'genuine_deal',
+      });
+      nonNewDiscountCase.baseForAudit.profile.listings[12]!.title =
+        '(kích t12) Điện thoại Samsung Galaxy S25 Ultra 12/256GB - Hàng Chính Hãng';
+      const nonNewDiscountAudit = await auditMerchantProfileOffers(
+        nonNewDiscountCase.baseForAudit,
+        nonNewDiscountCase.readers
+      );
+      assert.equal(nonNewDiscountCase.auditedMasters.length, 0);
+      assert.equal(nonNewDiscountAudit.hasUnauditedDiscount, false);
     }
   }
 
