@@ -1,4 +1,4 @@
-import type { CanonicalCategorySlug } from './rate-domain-shell';
+import type { CanonicalCategorySlug } from './master-category-slug';
 
 /**
  * Zero-domain place-category slug sets and predicates (DOS/Rate#4907).

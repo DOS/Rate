@@ -3,8 +3,8 @@
 import { useEffect, useState } from 'react';
 import {
   hasCompareTrayItems,
-  subscribeCompareTrayPresence,
-} from './compare-tray-presence';
+  subscribeCompareTrayHasItems,
+} from './compare-tray-has-items';
 
 const DEFAULT_TARGET_ID = 'rate-compare-tray';
 const LONE_SURROGATE_RE =
@@ -77,7 +77,7 @@ export default function CompareTraySkipLink({
     };
     sync();
     try {
-      return subscribeCompareTrayPresence(sync);
+      return subscribeCompareTrayHasItems(sync);
     } catch {
       return undefined;
     }
