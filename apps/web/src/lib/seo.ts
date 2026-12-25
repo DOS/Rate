@@ -4183,6 +4183,38 @@ function sanitizeOfferNodePriceValidUntil(
   return cloned;
 }
 
+function sanitizeEntityBrandNode(
+  rawBrand: unknown
+): Record<string, unknown> | undefined {
+  if (typeof rawBrand === 'string') {
+    const cleaned = cleanJsonLdText(rawBrand, 120);
+    return cleaned ? { '@type': 'Brand', name: cleaned } : undefined;
+  }
+  if (!isPlainOrDelegatedRecord(rawBrand)) return undefined;
+  const cleanedName = cleanJsonLdText(ownProp(rawBrand, 'name'), 120);
+  if (!cleanedName) return undefined;
+  const rawType = cleanJsonLdText(ownProp(rawBrand, '@type'), 60);
+  const safeType = rawType === 'Organization' ? 'Organization' : 'Brand';
+  const cloned: Record<string, unknown> = {};
+  let keys: string[] = [];
+  try {
+    keys = Object.keys(rawBrand);
+  } catch {
+    keys = [];
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key) || key === '@context') continue;
+    const val = ownProp(rawBrand, key);
+    if (val !== undefined) {
+      setOwnProperty(cloned, key, val);
+    }
+  }
+  setOwnProperty(cloned, '@type', safeType);
+  setOwnProperty(cloned, 'name', cleanedName);
+  return cloned;
+}
+
 function sanitizeNestedVariantNodes(
   rawVariants: unknown,
   defaultPriceValidUntil?: string
@@ -4206,6 +4238,11 @@ function sanitizeNestedVariantNodes(
         if (val !== undefined) {
           setOwnProperty(cloned, key, val);
         }
+      }
+      if (ownProp(cloned, 'brand') !== undefined) {
+        const safeBrand = sanitizeEntityBrandNode(ownProp(cloned, 'brand'));
+        if (safeBrand) setOwnProperty(cloned, 'brand', safeBrand);
+        else delete cloned.brand;
       }
       if (ownProp(cloned, 'sku') !== undefined) {
         const safeSku = sanitizeProductSku(ownProp(cloned, 'sku'));
@@ -4506,6 +4543,11 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
       if (cleanedCat) setOwnProperty(cloned, 'category', cleanedCat);
       else delete cloned.category;
     }
+    if (ownProp(cloned, 'brand') !== undefined) {
+      const safeBrand = sanitizeEntityBrandNode(ownProp(cloned, 'brand'));
+      if (safeBrand) setOwnProperty(cloned, 'brand', safeBrand);
+      else delete cloned.brand;
+    }
 
     if (rawEntityType === 'Product') {
       const safeSku = sanitizeProductSku(
@@ -4601,18 +4643,19 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
       }
     }
 
-    if (
-      rawEntityType === 'ProductGroup' &&
-      safeIsArray(ownProp(cloned, 'hasVariant'))
-    ) {
-      setOwnProperty(
-        cloned,
-        'hasVariant',
-        sanitizeNestedVariantNodes(
-          ownProp(cloned, 'hasVariant'),
-          defaultPriceValidUntil
-        )
-      );
+    if (rawEntityType === 'ProductGroup') {
+      const rawHasVariant = ownProp(cloned, 'hasVariant');
+      const sanitizedVariants = safeIsArray(rawHasVariant)
+        ? sanitizeNestedVariantNodes(rawHasVariant, defaultPriceValidUntil)
+        : [];
+      if (sanitizedVariants.length > 0) {
+        setOwnProperty(cloned, 'hasVariant', sanitizedVariants);
+      } else {
+        setOwnProperty(cloned, '@type', 'Product');
+        delete cloned.hasVariant;
+        delete cloned.variesBy;
+        delete cloned.productGroupID;
+      }
     }
 
     const mergedSameAs = collectExternalSameAsUrls([

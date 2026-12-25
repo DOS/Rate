@@ -48,6 +48,8 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
     assert.deepEqual(hotel.starRating, {
       '@type': 'Rating',
       ratingValue: 5,
+      bestRating: 5,
+      worstRating: 1,
     });
     assert.deepEqual(hotel.aggregateRating, {
       '@type': 'AggregateRating',
@@ -68,6 +70,8 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
     assert.deepEqual(homestayFallback.starRating, {
       '@type': 'Rating',
       ratingValue: 3.5,
+      bestRating: 5,
+      worstRating: 1,
     });
 
     const priorityHotel = buildPlaceStructuredData({
@@ -80,6 +84,8 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
     assert.deepEqual(priorityHotel.starRating, {
       '@type': 'Rating',
       ratingValue: 4,
+      bestRating: 5,
+      worstRating: 1,
     });
 
     const restaurant = buildPlaceStructuredData({
@@ -635,6 +641,8 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
     assert.deepEqual(hotel.starRating, {
       '@type': 'Rating',
       ratingValue: 4,
+      bestRating: 5,
+      worstRating: 1,
     });
 
     // Out-of-range detail.star_rating (e.g. 9) also falls back cleanly to valid params.starRating.
@@ -648,6 +656,8 @@ describe('buildPlaceStructuredData SEO 2026 enrichments (#4758)', () => {
     assert.deepEqual(homestay.starRating, {
       '@type': 'Rating',
       ratingValue: 3.5,
+      bestRating: 5,
+      worstRating: 1,
     });
 
     // Non-lodging schemas still omit starRating even when params.starRating is valid.

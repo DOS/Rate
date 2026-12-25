@@ -220,7 +220,10 @@ async function runItemPageGuardTests(): Promise<void> {
   ]);
 
   const arrayRejectedRoot = buildItemProductGroupNode([] as never);
-  assert.equal(arrayRejectedRoot['@type'], 'ProductGroup');
+  assert.equal(arrayRejectedRoot['@type'], 'Product');
+  assert.equal('brand' in arrayRejectedRoot, false);
+  assert.equal('variesBy' in arrayRejectedRoot, false);
+  assert.equal('productGroupID' in arrayRejectedRoot, false);
   assert.equal('hasVariant' in arrayRejectedRoot, false);
 
   const arrayRejectedChildren = buildItemProductGroupNode({

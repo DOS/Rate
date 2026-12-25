@@ -1283,6 +1283,7 @@ export async function ProductDetailView({
     ? buildProductNotesItemList(pointsSelection.cons.map((c) => c.label))
     : undefined;
   const cleanCategoryLabel = cleanJsonLdText(localizedCategoryLabel, 120);
+  const cleanProductBrand = cleanJsonLdText(product.brand, 120);
   const offerFallbackTimestamp =
     itemPage?.item.updated_at ?? product.updated_at ?? null;
   const offerPriceValidUntil = computeOfferPriceValidUntil([
@@ -1519,11 +1520,11 @@ export async function ProductDetailView({
         ? {
             '@type': 'Service',
             name: displayName,
-            ...(product.brand
+            ...(cleanProductBrand
               ? {
                   provider: {
                     '@type': 'Organization',
-                    name: product.brand,
+                    name: cleanProductBrand,
                   },
                 }
               : {}),
@@ -1564,10 +1565,14 @@ export async function ProductDetailView({
         : (itemGroupNode ?? {
             '@type': 'Product',
             name: formattedProductName,
-            brand: {
-              '@type': 'Brand',
-              name: product.brand,
-            },
+            ...(cleanProductBrand
+              ? {
+                  brand: {
+                    '@type': 'Brand',
+                    name: cleanProductBrand,
+                  },
+                }
+              : {}),
             ...productJsonLdIdentifiers,
             ...(cleanCategoryLabel ? { category: cleanCategoryLabel } : {}),
             url: canonicalUrl,
