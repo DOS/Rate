@@ -17,8 +17,18 @@ import {
   AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
   isAutomatedBenchmarkSource,
 } from '@/lib/expert-citations';
-import { safeExternalHttpUrl } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  readSafeOwnProp,
+  safeExternalHttpUrl,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import {
   DEFAULT_REVIEWER_PROFILE_URL_STATE,
@@ -76,73 +86,858 @@ export interface SubmitExpertClaimCallbacks {
 
 export type SubmitExpertClaimOutcome = 'ok' | 'error' | 'aborted';
 
+export interface SubmitExpertClaimOptions {
+  readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly setTimeoutFn?: (
+    callback: () => void,
+    delayMs: number
+  ) => ReturnType<typeof setTimeout>;
+  readonly clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface ParsedExpertClaimSuccess {
+  readonly verificationTarget: string;
+  readonly txtRecordHint?: string;
+}
+
+export interface ExpertClaimSubmissionRefs {
+  readonly isMountedRef: { current: boolean };
+  readonly claimRequestSeqRef: { current: number };
+  readonly claimAbortControllerRef: { current: AbortController | null };
+  readonly claimSubmittingRef: { current: boolean };
+}
+
+export const MAX_EXPERT_CLAIM_RESPONSE_BYTES = 64 * 1024;
+export const DEFAULT_EXPERT_CLAIM_TIMEOUT_MS = 15_000;
+const MAX_EXPERT_CLAIM_TIMEOUT_MS = 60_000;
+const MAX_CLAIM_CONTENT_TYPE_LEN = 256;
+const MAX_CLAIM_CONTENT_LENGTH_LEN = 64;
+const MAX_CLAIM_VERIFICATION_TARGET_LEN = 320;
+const MAX_CLAIM_TXT_RECORD_HINT_LEN = 256;
+const MAX_CLAIM_ERROR_LEN = 300;
+const CLAIM_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:[a-z0-9][a-z0-9.+-]*\+)?json$/;
+const STRICT_NON_NEGATIVE_INT_RE = /^\d+$/;
+const CLAIM_BIDI_INVISIBLE_RE =
+  /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+/gu;
+const ABORTED_CLAIM_RACE = Symbol('aborted_claim_race');
+
+function noopClaim(): void {}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function hasUnsafeOwnClaimKey(record: Record<string, unknown>): boolean {
+  try {
+    return (
+      Object.hasOwn(record, '__proto__') ||
+      Object.hasOwn(record, 'constructor') ||
+      Object.hasOwn(record, 'prototype')
+    );
+  } catch {
+    return true;
+  }
+}
+
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function isAbortErrorSafe(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  try {
+    return (err as { readonly name?: unknown }).name === 'AbortError';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeClaimInlineString(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = sanitizeInlineText(raw, maxLen, true);
+  if (!cleaned) return '';
+  return sanitizeInlineText(
+    cleaned.replace(CLAIM_BIDI_INVISIBLE_RE, ''),
+    maxLen,
+    true
+  );
+}
+
+export function isValidExpertClaim2xxStatus(status: unknown): boolean {
+  return (
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 200 &&
+    status <= 299 &&
+    status !== 204 &&
+    status !== 205
+  );
+}
+
+export function parseExpertClaimSuccessEnvelope(
+  data: unknown
+): ParsedExpertClaimSuccess | null {
+  if (!isPlainRecord(data) || hasUnsafeOwnClaimKey(data)) {
+    return null;
+  }
+  if (readSafeOwnProp(data, 'ok') !== true) {
+    return null;
+  }
+
+  const claim = readSafeOwnProp(data, 'claim');
+  if (!isPlainRecord(claim) || hasUnsafeOwnClaimKey(claim)) {
+    return null;
+  }
+
+  const rawTarget = readSafeOwnProp(claim, 'verificationTarget');
+  if (typeof rawTarget !== 'string') {
+    return null;
+  }
+  const verificationTarget = sanitizeClaimInlineString(
+    rawTarget,
+    MAX_CLAIM_VERIFICATION_TARGET_LEN
+  );
+  if (verificationTarget.length === 0) {
+    return null;
+  }
+
+  const rawHint = readSafeOwnProp(claim, 'txtRecordHint');
+  if (rawHint === undefined || rawHint === null) {
+    return { verificationTarget };
+  }
+  if (typeof rawHint !== 'string') {
+    return null;
+  }
+  const txtRecordHint = sanitizeClaimInlineString(
+    rawHint,
+    MAX_CLAIM_TXT_RECORD_HINT_LEN
+  );
+  if (txtRecordHint.length === 0) {
+    return null;
+  }
+  return { verificationTarget, txtRecordHint };
+}
+
+export function sanitizeExpertClaimServerError(
+  data: unknown
+): string | undefined {
+  if (!isPlainRecord(data) || hasUnsafeOwnClaimKey(data)) {
+    return undefined;
+  }
+  const rawError = readSafeOwnProp(data, 'error');
+  if (typeof rawError !== 'string') {
+    return undefined;
+  }
+  const cleaned = sanitizeClaimInlineString(rawError, MAX_CLAIM_ERROR_LEN);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function readClaimResponseHeaderSafe(
+  response: unknown,
+  headerName: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    const headers = (response as { headers?: unknown }).headers;
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { ok: false };
+    }
+    const raw = (headers as { get: (name: string) => unknown }).get(headerName);
+    if (raw === null || raw === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof raw === 'string' ? { ok: true, value: raw } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function hasExplicitNonJsonClaimContentType(response: unknown): boolean {
+  const header = readClaimResponseHeaderSafe(response, 'content-type');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_CLAIM_CONTENT_TYPE_LEN ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !CLAIM_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function hasInvalidOrOversizedClaimContentLength(
+  response: unknown,
+  maxBytes: number
+): boolean {
+  const header = readClaimResponseHeaderSafe(response, 'content-length');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_CLAIM_CONTENT_LENGTH_LEN ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  const parts = trimmed.split(',');
+  let firstDeclared: number | null = null;
+  for (const part of parts) {
+    const token = part.trim();
+    if (!STRICT_NON_NEGATIVE_INT_RE.test(token)) return true;
+    const declared = Number(token);
+    if (!Number.isSafeInteger(declared) || declared > maxBytes) {
+      return true;
+    }
+    if (firstDeclared === null) {
+      firstDeclared = declared;
+    } else if (firstDeclared !== declared) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function raceClaimWorkWithSignal<T>(
+  work: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_CLAIM_RACE> | null = signal
+    ? new Promise<typeof ABORTED_CLAIM_RACE>((resolve) => {
+        if (isSignalAbortedSafe(signal)) {
+          resolve(ABORTED_CLAIM_RACE);
+          return;
+        }
+        onAbort = () => {
+          resolve(ABORTED_CLAIM_RACE);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+        } catch {
+          resolve(ABORTED_CLAIM_RACE);
+        }
+      })
+    : null;
+
+  try {
+    const workPromise = Promise.resolve(work());
+    if (abortPromise) {
+      workPromise.then(noopClaim, noopClaim);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_CLAIM_RACE || isSignalAbortedSafe(signal)) {
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (isSignalAbortedSafe(signal)) {
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore listener teardown failures on custom signals.
+      }
+    }
+  }
+}
+
+export async function readExpertClaimJsonSafely(
+  response: Response,
+  signal?: AbortSignal,
+  maxBytes: number = MAX_EXPERT_CLAIM_RESPONSE_BYTES
+): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean }
+> {
+  if (!response || typeof response !== 'object') {
+    return { ok: false, aborted: false };
+  }
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: true };
+  }
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: false };
+  }
+
+  let hasStreamBody = false;
+  try {
+    const body = response.body;
+    hasStreamBody = body != null && typeof body.getReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: false };
+  }
+
+  if (hasStreamBody) {
+    const bounded = await readBoundedJsonResponse(response, maxBytes, signal);
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(response);
+      return { ok: false, aborted: bounded.aborted };
+    }
+    return { ok: true, value: bounded.value };
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = response.text;
+  } catch {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: false };
+  }
+
+  if (typeof textFn === 'function') {
+    try {
+      const raced = await raceClaimWorkWithSignal(
+        () => (textFn as (this: unknown) => Promise<unknown>).call(response),
+        signal
+      );
+      if (raced.aborted) {
+        cancelUnreadResponseBody(response);
+        return { ok: false, aborted: true };
+      }
+      if (typeof raced.value !== 'string') {
+        cancelUnreadResponseBody(response);
+        return { ok: false, aborted: false };
+      }
+      const rawText = raced.value;
+      if (rawText.length > maxBytes || utf8ByteLength(rawText) > maxBytes) {
+        cancelUnreadResponseBody(response);
+        return { ok: false, aborted: false };
+      }
+      return { ok: true, value: JSON.parse(rawText) as unknown };
+    } catch {
+      cancelUnreadResponseBody(response);
+      return { ok: false, aborted: isSignalAbortedSafe(signal) };
+    }
+  }
+
+  let jsonFn: unknown;
+  try {
+    jsonFn = response.json;
+  } catch {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: false };
+  }
+
+  if (typeof jsonFn !== 'function') {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: false };
+  }
+
+  try {
+    const raced = await raceClaimWorkWithSignal(
+      () => (jsonFn as (this: unknown) => Promise<unknown>).call(response),
+      signal
+    );
+    if (raced.aborted) {
+      cancelUnreadResponseBody(response);
+      return { ok: false, aborted: true };
+    }
+    const value = raced.value;
+    if (value !== undefined) {
+      const serialized = JSON.stringify(value);
+      if (
+        typeof serialized === 'string' &&
+        (serialized.length > maxBytes || utf8ByteLength(serialized) > maxBytes)
+      ) {
+        cancelUnreadResponseBody(response);
+        return { ok: false, aborted: false };
+      }
+    }
+    return { ok: true, value };
+  } catch {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: isSignalAbortedSafe(signal) };
+  }
+}
+
+function resolveClaimTimeoutMs(rawTimeoutMs: unknown): number {
+  if (
+    typeof rawTimeoutMs !== 'number' ||
+    !Number.isFinite(rawTimeoutMs) ||
+    rawTimeoutMs <= 0
+  ) {
+    return DEFAULT_EXPERT_CLAIM_TIMEOUT_MS;
+  }
+  return Math.max(
+    1,
+    Math.min(Math.floor(rawTimeoutMs), MAX_EXPERT_CLAIM_TIMEOUT_MS)
+  );
+}
+
+function resolveClaimMaxResponseBytes(rawMaxBytes: unknown): number {
+  if (rawMaxBytes === undefined) {
+    return MAX_EXPERT_CLAIM_RESPONSE_BYTES;
+  }
+  if (
+    typeof rawMaxBytes !== 'number' ||
+    !Number.isFinite(rawMaxBytes) ||
+    rawMaxBytes < 0
+  ) {
+    return -1;
+  }
+  return Math.floor(rawMaxBytes);
+}
+
 /**
  * Submits an expert profile claim request with AbortController cancellation for
- * re-submissions and unmount cleanup, plus stale-response body cancellation.
+ * re-submissions and unmount cleanup, bounded request timeout, strict response
+ * metadata/content-type/size guards, strict claim envelope validation, and
+ * stale-response body cancellation.
  */
 export async function submitExpertClaimWithAbort(
   slug: string,
   payload: ExpertClaimPayload,
   abortRef: { current: AbortController | null },
   callbacks: SubmitExpertClaimCallbacks,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options?: SubmitExpertClaimOptions
 ): Promise<SubmitExpertClaimOutcome> {
-  abortRef.current?.abort();
+  try {
+    abortRef.current?.abort();
+  } catch {
+    // Ignore abort failures on previous controller.
+  }
   const controller = new AbortController();
   abortRef.current = controller;
 
-  try {
-    const response = await fetchImpl(
-      `/api/v1/rate/reviewers/${encodeURIComponent(slug)}/claim`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        redirect: 'error',
-        signal: controller.signal,
+  const effectiveTimeoutMs = resolveClaimTimeoutMs(options?.timeoutMs);
+  const maxResponseBytes = resolveClaimMaxResponseBytes(
+    options?.maxResponseBytes
+  );
+  const setTimeoutImpl =
+    options?.setTimeoutFn ??
+    ((cb: () => void, ms: number) => setTimeout(cb, ms));
+  const clearTimeoutImpl =
+    options?.clearTimeoutFn ??
+    ((id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+
+  let timedOut = false;
+  let abortedByError = false;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimer = (): void => {
+    if (timeoutId !== null) {
+      try {
+        clearTimeoutImpl(timeoutId);
+      } catch {
+        // Ignore timer cleanup failures.
       }
+      timeoutId = null;
+    }
+  };
+
+  const isCurrentSafe = (): boolean => {
+    try {
+      return Boolean(callbacks.isCurrent());
+    } catch {
+      return false;
+    }
+  };
+
+  const isSupersededOrUnmounted = (): boolean =>
+    abortRef.current !== controller || !isCurrentSafe();
+
+  const isExternallyAborted = (): boolean =>
+    isSupersededOrUnmounted() ||
+    (isSignalAbortedSafe(controller.signal) && !timedOut);
+
+  type InternalSettlement =
+    | { readonly kind: 'ok'; readonly claim: ParsedExpertClaimSuccess }
+    | {
+        readonly kind: 'error';
+        readonly status: number;
+        readonly serverError?: string;
+      }
+    | { readonly kind: 'aborted' };
+
+  const evaluateResponse = async (
+    response: Response
+  ): Promise<InternalSettlement> => {
+    if (isExternallyAborted()) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'aborted' };
+    }
+    if (timedOut) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'error', status: 0 };
+    }
+    if (!response || typeof response !== 'object') {
+      return { kind: 'error', status: 0 };
+    }
+
+    let resOk: unknown;
+    let resStatus: unknown;
+    let resType: unknown;
+    let resRedirected: unknown;
+    try {
+      resOk = (response as { ok?: unknown }).ok;
+      resStatus = (response as { status?: unknown }).status;
+      resType = (response as { type?: unknown }).type;
+      resRedirected = (response as { redirected?: unknown }).redirected;
+    } catch {
+      cancelUnreadResponseBody(response);
+      return { kind: 'error', status: 0 };
+    }
+
+    if (
+      resType !== undefined &&
+      (typeof resType !== 'string' ||
+        (resType !== 'basic' && resType !== 'cors' && resType !== 'default'))
+    ) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'error', status: 0 };
+    }
+
+    if (resRedirected !== undefined && resRedirected !== false) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'error', status: 0 };
+    }
+
+    if (
+      typeof resOk !== 'boolean' ||
+      typeof resStatus !== 'number' ||
+      !Number.isInteger(resStatus) ||
+      resStatus < 100 ||
+      resStatus > 599
+    ) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'error', status: 0 };
+    }
+
+    if (
+      resStatus === 204 ||
+      resStatus === 205 ||
+      resStatus === 304 ||
+      resStatus < 200 ||
+      (resStatus >= 300 && resStatus < 400)
+    ) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'error', status: resStatus };
+    }
+
+    const is2xx = isValidExpertClaim2xxStatus(resStatus);
+    if (resOk && !is2xx) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'error', status: resStatus };
+    }
+
+    if (
+      maxResponseBytes < 0 ||
+      hasExplicitNonJsonClaimContentType(response) ||
+      hasInvalidOrOversizedClaimContentLength(response, maxResponseBytes)
+    ) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'error', status: resStatus };
+    }
+
+    const bodyResult = await readExpertClaimJsonSafely(
+      response,
+      controller.signal,
+      maxResponseBytes
     );
 
-    if (controller.signal.aborted || !callbacks.isCurrent()) {
-      cancelUnreadResponseBody(response);
-      return 'aborted';
+    if (isExternallyAborted()) {
+      return { kind: 'aborted' };
+    }
+    if (timedOut) {
+      return { kind: 'error', status: 0 };
+    }
+    if (!bodyResult.ok) {
+      if (bodyResult.aborted) {
+        return { kind: 'aborted' };
+      }
+      return { kind: 'error', status: resStatus };
     }
 
-    const data = (await response
-      .json()
-      .catch(() => null)) as ExpertClaimResponsePayload | null;
-
-    if (controller.signal.aborted || !callbacks.isCurrent()) {
-      return 'aborted';
+    if (resOk && is2xx) {
+      const parsedClaim = parseExpertClaimSuccessEnvelope(bodyResult.value);
+      if (parsedClaim) {
+        return { kind: 'ok', claim: parsedClaim };
+      }
     }
 
-    if (response.ok && data?.ok) {
-      callbacks.onSuccess({
-        verificationTarget: data.claim?.verificationTarget ?? '',
-        txtRecordHint: data.claim?.txtRecordHint,
-      });
+    return {
+      kind: 'error',
+      status: resStatus,
+      serverError: sanitizeExpertClaimServerError(bodyResult.value),
+    };
+  };
+
+  try {
+    timeoutId = setTimeoutImpl(() => {
+      timeoutId = null;
+      if (isSignalAbortedSafe(controller.signal) || isSupersededOrUnmounted()) {
+        return;
+      }
+      timedOut = true;
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort failures on custom AbortController.
+      }
+    }, effectiveTimeoutMs);
+
+    const settlement = await new Promise<InternalSettlement>((resolve) => {
+      let fetchSettled = false;
+      const resolveOnce = (result: InternalSettlement): void => {
+        resolve(result);
+      };
+
+      const onFetchAbort = (): void => {
+        if (fetchSettled) return;
+        fetchSettled = true;
+        if (isExternallyAborted()) {
+          resolveOnce({ kind: 'aborted' });
+          return;
+        }
+        if (timedOut) {
+          resolveOnce({ kind: 'error', status: 0 });
+          return;
+        }
+        resolveOnce({ kind: 'aborted' });
+      };
+
+      let fetchPromise: Promise<Response>;
+      try {
+        const bodyJson = JSON.stringify(payload);
+        const rawFetch = fetchImpl(
+          `/api/v1/rate/reviewers/${encodeURIComponent(slug)}/claim`,
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' },
+            body: bodyJson,
+            redirect: 'error',
+            signal: controller.signal,
+          }
+        );
+        fetchPromise = Promise.resolve(rawFetch);
+      } catch (err) {
+        fetchSettled = true;
+        if (isExternallyAborted()) {
+          resolveOnce({ kind: 'aborted' });
+          return;
+        }
+        if (timedOut) {
+          resolveOnce({ kind: 'error', status: 0 });
+          return;
+        }
+        if (isAbortErrorSafe(err)) {
+          abortedByError = true;
+          resolveOnce({ kind: 'aborted' });
+          return;
+        }
+        resolveOnce({ kind: 'error', status: 0 });
+        return;
+      }
+
+      try {
+        controller.signal.addEventListener('abort', onFetchAbort, {
+          once: true,
+        });
+      } catch {
+        // Ignore custom signal listener errors.
+      }
+
+      fetchPromise.then(
+        (response) => {
+          try {
+            controller.signal.removeEventListener('abort', onFetchAbort);
+          } catch {
+            // Ignore custom signal listener teardown errors.
+          }
+          if (fetchSettled) {
+            cancelUnreadResponseBody(response);
+            return;
+          }
+          fetchSettled = true;
+          evaluateResponse(response).then(resolveOnce, (err) => {
+            cancelUnreadResponseBody(response);
+            if (isExternallyAborted()) {
+              resolveOnce({ kind: 'aborted' });
+              return;
+            }
+            if (timedOut) {
+              resolveOnce({ kind: 'error', status: 0 });
+              return;
+            }
+            if (isAbortErrorSafe(err)) {
+              abortedByError = true;
+              resolveOnce({ kind: 'aborted' });
+              return;
+            }
+            resolveOnce({ kind: 'error', status: 0 });
+          });
+        },
+        (err) => {
+          try {
+            controller.signal.removeEventListener('abort', onFetchAbort);
+          } catch {
+            // Ignore custom signal listener teardown errors.
+          }
+          if (fetchSettled) {
+            return;
+          }
+          fetchSettled = true;
+          if (isExternallyAborted()) {
+            resolveOnce({ kind: 'aborted' });
+            return;
+          }
+          if (timedOut) {
+            resolveOnce({ kind: 'error', status: 0 });
+            return;
+          }
+          if (isAbortErrorSafe(err)) {
+            abortedByError = true;
+            resolveOnce({ kind: 'aborted' });
+            return;
+          }
+          resolveOnce({ kind: 'error', status: 0 });
+        }
+      );
+    });
+
+    if (settlement.kind === 'aborted' || isExternallyAborted()) {
+      return 'aborted';
+    }
+    if (settlement.kind === 'ok') {
+      callbacks.onSuccess(settlement.claim);
       return 'ok';
     }
-
-    callbacks.onError(response.status, data?.error);
-    return 'error';
-  } catch (err) {
-    const isAbortError =
-      typeof err === 'object' &&
-      err !== null &&
-      (err as { readonly name?: unknown }).name === 'AbortError';
-    if (controller.signal.aborted || !callbacks.isCurrent() || isAbortError) {
-      return 'aborted';
-    }
-    callbacks.onError(0);
+    callbacks.onError(settlement.status, settlement.serverError);
     return 'error';
   } finally {
+    clearTimer();
+    const shouldFinish = !isExternallyAborted() && !abortedByError;
     if (abortRef.current === controller) {
       abortRef.current = null;
     }
-    if (!controller.signal.aborted && callbacks.isCurrent()) {
+    if (shouldFinish) {
       callbacks.onFinish();
     }
+  }
+}
+
+export function resetExpertClaimSubmissionRefs(
+  refs: ExpertClaimSubmissionRefs,
+  options?: { readonly unmount?: boolean }
+): void {
+  if (options?.unmount) {
+    refs.isMountedRef.current = false;
+  }
+  refs.claimRequestSeqRef.current += 1;
+  refs.claimSubmittingRef.current = false;
+  const active = refs.claimAbortControllerRef.current;
+  refs.claimAbortControllerRef.current = null;
+  try {
+    active?.abort();
+  } catch {
+    // Ignore abort errors during cleanup.
+  }
+}
+
+export async function runExpertClaimSubmission(params: {
+  readonly slug: string;
+  readonly payload: ExpertClaimPayload;
+  readonly refs: ExpertClaimSubmissionRefs;
+  readonly onStart: () => void;
+  readonly onSuccess: SubmitExpertClaimCallbacks['onSuccess'];
+  readonly onError: SubmitExpertClaimCallbacks['onError'];
+  readonly onFinish: () => void;
+  readonly fetchImpl?: typeof fetch;
+  readonly options?: SubmitExpertClaimOptions;
+}): Promise<SubmitExpertClaimOutcome | 'locked'> {
+  const {
+    slug,
+    payload,
+    refs,
+    onStart,
+    onSuccess,
+    onError,
+    onFinish,
+    fetchImpl,
+    options,
+  } = params;
+
+  if (!refs.isMountedRef.current || refs.claimSubmittingRef.current) {
+    return 'locked';
+  }
+
+  refs.claimSubmittingRef.current = true;
+  const requestSeq = refs.claimRequestSeqRef.current + 1;
+  refs.claimRequestSeqRef.current = requestSeq;
+
+  let finished = false;
+  const finalizeOnce = (): void => {
+    if (finished) return;
+    finished = true;
+    if (refs.claimRequestSeqRef.current === requestSeq) {
+      refs.claimSubmittingRef.current = false;
+      if (refs.isMountedRef.current) {
+        onFinish();
+      }
+    }
+  };
+
+  try {
+    onStart();
+    return await submitExpertClaimWithAbort(
+      slug,
+      payload,
+      refs.claimAbortControllerRef,
+      {
+        isCurrent: () =>
+          refs.isMountedRef.current &&
+          refs.claimRequestSeqRef.current === requestSeq,
+        onSuccess,
+        onError,
+        onFinish: finalizeOnce,
+      },
+      fetchImpl,
+      options
+    );
+  } finally {
+    finalizeOnce();
   }
 }
 
@@ -506,6 +1301,7 @@ export default function ReviewerProfileClient({
 
   const claimAbortControllerRef = useRef<AbortController | null>(null);
   const claimRequestSeqRef = useRef(0);
+  const claimSubmittingRef = useRef(false);
   const isMountedRef = useRef(true);
   const claimEmailTabRef = useRef<HTMLButtonElement | null>(null);
   const claimDnsTabRef = useRef<HTMLButtonElement | null>(null);
@@ -562,20 +1358,28 @@ export default function ReviewerProfileClient({
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
-      isMountedRef.current = false;
       clearPendingQuerySync();
-      claimRequestSeqRef.current += 1;
-      claimAbortControllerRef.current?.abort();
-      claimAbortControllerRef.current = null;
+      resetExpertClaimSubmissionRefs(
+        {
+          isMountedRef,
+          claimRequestSeqRef,
+          claimAbortControllerRef,
+          claimSubmittingRef,
+        },
+        { unmount: true }
+      );
     };
   }, [clearPendingQuerySync]);
 
   // Reset per-profile claim state when navigating between reviewer slugs.
   useEffect(() => {
     clearPendingQuerySync();
-    claimRequestSeqRef.current += 1;
-    claimAbortControllerRef.current?.abort();
-    claimAbortControllerRef.current = null;
+    resetExpertClaimSubmissionRefs({
+      isMountedRef,
+      claimRequestSeqRef,
+      claimAbortControllerRef,
+      claimSubmittingRef,
+    });
     setClaimSubmitting(false);
     setClaimFeedback(null);
     setClaimMethod('email_domain');
@@ -752,55 +1556,55 @@ export default function ReviewerProfileClient({
 
   const handleClaimSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-
-    const requestSeq = claimRequestSeqRef.current + 1;
-    claimRequestSeqRef.current = requestSeq;
-
-    setClaimSubmitting(true);
-    setClaimFeedback(null);
+    if (claimSubmittingRef.current) return;
 
     const payload: ExpertClaimPayload =
       claimMethod === 'email_domain'
         ? { method: 'email_domain', contactEmail: contactEmail.trim() }
         : { method: 'dns_txt', domain: domainInput.trim() };
 
-    await submitExpertClaimWithAbort(
-      profile.slug,
+    await runExpertClaimSubmission({
+      slug: profile.slug,
       payload,
-      claimAbortControllerRef,
-      {
-        isCurrent: () =>
-          isMountedRef.current && claimRequestSeqRef.current === requestSeq,
-        onSuccess: ({ verificationTarget, txtRecordHint }) => {
+      refs: {
+        isMountedRef,
+        claimRequestSeqRef,
+        claimAbortControllerRef,
+        claimSubmittingRef,
+      },
+      onStart: () => {
+        setClaimSubmitting(true);
+        setClaimFeedback(null);
+      },
+      onSuccess: ({ verificationTarget, txtRecordHint }) => {
+        setClaimFeedback({
+          ok: true,
+          text: txtRecordHint
+            ? t('claimSuccessDns', {
+                target: verificationTarget,
+                txtRecord: txtRecordHint,
+              })
+            : t('claimSuccessEmail', { target: verificationTarget }),
+        });
+      },
+      onError: (status, serverError) => {
+        if (status === 401 || status === 403) {
+          setClaimFeedback({ ok: false, text: t('claimAuthRequired') });
+        } else if (status === 429) {
+          setClaimFeedback({ ok: false, text: t('claimRateLimited') });
+        } else if (status === 503) {
+          setClaimFeedback({ ok: false, text: t('claimUnavailable') });
+        } else {
           setClaimFeedback({
-            ok: true,
-            text: txtRecordHint
-              ? t('claimSuccessDns', {
-                  target: verificationTarget,
-                  txtRecord: txtRecordHint,
-                })
-              : t('claimSuccessEmail', { target: verificationTarget }),
+            ok: false,
+            text: serverError || t('claimErrorGeneric'),
           });
-        },
-        onError: (status, serverError) => {
-          if (status === 401 || status === 403) {
-            setClaimFeedback({ ok: false, text: t('claimAuthRequired') });
-          } else if (status === 429) {
-            setClaimFeedback({ ok: false, text: t('claimRateLimited') });
-          } else if (status === 503) {
-            setClaimFeedback({ ok: false, text: t('claimUnavailable') });
-          } else {
-            setClaimFeedback({
-              ok: false,
-              text: serverError || t('claimErrorGeneric'),
-            });
-          }
-        },
-        onFinish: () => {
-          setClaimSubmitting(false);
-        },
-      }
-    );
+        }
+      },
+      onFinish: () => {
+        setClaimSubmitting(false);
+      },
+    });
   };
 
   if (isExpert) {
