@@ -13,7 +13,16 @@ export type ExtensionUiLocale = 'vi' | 'en';
 export const UI_LOCALE_STORAGE_KEY = 'uiLocale';
 
 let activeUiLocale: ExtensionUiLocale | null = null;
+let activeUiLocaleChromeRef: unknown = null;
 let uiLocaleRevision = 0;
+
+function currentChromeRuntimeRef(): unknown {
+  try {
+    return typeof chrome !== 'undefined' ? chrome : null;
+  } catch {
+    return null;
+  }
+}
 
 export function parseUiLocale(raw: unknown): ExtensionUiLocale | null {
   if (raw === 'vi' || raw === 'en') return raw;
@@ -23,10 +32,15 @@ export function parseUiLocale(raw: unknown): ExtensionUiLocale | null {
 export function setUiLocale(locale: ExtensionUiLocale | null): void {
   uiLocaleRevision += 1;
   activeUiLocale = locale === 'vi' || locale === 'en' ? locale : null;
+  activeUiLocaleChromeRef =
+    activeUiLocale !== null ? currentChromeRuntimeRef() : null;
 }
 
 export function getUiLocale(): ExtensionUiLocale | null {
-  return activeUiLocale;
+  if (activeUiLocale === null) return null;
+  return activeUiLocaleChromeRef === currentChromeRuntimeRef()
+    ? activeUiLocale
+    : null;
 }
 
 export async function hydrateUiLocale(
@@ -35,6 +49,7 @@ export async function hydrateUiLocale(
   const safeDefault: ExtensionUiLocale =
     defaultLocale === 'en' ? 'en' : 'vi';
   const revisionAtStart = uiLocaleRevision;
+  const chromeAtStart = currentChromeRuntimeRef();
   let resolved: ExtensionUiLocale = safeDefault;
   try {
     if (typeof chrome !== 'undefined') {
@@ -55,10 +70,14 @@ export async function hydrateUiLocale(
   } catch {
     resolved = safeDefault;
   }
-  if (uiLocaleRevision !== revisionAtStart) {
-    return activeUiLocale ?? resolved;
+  if (
+    uiLocaleRevision !== revisionAtStart ||
+    currentChromeRuntimeRef() !== chromeAtStart
+  ) {
+    return getUiLocale() ?? resolved;
   }
   activeUiLocale = resolved;
+  activeUiLocaleChromeRef = chromeAtStart;
   return resolved;
 }
 
@@ -66,6 +85,7 @@ export async function saveUiLocale(locale: ExtensionUiLocale): Promise<void> {
   const safeLocale: ExtensionUiLocale = locale === 'en' ? 'en' : 'vi';
   uiLocaleRevision += 1;
   activeUiLocale = safeLocale;
+  activeUiLocaleChromeRef = currentChromeRuntimeRef();
   try {
     if (typeof chrome !== 'undefined') {
       const storage = resolveObjectProp(chrome, 'storage');
@@ -293,9 +313,10 @@ export function t(
     return '';
   }
   const subs = sanitizeSubstitutions(substitutions);
-  if (activeUiLocale === 'vi' || activeUiLocale === 'en') {
+  const effectiveLocale = getUiLocale();
+  if (effectiveLocale === 'vi' || effectiveLocale === 'en') {
     const catalogue = (
-      activeUiLocale === 'en' ? enMessages : viMessages
+      effectiveLocale === 'en' ? enMessages : viMessages
     ) as Record<string, unknown>;
     if (Object.prototype.hasOwnProperty.call(catalogue, key)) {
       const entry = catalogue[key];
