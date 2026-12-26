@@ -17,7 +17,7 @@ import {
   type RateItem,
   type RateItemVariant,
 } from '../../lib/rate-api';
-import { whenItemModel, whenItemModelResult } from './item-directory';
+import { whenItemModelResult } from './item-directory';
 import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
@@ -337,98 +337,204 @@ function invokeQueryMethod(
   return fn.apply(target, args);
 }
 
-function readOwnHttpStatus(target: unknown): number | undefined {
-  let rawStatus: unknown;
-  if (isPlainRecord(target)) {
-    rawStatus = ownProp(target, 'status');
-  } else if (isErrorInstance(target)) {
-    try {
-      rawStatus = Object.prototype.hasOwnProperty.call(target, 'status')
-        ? (target as unknown as Record<string, unknown>).status
-        : undefined;
-    } catch {
-      rawStatus = undefined;
-    }
+function safeReadOwnProp(
+  target: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isUnsafeObjectKey(key)) {
+    return { ok: true, present: false, value: undefined };
   }
-  return typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-    ? rawStatus
-    : undefined;
+  if (!isPlainRecord(target) && !isErrorInstance(target)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(target, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (target as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+function readOwnHttpStatus(target: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  const prop = safeReadOwnProp(target, 'status');
+  if (!prop.ok) {
+    return { ok: false, status: null };
+  }
+  if (!prop.present) {
+    return { ok: true, status: null };
+  }
+  return parseEnvelopeHttpStatus(prop.value);
+}
+
+function toDbErrorRecord(rawError: unknown): Record<string, unknown> {
+  if (isPlainRecord(rawError) || isErrorInstance(rawError)) {
+    return rawError as unknown as Record<string, unknown>;
+  }
+  return {
+    message:
+      typeof rawError === 'string' && rawError.trim().length > 0
+        ? sanitizeText(rawError.trim())
+        : 'Database query failed',
+  };
 }
 
 function readDbResult(raw: unknown): {
   data: unknown;
   error: Record<string, unknown> | null;
   status: number | undefined;
+  isServerStatusFailure: boolean;
 } {
   if (!isPlainRecord(raw)) {
     return {
       data: undefined,
       error: { message: 'Malformed database response envelope' },
       status: undefined,
+      isServerStatusFailure: true,
     };
   }
-  const rawError = ownProp(raw, 'error');
-  const status = readOwnHttpStatus(raw);
-  if (rawError) {
-    const error =
-      isPlainRecord(rawError) || isErrorInstance(rawError)
-        ? (rawError as unknown as Record<string, unknown>)
-        : {
-            message:
-              typeof rawError === 'string' && rawError.trim().length > 0
-                ? sanitizeText(rawError.trim())
-                : 'Database query failed',
-          };
+  const statusProp = safeReadOwnProp(raw, 'status');
+  const errorProp = safeReadOwnProp(raw, 'error');
+  const dataProp = safeReadOwnProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
     return {
-      data: ownProp(raw, 'data'),
-      error,
+      data: undefined,
+      error: { message: 'Unreadable database response envelope' },
+      status: undefined,
+      isServerStatusFailure: true,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      data: undefined,
+      error: { message: 'Empty database response envelope' },
+      status: undefined,
+      isServerStatusFailure: true,
+    };
+  }
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  if (rawStatus === 0 && rawError !== null && rawError !== undefined) {
+    return {
+      data: dataProp.value,
+      error: toDbErrorRecord(rawError),
+      status: 0,
+      isServerStatusFailure: true,
+    };
+  }
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      data: dataProp.value,
+      error: { message: 'Invalid database HTTP status' },
+      status: undefined,
+      isServerStatusFailure: true,
+    };
+  }
+  const status = parsedStatus.status;
+  // Reject HTTP 5xx before inspecting error payloads so transient 502/503
+  // outages can never be misclassified as missing-schema errors.
+  if (status !== null && status >= 500) {
+    return {
+      data: dataProp.value,
+      error:
+        rawError !== null && rawError !== undefined
+          ? toDbErrorRecord(rawError)
+          : { status, message: `HTTP ${status}` },
       status,
+      isServerStatusFailure: true,
     };
   }
-  if (status !== undefined && status >= 500) {
+  if (rawError !== null && rawError !== undefined) {
     return {
-      data: ownProp(raw, 'data'),
+      data: dataProp.value,
+      error: toDbErrorRecord(rawError),
+      status: status ?? undefined,
+      isServerStatusFailure: false,
+    };
+  }
+  // Reject error-less HTTP 4xx (400/401/403/429, etc.) as degraded outages.
+  if (status !== null && status >= 400) {
+    return {
+      data: dataProp.value,
       error: { status, message: `HTTP ${status}` },
       status,
+      isServerStatusFailure: true,
     };
   }
   return {
-    data: ownProp(raw, 'data'),
+    data: dataProp.value,
     error: null,
-    status,
+    status: status ?? undefined,
+    isServerStatusFailure: false,
   };
 }
 
 function itemReadError(
   what: string,
   error: unknown,
-  responseStatus?: number
+  responseStatus?: number,
+  isServerStatusFailure = false
 ): Error {
   if (isRateDataUnavailableError(error)) {
     return error;
   }
   const errStatus = readOwnHttpStatus(error);
-  let rawCode: unknown;
-  let rawMessage: unknown;
-  if (isPlainRecord(error)) {
-    rawCode = ownProp(error, 'code');
-    rawMessage = ownProp(error, 'message');
-  } else if (isErrorInstance(error)) {
+  const codeProp = safeReadOwnProp(error, 'code');
+  const messageProp = safeReadOwnProp(error, 'message');
+  let rawMessage: unknown = messageProp.ok ? messageProp.value : undefined;
+  if (rawMessage === undefined && isErrorInstance(error)) {
     try {
-      rawCode = Object.prototype.hasOwnProperty.call(error, 'code')
-        ? (error as unknown as Record<string, unknown>).code
-        : undefined;
+      rawMessage = error.message;
     } catch {
-      rawCode = undefined;
+      rawMessage = undefined;
     }
-    rawMessage = error.message;
   }
-  const code = readNonEmptyString(rawCode)?.trim().toUpperCase() ?? undefined;
+  const code = codeProp.ok
+    ? (readNonEmptyString(codeProp.value)?.trim().toUpperCase() ?? undefined)
+    : undefined;
   const message = readNonEmptyString(rawMessage) ?? 'Database query failed';
-  const is5xx =
-    (errStatus !== undefined && errStatus >= 500) ||
+  const isServerOrInvalidStatus =
+    isServerStatusFailure ||
+    !errStatus.ok ||
+    !codeProp.ok ||
+    (errStatus.status !== null && errStatus.status >= 500) ||
     (responseStatus !== undefined && responseStatus >= 500);
-  return !is5xx && code && MISSING_SCHEMA_CODES.has(code)
+  return !isServerOrInvalidStatus && code && MISSING_SCHEMA_CODES.has(code)
     ? new ItemModelUnavailableError(what, { code, message })
     : new RateDataUnavailableError(what, { message });
 }
@@ -565,9 +671,9 @@ async function readItemWithClient(
     query,
     'maybeSingle'
   ) as PromiseLike<unknown>);
-  const { data, error, status } = readDbResult(res);
+  const { data, error, status, isServerStatusFailure } = readDbResult(res);
   if (error) {
-    throw itemReadError('item', error, status);
+    throw itemReadError('item', error, status, isServerStatusFailure);
   }
   return normalizeRateItem(data);
 }
@@ -595,9 +701,14 @@ async function getItemVariantsWithClient(
       offset,
       offset + VARIANT_BATCH_SIZE - 1
     ) as PromiseLike<unknown>);
-    const { data, error, status } = readDbResult(res);
+    const { data, error, status, isServerStatusFailure } = readDbResult(res);
     if (error) {
-      throw itemReadError('item variants', error, status);
+      throw itemReadError(
+        'item variants',
+        error,
+        status,
+        isServerStatusFailure
+      );
     }
     if (!safeIsArray(data)) break;
     const normalizedBatch = normalizeRateItemVariants(data, clean);
@@ -633,9 +744,9 @@ async function getItemByPreviousSlugWithClient(
     'limit',
     1
   ) as PromiseLike<unknown>);
-  const { data, error, status } = readDbResult(res);
+  const { data, error, status, isServerStatusFailure } = readDbResult(res);
   if (error) {
-    throw itemReadError('item', error, status);
+    throw itemReadError('item', error, status, isServerStatusFailure);
   }
   const rows = denseArrayElements(data);
   const moved = rows.length > 0 ? normalizeRateItem(rows[0]) : null;
@@ -679,9 +790,10 @@ async function resolveCatalogSlugWithClient(
     variantQuery,
     'maybeSingle'
   ) as PromiseLike<unknown>);
-  const { data, error, status } = readDbResult(variantRes);
+  const { data, error, status, isServerStatusFailure } =
+    readDbResult(variantRes);
   if (error) {
-    throw itemReadError('variant', error, status);
+    throw itemReadError('variant', error, status, isServerStatusFailure);
   }
   const variant = normalizeRateItemVariant(data);
   if (!variant) {
@@ -828,26 +940,43 @@ async function toCompareResolution(
       };
 }
 
+export interface CompareTarget {
+  variantSlug: string;
+  itemId: string | null;
+}
+
+export interface CompareTargetsResult {
+  readonly targets: CompareTarget[] | null;
+  /** True when the Item model tables are available (not pre-rollout missing schema). */
+  readonly itemModelActive: boolean;
+  /**
+   * True when a transient DB/network/runtime error caused the Item compare
+   * lookup to fail so callers can propagate degraded status.
+   */
+  readonly degraded: boolean;
+}
+
 /**
- * The targets to compare for the requested tokens (Item or variant
- * slugs, `slug@256gb` pinning a size), one per Item, in request order; null
- * while the Item model is off.
+ * Status-bearing companion to `resolveCompareTargets` that distinguishes
+ * genuine Item-model schema unavailability (`itemModelActive: false,
+ * degraded: false`) from transient runtime DB outages (`itemModelActive: true,
+ * degraded: true`).
  */
-export function resolveCompareTargets(
+export function resolveCompareTargetsResult(
   tokens: readonly string[],
   resolveUnlinkedPin?: (raw: string) => string | undefined,
   deps?: ItemCompareDeps
-): Promise<Array<{ variantSlug: string; itemId: string | null }> | null>;
-export function resolveCompareTargets(
+): Promise<CompareTargetsResult>;
+export function resolveCompareTargetsResult(
   tokens: readonly string[],
   deps?: ItemCompareDeps
-): Promise<Array<{ variantSlug: string; itemId: string | null }> | null>;
-export function resolveCompareTargets(
+): Promise<CompareTargetsResult>;
+export async function resolveCompareTargetsResult(
   tokens: readonly string[],
   resolveUnlinkedPinOrDeps?:
     ((raw: string) => string | undefined) | ItemCompareDeps,
   maybeDeps?: ItemCompareDeps
-): Promise<Array<{ variantSlug: string; itemId: string | null }> | null> {
+): Promise<CompareTargetsResult> {
   const resolveUnlinkedPin =
     typeof resolveUnlinkedPinOrDeps === 'function'
       ? resolveUnlinkedPinOrDeps
@@ -858,7 +987,7 @@ export function resolveCompareTargets(
       : resolveUnlinkedPinOrDeps;
   const resolvedDeps = resolveDeps(rawDeps);
 
-  return whenItemModel('compare slugs', async () => {
+  const result = await whenItemModelResult('compare slugs', async () => {
     if (resolvedDeps.invalidClient) {
       throw new RateDataUnavailableError('compare slugs', {
         message: 'Invalid item compare client',
@@ -926,6 +1055,44 @@ export function resolveCompareTargets(
       itemId,
     }));
   });
+  return {
+    targets: result.value,
+    itemModelActive: result.itemModelActive,
+    degraded: result.degraded,
+  };
+}
+
+/**
+ * The targets to compare for the requested tokens (Item or variant
+ * slugs, `slug@256gb` pinning a size), one per Item, in request order; null
+ * while the Item model is off.
+ */
+export function resolveCompareTargets(
+  tokens: readonly string[],
+  resolveUnlinkedPin?: (raw: string) => string | undefined,
+  deps?: ItemCompareDeps
+): Promise<Array<{ variantSlug: string; itemId: string | null }> | null>;
+export function resolveCompareTargets(
+  tokens: readonly string[],
+  deps?: ItemCompareDeps
+): Promise<Array<{ variantSlug: string; itemId: string | null }> | null>;
+export async function resolveCompareTargets(
+  tokens: readonly string[],
+  resolveUnlinkedPinOrDeps?:
+    ((raw: string) => string | undefined) | ItemCompareDeps,
+  maybeDeps?: ItemCompareDeps
+): Promise<Array<{ variantSlug: string; itemId: string | null }> | null> {
+  const { targets } =
+    typeof resolveUnlinkedPinOrDeps === 'function' || maybeDeps !== undefined
+      ? await resolveCompareTargetsResult(
+          tokens,
+          typeof resolveUnlinkedPinOrDeps === 'function'
+            ? resolveUnlinkedPinOrDeps
+            : undefined,
+          maybeDeps
+        )
+      : await resolveCompareTargetsResult(tokens, resolveUnlinkedPinOrDeps);
+  return targets;
 }
 
 export async function resolveCompareSlugs(
@@ -999,24 +1166,37 @@ export async function resolveVersusPlan(
   return plan;
 }
 
-/**
- * The variant a watchlist slug watches. Alerts stay per size (Q5): an old
- * variant slug watches its size, an Item with one size that size, and an
- * Item with several needs a size first (`sizeRequired`, with its default
- * size for the price shown meanwhile). Null while the Item model is off or
- * the slug is no Item.
- */
-export function resolveWatchlistSlug(
-  slug: string,
-  deps?: ItemCompareDeps
-): Promise<{
+export interface WatchlistSlugTarget {
   variantSlug: string;
   itemSlug: string;
   itemCategoryId: string | null;
   sizeRequired: boolean;
-} | null> {
+}
+
+export interface WatchlistSlugResult {
+  readonly target: WatchlistSlugTarget | null;
+  /** True when the Item model tables are available (not pre-rollout missing schema). */
+  readonly itemModelActive: boolean;
+  /**
+   * True when a transient DB/network/runtime error caused the Item watchlist
+   * slug lookup to fail so callers can fail closed or avoid caching degraded
+   * fallback responses.
+   */
+  readonly degraded: boolean;
+}
+
+/**
+ * Status-bearing companion to `resolveWatchlistSlug` that distinguishes
+ * genuine Item-model schema unavailability (`itemModelActive: false,
+ * degraded: false`) from transient runtime DB outages (`itemModelActive: true,
+ * degraded: true`).
+ */
+export async function resolveWatchlistSlugResult(
+  slug: string,
+  deps?: ItemCompareDeps
+): Promise<WatchlistSlugResult> {
   const resolvedDeps = resolveDeps(deps);
-  return whenItemModel('watchlist slug', async () => {
+  const result = await whenItemModelResult('watchlist slug', async () => {
     if (resolvedDeps.invalidClient) {
       throw new RateDataUnavailableError('watchlist slug', {
         message: 'Invalid item compare client',
@@ -1064,4 +1244,24 @@ export function resolveWatchlistSlug(
         }
       : null;
   });
+  return {
+    target: result.value,
+    itemModelActive: result.itemModelActive,
+    degraded: result.degraded,
+  };
+}
+
+/**
+ * The variant a watchlist slug watches. Alerts stay per size (Q5): an old
+ * variant slug watches its size, an Item with one size that size, and an
+ * Item with several needs a size first (`sizeRequired`, with its default
+ * size for the price shown meanwhile). Null while the Item model is off or
+ * the slug is no Item.
+ */
+export async function resolveWatchlistSlug(
+  slug: string,
+  deps?: ItemCompareDeps
+): Promise<WatchlistSlugTarget | null> {
+  const { target } = await resolveWatchlistSlugResult(slug, deps);
+  return target;
 }

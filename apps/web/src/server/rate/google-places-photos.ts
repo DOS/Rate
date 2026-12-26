@@ -288,6 +288,17 @@ export function createNodeFetch(): typeof fetch {
       new Headers(init?.headers).forEach((value, name) => {
         headers[name] = value;
       });
+      let settled = false;
+      const settleResolve = (response: Response): void => {
+        if (settled) return;
+        settled = true;
+        resolve(response);
+      };
+      const settleReject = (err: unknown): void => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
       const req = send(
         url,
         {
@@ -296,34 +307,83 @@ export function createNodeFetch(): typeof fetch {
           signal: init?.signal ?? undefined,
         },
         (res) => {
+          res.on('error', settleReject);
+          const rawStatus = res.statusCode ?? 502;
+          // Node http never follows a redirect; `redirect: 'error'` makes that a failure, as fetch does.
+          if (
+            rawStatus >= 300 &&
+            rawStatus < 400 &&
+            init?.redirect === 'error'
+          ) {
+            settleReject(new TypeError('redirect mode is set to error'));
+            res.destroy();
+            req.destroy();
+            return;
+          }
+          const clampedStatus =
+            Number.isInteger(rawStatus) && rawStatus >= 200 && rawStatus <= 599
+              ? rawStatus
+              : 502;
+          const handleOversized = (): void => {
+            if (settled) return;
+            if (clampedStatus >= 400) {
+              settleResolve(new Response(null, { status: clampedStatus }));
+              res.destroy();
+              req.destroy();
+              return;
+            }
+            settleReject(new GooglePlacesResponseTooLargeError());
+            res.destroy();
+            req.destroy();
+          };
+          const rawContentLength = Array.isArray(res.headers['content-length'])
+            ? res.headers['content-length'][0]
+            : res.headers['content-length'];
+          if (
+            typeof rawContentLength === 'string' &&
+            rawContentLength.trim() !== ''
+          ) {
+            const declaredLength = Number(rawContentLength.trim());
+            if (
+              Number.isFinite(declaredLength) &&
+              declaredLength > MAX_RESPONSE_BYTES
+            ) {
+              handleOversized();
+              return;
+            }
+          }
           const chunks: Buffer[] = [];
           let size = 0;
           res.on('data', (chunk: Buffer) => {
+            if (settled) return;
             size += chunk.length;
             if (size > MAX_RESPONSE_BYTES) {
-              req.destroy(new GooglePlacesResponseTooLargeError());
+              chunks.length = 0;
+              handleOversized();
               return;
             }
             chunks.push(chunk);
           });
           res.on('end', () => {
-            const status = res.statusCode ?? 502;
-            // Node http never follows a redirect; `redirect: 'error'` makes that a failure, as fetch does.
-            if (status >= 300 && status < 400 && init?.redirect === 'error') {
-              reject(new TypeError('redirect mode is set to error'));
-              return;
-            }
-            const bodyless = status === 204 || status === 205 || status === 304;
-            resolve(
+            if (settled) return;
+            const bodyless =
+              clampedStatus === 204 ||
+              clampedStatus === 205 ||
+              clampedStatus === 304;
+            settleResolve(
               new Response(bodyless ? null : Buffer.concat(chunks), {
-                status: status >= 200 && status <= 599 ? status : 502,
+                status: clampedStatus,
               })
             );
           });
-          res.on('error', reject);
+          res.on('close', () => {
+            if (!settled && !res.complete) {
+              settleReject(new Error('Upstream response closed prematurely'));
+            }
+          });
         }
       );
-      req.on('error', reject);
+      req.on('error', settleReject);
       req.end();
     })) as typeof fetch;
 }

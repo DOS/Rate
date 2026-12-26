@@ -60,7 +60,10 @@ import {
 } from './cache-tags';
 import { getCachedItemLinksForMastersWithStatus } from './item-directory';
 import { getCachedCategorySlugById } from './item-route';
-import { isMissingSchemaTableError } from '@/lib/isr-guards';
+import {
+  isMissingSchemaTableError,
+  isRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import {
   DATA_FRESHNESS_UNKNOWN,
   resolveNewestFreshnessIso,
@@ -342,20 +345,173 @@ function resolveObjectMethod<T extends AnyFn>(
   return null;
 }
 
+function safeReadOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (!isPlainRecord(record)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
 function readDbResponse(raw: unknown): {
   data: unknown;
   error: unknown;
+  status: number | null;
   hasError: boolean;
+  isServerStatusFailure: boolean;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false };
+    return {
+      data: null,
+      error: { message: 'Malformed database response envelope' },
+      status: null,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
   }
-  const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      data: null,
+      error: { message: 'Unreadable database response envelope' },
+      status: null,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      data: null,
+      error: { message: 'Empty database response envelope' },
+      status: null,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  if (rawStatus === 0 && rawError !== null && rawError !== undefined) {
+    return {
+      data: null,
+      error: rawError,
+      status: 0,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      data: null,
+      error: { message: 'Invalid database HTTP status' },
+      status: null,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const status = parsedStatus.status;
+  if (status !== null && status >= 500) {
+    return {
+      data: null,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (rawError !== null && rawError !== undefined) {
+    let errIsServerStatus = false;
+    if (isPlainRecord(rawError)) {
+      const errStatusProp = safeReadOwnEnvelopeProp(rawError, 'status');
+      if (!errStatusProp.ok) {
+        errIsServerStatus = true;
+      } else if (errStatusProp.present) {
+        const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
+        if (
+          !parsedErrStatus.ok ||
+          (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
+        ) {
+          errIsServerStatus = true;
+        }
+      }
+    }
+    return {
+      data: null,
+      error: rawError,
+      status,
+      hasError: true,
+      isServerStatusFailure: errIsServerStatus,
+    };
+  }
+  if (status !== null && status >= 400) {
+    return {
+      data: null,
+      error: { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const rawData = dataProp.present ? dataProp.value : undefined;
+  if (!safeIsArray(rawData)) {
+    return {
+      data: null,
+      error: { message: 'Malformed database response data' },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
   return {
-    data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
-    hasError,
+    data: rawData,
+    error: null,
+    status,
+    hasError: false,
+    isServerStatusFailure: false,
   };
 }
 
@@ -2064,7 +2220,13 @@ function resolveDealRadarDeps(deps: unknown): ResolvedDealRadarDeps | null {
 async function runBuilderChain(
   initialBuilder: unknown,
   steps: Array<{ method: string; args: unknown[] }>
-): Promise<{ data: unknown; error: unknown; hasError: boolean }> {
+): Promise<{
+  data: unknown;
+  error: unknown;
+  status: number | null;
+  hasError: boolean;
+  isServerStatusFailure: boolean;
+}> {
   let current = initialBuilder;
   for (const step of steps) {
     const fn = resolveObjectMethod<(...args: unknown[]) => unknown>(
@@ -2086,7 +2248,12 @@ async function runPagedBuilderChain(
     pageSize?: number;
     maxPages?: number;
   }
-): Promise<{ data: unknown[]; error: unknown; hasError: boolean }> {
+): Promise<{
+  data: unknown[];
+  error: unknown;
+  hasError: boolean;
+  isServerStatusFailure: boolean;
+}> {
   const pageSize = options?.pageSize ?? CLIENT_POSTGREST_PAGE_SIZE;
   const maxPages = options?.maxPages ?? CLIENT_MAX_PAGES_PER_CHUNK;
   const rows: unknown[] = [];
@@ -2113,10 +2280,24 @@ async function runPagedBuilderChain(
     const res = readDbResponse(await (current as PromiseLike<unknown>));
     if (res.hasError) {
       const details = readErrorDetails(res.error);
-      if (details.code === 'PGRST103' && from > 0) {
-        return { data: rows, error: null, hasError: false };
+      if (
+        !res.isServerStatusFailure &&
+        details.code === 'PGRST103' &&
+        from > 0
+      ) {
+        return {
+          data: rows,
+          error: null,
+          hasError: false,
+          isServerStatusFailure: false,
+        };
       }
-      return { data: [], error: res.error, hasError: true };
+      return {
+        data: [],
+        error: res.error,
+        hasError: true,
+        isServerStatusFailure: res.isServerStatusFailure,
+      };
     }
 
     const page = denseArrayElements(res.data);
@@ -2127,7 +2308,12 @@ async function runPagedBuilderChain(
     // Preserve compatibility with lightweight test mock builders that omit
     // `.range()`: never loop for page 2 when `.range` was not applied.
     if (!rangeFn || page.length < pageSize) {
-      return { data: rows, error: null, hasError: false };
+      return {
+        data: rows,
+        error: null,
+        hasError: false,
+        isServerStatusFailure: false,
+      };
     }
     from += page.length;
   }
@@ -2138,6 +2324,7 @@ async function runPagedBuilderChain(
     data: [],
     error: { message: `Paged query exceeded ${maxPages} pages` },
     hasError: true,
+    isServerStatusFailure: true,
   };
 }
 
@@ -2177,7 +2364,8 @@ async function fetchMasterProductsFromClient(
       p_sort: 'merchants_desc',
       p_limit: limit,
     });
-    const { data, error, hasError } = readDbResponse(rawRpc);
+    const { data, error, hasError, isServerStatusFailure } =
+      readDbResponse(rawRpc);
     if (!hasError) {
       const out: MasterProduct[] = [];
       for (const row of denseArrayElements(data)) {
@@ -2187,7 +2375,11 @@ async function fetchMasterProductsFromClient(
       return out;
     }
     const details = readErrorDetails(error);
-    if (!details.code || !MISSING_RPC_CODES.has(details.code)) {
+    if (
+      isServerStatusFailure ||
+      !details.code ||
+      !MISSING_RPC_CODES.has(details.code)
+    ) {
       throw new RateDataUnavailableError('master products', details);
     }
   }
@@ -2487,7 +2679,11 @@ async function fetchOffersBatchFromClient(
       );
       if (bRes.hasError) {
         const bDetails = readErrorDetails(bRes.error);
-        if (!bDetails.code || !MISSING_RPC_CODES.has(bDetails.code)) {
+        if (
+          bRes.isServerStatusFailure ||
+          !bDetails.code ||
+          !MISSING_RPC_CODES.has(bDetails.code)
+        ) {
           throw new RateDataUnavailableError(
             'deal radar community bait summaries',
             bDetails
@@ -2535,6 +2731,7 @@ const ITEM_SCHEMA_MISSING_CODES = new Set([
 ]);
 
 function isItemLinksSchemaMissingError(error: unknown): boolean {
+  if (isRateDataUnavailableError(error)) return false;
   try {
     if (error instanceof ItemModelUnavailableError) return true;
   } catch {
@@ -2550,6 +2747,16 @@ function isItemLinksSchemaMissingError(error: unknown): boolean {
       }
     } catch {
       return false;
+    }
+  }
+  if (isPlainRecord(error)) {
+    const statusProp = safeReadOwnEnvelopeProp(error, 'status');
+    if (!statusProp.ok) return false;
+    if (statusProp.present) {
+      const parsed = parseEnvelopeHttpStatus(statusProp.value);
+      if (!parsed.ok || (parsed.status !== null && parsed.status >= 500)) {
+        return false;
+      }
     }
   }
   const details = readErrorDetails(error);
@@ -2605,7 +2812,9 @@ async function fetchItemLinksFromClientWithStatus(
       if (masterRes.hasError) {
         return {
           links: out,
-          degraded: !isItemLinksSchemaMissingError(masterRes.error),
+          degraded:
+            masterRes.isServerStatusFailure ||
+            !isItemLinksSchemaMissingError(masterRes.error),
         };
       }
 
@@ -2640,7 +2849,9 @@ async function fetchItemLinksFromClientWithStatus(
             return {
               data: null,
               error: { message: 'Items query builder is invalid' },
+              status: null,
               hasError: true,
+              isServerStatusFailure: true,
             };
           }
           return runBuilderChain(itemSelect('*'), [
@@ -2664,10 +2875,13 @@ async function fetchItemLinksFromClientWithStatus(
       ]);
       if (itemsRes.hasError || variantsRes.hasError) {
         const itemsMissing =
-          !itemsRes.hasError || isItemLinksSchemaMissingError(itemsRes.error);
+          !itemsRes.hasError ||
+          (!itemsRes.isServerStatusFailure &&
+            isItemLinksSchemaMissingError(itemsRes.error));
         const variantsMissing =
           !variantsRes.hasError ||
-          isItemLinksSchemaMissingError(variantsRes.error);
+          (!variantsRes.isServerStatusFailure &&
+            isItemLinksSchemaMissingError(variantsRes.error));
         return {
           links: out,
           degraded: !(itemsMissing && variantsMissing),

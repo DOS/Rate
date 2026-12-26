@@ -218,24 +218,44 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
       assert.deepEqual(normalizeHostingProviderTypeFacets(bad), []);
       assert.deepEqual(normalizeTelecomProviderTypeFacets(bad), []);
 
-      // Non-plain RPC data/error payloads (including revoked Proxies) are safely ignored
+      // Null/undefined RPC data payloads (e.g. postgrest-js empty-body HTTP 200)
+      // fail closed with RateDataUnavailableError (#5029); other non-plain payloads
+      // normalize safely to [].
       const badDataClient = createStubClient({
         rpc: async () => ({ data: bad, error: null }),
       });
-      assert.deepEqual(
-        await getHostingProviderTypeFacets({ client: badDataClient }),
-        []
-      );
-      assert.deepEqual(
-        await getTelecomProviderTypeFacets({ client: badDataClient }),
-        []
-      );
-      assert.deepEqual(
-        await getTelecomProviderItemIdsByType('full_service_carrier', {
-          client: badDataClient,
-        }),
-        []
-      );
+      if (bad === null || bad === undefined) {
+        await assert.rejects(
+          () => getHostingProviderTypeFacets({ client: badDataClient }),
+          RateDataUnavailableError
+        );
+        await assert.rejects(
+          () => getTelecomProviderTypeFacets({ client: badDataClient }),
+          RateDataUnavailableError
+        );
+        await assert.rejects(
+          () =>
+            getTelecomProviderItemIdsByType('full_service_carrier', {
+              client: badDataClient,
+            }),
+          RateDataUnavailableError
+        );
+      } else {
+        assert.deepEqual(
+          await getHostingProviderTypeFacets({ client: badDataClient }),
+          []
+        );
+        assert.deepEqual(
+          await getTelecomProviderTypeFacets({ client: badDataClient }),
+          []
+        );
+        assert.deepEqual(
+          await getTelecomProviderItemIdsByType('full_service_carrier', {
+            client: badDataClient,
+          }),
+          []
+        );
+      }
 
       // Non-plain RPC response wrapper fails closed with RateDataUnavailableError (#4937)
       // (excluding revoked Proxy, which JS Promise resolution rejects on .then lookup)
@@ -279,12 +299,23 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
       const badArrClient = createStubClient({
         rpc: async () => ({ data: badArr, error: null }),
       });
-      assert.deepEqual(
-        await getHostingProviderItemIdsByType('vn_hosting_vps', {
-          client: badArrClient,
-        }),
-        []
-      );
+      if (badArr === null) {
+        // postgrest-js leaves data=null on empty-body HTTP 200; must fail closed (#5029)
+        await assert.rejects(
+          () =>
+            getHostingProviderItemIdsByType('vn_hosting_vps', {
+              client: badArrClient,
+            }),
+          RateDataUnavailableError
+        );
+      } else {
+        assert.deepEqual(
+          await getHostingProviderItemIdsByType('vn_hosting_vps', {
+            client: badArrClient,
+          }),
+          []
+        );
+      }
       const counts = await getProviderServiceCountsBatch(
         'hosting-providers',
         badArr as unknown as readonly string[],

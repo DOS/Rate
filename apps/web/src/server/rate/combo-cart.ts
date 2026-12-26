@@ -4,6 +4,7 @@ import {
   plausibleOffers,
 } from '@repo/shared-data/rules';
 import {
+  ItemModelUnavailableError,
   MAX_VALID_VND_PRICE,
   RateDataUnavailableError,
   normalizeOfferOriginalPrice,
@@ -87,8 +88,8 @@ import {
 } from '@/server/rate/api-handler';
 import { FAKE_MARKUP_THRESHOLD_PCT } from '@/server/rate/deals';
 import {
-  resolveCompareTargets,
-  resolveWatchlistSlug,
+  resolveCompareTargetsResult,
+  resolveWatchlistSlugResult,
 } from '@/server/rate/item-compare';
 import { getCachedCategorySlugById } from '@/server/rate/item-route';
 import {
@@ -765,17 +766,30 @@ function tryReadOwnProp(
   }
 }
 
-function parseEnvelopeHttpStatus(raw: unknown): number {
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : 0;
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (/^\d{3}$/.test(trimmed)) {
-      return Number(trimmed);
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
     }
+    return { ok: false, status: null };
   }
-  return 0;
+  return { ok: false, status: null };
 }
 
 async function defaultGetCategorySlugByIdUncached(
@@ -851,13 +865,24 @@ async function defaultGetCategorySlugByIdUncached(
       message: 'Empty category query response envelope',
     });
   }
-  const status = parseEnvelopeHttpStatus(statusProp.value);
-  if (errorProp.value) {
+  const parsedStatus = parseEnvelopeHttpStatus(statusProp.value);
+  if (!parsedStatus.ok) {
     throw new RateDataUnavailableError('categories', {
-      message: status >= 500 ? `HTTP ${status}` : 'Category query failed',
+      message: 'Invalid category query HTTP status',
     });
   }
-  if (status >= 500) {
+  const status = parsedStatus.status;
+  if (status !== null && status >= 500) {
+    throw new RateDataUnavailableError('categories', {
+      message: `HTTP ${status}`,
+    });
+  }
+  if (errorProp.value !== null && errorProp.value !== undefined) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Category query failed',
+    });
+  }
+  if (status !== null && status >= 400) {
     throw new RateDataUnavailableError('categories', {
       message: `HTTP ${status}`,
     });
@@ -1932,12 +1957,42 @@ export async function executeComboCartOptimization(
   const injectedResolveCompareTokenTarget = resolveObjectMethod<
     NonNullable<ComboCartDataReaders['resolveCompareTokenTarget']>
   >(readers, 'resolveCompareTokenTarget');
-  const resolveWatchlistSlugFn =
-    injectedResolveWatchlistSlug ?? resolveWatchlistSlug;
+  let itemResolutionDegraded = false;
+  const resolveWatchlistSlugFn = async (
+    slug: string
+  ): Promise<WatchlistSlugTarget | null> => {
+    if (injectedResolveWatchlistSlug) {
+      try {
+        return normalizeWatchlistSlugTarget(
+          await injectedResolveWatchlistSlug(slug)
+        );
+      } catch (err) {
+        let isMissingSchema = false;
+        try {
+          isMissingSchema = err instanceof ItemModelUnavailableError;
+        } catch {
+          isMissingSchema = false;
+        }
+        if (!isMissingSchema) {
+          itemResolutionDegraded = true;
+        }
+        return null;
+      }
+    }
+    const result = await resolveWatchlistSlugResult(slug);
+    if (result.degraded) {
+      itemResolutionDegraded = true;
+    }
+    return normalizeWatchlistSlugTarget(result.target);
+  };
   const defaultResolveComparePinFn = async (
     rawToken: string
   ): Promise<{ variantSlug: string | null; itemId: string | null } | null> => {
-    const resolved = await resolveCompareTargets([rawToken]);
+    const result = await resolveCompareTargetsResult([rawToken]);
+    if (result.degraded) {
+      itemResolutionDegraded = true;
+    }
+    const resolved = result.targets;
     return resolved && resolved.length > 0 ? (resolved[0] ?? null) : null;
   };
   const resolveComparePinFn =
@@ -1946,9 +2001,7 @@ export async function executeComboCartOptimization(
   const resolvePinnedWatchlistTarget = async (
     pinnedToken: string
   ): Promise<WatchlistSlugTarget | null> => {
-    const directWatchlist = normalizeWatchlistSlugTarget(
-      await resolveWatchlistSlugFn(pinnedToken)
-    );
+    const directWatchlist = await resolveWatchlistSlugFn(pinnedToken);
     if (directWatchlist !== null) {
       return directWatchlist;
     }
@@ -1959,6 +2012,7 @@ export async function executeComboCartOptimization(
     try {
       pinResolved = await resolveComparePinFn(pinnedToken);
     } catch {
+      itemResolutionDegraded = true;
       pinResolved = null;
     }
     if (!isPlainRecord(pinResolved)) {
@@ -1970,9 +2024,8 @@ export async function executeComboCartOptimization(
     if (!resolvedVariantSlug || resolvedVariantSlug.includes('@')) {
       return null;
     }
-    const watchlistForVariant = normalizeWatchlistSlugTarget(
-      await resolveWatchlistSlugFn(resolvedVariantSlug)
-    );
+    const watchlistForVariant =
+      await resolveWatchlistSlugFn(resolvedVariantSlug);
     if (watchlistForVariant !== null) {
       return watchlistForVariant;
     }
@@ -2243,7 +2296,7 @@ export async function executeComboCartOptimization(
     ),
   ]);
   const itemCategorySlugs = itemCategorySlugsResult.slugs;
-  const degraded = itemCategorySlugsResult.degraded;
+  const degraded = itemResolutionDegraded || itemCategorySlugsResult.degraded;
   const offersByMaster = normalizeOffersByMasterMap(rawOffersByMaster);
 
   const resolvedCategorySlugById = new Map<string, string>();

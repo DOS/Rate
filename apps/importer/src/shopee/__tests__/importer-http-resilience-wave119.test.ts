@@ -282,7 +282,7 @@ describe('alert-mailer post-2xx resilience, Idempotency-Key, and abort normaliza
     );
   });
 
-  it('sends CR/LF-stripped Idempotency-Key header when provided and omits it when absent or blank', async () => {
+  it('sends valid trimmed ASCII Idempotency-Key header and omits malformed, blank, or inherited keys', async () => {
     const capturedHeaders: Array<Record<string, string>> = [];
     const captureFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
       capturedHeaders.push((init?.headers ?? {}) as Record<string, string>);
@@ -291,11 +291,19 @@ describe('alert-mailer post-2xx resilience, Idempotency-Key, and abort normaliza
 
     await sendPriceAlertEmail({
       ...BASE_SEND_INPUT,
+      idempotencyKey: '  alert-42-2026-12-26  ',
+      fetchImpl: captureFetch,
+    });
+    assert.equal(capturedHeaders[0]!['Idempotency-Key'], 'alert-42-2026-12-26');
+    assert.equal(/[\r\n]/.test(capturedHeaders[0]!['Idempotency-Key']!), false);
+
+    // CR/LF-injected idempotencyKey omits the header cleanly
+    await sendPriceAlertEmail({
+      ...BASE_SEND_INPUT,
       idempotencyKey: '  alert-42-2026-12-26\r\nX-Injected: evil\n  ',
       fetchImpl: captureFetch,
     });
-    assert.equal(capturedHeaders[0]!['Idempotency-Key'], 'alert-42-2026-12-26 X-Injected: evil');
-    assert.equal(/[\r\n]/.test(capturedHeaders[0]!['Idempotency-Key']!), false);
+    assert.equal('Idempotency-Key' in capturedHeaders[1]!, false);
 
     // Blank / CR-LF-only idempotencyKey omits the header
     await sendPriceAlertEmail({
@@ -303,7 +311,7 @@ describe('alert-mailer post-2xx resilience, Idempotency-Key, and abort normaliza
       idempotencyKey: '\r\n  \t ',
       fetchImpl: captureFetch,
     });
-    assert.equal('Idempotency-Key' in capturedHeaders[1]!, false);
+    assert.equal('Idempotency-Key' in capturedHeaders[2]!, false);
 
     // Inherited Object.prototype.idempotencyKey must be ignored
     Object.defineProperty(Object.prototype, 'idempotencyKey', {
@@ -317,7 +325,7 @@ describe('alert-mailer post-2xx resilience, Idempotency-Key, and abort normaliza
         ...BASE_SEND_INPUT,
         fetchImpl: captureFetch,
       });
-      assert.equal('Idempotency-Key' in capturedHeaders[2]!, false);
+      assert.equal('Idempotency-Key' in capturedHeaders[3]!, false);
     } finally {
       delete (Object.prototype as Record<string, unknown>)['idempotencyKey'];
     }

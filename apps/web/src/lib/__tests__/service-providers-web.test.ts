@@ -1030,12 +1030,23 @@ async function main() {
         [{ telecom_provider_type: 'full_service_carrier', provider_count: 4 }]
       );
 
-      // Empty RPC response object must ignore polluted Object.prototype.data/error
+      // Empty RPC response object fails closed instead of inheriting polluted Object.prototype.data/error (#5029)
       const emptyRpcRespClient = createStubClient({
         rpc: async () => ({}) as { data: unknown; error: null },
       });
+      await assert.rejects(
+        () => getHostingProviderTypeFacets({ client: emptyRpcRespClient }),
+        (err: unknown) =>
+          err instanceof RateDataUnavailableError &&
+          !err.message.includes('polluted error')
+      );
+      // Genuine empty envelope with own data/error ignores polluted Object.prototype.status/error/data
       assert.deepEqual(
-        await getHostingProviderTypeFacets({ client: emptyRpcRespClient }),
+        await getHostingProviderTypeFacets({
+          client: createStubClient({
+            rpc: async () => ({ data: [], error: null }),
+          }),
+        }),
         []
       );
       assert.deepEqual(
