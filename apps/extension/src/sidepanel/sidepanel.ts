@@ -2071,8 +2071,13 @@ function renderPanelContent(
             });
             const rec = isPlainRecord(resp) ? resp : null;
             const ok = rec ? safeGetOwn(rec, 'ok') === true : false;
-            const status = rec ? Number(safeGetOwn(rec, 'status') ?? 0) : 0;
-            const errCode = rec ? String(safeGetOwn(rec, 'code') ?? '') : '';
+            const rawStatus = rec ? safeGetOwn(rec, 'status') : 0;
+            const status =
+              typeof rawStatus === 'number' && Number.isSafeInteger(rawStatus)
+                ? rawStatus
+                : 0;
+            const rawCode = rec ? safeGetOwn(rec, 'code') : '';
+            const errCode = typeof rawCode === 'string' ? rawCode : '';
 
             if (ok) {
               socialInput.value = '';
@@ -2107,10 +2112,14 @@ function renderPanelContent(
               socialFeedbackEl.textContent = t('socialLinkDuplicate');
             } else if (status === 429) {
               socialFeedbackEl.textContent = t('socialLinkRateLimited');
-            } else if (status === 0) {
+            } else if (status === 403 && errCode === 'FORBIDDEN_ORIGIN') {
               socialFeedbackEl.textContent = t('socialLinkNetworkError');
-            } else {
+            } else if (status === 403) {
+              socialFeedbackEl.textContent = t('baitReportEligibilityErr');
+            } else if (status === 400) {
               socialFeedbackEl.textContent = t('socialLinkInvalidUrl');
+            } else {
+              socialFeedbackEl.textContent = t('socialLinkNetworkError');
             }
           } catch {
             socialFeedbackEl.style.color = '#f87171';
