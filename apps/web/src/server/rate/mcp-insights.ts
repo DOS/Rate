@@ -2313,39 +2313,62 @@ export async function queryMasterProductPriceHistoryWindow(
         message: 'Malformed database response envelope',
       });
     }
-    const status = readOwnHttpStatus(rawRes);
-    const rawError = safeGetOwn(rawRes, 'error');
-    if (rawError) {
+    const errorProp = safeReadOwnEnvelopeProp(rawRes, 'error');
+    const dataProp = safeReadOwnEnvelopeProp(rawRes, 'data');
+    const countProp = safeReadOwnEnvelopeProp(rawRes, 'count');
+    const statusState = readOwnHttpStatusState(rawRes);
+    if (!errorProp.ok || !dataProp.ok || !countProp.ok) {
+      throw new RateDataUnavailableError(label, {
+        message: 'Unreadable database response envelope',
+      });
+    }
+    if (!dataProp.present && !errorProp.present) {
+      throw new RateDataUnavailableError(label, {
+        message: 'Empty database response envelope',
+      });
+    }
+    const rawError = errorProp.present ? errorProp.value : null;
+    const hasExplicitError = rawError !== null && rawError !== undefined;
+
+    if (!statusState.ok) {
+      if (hasExplicitError && isRateDataUnavailableError(rawError)) {
+        throw rawError;
+      }
+      throw new RateDataUnavailableError(label, {
+        message:
+          statusState.raw === 0
+            ? 'HTTP 0'
+            : 'Invalid database response HTTP status',
+      });
+    }
+
+    const status = statusState.status;
+    if (hasExplicitError) {
       if (isRateDataUnavailableError(rawError)) {
         throw rawError;
       }
-      const errStatus = readOwnHttpStatus(rawError);
-      const is5xx =
+      const errStatusState = readOwnHttpStatusState(rawError);
+      const is5xxOrInvalid =
+        !errStatusState.ok ||
         (status !== undefined && status >= 500) ||
-        (errStatus !== undefined && errStatus >= 500);
-      const rawErrCode = isPlainRecord(rawError)
-        ? safeGetOwn(rawError, 'code')
-        : isErrorInstance(rawError)
-          ? (() => {
-              try {
-                return Object.hasOwn(rawError, 'code')
-                  ? (rawError as unknown as Record<string, unknown>).code
-                  : undefined;
-              } catch {
-                return undefined;
-              }
-            })()
-          : undefined;
+        (errStatusState.status !== undefined && errStatusState.status >= 500);
+      const errCodeProp = safeReadOwnEnvelopeProp(rawError, 'code');
       const errCode =
-        typeof rawErrCode === 'string' ? rawErrCode.trim().toUpperCase() : '';
-      if (options?.allowPgrst103 && !is5xx && errCode === 'PGRST103') {
+        errCodeProp.ok && typeof errCodeProp.value === 'string'
+          ? errCodeProp.value.trim().toUpperCase()
+          : '';
+      if (options?.allowPgrst103 && !is5xxOrInvalid && errCode === 'PGRST103') {
         return { data: [], count: null, endOfRange: true };
       }
-      const errMsg = isPlainRecord(rawError)
-        ? safeGetOwn(rawError, 'message')
-        : isErrorInstance(rawError)
-          ? rawError.message
-          : null;
+      const errMsgProp = safeReadOwnEnvelopeProp(rawError, 'message');
+      let errMsg: unknown = errMsgProp.ok ? errMsgProp.value : null;
+      if (typeof errMsg !== 'string' && isErrorInstance(rawError)) {
+        try {
+          errMsg = rawError.message;
+        } catch {
+          errMsg = null;
+        }
+      }
       throw new RateDataUnavailableError(label, {
         message:
           typeof errMsg === 'string' && errMsg.trim()
@@ -2353,18 +2376,34 @@ export async function queryMasterProductPriceHistoryWindow(
             : `${label} failed`,
       });
     }
+
     if (status !== undefined && status >= 500) {
       throw new RateDataUnavailableError(label, {
         message: `HTTP ${status}`,
       });
     }
-    const rawCount = safeGetOwn(rawRes, 'count');
+    if (status === 204) {
+      throw new RateDataUnavailableError(label, {
+        message: 'HTTP 204',
+      });
+    }
+    if (status !== undefined && status >= 400) {
+      throw new RateDataUnavailableError(label, {
+        message: `HTTP ${status}`,
+      });
+    }
+    if (!dataProp.present || !safeIsArray(dataProp.value)) {
+      throw new RateDataUnavailableError(label, {
+        message: 'Malformed database response data',
+      });
+    }
+    const rawCount = countProp.present ? countProp.value : undefined;
     const count =
       typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
         ? Math.floor(rawCount)
         : null;
     return {
-      data: safeGetOwn(rawRes, 'data'),
+      data: dataProp.value,
       count,
       endOfRange: false,
     };
@@ -3725,22 +3764,90 @@ function isErrorInstance(value: unknown): value is Error {
   }
 }
 
-function readOwnHttpStatus(record: unknown): number | undefined {
-  let rawStatus: unknown;
+function safeReadOwnEnvelopeProp(
+  record: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isUnsafeObjectKey(key)) {
+    return { ok: false };
+  }
   if (isPlainRecord(record)) {
-    rawStatus = safeGetOwn(record, 'status');
-  } else if (isErrorInstance(record)) {
     try {
-      rawStatus = Object.hasOwn(record, 'status')
-        ? (record as unknown as Record<string, unknown>).status
-        : undefined;
+      const present = Object.hasOwn(record, key);
+      return {
+        ok: true,
+        present,
+        value: present ? record[key] : undefined,
+      };
     } catch {
-      rawStatus = undefined;
+      return { ok: false };
     }
   }
-  return typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-    ? rawStatus
-    : undefined;
+  if (isErrorInstance(record)) {
+    try {
+      const present = Object.hasOwn(record, key);
+      return {
+        ok: true,
+        present,
+        value: present
+          ? (record as unknown as Record<string, unknown>)[key]
+          : undefined,
+      };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, present: false, value: undefined };
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | undefined;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: undefined };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: undefined };
+  }
+  return { ok: false, status: undefined };
+}
+
+function readOwnHttpStatusState(record: unknown): {
+  readonly ok: boolean;
+  readonly present: boolean;
+  readonly raw: unknown;
+  readonly status: number | undefined;
+} {
+  const prop = safeReadOwnEnvelopeProp(record, 'status');
+  if (!prop.ok) {
+    return { ok: false, present: true, raw: undefined, status: undefined };
+  }
+  if (!prop.present) {
+    return { ok: true, present: false, raw: undefined, status: undefined };
+  }
+  const parsed = parseEnvelopeHttpStatus(prop.value);
+  return {
+    ok: parsed.ok,
+    present: true,
+    raw: prop.value,
+    status: parsed.status,
+  };
 }
 
 export function isMissingHighlightReviewSchemaError(
@@ -3749,21 +3856,22 @@ export function isMissingHighlightReviewSchemaError(
 ): boolean {
   if (isRateDataUnavailableError(error)) return false;
   if (!isPlainRecord(error)) return false;
-  const errStatus = readOwnHttpStatus(error);
-  const resStatus =
-    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-      ? responseStatus
-      : undefined;
+  const errStatusState = readOwnHttpStatusState(error);
+  const resStatusState = parseEnvelopeHttpStatus(responseStatus);
+  if (!errStatusState.ok || !resStatusState.ok) {
+    return false;
+  }
   if (
-    (errStatus !== undefined && errStatus >= 500) ||
-    (resStatus !== undefined && resStatus >= 500)
+    (errStatusState.status !== undefined && errStatusState.status >= 500) ||
+    (resStatusState.status !== undefined && resStatusState.status >= 500)
   ) {
     return false;
   }
-  const code = safeGetOwn(error, 'code');
+  const codeProp = safeReadOwnEnvelopeProp(error, 'code');
   return (
-    typeof code === 'string' &&
-    HIGHLIGHT_MISSING_SCHEMA_CODES.has(code.trim().toUpperCase())
+    codeProp.ok &&
+    typeof codeProp.value === 'string' &&
+    HIGHLIGHT_MISSING_SCHEMA_CODES.has(codeProp.value.trim().toUpperCase())
   );
 }
 
@@ -3782,33 +3890,75 @@ export function normalizeHighlightPagedDbResponse(
       count: null,
     };
   }
-  const responseStatus = readOwnHttpStatus(raw);
-  const rawError = safeGetOwn(raw, 'error');
-  if (rawError) {
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  const countProp = safeReadOwnEnvelopeProp(raw, 'count');
+  const statusState = readOwnHttpStatusState(raw);
+  if (!errorProp.ok || !dataProp.ok || !countProp.ok) {
+    return {
+      data: null,
+      error: { message: 'Unreadable highlight reviews database response' },
+      count: null,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      data: null,
+      error: { message: 'Empty highlight reviews database response' },
+      count: null,
+    };
+  }
+  const rawError = errorProp.present ? errorProp.value : null;
+  const hasExplicitError = rawError !== null && rawError !== undefined;
+
+  if (!statusState.ok) {
+    const isZero = statusState.raw === 0;
+    return {
+      data: null,
+      error: {
+        message: isZero
+          ? 'mcp highlight reviews query failed with HTTP 0'
+          : 'mcp highlight reviews query failed with invalid HTTP status',
+        code: isZero ? 'HTTP_0' : 'INVALID_HTTP_STATUS',
+      },
+      count: null,
+    };
+  }
+
+  const responseStatus = statusState.status;
+  if (hasExplicitError) {
     if (
       options.ignoreMissingSchema &&
       isMissingHighlightReviewSchemaError(rawError, responseStatus)
     ) {
       return { data: [], error: null, count: 0 };
     }
-    const errRec = isPlainRecord(rawError) ? rawError : null;
-    const rawMsg = errRec
-      ? safeGetOwn(errRec, 'message')
-      : isErrorInstance(rawError)
-        ? rawError.message
-        : undefined;
-    const rawCode = errRec ? safeGetOwn(errRec, 'code') : undefined;
-    const errStatus = readOwnHttpStatus(rawError);
+    const errMsgProp = safeReadOwnEnvelopeProp(rawError, 'message');
+    let rawMsg: unknown = errMsgProp.ok ? errMsgProp.value : undefined;
+    if (typeof rawMsg !== 'string' && isErrorInstance(rawError)) {
+      try {
+        rawMsg = rawError.message;
+      } catch {
+        rawMsg = undefined;
+      }
+    }
+    const errCodeProp = safeReadOwnEnvelopeProp(rawError, 'code');
+    const rawCode = errCodeProp.ok ? errCodeProp.value : undefined;
+    const errStatusState = readOwnHttpStatusState(rawError);
     const effective5xx =
       responseStatus !== undefined && responseStatus >= 500
         ? responseStatus
-        : errStatus !== undefined && errStatus >= 500
-          ? errStatus
+        : errStatusState.status !== undefined && errStatusState.status >= 500
+          ? errStatusState.status
           : undefined;
-    // Never forward PGRST103 on HTTP 5xx, which would otherwise short-circuit
-    // fetchAllRows pagination on from > 0 as a clean end-of-range.
-    const safeCode =
-      effective5xx !== undefined
+    // Never forward PGRST103 on HTTP 5xx, status 0, or invalid HTTP status,
+    // which would otherwise short-circuit fetchAllRows pagination on from > 0
+    // as a clean end-of-range.
+    const safeCode = !errStatusState.ok
+      ? errStatusState.raw === 0
+        ? 'HTTP_0'
+        : 'INVALID_HTTP_STATUS'
+      : effective5xx !== undefined
         ? `HTTP_${Math.trunc(effective5xx)}`
         : typeof rawCode === 'string'
           ? rawCode
@@ -3835,12 +3985,39 @@ export function normalizeHighlightPagedDbResponse(
       count: null,
     };
   }
-  const rawCount = safeGetOwn(raw, 'count');
+  if (responseStatus === 204) {
+    return {
+      data: null,
+      error: {
+        message: 'mcp highlight reviews query failed with HTTP 204',
+        code: 'HTTP_204',
+      },
+      count: null,
+    };
+  }
+  if (responseStatus !== undefined && responseStatus >= 400) {
+    return {
+      data: null,
+      error: {
+        message: `mcp highlight reviews query failed with HTTP ${responseStatus}`,
+        code: `HTTP_${Math.trunc(responseStatus)}`,
+      },
+      count: null,
+    };
+  }
+  if (!dataProp.present || !safeIsArray(dataProp.value)) {
+    return {
+      data: null,
+      error: { message: 'Malformed highlight reviews database response data' },
+      count: null,
+    };
+  }
+  const rawCount = countProp.present ? countProp.value : undefined;
   const count =
     typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
       ? Math.floor(rawCount)
       : null;
-  const rows = denseArrayElements<unknown>(safeGetOwn(raw, 'data')).filter(
+  const rows = denseArrayElements<unknown>(dataProp.value).filter(
     (entry): entry is Record<string, unknown> => isPlainRecord(entry)
   );
   return { data: rows, error: null, count };
@@ -4053,18 +4230,52 @@ export async function queryMasterProductReviewHighlights(
         { message: 'Malformed database response envelope' }
       );
     }
-    const masterStatus = readOwnHttpStatus(rawMasterRes);
-    const err = safeGetOwn(rawMasterRes, 'error');
-    if (err) {
+    const masterErrorProp = safeReadOwnEnvelopeProp(rawMasterRes, 'error');
+    const masterDataProp = safeReadOwnEnvelopeProp(rawMasterRes, 'data');
+    const masterStatusState = readOwnHttpStatusState(rawMasterRes);
+    if (!masterErrorProp.ok || !masterDataProp.ok) {
+      throw new RateDataUnavailableError(
+        'mcp highlight reviews master item lookup',
+        { message: 'Unreadable database response envelope' }
+      );
+    }
+    if (!masterDataProp.present && !masterErrorProp.present) {
+      throw new RateDataUnavailableError(
+        'mcp highlight reviews master item lookup',
+        { message: 'Empty database response envelope' }
+      );
+    }
+    const err = masterErrorProp.present ? masterErrorProp.value : null;
+    const hasExplicitError = err !== null && err !== undefined;
+    if (!masterStatusState.ok) {
+      if (hasExplicitError && isRateDataUnavailableError(err)) {
+        throw err;
+      }
+      throw new RateDataUnavailableError(
+        'mcp highlight reviews master item lookup',
+        {
+          message:
+            masterStatusState.raw === 0
+              ? 'HTTP 0'
+              : 'Invalid database response HTTP status',
+        }
+      );
+    }
+    const masterStatus = masterStatusState.status;
+    if (hasExplicitError) {
       if (!isMissingHighlightReviewSchemaError(err, masterStatus)) {
         if (isRateDataUnavailableError(err)) {
           throw err;
         }
-        const msg = isPlainRecord(err)
-          ? safeGetOwn(err, 'message')
-          : isErrorInstance(err)
-            ? err.message
-            : null;
+        const msgProp = safeReadOwnEnvelopeProp(err, 'message');
+        let msg: unknown = msgProp.ok ? msgProp.value : null;
+        if (typeof msg !== 'string' && isErrorInstance(err)) {
+          try {
+            msg = err.message;
+          } catch {
+            msg = null;
+          }
+        }
         throw new RateDataUnavailableError(
           'mcp highlight reviews master item lookup',
           {
@@ -4080,8 +4291,30 @@ export async function queryMasterProductReviewHighlights(
         'mcp highlight reviews master item lookup',
         { message: `HTTP ${masterStatus}` }
       );
+    } else if (masterStatus === 204) {
+      throw new RateDataUnavailableError(
+        'mcp highlight reviews master item lookup',
+        { message: 'HTTP 204' }
+      );
+    } else if (masterStatus !== undefined && masterStatus >= 400) {
+      throw new RateDataUnavailableError(
+        'mcp highlight reviews master item lookup',
+        { message: `HTTP ${masterStatus}` }
+      );
     } else {
-      const masterRow = safeGetOwn(rawMasterRes, 'data');
+      if (!masterDataProp.present) {
+        throw new RateDataUnavailableError(
+          'mcp highlight reviews master item lookup',
+          { message: 'Malformed database response envelope' }
+        );
+      }
+      const masterRow = masterDataProp.value;
+      if (masterRow !== null && !isPlainRecord(masterRow)) {
+        throw new RateDataUnavailableError(
+          'mcp highlight reviews master item lookup',
+          { message: 'Malformed database response data' }
+        );
+      }
       if (isPlainRecord(masterRow)) {
         parentItemId = sanitizeOptionalHighlightItemUuid(
           safeGetOwn(masterRow, 'item_id')
