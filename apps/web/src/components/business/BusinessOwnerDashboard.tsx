@@ -32,6 +32,7 @@ import {
 } from '@/lib/rating-score-resolvers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { isPlainRecord } from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import {
@@ -112,14 +113,6 @@ export interface BusinessDashboardNotice {
   readonly message: string;
   readonly retryAction?: 'workspace' | 'listings';
   readonly preservedSuccessMessage?: string;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
 }
 
 export function isSameBusinessListingsScope(
