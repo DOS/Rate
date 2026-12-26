@@ -105,7 +105,8 @@ export async function GET(request: NextRequest) {
       offset,
     });
 
-    const responseHeaders = result.degraded
+    const isDegraded = result.degraded === true;
+    const responseHeaders = isDegraded
       ? errorHeaders
       : buildBusinessApiResponseHeaders(request, METHODS, {
           publicCache: true,
@@ -119,6 +120,7 @@ export async function GET(request: NextRequest) {
           total: result.total,
           limit,
           offset,
+          ...(isDegraded ? { degraded: true } : {}),
         },
       },
       { status: 200, headers: responseHeaders }

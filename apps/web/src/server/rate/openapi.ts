@@ -7502,6 +7502,11 @@ function buildBaseRateOpenApiSpec(
                       total: { type: 'integer', minimum: 0 },
                       limit: { type: 'integer', minimum: 1 },
                       offset: { type: 'integer', minimum: 0 },
+                      degraded: {
+                        type: 'boolean',
+                        description:
+                          'Present and true when the read client is unavailable, primary business queries fail, or approved listing count aggregation degrades. Omitted on healthy responses.',
+                      },
                     },
                   },
                 },
