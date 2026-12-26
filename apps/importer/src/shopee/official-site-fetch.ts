@@ -16,6 +16,8 @@ import { createPinnedLookup, resolveProbeTarget, type HostLookup } from './image
 export const MAX_REDIRECTS = 4;
 export const MAX_PAGE_BYTES = 600_000;
 export const MAX_IMAGE_BYTES = 1_500_000;
+const DECODE_CHUNK_SIZE = 16 * 1024;
+const DECODE_MAX_OUTPUT_HEADROOM = 64 * 1024;
 const USER_AGENT = 'Mozilla/5.0 (compatible; RateLogoBot/1.0; +https://rate.vn)';
 
 export interface FetchedBody {
@@ -81,60 +83,86 @@ function readOnce(
           .split(';')[0]!
           .trim()
           .toLowerCase();
-        if (status >= 300 && status < 400) {
-          res.destroy();
+        if (status < 200 || status >= 300) {
+          res.on('error', () => {});
           settle(() =>
             resolve({ status, location, contentType, bytes: new Uint8Array(0), setCookies })
           );
+          res.destroy();
+          req.destroy();
           return;
         }
-        const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase();
+        const encoding = String(res.headers['content-encoding'] ?? '')
+          .trim()
+          .toLowerCase();
+        const maxBytes = Number.isFinite(options.maxBytes)
+          ? Math.max(0, Math.floor(options.maxBytes))
+          : MAX_IMAGE_BYTES;
+        const decodeOptions = {
+          chunkSize: DECODE_CHUNK_SIZE,
+          maxOutputLength: maxBytes + DECODE_MAX_OUTPUT_HEADROOM,
+        };
         let decoder: zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress | null = null;
-        if (encoding === 'gzip' || encoding === 'x-gzip') decoder = zlib.createGunzip();
-        else if (encoding === 'deflate') decoder = zlib.createInflate();
-        else if (encoding === 'br') decoder = zlib.createBrotliDecompress();
-        else if (encoding && encoding !== 'identity') {
-          res.destroy();
+        if (encoding === 'gzip' || encoding === 'x-gzip') {
+          decoder = zlib.createGunzip(decodeOptions);
+        } else if (encoding === 'deflate') {
+          decoder = zlib.createInflate(decodeOptions);
+        } else if (encoding === 'br') {
+          decoder = zlib.createBrotliDecompress(decodeOptions);
+        } else if (encoding && encoding !== 'identity') {
+          res.on('error', () => {});
           settle(() => reject(new Error(`unsupported content-encoding ${encoding}`)));
+          res.destroy();
+          req.destroy();
           return;
         }
         const chunks: Buffer[] = [];
         let total = 0;
         let done = false;
-        const finish = (): void => {
+        const finish = (earlyTruncated = false): void => {
           if (done) return;
           done = true;
-          decoder?.destroy();
-          res.destroy();
+          const bytes = new Uint8Array(Buffer.concat(chunks, total));
           settle(() =>
             resolve({
               status,
               location,
               contentType,
-              bytes: new Uint8Array(Buffer.concat(chunks)),
+              bytes,
               setCookies,
             })
           );
+          decoder?.destroy();
+          res.destroy();
+          if (earlyTruncated) req.destroy();
         };
         const fail = (err: Error): void => {
           if (done) return;
           done = true;
+          settle(() => reject(err));
           decoder?.destroy();
           res.destroy();
-          settle(() => reject(err));
+          req.destroy();
         };
         const stream: Readable = decoder ?? res;
+        res.on('error', fail);
         // pipeline() carries an error or an early close of the socket to the decoder too.
-        if (decoder) pipeline(res, decoder, err => err && fail(err));
-        else res.on('error', fail);
+        if (decoder) {
+          pipeline(res, decoder, err => err && fail(err));
+          decoder.on('error', fail);
+        }
         stream.on('data', (chunk: Buffer) => {
-          chunks.push(chunk);
-          total += chunk.length;
+          if (done) return;
+          const remaining = maxBytes - total;
+          if (remaining > 0) {
+            const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+            chunks.push(slice);
+            total += slice.length;
+          }
           // The cap is a limit, not an error: a long page is read as far as the cap.
-          if (total >= options.maxBytes) finish();
+          if (total >= maxBytes) finish(true);
         });
-        stream.on('end', finish);
-        stream.on('error', fail);
+        stream.on('end', () => finish(false));
         res.on('close', () => {
           if (!res.complete) fail(new Error('connection closed before the end of the body'));
         });
