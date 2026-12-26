@@ -31,8 +31,16 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
   }
   try {
@@ -44,7 +52,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -56,8 +64,20 @@ function ownProp(obj: unknown, key: string): unknown {
   }
 }
 
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+/** Own-property read that reports a throwing getter or Proxy trap instead of hiding it. */
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
 function denseArrayElements(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): unknown[] {
-  if (!Array.isArray(value)) {
+  if (!safeIsArray(value)) {
     return [];
   }
   let rawLength = 0;
@@ -94,7 +114,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -141,7 +161,8 @@ async function awaitQueryResult(query: unknown): Promise<unknown> {
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
-  if (!rawError) return null;
+  if (rawError === undefined || rawError === null) return null;
+  if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
   if (typeof rawError === 'string') {
     const cleaned = rawError
       .replace(/\p{Cc}+/gu, ' ')
@@ -149,12 +170,21 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
       .slice(0, 500);
     return cleaned || 'unknown error';
   }
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) {
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
-  const msg = ownProp(rawError, 'message');
-  if (typeof msg === 'string') {
-    const cleaned = msg
+  const msg = readOwnPropStrict(rawError, 'message');
+  if (msg === OWN_PROP_THREW) return 'unknown error';
+  let resolvedMsg = msg;
+  if (resolvedMsg === undefined) {
+    try {
+      resolvedMsg = rawError instanceof Error ? rawError.message : undefined;
+    } catch {
+      resolvedMsg = undefined;
+    }
+  }
+  if (typeof resolvedMsg === 'string') {
+    const cleaned = resolvedMsg
       .replace(/\p{Cc}+/gu, ' ')
       .trim()
       .slice(0, 500);
@@ -163,19 +193,83 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   return 'unknown error';
 }
 
+function validateSupabaseReadStatus(envelope: Record<string, unknown>): string | null {
+  const status = readOwnPropStrict(envelope, 'status');
+  if (status === undefined) return null;
+  if (status === OWN_PROP_THREW) return 'PostgREST response status getter threw';
+  const isHttpStatus =
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    !Object.is(status, -0) &&
+    (status === 0 || (status >= 100 && status <= 599));
+  if (!isHttpStatus) {
+    const described = Object.is(status, -0)
+      ? '-0'
+      : typeof status === 'number'
+        ? String(status)
+        : typeof status;
+    return `PostgREST returned invalid HTTP status (${described})`;
+  }
+  if (status < 200 || status >= 300 || status === 204 || status === 205) {
+    return `PostgREST returned HTTP status ${status}`;
+  }
+  return null;
+}
+
 function normalizeQueryResponse(rawRes: unknown): {
   data: Row[];
   rawLength: number;
   error: { message: string } | null;
 } {
-  if (typeof rawRes !== 'object' || rawRes === null || Array.isArray(rawRes)) {
-    return { data: [], rawLength: 0, error: { message: 'invalid Supabase response' } };
+  if (!isPlainRecord(rawRes)) {
+    return {
+      data: [],
+      rawLength: 0,
+      error: { message: 'PostgREST returned a malformed response envelope' },
+    };
   }
-  const errorMessage = readSupabaseErrorMessage(ownProp(rawRes, 'error'));
+  const rawError = readOwnPropStrict(rawRes, 'error');
+  const errorMessage = readSupabaseErrorMessage(rawError);
   if (errorMessage !== null) {
     return { data: [], rawLength: 0, error: { message: errorMessage } };
   }
-  const rawElements = denseArrayElements(ownProp(rawRes, 'data'));
+  const statusProblem = validateSupabaseReadStatus(rawRes);
+  if (statusProblem !== null) {
+    return { data: [], rawLength: 0, error: { message: statusProblem } };
+  }
+  const rawData = readOwnPropStrict(rawRes, 'data');
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: [],
+      rawLength: 0,
+      error: { message: 'PostgREST response data getter threw' },
+    };
+  }
+  if (!safeIsArray(rawData)) {
+    return {
+      data: [],
+      rawLength: 0,
+      error: { message: 'PostgREST returned non-array data' },
+    };
+  }
+  let rawDataLen: unknown;
+  try {
+    rawDataLen = rawData.length;
+  } catch {
+    return {
+      data: [],
+      rawLength: 0,
+      error: { message: 'PostgREST returned unreadable array data' },
+    };
+  }
+  if (typeof rawDataLen !== 'number' || !Number.isInteger(rawDataLen) || rawDataLen < 0) {
+    return {
+      data: [],
+      rawLength: 0,
+      error: { message: 'PostgREST returned unreadable array data' },
+    };
+  }
+  const rawElements = denseArrayElements(rawData);
   return {
     data: rawElements.filter(isPlainRecord),
     rawLength: rawElements.length,

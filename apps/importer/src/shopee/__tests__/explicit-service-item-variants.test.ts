@@ -630,6 +630,12 @@ describe('Explicit service Item/Variant keys (DOS/Rate#2057)', () => {
       if (call.table === 'products' && call.op === 'upsert') {
         return { data: { id: 'prod-1' }, error: null };
       }
+      if (call.table === 'record_price_observation' && call.op === 'rpc') {
+        return { data: 'inserted', error: null };
+      }
+      if (call.table === 'price_history' && call.op === 'select') {
+        return { data: [], error: null };
+      }
       return { data: null, error: null };
     });
 

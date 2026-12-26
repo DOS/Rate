@@ -167,6 +167,333 @@ function ownProp(record: unknown, key: string): unknown {
   return res.ok ? res.value : undefined;
 }
 
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+/** Own-property read that reports a throwing getter or Proxy trap instead of hiding it. */
+function readOwnPropStrict(record: unknown, key: string): unknown {
+  if (record === null || typeof record !== 'object') return undefined;
+  try {
+    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function safeIsErrorInstance(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+type PostgrestErrorInfo = {
+  readonly message: string;
+  readonly code?: string;
+  readonly isGenuineDbError: boolean;
+  readonly status: number | undefined | null;
+};
+
+type ParsedPostgrestStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function parsePostgrestStatus(envelope: Record<string, unknown>): ParsedPostgrestStatus {
+  const raw = readOwnPropStrict(envelope, 'status');
+  if (raw === undefined) return { ok: true, status: undefined };
+  if (raw === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  const isHttpStatus =
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    !Object.is(raw, -0) &&
+    (raw === 0 || (raw >= 100 && raw <= 599));
+  if (!isHttpStatus) {
+    const described = Object.is(raw, -0)
+      ? '-0'
+      : typeof raw === 'number'
+        ? String(raw)
+        : typeof raw;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  return { ok: true, status: raw };
+}
+
+function readPostgrestErrorInfo(
+  rawError: unknown,
+  statusResult: ParsedPostgrestStatus
+): PostgrestErrorInfo | null {
+  if (rawError === undefined || rawError === null) return null;
+  const status = statusResult.ok ? statusResult.status : null;
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      message: 'PostgREST response error getter threw',
+      isGenuineDbError: false,
+      status,
+    };
+  }
+  const isObjectError = typeof rawError === 'object' && !safeIsArray(rawError);
+  const isGenuineErrorObject = isPlainRecord(rawError) || safeIsErrorInstance(rawError);
+  let message: unknown = typeof rawError === 'string' ? rawError : undefined;
+  let code: unknown;
+  let errorGetterThrew = false;
+  if (isObjectError) {
+    message = readOwnPropStrict(rawError, 'message');
+    if (message === OWN_PROP_THREW) {
+      errorGetterThrew = true;
+      message = undefined;
+    }
+    code = readOwnPropStrict(rawError, 'code');
+    if (code === OWN_PROP_THREW) {
+      errorGetterThrew = true;
+      code = undefined;
+    }
+    if (message === undefined && !errorGetterThrew && safeIsErrorInstance(rawError)) {
+      try {
+        message = rawError.message;
+      } catch {
+        errorGetterThrew = true;
+        message = undefined;
+      }
+    }
+  }
+  const cleanMessage =
+    typeof message === 'string'
+      ? message
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim()
+          .slice(0, 500)
+      : '';
+  const cleanCode =
+    typeof code === 'string' && code.trim().length > 0 && !/\p{Cc}/u.test(code)
+      ? code.trim()
+      : undefined;
+  const isGenuineDbError =
+    isGenuineErrorObject &&
+    !errorGetterThrew &&
+    statusResult.ok &&
+    (statusResult.status === undefined ||
+      (statusResult.status >= 400 && statusResult.status < 500 && statusResult.status !== 429));
+  return {
+    message: cleanMessage || 'unknown error',
+    ...(cleanCode ? { code: cleanCode } : {}),
+    isGenuineDbError,
+    status,
+  };
+}
+
+function isGenuineUniqueConflict(err: PostgrestErrorInfo): boolean {
+  if (!err.isGenuineDbError) return false;
+  if (err.status !== undefined && err.status !== 409) return false;
+  return err.code === '23505' || /duplicate key/i.test(err.message);
+}
+
+type PostgrestEnvelopeResult =
+  | { readonly ok: true; readonly data: unknown; readonly status: number | undefined }
+  | { readonly ok: false; readonly error: PostgrestErrorInfo };
+
+/**
+ * Validates a PostgREST response envelope (DOS/Rate#5175): rejects non-plain envelopes,
+ * throwing getters, empty envelopes, non-2xx / 0 / -0 / non-integer / 205 statuses, and
+ * 204 unless `allowNoContent` is set with null/absent data.
+ */
+function readPostgrestEnvelope(
+  raw: unknown,
+  options: { allowNoContent?: boolean } = {}
+): PostgrestEnvelopeResult {
+  const allowNoContent = options.allowNoContent === true;
+  const fail = (
+    message: string,
+    status: number | undefined | null = null
+  ): PostgrestEnvelopeResult => ({
+    ok: false,
+    error: { message, isGenuineDbError: false, status },
+  });
+  if (!isPlainRecord(raw)) {
+    return fail('PostgREST returned a malformed response envelope');
+  }
+  const hasData = hasOwnStrict(raw, 'data');
+  const hasError = hasOwnStrict(raw, 'error');
+  if (hasData === OWN_PROP_THREW || hasError === OWN_PROP_THREW) {
+    return fail('PostgREST returned an unreadable response envelope');
+  }
+  const statusResult = parsePostgrestStatus(raw);
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  const errorInfo = readPostgrestErrorInfo(rawError, statusResult);
+  if (errorInfo) {
+    return { ok: false, error: errorInfo };
+  }
+  if (!statusResult.ok) {
+    return fail(statusResult.problem, null);
+  }
+  const status = statusResult.status;
+  if (
+    status !== undefined &&
+    (status < 200 || status >= 300 || status === 205 || (status === 204 && !allowNoContent))
+  ) {
+    return fail(`PostgREST returned HTTP status ${status}`, status);
+  }
+  if (!hasData && !hasError) {
+    return fail('PostgREST returned an empty response envelope', status);
+  }
+  const data = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (data === OWN_PROP_THREW) {
+    return fail('PostgREST response data getter threw', status);
+  }
+  if (status === 204 && data !== null && data !== undefined) {
+    return fail('PostgREST returned HTTP status 204 with unexpected data', status);
+  }
+  if (!allowNoContent && (!hasData || data === undefined)) {
+    return fail('PostgREST returned a response without data', status);
+  }
+  return { ok: true, data: data ?? null, status };
+}
+
+function hasThrowingOwnProp(record: Record<string, unknown>): boolean {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(record);
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    if (readOwnPropStrict(record, keys[i]!) === OWN_PROP_THREW) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readRequiredRowId(row: Record<string, unknown>): string | null {
+  const rawId = readOwnPropStrict(row, 'id');
+  if (typeof rawId !== 'string') return null;
+  if (rawId !== rawId.trim() || /\p{Cc}/u.test(rawId) || hasLoneSurrogate(rawId)) return null;
+  return sanitizeIngestionEntityId(rawId, 128);
+}
+
+function readPostgrestArrayResponse(
+  raw: unknown
+):
+  | { readonly ok: true; readonly data: readonly unknown[] }
+  | { readonly ok: false; readonly error: PostgrestErrorInfo } {
+  const env = readPostgrestEnvelope(raw, { allowNoContent: false });
+  if (!env.ok) return env;
+  if (!safeIsArray(env.data)) {
+    return {
+      ok: false,
+      error: {
+        message: 'PostgREST returned non-array data',
+        isGenuineDbError: false,
+        status: env.status,
+      },
+    };
+  }
+  let len: unknown;
+  try {
+    len = env.data.length;
+  } catch {
+    return {
+      ok: false,
+      error: {
+        message: 'PostgREST returned unreadable array data',
+        isGenuineDbError: false,
+        status: env.status,
+      },
+    };
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+    return {
+      ok: false,
+      error: {
+        message: 'PostgREST returned unreadable array data',
+        isGenuineDbError: false,
+        status: env.status,
+      },
+    };
+  }
+  return { ok: true, data: env.data };
+}
+
+function readPostgrestMaybeSingleResponse(
+  raw: unknown,
+  options: { requireId?: boolean } = {}
+):
+  | { readonly ok: true; readonly data: Record<string, unknown> | null }
+  | { readonly ok: false; readonly error: PostgrestErrorInfo } {
+  const env = readPostgrestEnvelope(raw, { allowNoContent: false });
+  if (!env.ok) return env;
+  if (env.data === null) return { ok: true, data: null };
+  if (!isPlainRecord(env.data) || hasThrowingOwnProp(env.data)) {
+    return {
+      ok: false,
+      error: {
+        message: 'PostgREST returned a malformed row',
+        isGenuineDbError: false,
+        status: env.status,
+      },
+    };
+  }
+  if (options.requireId && !readRequiredRowId(env.data)) {
+    return {
+      ok: false,
+      error: {
+        message: 'PostgREST returned a row without a valid id',
+        isGenuineDbError: false,
+        status: env.status,
+      },
+    };
+  }
+  return { ok: true, data: env.data };
+}
+
+function readPostgrestSingleRowWithId(
+  raw: unknown
+):
+  | { readonly ok: true; readonly id: string; readonly data: Record<string, unknown> }
+  | { readonly ok: false; readonly error: PostgrestErrorInfo } {
+  const env = readPostgrestEnvelope(raw, { allowNoContent: false });
+  if (!env.ok) return env;
+  if (!isPlainRecord(env.data) || hasThrowingOwnProp(env.data)) {
+    return {
+      ok: false,
+      error: {
+        message: 'PostgREST returned a malformed row',
+        isGenuineDbError: false,
+        status: env.status,
+      },
+    };
+  }
+  const id = readRequiredRowId(env.data);
+  if (!id) {
+    return {
+      ok: false,
+      error: {
+        message: 'PostgREST returned a row without a valid id',
+        isGenuineDbError: false,
+        status: env.status,
+      },
+    };
+  }
+  return { ok: true, id, data: env.data };
+}
+
+function readPostgrestWriteResponse(
+  raw: unknown
+): { readonly ok: true } | { readonly ok: false; readonly error: PostgrestErrorInfo } {
+  const env = readPostgrestEnvelope(raw, { allowNoContent: true });
+  if (!env.ok) return env;
+  return { ok: true };
+}
+
 function setOwnProperty<T extends object>(target: T, key: PropertyKey, value: unknown): void {
   const desc = Object.create(null) as PropertyDescriptor;
   desc.value = value;
@@ -1175,14 +1502,15 @@ export class ShopeeIngestionPipeline {
       const platformIds = [...keyByPlatformId.keys()];
       for (let i = 0; i < platformIds.length; i += 50) {
         const chunk = platformIds.slice(i, i + 50);
-        const { data: rows, error: lookupErr } = await this.supabase
+        const lookupRaw = await this.supabase
           .from('reviews')
           .select('id, platform_review_id')
           .eq('product_id', productId)
           .in('platform_review_id', chunk);
-        if (lookupErr) throw new Error(lookupErr.message);
+        const lookupRes = readPostgrestArrayResponse(lookupRaw);
+        if (!lookupRes.ok) throw new Error(lookupRes.error.message);
         const payload: Array<{ review_id: string; author_key: string }> = [];
-        forEachDenseOwnElement(rows, MAX_REVIEWS_COUNT, row => {
+        forEachDenseOwnElement(lookupRes.data, MAX_REVIEWS_COUNT, row => {
           if (!isPlainRecord(row)) return;
           const reviewId = ownProp(row, 'id');
           const platformReviewId = ownProp(row, 'platform_review_id');
@@ -1193,10 +1521,11 @@ export class ShopeeIngestionPipeline {
           }
         });
         if (payload.length === 0) continue;
-        const { error: upsertErr } = await this.supabase
+        const upsertRaw = await this.supabase
           .from('review_author_keys')
           .upsert(payload, { onConflict: 'review_id' });
-        if (upsertErr) throw new Error(upsertErr.message);
+        const upsertRes = readPostgrestWriteResponse(upsertRaw);
+        if (!upsertRes.ok) throw new Error(upsertRes.error.message);
       }
     } catch (err) {
       logger.warn(
@@ -1221,12 +1550,13 @@ export class ShopeeIngestionPipeline {
     });
     try {
       for (let i = 0; i < ids.length; i += 100) {
-        const { data, error } = await this.supabase
+        const rawRes = await this.supabase
           .from('review_author_keys')
           .select('review_id, author_key')
           .in('review_id', ids.slice(i, i + 100));
-        if (error) throw new Error(error.message);
-        forEachDenseOwnElement(data, MAX_REVIEWS_COUNT, row => {
+        const res = readPostgrestArrayResponse(rawRes);
+        if (!res.ok) throw new Error(res.error.message);
+        forEachDenseOwnElement(res.data, MAX_REVIEWS_COUNT, row => {
           if (!isPlainRecord(row)) return;
           const reviewId = ownProp(row, 'review_id');
           const authorKey = ownProp(row, 'author_key');
@@ -1293,12 +1623,13 @@ export class ShopeeIngestionPipeline {
         in?: (col: string, vals: string[]) => StoredReviewResult;
         not: (col: string, op: string, val: null) => StoredReviewResult;
       };
-      const { data, error } =
+      const rawRes =
         typeof eqBuilder.in === 'function'
           ? await eqBuilder.in('platform_review_id', chunk)
           : await eqBuilder.not('platform_review_id', 'is', null);
-      if (error) throw new Error(`${errorPrefix}: ${error.message}`);
-      forEachDenseOwnElement(data, MAX_REVIEWS_COUNT, r => {
+      const res = readPostgrestArrayResponse(rawRes);
+      if (!res.ok) throw new Error(`${errorPrefix}: ${res.error.message}`);
+      forEachDenseOwnElement(res.data, MAX_REVIEWS_COUNT, r => {
         if (!isPlainRecord(r)) return;
         const cleanRevId = sanitizeIngestionEntityId(ownProp(r, 'platform_review_id'), 160);
         if (cleanRevId) {
@@ -1319,14 +1650,13 @@ export class ShopeeIngestionPipeline {
    * Initializes category lookup across all canonical categories
    */
   public async init(): Promise<void> {
-    const { data: cats, error: catsErr } = await this.supabase
-      .from('categories')
-      .select('id, slug');
-    if (catsErr) {
-      throw new Error(`Failed to initialize categories: ${catsErr.message}`);
+    const catsRaw = await this.supabase.from('categories').select('id, slug');
+    const catsRes = readPostgrestArrayResponse(catsRaw);
+    if (!catsRes.ok) {
+      throw new Error(`Failed to initialize categories: ${catsRes.error.message}`);
     }
 
-    forEachDenseOwnElement(cats, MAX_DENSE_ARRAY_ITEMS, c => {
+    forEachDenseOwnElement(catsRes.data, MAX_DENSE_ARRAY_ITEMS, c => {
       if (!isPlainRecord(c)) return;
       const safeSlug = sanitizeIngestionEntityId(ownProp(c, 'slug'), 120) ?? '';
       const rawId = ownProp(c, 'id');
@@ -1369,14 +1699,17 @@ export class ShopeeIngestionPipeline {
     if (product.categorySlug && product.categorySlug !== 'mother-baby') return product;
     if (!formulaTitleNeedsPack(product.title) || storedFormulaPack(product.metadata))
       return product;
-    const { data, error } = await this.supabase
+    const packRaw = await this.supabase
       .from('products')
       .select('metadata')
       .eq('platform', product.platform || 'shopee')
       .eq('platform_item_id', product.itemId)
       .maybeSingle();
-    if (error) throw new Error(`Failed to read the stored formula pack: ${error.message}`);
-    const stored = isPlainRecord(data) ? ownProp(data, 'metadata') : undefined;
+    const packRes = readPostgrestMaybeSingleResponse(packRaw);
+    if (!packRes.ok) {
+      throw new Error(`Failed to read the stored formula pack: ${packRes.error.message}`);
+    }
+    const stored = packRes.data ? ownProp(packRes.data, 'metadata') : undefined;
     const pack = storedFormulaPack(stored);
     if (!pack) return product;
     const own = copyOwnSafeShallowRecord(product.metadata);
@@ -1531,7 +1864,7 @@ export class ShopeeIngestionPipeline {
 
     // 1. Upsert merchant
     const entityHash = hashEntity(`${platform}:${product.shop.shopId}`);
-    const { data: merchant, error: merchantErr } = await this.supabase
+    const merchantRaw = await this.supabase
       .from('merchants')
       .upsert(
         {
@@ -1551,12 +1884,13 @@ export class ShopeeIngestionPipeline {
       .select('id')
       .single();
 
-    const merchantId = isPlainRecord(merchant) ? ownProp(merchant, 'id') : undefined;
-    if (merchantErr || typeof merchantId !== 'string' || !merchantId) {
+    const merchantRes = readPostgrestSingleRowWithId(merchantRaw);
+    if (!merchantRes.ok) {
       throw new Error(
-        `Failed to upsert merchant (shop ${product.shop.shopId}, item ${product.itemId})${errorDetail(merchantErr)}`
+        `Failed to upsert merchant (shop ${product.shop.shopId}, item ${product.itemId})${errorDetail(merchantRes.error)}`
       );
     }
+    const merchantId = merchantRes.id;
 
     platLogger.info(
       'ingest.merchant_resolved',
@@ -1612,19 +1946,19 @@ export class ShopeeIngestionPipeline {
         : '';
     const offerBrand = resolveOfferBrandForMatch(candidate.brand, product.brand);
     if (safeMasterIdHint) {
-      const { data: hintData, error: hintErr } = await this.supabase
+      const hintRaw = await this.supabase
         .from('master_products')
         .select('id, specifications, storage_gb, status, item_id, variant_key, brand, model_key')
         .eq('id', safeMasterIdHint)
         .maybeSingle();
-      if (hintErr) {
+      const hintRes = readPostgrestMaybeSingleResponse(hintRaw, { requireId: true });
+      if (!hintRes.ok) {
         throw new Error(
-          `Failed to verify masterIdHint (${safeMasterIdHint})${errorDetail(hintErr)}`
+          `Failed to verify masterIdHint (${safeMasterIdHint})${errorDetail(hintRes.error)}`
         );
       }
-      const hintRow = isPlainRecord(hintData) ? hintData : null;
-      const hintRowId = hintRow ? ownProp(hintRow, 'id') : undefined;
-      const safeHintId = typeof hintRowId === 'string' && hintRowId ? hintRowId : null;
+      const hintRow = hintRes.data;
+      const safeHintId = hintRow ? readRequiredRowId(hintRow) : null;
       // A hint to a master that no longer exists is dropped: log it so a stale
       // caller is found (DOS/Rate#1432).
       if (!safeHintId) {
@@ -1758,15 +2092,17 @@ export class ShopeeIngestionPipeline {
     const storedColumns = shouldPreserveExistingAttributes
       ? 'cluster_id, variant_source, item_id, attributes'
       : 'cluster_id, variant_source, item_id';
-    const { data: stored, error: storedErr } = await this.supabase
+    const storedRaw = await this.supabase
       .from('products')
       .select(storedColumns)
       .eq('platform', platform)
       .eq('platform_item_id', product.itemId)
       .maybeSingle();
-    if (storedErr) {
-      throw new Error(`Failed to read the stored listing variant: ${storedErr.message}`);
+    const storedRes = readPostgrestMaybeSingleResponse(storedRaw);
+    if (!storedRes.ok) {
+      throw new Error(`Failed to read the stored listing variant: ${storedRes.error.message}`);
     }
+    const stored = storedRes.data;
     const storedClusterId = sanitizeIngestionEntityId(ownProp(stored, 'cluster_id'), 128);
     // The variant and Item the listing had before this crawl, so their stats follow a move.
     const previousClusterId: string | null = storedClusterId ?? ignoredHintMasterId;
@@ -1779,14 +2115,18 @@ export class ShopeeIngestionPipeline {
     const readMasterCategoryAndBrand = async (
       id: string
     ): Promise<{ categoryId: string | null; brand: string | undefined }> => {
-      const { data: masterMeta, error: masterMetaErr } = await this.supabase
+      const masterMetaRaw = await this.supabase
         .from('master_products')
         .select('category_id, brand')
         .eq('id', id)
         .maybeSingle();
-      if (masterMetaErr) {
-        throw new Error(`Failed to read the category of master ${id}${errorDetail(masterMetaErr)}`);
+      const masterMetaRes = readPostgrestMaybeSingleResponse(masterMetaRaw);
+      if (!masterMetaRes.ok) {
+        throw new Error(
+          `Failed to read the category of master ${id}${errorDetail(masterMetaRes.error)}`
+        );
       }
+      const masterMeta = masterMetaRes.data;
       return {
         categoryId: sanitizeIngestionEntityId(ownProp(masterMeta, 'category_id'), 128) || null,
         brand: cleanOptionalBrand(ownProp(masterMeta, 'brand')),
@@ -1873,15 +2213,16 @@ export class ShopeeIngestionPipeline {
       variantSourceToWrite = undefined;
       // The kept variant brings its own Item: the title may now resolve to another
       // one (a repurposed listing), and a variant never sits under a foreign Item.
-      const { data: keptVariant, error: keptErr } = await this.supabase
+      const keptRaw = await this.supabase
         .from('master_products')
         .select('id, item_id')
         .eq('id', storedClusterId)
         .maybeSingle();
-      if (keptErr) {
-        throw new Error(`Failed to read the kept variant's Item: ${keptErr.message}`);
+      const keptRes = readPostgrestMaybeSingleResponse(keptRaw);
+      if (!keptRes.ok) {
+        throw new Error(`Failed to read the kept variant's Item: ${keptRes.error.message}`);
       }
-      const keptItemId = sanitizeIngestionEntityId(ownProp(keptVariant, 'item_id'), 128);
+      const keptItemId = sanitizeIngestionEntityId(ownProp(keptRes.data, 'item_id'), 128);
       if (keptItemId !== itemId) {
         platLogger.info(
           'ingest.kept_variant_item',
@@ -1930,14 +2271,18 @@ export class ShopeeIngestionPipeline {
     } else if (!masterId && itemId && !isUnknownBrand(offerBrand)) {
       // Defense-in-depth for RATE_ITEM_MODEL=nullable_variant: guard the Item brand even when
       // no master variant was selected (DOS/Rate#3676).
-      const { data: itemMeta, error: itemMetaErr } = await this.supabase
+      const itemMetaRaw = await this.supabase
         .from('items')
         .select('brand, item_key')
         .eq('id', itemId)
         .maybeSingle();
-      if (itemMetaErr) {
-        throw new Error(`Failed to read the brand of Item ${itemId}${errorDetail(itemMetaErr)}`);
+      const itemMetaRes = readPostgrestMaybeSingleResponse(itemMetaRaw);
+      if (!itemMetaRes.ok) {
+        throw new Error(
+          `Failed to read the brand of Item ${itemId}${errorDetail(itemMetaRes.error)}`
+        );
       }
+      const itemMeta = itemMetaRes.data;
       const itemBrand = resolveRowBrand(ownProp(itemMeta, 'brand'), ownProp(itemMeta, 'item_key'));
       if (brandsConflict(offerBrand, itemBrand)) {
         platLogger.warn(
@@ -1970,7 +2315,7 @@ export class ShopeeIngestionPipeline {
         })
       : incomingAttributes;
     // 3. Upsert product listing into rate.products (linked via cluster_id)
-    const { data: savedProduct, error: productErr } = await this.supabase
+    const savedProductRaw = await this.supabase
       .from('products')
       .upsert(
         {
@@ -2005,12 +2350,13 @@ export class ShopeeIngestionPipeline {
       .select('id')
       .single();
 
-    const productId = isPlainRecord(savedProduct) ? ownProp(savedProduct, 'id') : undefined;
-    if (productErr || typeof productId !== 'string' || !productId) {
+    const savedProductRes = readPostgrestSingleRowWithId(savedProductRaw);
+    if (!savedProductRes.ok) {
       throw new Error(
-        `Failed to upsert product listing (item ${product.itemId}, model_key ${candidate.model_key}, master ${masterId ?? 'none'})${errorDetail(productErr)}`
+        `Failed to upsert product listing (item ${product.itemId}, model_key ${candidate.model_key}, master ${masterId ?? 'none'})${errorDetail(savedProductRes.error)}`
       );
     }
+    const productId = savedProductRes.id;
     platLogger.info('ingest.listing_upserted', `Listing upserted -> ID: ${productId}`, {
       productId,
       masterId,
@@ -2022,14 +2368,15 @@ export class ShopeeIngestionPipeline {
       (id, i, all): id is string => Boolean(id) && all.indexOf(id) === i
     );
     for (const statsMasterId of typeof this.supabase.rpc === 'function' ? statsMasterIds : []) {
-      const { error: marketStatsErr } = await this.supabase.rpc('refresh_master_market_stats', {
+      const marketStatsRaw = await this.supabase.rpc('refresh_master_market_stats', {
         p_master_id: statsMasterId,
       });
-      if (marketStatsErr) {
+      const marketStatsRes = readPostgrestWriteResponse(marketStatsRaw);
+      if (!marketStatsRes.ok) {
         platLogger.warn(
           'ingest.market_stats_rpc_warn',
-          `Could not refresh master market stats via RPC${errorDetail(marketStatsErr)}`,
-          { masterId: statsMasterId, productId, code: marketStatsErr.code }
+          `Could not refresh master market stats via RPC${errorDetail(marketStatsRes.error)}`,
+          { masterId: statsMasterId, productId, code: marketStatsRes.error.code }
         );
       }
     }
@@ -2039,14 +2386,15 @@ export class ShopeeIngestionPipeline {
       (id, i, all): id is string => Boolean(id) && all.indexOf(id) === i
     );
     for (const statsItemId of typeof this.supabase.rpc === 'function' ? statsItemIds : []) {
-      const { error: itemStatsErr } = await this.supabase.rpc('refresh_item_stats', {
+      const itemStatsRaw = await this.supabase.rpc('refresh_item_stats', {
         p_item_id: statsItemId,
       });
-      if (itemStatsErr) {
+      const itemStatsRes = readPostgrestWriteResponse(itemStatsRaw);
+      if (!itemStatsRes.ok) {
         platLogger.warn(
           'ingest.item_stats_rpc_warn',
-          `Could not refresh Item stats via RPC${errorDetail(itemStatsErr)}`,
-          { itemId: statsItemId, productId, code: itemStatsErr.code }
+          `Could not refresh Item stats via RPC${errorDetail(itemStatsRes.error)}`,
+          { itemId: statsItemId, productId, code: itemStatsRes.error.code }
         );
       }
     }
@@ -2070,19 +2418,18 @@ export class ShopeeIngestionPipeline {
 
       let handledByObservationRpc = false;
       if (typeof this.supabase.rpc === 'function') {
-        const { data: obsStatus, error: obsRpcErr } = await this.supabase.rpc(
-          'record_price_observation',
-          {
-            p_product_id: productId,
-            p_price: product.priceMin,
-            p_price_original: product.priceBeforeDiscount || null,
-            p_source: `${platform}_crawler`,
-            p_observation_id: observationId,
-            p_promotion_id: null,
-          }
-        );
+        const obsRaw = await this.supabase.rpc('record_price_observation', {
+          p_product_id: productId,
+          p_price: product.priceMin,
+          p_price_original: product.priceBeforeDiscount || null,
+          p_source: `${platform}_crawler`,
+          p_observation_id: observationId,
+          p_promotion_id: null,
+        });
+        const obsEnv = readPostgrestEnvelope(obsRaw, { allowNoContent: false });
 
-        if (!obsRpcErr && typeof obsStatus === 'string') {
+        if (obsEnv.ok && typeof obsEnv.data === 'string' && obsEnv.data.trim().length > 0) {
+          const obsStatus = obsEnv.data;
           handledByObservationRpc = true;
           if (obsStatus === 'unchanged_delta') {
             const priceLabel =
@@ -2101,22 +2448,28 @@ export class ShopeeIngestionPipeline {
               { productId, observationId }
             );
           }
-        } else if (
-          obsRpcErr &&
-          !/function .*record_price_observation.* does not exist|PGRST202/i.test(
-            `${obsRpcErr.code || ''} ${obsRpcErr.message || ''}`
-          )
-        ) {
+        } else if (obsEnv.ok) {
           platLogger.warn(
             'ingest.price_rpc_fallback',
-            `record_price_observation RPC warning (${obsRpcErr.message}); falling back to client-side delta check.`,
+            'record_price_observation RPC warning (unexpected non-string status payload); falling back to client-side delta check.',
+            { productId }
+          );
+        } else if (!(
+          obsEnv.error.isGenuineDbError &&
+          /function .*record_price_observation.* does not exist|PGRST202/i.test(
+            `${obsEnv.error.code || ''} ${obsEnv.error.message || ''}`
+          )
+        )) {
+          platLogger.warn(
+            'ingest.price_rpc_fallback',
+            `record_price_observation RPC warning (${obsEnv.error.message}); falling back to client-side delta check.`,
             { productId }
           );
         }
       }
 
       if (!handledByObservationRpc) {
-        const { data: latestObsRows, error: latestObsErr } = await this.supabase
+        const latestObsRaw = await this.supabase
           .from('price_history')
           .select('observation_id, price, price_original, recorded_at')
           .eq('product_id', productId)
@@ -2124,14 +2477,15 @@ export class ShopeeIngestionPipeline {
           .limit(1);
         // Without the last observation the unchanged-price check cannot run, and a
         // blind insert would add a redundant history row (DOS/Rate#1431).
-        if (latestObsErr) {
+        const latestObsRes = readPostgrestArrayResponse(latestObsRaw);
+        if (!latestObsRes.ok) {
           throw new Error(
-            `Failed to read the latest price observation (product ${productId})${errorDetail(latestObsErr)}`
+            `Failed to read the latest price observation (product ${productId})${errorDetail(latestObsRes.error)}`
           );
         }
 
         let latestObs: Record<string, unknown> | null = null;
-        forEachDenseOwnElement(latestObsRows, 10, row => {
+        forEachDenseOwnElement(latestObsRes.data, 10, row => {
           if (!latestObs && isPlainRecord(row)) {
             latestObs = row;
           }
@@ -2163,18 +2517,19 @@ export class ShopeeIngestionPipeline {
             { productId, observationId }
           );
         } else {
-          const { data: existingPrice, error: priceLookupErr } = await this.supabase
+          const existingPriceRaw = await this.supabase
             .from('price_history')
             .select('observation_id')
             .eq('observation_id', observationId)
             .limit(1);
-          if (priceLookupErr) {
+          const existingPriceRes = readPostgrestArrayResponse(existingPriceRaw);
+          if (!existingPriceRes.ok) {
             throw new Error(
-              `Failed to check existing price observation: ${priceLookupErr.message}`
+              `Failed to check existing price observation: ${existingPriceRes.error.message}`
             );
           }
           let hasExistingPrice = false;
-          forEachDenseOwnElement(existingPrice, 1, () => {
+          forEachDenseOwnElement(existingPriceRes.data, 1, () => {
             hasExistingPrice = true;
           });
           if (hasExistingPrice) {
@@ -2184,7 +2539,7 @@ export class ShopeeIngestionPipeline {
               { productId, observationId }
             );
           } else {
-            const { error: priceErr } = await this.supabase.from('price_history').insert({
+            const priceInsertRaw = await this.supabase.from('price_history').insert({
               product_id: productId,
               observation_id: observationId,
               price: product.priceMin,
@@ -2192,9 +2547,9 @@ export class ShopeeIngestionPipeline {
               recorded_at: new Date().toISOString(),
               source: `${platform}_crawler`,
             });
-            if (priceErr) {
-              const pCode = (priceErr as { code?: string }).code || '';
-              if (pCode === '23505' || /duplicate key/i.test(priceErr.message)) {
+            const priceInsertRes = readPostgrestWriteResponse(priceInsertRaw);
+            if (!priceInsertRes.ok) {
+              if (isGenuineUniqueConflict(priceInsertRes.error)) {
                 platLogger.warn(
                   'ingest.price_race_deduped',
                   'Concurrent price observation insert lost the race; treated as dedupe.',
@@ -2202,7 +2557,7 @@ export class ShopeeIngestionPipeline {
                 );
               } else {
                 throw new Error(
-                  `Failed to record price history (observation ${observationId}): ${priceErr.message}`
+                  `Failed to record price history (observation ${observationId}): ${priceInsertRes.error.message}`
                 );
               }
             }
@@ -2262,8 +2617,9 @@ export class ShopeeIngestionPipeline {
       } else {
         let pending = newRows;
         for (let pass = 0; pass < 2; pass++) {
-          const { error: reviewErr } = await this.supabase.from('reviews').insert(pending);
-          if (!reviewErr) {
+          const reviewInsertRaw = await this.supabase.from('reviews').insert(pending);
+          const reviewInsertRes = readPostgrestWriteResponse(reviewInsertRaw);
+          if (reviewInsertRes.ok) {
             platLogger.info(
               'ingest.reviews_inserted',
               `Successfully ingested ${pending.length} reviews (batch pass ${pass + 1}).`,
@@ -2272,11 +2628,10 @@ export class ShopeeIngestionPipeline {
             pending = [];
             break;
           }
-          const code = (reviewErr as { code?: string }).code || '';
-          const isRace = code === '23505' || /duplicate key/i.test(reviewErr.message);
+          const isRace = isGenuineUniqueConflict(reviewInsertRes.error);
           if (!isRace || pass > 0) {
             throw new Error(
-              `Failed to insert reviews (product ${productId})${errorDetail(reviewErr)}`
+              `Failed to insert reviews (product ${productId})${errorDetail(reviewInsertRes.error)}`
             );
           }
           platLogger.warn(
@@ -2311,15 +2666,16 @@ export class ShopeeIngestionPipeline {
         if (ids.length === 0) continue;
         for (let i = 0; i < ids.length; i += 100) {
           const chunk = ids.slice(i, i + 100);
-          const { error: verifiedErr } = await this.supabase
+          const verifiedRaw = await this.supabase
             .from('reviews')
             .update({ is_verified_buyer: verified })
             .eq('product_id', productId)
             .in('platform_review_id', chunk);
-          if (verifiedErr) {
+          const verifiedRes = readPostgrestWriteResponse(verifiedRaw);
+          if (!verifiedRes.ok) {
             platLogger.warn(
               'ingest.reviews_verified_refresh_warn',
-              `Could not refresh is_verified_buyer: ${verifiedErr.message}`,
+              `Could not refresh is_verified_buyer: ${verifiedRes.error.message}`,
               { productId }
             );
           }
@@ -2340,7 +2696,7 @@ export class ShopeeIngestionPipeline {
         // Recrawls resend the same replies: write only when the stored reply differs
         // (the values were read with the duplicate lookup above, no extra round trip).
         if (!sellerReplyChanged(row, storedReviews.get(row.platform_review_id))) continue;
-        const { error: replyErr } = await this.supabase
+        const replyRaw = await this.supabase
           .from('reviews')
           .update({
             seller_reply: row.seller_reply,
@@ -2348,10 +2704,11 @@ export class ShopeeIngestionPipeline {
           })
           .eq('product_id', productId)
           .eq('platform_review_id', row.platform_review_id);
-        if (replyErr) {
+        const replyRes = readPostgrestWriteResponse(replyRaw);
+        if (!replyRes.ok) {
           platLogger.warn(
             'ingest.reviews_seller_reply_refresh_warn',
-            `Could not refresh seller_reply: ${replyErr.message}`,
+            `Could not refresh seller_reply: ${replyRes.error.message}`,
             { productId }
           );
         }
@@ -2371,7 +2728,7 @@ export class ShopeeIngestionPipeline {
       );
     } else {
       try {
-        const { data: storedReviews, error: storedErr } = await this.supabase
+        const storedReviewsRaw = await this.supabase
           .from('reviews')
           .select(
             'id, platform_review_id, author_name, rating_star, comment, variation, images, is_verified_buyer, reviewer_type, upvotes, downvotes, report_count, platform_created_at'
@@ -2379,63 +2736,58 @@ export class ShopeeIngestionPipeline {
           .eq('product_id', productId)
           .order('created_at', { ascending: false })
           .limit(200);
+        const storedReviewsRes = readPostgrestArrayResponse(storedReviewsRaw);
 
-        // Reviewer metadata is not persisted yet; attach what this scrape saw so the analyzer can use it.
-        const reviewerByPlatformId = new Map<string, ShopeeReview['reviewer']>();
-        forEachDenseOwnElement(product.reviews, MAX_REVIEWS_COUNT, rawRev => {
-          if (!isPlainRecord(rawRev)) return;
-          const reviewer = ownProp(rawRev, 'reviewer');
-          if (isPlainRecord(reviewer)) {
-            reviewerByPlatformId.set(
-              platformReviewIdFor(rawRev as unknown as ShopeeReview),
-              reviewer as unknown as ShopeeReview['reviewer']
-            );
-          }
-        });
-        const storedReviewRows: Array<Record<string, unknown>> = [];
-        forEachDenseOwnElement(storedReviews, MAX_REVIEWS_COUNT, row => {
-          if (isPlainRecord(row)) {
-            appendItem(storedReviewRows, row);
-          }
-        });
-        const authorKeyByReviewId = storedErr
-          ? new Map<string, string>()
-          : await this.loadAuthorKeys(
-              productId,
-              storedReviewRows.map(r => String(ownProp(r, 'id') ?? ''))
-            );
-        const analysisInput: ReviewInputItem[] = storedReviewRows.map(row => {
-          const safeRow = copyOwnSafeShallowRecord(row);
-          const rowId = String(ownProp(row, 'id') ?? '');
-          const platformReviewId = ownProp(row, 'platform_review_id');
-          setOwnProperty(safeRow, 'author_key', authorKeyByReviewId.get(rowId) ?? null);
-          setOwnProperty(
-            safeRow,
-            'reviewer',
-            typeof platformReviewId === 'string' && platformReviewId
-              ? reviewerByPlatformId.get(platformReviewId)
-              : undefined
-          );
-          return safeRow as unknown as ReviewInputItem;
-        });
-
-        if (storedErr) {
+        if (!storedReviewsRes.ok) {
           platLogger.warn(
             'ingest.review_analysis_skipped',
-            `Review analysis skipped (fetch failed): ${storedErr.message}`,
+            `Review analysis skipped (fetch failed): ${storedReviewsRes.error.message}`,
             { productId }
           );
-        } else if (analysisInput.length > 0) {
-          // No variant: no peer floor, since peers and min price are per variant.
-          const [
-            { data: masterRow, error: masterPriceErr },
-            { data: peerRows, error: peerPriceErr },
-          ] = !masterId
-            ? [
-                { data: null, error: null },
-                { data: null, error: null },
-              ]
-            : await Promise.all([
+        } else {
+          // Reviewer metadata is not persisted yet; attach what this scrape saw so the analyzer can use it.
+          const reviewerByPlatformId = new Map<string, ShopeeReview['reviewer']>();
+          forEachDenseOwnElement(product.reviews, MAX_REVIEWS_COUNT, rawRev => {
+            if (!isPlainRecord(rawRev)) return;
+            const reviewer = ownProp(rawRev, 'reviewer');
+            if (isPlainRecord(reviewer)) {
+              reviewerByPlatformId.set(
+                platformReviewIdFor(rawRev as unknown as ShopeeReview),
+                reviewer as unknown as ShopeeReview['reviewer']
+              );
+            }
+          });
+          const storedReviewRows: Array<Record<string, unknown>> = [];
+          forEachDenseOwnElement(storedReviewsRes.data, MAX_REVIEWS_COUNT, row => {
+            if (isPlainRecord(row)) {
+              appendItem(storedReviewRows, row);
+            }
+          });
+          const authorKeyByReviewId = await this.loadAuthorKeys(
+            productId,
+            storedReviewRows.map(r => String(ownProp(r, 'id') ?? ''))
+          );
+          const analysisInput: ReviewInputItem[] = storedReviewRows.map(row => {
+            const safeRow = copyOwnSafeShallowRecord(row);
+            const rowId = String(ownProp(row, 'id') ?? '');
+            const platformReviewId = ownProp(row, 'platform_review_id');
+            setOwnProperty(safeRow, 'author_key', authorKeyByReviewId.get(rowId) ?? null);
+            setOwnProperty(
+              safeRow,
+              'reviewer',
+              typeof platformReviewId === 'string' && platformReviewId
+                ? reviewerByPlatformId.get(platformReviewId)
+                : undefined
+            );
+            return safeRow as unknown as ReviewInputItem;
+          });
+
+          if (analysisInput.length > 0) {
+            // No variant: no peer floor, since peers and min price are per variant.
+            let masterRow: Record<string, unknown> | null = null;
+            let peerRows: readonly unknown[] = [];
+            if (masterId) {
+              const [rawMasterRes, rawPeerRes] = await Promise.all([
                 this.supabase
                   .from('master_products')
                   .select('min_price')
@@ -2455,100 +2807,106 @@ export class ShopeeIngestionPipeline {
                   return withLte.limit(100);
                 })(),
               ]);
+              const masterRowRes = readPostgrestMaybeSingleResponse(rawMasterRes);
+              const peerRowsRes = readPostgrestArrayResponse(rawPeerRes);
 
-          // A failed read leaves the price-anomaly signal out of the review risk:
-          // say so rather than let it drop silently (DOS/Rate#1431).
-          for (const [what, err] of [
-            ['master min_price', masterPriceErr],
-            ['peer prices', peerPriceErr],
-          ] as const) {
-            if (err) {
-              platLogger.warn(
-                'ingest.review_price_context_failed',
-                `Review analysis runs without ${what}${errorDetail(err)}`,
-                { productId, masterId, code: err.code }
-              );
-            }
-          }
-          const rawMasterMinPrice = ownProp(masterRow, 'min_price');
-          const parsedMasterMinPrice = normalizeFiniteNumber(rawMasterMinPrice) ?? Number.NaN;
-          const safePeerRows: ClusterPeerPriceCandidate[] = [];
-          forEachDenseOwnElement(peerRows, MAX_DENSE_ARRAY_ITEMS, row => {
-            if (isPlainRecord(row)) {
-              appendItem(
-                safePeerRows,
-                copyOwnSafeShallowRecord(row) as unknown as ClusterPeerPriceCandidate
-              );
-            }
-          });
-          const canonicalMinPrice = resolveClusterPeerFloorPrice(
-            safePeerRows,
-            productId,
-            Number.isFinite(parsedMasterMinPrice) &&
-              parsedMasterMinPrice > 0 &&
-              parsedMasterMinPrice <= MAX_VALID_VND_PRICE
-              ? parsedMasterMinPrice
-              : undefined
-          );
-
-          const { summary, merchantRisk } = await this.reviewAnalyzer.persistAnalysisToSupabase(
-            this.supabase,
-            {
-              productId,
-              masterId,
-              itemId,
-              itemModel,
-              merchantId,
-              reviews: analysisInput,
-              entityName: candidate.name,
-              entityType: resolvedEntityType,
-              categorySlug: candidate.category_slug,
-              platform,
-              listingPrice: product.priceMin,
-              canonicalMinPrice,
-              isOfficial: product.shop.isMall,
-              followerCount: product.shop.followerCount,
-            }
-          );
-          // Log the seller-wide score (DOS/Rate#698). It is not stored: Rate
-          // Services' MerchantRiskAuditor owns the merchant review risk and runs
-          // at the end of the Shopee job (DOS/Rate#1341).
-          if (merchantId) {
-            try {
-              const sellerWide = await scoreSellerReviewRisk(
-                this.supabase,
-                this.reviewAnalyzer,
-                merchantId
-              );
-              platLogger.info(
-                'ingest.review_risk_rescored',
-                `Seller review risk ${sellerWide?.risk.risk_score ?? 'n/a'} from ${sellerWide?.risk.total_reviews ?? 0} reviews (log only; the RS auditor stores it).`,
-                {
-                  merchantId,
-                  reviewRiskScore: sellerWide?.risk.risk_score ?? null,
-                  totalReviews: sellerWide?.risk.total_reviews ?? 0,
+              // A failed read leaves the price-anomaly signal out of the review risk:
+              // say so rather than let it drop silently (DOS/Rate#1431).
+              for (const [what, err] of [
+                ['master min_price', masterRowRes.ok ? null : masterRowRes.error],
+                ['peer prices', peerRowsRes.ok ? null : peerRowsRes.error],
+              ] as const) {
+                if (err) {
+                  platLogger.warn(
+                    'ingest.review_price_context_failed',
+                    `Review analysis runs without ${what}${errorDetail(err)}`,
+                    { productId, masterId, code: err.code }
+                  );
                 }
-              );
-            } catch (err: unknown) {
-              platLogger.warn(
-                'ingest.review_risk_rescore_failed',
-                `Seller-wide review risk scoring failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
-                { merchantId }
-              );
+              }
+              if (masterRowRes.ok) masterRow = masterRowRes.data;
+              if (peerRowsRes.ok) peerRows = peerRowsRes.data;
             }
-          }
-          platLogger.info(
-            'ingest.review_analysis_completed',
-            `Review analysis: ${summary.authentic_review_count}/${summary.total_reviews_analyzed} authentic, weighted rating ${summary.user_rating_weighted}/5, merchant risk ${merchantRisk?.risk_score ?? 'n/a'} (${merchantRisk?.risk_level ?? 'n/a'}).`,
-            {
+            const rawMasterMinPrice = ownProp(masterRow, 'min_price');
+            const parsedMasterMinPrice = normalizeFiniteNumber(rawMasterMinPrice) ?? Number.NaN;
+            const safePeerRows: ClusterPeerPriceCandidate[] = [];
+            forEachDenseOwnElement(peerRows, MAX_DENSE_ARRAY_ITEMS, row => {
+              if (isPlainRecord(row)) {
+                appendItem(
+                  safePeerRows,
+                  copyOwnSafeShallowRecord(row) as unknown as ClusterPeerPriceCandidate
+                );
+              }
+            });
+            const canonicalMinPrice = resolveClusterPeerFloorPrice(
+              safePeerRows,
               productId,
-              masterId,
-              authenticCount: summary.authentic_review_count,
-              totalAnalyzed: summary.total_reviews_analyzed,
-              weightedRating: summary.user_rating_weighted,
-              merchantRiskScore: merchantRisk?.risk_score ?? null,
+              Number.isFinite(parsedMasterMinPrice) &&
+                parsedMasterMinPrice > 0 &&
+                parsedMasterMinPrice <= MAX_VALID_VND_PRICE
+                ? parsedMasterMinPrice
+                : undefined
+            );
+
+            const { summary, merchantRisk } = await this.reviewAnalyzer.persistAnalysisToSupabase(
+              this.supabase,
+              {
+                productId,
+                masterId,
+                itemId,
+                itemModel,
+                merchantId,
+                reviews: analysisInput,
+                entityName: candidate.name,
+                entityType: resolvedEntityType,
+                categorySlug: candidate.category_slug,
+                platform,
+                listingPrice: product.priceMin,
+                canonicalMinPrice,
+                isOfficial: product.shop.isMall,
+                followerCount: product.shop.followerCount,
+              }
+            );
+            // Log the seller-wide score (DOS/Rate#698). It is not stored: Rate
+            // Services' MerchantRiskAuditor owns the merchant review risk and runs
+            // at the end of the Shopee job (DOS/Rate#1341).
+            if (merchantId) {
+              try {
+                const sellerWide = await scoreSellerReviewRisk(
+                  this.supabase,
+                  this.reviewAnalyzer,
+                  merchantId
+                );
+                platLogger.info(
+                  'ingest.review_risk_rescored',
+                  `Seller review risk ${sellerWide?.risk.risk_score ?? 'n/a'} from ${sellerWide?.risk.total_reviews ?? 0} reviews (log only; the RS auditor stores it).`,
+                  {
+                    merchantId,
+                    reviewRiskScore: sellerWide?.risk.risk_score ?? null,
+                    totalReviews: sellerWide?.risk.total_reviews ?? 0,
+                  }
+                );
+              } catch (err: unknown) {
+                platLogger.warn(
+                  'ingest.review_risk_rescore_failed',
+                  `Seller-wide review risk scoring failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+                  { merchantId }
+                );
+              }
             }
-          );
+            platLogger.info(
+              'ingest.review_analysis_completed',
+              `Review analysis: ${summary.authentic_review_count}/${summary.total_reviews_analyzed} authentic, weighted rating ${summary.user_rating_weighted}/5, merchant risk ${merchantRisk?.risk_score ?? 'n/a'} (${merchantRisk?.risk_level ?? 'n/a'}).`,
+              {
+                productId,
+                masterId,
+                authenticCount: summary.authentic_review_count,
+                totalAnalyzed: summary.total_reviews_analyzed,
+                weightedRating: summary.user_rating_weighted,
+                merchantRiskScore: merchantRisk?.risk_score ?? null,
+              }
+            );
+          }
         }
       } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : String(err);
@@ -2681,10 +3039,11 @@ export async function upsertPlaceDetails(
         : null,
     updated_at: new Date().toISOString(),
   };
-  const { error } = await rateClient.from('place_details').upsert(row, { onConflict: 'master_id' });
-  if (error) {
+  const upsertRaw = await rateClient.from('place_details').upsert(row, { onConflict: 'master_id' });
+  const upsertRes = readPostgrestWriteResponse(upsertRaw);
+  if (!upsertRes.ok) {
     throw new Error(
-      `Failed to upsert place_details (master ${parsed.masterId}, place_key ${parsed.placeKey})${errorDetail(error)}`
+      `Failed to upsert place_details (master ${parsed.masterId}, place_key ${parsed.placeKey})${errorDetail(upsertRes.error)}`
     );
   }
   // DOS/Rate#2533: the key carries the province, so a place keyed twice shows up here as a

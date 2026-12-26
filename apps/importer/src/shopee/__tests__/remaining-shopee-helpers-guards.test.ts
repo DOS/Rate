@@ -277,12 +277,14 @@ test('cluster-peer-floor guards revoked Proxies, sparse holes, lone surrogates, 
   assert.equal(resolveClusterPeerFloorPrice(revokedPeers, 'self'), undefined);
   assert.equal(resolveClusterPeerFloorPrice(revokedPeers, 'self', 15_000_000), 15_000_000);
 
+  assert.equal(MAX_CLUSTER_PEER_ROWS, 2_000_000);
+
   const revokedRow = createRevokedProxy<ClusterPeerPriceCandidate>({ id: 'p-1', price_current: 1 });
   const revokedMerchant = createRevokedProxy<{ is_official?: boolean }>({ is_official: true });
   const { array: sparseMerchants, probedHoles: merchantProbes } =
     createHoleWatchingSparseArray<unknown>(500, [[499, { is_official: true }]]);
   const { array: sparsePeers, probedHoles: peerProbes } = createHoleWatchingSparseArray<unknown>(
-    MAX_CLUSTER_PEER_ROWS + 500,
+    MAX_CLUSTER_PEER_ROWS,
     [
       [10_000, revokedRow],
       [
@@ -318,19 +320,11 @@ test('cluster-peer-floor guards revoked Proxies, sparse holes, lone surrogates, 
         },
       ],
       [
-        49_999,
+        MAX_CLUSTER_PEER_ROWS - 1,
         {
           id: 'p-valid-official',
           price_current: 21_500_000,
           merchants: sparseMerchants,
-        },
-      ],
-      [
-        MAX_CLUSTER_PEER_ROWS + 10,
-        {
-          id: 'p-past-limit',
-          price_current: 1_000_000,
-          merchants: { is_official: true },
         },
       ],
     ]
@@ -344,6 +338,29 @@ test('cluster-peer-floor guards revoked Proxies, sparse holes, lone surrogates, 
   assert.equal(floor, 21_500_000);
   assert.deepEqual(peerProbes, []);
   assert.deepEqual(merchantProbes, []);
+
+  // Arrays exceeding MAX_CLUSTER_PEER_ROWS fail closed without probing sparse holes.
+  const { array: overLimitPeers, probedHoles: overLimitProbes } =
+    createHoleWatchingSparseArray<unknown>(MAX_CLUSTER_PEER_ROWS + 500, [
+      [
+        MAX_CLUSTER_PEER_ROWS + 10,
+        {
+          id: 'p-past-limit',
+          price_current: 1_000_000,
+          merchants: { is_official: true },
+        },
+      ],
+    ]);
+  assert.throws(
+    () =>
+      resolveClusterPeerFloorPrice(
+        overLimitPeers as ClusterPeerPriceCandidate[],
+        'self',
+        30_000_000
+      ),
+    /Cluster peer array exceeds maximum length 2000000/
+  );
+  assert.deepEqual(overLimitProbes, []);
 
   // Polluted descriptor prototypes and Array.prototype[0] setter do not break floor resolution.
   const floorUnderPollution = withPollutedDescriptorPrototypes(() =>
