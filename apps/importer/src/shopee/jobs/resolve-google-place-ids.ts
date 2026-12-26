@@ -36,6 +36,13 @@
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
+import {
+  isAbortError,
+  isPlainRecord,
+  readBoundedJsonValue,
+  readBoundedResponseText,
+  releaseBoundedResponseBody,
+} from '../http-bounded-body.js';
 import type { RateSupabaseClient } from '../types.js';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { scopeSupabaseToRate } from '../types.js';
@@ -55,6 +62,9 @@ export const DEFAULT_MIN_REQUEST_INTERVAL_MS = 120;
 export const DEFAULT_RETRY_429_DELAYS_MS: readonly number[] = [2000, 5000];
 export const PLACE_ID_RE = /^[A-Za-z0-9_-]{10,255}$/;
 const SEARCH_URL = 'https://places.googleapis.com/v1/places:searchText';
+const SEARCH_TIMEOUT_MS = 10_000;
+export const MAX_GOOGLE_TEXT_SEARCH_BYTES = 512 * 1024;
+export const MAX_GOOGLE_ERROR_BODY_BYTES = 64 * 1024;
 
 /* ------------------------------------------------------------------------------------------ */
 /* Arguments                                                                                  */
@@ -222,6 +232,8 @@ export interface GoogleSearchOptions {
   readonly minIntervalMs?: number;
   /** Backoff waits in ms before retrying HTTP 429 (default [2000, 5000]); throws GoogleStopError once exhausted. */
   readonly retry429DelaysMs?: readonly number[];
+  /** Per-request timeout in ms covering headers and body read (default 10_000). */
+  readonly timeoutMs?: number;
   /** Clock override for deterministic tests. */
   readonly now?: () => number;
   /** Sleep override for deterministic tests. */
@@ -236,6 +248,12 @@ export function createGoogleSearch(
 ): SearchFn {
   const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_REQUEST_INTERVAL_MS;
   const retry429DelaysMs = options.retry429DelaysMs ?? DEFAULT_RETRY_429_DELAYS_MS;
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? Math.max(1, Math.min(Math.trunc(options.timeoutMs), SEARCH_TIMEOUT_MS))
+      : SEARCH_TIMEOUT_MS;
   const nowFn = options.now ?? (() => Date.now());
   const sleepFn = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   let nextAllowedAt = 0;
@@ -261,77 +279,102 @@ export function createGoogleSearch(
         circle: { center: { latitude: place.lat, longitude: place.lng }, radius: MAX_DISTANCE_M },
       },
     });
-    let response!: Response;
     for (let attempt = 0; ; attempt++) {
       if (attempt === 0) {
         await waitForSlot();
       }
-      response = await fetchImpl(SEARCH_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Goog-Api-Key': key,
-          'X-Goog-FieldMask': 'places.id,places.displayName,places.location',
-        },
-        body: requestBody,
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.status === 429) {
-        void response.body?.cancel().catch(() => undefined);
-        const retryDelayMs = retry429DelaysMs[attempt];
-        if (retryDelayMs !== undefined) {
-          await waitForSlot(retryDelayMs);
-          continue;
-        }
-        throw new GoogleStopError('Google answered 429: quota, key or permission');
-      }
-      break;
-    }
-    if (response.status === 401 || response.status === 403) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
-    }
-    // A deleted, expired or restricted key is answered with 400 (INVALID_ARGUMENT, reason API_KEY_INVALID or
-    // API_KEY_EXPIRED), not 401: stop at once too, so such a run cannot end as a green list of failures.
-    if (response.status === 400) {
-      const detail = await response.text().catch(() => {
-        void response.body?.cancel().catch(() => undefined);
-        return '';
-      });
-      if (/API_KEY_[A-Z_]+|API key (not valid|expired)/i.test(detail)) {
-        throw new GoogleStopError('Google answered 400: the API key is invalid or expired');
-      }
-      throw new Error('Google answered 400');
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new Error(`Google answered ${response.status}`);
-    }
-    const body = (await response.json()) as { places?: unknown };
-    const places = Array.isArray(body.places) ? body.places : [];
-    const out: SearchCandidate[] = [];
-    for (const raw of places) {
-      const p = raw as {
-        id?: unknown;
-        displayName?: { text?: unknown };
-        location?: { latitude?: unknown; longitude?: unknown };
-      };
-      if (
-        typeof p.id === 'string' &&
-        typeof p.displayName?.text === 'string' &&
-        typeof p.location?.latitude === 'number' &&
-        typeof p.location?.longitude === 'number'
-      ) {
-        out.push({
-          id: p.id,
-          name: p.displayName.text,
-          lat: p.location.latitude,
-          lng: p.location.longitude,
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let retryDelayMs: number | undefined;
+      try {
+        const response = await fetchImpl(SEARCH_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': key,
+            'X-Goog-FieldMask': 'places.id,places.displayName,places.location',
+          },
+          body: requestBody,
+          redirect: 'error',
+          signal: controller.signal,
         });
+        if (response.status === 429) {
+          releaseBoundedResponseBody(response);
+          retryDelayMs = retry429DelaysMs[attempt];
+          if (retryDelayMs === undefined) {
+            throw new GoogleStopError('Google answered 429: quota, key or permission');
+          }
+        } else if (response.status === 401 || response.status === 403) {
+          releaseBoundedResponseBody(response);
+          throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
+        } else if (response.status === 400) {
+          // A deleted, expired or restricted key is answered with 400 (INVALID_ARGUMENT, reason API_KEY_INVALID or
+          // API_KEY_EXPIRED), not 401: stop at once too, so such a run cannot end as a green list of failures.
+          let detail = '';
+          try {
+            detail = await readBoundedResponseText(response, {
+              maxBytes: MAX_GOOGLE_ERROR_BODY_BYTES,
+              signal: controller.signal,
+              truncateOnLimit: true,
+            });
+          } catch (err) {
+            if (isAbortError(err) || controller.signal.aborted) {
+              throw err;
+            }
+            detail = '';
+          }
+          if (/API_KEY_[A-Z_]+|API key (not valid|expired)/i.test(detail)) {
+            throw new GoogleStopError('Google answered 400: the API key is invalid or expired');
+          }
+          throw new Error('Google answered 400');
+        } else if (!response.ok) {
+          releaseBoundedResponseBody(response);
+          throw new Error(`Google answered ${response.status}`);
+        } else {
+          const body = await readBoundedJsonValue(response, {
+            maxBytes: MAX_GOOGLE_TEXT_SEARCH_BYTES,
+            signal: controller.signal,
+          });
+          const rawPlaces =
+            isPlainRecord(body) && Object.hasOwn(body, 'places') ? body.places : undefined;
+          const places = Array.isArray(rawPlaces) ? rawPlaces : [];
+          const out: SearchCandidate[] = [];
+          for (const raw of places) {
+            if (!isPlainRecord(raw)) continue;
+            const rawId = Object.hasOwn(raw, 'id') ? raw.id : undefined;
+            const displayName =
+              Object.hasOwn(raw, 'displayName') && isPlainRecord(raw.displayName)
+                ? raw.displayName
+                : null;
+            const location =
+              Object.hasOwn(raw, 'location') && isPlainRecord(raw.location) ? raw.location : null;
+            const nameText =
+              displayName && Object.hasOwn(displayName, 'text') ? displayName.text : undefined;
+            const latitude =
+              location && Object.hasOwn(location, 'latitude') ? location.latitude : undefined;
+            const longitude =
+              location && Object.hasOwn(location, 'longitude') ? location.longitude : undefined;
+            if (
+              typeof rawId === 'string' &&
+              typeof nameText === 'string' &&
+              typeof latitude === 'number' &&
+              typeof longitude === 'number'
+            ) {
+              out.push({
+                id: rawId,
+                name: nameText,
+                lat: latitude,
+                lng: longitude,
+              });
+            }
+          }
+          return out;
+        }
+      } finally {
+        clearTimeout(timer);
       }
+      await waitForSlot(retryDelayMs);
     }
-    return out;
   };
 }
 
