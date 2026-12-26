@@ -14,13 +14,31 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import {
+  appendItem,
+  forEachOwnArrayEntry,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  normalizeZero,
+  readSafeOwnProp,
+  safeIsArray,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
   formatRateAmount,
   resolveRewardsIntlLocale,
   type QuestFrequency,
+  type QuestStatus,
+  type RankPerkRow,
+  type RewardAccountSummary,
+  type RewardEpochSummary,
+  type RewardLedgerEntry,
   type RewardLedgerEntryType,
   type RewardQuestItem,
   type RewardRankTier,
   type RewardsHubSummary,
+  type SpendUtilityItem,
 } from '@/lib/rewards-hub-shared';
 import styles from './RewardsHub.module.css';
 
@@ -112,64 +130,786 @@ function ledgerTypePillClass(entryType: RewardLedgerEntryType): string {
   }
 }
 
-function isNonArrayObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const MAX_CONTENT_TYPE_LENGTH = 512;
+const JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const INVALID_JSON_READ = Symbol('invalid_json_read');
+
+const MAX_QUESTS = 64;
+const MAX_SCANNED_QUESTS = 128;
+const MAX_LEDGER_ENTRIES = 100;
+const MAX_SCANNED_LEDGER_ENTRIES = 200;
+const MAX_RANK_PERKS = 16;
+const MAX_SCANNED_RANK_PERKS = 32;
+const MAX_SPEND_UTILITIES = 32;
+const MAX_SCANNED_SPEND_UTILITIES = 64;
+const MAX_SHORT_STRING_LENGTH = 120;
+const MAX_DESCRIPTION_LENGTH = 240;
+
+const VALID_RANK_TIERS: ReadonlySet<RewardRankTier> = new Set<RewardRankTier>([
+  'bronze',
+  'silver',
+  'gold',
+  'platinum',
+  'diamond',
+]);
+
+const VALID_EPOCH_STATUSES: ReadonlySet<RewardEpochSummary['status']> = new Set(
+  ['open', 'settling', 'settled']
+);
+
+const VALID_QUEST_FREQUENCIES: ReadonlySet<QuestFrequency> =
+  new Set<QuestFrequency>(['daily', 'weekly', 'extension', 'milestone']);
+
+const VALID_QUEST_STATUSES: ReadonlySet<QuestStatus> = new Set<QuestStatus>([
+  'active',
+  'completed',
+  'claimed',
+]);
+
+const VALID_LEDGER_TYPES: ReadonlySet<RewardLedgerEntryType> =
+  new Set<RewardLedgerEntryType>([
+    'super_upvote',
+    'weekly_pool',
+    'bounty',
+    'spam_bounty',
+    'quest',
+    'spend',
+    'other',
+  ]);
+
+const VALID_SPEND_UTILITY_IDS: ReadonlySet<SpendUtilityItem['id']> = new Set<
+  SpendUtilityItem['id']
+>([
+  'ai_link_check',
+  'price_watch_30d',
+  'export_csv_pdf',
+  'super_upvote',
+  'dos_ai_credit',
+]);
+
+function noop(): void {}
+
+type StrictOwnPropResult =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function readStrictOwnProp(
+  obj: Record<string, unknown>,
+  key: string
+): StrictOwnPropResult {
+  if (!isPlainRecord(obj)) {
+    return { ok: false };
+  }
+  try {
+    if (!Object.hasOwn(obj, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: obj[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function readFiniteNumber(
+  obj: Record<string, unknown>,
+  key: string,
+  options?: { readonly min?: number }
+): number | null {
+  const value = readSafeOwnProp(obj, key);
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  const normalized = normalizeZero(value);
+  if (options?.min !== undefined && normalized < options.min) {
+    return null;
+  }
+  return normalized;
+}
+
+function readNonEmptyString(
+  obj: Record<string, unknown>,
+  key: string,
+  maxLen = MAX_SHORT_STRING_LENGTH
+): string | null {
+  const value = readSafeOwnProp(obj, key);
+  const cleaned = sanitizeInlineText(value, maxLen, true);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function readSafeArrayLength(raw: unknown): number | null {
+  if (!safeIsArray(raw)) {
+    return null;
+  }
+  try {
+    const len = raw.length;
+    if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+      return null;
+    }
+    return len;
+  } catch {
+    return null;
+  }
+}
+
+export function isRewardsHubJsonContentType(
+  response: Pick<Response, 'headers'> | null | undefined
+): boolean {
+  let raw: string | null | undefined;
+  try {
+    raw = response?.headers?.get?.('content-type');
+  } catch {
+    return false;
+  }
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+export interface ParseRewardsHubSummaryResponseOptions {
+  readonly signal?: AbortSignal;
+  readonly isAborted?: () => boolean;
+}
+
+function checkAborted(
+  signal: AbortSignal | undefined,
+  isAborted: (() => boolean) | undefined
+): boolean {
+  try {
+    if (signal?.aborted) return true;
+    if (isAborted?.()) return true;
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+async function readJsonPayloadOrCancel(
+  res: Response,
+  signal: AbortSignal | undefined,
+  shouldAbort: () => boolean
+): Promise<unknown> {
+  if (shouldAbort()) {
+    cancelUnreadResponseBody(res);
+    return ABORTED_JSON_READ;
+  }
+  let jsonFn: unknown;
+  try {
+    jsonFn = res.json;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return INVALID_JSON_READ;
+  }
+  if (typeof jsonFn !== 'function') {
+    cancelUnreadResponseBody(res);
+    return INVALID_JSON_READ;
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (signal.aborted) {
+          cancelUnreadResponseBody(res);
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          cancelUnreadResponseBody(res);
+          resolve(ABORTED_JSON_READ);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+
+  try {
+    const jsonPromise = Promise.resolve().then(() =>
+      (jsonFn as (this: Response) => Promise<unknown>).call(res)
+    );
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+      return await Promise.race([jsonPromise, abortPromise]);
+    }
+    return await jsonPromise;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return shouldAbort() ? ABORTED_JSON_READ : INVALID_JSON_READ;
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  }
+}
+
+/**
+ * Validates and parses a `/api/v1/rate/rewards/summary` fetch response.
+ * Rejects non-2xx, 204/205, non-JSON Content-Type, aborted reads, and
+ * non-plain or non-ok envelopes while cancelling unread response bodies on
+ * every rejected or aborted path.
+ */
+export async function parseRewardsHubSummaryResponse(
+  res: Response | null | undefined,
+  options?: ParseRewardsHubSummaryResponseOptions
+): Promise<Record<string, unknown> | null> {
+  const signal = options?.signal;
+  const shouldAbort = () => checkAborted(signal, options?.isAborted);
+
+  if (!res) {
+    return null;
+  }
+
+  if (shouldAbort()) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let isOk = false;
+  let statusCode = 0;
+  try {
+    isOk = Boolean(res.ok);
+    statusCode = typeof res.status === 'number' ? res.status : 0;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  if (
+    !isOk ||
+    !Number.isInteger(statusCode) ||
+    statusCode < 200 ||
+    statusCode >= 300 ||
+    statusCode === 204 ||
+    statusCode === 205 ||
+    !isRewardsHubJsonContentType(res)
+  ) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  const data = await readJsonPayloadOrCancel(res, signal, shouldAbort);
+  if (
+    data === ABORTED_JSON_READ ||
+    data === INVALID_JSON_READ ||
+    shouldAbort()
+  ) {
+    return null;
+  }
+
+  if (!isPlainRecord(data) || readSafeOwnProp(data, 'ok') !== true) {
+    return null;
+  }
+
+  return data;
+}
+
+export interface FetchRewardsHubSummaryUpdateParams {
+  readonly signal?: AbortSignal;
+  readonly isActive: () => boolean;
+  readonly onSummary: (next: Record<string, unknown>) => void;
+  readonly fetchImpl?: typeof fetch;
+}
+
+/**
+ * Fetches `/api/v1/rate/rewards/summary` with `cache: 'no-store'`, cancels
+ * unread bodies on abort/unmount/rejection, and delivers validated envelopes
+ * only while the caller remains mounted and un-aborted.
+ */
+export async function fetchRewardsHubSummaryUpdate(
+  params: FetchRewardsHubSummaryUpdateParams
+): Promise<boolean> {
+  const isStillActive = (): boolean => {
+    try {
+      if (params.signal?.aborted) return false;
+      return Boolean(params.isActive());
+    } catch {
+      return false;
+    }
+  };
+
+  if (!isStillActive()) {
+    return false;
+  }
+
+  const fetchFn = params.fetchImpl ?? fetch;
+  let res: Response;
+  try {
+    res = await fetchFn('/api/v1/rate/rewards/summary', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: params.signal,
+    });
+  } catch {
+    return false;
+  }
+
+  if (!isStillActive()) {
+    cancelUnreadResponseBody(res);
+    return false;
+  }
+
+  const parsed = await parseRewardsHubSummaryResponse(res, {
+    signal: params.signal,
+    isAborted: () => !isStillActive(),
+  });
+
+  if (!parsed || !isStillActive()) {
+    return false;
+  }
+
+  params.onSummary(parsed);
+  return true;
+}
+
+function sanitizeAccount(raw: unknown): RewardAccountSummary | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const rawRankTier = readSafeOwnProp(raw, 'rankTier');
+  if (
+    typeof rawRankTier !== 'string' ||
+    !VALID_RANK_TIERS.has(rawRankTier as RewardRankTier)
+  ) {
+    return null;
+  }
+  const level = readFiniteNumber(raw, 'level', { min: 0 });
+  const trustXp = readFiniteNumber(raw, 'trustXp', { min: 0 });
+  const nextLevelXp = readFiniteNumber(raw, 'nextLevelXp', { min: 0 });
+  const energyCurrent = readFiniteNumber(raw, 'energyCurrent', { min: 0 });
+  const energyMax = readFiniteNumber(raw, 'energyMax', { min: 0 });
+  const rateAvailable = readFiniteNumber(raw, 'rateAvailable', { min: 0 });
+  const rateLocked = readFiniteNumber(raw, 'rateLocked', { min: 0 });
+  const rateTotal = readFiniteNumber(raw, 'rateTotal', { min: 0 });
+  if (
+    level === null ||
+    trustXp === null ||
+    nextLevelXp === null ||
+    energyCurrent === null ||
+    energyMax === null ||
+    rateAvailable === null ||
+    rateLocked === null ||
+    rateTotal === null
+  ) {
+    return null;
+  }
+
+  const resetProp = readStrictOwnProp(raw, 'energyResetsAtUtc');
+  if (!resetProp.ok) {
+    return null;
+  }
+  let energyResetsAtUtc = '00:00';
+  if (resetProp.present) {
+    const cleaned = sanitizeInlineText(resetProp.value, 32, true);
+    if (!cleaned) {
+      return null;
+    }
+    energyResetsAtUtc = cleaned;
+  }
+
+  return {
+    rankTier: rawRankTier as RewardRankTier,
+    level,
+    trustXp,
+    nextLevelXp,
+    energyCurrent,
+    energyMax,
+    energyResetsAtUtc,
+    rateAvailable,
+    rateLocked,
+    rateTotal,
+  };
+}
+
+function sanitizeEpoch(raw: unknown): RewardEpochSummary | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const epochNumber = readFiniteNumber(raw, 'epochNumber', { min: 0 });
+  const poolRate = readFiniteNumber(raw, 'poolRate', { min: 0 });
+  if (epochNumber === null || poolRate === null) {
+    return null;
+  }
+
+  const statusProp = readStrictOwnProp(raw, 'status');
+  if (!statusProp.ok) {
+    return null;
+  }
+  let status: RewardEpochSummary['status'] = 'open';
+  if (statusProp.present) {
+    if (
+      typeof statusProp.value !== 'string' ||
+      !VALID_EPOCH_STATUSES.has(
+        statusProp.value as RewardEpochSummary['status']
+      )
+    ) {
+      return null;
+    }
+    status = statusProp.value as RewardEpochSummary['status'];
+  }
+
+  const startsAtProp = readStrictOwnProp(raw, 'startsAt');
+  const endsAtProp = readStrictOwnProp(raw, 'endsAt');
+  const fixedCapProp = readStrictOwnProp(raw, 'fixedCap');
+  if (!startsAtProp.ok || !endsAtProp.ok || !fixedCapProp.ok) {
+    return null;
+  }
+
+  let startsAt: string | null = null;
+  if (startsAtProp.present && startsAtProp.value !== null) {
+    if (typeof startsAtProp.value !== 'string') {
+      return null;
+    }
+    startsAt = sanitizeInlineText(startsAtProp.value, 64, true) || null;
+  }
+
+  let endsAt: string | null = null;
+  if (endsAtProp.present && endsAtProp.value !== null) {
+    if (typeof endsAtProp.value !== 'string') {
+      return null;
+    }
+    endsAt = sanitizeInlineText(endsAtProp.value, 64, true) || null;
+  }
+
+  let fixedCap = true;
+  if (fixedCapProp.present) {
+    if (typeof fixedCapProp.value !== 'boolean') {
+      return null;
+    }
+    fixedCap = fixedCapProp.value;
+  }
+
+  return {
+    epochNumber,
+    poolRate,
+    status,
+    startsAt,
+    endsAt,
+    fixedCap,
+  };
+}
+
+function sanitizeQuests(raw: unknown): readonly RewardQuestItem[] | null {
+  const len = readSafeArrayLength(raw);
+  if (len === null) {
+    return null;
+  }
+  if (len === 0) {
+    return [];
+  }
+  const out: RewardQuestItem[] = [];
+  const seenIds = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SCANNED_QUESTS, (entry) => {
+    if (out.length >= MAX_QUESTS) {
+      return false;
+    }
+    if (!isPlainRecord(entry)) {
+      return;
+    }
+    const id = readNonEmptyString(entry, 'id', MAX_SHORT_STRING_LENGTH);
+    const code = readNonEmptyString(entry, 'code', MAX_SHORT_STRING_LENGTH);
+    const title = readNonEmptyString(entry, 'title', MAX_DESCRIPTION_LENGTH);
+    const rawFrequency = readSafeOwnProp(entry, 'frequency');
+    const rawStatus = readSafeOwnProp(entry, 'status');
+    const progress = readFiniteNumber(entry, 'progress', { min: 0 });
+    const target = readFiniteNumber(entry, 'target', { min: 0 });
+    const xpReward = readFiniteNumber(entry, 'xpReward', { min: 0 });
+    const rateReward = readFiniteNumber(entry, 'rateReward', { min: 0 });
+    if (
+      !id ||
+      seenIds.has(id) ||
+      !code ||
+      !title ||
+      typeof rawFrequency !== 'string' ||
+      !VALID_QUEST_FREQUENCIES.has(rawFrequency as QuestFrequency) ||
+      typeof rawStatus !== 'string' ||
+      !VALID_QUEST_STATUSES.has(rawStatus as QuestStatus) ||
+      progress === null ||
+      target === null ||
+      xpReward === null ||
+      rateReward === null
+    ) {
+      return;
+    }
+    seenIds.add(id);
+    appendItem(out, {
+      id,
+      code,
+      frequency: rawFrequency as QuestFrequency,
+      title,
+      progress,
+      target,
+      xpReward,
+      rateReward,
+      status: rawStatus as QuestStatus,
+    });
+  });
+  return out.length > 0 ? out : null;
+}
+
+function sanitizeLedger(raw: unknown): readonly RewardLedgerEntry[] | null {
+  const len = readSafeArrayLength(raw);
+  if (len === null) {
+    return null;
+  }
+  if (len === 0) {
+    return [];
+  }
+  const out: RewardLedgerEntry[] = [];
+  const seenIds = new Set<string>();
+  forEachOwnArrayEntry(raw, MAX_SCANNED_LEDGER_ENTRIES, (entry) => {
+    if (out.length >= MAX_LEDGER_ENTRIES) {
+      return false;
+    }
+    if (!isPlainRecord(entry)) {
+      return;
+    }
+    const id = readNonEmptyString(entry, 'id', MAX_SHORT_STRING_LENGTH);
+    const createdAt = readNonEmptyString(entry, 'createdAt', 64);
+    const description = readNonEmptyString(
+      entry,
+      'description',
+      MAX_DESCRIPTION_LENGTH
+    );
+    const rawEntryType = readSafeOwnProp(entry, 'entryType');
+    const deltaRate = readFiniteNumber(entry, 'deltaRate');
+    const balanceAfterProp = readStrictOwnProp(entry, 'balanceAfter');
+    if (
+      !id ||
+      seenIds.has(id) ||
+      !createdAt ||
+      !description ||
+      typeof rawEntryType !== 'string' ||
+      !VALID_LEDGER_TYPES.has(rawEntryType as RewardLedgerEntryType) ||
+      deltaRate === null ||
+      !balanceAfterProp.ok
+    ) {
+      return;
+    }
+    let balanceAfter: number | null = null;
+    if (balanceAfterProp.present && balanceAfterProp.value !== null) {
+      if (
+        typeof balanceAfterProp.value !== 'number' ||
+        !Number.isFinite(balanceAfterProp.value)
+      ) {
+        return;
+      }
+      balanceAfter = normalizeZero(balanceAfterProp.value);
+    }
+    seenIds.add(id);
+    appendItem(out, {
+      id,
+      createdAt,
+      description,
+      entryType: rawEntryType as RewardLedgerEntryType,
+      deltaRate,
+      balanceAfter,
+    });
+  });
+  return out.length > 0 ? out : null;
+}
+
+function sanitizeRankPerks(raw: unknown): readonly RankPerkRow[] | null {
+  const len = readSafeArrayLength(raw);
+  if (len === null || len === 0) {
+    return null;
+  }
+  const out: RankPerkRow[] = [];
+  const seenTiers = new Set<RewardRankTier>();
+  forEachOwnArrayEntry(raw, MAX_SCANNED_RANK_PERKS, (entry) => {
+    if (out.length >= MAX_RANK_PERKS) {
+      return false;
+    }
+    if (!isPlainRecord(entry)) {
+      return;
+    }
+    const rawTier = readSafeOwnProp(entry, 'tier');
+    const minLevel = readFiniteNumber(entry, 'minLevel', { min: 0 });
+    const minXp = readFiniteNumber(entry, 'minXp', { min: 0 });
+    const dailyEnergy = readFiniteNumber(entry, 'dailyEnergy', { min: 0 });
+    const standardWeight = readFiniteNumber(entry, 'standardWeight', {
+      min: 0,
+    });
+    const verifiedWeight = readFiniteNumber(entry, 'verifiedWeight', {
+      min: 0,
+    });
+    if (
+      typeof rawTier !== 'string' ||
+      !VALID_RANK_TIERS.has(rawTier as RewardRankTier) ||
+      seenTiers.has(rawTier as RewardRankTier) ||
+      minLevel === null ||
+      minXp === null ||
+      dailyEnergy === null ||
+      standardWeight === null ||
+      verifiedWeight === null
+    ) {
+      return;
+    }
+    const tier = rawTier as RewardRankTier;
+    seenTiers.add(tier);
+    appendItem(out, {
+      tier,
+      minLevel,
+      minXp,
+      dailyEnergy,
+      standardWeight,
+      verifiedWeight,
+    });
+  });
+  return out.length > 0 ? out : null;
+}
+
+function sanitizeSpendUtilities(
+  raw: unknown
+): readonly SpendUtilityItem[] | null {
+  const len = readSafeArrayLength(raw);
+  if (len === null || len === 0) {
+    return null;
+  }
+  const out: SpendUtilityItem[] = [];
+  const seenIds = new Set<SpendUtilityItem['id']>();
+  forEachOwnArrayEntry(raw, MAX_SCANNED_SPEND_UTILITIES, (entry) => {
+    if (out.length >= MAX_SPEND_UTILITIES) {
+      return false;
+    }
+    if (!isPlainRecord(entry)) {
+      return;
+    }
+    const rawId = readSafeOwnProp(entry, 'id');
+    const costRate = readFiniteNumber(entry, 'costRate', { min: 0 });
+    if (
+      typeof rawId !== 'string' ||
+      !VALID_SPEND_UTILITY_IDS.has(rawId as SpendUtilityItem['id']) ||
+      seenIds.has(rawId as SpendUtilityItem['id']) ||
+      costRate === null
+    ) {
+      return;
+    }
+    const id = rawId as SpendUtilityItem['id'];
+    seenIds.add(id);
+    appendItem(out, { id, costRate });
+  });
+  return out.length > 0 ? out : null;
 }
 
 export function mergeRewardsHubSummaryUpdate(
   prev: RewardsHubSummary,
-  next: RewardsHubSummary
+  next: unknown
 ): RewardsHubSummary {
-  const isDegraded =
-    next.degraded === true ||
-    next.epochDegraded === true ||
-    next.questsDegraded === true;
-  const safeAccount = isNonArrayObject(next.account)
-    ? next.account
-    : next.account === null && !isDegraded
-      ? null
-      : prev.account;
-  const safeEpoch = isNonArrayObject(next.epoch) ? next.epoch : prev.epoch;
-  const safeQuests = Array.isArray(next.quests) ? next.quests : prev.quests;
-  const safeLedger = Array.isArray(next.ledger) ? next.ledger : prev.ledger;
-  const safeRankPerks = Array.isArray(next.rankPerks)
-    ? next.rankPerks
-    : prev.rankPerks;
-  const safeSpendUtilities = Array.isArray(next.spendUtilities)
-    ? next.spendUtilities
-    : prev.spendUtilities;
-
-  if (!isDegraded) {
-    return {
-      ...next,
-      liveSchema: Boolean(next.liveSchema),
-      authenticated: Boolean(next.authenticated),
-      account: safeAccount,
-      epoch: safeEpoch,
-      quests: safeQuests,
-      ledger: safeLedger,
-      rankPerks: safeRankPerks,
-      spendUtilities: safeSpendUtilities,
-    };
-  }
-  if (!next.authenticated) {
+  if (!isPlainRecord(next) || readSafeOwnProp(next, 'ok') !== true) {
     return prev;
   }
+
+  const degradedProp = readStrictOwnProp(next, 'degraded');
+  const epochDegradedProp = readStrictOwnProp(next, 'epochDegraded');
+  const questsDegradedProp = readStrictOwnProp(next, 'questsDegraded');
+  const liveSchemaProp = readStrictOwnProp(next, 'liveSchema');
+  const authenticatedProp = readStrictOwnProp(next, 'authenticated');
+  const accountProp = readStrictOwnProp(next, 'account');
+  const epochProp = readStrictOwnProp(next, 'epoch');
+  const questsProp = readStrictOwnProp(next, 'quests');
+  const ledgerProp = readStrictOwnProp(next, 'ledger');
+  const rankPerksProp = readStrictOwnProp(next, 'rankPerks');
+  const spendUtilitiesProp = readStrictOwnProp(next, 'spendUtilities');
+
+  if (
+    !degradedProp.ok ||
+    !epochDegradedProp.ok ||
+    !questsDegradedProp.ok ||
+    !liveSchemaProp.ok ||
+    !authenticatedProp.ok
+  ) {
+    return prev;
+  }
+
+  const isDegraded =
+    degradedProp.value === true ||
+    epochDegradedProp.value === true ||
+    questsDegradedProp.value === true;
+
+  const parsedAccount = accountProp.ok
+    ? sanitizeAccount(accountProp.value)
+    : null;
+  const parsedEpoch = epochProp.ok ? sanitizeEpoch(epochProp.value) : null;
+  const parsedQuests = questsProp.ok ? sanitizeQuests(questsProp.value) : null;
+  const parsedLedger = ledgerProp.ok ? sanitizeLedger(ledgerProp.value) : null;
+  const parsedRankPerks = rankPerksProp.ok
+    ? sanitizeRankPerks(rankPerksProp.value)
+    : null;
+  const parsedSpendUtilities = spendUtilitiesProp.ok
+    ? sanitizeSpendUtilities(spendUtilitiesProp.value)
+    : null;
+
+  if (!isDegraded) {
+    const safeAuthenticated =
+      typeof authenticatedProp.value === 'boolean'
+        ? authenticatedProp.value
+        : prev.authenticated;
+    const safeLiveSchema =
+      typeof liveSchemaProp.value === 'boolean'
+        ? liveSchemaProp.value
+        : prev.liveSchema;
+    const safeAccount = parsedAccount
+      ? parsedAccount
+      : accountProp.ok && accountProp.present && accountProp.value === null
+        ? null
+        : prev.account;
+
+    return {
+      ok: true,
+      liveSchema: safeLiveSchema,
+      ...(typeof degradedProp.value === 'boolean'
+        ? { degraded: degradedProp.value }
+        : {}),
+      ...(typeof epochDegradedProp.value === 'boolean'
+        ? { epochDegraded: epochDegradedProp.value }
+        : {}),
+      ...(typeof questsDegradedProp.value === 'boolean'
+        ? { questsDegraded: questsDegradedProp.value }
+        : {}),
+      authenticated: safeAuthenticated,
+      account: safeAccount,
+      epoch: parsedEpoch ?? prev.epoch,
+      quests: parsedQuests ?? prev.quests,
+      ledger: parsedLedger ?? prev.ledger,
+      rankPerks: parsedRankPerks ?? prev.rankPerks,
+      spendUtilities: parsedSpendUtilities ?? prev.spendUtilities,
+    };
+  }
+
+  if (authenticatedProp.value !== true) {
+    return prev;
+  }
+
   const hasUsableEpoch =
-    next.epochDegraded === false && isNonArrayObject(next.epoch);
+    epochDegradedProp.value === false && parsedEpoch !== null;
   const hasUsableQuests =
-    next.questsDegraded === false &&
-    Array.isArray(next.quests) &&
-    next.quests.length > 0;
-  const hasUsableLedger = Array.isArray(next.ledger) && next.ledger.length > 0;
+    questsDegradedProp.value === false &&
+    parsedQuests !== null &&
+    parsedQuests.length > 0;
+  const hasUsableLedger = parsedLedger !== null && parsedLedger.length > 0;
+
   return {
     ...prev,
-    liveSchema: prev.liveSchema || Boolean(next.liveSchema),
+    liveSchema: prev.liveSchema || liveSchemaProp.value === true,
     authenticated: true,
-    account: isNonArrayObject(next.account) ? next.account : prev.account,
-    epoch: hasUsableEpoch ? next.epoch : prev.epoch,
-    quests: hasUsableQuests ? next.quests : prev.quests,
-    ledger: hasUsableLedger ? next.ledger : prev.ledger,
+    account: parsedAccount ?? prev.account,
+    epoch: hasUsableEpoch ? parsedEpoch : prev.epoch,
+    quests: hasUsableQuests ? parsedQuests : prev.quests,
+    ledger: hasUsableLedger ? parsedLedger : prev.ledger,
   };
 }
 
@@ -199,35 +939,32 @@ export default function RewardsHubClient({
   const breadcrumbAriaLabel = BREADCRUMB_ARIA_BY_LOCALE[resolvedLang];
 
   useEffect(() => {
+    let mounted = true;
     const controller = new AbortController();
-    fetch('/api/v1/rate/rewards/summary', {
-      method: 'GET',
-      credentials: 'same-origin',
-      redirect: 'error',
+    const isActive = () => mounted && !controller.signal.aborted;
+
+    void fetchRewardsHubSummaryUpdate({
       signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: unknown) => {
-        if (
-          data &&
-          typeof data === 'object' &&
-          (data as { ok?: unknown }).ok === true
-        ) {
-          const next = data as RewardsHubSummary;
-          setSummary((prev) => mergeRewardsHubSummaryUpdate(prev, next));
-        }
-      })
-      .catch(() => {
-        // Keep initial SSR summary on network or abort errors.
-      });
-    return () => controller.abort();
+      isActive,
+      onSummary: (next) => {
+        if (!isActive()) return;
+        setSummary((prev) => mergeRewardsHubSummaryUpdate(prev, next));
+      },
+    });
+
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
   }, []);
 
   const account = summary.account;
   const activeTier: RewardRankTier | null = account ? account.rankTier : null;
 
   const renderQuestTitle = (quest: RewardQuestItem): string => {
-    const i18nKey = QUEST_CODE_I18N_KEY[quest.code];
+    const i18nKey = Object.hasOwn(QUEST_CODE_I18N_KEY, quest.code)
+      ? QUEST_CODE_I18N_KEY[quest.code]
+      : undefined;
     if (i18nKey) {
       return t(`quests.items.${i18nKey}` as never);
     }

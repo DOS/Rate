@@ -1041,6 +1041,8 @@ async function testOnboardingGuards(): Promise<void> {
     assert.equal(LONE_SURROGATE_RE.test(statusEl.textContent), false);
     assert.equal(CONTROL_CHAR_RE.test(statusEl.textContent), false);
   } finally {
+    const { setUiLocale } = await import('./i18n.js');
+    setUiLocale(null);
     for (const [k, desc] of saved) {
       if (desc) Object.defineProperty(g, k, desc);
       else delete g[k];

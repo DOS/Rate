@@ -9662,6 +9662,8 @@ async function runTests() {
         '  ✅ [Variant switch/checkbox exclusion, onboarding hydration, pill stale/VND & quick-query bare URLs (#1734)] Verified'
       );
     } finally {
+      const { setUiLocale: resetUiLocale1734 } = await import('./i18n.js');
+      resetUiLocale1734(null);
       for (const [key, desc] of saved) {
         if (desc) Object.defineProperty(g, key, desc);
         else delete g[key];
@@ -9940,6 +9942,8 @@ async function runTests() {
       await flushContent();
       assert.ok(pillHost, 'pill renders after prerender activation');
     } finally {
+      const { setUiLocale: resetUiLocale1734 } = await import('./i18n.js');
+      resetUiLocale1734(null);
       for (const [key, desc] of saved) {
         if (desc) Object.defineProperty(g, key, desc);
         else delete g[key];
@@ -12211,6 +12215,8 @@ async function runTests() {
         },
       };
 
+      const { setUiLocale: resetUiLocaleBefore1839 } = await import('./i18n.js');
+      resetUiLocaleBefore1839(null);
       for (const loc of ['vi', 'en'] as const) {
         g.chrome = { i18n: makeI18n(loc) };
         const varHtml = renderVariantPickerHtml(variantLookup);
@@ -12392,6 +12398,8 @@ async function runTests() {
         assert.ok(shadowHtml1839.includes('(-1.500.000 ₫)'));
 
         activeLocale1839 = 'en';
+        const { saveUiLocale: saveUiLocale1839 } = await import('./i18n.js');
+        await saveUiLocale1839('en');
         h1Title1839 = 'iPhone 16 Pro 512GB';
         mutCb1839!();
         while (timers1839.length) timers1839.shift()!();
@@ -12674,9 +12682,11 @@ async function runTests() {
 
         // Switch across vi and en: dot-grouped VND in vi, comma-grouped in en,
         // scores take the locale's decimal sign (comma in vi, dot in en; DOS/Rate#2425).
+        const { setUiLocale: setUiLocale1839Panel } = await import('./i18n.js');
         for (const loc of ['vi', 'en'] as const) {
           const dec = (n: string) => (loc === 'vi' ? n.replace('.', ',') : n);
           activePanelLocale = loc;
+          setUiLocale1839Panel(loc);
           storageListeners1839.at(-1)!(
             { lookup_tab_latest: { newValue: loc } },
             'session'
@@ -12701,6 +12711,8 @@ async function runTests() {
         '  ✅ [Locale VND grouping & decimal formatting across pill and sidepanel (#1839)] Verified'
       );
     } finally {
+      const { setUiLocale: resetUiLocale1839 } = await import('./i18n.js');
+      resetUiLocale1839(null);
       for (const [key, desc] of savedGlobals1839) {
         if (desc) Object.defineProperty(g, key, desc);
         else delete g[key];
@@ -15503,6 +15515,8 @@ async function runTests() {
         },
       } as const;
 
+      const { setUiLocale: resetUiLocale1897 } = await import('./i18n.js');
+      resetUiLocale1897(null);
       for (const loc of ['vi', 'en'] as const) {
         g.chrome = { i18n: make1897I18n(loc) };
         const copy = expectedByLocale[loc];
@@ -16639,6 +16653,7 @@ async function runTests() {
               apiBaseUrl: DEFAULT_API_BASE_URL,
               crowdContributeOptIn: false,
               crowdConsentVersion: 0,
+              uiLocale: 'en',
             }),
           },
           onChanged: {
@@ -16803,7 +16818,9 @@ async function runTests() {
       assert.equal(root2092.innerHTML.includes('88/100'), false);
 
       // Verify Vietnamese locale rendering for non-smartphones category & 5-star scores
+      const { setUiLocale: setUiLocale2092 } = await import('./i18n.js');
       activeLocale2092 = 'vi';
+      setUiLocale2092('vi');
       spStorageListeners2092.at(-1)!(
         { lookup_tab_latest: { newValue: 'refresh-vi' } },
         'session'
@@ -16821,6 +16838,7 @@ async function runTests() {
 
       // Also verify suppression on `chains` and `banks` organization entities
       activeLocale2092 = 'en';
+      setUiLocale2092('en');
       activeLookup2092 = {
         ...activeLookup2092,
         categorySlug: 'chains',
@@ -17351,6 +17369,7 @@ async function runTests() {
         crowdContributeOptIn: false,
         crowdConsentVersion: 0,
         checkoutGuardEnabled: true,
+        uiLocale: 'en',
         [PINNED_ALERTS_STORAGE_KEY]: [
           {
             slug: 'iphone-16-pro-256gb',
@@ -18146,6 +18165,7 @@ async function runTests() {
                 apiBaseUrl: DEFAULT_API_BASE_URL,
                 crowdContributeOptIn: false,
                 crowdConsentVersion: 0,
+                uiLocale: 'en',
               }),
             },
             onChanged: {
@@ -21326,6 +21346,8 @@ async function runTests() {
       assert.equal(contentTextHtml(null as unknown as string), '');
       assert.equal(contentTextHtml(Symbol('x') as unknown as string), '');
 
+      const { setUiLocale: resetUiLocale21341 } = await import('./i18n.js');
+      resetUiLocale21341(null);
       g.chrome = {
         i18n: {
           getMessage: (k: string) =>
@@ -22015,6 +22037,8 @@ async function runTests() {
       );
       assert.equal(csHostMounted3228, false);
     } finally {
+      const { setUiLocale: resetUiLocale3228 } = await import('./i18n.js');
+      resetUiLocale3228(null);
       for (const k of pollutedKeys3228) {
         delete objProto3228[k];
       }
@@ -23594,6 +23618,8 @@ async function runTests() {
         },
       };
 
+      const { setUiLocale: resetUiLocale3830 } = await import('./i18n.js');
+      resetUiLocale3830(null);
       for (const loc of ['vi', 'en'] as const) {
         g3830.chrome = { i18n: makeI18n3830(loc) };
         const exp = expectedByLocale[loc];
@@ -26291,7 +26317,7 @@ async function runTests() {
     assert.equal(singleSkuMatchedSignal.skuId, 'ssr-sku-512');
     assert.equal(singleSkuMatchedSignal.extractorSource, 'dom');
 
-    // 8. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
+    // 8. Version parity 2.1.1 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
     ) as { version: string };
@@ -26302,12 +26328,231 @@ async function runTests() {
       path.resolve(__dirname, '../CHROMEWEBSTORE.md'),
       'utf8'
     );
-    assert.equal(manifestV21.version, '2.1.0');
-    assert.equal(pkgV21.version, '2.1.0');
-    assert.ok(cwsV21.includes('**Current Version:** 2.1.0'));
+    assert.equal(manifestV21.version, '2.1.1');
+    assert.equal(pkgV21.version, '2.1.1');
+    assert.ok(cwsV21.includes('**Current Version:** 2.1.1'));
+
+    // 9. DOS/Rate#5184: Default Vietnamese override, VI/EN switcher & 4-step onboarding HTML structure
+    const {
+      getUiLocale,
+      hydrateUiLocale,
+      parseUiLocale,
+      saveUiLocale,
+      setUiLocale,
+      t: tOverride,
+      UI_LOCALE_STORAGE_KEY,
+    } = await import('./i18n.js');
+    const savedChromeDesc = Object.getOwnPropertyDescriptor(
+      globalThis as Record<string, unknown>,
+      'chrome'
+    );
+    try {
+      const storageState: Record<string, unknown> = {};
+      (globalThis as Record<string, unknown>).chrome = {
+        i18n: {
+          getMessage: () => 'ENGLISH_BROWSER_OVERRIDE',
+        },
+        storage: {
+          local: {
+            get: async (keys: string[]) => {
+              const out: Record<string, unknown> = {};
+              for (const k of keys) {
+                if (Object.prototype.hasOwnProperty.call(storageState, k)) {
+                  out[k] = storageState[k];
+                }
+              }
+              return out;
+            },
+            set: async (items: Record<string, unknown>) => {
+              Object.assign(storageState, items);
+            },
+          },
+        },
+      };
+      assert.equal(parseUiLocale('vi'), 'vi');
+      assert.equal(parseUiLocale('en'), 'en');
+      assert.equal(parseUiLocale('fr'), null);
+      assert.equal(parseUiLocale(null), null);
+
+      const defaultLocale = await hydrateUiLocale('vi');
+      assert.equal(defaultLocale, 'vi');
+      assert.equal(getUiLocale(), 'vi');
+      assert.equal(tOverride('langCode'), 'vi');
+      assert.equal(
+        tOverride('onboardingTitle'),
+        'Chào mừng đến với Rate',
+        'vi override must win over English chrome.i18n.getMessage'
+      );
+
+      await saveUiLocale('en');
+      assert.equal(storageState[UI_LOCALE_STORAGE_KEY], 'en');
+      assert.equal(tOverride('langCode'), 'en');
+      assert.equal(tOverride('onboardingTitle'), 'Welcome to Rate');
+
+      setUiLocale(null);
+      assert.equal(tOverride('onboardingTitle'), 'ENGLISH_BROWSER_OVERRIDE');
+    } finally {
+      setUiLocale(null);
+      if (savedChromeDesc) {
+        Object.defineProperty(globalThis, 'chrome', savedChromeDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).chrome;
+      }
+    }
+
+    const onboardingV211Html = fs.readFileSync(
+      path.resolve(__dirname, 'onboarding/onboarding.html'),
+      'utf8'
+    );
+    for (const step of [1, 2, 3, 4]) {
+      assert.ok(
+        onboardingV211Html.includes(`data-step="${step}"`),
+        `onboarding.html must contain step ${step}`
+      );
+      assert.ok(
+        onboardingV211Html.includes(`data-step-dot="${step}"`),
+        `onboarding.html must contain step dot ${step}`
+      );
+    }
+    assert.ok(onboardingV211Html.includes('id="btn-lang-vi"'));
+    assert.ok(onboardingV211Html.includes('id="btn-lang-en"'));
+    assert.ok(onboardingV211Html.includes('data-i18n="onboardingStep2Badge"'));
+    assert.ok(onboardingV211Html.includes('data-i18n="onboardingStep3Badge"'));
+    assert.ok(onboardingV211Html.includes('data-i18n="onboardingStep4Badge"'));
+    assert.ok(
+      onboardingV211Html.includes('data-i18n-aria-label="onboardingStepsAria"')
+    );
+    assert.ok(
+      !onboardingV211Html.includes('role="tablist"'),
+      'step dots nav must not misuse role="tablist"'
+    );
+    assert.match(
+      onboardingV211Html,
+      /<details[\s\S]*?data-i18n="onboardingOptInBody"[\s\S]*?<\/details>/
+    );
+    assert.equal(onboardingV211Html.includes('v2.1.1'), true);
+
+    // Behavioral check: onboarding step nav + error status survives VI/EN switch
+    const savedOnbDesc = ['chrome', 'document'].map(
+      (k) =>
+        [
+          k,
+          Object.getOwnPropertyDescriptor(
+            globalThis as Record<string, unknown>,
+            k
+          ),
+        ] as const
+    );
+    try {
+      const panels = [1, 2, 3, 4].map((n) => ({
+        hidden: n !== 1,
+        getAttribute: (a: string) => (a === 'data-step' ? String(n) : null),
+      }));
+      const dots = [1, 2, 3, 4].map((n) => ({
+        attrs: new Map<string, string>(
+          n === 1 ? [['aria-current', 'step']] : []
+        ),
+        classes: new Set<string>(n === 1 ? ['active'] : []),
+        clicks: [] as Array<() => void>,
+        getAttribute(a: string) {
+          return a === 'data-step-dot' ? String(n) : (this.attrs.get(a) ?? null);
+        },
+        setAttribute(a: string, v: string) {
+          this.attrs.set(a, v);
+        },
+        removeAttribute(a: string) {
+          this.attrs.delete(a);
+        },
+        classList: {
+          toggle(c: string, force?: boolean) {
+            void c;
+            return Boolean(force);
+          },
+        },
+        addEventListener(ev: string, cb: () => void) {
+          if (ev === 'click') this.clicks.push(cb);
+        },
+      }));
+      const mkBtn = () => ({
+        hidden: false,
+        disabled: false,
+        attrs: new Map<string, string>(),
+        clicks: [] as Array<() => void>,
+        setAttribute(a: string, v: string) {
+          this.attrs.set(a, v);
+        },
+        classList: { toggle: () => false },
+        addEventListener(ev: string, cb: () => void) {
+          if (ev === 'click') this.clicks.push(cb);
+        },
+      });
+      const elMap: Record<string, ReturnType<typeof mkBtn> & { textContent?: string }> = {
+        'btn-no': mkBtn(),
+        'btn-yes': mkBtn(),
+        'btn-next': mkBtn(),
+        'btn-prev': mkBtn(),
+        'btn-skip': mkBtn(),
+        'btn-lang-vi': mkBtn(),
+        'btn-lang-en': mkBtn(),
+        'step-counter': Object.assign(mkBtn(), { textContent: '' }),
+        status: Object.assign(mkBtn(), { textContent: '' }),
+      };
+      let onReady5184: (() => void) | undefined;
+      (globalThis as Record<string, unknown>).document = {
+        documentElement: { lang: '' },
+        title: '',
+        querySelectorAll: (sel: string) =>
+          sel === '[data-step]'
+            ? panels
+            : sel === '[data-step-dot]'
+              ? dots
+              : [],
+        getElementById: (id: string) => elMap[id] ?? null,
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'DOMContentLoaded') onReady5184 = cb;
+        },
+      };
+      (globalThis as Record<string, unknown>).chrome = {
+        runtime: { sendMessage: async () => ({ ok: false }) },
+        storage: {
+          local: {
+            get: async () => ({
+              crowdContributeOptIn: false,
+              crowdConsentVersion: 0,
+            }),
+            set: async () => undefined,
+          },
+          onChanged: { addListener: () => undefined },
+        },
+      };
+      await import(
+        new URL('./onboarding/onboarding.js?case=5184', import.meta.url).href
+      );
+      onReady5184!();
+      assert.equal(panels[0]?.hidden, false);
+      assert.equal(panels[1]?.hidden, true);
+      elMap['btn-next']!.clicks[0]!();
+      assert.equal(panels[0]?.hidden, true);
+      assert.equal(panels[1]?.hidden, false);
+      assert.equal(elMap['step-counter']!.textContent, 'Bước 2/4');
+
+      // Failed save status stays an error message (never flips to "saved") on VI -> EN switch
+      elMap['btn-yes']!.clicks[0]!();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.match(elMap.status!.textContent ?? '', /Chưa lưu được/);
+      elMap['btn-lang-en']!.clicks[0]!();
+      assert.equal(elMap['step-counter']!.textContent, 'Step 2 of 4');
+      assert.match(elMap.status!.textContent ?? '', /Not saved/);
+    } finally {
+      setUiLocale(null);
+      for (const [k, desc] of savedOnbDesc) {
+        if (desc) Object.defineProperty(globalThis, k, desc);
+        else delete (globalThis as Record<string, unknown>)[k];
+      }
+    }
 
     console.log(
-      '  ✅ [DOS/Rate#4941: Extension v2.1.0 TikTok Shop extractor & On-Page Quick Snapshot] Verified'
+      '  ✅ [DOS/Rate#4941/#5184: Extension v2.1.1 TikTok Shop extractor, 4-step onboarding & default Vietnamese UI] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

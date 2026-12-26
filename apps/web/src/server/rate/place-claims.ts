@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { NextResponse, type NextRequest } from 'next/server';
+import { isPlainRecord } from '@/lib/client-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -545,6 +546,7 @@ export type PlaceClaimPostgrestEnvelopeValidation<TData> =
       readonly error: unknown;
       readonly status: number | null;
       readonly malformed: boolean;
+      readonly errorLessNon2xx: boolean;
     };
 
 function safeCheckEnvelopeArray(
@@ -557,6 +559,58 @@ function safeCheckEnvelopeArray(
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function validatePlainRecordArray(
+  raw: unknown
+):
+  | { readonly ok: true; readonly rows: Record<string, unknown>[] }
+  | { readonly ok: false } {
+  const arrCheck = safeCheckEnvelopeArray(raw);
+  if (!arrCheck.ok || !arrCheck.isArray) {
+    return { ok: false };
+  }
+  const arr = raw as readonly unknown[];
+  let length: number;
+  try {
+    const rawLen = arr.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false };
+    }
+    length = rawLen;
+  } catch {
+    return { ok: false };
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const key = String(i);
+    let present: boolean;
+    let entry: unknown;
+    try {
+      present = Object.hasOwn(arr, key);
+      entry = present ? arr[i] : undefined;
+    } catch {
+      return { ok: false };
+    }
+    if (!present || !isSafePlainRecord(entry)) {
+      return { ok: false };
+    }
+    rows.push(entry);
+  }
+  return { ok: true, rows };
+}
+
 function safeReadOwnEnvelopeProp(
   obj: object,
   key: string
@@ -564,7 +618,7 @@ function safeReadOwnEnvelopeProp(
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
   try {
-    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
       present,
@@ -609,11 +663,12 @@ function parseEnvelopeHttpStatus(raw: unknown): {
 
 /**
  * Self-contained PostgREST envelope validator for place-claim queries.
- * Rejects non-object envelopes, unreadable/throwing getters, revoked proxies,
- * invalid or non-finite HTTP statuses, transport-failure `status: 0` (even
- * when `error` is null), HTTP >= 500 (even when `error` is null), HTTP 204
- * empty-body responses on read/returning queries (`expectArray !== null`),
- * HTTP 429 rate-limit outages, non-null `error`, error-less HTTP >= 400, and
+ * Rejects non-plain envelopes and rows, unreadable/throwing getters, revoked
+ * proxies, invalid or non-finite HTTP statuses, transport-failure `status: 0`
+ * (even when `error` is null), HTTP `1xx` (`< 200`), HTTP `205`, HTTP `3xx`
+ * (`300-399`), HTTP >= 500 (even when `error` is null), HTTP 204 empty-body
+ * responses on read/returning queries (`expectArray !== null`), HTTP 429
+ * rate-limit outages, non-null `error`, error-less non-2xx statuses, and
  * unexpected `data` shapes.
  *
  * @internal Exported for unit tests.
@@ -638,21 +693,13 @@ export function validatePlaceClaimPostgrestEnvelope(
 ): PlaceClaimPostgrestEnvelopeValidation<
   unknown[] | Record<string, unknown> | null
 > {
-  if (!raw || typeof raw !== 'object') {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
       status: null,
       malformed: true,
-    };
-  }
-  const rawArrayCheck = safeCheckEnvelopeArray(raw);
-  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
-    return {
-      ok: false,
-      error: new Error('Malformed PostgREST response envelope.'),
-      status: null,
-      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -666,6 +713,7 @@ export function validatePlaceClaimPostgrestEnvelope(
       error: new Error('Unreadable PostgREST response envelope.'),
       status: null,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -675,6 +723,7 @@ export function validatePlaceClaimPostgrestEnvelope(
       error: new Error('Empty PostgREST response envelope.'),
       status: null,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -687,20 +736,26 @@ export function validatePlaceClaimPostgrestEnvelope(
       error: new Error('Invalid PostgREST HTTP status.'),
       status: null,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
   const status = parsedStatus.status;
   const rawError = errorProp.present ? errorProp.value : null;
+  const hasError = rawError !== null && rawError !== undefined;
 
   // Reject HTTP 5xx before inspecting error codes so a 5xx outage cannot be
   // misclassified downstream as a missing-schema error or empty result.
   if (status !== null && status >= 500) {
     return {
       ok: false,
-      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      error:
+        hasError && !isSchemaUnavailableError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
@@ -709,16 +764,13 @@ export function validatePlaceClaimPostgrestEnvelope(
   // misclassified as missing-schema errors, while preserving genuine network
   // failure `error` payloads and `status: 0`.
   if (status === 0) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isSchemaUnavailableError(rawError)
-    ) {
+    if (hasError && !isSchemaUnavailableError(rawError)) {
       return {
         ok: false,
         error: rawError,
         status: 0,
         malformed: false,
+        errorLessNon2xx: false,
       };
     }
     return {
@@ -726,34 +778,83 @@ export function validatePlaceClaimPostgrestEnvelope(
       error: new Error('PostgREST transport failure (HTTP 0).'),
       status: 0,
       malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  // Reject HTTP 1xx informational statuses (100-199) on all queries so they
+  // never pass as healthy 2xx or masquerade as missing-schema errors.
+  if (status !== null && status < 200) {
+    return {
+      ok: false,
+      error:
+        hasError && !isSchemaUnavailableError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
   // Reject HTTP 204 on read/returning queries (`expectArray !== null`) because
   // gateway empty-body 204 outages must not masquerade as empty arrays or null
-  // not-found results, while keeping 204 valid for void writes (`expectArray: null`).
-  if (status === 204 && options.expectArray !== null) {
+  // not-found results, while keeping 204 valid for error-less void writes
+  // (`expectArray: null`).
+  if (status === 204 && (options.expectArray !== null || hasError)) {
     return {
       ok: false,
-      error: new Error('PostgREST upstream returned HTTP 204.'),
+      error:
+        hasError && !isSchemaUnavailableError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 204.'),
       status: 204,
       malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  // Reject HTTP 205 (Reset Content) on all queries so empty-body proxy
+  // responses fail closed instead of masquerading as empty claim state.
+  if (status === 205) {
+    return {
+      ok: false,
+      error:
+        hasError && !isSchemaUnavailableError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 205.'),
+      status: 205,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  // Reject HTTP 3xx redirect/not-modified statuses (300-399) on all queries so
+  // proxy redirects or cached 304 responses never pass as healthy data or
+  // trigger schema_unavailable fallbacks.
+  if (status !== null && status >= 300 && status < 400) {
+    return {
+      ok: false,
+      error:
+        hasError && !isSchemaUnavailableError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
   // Reject HTTP 429 rate-limit outages before schema-unavailable classification
   // while preserving genuine non-schema error payloads.
   if (status === 429) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isSchemaUnavailableError(rawError)
-    ) {
+    if (hasError && !isSchemaUnavailableError(rawError)) {
       return {
         ok: false,
         error: rawError,
         status: 429,
         malformed: false,
+        errorLessNon2xx: false,
       };
     }
     return {
@@ -761,15 +862,17 @@ export function validatePlaceClaimPostgrestEnvelope(
       error: new Error('PostgREST upstream returned HTTP 429.'),
       status: 429,
       malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
-  if (rawError !== null && rawError !== undefined) {
+  if (hasError) {
     return {
       ok: false,
       error: rawError,
       status,
       malformed: false,
+      errorLessNon2xx: false,
     };
   }
 
@@ -782,6 +885,7 @@ export function validatePlaceClaimPostgrestEnvelope(
       error: new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       malformed: false,
+      errorLessNon2xx: true,
     };
   }
 
@@ -791,6 +895,7 @@ export function validatePlaceClaimPostgrestEnvelope(
       error: new Error('Missing data field in PostgREST response envelope.'),
       status,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -801,18 +906,19 @@ export function validatePlaceClaimPostgrestEnvelope(
       : null;
 
   if (options.expectArray === true) {
-    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+    const validatedRows = validatePlainRecordArray(dataProp.value);
+    if (!validatedRows.ok) {
       return {
         ok: false,
         error: new Error('Expected array data in PostgREST response envelope.'),
         status,
         malformed: true,
+        errorLessNon2xx: false,
       };
     }
     return {
       ok: true,
-      data: dataProp.value as unknown[],
+      data: validatedRows.rows,
       count,
       status,
     };
@@ -827,38 +933,59 @@ export function validatePlaceClaimPostgrestEnvelope(
     };
   }
 
-  if (typeof dataProp.value !== 'object') {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-      malformed: true,
-    };
-  }
-  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-  if (!singleDataArrayCheck.ok) {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-      malformed: true,
-    };
-  }
   if (options.expectArray === null) {
+    const arrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!arrayCheck.ok) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    if (arrayCheck.isArray) {
+      const validatedRows = validatePlainRecordArray(dataProp.value);
+      if (!validatedRows.ok) {
+        return {
+          ok: false,
+          error: new Error(
+            'Expected array of plain records in PostgREST response envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+      return {
+        ok: true,
+        data: validatedRows.rows,
+        count,
+        status,
+      };
+    }
+    if (!isSafePlainRecord(dataProp.value)) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
     return {
       ok: true,
-      data: singleDataArrayCheck.isArray
-        ? (dataProp.value as unknown[])
-        : (dataProp.value as Record<string, unknown>),
+      data: dataProp.value,
       count,
       status,
     };
   }
-  if (singleDataArrayCheck.isArray) {
+
+  if (!isSafePlainRecord(dataProp.value)) {
     return {
       ok: false,
       error: new Error(
@@ -866,18 +993,22 @@ export function validatePlaceClaimPostgrestEnvelope(
       ),
       status,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
   return {
     ok: true,
-    data: dataProp.value as Record<string, unknown>,
+    data: dataProp.value,
     count,
     status,
   };
 }
 
-function isSchemaUnavailableEnvelopeFailure(
+/**
+ * @internal Exported for unit tests.
+ */
+export function isSchemaUnavailableEnvelopeFailure(
   envelope: Extract<
     PlaceClaimPostgrestEnvelopeValidation<unknown>,
     { readonly ok: false }
@@ -885,17 +1016,25 @@ function isSchemaUnavailableEnvelopeFailure(
 ): boolean {
   if (
     envelope.malformed ||
+    envelope.errorLessNon2xx ||
     envelope.status === 0 ||
     envelope.status === 204 ||
+    envelope.status === 205 ||
     envelope.status === 429 ||
-    (envelope.status !== null && envelope.status >= 500)
+    (envelope.status !== null &&
+      (envelope.status < 200 ||
+        (envelope.status >= 300 && envelope.status < 400) ||
+        envelope.status >= 500))
   ) {
     return false;
   }
   return isSchemaUnavailableError(envelope.error);
 }
 
-function postgrestFailureStatus(
+/**
+ * @internal Exported for unit tests.
+ */
+export function postgrestFailureStatus(
   envelope: Extract<
     PlaceClaimPostgrestEnvelopeValidation<unknown>,
     { readonly ok: false }
@@ -903,12 +1042,15 @@ function postgrestFailureStatus(
 ): 500 | 503 {
   if (
     envelope.malformed ||
+    envelope.errorLessNon2xx ||
     envelope.status === 0 ||
     envelope.status === 204 ||
+    envelope.status === 205 ||
     envelope.status === 429 ||
-    envelope.status === 502 ||
-    envelope.status === 503 ||
-    envelope.status === 504
+    (envelope.status !== null &&
+      (envelope.status < 200 ||
+        (envelope.status >= 300 && envelope.status < 400) ||
+        envelope.status >= 500))
   ) {
     return 503;
   }
@@ -918,11 +1060,14 @@ function postgrestFailureStatus(
 export function isUniqueViolationError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   try {
+    if (Array.isArray(error)) return false;
     const rec = error as Record<string, unknown>;
-    const code = typeof rec.code === 'string' ? rec.code.trim() : '';
+    const rawCode = Object.hasOwn(rec, 'code') ? rec.code : undefined;
+    const code = typeof rawCode === 'string' ? rawCode.trim() : '';
     if (code === '23505') return true;
+    const rawMessage = Object.hasOwn(rec, 'message') ? rec.message : undefined;
     const message =
-      typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
+      typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
     return message.includes('duplicate key') || message.includes('unique');
   } catch {
     return false;
@@ -952,12 +1097,7 @@ export function toPlaceClaimApiItem(
     return null;
   }
 
-  const rawMeta =
-    raw.metadata &&
-    typeof raw.metadata === 'object' &&
-    !Array.isArray(raw.metadata)
-      ? (raw.metadata as Record<string, unknown>)
-      : null;
+  const rawMeta = isPlainRecord(raw.metadata) ? raw.metadata : null;
 
   const claimantUserId =
     typeof raw.claimant_user_id === 'string' ? raw.claimant_user_id : undefined;
@@ -1175,7 +1315,7 @@ export async function getPlaceClaimStatus(
           }
         }
       } else if (
-        isPlainObject(subEnvelope.data) &&
+        isPlainRecord(subEnvelope.data) &&
         subEnvelope.data.verified_badge === true &&
         typeof subEnvelope.data.claim_id === 'string' &&
         subEnvelope.data.claim_id.trim().length > 0
@@ -1238,7 +1378,7 @@ export async function getPlaceClaimStatus(
               error: 'Could not load claim status',
             };
           }
-        } else if (isPlainObject(myEnvelope.data[0])) {
+        } else if (isPlainRecord(myEnvelope.data[0])) {
           const first = myEnvelope.data[0];
           myClaim = toPlaceClaimApiItem(first);
           myClaimMatchesViewer = first.claimant_user_id === viewerUserId;
@@ -1260,7 +1400,8 @@ export async function getPlaceClaimStatus(
           if (!myEnvelope.ok) {
             if (
               isSchemaUnavailableEnvelopeFailure(myEnvelope) ||
-              isLegacyApiKeyDisabledError(myEnvelope.error)
+              (postgrestFailureStatus(myEnvelope) !== 503 &&
+                isLegacyApiKeyDisabledError(myEnvelope.error))
             ) {
               log.warn(
                 'degrading admin fallback caller claim query due to unavailable key or schema',
@@ -1293,7 +1434,7 @@ export async function getPlaceClaimStatus(
                 };
               }
             }
-          } else if (isPlainObject(myEnvelope.data[0])) {
+          } else if (isPlainRecord(myEnvelope.data[0])) {
             const first = myEnvelope.data[0];
             myClaim = toPlaceClaimApiItem(first);
             myClaimMatchesViewer = first.claimant_user_id === viewerUserId;
@@ -1336,7 +1477,8 @@ export async function getPlaceClaimStatus(
         if (!verifiedEnvelope.ok) {
           if (
             isSchemaUnavailableEnvelopeFailure(verifiedEnvelope) ||
-            isLegacyApiKeyDisabledError(verifiedEnvelope.error)
+            (postgrestFailureStatus(verifiedEnvelope) !== 503 &&
+              isLegacyApiKeyDisabledError(verifiedEnvelope.error))
           ) {
             log.warn(
               'degrading verified-owner check due to unavailable admin key or schema',
@@ -1373,7 +1515,7 @@ export async function getPlaceClaimStatus(
         } else {
           const activeVerifiedRows = verifiedEnvelope.data.filter(
             (row): row is Record<string, unknown> =>
-              isPlainObject(row) &&
+              isPlainRecord(row) &&
               (row.revoked_at === null || row.revoked_at === undefined)
           );
           if (activeVerifiedRows.length > 0) {
@@ -1587,7 +1729,11 @@ export async function createPendingPlaceClaim(
     );
 
     if (!insertEnvelope.ok) {
-      if (isUniqueViolationError(insertEnvelope.error)) {
+      const failureStatus = postgrestFailureStatus(insertEnvelope);
+      if (
+        failureStatus !== 503 &&
+        isUniqueViolationError(insertEnvelope.error)
+      ) {
         return {
           ok: false,
           status: 409,
@@ -1603,7 +1749,6 @@ export async function createPendingPlaceClaim(
           error: 'Business claims schema is not available yet',
         };
       }
-      const failureStatus = postgrestFailureStatus(insertEnvelope);
       return {
         ok: false,
         status: failureStatus,
@@ -1698,8 +1843,8 @@ export async function listAdminPlaceClaims(
 
     const rawClaims: PlaceClaimApiItem[] = [];
     for (const raw of claimsEnvelope.data) {
-      if (!raw || typeof raw !== 'object') continue;
-      const item = toPlaceClaimApiItem(raw as Record<string, unknown>, {
+      if (!isPlainRecord(raw)) continue;
+      const item = toPlaceClaimApiItem(raw, {
         includeClaimantUserId: true,
       });
       if (item) {
@@ -1796,10 +1941,9 @@ export async function verifyOwnPendingDnsTxtClaim(
       };
     }
 
-    const pendingRow =
-      pendingEnvelope.data[0] && typeof pendingEnvelope.data[0] === 'object'
-        ? (pendingEnvelope.data[0] as Record<string, unknown>)
-        : null;
+    const pendingRow = isPlainRecord(pendingEnvelope.data[0])
+      ? pendingEnvelope.data[0]
+      : null;
 
     if (!pendingRow || typeof pendingRow.id !== 'string') {
       return {
@@ -1849,12 +1993,9 @@ export async function verifyOwnPendingDnsTxtClaim(
       };
     }
 
-    const pendingMeta =
-      pendingRow.metadata &&
-      typeof pendingRow.metadata === 'object' &&
-      !Array.isArray(pendingRow.metadata)
-        ? (pendingRow.metadata as Record<string, unknown>)
-        : {};
+    const pendingMeta = isPlainRecord(pendingRow.metadata)
+      ? pendingRow.metadata
+      : {};
 
     const dnsHost =
       typeof pendingMeta.dns_txt_host === 'string'
@@ -1903,7 +2044,11 @@ export async function verifyOwnPendingDnsTxtClaim(
     );
 
     if (!updateEnvelope.ok) {
-      if (isUniqueViolationError(updateEnvelope.error)) {
+      const failureStatus = postgrestFailureStatus(updateEnvelope);
+      if (
+        failureStatus !== 503 &&
+        isUniqueViolationError(updateEnvelope.error)
+      ) {
         return {
           ok: false,
           status: 409,
@@ -1919,7 +2064,6 @@ export async function verifyOwnPendingDnsTxtClaim(
           error: 'Business claims schema is not available yet',
         };
       }
-      const failureStatus = postgrestFailureStatus(updateEnvelope);
       return {
         ok: false,
         status: failureStatus,
@@ -2059,12 +2203,9 @@ export async function reviewAdminPlaceClaim(
       typeof existingRecord.item_id === 'string' ? existingRecord.item_id : '';
 
     const nowIso = new Date().toISOString();
-    const existingMeta =
-      existingRecord.metadata &&
-      typeof existingRecord.metadata === 'object' &&
-      !Array.isArray(existingRecord.metadata)
-        ? (existingRecord.metadata as Record<string, unknown>)
-        : {};
+    const existingMeta = isPlainRecord(existingRecord.metadata)
+      ? existingRecord.metadata
+      : {};
 
     const nextMetadata: Record<string, unknown> = {
       ...existingMeta,
@@ -2205,7 +2346,11 @@ export async function reviewAdminPlaceClaim(
     );
 
     if (!updateEnvelope.ok) {
-      if (isUniqueViolationError(updateEnvelope.error)) {
+      const failureStatus = postgrestFailureStatus(updateEnvelope);
+      if (
+        failureStatus !== 503 &&
+        isUniqueViolationError(updateEnvelope.error)
+      ) {
         return {
           ok: false,
           status: 409,
@@ -2221,7 +2366,6 @@ export async function reviewAdminPlaceClaim(
           error: 'Business claims schema is not available yet',
         };
       }
-      const failureStatus = postgrestFailureStatus(updateEnvelope);
       return {
         ok: false,
         status: failureStatus,

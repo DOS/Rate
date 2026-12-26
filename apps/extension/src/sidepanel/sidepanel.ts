@@ -32,9 +32,16 @@ import {
   applyDocumentMessages,
   contentLangAttr,
   contentTextHtml,
+  getUiLocale,
+  hydrateUiLocale,
+  parseUiLocale,
   resolveExtensionMasterDisplayName,
+  saveUiLocale,
+  setUiLocale,
   t,
   tHtml,
+  UI_LOCALE_STORAGE_KEY,
+  type ExtensionUiLocale,
   type MessageKey,
 } from '../i18n.js';
 import {
@@ -2536,6 +2543,8 @@ function renderLookupError(
   retry: () => void,
   retryAfterSeconds?: number | null
 ): void {
+  currentRenderedSignal = null;
+  currentRenderedLookup = null;
   const safeStatus = safeHttpStatus(status);
   const safeTitle =
     typeof productTitle === 'string'
@@ -2623,7 +2632,55 @@ async function runQuickQuery(query: string): Promise<void> {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  applyDocumentMessages(document);
+  const btnLangVi = document.getElementById('btn-lang-vi');
+  const btnLangEn = document.getElementById('btn-lang-en');
+  const rerenderForLocale = () => {
+    renderPinnedAlertsSlot();
+    const root = safeGetElementById('panel-root');
+    if (root && currentRenderedSignal && currentRenderedLookup) {
+      renderPanelContent(
+        root,
+        currentRenderedSignal,
+        currentRenderedLookup,
+        currentRenderedSettings,
+        (variantLabel) => {
+          void loadSidePanel(variantLabel);
+        }
+      );
+      return;
+    }
+    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+  };
+  let displayedUiLocale: ExtensionUiLocale = 'vi';
+  const syncSidepanelLangUi = (locale: ExtensionUiLocale) => {
+    displayedUiLocale = locale;
+    setUiLocale(locale);
+    btnLangVi?.setAttribute('aria-pressed', String(locale === 'vi'));
+    btnLangEn?.setAttribute('aria-pressed', String(locale === 'en'));
+    applyDocumentMessages(document);
+  };
+  syncSidepanelLangUi('vi');
+  btnLangVi?.addEventListener('click', () => {
+    if (displayedUiLocale === 'vi') return;
+    syncSidepanelLangUi('vi');
+    void saveUiLocale('vi');
+    rerenderForLocale();
+  });
+  btnLangEn?.addEventListener('click', () => {
+    if (displayedUiLocale === 'en') return;
+    syncSidepanelLangUi('en');
+    void saveUiLocale('en');
+    rerenderForLocale();
+  });
+  void hydrateUiLocale('vi').then((locale) => {
+    if (locale !== displayedUiLocale) {
+      syncSidepanelLangUi(locale);
+      renderPinnedAlertsSlot();
+      if (currentRenderedSignal && currentRenderedLookup) {
+        rerenderForLocale();
+      }
+    }
+  });
   const btnRefresh = document.getElementById('btn-refresh');
   const formQuickInspect = document.getElementById(
     'form-quick-inspect'
@@ -2864,6 +2921,15 @@ document.addEventListener('DOMContentLoaded', () => {
         if (chkCheckoutGuard) {
           chkCheckoutGuard.checked = lastConfirmedCheckoutGuard;
         }
+      }
+    }
+
+    const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
+    if (localeChange !== undefined) {
+      const nextLocale = parseUiLocale(safeGetOwn(localeChange, 'newValue'));
+      if (nextLocale && nextLocale !== getUiLocale()) {
+        syncSidepanelLangUi(nextLocale);
+        rerenderForLocale();
       }
     }
 

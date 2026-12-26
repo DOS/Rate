@@ -2844,9 +2844,42 @@ export async function runRekey(
 
 const MASTER_COLUMNS = 'id, model_key, slug, status, item_id, metadata';
 const ITEM_COLUMNS = 'id, item_key, slug, status, metadata';
+const REKEY_PAGE_SIZE = 1_000;
+export const MAX_REKEY_PAGES = 1_000;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return isPlainRecord(value) ? value : null;
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnPropAnyStrict(record: object, key: string): unknown {
+  try {
+    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function hasThrowingOwnProp(record: Record<string, unknown>): boolean {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(record);
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    if (readOwnPropAnyStrict(record, keys[i]!) === OWN_PROP_THREW) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -2880,6 +2913,234 @@ export function describeDbError(error: {
   return parts.length > 0 ? parts.join('; ') : 'no error detail returned by the API';
 }
 
+function formatRekeyDbError(rawError: unknown, envelopeStatus: number | undefined): string {
+  const validStatus =
+    typeof envelopeStatus === 'number' && Number.isInteger(envelopeStatus) && envelopeStatus > 0
+      ? envelopeStatus
+      : undefined;
+  if (rawError === OWN_PROP_THREW) {
+    return 'PostgREST response error getter threw';
+  }
+  if (typeof rawError === 'string') {
+    const clean = sanitizeUtf16(rawError)
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    if (clean) return clean;
+    return validStatus !== undefined
+      ? `HTTP ${validStatus}`
+      : 'no error detail returned by the API';
+  }
+  if (typeof rawError === 'object' && rawError !== null && !safeIsArray(rawError)) {
+    const rawStatus = ownProp(rawError, 'status');
+    const hasOwnValidStatus =
+      typeof rawStatus === 'number' && Number.isFinite(rawStatus) && rawStatus > 0;
+    const described = describeDbError({
+      message: ownProp(rawError, 'message') as string | null | undefined,
+      code: ownProp(rawError, 'code') as string | null | undefined,
+      details: ownProp(rawError, 'details') as string | null | undefined,
+      hint: ownProp(rawError, 'hint') as string | null | undefined,
+      status: hasOwnValidStatus
+        ? rawStatus
+        : validStatus !== undefined &&
+            (validStatus < 200 || validStatus >= 300 || validStatus === 205)
+          ? validStatus
+          : undefined,
+    });
+    if (described !== 'no error detail returned by the API') {
+      return described;
+    }
+    try {
+      if (rawError instanceof Error && typeof rawError.message === 'string') {
+        const clean = sanitizeUtf16(rawError.message)
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim()
+          .slice(0, 500);
+        if (clean) return clean;
+      }
+    } catch {
+      // Ignore throwing getter on custom Error subclasses.
+    }
+    return validStatus !== undefined ? `HTTP ${validStatus}` : described;
+  }
+  return validStatus !== undefined ? `HTTP ${validStatus}` : 'no error detail returned by the API';
+}
+
+type RekeyPostgrestStatusResult =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string; readonly rawStatus?: number };
+
+function validateRekeyPostgrestStatus(
+  envelope: Record<string, unknown>,
+  allowNoContent: boolean
+): RekeyPostgrestStatusResult {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) return { ok: true, status: undefined };
+  const status = readOwnPropAnyStrict(envelope, 'status');
+  if (status === undefined) return { ok: true, status: undefined };
+  if (status === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof status !== 'number' || !Number.isInteger(status) || Object.is(status, -0)) {
+    const described = Object.is(status, -0)
+      ? '-0'
+      : typeof status === 'number'
+        ? String(status)
+        : typeof status;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (status < 200 || status >= 300 || status === 205 || (status === 204 && !allowNoContent)) {
+    return {
+      ok: false,
+      problem: `PostgREST returned HTTP status ${status}`,
+      rawStatus: status > 0 ? status : undefined,
+    };
+  }
+  return { ok: true, status };
+}
+
+function validateRekeyPostgrestEnvelope(
+  raw: unknown,
+  action: string,
+  options: { readonly allowNoContent: boolean; readonly requireData: boolean }
+): {
+  readonly envelope: Record<string, unknown>;
+  readonly data: unknown;
+  readonly status: number | undefined;
+} {
+  if (!isPlainRecord(raw)) {
+    throw new Error(`${action}: PostgREST returned a malformed response envelope`);
+  }
+  const hasData = hasOwnStrict(raw, 'data');
+  const hasError = hasOwnStrict(raw, 'error');
+  if (hasData === OWN_PROP_THREW || hasError === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST returned an unreadable response envelope`);
+  }
+  const rawError = hasError ? readOwnPropAnyStrict(raw, 'error') : undefined;
+  const statusResult = validateRekeyPostgrestStatus(raw, options.allowNoContent);
+  if (rawError !== null && rawError !== undefined) {
+    const envelopeStatus =
+      statusResult.ok && statusResult.status !== undefined
+        ? statusResult.status
+        : !statusResult.ok
+          ? statusResult.rawStatus
+          : undefined;
+    throw new Error(`${action}: ${formatRekeyDbError(rawError, envelopeStatus)}`);
+  }
+  if (!statusResult.ok) {
+    throw new Error(`${action}: ${statusResult.problem}`);
+  }
+  if (!hasData && !hasError) {
+    throw new Error(`${action}: PostgREST returned an empty response envelope`);
+  }
+  const data = hasData ? readOwnPropAnyStrict(raw, 'data') : undefined;
+  if (data === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST response data getter threw`);
+  }
+  if (statusResult.status === 204 && data !== null && data !== undefined) {
+    throw new Error(`${action}: PostgREST returned HTTP status 204 with unexpected data`);
+  }
+  if (options.requireData && (!hasData || data === undefined)) {
+    throw new Error(`${action}: PostgREST returned a response without data`);
+  }
+  return { envelope: raw, data: data ?? null, status: statusResult.status };
+}
+
+/**
+ * Validates a PostgREST array-returning SELECT / `.update(...).select('id')` envelope
+ * (DOS/Rate#5204): fails closed on non-plain envelopes, throwing getters, non-null errors,
+ * invalid/outage HTTP statuses (including 0, 1xx, 204, 205, 3xx, 4xx, 5xx), non-array `data`,
+ * and sparse/malformed/throwing row elements.
+ */
+function readRekeyPostgrestArray(raw: unknown, action: string): Record<string, unknown>[] {
+  const { data } = validateRekeyPostgrestEnvelope(raw, action, {
+    allowNoContent: false,
+    requireData: true,
+  });
+  if (!safeIsArray(data)) {
+    throw new Error(`${action}: PostgREST returned non-array data`);
+  }
+  let len: unknown;
+  try {
+    len = data.length;
+  } catch {
+    throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+    throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(data, indexKey);
+    if (present === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    if (!present) {
+      throw new Error(`${action}: PostgREST returned a malformed row at index ${i}`);
+    }
+    const row = readOwnPropAnyStrict(data, indexKey);
+    if (row === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    if (!isPlainRecord(row)) {
+      throw new Error(`${action}: PostgREST returned a malformed row at index ${i}`);
+    }
+    if (hasThrowingOwnProp(row)) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
+ * Validates a PostgREST `{ count: 'exact', head: true }` response envelope (DOS/Rate#5204):
+ * rejects outages, 204/205/0/1xx/3xx/4xx/5xx statuses, and missing/null/non-integer/negative
+ * counts instead of coercing them to 0.
+ */
+function readRekeyPostgrestCount(raw: unknown, action: string): number {
+  const { envelope } = validateRekeyPostgrestEnvelope(raw, action, {
+    allowNoContent: false,
+    requireData: false,
+  });
+  const hasCount = hasOwnStrict(envelope, 'count');
+  if (hasCount === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST response count getter threw`);
+  }
+  if (!hasCount) {
+    throw new Error(`${action}: PostgREST returned an invalid count`);
+  }
+  const count = readOwnPropAnyStrict(envelope, 'count');
+  if (count === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST response count getter threw`);
+  }
+  if (
+    typeof count !== 'number' ||
+    !Number.isSafeInteger(count) ||
+    count < 0 ||
+    Object.is(count, -0)
+  ) {
+    throw new Error(`${action}: PostgREST returned an invalid count`);
+  }
+  return count;
+}
+
+/**
+ * Validates a void PostgREST RPC envelope (DOS/Rate#5204): allows 200/204 (and omitted status on
+ * unit-test mocks) while failing closed on non-plain envelopes, throwing getters, errors,
+ * 204-with-data, and 0/1xx/205/3xx/4xx/5xx/malformed statuses.
+ */
+function readRekeyPostgrestRpc(raw: unknown, action: string): void {
+  validateRekeyPostgrestEnvelope(raw, action, {
+    allowNoContent: true,
+    requireData: false,
+  });
+}
+
 export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeyStore {
   const one = async <T>(
     table: string,
@@ -2887,9 +3148,8 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     column: string,
     value: string
   ): Promise<T | null> => {
-    const { data, error } = await supabase.from(table).select(columns).eq(column, value).limit(2);
-    if (error) throw new Error(`read ${table} by ${column}: ${describeDbError(error)}`);
-    const rows = (data ?? []) as unknown as T[];
+    const raw = await supabase.from(table).select(columns).eq(column, value).limit(2);
+    const rows = readRekeyPostgrestArray(raw, `read ${table} by ${column}`) as unknown as T[];
     if (rows.length > 1) throw new Error(`${table} has more than one row with ${column} ${value}`);
     return rows[0] ?? null;
   };
@@ -2903,52 +3163,50 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
   ): Promise<number> => {
     let query = supabase.from(table).select('*', { count: 'exact', head: true });
     for (const [column, value] of filters) query = query.eq(column, value);
-    const { count: n, error, status } = await query;
-    if (error) throw new Error(`count ${table}: ${describeDbError({ ...error, status })}`);
-    return n ?? 0;
+    const raw = await query;
+    return readRekeyPostgrestCount(raw, `count ${table}`);
   };
   const countAny = async (
     table: string,
     columns: readonly string[],
     id: string
   ): Promise<number> => {
-    const {
-      count: n,
-      error,
-      status,
-    } = await supabase
+    const raw = await supabase
       .from(table)
       .select('*', { count: 'exact', head: true })
       .or(columns.map(column => `${column}.eq.${id}`).join(','));
-    if (error) throw new Error(`count ${table}: ${describeDbError({ ...error, status })}`);
-    return n ?? 0;
+    return readRekeyPostgrestCount(raw, `count ${table}`);
   };
   /** Every value of `column` for the master's alerts, paged past the 1000-row API cap. */
   const alertFingerprints = async (masterId: string): Promise<string[]> => {
     const out: string[] = [];
-    for (let from = 0; ; from += 1000) {
-      const { data, error } = await supabase
+    for (let page = 0; page < MAX_REKEY_PAGES; page += 1) {
+      const from = page * REKEY_PAGE_SIZE;
+      const raw = await supabase
         .from('price_alerts')
         .select('client_fingerprint')
         .eq('master_product_id', masterId)
         .order('id')
-        .range(from, from + 999);
-      if (error) throw new Error(`read price_alerts: ${describeDbError(error)}`);
-      const rows = (data ?? []) as unknown as Array<{ client_fingerprint: string | null }>;
-      for (const row of rows) if (row.client_fingerprint) out.push(row.client_fingerprint);
-      if (rows.length < 1000) return out;
+        .range(from, from + REKEY_PAGE_SIZE - 1);
+      const rows = readRekeyPostgrestArray(raw, 'read price_alerts');
+      for (const row of rows) {
+        const fingerprint = ownProp(row, 'client_fingerprint');
+        if (typeof fingerprint === 'string' && fingerprint.length > 0) {
+          out.push(fingerprint);
+        }
+      }
+      if (rows.length < REKEY_PAGE_SIZE) return out;
     }
+    throw new Error(`read price_alerts: pagination exceeded ${MAX_REKEY_PAGES} pages`);
   };
   // Counts select `*`, never a column name: place_details has no `id` (its key is master_id),
   // and a HEAD request to a missing column fails with an empty 400 (DOS/Rate#2511).
   const count = async (table: string, column: string, id: string): Promise<number> => {
-    const {
-      count: n,
-      error,
-      status,
-    } = await supabase.from(table).select('*', { count: 'exact', head: true }).eq(column, id);
-    if (error) throw new Error(`count ${table}: ${describeDbError({ ...error, status })}`);
-    return n ?? 0;
+    const raw = await supabase
+      .from(table)
+      .select('*', { count: 'exact', head: true })
+      .eq(column, id);
+    return readRekeyPostgrestCount(raw, `count ${table}`);
   };
   const patchRow = async (
     table: 'items' | 'master_products',
@@ -2987,9 +3245,9 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
       row.updated_at === null
         ? query.is('updated_at', null)
         : query.eq('updated_at', row.updated_at);
-    const { data, error } = await query.select('id');
-    if (error) throw new Error(`update ${table} ${id}: ${describeDbError(error)}`);
-    return Array.isArray(data) ? data.length : 0;
+    const raw = await query.select('id');
+    const rows = readRekeyPostgrestArray(raw, `update ${table} ${id}`);
+    return rows.length;
   };
 
   return {
@@ -3011,24 +3269,22 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
       return normalizeItem(await one<ItemRow>('items', ITEM_COLUMNS, 'slug', slug));
     },
     async findItemCategory(itemId) {
-      const { data, error } = await supabase
-        .from('items')
-        .select('category_id')
-        .eq('id', itemId)
-        .limit(1);
-      if (error) throw new Error(`read items.category_id: ${describeDbError(error)}`);
-      const row = Array.isArray(data)
-        ? (data[0] as { category_id?: unknown } | undefined)
-        : undefined;
-      return typeof row?.category_id === 'string' ? row.category_id : null;
+      const raw = await supabase.from('items').select('category_id').eq('id', itemId).limit(1);
+      const rows = readRekeyPostgrestArray(raw, 'read items.category_id');
+      const row = rows[0];
+      const categoryId = row ? ownProp(row, 'category_id') : undefined;
+      return typeof categoryId === 'string' ? categoryId : null;
     },
     async findItemsWithPreviousSlug(slug) {
-      const { data, error } = await supabase
+      const raw = await supabase
         .from('items')
         .select(ITEM_COLUMNS)
         .contains('metadata', { previous_slugs: [slug] });
-      if (error) throw new Error(`read items by previous_slugs: ${describeDbError(error)}`);
-      return ((data ?? []) as unknown as ItemRow[]).map(row => normalizeItem(row)!);
+      const rows = readRekeyPostgrestArray(
+        raw,
+        'read items by previous_slugs'
+      ) as unknown as ItemRow[];
+      return rows.map(row => normalizeItem(row)!);
     },
     countListings: id => count('products', 'cluster_id', id),
     countManualListings: id =>
@@ -3040,35 +3296,40 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     countAlerts: id => count('price_alerts', 'master_product_id', id),
     async listListings(masterId) {
       const out: SnapshotListing[] = [];
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase
+      for (let page = 0; page < MAX_REKEY_PAGES; page += 1) {
+        const from = page * REKEY_PAGE_SIZE;
+        const raw = await supabase
           .from('products')
           .select('id, cluster_id, item_id')
           .eq('cluster_id', masterId)
           .order('id')
-          .range(from, from + 999);
-        if (error) throw new Error(`read products: ${describeDbError(error)}`);
-        const rows = (data ?? []) as unknown as SnapshotListing[];
+          .range(from, from + REKEY_PAGE_SIZE - 1);
+        const rows = readRekeyPostgrestArray(raw, 'read products') as unknown as SnapshotListing[];
         for (const row of rows) {
           out.push({ id: row.id, cluster_id: row.cluster_id, item_id: row.item_id });
         }
-        if (rows.length < 1000) return out;
+        if (rows.length < REKEY_PAGE_SIZE) return out;
       }
+      throw new Error(`read products: pagination exceeded ${MAX_REKEY_PAGES} pages`);
     },
     async listAlerts(masterId) {
       const out: SnapshotAlert[] = [];
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase
+      for (let page = 0; page < MAX_REKEY_PAGES; page += 1) {
+        const from = page * REKEY_PAGE_SIZE;
+        const raw = await supabase
           .from('price_alerts')
           .select('id, master_product_id')
           .eq('master_product_id', masterId)
           .order('id')
-          .range(from, from + 999);
-        if (error) throw new Error(`read price_alerts: ${describeDbError(error)}`);
-        const rows = (data ?? []) as unknown as SnapshotAlert[];
+          .range(from, from + REKEY_PAGE_SIZE - 1);
+        const rows = readRekeyPostgrestArray(
+          raw,
+          'read price_alerts'
+        ) as unknown as SnapshotAlert[];
         for (const row of rows) out.push({ id: row.id, master_product_id: row.master_product_id });
-        if (rows.length < 1000) return out;
+        if (rows.length < REKEY_PAGE_SIZE) return out;
       }
+      throw new Error(`read price_alerts: pagination exceeded ${MAX_REKEY_PAGES} pages`);
     },
     async countAlertCollisions(fromMasterId, toMasterId) {
       const [from, to] = await Promise.all([
@@ -3079,13 +3340,12 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
       return from.filter(fingerprint => taken.has(fingerprint)).length;
     },
     async countMastersOfItem(itemId, exceptMasterId) {
-      const { count: n, error } = await supabase
+      const raw = await supabase
         .from('master_products')
         .select('*', { count: 'exact', head: true })
         .eq('item_id', itemId)
         .neq('id', exceptMasterId);
-      if (error) throw new Error(`count master_products of item: ${describeDbError(error)}`);
-      return n ?? 0;
+      return readRekeyPostgrestCount(raw, 'count master_products of item');
     },
     async countReferences(masterId, itemId) {
       const [placeDetails, productPoints, reviewPoints] = await Promise.all([
@@ -3096,13 +3356,12 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
       let itemReviews = 0;
       let itemRelations = 0;
       if (itemId) {
-        const { count: n, error } = await supabase
+        const raw = await supabase
           .from('reviews')
           .select('*', { count: 'exact', head: true })
           .eq('item_id', itemId)
           .is('product_id', null);
-        if (error) throw new Error(`count reviews: ${describeDbError(error)}`);
-        itemReviews = n ?? 0;
+        itemReviews = readRekeyPostgrestCount(raw, 'count reviews');
         itemRelations = await countAny(
           'item_relations',
           ['source_item_id', 'target_item_id'],
@@ -3113,71 +3372,82 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     },
     async listItemRelations(itemId) {
       const out: SnapshotRelation[] = [];
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await supabase
+      for (let page = 0; page < MAX_REKEY_PAGES; page += 1) {
+        const from = page * REKEY_PAGE_SIZE;
+        const raw = await supabase
           .from('item_relations')
           .select(
             'id, source_item_id, target_item_id, relation_type, role_label, phase_or_scope, status'
           )
           .or(`source_item_id.eq.${itemId},target_item_id.eq.${itemId}`)
           .order('id')
-          .range(from, from + 999);
-        if (error) throw new Error(`read item_relations: ${describeDbError(error)}`);
-        const rows = (data ?? []) as unknown as SnapshotRelation[];
+          .range(from, from + REKEY_PAGE_SIZE - 1);
+        const rows = readRekeyPostgrestArray(
+          raw,
+          'read item_relations'
+        ) as unknown as SnapshotRelation[];
         for (const row of rows) out.push({ ...row });
-        if (rows.length < 1000) return out;
+        if (rows.length < REKEY_PAGE_SIZE) return out;
       }
+      throw new Error(`read item_relations: pagination exceeded ${MAX_REKEY_PAGES} pages`);
     },
     async listExpertCitations(masterId, itemId) {
       const out: SnapshotCitation[] = [];
-      for (let from = 0; ; from += 1000) {
+      for (let page = 0; page < MAX_REKEY_PAGES; page += 1) {
+        const from = page * REKEY_PAGE_SIZE;
         const query = supabase
           .from('expert_citations')
           .select('id, master_product_id, item_id, source_id, status');
-        const { data, error } = await (
+        const raw = await (
           itemId
             ? query.or(`master_product_id.eq.${masterId},item_id.eq.${itemId}`)
             : query.eq('master_product_id', masterId)
         )
           .order('id')
-          .range(from, from + 999);
-        if (error) throw new Error(`read expert_citations: ${describeDbError(error)}`);
-        const rows = (data ?? []) as unknown as SnapshotCitation[];
+          .range(from, from + REKEY_PAGE_SIZE - 1);
+        const rows = readRekeyPostgrestArray(
+          raw,
+          'read expert_citations'
+        ) as unknown as SnapshotCitation[];
         for (const row of rows) out.push({ ...row });
-        if (rows.length < 1000) return out;
+        if (rows.length < REKEY_PAGE_SIZE) return out;
       }
+      throw new Error(`read expert_citations: pagination exceeded ${MAX_REKEY_PAGES} pages`);
     },
     async moveExpertCitations(fromMasterId, toMasterId, toItemId, citationIds) {
       let changed = 0;
       for (let i = 0; i < citationIds.length; i += 100) {
         // Guarded by the master the plan read: a citation another writer moved is not touched. A
         // unique-index collision (same Item and source, both published) fails the whole statement.
-        const { data, error } = await supabase
+        const raw = await supabase
           .from('expert_citations')
           .update({ master_product_id: toMasterId, item_id: toItemId })
           .in('id', citationIds.slice(i, i + 100))
           .eq('master_product_id', fromMasterId)
           .select('id');
-        if (error) {
+        let rows: Record<string, unknown>[];
+        try {
+          rows = readRekeyPostgrestArray(raw, 'move expert_citations');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           // Earlier batches are committed: say how many, so the run can be finished or reverted.
           throw new Error(
-            `move expert_citations: ${describeDbError(error)}${changed > 0 ? ` (${changed} citation(s) in earlier batches were already moved; the snapshot lists all planned rows)` : ''}`
+            `${msg}${changed > 0 ? ` (${changed} citation(s) in earlier batches were already moved; the snapshot lists all planned rows)` : ''}`
           );
         }
-        changed += Array.isArray(data) ? data.length : 0;
+        changed += rows.length;
       }
       return changed;
     },
     async moveItemRelations(fromItemId, toItemId, relationIds) {
       let changed = 0;
       for (const id of relationIds) {
-        const { data: found, error: readError } = await supabase
+        const rawFound = await supabase
           .from('item_relations')
           .select('id, source_item_id, target_item_id')
           .eq('id', id)
           .limit(2);
-        if (readError) throw new Error(`read item_relations: ${describeDbError(readError)}`);
-        const rows = (found ?? []) as unknown as {
+        const rows = readRekeyPostgrestArray(rawFound, 'read item_relations') as unknown as {
           id: string;
           source_item_id: string;
           target_item_id: string;
@@ -3188,30 +3458,30 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
         const target = row.target_item_id === fromItemId ? toItemId : row.target_item_id;
         if (source === row.source_item_id && target === row.target_item_id) continue;
         // Guarded by the endpoints read just now: a row another writer changed meanwhile is not touched.
-        const { data, error } = await supabase
+        const rawUpdated = await supabase
           .from('item_relations')
           .update({ source_item_id: source, target_item_id: target })
           .eq('id', id)
           .eq('source_item_id', row.source_item_id)
           .eq('target_item_id', row.target_item_id)
           .select('id');
-        if (error) throw new Error(`move item_relations: ${describeDbError(error)}`);
-        changed += Array.isArray(data) ? data.length : 0;
+        const updated = readRekeyPostgrestArray(rawUpdated, 'move item_relations');
+        changed += updated.length;
       }
       return changed;
     },
     async archiveItemRelations(itemId, relationIds) {
       let changed = 0;
       for (let i = 0; i < relationIds.length; i += 100) {
-        const { data, error } = await supabase
+        const raw = await supabase
           .from('item_relations')
           .update({ status: 'archived' })
           .in('id', relationIds.slice(i, i + 100))
           .or(`source_item_id.eq.${itemId},target_item_id.eq.${itemId}`)
           .neq('status', 'archived')
           .select('id');
-        if (error) throw new Error(`archive item_relations: ${describeDbError(error)}`);
-        changed += Array.isArray(data) ? data.length : 0;
+        const rows = readRekeyPostgrestArray(raw, 'archive item_relations');
+        changed += rows.length;
       }
       return changed;
     },
@@ -3220,29 +3490,28 @@ export function createSupabaseRekeyStore(supabase: RateSupabaseClient): RekeySto
     updateMaster: (id, patch, expectedKey) =>
       patchRow('master_products', id, patch, 'model_key', expectedKey),
     async moveListings(fromMasterId, toMasterId, toItemId) {
-      const { data, error } = await supabase
+      const raw = await supabase
         .from('products')
         .update({ cluster_id: toMasterId, item_id: toItemId, updated_at: new Date().toISOString() })
         .eq('cluster_id', fromMasterId)
         .select('id');
-      if (error) throw new Error(`move listings: ${describeDbError(error)}`);
-      return Array.isArray(data) ? data.length : 0;
+      const rows = readRekeyPostgrestArray(raw, 'move listings');
+      return rows.length;
     },
     async moveAlerts(fromMasterId, toMasterId) {
-      const { data, error } = await supabase
+      const raw = await supabase
         .from('price_alerts')
         .update({ master_product_id: toMasterId, updated_at: new Date().toISOString() })
         .eq('master_product_id', fromMasterId)
         .select('id');
-      if (error) throw new Error(`move alerts: ${describeDbError(error)}`);
-      return Array.isArray(data) ? data.length : 0;
+      const rows = readRekeyPostgrestArray(raw, 'move alerts');
+      return rows.length;
     },
     async refreshStats(masterId, itemId) {
       const market = await supabase.rpc('refresh_master_market_stats', { p_master_id: masterId });
-      if (market.error)
-        throw new Error(`refresh_master_market_stats: ${describeDbError(market.error)}`);
+      readRekeyPostgrestRpc(market, 'refresh_master_market_stats');
       const item = await supabase.rpc('refresh_item_stats', { p_item_id: itemId });
-      if (item.error) throw new Error(`refresh_item_stats: ${describeDbError(item.error)}`);
+      readRekeyPostgrestRpc(item, 'refresh_item_stats');
     },
   };
 }

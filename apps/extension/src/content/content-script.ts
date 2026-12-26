@@ -16,7 +16,15 @@ import {
   sliceCodePoints,
   stripLoneSurrogates,
 } from '../security-guards.js';
-import { isForeignVietnamese, t } from '../i18n.js';
+import {
+  getUiLocale,
+  hydrateUiLocale,
+  isForeignVietnamese,
+  parseUiLocale,
+  setUiLocale,
+  t,
+  UI_LOCALE_STORAGE_KEY,
+} from '../i18n.js';
 import type {
   CheckoutPriceTrapWarning,
   ExtensionLookupData,
@@ -470,12 +478,21 @@ function sendRuntimeMessageFireAndForget(
 // ignored (DOS/Rate#1300, #1809).
 let detectGeneration = 0;
 let lastProcessedSignature = '';
+let lastRenderedPillData: {
+  data: ExtensionLookupData;
+  canonicalUrl: string;
+  signature: string;
+} | null = null;
 let dismissedTrustPillSignature = '';
 const dismissedTrustPillSignatures = new Set<string>();
 let hasDetectedProduct = false;
 let prerenderListenerAttached = false;
 let checkoutGeneration = 0;
 let lastCheckoutSignature = '';
+let lastRenderedCheckoutWarnings: {
+  warnings: readonly CheckoutPriceTrapWarning[];
+  signature: string;
+} | null = null;
 let dismissedCheckoutSignature = '';
 let localCheckoutGuardEnabled = true;
 // After a rate limit the same product is looked up again once the wait is over
@@ -630,6 +647,7 @@ function renderShadowCheckoutGuardBanner(
 ): void {
   const safeWarnings = collectSafeCheckoutWarnings(warnings);
   if (safeWarnings.length === 0 || !localCheckoutGuardEnabled) {
+    lastRenderedCheckoutWarnings = null;
     removeCheckoutGuardHost();
     return;
   }
@@ -814,6 +832,7 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
   if (items.length === 0) {
     ++checkoutGeneration;
     lastCheckoutSignature = '';
+    lastRenderedCheckoutWarnings = null;
     removeCheckoutGuardHost();
     return;
   }
@@ -838,6 +857,7 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
   if (!localCheckoutGuardEnabled) {
     ++checkoutGeneration;
     lastCheckoutSignature = '';
+    lastRenderedCheckoutWarnings = null;
     removeCheckoutGuardHost();
     return;
   }
@@ -866,23 +886,27 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
     if (generation !== checkoutGeneration) return;
     if (!isPlainRecord(response)) {
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
     if (safeGetOwn(response, 'stale') === true) return;
     if (!isCheckoutOrCartUrl(safeLocationHref())) {
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
     if (safeGetOwn(response, 'enabled') === false) {
       localCheckoutGuardEnabled = false;
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
     const ok = safeGetOwn(response, 'ok');
     if (typeof ok !== 'boolean') {
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
@@ -909,23 +933,32 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
       } else {
         lastCheckoutSignature = '';
       }
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
     const rawWarnings = safeGetOwn(response, 'warnings');
     const safeWarnings = collectSafeCheckoutWarnings(rawWarnings);
     if (ok === true && safeWarnings.length > 0) {
+      const typedWarnings =
+        safeWarnings as unknown as readonly CheckoutPriceTrapWarning[];
+      lastRenderedCheckoutWarnings = {
+        warnings: typedWarnings,
+        signature,
+      };
       renderShadowCheckoutGuardBanner(
-        safeWarnings as unknown as readonly CheckoutPriceTrapWarning[],
+        typedWarnings,
         generation,
         signature
       );
     } else {
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
     }
   } catch {
     if (generation === checkoutGeneration) {
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
     }
   }
@@ -972,6 +1005,7 @@ async function inspectCurrentPage(): Promise<void> {
           const shouldNotifyCleared = hasDetectedProduct;
           hasDetectedProduct = false;
           lastProcessedSignature = '';
+          lastRenderedPillData = null;
           rateLimitRetry.track('');
           removeTrustPillHost();
           if (shouldNotifyCleared) {
@@ -984,6 +1018,7 @@ async function inspectCurrentPage(): Promise<void> {
           } else {
             ++checkoutGeneration;
             lastCheckoutSignature = '';
+            lastRenderedCheckoutWarnings = null;
             removeCheckoutGuardHost();
           }
           return;
@@ -991,6 +1026,7 @@ async function inspectCurrentPage(): Promise<void> {
 
         ++checkoutGeneration;
         lastCheckoutSignature = '';
+        lastRenderedCheckoutWarnings = null;
         removeCheckoutGuardHost();
 
         const signature = buildProductSignalSignature(signal);
@@ -1013,18 +1049,21 @@ async function inspectCurrentPage(): Promise<void> {
           if (generation !== detectGeneration) return;
           if (!isPlainRecord(rawResponse)) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
             return;
           }
           if (safeGetOwn(rawResponse, 'stale') === true) return;
           if (sanitizeProductUrl(safeLocationHref()) !== signal.canonicalUrl) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             void inspectCurrentPage();
             return;
           }
           const ok = safeGetOwn(rawResponse, 'ok');
           if (typeof ok !== 'boolean') {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
             return;
           }
@@ -1035,6 +1074,7 @@ async function inspectCurrentPage(): Promise<void> {
           );
           if (ok === false && rawStatus === undefined) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             hasDetectedProduct = false;
             removeTrustPillHost();
             return;
@@ -1046,6 +1086,7 @@ async function inspectCurrentPage(): Promise<void> {
             status === null
           ) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
             return;
           }
@@ -1057,6 +1098,7 @@ async function inspectCurrentPage(): Promise<void> {
             !isPlainRecord(responseData)
           ) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
             return;
           }
@@ -1079,11 +1121,17 @@ async function inspectCurrentPage(): Promise<void> {
             void inspectCurrentPage();
           });
           if (ok === true && isPlainRecord(responseData)) {
+            const lookupData = responseData as unknown as ExtensionLookupData;
+            lastRenderedPillData = {
+              data: lookupData,
+              canonicalUrl: signal.canonicalUrl,
+              signature,
+            };
             if (isTrustPillSignatureDismissed(signature)) {
               removeTrustPillHost();
             } else {
               renderShadowTrustPill(
-                responseData as unknown as ExtensionLookupData,
+                lookupData,
                 generation,
                 signal.canonicalUrl,
                 signature
@@ -1092,6 +1140,7 @@ async function inspectCurrentPage(): Promise<void> {
           } else {
             // Nothing matched or the lookup failed: never leave the previous
             // product's pill on a single-page shop (DOS/Rate#1300).
+            lastRenderedPillData = null;
             removeTrustPillHost();
           }
         } catch {
@@ -1100,6 +1149,7 @@ async function inspectCurrentPage(): Promise<void> {
           // retry the lookup (DOS/Rate#1300, #5083).
           if (generation === detectGeneration) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
           }
         }
@@ -1195,8 +1245,48 @@ if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
 }
 
 if (typeof chrome !== 'undefined') {
+  const rerenderContentOverlaysForLocale = () => {
+    if (
+      lastRenderedPillData &&
+      !isTrustPillSignatureDismissed(lastRenderedPillData.signature)
+    ) {
+      renderShadowTrustPill(
+        lastRenderedPillData.data,
+        detectGeneration,
+        lastRenderedPillData.canonicalUrl,
+        lastRenderedPillData.signature
+      );
+    }
+    if (
+      localCheckoutGuardEnabled &&
+      lastRenderedCheckoutWarnings &&
+      lastRenderedCheckoutWarnings.signature !== dismissedCheckoutSignature
+    ) {
+      renderShadowCheckoutGuardBanner(
+        lastRenderedCheckoutWarnings.warnings,
+        checkoutGeneration,
+        lastRenderedCheckoutWarnings.signature
+      );
+    }
+  };
+  if (typeof chrome.storage?.local?.get === 'function') {
+    setUiLocale('vi');
+    void hydrateUiLocale('vi').then((locale) => {
+      if (locale !== 'vi') {
+        rerenderContentOverlaysForLocale();
+      }
+    });
+  }
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
     if (areaName !== 'local' || !isPlainRecord(changes)) return;
+    const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
+    if (isPlainRecord(localeChange)) {
+      const nextLocale = parseUiLocale(safeGetOwn(localeChange, 'newValue'));
+      if (nextLocale && nextLocale !== getUiLocale()) {
+        setUiLocale(nextLocale);
+        rerenderContentOverlaysForLocale();
+      }
+    }
     const change = safeGetOwn(changes, 'checkoutGuardEnabled');
     if (!isPlainRecord(change)) {
       return;
@@ -1206,6 +1296,7 @@ if (typeof chrome !== 'undefined') {
     if (!enabled) {
       ++checkoutGeneration;
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
     } else if (isCheckoutOrCartUrl(safeLocationHref())) {
       lastCheckoutSignature = '';

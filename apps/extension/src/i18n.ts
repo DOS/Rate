@@ -5,9 +5,102 @@
  * translated here.
  */
 import viMessages from './_locales/vi/messages.json';
+import enMessages from './_locales/en/messages.json';
 import { stripLoneSurrogates } from './surrogate-safe.js';
 
 export type MessageKey = keyof typeof viMessages;
+export type ExtensionUiLocale = 'vi' | 'en';
+export const UI_LOCALE_STORAGE_KEY = 'uiLocale';
+
+let activeUiLocale: ExtensionUiLocale | null = null;
+let activeUiLocaleChromeRef: unknown = null;
+let uiLocaleRevision = 0;
+
+function currentChromeRuntimeRef(): unknown {
+  try {
+    return typeof chrome !== 'undefined' ? chrome : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseUiLocale(raw: unknown): ExtensionUiLocale | null {
+  if (raw === 'vi' || raw === 'en') return raw;
+  return null;
+}
+
+export function setUiLocale(locale: ExtensionUiLocale | null): void {
+  uiLocaleRevision += 1;
+  activeUiLocale = locale === 'vi' || locale === 'en' ? locale : null;
+  activeUiLocaleChromeRef =
+    activeUiLocale !== null ? currentChromeRuntimeRef() : null;
+}
+
+export function getUiLocale(): ExtensionUiLocale | null {
+  if (activeUiLocale === null) return null;
+  return activeUiLocaleChromeRef === currentChromeRuntimeRef()
+    ? activeUiLocale
+    : null;
+}
+
+export async function hydrateUiLocale(
+  defaultLocale: ExtensionUiLocale = 'vi'
+): Promise<ExtensionUiLocale> {
+  const safeDefault: ExtensionUiLocale =
+    defaultLocale === 'en' ? 'en' : 'vi';
+  const revisionAtStart = uiLocaleRevision;
+  const chromeAtStart = currentChromeRuntimeRef();
+  let resolved: ExtensionUiLocale = safeDefault;
+  try {
+    if (typeof chrome !== 'undefined') {
+      const storage = resolveObjectProp(chrome, 'storage');
+      const local = resolveObjectProp(storage, 'local');
+      const getFn = resolveObjectMethod<(keys: string[]) => unknown>(
+        local,
+        'get'
+      );
+      if (getFn) {
+        const stored = await Promise.resolve(getFn([UI_LOCALE_STORAGE_KEY]));
+        const parsed = parseUiLocale(ownProp(stored, UI_LOCALE_STORAGE_KEY));
+        if (parsed) {
+          resolved = parsed;
+        }
+      }
+    }
+  } catch {
+    resolved = safeDefault;
+  }
+  if (
+    uiLocaleRevision !== revisionAtStart ||
+    currentChromeRuntimeRef() !== chromeAtStart
+  ) {
+    return getUiLocale() ?? resolved;
+  }
+  activeUiLocale = resolved;
+  activeUiLocaleChromeRef = chromeAtStart;
+  return resolved;
+}
+
+export async function saveUiLocale(locale: ExtensionUiLocale): Promise<void> {
+  const safeLocale: ExtensionUiLocale = locale === 'en' ? 'en' : 'vi';
+  uiLocaleRevision += 1;
+  activeUiLocale = safeLocale;
+  activeUiLocaleChromeRef = currentChromeRuntimeRef();
+  try {
+    if (typeof chrome !== 'undefined') {
+      const storage = resolveObjectProp(chrome, 'storage');
+      const local = resolveObjectProp(storage, 'local');
+      const setFn = resolveObjectMethod<
+        (items: Record<string, unknown>) => unknown
+      >(local, 'set');
+      if (setFn) {
+        await Promise.resolve(setFn({ [UI_LOCALE_STORAGE_KEY]: safeLocale }));
+      }
+    }
+  } catch {
+    // Keep in-memory override active even if storage write fails.
+  }
+}
 
 export interface CatalogueEntry {
   message: string;
@@ -203,7 +296,10 @@ export function formatCatalogueEntry(
   );
 }
 
-/** The message for `key` in the browser's language, else Vietnamese. */
+/**
+ * The message for `key` in the active UI locale override (`vi`/`en`), else
+ * the browser's language via `chrome.i18n`, else bundled Vietnamese.
+ */
 export function t(
   key: MessageKey,
   substitutions: ReadonlyArray<string | number> = []
@@ -217,6 +313,22 @@ export function t(
     return '';
   }
   const subs = sanitizeSubstitutions(substitutions);
+  const effectiveLocale = getUiLocale();
+  if (effectiveLocale === 'vi' || effectiveLocale === 'en') {
+    const catalogue = (
+      effectiveLocale === 'en' ? enMessages : viMessages
+    ) as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(catalogue, key)) {
+      const entry = catalogue[key];
+      const formatted = formatCatalogueEntry(entry as CatalogueEntry, subs);
+      if (formatted.length > 0) return formatted;
+    }
+    if (Object.prototype.hasOwnProperty.call(viMessages, key)) {
+      const fallbackEntry = (viMessages as Record<string, unknown>)[key];
+      return formatCatalogueEntry(fallbackEntry as CatalogueEntry, subs);
+    }
+    return '';
+  }
   try {
     if (typeof chrome !== 'undefined') {
       const i18nObj = resolveObjectProp(chrome, 'i18n');

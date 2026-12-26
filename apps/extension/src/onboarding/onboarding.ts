@@ -4,7 +4,15 @@
  * goes to the same setting as the side panel toggle; closing the page leaves
  * the default, off, so nothing extra is sent.
  */
-import { applyDocumentMessages, t } from '../i18n.js';
+import {
+  applyDocumentMessages,
+  parseUiLocale,
+  saveUiLocale,
+  setUiLocale,
+  t,
+  UI_LOCALE_STORAGE_KEY,
+  type ExtensionUiLocale,
+} from '../i18n.js';
 import { sliceCodePoints, stripLoneSurrogates } from '../surrogate-safe.js';
 
 const OPT_IN_CONSENT_VERSION = 2;
@@ -239,6 +247,10 @@ let hydrated = false;
 let consentMutationVersion = 0;
 let storedOptIn = false;
 let storedConsentVersion = 0;
+let currentStep = 1;
+const TOTAL_STEPS = 4;
+let lastStatusKind: 'none' | 'saved' | 'error' = 'none';
+let sawUiLocaleChange = false;
 let bufferedHydrationUpdate: {
   hasOptIn: boolean;
   optIn: boolean;
@@ -269,6 +281,11 @@ function setStatusText(text: string): void {
   } catch {
     // Ignore malformed/revoked status elements.
   }
+}
+
+function setStatusState(kind: 'none' | 'saved' | 'error', text: string): void {
+  lastStatusKind = kind;
+  setStatusText(text);
 }
 
 function hasStatusText(): boolean {
@@ -312,7 +329,7 @@ async function choose(optIn: boolean): Promise<void> {
   busy = true;
   const mutationAtStart = consentMutationVersion;
   // Cleared first, so the same choice made twice is announced again.
-  setStatusText('');
+  setStatusState('none', '');
   try {
     const sendMessage =
       typeof chrome !== 'undefined' ? chrome?.runtime?.sendMessage : undefined;
@@ -332,19 +349,107 @@ async function choose(optIn: boolean): Promise<void> {
       storedOptIn = optIn;
       storedConsentVersion = optIn ? OPT_IN_CONSENT_VERSION : 0;
       markChoice(optIn);
-      setStatusText(t(optIn ? 'onboardingSavedYes' : 'onboardingSavedNo'));
+      setStatusState(
+        'saved',
+        t(optIn ? 'onboardingSavedYes' : 'onboardingSavedNo')
+      );
     }
   } catch {
     if (hydrated) {
       markChoice(isEffectiveOptIn());
     }
-    setStatusText(t('onboardingSaveFailed'));
+    setStatusState('error', t('onboardingSaveFailed'));
   } finally {
     busy = false;
   }
 }
 
-function onDomContentLoaded(): void {
+function updateLangButtons(locale: ExtensionUiLocale): void {
+  for (const [id, code] of [
+    ['btn-lang-vi', 'vi'],
+    ['btn-lang-en', 'en'],
+  ] as const) {
+    const btn = safeGetElementById(id);
+    if (!btn) continue;
+    try {
+      btn.setAttribute?.('aria-pressed', String(locale === code));
+    } catch {
+      // Ignore malformed/revoked button nodes.
+    }
+  }
+}
+
+function updateStepUi(step: number): void {
+  const clamped = Math.max(1, Math.min(TOTAL_STEPS, Math.trunc(step)));
+  currentStep = clamped;
+  try {
+    if (
+      typeof document !== 'undefined' &&
+      document !== null &&
+      typeof document.querySelectorAll === 'function'
+    ) {
+      const panels = document.querySelectorAll('[data-step]');
+      for (let i = 0; i < panels.length; i += 1) {
+        const panel = panels[i] as HTMLElement | undefined;
+        if (!panel) continue;
+        const stepNum = Number(panel.getAttribute?.('data-step'));
+        panel.hidden = stepNum !== clamped;
+      }
+      const dots = document.querySelectorAll('[data-step-dot]');
+      for (let i = 0; i < dots.length; i += 1) {
+        const dot = dots[i] as HTMLElement | undefined;
+        if (!dot) continue;
+        const dotNum = Number(dot.getAttribute?.('data-step-dot'));
+        dot.classList?.toggle?.('active', dotNum === clamped);
+        dot.classList?.toggle?.('done', dotNum < clamped);
+        if (dotNum === clamped) {
+          dot.setAttribute?.('aria-current', 'step');
+        } else {
+          dot.removeAttribute?.('aria-current');
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed/revoked DOM nodes.
+  }
+  const counter = safeGetElementById('step-counter');
+  if (counter) {
+    try {
+      counter.textContent = sanitizeOnboardingText(
+        t('onboardingStepLabel', [String(clamped)])
+      );
+    } catch {
+      // Ignore malformed/revoked counter element.
+    }
+  }
+  const prevBtn = safeGetElementById('btn-prev') as HTMLButtonElement | null;
+  if (prevBtn) {
+    try {
+      prevBtn.disabled = clamped <= 1;
+    } catch {
+      // Ignore malformed/revoked button.
+    }
+  }
+  const nextBtn = safeGetElementById('btn-next') as HTMLButtonElement | null;
+  if (nextBtn) {
+    try {
+      nextBtn.hidden = clamped >= TOTAL_STEPS;
+    } catch {
+      // Ignore malformed/revoked button.
+    }
+  }
+  const skipBtn = safeGetElementById('btn-skip') as HTMLButtonElement | null;
+  if (skipBtn) {
+    try {
+      skipBtn.hidden = clamped >= TOTAL_STEPS;
+    } catch {
+      // Ignore malformed/revoked button.
+    }
+  }
+}
+
+function applyLocalizedOnboarding(locale: ExtensionUiLocale): void {
+  setUiLocale(locale);
   try {
     applyDocumentMessages(document);
   } catch {
@@ -355,6 +460,19 @@ function onDomContentLoaded(): void {
   } catch {
     // Ignore malformed/revoked document title setter.
   }
+  updateLangButtons(locale);
+  updateStepUi(currentStep);
+  if (lastStatusKind === 'error') {
+    setStatusText(t('onboardingSaveFailed'));
+  } else if (lastStatusKind === 'saved' || hasStatusText()) {
+    setStatusText(
+      t(isEffectiveOptIn() ? 'onboardingSavedYes' : 'onboardingSavedNo')
+    );
+  }
+}
+
+function onDomContentLoaded(): void {
+  applyLocalizedOnboarding('vi');
   try {
     sanitizeOnboardingDocumentLinks(document);
   } catch {
@@ -377,11 +495,54 @@ function onDomContentLoaded(): void {
   } catch {
     // Ignore malformed/revoked button.
   }
+  try {
+    safeGetElementById('btn-next')?.addEventListener?.('click', () =>
+      updateStepUi(currentStep + 1)
+    );
+    safeGetElementById('btn-prev')?.addEventListener?.('click', () =>
+      updateStepUi(currentStep - 1)
+    );
+    safeGetElementById('btn-skip')?.addEventListener?.('click', () =>
+      updateStepUi(TOTAL_STEPS)
+    );
+    safeGetElementById('btn-lang-vi')?.addEventListener?.('click', () => {
+      sawUiLocaleChange = true;
+      applyLocalizedOnboarding('vi');
+      void saveUiLocale('vi');
+    });
+    safeGetElementById('btn-lang-en')?.addEventListener?.('click', () => {
+      sawUiLocaleChange = true;
+      applyLocalizedOnboarding('en');
+      void saveUiLocale('en');
+    });
+    if (
+      typeof document !== 'undefined' &&
+      document !== null &&
+      typeof document.querySelectorAll === 'function'
+    ) {
+      const dots = document.querySelectorAll('[data-step-dot]');
+      for (let i = 0; i < dots.length; i += 1) {
+        const dot = dots[i] as HTMLElement | undefined;
+        const target = Number(dot?.getAttribute?.('data-step-dot'));
+        if (Number.isInteger(target) && target >= 1 && target <= TOTAL_STEPS) {
+          dot?.addEventListener?.('click', () => updateStepUi(target));
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed/revoked navigation elements.
+  }
   // The status always shows the stored choice, also one changed in the side
   // panel after this page saved it.
   if (typeof chrome === 'undefined' || chrome === null) return;
   const finishHydration = (stored: unknown) => {
     if (hydrated) return;
+    if (!sawUiLocaleChange && isPlainRecord(stored)) {
+      const savedLocale = parseUiLocale(ownProp(stored, UI_LOCALE_STORAGE_KEY));
+      if (savedLocale && savedLocale !== 'vi') {
+        applyLocalizedOnboarding(savedLocale);
+      }
+    }
     const buffered = bufferedHydrationUpdate;
     bufferedHydrationUpdate = null;
     const snapshot = parseStoredConsentSnapshot(stored);
@@ -408,7 +569,8 @@ function onDomContentLoaded(): void {
         nextOptIn !== baseEffectiveOptIn ||
         hasStatusText()
       ) {
-        setStatusText(
+        setStatusState(
+          'saved',
           t(nextOptIn ? 'onboardingSavedYes' : 'onboardingSavedNo')
         );
       }
@@ -420,7 +582,11 @@ function onDomContentLoaded(): void {
     const localStorage = chrome.storage?.local;
     if (localStorage && typeof localStorage.get === 'function') {
       void Promise.resolve(
-        localStorage.get(['crowdContributeOptIn', 'crowdConsentVersion'])
+        localStorage.get([
+          'crowdContributeOptIn',
+          'crowdConsentVersion',
+          UI_LOCALE_STORAGE_KEY,
+        ])
       )
         .then((stored) => {
           finishHydration(stored);
@@ -438,6 +604,27 @@ function onDomContentLoaded(): void {
     const onChanged = chrome.storage?.onChanged;
     if (onChanged && typeof onChanged.addListener === 'function') {
       onChanged.addListener((changes, areaName) => {
+        if (areaName === 'local' && isPlainRecord(changes)) {
+          try {
+            if (
+              Object.prototype.hasOwnProperty.call(
+                changes,
+                UI_LOCALE_STORAGE_KEY
+              )
+            ) {
+              const rawLocaleChange = ownProp(changes, UI_LOCALE_STORAGE_KEY);
+              const nextLocale = isPlainRecord(rawLocaleChange)
+                ? parseUiLocale(ownProp(rawLocaleChange, 'newValue'))
+                : null;
+              if (nextLocale) {
+                sawUiLocaleChange = true;
+                applyLocalizedOnboarding(nextLocale);
+              }
+            }
+          } catch {
+            // Ignore malformed locale storage changes.
+          }
+        }
         const parsed = parseConsentStorageChanges(changes, areaName);
         if (!parsed) return;
         const { hasOptIn, optIn, hasVersion, consentVersion } = parsed;
@@ -465,7 +652,8 @@ function onDomContentLoaded(): void {
         const nextOptIn = isEffectiveOptIn();
         markChoice(nextOptIn);
         if (hasOptIn || busy || nextOptIn !== prevOptIn || hasStatusText()) {
-          setStatusText(
+          setStatusState(
+            'saved',
             t(nextOptIn ? 'onboardingSavedYes' : 'onboardingSavedNo')
           );
         }
