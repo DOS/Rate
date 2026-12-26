@@ -886,8 +886,9 @@ test('findStaleItemRollups processes > 50_000 catalog rows without silent trunca
     /Catalog array exceeds maximum length 2000000/
   );
 
-  // 4. Multi-page responses totaling > 2_000_000 rows fail closed cleanly.
-  const pageOfThousand = Array.from({ length: 1000 }, (_, i) => ({
+  // 4. Multi-page responses totaling > 2_000_000 rows fail closed cleanly (2,500 rows/page hits
+  // the 2,000,000-row cap at 801 pages before MAX_ROLLUP_PAGES = 1,000).
+  const oversizedPageBatch = Array.from({ length: 2500 }, (_, i) => ({
     id: `i-${i}`,
     slug: `s-${i}`,
     min_price: 0,
@@ -895,7 +896,7 @@ test('findStaleItemRollups processes > 50_000 catalog rows without silent trunca
     price_variant_count: 0,
   }));
   const multiPageOverflowClient = new MockClassSupabaseClient(() => ({
-    data: pageOfThousand,
+    data: oversizedPageBatch,
     error: null,
   }));
   await assert.rejects(

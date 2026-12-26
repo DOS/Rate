@@ -17,6 +17,9 @@
         --text: #f3f4f6;
         --muted: #a6b0bf;
         --accent: #ff2e29;
+        --accent-bg: #d91f1b;
+        --accent-bg-hover: #b91c1c;
+        --accent-text: #ff7a75;
         --accent-hover: #e52520;
         --accent-soft: rgba(255, 46, 41, 0.14);
         --green: #34d399;
@@ -33,6 +36,9 @@
           --text: #111827;
           --muted: #4b5563;
           --accent: #e02420;
+          --accent-bg: #d91f1b;
+          --accent-bg-hover: #b91c1c;
+          --accent-text: #b91c1c;
           --accent-hover: #c81e1a;
           --accent-soft: rgba(224, 36, 32, 0.1);
           --green: #059669;
@@ -124,7 +130,7 @@
         cursor: pointer;
       }
       .lang-btn[aria-pressed='true'] {
-        background: var(--accent);
+        background: var(--accent-bg);
         color: #ffffff;
       }
       .stepper {
@@ -170,7 +176,7 @@
         gap: 6px;
         font-size: 12px;
         font-weight: 700;
-        color: var(--accent);
+        color: var(--accent-text);
         background: var(--accent-soft);
         border-radius: 999px;
         padding: 4px 12px;
@@ -182,6 +188,10 @@
         font-size: 1.45rem;
         line-height: 1.25;
         letter-spacing: -0.02em;
+      }
+      .step-panel h1:focus,
+      .step-panel h2:focus {
+        outline: none;
       }
       .lead {
         margin: 0 0 20px;
@@ -203,7 +213,7 @@
         height: 34px;
         border-radius: 10px;
         background: var(--accent-soft);
-        color: var(--accent);
+        color: var(--accent-text);
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -331,14 +341,14 @@
         background: var(--card-soft);
       }
       #btn-yes.primary {
-        background: var(--accent);
-        border-color: var(--accent);
+        background: var(--accent-bg);
+        border-color: var(--accent-bg);
         color: #ffffff;
         font-weight: 700;
       }
       #btn-yes.primary:hover {
-        background: var(--accent-hover);
-        border-color: var(--accent-hover);
+        background: var(--accent-bg-hover);
+        border-color: var(--accent-bg-hover);
       }
       #btn-no {
         font: inherit;
@@ -363,13 +373,13 @@
         font-weight: 700;
       }
       .btn-next {
-        background: var(--accent);
-        border-color: var(--accent);
+        background: var(--accent-bg);
+        border-color: var(--accent-bg);
         color: #ffffff;
       }
       .btn-next:hover {
-        background: var(--accent-hover);
-        border-color: var(--accent-hover);
+        background: var(--accent-bg-hover);
+        border-color: var(--accent-bg-hover);
       }
       .nav-footer {
         display: flex;
@@ -413,7 +423,7 @@
         color: var(--muted);
       }
       a {
-        color: var(--accent);
+        color: var(--accent-text);
         text-decoration: none;
       }
       a:hover {
@@ -443,7 +453,7 @@
           <div class="brand">
             <span class="brand-dot" aria-hidden="true"></span>
             <span>Rate</span>
-            <span class="version-pill">v2.1.1</span>
+            <span class="version-pill">v2.1.2</span>
           </div>
           <div
             class="lang-switch"
@@ -502,12 +512,12 @@
               aria-label="4"
             ></button>
           </nav>
-          <span id="step-counter"></span>
+          <span id="step-counter" aria-live="polite" aria-atomic="true"></span>
         </div>
 
         <section class="step-panel" data-step="1">
           <span class="step-badge" data-i18n="onboardingStep1Badge"></span>
-          <h1 data-i18n="onboardingStep1Title"></h1>
+          <h1 tabindex="-1" data-i18n="onboardingStep1Title"></h1>
           <p class="lead" data-i18n="onboardingStep1Lead"></p>
           <div class="feature-grid">
             <article class="feature-card">
@@ -575,7 +585,7 @@
 
         <section class="step-panel" data-step="2" hidden>
           <span class="step-badge" data-i18n="onboardingStep2Badge"></span>
-          <h2 data-i18n="onboardingStep2Title"></h2>
+          <h2 tabindex="-1" data-i18n="onboardingStep2Title"></h2>
           <p class="lead" data-i18n="onboardingStep2Lead"></p>
           <div class="feature-grid">
             <article class="feature-card">
@@ -643,7 +653,7 @@
 
         <section class="step-panel" data-step="3" hidden>
           <span class="step-badge" data-i18n="onboardingStep3Badge"></span>
-          <h2 data-i18n="onboardingStep3Title"></h2>
+          <h2 tabindex="-1" data-i18n="onboardingStep3Title"></h2>
           <p class="lead" data-i18n="onboardingStep3Lead"></p>
           <div class="tip-list">
             <article class="tip-item">
@@ -672,7 +682,7 @@
 
         <section class="step-panel" data-step="4" hidden>
           <span class="step-badge" data-i18n="onboardingStep4Badge"></span>
-          <h2 data-i18n="onboardingQuestion"></h2>
+          <h2 tabindex="-1" data-i18n="onboardingQuestion"></h2>
           <p class="lead" data-i18n="onboardingOptInSummary"></p>
           <ul class="benefit-list">
             <li>
