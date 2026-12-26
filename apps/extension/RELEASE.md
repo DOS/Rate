@@ -40,6 +40,13 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 
 ### Tiếng Việt
 
+**Có gì mới (bản 2.1.2, 26/12/2026)**
+
+- Giữ nguyên trạng thái đang tải hoặc lỗi tìm kiếm nhanh (kèm nút Thử lại) khi đổi ngôn ngữ VI / EN, đồng thời áp dụng ngôn ngữ đã lưu cho màn hình trống và lỗi ngay khi mở lại Side Panel.
+- Cải thiện khả năng tiếp cận (WCAG AA): tách riêng màu chữ và màu nút nhấn đỏ ở cả giao diện sáng và tối, chuyển tiêu điểm bàn phím vào tiêu đề bước mới và thêm thông báo bước `aria-live`.
+- Khóa phiên bản dữ liệu khi đổi ngôn ngữ cho Trust Pill và cảnh báo giỏ hàng để không hiện lại kết quả cũ, đồng thời làm rõ câu chữ ưu tiên gian hàng còn hàng thật.
+- Không xin thêm bất kỳ quyền trình duyệt nào.
+
 **Có gì mới (bản 2.1.1, 26/12/2026)**
 
 - Thiết kế lại màn hình chào mừng thành 4 bước ngắn gọn giới thiệu các tính năng nổi bật (so sánh giá 90 ngày trên 22 sàn và chuỗi bán lẻ Việt Nam, chống giảm giá ảo và lọc đánh giá ảo bằng AI, hướng dẫn dùng nhanh trong 5 giây, và mời tham gia đóng góp ẩn danh ở bước cuối với phần chi tiết kỹ thuật thu gọn).
@@ -68,6 +75,13 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 - Lựa chọn "Đóng góp phát hiện sản phẩm mới" ghi rõ những gì được gửi đi và vẫn tắt mặc định. Lần cài đầu tiên, tiện ích hỏi bạn một lần. Khi bật, tiện ích gửi một quan sát gọn (giá, tồn kho, SKU) thay cho số sao và lượt đánh giá; tắt là xóa mọi thứ đã gửi. TikTok chỉ còn chạy trên trang sản phẩm.
 
 ### English
+
+**What's new (version 2.1.2, 2026-12-26)**
+
+- Preserved quick-query loading/error views and Retry actions across live `VI / EN` toggles, and applied saved hydrated locale to empty and error views when reopening the Side Panel or racing onboarding consent hydration.
+- Improved accessibility: WCAG AA contrast tokens for dark and light modes, focus movement to the active step heading on step transitions, and `aria-live="polite"` announcements on the step counter.
+- Guarded Trust Pill and checkout warning locale replays by generation so stale results cannot reappear, and clarified copy around offer prioritization vs warning labels.
+- Zero new browser permissions requested.
 
 **What's new (version 2.1.1, 2026-12-26)**
 
