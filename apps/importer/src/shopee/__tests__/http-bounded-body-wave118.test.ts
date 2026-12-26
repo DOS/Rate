@@ -617,20 +617,28 @@ describe('resolve-google-place-ids bounded reads, timeouts, and null-JSON guards
     }
   });
 
-  it('handles JSON null, primitive, array, and malformed places entries on 200 without TypeError', async () => {
-    for (const payload of [
-      null,
-      false,
-      123,
-      'hello',
-      ['array'],
-      { places: null },
+  it('rejects non-object/non-array places payloads on 200 without TypeError and keeps {} or malformed entries returning []', async () => {
+    for (const badPayload of [null, false, 123, 'hello', ['array'], { places: null }]) {
+      const search = createGoogleSearch(
+        'test-key',
+        (async () =>
+          new Response(JSON.stringify(badPayload), { status: 200 })) as unknown as typeof fetch,
+        { minIntervalMs: 0 }
+      );
+      await assert.rejects(
+        search(SAMPLE_PLACE),
+        (err: unknown) => err instanceof Error && !(err instanceof TypeError)
+      );
+    }
+
+    for (const okPayload of [
+      {},
       { places: [null, 42, 'bad', { id: PLACE_ID, displayName: null, location: null }] },
     ]) {
       const search = createGoogleSearch(
         'test-key',
         (async () =>
-          new Response(JSON.stringify(payload), { status: 200 })) as unknown as typeof fetch,
+          new Response(JSON.stringify(okPayload), { status: 200 })) as unknown as typeof fetch,
         { minIntervalMs: 0 }
       );
       const result = await search(SAMPLE_PLACE);
@@ -640,15 +648,13 @@ describe('resolve-google-place-ids bounded reads, timeouts, and null-JSON guards
 });
 
 describe('alert-mailer bounded reads, timeouts, and null-JSON guards (DOS/Rate#4967)', () => {
-  it('rejects oversized Content-Length on Resend POST /emails and GET /audiences/contacts and cancels stream', async () => {
+  it('handles oversized Content-Length on Resend POST /emails as delivered (id=null) and rejects GET /audiences/contacts while cancelling streams', async () => {
     const trackedPost = createOversizedContentLengthResponse(200, MAX_RESEND_RESPONSE_BYTES + 1);
-    await assert.rejects(
-      sendPriceAlertEmail({
-        ...BASE_SEND_INPUT,
-        fetchImpl: (async () => trackedPost.response) as unknown as typeof fetch,
-      }),
-      /response body exceeds maximum allowed size\./
-    );
+    const postResult = await sendPriceAlertEmail({
+      ...BASE_SEND_INPUT,
+      fetchImpl: (async () => trackedPost.response) as unknown as typeof fetch,
+    });
+    assert.deepEqual(postResult, { id: null, status: 200 });
     assert.equal(trackedPost.isCancelled(), true);
 
     const trackedGet = createOversizedContentLengthResponse(200, MAX_RESEND_RESPONSE_BYTES + 1);
@@ -668,27 +674,23 @@ describe('alert-mailer bounded reads, timeouts, and null-JSON guards (DOS/Rate#4
     const chunkSize = 256 * 1024;
     const maxChunks = Math.ceil(MAX_RESEND_RESPONSE_BYTES / chunkSize);
     const tracked = createChunkedOversizeResponse(200, chunkSize, maxChunks + 10);
-    await assert.rejects(
-      sendPriceAlertEmail({
-        ...BASE_SEND_INPUT,
-        fetchImpl: (async () => tracked.response) as unknown as typeof fetch,
-      }),
-      /response body exceeds maximum allowed size\./
-    );
+    const postResult = await sendPriceAlertEmail({
+      ...BASE_SEND_INPUT,
+      fetchImpl: (async () => tracked.response) as unknown as typeof fetch,
+    });
+    assert.deepEqual(postResult, { id: null, status: 200 });
     assert.equal(tracked.isCancelled(), true);
     assert.ok(tracked.getChunksProduced() <= maxChunks + 2);
   });
 
-  it('aborts stalled Resend 200 and 500 body streams under AbortController timeout', async () => {
+  it('handles stalled Resend 200 POST /emails as delivered while aborting stalled GET 200 and POST 500 body streams', async () => {
     const stalledPost = createStalledStreamResponse(200);
-    await assert.rejects(
-      sendPriceAlertEmail({
-        ...BASE_SEND_INPUT,
-        timeoutMs: 100,
-        fetchImpl: (async () => stalledPost.response) as unknown as typeof fetch,
-      }),
-      (err: unknown) => err instanceof Error && err.name === 'AbortError'
-    );
+    const postResult = await sendPriceAlertEmail({
+      ...BASE_SEND_INPUT,
+      timeoutMs: 100,
+      fetchImpl: (async () => stalledPost.response) as unknown as typeof fetch,
+    });
+    assert.deepEqual(postResult, { id: null, status: 200 });
     assert.equal(stalledPost.isCancelled(), true);
 
     const stalledGet = createStalledStreamResponse(200);

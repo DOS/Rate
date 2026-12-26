@@ -1142,7 +1142,11 @@ export function dosAiReviewAiClient(
         }
         // The body names the reason; it holds no review text of ours.
         const preview = formatDosAiBodyPreview(text, 300);
-        throw new Error(`dos.ai ${method} ${path}: ${status}${preview ? ` ${preview}` : ''}`);
+        const httpErr = new Error(
+          `dos.ai ${method} ${path}: ${status}${preview ? ` ${preview}` : ''}`
+        ) as Error & { status?: number };
+        defineOwnDataProp(httpErr, 'status', status);
+        throw httpErr;
       }
       await waitFn(1000 * 2 ** (attempt - 1));
     }
@@ -1253,7 +1257,11 @@ export function dosAiReviewAiClient(
       try {
         text = (await call(`/files/${encodePathId(outputFileId)}/content`)).text;
       } catch (err) {
-        if (/ 404 /.test(normalizeErrorMessage(err))) {
+        const errStatus = ownProp(err, 'status');
+        const is404 =
+          errStatus === 404 ||
+          (typeof errStatus !== 'number' && / 404(?: |$)/.test(normalizeErrorMessage(err)));
+        if (is404) {
           throw new BatchGoneError(`dos.ai batch ${id}: its output file is gone (404)`, 'expired');
         }
         throw err;

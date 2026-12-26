@@ -335,9 +335,13 @@ export function createGoogleSearch(
             maxBytes: MAX_GOOGLE_TEXT_SEARCH_BYTES,
             signal: controller.signal,
           });
-          const rawPlaces =
-            isPlainRecord(body) && Object.hasOwn(body, 'places') ? body.places : undefined;
-          const places = Array.isArray(rawPlaces) ? rawPlaces : [];
+          if (!isPlainRecord(body)) {
+            throw new Error('Google Places Text Search returned non-object JSON payload');
+          }
+          if (Object.hasOwn(body, 'places') && !Array.isArray(body.places)) {
+            throw new Error('Google Places Text Search returned non-array places field');
+          }
+          const places = Object.hasOwn(body, 'places') ? (body.places as unknown[]) : [];
           const out: SearchCandidate[] = [];
           for (const raw of places) {
             if (!isPlainRecord(raw)) continue;

@@ -493,43 +493,12 @@ test('sendPriceAlertEmail guards non-plain inputs, throwing getters, polluted pr
     /input\.fetchImpl must be a function\./
   );
 
-  // Hostile Response cases (non-object, invalid/throwing status, ok=false, missing/throwing/rejecting text(), body cleanup).
+  // Hostile Response cases (non-object, invalid/throwing status, ok=false, non-2xx, body cleanup).
   for (const [label, badRes, expectedErr] of [
     ['null response', null, /returned non-object HTTP response/],
     ['array response', [], /returned non-object HTTP response/],
     ['invalid status NaN', { status: Number.NaN, text: async () => '' }, /invalid status code/],
     ['invalid status string', { status: '200', text: async () => '' }, /invalid status code/],
-    ['missing text method', { status: 200 }, /missing a text\(\) method/],
-    [
-      'throwing text getter',
-      withThrowingGetter({ status: 200 }, 'text'),
-      /missing a text\(\) method/,
-    ],
-    [
-      'sync throwing text()',
-      {
-        status: 200,
-        text() {
-          throw new Error('raw sync text boom');
-        },
-      },
-      /response body could not be read\./,
-    ],
-    [
-      'async rejecting text()',
-      {
-        status: 200,
-        text: async () => {
-          throw new Error('raw async text boom');
-        },
-      },
-      /response body could not be read\./,
-    ],
-    [
-      'non-string text() return',
-      { status: 200, text: async () => ({ id: 're_obj' }) },
-      /text\(\) must return a string\./,
-    ],
     [
       'status 200 with ok=false',
       { status: 200, ok: false, text: async () => 'denied\r\nnow' },
@@ -569,6 +538,78 @@ test('sendPriceAlertEmail guards non-plain inputs, throwing getters, polluted pr
     if (badRes && typeof badRes === 'object' && !Array.isArray(badRes)) {
       assert.equal(cancelCalls, 1, `${label} must release response body`);
     }
+  }
+
+  // Post-2xx body-read failures on POST /emails resolve as delivered ({ id: null, status: 200 })
+  // after releasing the body (DOS/Rate#4981), while GET /audiences/contacts still rejects.
+  for (const [label, makeBad200, expectedGetErr] of [
+    ['missing text method', () => ({ status: 200 }), /missing a text\(\) method/],
+    [
+      'throwing text getter',
+      () => withThrowingGetter({ status: 200 }, 'text'),
+      /missing a text\(\) method/,
+    ],
+    [
+      'sync throwing text()',
+      () => ({
+        status: 200,
+        text() {
+          throw new Error('raw sync text boom');
+        },
+      }),
+      /response body could not be read\./,
+    ],
+    [
+      'async rejecting text()',
+      () => ({
+        status: 200,
+        text: async () => {
+          throw new Error('raw async text boom');
+        },
+      }),
+      /response body could not be read\./,
+    ],
+    [
+      'non-string text() return',
+      () => ({ status: 200, text: async () => ({ id: 're_obj' }) }),
+      /text\(\) must return a string\./,
+    ],
+  ] as const) {
+    let postCancelCalls = 0;
+    const postRes = Object.assign(makeBad200(), {
+      body: {
+        cancel() {
+          postCancelCalls += 1;
+          return Promise.reject(new Error('cancel rejection should be swallowed'));
+        },
+      },
+    });
+    const delivered = await sendPriceAlertEmail({
+      ...baseSendInput,
+      fetchImpl: (async () => postRes) as unknown as typeof fetch,
+    });
+    assert.deepEqual(delivered, { id: null, status: 200 }, label);
+    assert.ok(postCancelCalls >= 1, `${label} must release response body on POST /emails`);
+
+    let getCancelCalls = 0;
+    const getRes = Object.assign(makeBad200(), {
+      body: {
+        cancel() {
+          getCancelCalls += 1;
+          return Promise.reject(new Error('cancel rejection should be swallowed'));
+        },
+      },
+    });
+    await assert.rejects(
+      fetchResendUnsubscribedEmails({
+        resendApiKey: STUB_RESEND_KEY,
+        audienceId: 'aud_guard_123',
+        fetchImpl: (async () => getRes) as unknown as typeof fetch,
+      }),
+      expectedGetErr,
+      `${label} (GET /audiences/contacts)`
+    );
+    assert.equal(getCancelCalls, 1, `${label} must release response body on GET`);
   }
 
   // Throwing status getter fails closed without leaking raw getter exception.
