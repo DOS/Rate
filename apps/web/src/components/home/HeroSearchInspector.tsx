@@ -8,7 +8,11 @@ import {
   merchantRiskTone,
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -101,6 +105,12 @@ const UNSAFE_HERO_ID_CHAR_RE = /[/?#\\\s]/;
 export const MAX_HERO_QUERY_LENGTH = 512;
 export const MAX_HERO_INSPECT_INPUT_LENGTH = 2_048;
 export const MAX_HERO_RESPONSE_BYTES = 1_048_576;
+const MAX_HERO_CONTENT_TYPE_LEN = 512;
+const MAX_HERO_EMPTY_STREAM_CHUNKS = 64;
+const STRICT_HERO_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_HERO_CONTENT_LENGTH_RE = /^\d+$/;
+const ABORTED_HERO_READ = Symbol('aborted_hero_read');
 const MAX_HERO_INITIAL_PRODUCTS = 500;
 const MAX_HERO_INITIAL_MERCHANTS = 100;
 const MAX_HERO_COUNT = 10_000_000;
@@ -951,11 +961,165 @@ export function sanitizeHeroMerchantSuggestions(
   );
 }
 
+function noopHero(): void {}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function isHeroSignalAborted(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function hasUnsafeOwnKey(record: Record<string, unknown>): boolean {
+  try {
+    if (
+      Object.hasOwn(record, '__proto__') ||
+      Object.hasOwn(record, 'constructor') ||
+      Object.hasOwn(record, 'prototype')
+    ) {
+      return true;
+    }
+    const keys = Object.keys(record);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (
+        typeof key === 'string' &&
+        UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+      ) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function readHeroHeaderChecked(
+  headers: unknown,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (typeof headers !== 'object') {
+      return { ok: false };
+    }
+    const get = (headers as { get?: unknown }).get;
+    if (typeof get !== 'function') {
+      return { ok: false };
+    }
+    const val = (get as (this: unknown, headerName: string) => unknown).call(
+      headers,
+      name
+    );
+    if (val === null || val === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof val === 'string' ? { ok: true, value: val } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function hasInvalidHeroJsonContentType(headers: unknown): boolean {
+  const header = readHeroHeaderChecked(headers, 'content-type');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_HERO_CONTENT_TYPE_LEN ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return false;
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !STRICT_HERO_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function hasInvalidOrOversizedHeroContentLength(
+  headers: unknown,
+  maxBytes: number
+): boolean {
+  const header = readHeroHeaderChecked(headers, 'content-length');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  if (
+    HAS_CONTROL_CHAR_RE.test(header.value) ||
+    HAS_LONE_SURROGATE_RE.test(header.value)
+  ) {
+    return true;
+  }
+  const trimmed = header.value.trim();
+  if (trimmed === '') return false;
+  if (!STRICT_HERO_CONTENT_LENGTH_RE.test(trimmed)) return true;
+  const declared = Number(trimmed);
+  return !Number.isSafeInteger(declared) || declared > maxBytes;
+}
+
+async function raceHeroPromiseWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  promise.then(noopHero, noopHero);
+  if (isHeroSignalAborted(signal)) {
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  let abortPromise: Promise<typeof ABORTED_HERO_READ>;
+  try {
+    abortPromise = new Promise<typeof ABORTED_HERO_READ>((resolve) => {
+      if (isHeroSignalAborted(signal)) {
+        resolve(ABORTED_HERO_READ);
+        return;
+      }
+      onAbort = () => resolve(ABORTED_HERO_READ);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  } catch {
+    return { aborted: true };
+  }
+  try {
+    const raced = await Promise.race([promise, abortPromise]);
+    if (raced === ABORTED_HERO_READ || isHeroSignalAborted(signal)) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore abort listener cleanup failures.
+      }
+    }
+  }
+}
+
 export function readSafeResponseHeader(
   resp: Response,
   name: string
 ): string | null {
   try {
+    if (resp === null || typeof resp !== 'object') return null;
     const headers = resp.headers;
     if (!headers || typeof headers.get !== 'function') return null;
     const val = headers.get(name);
@@ -967,32 +1131,262 @@ export function readSafeResponseHeader(
 
 export async function readBoundedHeroJson(
   resp: Response,
-  maxBytes = MAX_HERO_RESPONSE_BYTES
+  maxBytes = MAX_HERO_RESPONSE_BYTES,
+  signal?: AbortSignal
 ): Promise<unknown> {
-  const safeMax =
-    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0
-      ? Math.floor(maxBytes)
-      : MAX_HERO_RESPONSE_BYTES;
-  const contentType = readSafeResponseHeader(resp, 'content-type');
-  if (contentType && !JSON_CONTENT_TYPE_RE.test(contentType)) {
+  if (resp === null || typeof resp !== 'object') {
+    return null;
+  }
+  if (isHeroSignalAborted(signal)) {
     cancelUnreadResponseBody(resp);
     return null;
   }
-  const contentLength = readSafeResponseHeader(resp, 'content-length');
-  if (contentLength) {
-    const parsedLength = parseSafeDecimalNumber(contentLength);
-    if (parsedLength !== null && parsedLength > safeMax) {
+  const safeMax =
+    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 1
+      ? Math.floor(maxBytes)
+      : MAX_HERO_RESPONSE_BYTES;
+
+  let rawStatus: unknown;
+  try {
+    rawStatus = resp.status;
+  } catch {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+  if (rawStatus !== undefined) {
+    if (
+      typeof rawStatus !== 'number' ||
+      !Number.isInteger(rawStatus) ||
+      rawStatus < 200 ||
+      rawStatus > 599 ||
+      rawStatus === 204 ||
+      rawStatus === 205 ||
+      (rawStatus >= 300 && rawStatus < 400)
+    ) {
       cancelUnreadResponseBody(resp);
       return null;
     }
   }
-  if (typeof resp.text === 'function') {
+
+  let headers: unknown;
+  try {
+    headers = resp.headers;
+  } catch {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+  if (hasInvalidHeroJsonContentType(headers)) {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+  if (hasInvalidOrOversizedHeroContentLength(headers, safeMax)) {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+
+  let body: unknown;
+  try {
+    body = resp.body;
+  } catch {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+
+  let getReader: unknown;
+  if (body !== null && body !== undefined) {
+    if (typeof body !== 'object') {
+      cancelUnreadResponseBody(resp);
+      return null;
+    }
     try {
-      const rawText = await resp.text();
+      getReader = (body as { getReader?: unknown }).getReader;
+    } catch {
+      cancelUnreadResponseBody(resp);
+      return null;
+    }
+    if (getReader !== undefined && typeof getReader !== 'function') {
+      cancelUnreadResponseBody(resp);
+      return null;
+    }
+  }
+
+  if (typeof getReader === 'function') {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      reader = (
+        getReader as (this: unknown) => ReadableStreamDefaultReader<Uint8Array>
+      ).call(body);
+      if (
+        !reader ||
+        typeof reader !== 'object' ||
+        typeof reader.read !== 'function'
+      ) {
+        cancelStreamReaderBestEffort(reader);
+        releaseStreamReaderLockBestEffort(reader);
+        cancelUnreadResponseBody(resp);
+        return null;
+      }
+    } catch {
+      cancelStreamReaderBestEffort(reader);
+      releaseStreamReaderLockBestEffort(reader);
+      cancelUnreadResponseBody(resp);
+      return null;
+    }
+
+    let cancelled = false;
+    const cancelOnce = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelStreamReaderBestEffort(reader);
+    };
+
+    let onAbort: (() => void) | null = null;
+    let abortPromise: Promise<typeof ABORTED_HERO_READ> | null = null;
+    if (signal) {
+      try {
+        abortPromise = new Promise<typeof ABORTED_HERO_READ>((resolve) => {
+          if (isHeroSignalAborted(signal)) {
+            cancelOnce();
+            resolve(ABORTED_HERO_READ);
+            return;
+          }
+          onAbort = () => {
+            cancelOnce();
+            resolve(ABORTED_HERO_READ);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+      } catch {
+        cancelOnce();
+        releaseStreamReaderLockBestEffort(reader);
+        return null;
+      }
+    }
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let emptyChunkCount = 0;
+    try {
+      for (;;) {
+        if (isHeroSignalAborted(signal)) {
+          cancelOnce();
+          return null;
+        }
+        const readPromise = Promise.resolve(reader.read());
+        if (abortPromise) {
+          readPromise.then(noopHero, noopHero);
+        }
+        const raced = abortPromise
+          ? await Promise.race([readPromise, abortPromise])
+          : await readPromise;
+        if (raced === ABORTED_HERO_READ || isHeroSignalAborted(signal)) {
+          cancelOnce();
+          return null;
+        }
+        if (typeof raced !== 'object' || raced === null) {
+          cancelOnce();
+          return null;
+        }
+        if (raced.done) break;
+        const chunk = raced.value;
+        if (!(chunk instanceof Uint8Array)) {
+          cancelOnce();
+          return null;
+        }
+        const chunkLen = chunk.byteLength;
+        if (
+          typeof chunkLen !== 'number' ||
+          !Number.isSafeInteger(chunkLen) ||
+          chunkLen < 0
+        ) {
+          cancelOnce();
+          return null;
+        }
+        if (totalBytes + chunkLen > safeMax) {
+          cancelOnce();
+          return null;
+        }
+        if (chunkLen === 0) {
+          emptyChunkCount += 1;
+          if (emptyChunkCount > MAX_HERO_EMPTY_STREAM_CHUNKS) {
+            cancelOnce();
+            return null;
+          }
+          continue;
+        }
+        const copy = chunk.slice();
+        if (copy.byteLength !== chunkLen) {
+          cancelOnce();
+          return null;
+        }
+        totalBytes += chunkLen;
+        chunks.push(copy);
+      }
+    } catch {
+      cancelOnce();
+      return null;
+    } finally {
+      if (signal && onAbort) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore abort listener cleanup failures.
+        }
+      }
+      releaseStreamReaderLockBestEffort(reader);
+    }
+
+    if (isHeroSignalAborted(signal) || totalBytes === 0) {
+      return null;
+    }
+
+    try {
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i]!;
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(
+        combined
+      );
+      if (decoded.length === 0) {
+        return null;
+      }
+      return JSON.parse(decoded);
+    } catch {
+      return null;
+    }
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = resp.text;
+  } catch {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+  if (textFn !== undefined && typeof textFn !== 'function') {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+  if (typeof textFn === 'function') {
+    try {
+      const textPromise = Promise.resolve().then(() =>
+        (textFn as (this: unknown) => Promise<unknown>).call(resp)
+      );
+      const raced = await raceHeroPromiseWithSignal(textPromise, signal);
+      if (raced.aborted) {
+        cancelUnreadResponseBody(resp);
+        return null;
+      }
+      const rawText = raced.value;
       if (
         typeof rawText !== 'string' ||
         rawText.length === 0 ||
-        rawText.length > safeMax
+        rawText.length > safeMax ||
+        utf8ByteLength(rawText) > safeMax
       ) {
         return null;
       }
@@ -1001,13 +1395,45 @@ export async function readBoundedHeroJson(
       return null;
     }
   }
-  if (typeof resp.json === 'function') {
+
+  let jsonFn: unknown;
+  try {
+    jsonFn = resp.json;
+  } catch {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+  if (jsonFn !== undefined && typeof jsonFn !== 'function') {
+    cancelUnreadResponseBody(resp);
+    return null;
+  }
+  if (typeof jsonFn === 'function') {
     try {
-      return await resp.json();
+      const jsonPromise = Promise.resolve().then(() =>
+        (jsonFn as (this: unknown) => Promise<unknown>).call(resp)
+      );
+      const raced = await raceHeroPromiseWithSignal(jsonPromise, signal);
+      if (raced.aborted) {
+        cancelUnreadResponseBody(resp);
+        return null;
+      }
+      const parsed = raced.value;
+      const serialized = JSON.stringify(parsed);
+      if (
+        typeof serialized !== 'string' ||
+        serialized.length === 0 ||
+        serialized.length > safeMax ||
+        utf8ByteLength(serialized) > safeMax
+      ) {
+        return null;
+      }
+      return parsed;
     } catch {
       return null;
     }
   }
+
+  cancelUnreadResponseBody(resp);
   return null;
 }
 
@@ -1016,23 +1442,69 @@ export async function fetchHeroMerchantSuggestions(
   controller: AbortController
 ): Promise<HeroMerchantSuggestion[] | null> {
   const safeQuery = sanitizeHeroInspectInput(rawQuery, MAX_HERO_QUERY_LENGTH);
-  if (!safeQuery || controller.signal.aborted) return null;
+  if (!safeQuery || !controller || isHeroSignalAborted(controller.signal)) {
+    return null;
+  }
   try {
     const resp = await fetch(
       `/api/v1/rate/merchants?q=${encodeURIComponent(safeQuery)}&limit=3`,
       { redirect: 'error', signal: controller.signal }
     );
-    if (controller.signal.aborted) {
+    if (isHeroSignalAborted(controller.signal)) {
       cancelUnreadResponseBody(resp);
       return null;
     }
-    if (!resp.ok) {
+    if (resp === null || typeof resp !== 'object') {
+      return null;
+    }
+    let isOk: unknown;
+    let status: unknown;
+    let respType: unknown;
+    let respRedirected: unknown;
+    try {
+      isOk = resp.ok;
+      status = resp.status;
+      respType = resp.type;
+      respRedirected = resp.redirected;
+    } catch {
       cancelUnreadResponseBody(resp);
       return null;
     }
-    const body = await readBoundedHeroJson(resp);
-    if (controller.signal.aborted || !isPlainRecord(body)) return null;
-    return sanitizeHeroMerchantSuggestions(readSafeOwnProp(body, 'data'));
+    if (
+      isOk !== true ||
+      typeof status !== 'number' ||
+      !Number.isInteger(status) ||
+      status < 200 ||
+      status >= 300 ||
+      status === 204 ||
+      status === 205 ||
+      respRedirected === true ||
+      respType === 'opaque' ||
+      respType === 'opaqueredirect'
+    ) {
+      cancelUnreadResponseBody(resp);
+      return null;
+    }
+    const body = await readBoundedHeroJson(
+      resp,
+      MAX_HERO_RESPONSE_BYTES,
+      controller.signal
+    );
+    if (
+      isHeroSignalAborted(controller.signal) ||
+      !isPlainRecord(body) ||
+      hasUnsafeOwnKey(body)
+    ) {
+      return null;
+    }
+    if (Object.hasOwn(body, 'ok') && readSafeOwnProp(body, 'ok') !== true) {
+      return null;
+    }
+    const rawData = readSafeOwnProp(body, 'data');
+    if (!safeIsArray(rawData)) {
+      return null;
+    }
+    return sanitizeHeroMerchantSuggestions(rawData);
   } catch {
     return null;
   }
