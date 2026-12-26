@@ -54,6 +54,7 @@ import {
 const logger = createImporterLogger('SetFreePlacePhotosJob');
 
 const PAGE_SIZE = 1000;
+export const MAX_PLACE_PHOTO_PAGES = 1_000;
 const IN_CHUNK = 100;
 const FETCH_CONCURRENCY = 4;
 const MAX_CLI_ARG_LENGTH = 4096;
@@ -807,22 +808,265 @@ const asFiniteNumber = (v: unknown): number | null => {
   return null;
 };
 
+const OWN_PROP_THREW = Symbol('place-photo-own-prop-threw');
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnPropStrict(record: object, key: string): unknown {
+  try {
+    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(row);
+  } catch {
+    return null;
+  }
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const value = readOwnPropStrict(row, key);
+    if (value === OWN_PROP_THREW) {
+      return null;
+    }
+    copy[key] = value;
+  }
+  return copy;
+}
+
+function formatActionError(action: string | undefined, detail: string): string {
+  return action ? `${action}: ${detail}` : detail;
+}
+
+function formatPlacePhotoDbError(rawError: unknown): string {
+  if (rawError === OWN_PROP_THREW) {
+    return 'PostgREST response error getter threw';
+  }
+  if (typeof rawError === 'string') {
+    const clean = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return clean || 'no error detail returned by the API';
+  }
+  if (typeof rawError === 'object' && rawError !== null && !safeIsArray(rawError)) {
+    try {
+      const described = describeDbError(rawError as Parameters<typeof describeDbError>[0]);
+      if (described !== 'no error detail returned by the API') {
+        return described;
+      }
+      if (rawError instanceof Error && typeof rawError.message === 'string') {
+        const clean = rawError.message
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim()
+          .slice(0, 500);
+        if (clean) return clean;
+      }
+      return described;
+    } catch {
+      return 'no error detail returned by the API';
+    }
+  }
+  return 'no error detail returned by the API';
+}
+
+type PlacePhotoPostgrestStatusResult =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePlacePhotoPostgrestStatus(
+  envelope: Record<string, unknown>
+): PlacePhotoPostgrestStatusResult {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) return { ok: true, status: undefined };
+  const status = readOwnPropStrict(envelope, 'status');
+  if (status === undefined) return { ok: true, status: undefined };
+  if (status === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof status !== 'number' || !Number.isInteger(status) || Object.is(status, -0)) {
+    const described = Object.is(status, -0)
+      ? '-0'
+      : typeof status === 'number'
+        ? String(status)
+        : typeof status;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (status === 0 || status < 200 || status === 204 || status === 205 || status >= 300) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${status}` };
+  }
+  return { ok: true, status };
+}
+
+function validatePlacePhotoPostgrestEnvelope(
+  raw: unknown,
+  action?: string
+): { readonly data: unknown; readonly status: number | undefined } {
+  if (!isPlainRecord(raw)) {
+    throw new Error(formatActionError(action, 'PostgREST returned a malformed response envelope'));
+  }
+  const hasData = hasOwnStrict(raw, 'data');
+  const hasError = hasOwnStrict(raw, 'error');
+  if (hasData === OWN_PROP_THREW || hasError === OWN_PROP_THREW) {
+    throw new Error(
+      formatActionError(action, 'PostgREST returned an unreadable response envelope')
+    );
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError !== null && rawError !== undefined) {
+    throw new Error(formatActionError(action, formatPlacePhotoDbError(rawError)));
+  }
+  const statusResult = validatePlacePhotoPostgrestStatus(raw);
+  if (!statusResult.ok) {
+    throw new Error(formatActionError(action, statusResult.problem));
+  }
+  if (!hasData && !hasError) {
+    throw new Error(formatActionError(action, 'PostgREST returned an empty response envelope'));
+  }
+  const data = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (data === OWN_PROP_THREW) {
+    throw new Error(formatActionError(action, 'PostgREST response data getter threw'));
+  }
+  if (!hasData || data === undefined) {
+    throw new Error(formatActionError(action, 'PostgREST returned a response without data'));
+  }
+  return { data, status: statusResult.status };
+}
+
+/**
+ * Validates a PostgREST array-returning envelope (DOS/Rate#5205): fails closed on non-plain
+ * envelopes, throwing getters / revoked proxies, missing data/error, non-null errors,
+ * invalid/0/1xx/204/205/3xx/4xx/5xx HTTP statuses, non-array `data`, and malformed/throwing rows.
+ */
+function readPlacePhotoPostgrestArray(raw: unknown, action?: string): Record<string, unknown>[] {
+  const { data } = validatePlacePhotoPostgrestEnvelope(raw, action);
+  if (!safeIsArray(data)) {
+    throw new Error(formatActionError(action, 'PostgREST returned non-array data'));
+  }
+  let len: unknown;
+  try {
+    len = data.length;
+  } catch {
+    throw new Error(formatActionError(action, 'PostgREST returned unreadable array data'));
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+    throw new Error(formatActionError(action, 'PostgREST returned unreadable array data'));
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(data, indexKey);
+    if (present === OWN_PROP_THREW) {
+      throw new Error(
+        formatActionError(action, `PostgREST returned an unreadable row at index ${i}`)
+      );
+    }
+    if (!present) {
+      throw new Error(
+        formatActionError(action, `PostgREST returned a malformed row at index ${i}`)
+      );
+    }
+    const row = readOwnPropStrict(data, indexKey);
+    if (row === OWN_PROP_THREW) {
+      throw new Error(
+        formatActionError(action, `PostgREST returned an unreadable row at index ${i}`)
+      );
+    }
+    if (!isPlainRecord(row)) {
+      throw new Error(
+        formatActionError(action, `PostgREST returned a malformed row at index ${i}`)
+      );
+    }
+    const safeRow = snapshotPlainRow(row);
+    if (!safeRow) {
+      throw new Error(
+        formatActionError(action, `PostgREST returned an unreadable row at index ${i}`)
+      );
+    }
+    rows.push(safeRow);
+  }
+  return rows;
+}
+
+/**
+ * Validates a PostgREST `.maybeSingle()` envelope (DOS/Rate#5205): allows `data === null` or a
+ * plain record with readable own properties, while failing closed on non-plain envelopes/payloads,
+ * throwing getters / revoked proxies, non-null errors, and invalid/0/1xx/204/205/3xx/4xx/5xx
+ * HTTP statuses.
+ */
+function readPlacePhotoPostgrestMaybeSingle(
+  raw: unknown,
+  action?: string
+): Record<string, unknown> | null {
+  const { data } = validatePlacePhotoPostgrestEnvelope(raw, action);
+  if (data === null) {
+    return null;
+  }
+  if (!isPlainRecord(data)) {
+    throw new Error(formatActionError(action, 'PostgREST returned non-object maybeSingle data'));
+  }
+  const safeRow = snapshotPlainRow(data);
+  if (!safeRow) {
+    throw new Error(formatActionError(action, 'PostgREST returned an unreadable maybeSingle row'));
+  }
+  return safeRow;
+}
+
 export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): PlacePhotoStore {
   return {
     async listPlaces(categorySlug?: string) {
       const categorySlugById = new Map<string, string>();
       const categoryIdBySlug = new Map<string, string>();
-      for (let from = 0; ; from += PAGE_SIZE) {
-        const { data, error } = await supabase
+      for (let pageIndex = 0; ; pageIndex += 1) {
+        if (pageIndex >= MAX_PLACE_PHOTO_PAGES) {
+          throw new Error(
+            `read categories: exceeded maximum pagination limit (${MAX_PLACE_PHOTO_PAGES} pages)`
+          );
+        }
+        const from = pageIndex * PAGE_SIZE;
+        const raw = await supabase
           .from('categories')
           .select('id, slug')
           .order('id')
           .range(from, from + PAGE_SIZE - 1);
-        if (error) throw new Error(`read categories: ${describeDbError(error)}`);
-        const page = (data ?? []) as unknown as Array<Record<string, unknown>>;
+        const page = readPlacePhotoPostgrestArray(raw, 'read categories');
         for (const c of page) {
-          const id = String(c.id);
-          const slug = String(c.slug ?? '').toLowerCase();
+          const id = String(readOwnPropStrict(c, 'id'));
+          const slug = String(readOwnPropStrict(c, 'slug') ?? '').toLowerCase();
           categorySlugById.set(id, slug);
           if (slug) categoryIdBySlug.set(slug, id);
         }
@@ -838,7 +1082,13 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
       }
 
       const rows: PlaceMasterRow[] = [];
-      for (let from = 0; ; from += PAGE_SIZE) {
+      for (let pageIndex = 0; ; pageIndex += 1) {
+        if (pageIndex >= MAX_PLACE_PHOTO_PAGES) {
+          throw new Error(
+            `read master_products: exceeded maximum pagination limit (${MAX_PLACE_PHOTO_PAGES} pages)`
+          );
+        }
+        const from = pageIndex * PAGE_SIZE;
         let query = supabase
           .from('master_products')
           .select(
@@ -851,23 +1101,25 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         if (filterCategoryId !== undefined) {
           query = query.eq('category_id', filterCategoryId);
         }
-        const { data, error } = await query;
-        if (error) throw new Error(`read master_products: ${describeDbError(error)}`);
-        const page = (data ?? []) as unknown as Array<Record<string, unknown>>;
+        const raw = await query;
+        const page = readPlacePhotoPostgrestArray(raw, 'read master_products');
         for (const r of page) {
-          const categoryId = typeof r.category_id === 'string' ? r.category_id : null;
+          const rawCategoryId = readOwnPropStrict(r, 'category_id');
+          const categoryId = typeof rawCategoryId === 'string' ? rawCategoryId : null;
+          const rawItemId = readOwnPropStrict(r, 'item_id');
+          const rawThumbnail = readOwnPropStrict(r, 'thumbnail');
           rows.push({
-            id: String(r.id),
-            slug: String(r.slug ?? ''),
-            model_key: String(r.model_key ?? ''),
-            name: String(r.name ?? ''),
+            id: String(readOwnPropStrict(r, 'id')),
+            slug: String(readOwnPropStrict(r, 'slug') ?? ''),
+            model_key: String(readOwnPropStrict(r, 'model_key') ?? ''),
+            name: String(readOwnPropStrict(r, 'name') ?? ''),
             category_id: categoryId,
             category_slug: categoryId ? (categorySlugById.get(categoryId) ?? null) : null,
-            item_id: typeof r.item_id === 'string' ? r.item_id : null,
-            images: asStrings(r.images),
-            thumbnail: typeof r.thumbnail === 'string' ? r.thumbnail : null,
-            metadata: asRecord(r.metadata),
-            updated_at: String(r.updated_at ?? ''),
+            item_id: typeof rawItemId === 'string' ? rawItemId : null,
+            images: asStrings(readOwnPropStrict(r, 'images')),
+            thumbnail: typeof rawThumbnail === 'string' ? rawThumbnail : null,
+            metadata: asRecord(readOwnPropStrict(r, 'metadata')),
+            updated_at: String(readOwnPropStrict(r, 'updated_at') ?? ''),
             website: null,
             province_code: null,
             address: null,
@@ -892,18 +1144,21 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         rows.map(r => r.id),
         IN_CHUNK
       )) {
-        const { data, error } = await supabase
+        const raw = await supabase
           .from('place_details')
           .select('master_id, website, province_code, address, geo_lat, geo_lng')
           .in('master_id', part);
-        if (error) throw new Error(`read place_details: ${describeDbError(error)}`);
-        for (const d of (data ?? []) as unknown as Array<Record<string, unknown>>) {
-          details.set(String(d.master_id), {
-            website: typeof d.website === 'string' ? d.website : null,
-            province_code: typeof d.province_code === 'string' ? d.province_code : null,
-            address: typeof d.address === 'string' ? d.address : null,
-            geo_lat: asFiniteNumber(d.geo_lat),
-            geo_lng: asFiniteNumber(d.geo_lng),
+        const detailRows = readPlacePhotoPostgrestArray(raw, 'read place_details');
+        for (const d of detailRows) {
+          const rawWebsite = readOwnPropStrict(d, 'website');
+          const rawProvinceCode = readOwnPropStrict(d, 'province_code');
+          const rawAddress = readOwnPropStrict(d, 'address');
+          details.set(String(readOwnPropStrict(d, 'master_id')), {
+            website: typeof rawWebsite === 'string' ? rawWebsite : null,
+            province_code: typeof rawProvinceCode === 'string' ? rawProvinceCode : null,
+            address: typeof rawAddress === 'string' ? rawAddress : null,
+            geo_lat: asFiniteNumber(readOwnPropStrict(d, 'geo_lat')),
+            geo_lng: asFiniteNumber(readOwnPropStrict(d, 'geo_lng')),
           });
         }
       }
@@ -917,16 +1172,15 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
     async listItems(ids) {
       const out = new Map<string, PlaceItemRow>();
       for (const part of chunks(ids, IN_CHUNK)) {
-        const { data, error } = await supabase
-          .from('items')
-          .select('id, images, thumbnail')
-          .in('id', part);
-        if (error) throw new Error(`read items: ${describeDbError(error)}`);
-        for (const r of (data ?? []) as unknown as Array<Record<string, unknown>>) {
-          out.set(String(r.id), {
-            id: String(r.id),
-            images: asStrings(r.images),
-            thumbnail: typeof r.thumbnail === 'string' ? r.thumbnail : null,
+        const raw = await supabase.from('items').select('id, images, thumbnail').in('id', part);
+        const itemRows = readPlacePhotoPostgrestArray(raw, 'read items');
+        for (const r of itemRows) {
+          const id = String(readOwnPropStrict(r, 'id'));
+          const rawThumbnail = readOwnPropStrict(r, 'thumbnail');
+          out.set(id, {
+            id,
+            images: asStrings(readOwnPropStrict(r, 'images')),
+            thumbnail: typeof rawThumbnail === 'string' ? rawThumbnail : null,
           });
         }
       }
@@ -944,15 +1198,16 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
       } | null = null;
       const prevItemThumb = w.previous.item?.thumbnail ?? null;
       if (w.itemId && w.previous.item && (prevItemThumb ?? '').trim() === '') {
-        const cur = await supabase
+        const curRaw = await supabase
           .from('items')
           .select('images, thumbnail')
           .eq('id', w.itemId)
           .maybeSingle();
-        if (cur.error) throw new Error(`read items: ${describeDbError(cur.error)}`);
-        const row = cur.data as { images?: unknown; thumbnail?: unknown } | null;
-        const curThumb = typeof row?.thumbnail === 'string' ? row.thumbnail : null;
-        const curImages = asStrings(row?.images);
+        const row = readPlacePhotoPostgrestMaybeSingle(curRaw, 'read items');
+        const rawThumb = row ? readOwnPropStrict(row, 'thumbnail') : undefined;
+        const rawImages = row ? readOwnPropStrict(row, 'images') : undefined;
+        const curThumb = typeof rawThumb === 'string' ? rawThumb : null;
+        const curImages = asStrings(rawImages);
         if (row && (curThumb ?? '').trim() === '' && curImages.every(x => x.trim() === '')) {
           let itemQuery = supabase
             .from('items')
@@ -962,9 +1217,8 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
             curThumb === null
               ? itemQuery.is('thumbnail', null)
               : itemQuery.eq('thumbnail', curThumb);
-          const i = await itemQuery.select('id');
-          if (i.error) throw new Error(`write items: ${describeDbError(i.error)}`);
-          item = Array.isArray(i.data) ? i.data.length : 0;
+          const itemRaw = await itemQuery.select('id');
+          item = readPlacePhotoPostgrestArray(itemRaw, 'write items').length;
           if (item === 1) {
             itemRollback = { images: curImages, thumbnail: curThumb };
           }
@@ -974,13 +1228,13 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
       const rollbackItemIfNeeded = async (): Promise<string | null> => {
         if (item !== 1 || !w.itemId || !itemRollback) return null;
         try {
-          const rb = await supabase
+          const rbRaw = await supabase
             .from('items')
             .update({ images: [...itemRollback.images], thumbnail: itemRollback.thumbnail })
             .eq('id', w.itemId)
             .eq('thumbnail', w.photoUrl)
             .select('id');
-          if (rb.error) return describeDbError(rb.error);
+          readPlacePhotoPostgrestArray(rbRaw);
           item = 0;
           return null;
         } catch (err) {
@@ -1010,35 +1264,41 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         }
         // Re-read the master before rolling back the item: a transport timeout or reset
         // after commit must not roll back the item while leaving the master updated.
-        let reread: { data: unknown; error: unknown };
+        let masterHoldsJobPhoto = false;
         try {
-          reread = await supabase
+          const rereadRaw = await supabase
             .from('master_products')
             .select('thumbnail, metadata')
             .eq('id', w.masterId)
             .maybeSingle();
+          const row = readPlacePhotoPostgrestMaybeSingle(rereadRaw);
+          if (row) {
+            const rereadThumb = readOwnPropStrict(row, 'thumbnail');
+            const rawMeta = readOwnPropStrict(row, 'metadata');
+            if (rereadThumb === OWN_PROP_THREW || rawMeta === OWN_PROP_THREW) {
+              throw new Error('PostgREST returned an unreadable master row');
+            }
+            const metaRec = isPlainRecord(rawMeta) ? rawMeta : null;
+            const rawSrc = metaRec ? readOwnPropStrict(metaRec, 'image_source') : undefined;
+            if (rawSrc === OWN_PROP_THREW) {
+              throw new Error('PostgREST returned an unreadable master metadata');
+            }
+            const src = isPlainRecord(rawSrc) ? rawSrc : null;
+            const srcKind = src ? readOwnPropStrict(src, 'kind') : undefined;
+            const srcUrl = src ? readOwnPropStrict(src, 'url') : undefined;
+            if (srcKind === OWN_PROP_THREW || srcUrl === OWN_PROP_THREW) {
+              throw new Error('PostgREST returned an unreadable image_source metadata');
+            }
+            masterHoldsJobPhoto =
+              rereadThumb === w.photoUrl && srcKind === 'free_place_photo' && srcUrl === w.photoUrl;
+          }
         } catch (err) {
           const readErr = err instanceof Error ? err.message : String(err);
           throw new Error(
             `write master_products: ${masterMsg} (master state unknown because post-error read failed: ${readErr}; item left in place)`
           );
         }
-        if (reread.error) {
-          throw new Error(
-            `write master_products: ${masterMsg} (master state unknown because post-error read failed: ${describeDbError(reread.error)}; item left in place)`
-          );
-        }
-        const row = reread.data as {
-          thumbnail?: string | null;
-          metadata?: Record<string, unknown> | null;
-        } | null;
-        const src = asRecord(asRecord(row?.metadata).image_source);
-        if (
-          row &&
-          row.thumbnail === w.photoUrl &&
-          src.kind === 'free_place_photo' &&
-          src.url === w.photoUrl
-        ) {
+        if (masterHoldsJobPhoto) {
           throw new Error(
             `write master_products: ${masterMsg} (post-error check shows master holds the job photo; item left in place)`
           );
@@ -1051,16 +1311,14 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         );
       };
 
-      let m;
+      let masterRows: Record<string, unknown>[];
       try {
-        m = await masterQuery.select('id');
+        const masterRaw = await masterQuery.select('id');
+        masterRows = readPlacePhotoPostgrestArray(masterRaw);
       } catch (err) {
         return await handleMasterWriteError(err instanceof Error ? err.message : String(err));
       }
-      if (m.error) {
-        return await handleMasterWriteError(describeDbError(m.error));
-      }
-      const master = Array.isArray(m.data) ? m.data.length : 0;
+      const master = masterRows.length;
       if (master !== 1) {
         const rbErr = await rollbackItemIfNeeded();
         if (rbErr) {
@@ -1078,42 +1336,55 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         item_id?: string | null;
       };
       const readMaster = async (): Promise<MasterRevertRow | null> => {
-        const cur = await supabase
+        const curRaw = await supabase
           .from('master_products')
           .select('metadata, updated_at, thumbnail, item_id')
           .eq('id', w.masterId)
           .maybeSingle();
-        if (cur.error) throw new Error(`read master_products: ${describeDbError(cur.error)}`);
-        return cur.data as MasterRevertRow | null;
+        return readPlacePhotoPostgrestMaybeSingle(
+          curRaw,
+          'read master_products'
+        ) as MasterRevertRow | null;
       };
       const holdsJobPhoto = (
         r: MasterRevertRow | null
       ): r is MasterRevertRow & { updated_at: string } => {
-        if (!r || r.thumbnail !== w.photoUrl || typeof r.updated_at !== 'string') return false;
-        const source = asRecord(asRecord(r.metadata).image_source);
-        return source.kind === 'free_place_photo' && source.url === w.photoUrl;
+        if (!r) return false;
+        const thumb = readOwnPropStrict(r, 'thumbnail');
+        const updatedAt = readOwnPropStrict(r, 'updated_at');
+        if (thumb !== w.photoUrl || typeof updatedAt !== 'string') return false;
+        const rawMeta = readOwnPropStrict(r, 'metadata');
+        const metaRec = isPlainRecord(rawMeta) ? rawMeta : null;
+        const rawSrc = metaRec ? readOwnPropStrict(metaRec, 'image_source') : undefined;
+        const source = isPlainRecord(rawSrc) ? rawSrc : null;
+        return (
+          source !== null &&
+          readOwnPropStrict(source, 'kind') === 'free_place_photo' &&
+          readOwnPropStrict(source, 'url') === w.photoUrl
+        );
       };
 
       const prev = w.previous.master;
       const initialRow = await readMaster();
+      const initialThumb = initialRow ? readOwnPropStrict(initialRow, 'thumbnail') : undefined;
+      const initialItemId = initialRow ? readOwnPropStrict(initialRow, 'item_id') : undefined;
       if (!holdsJobPhoto(initialRow)) {
         // Recover an orphaned item-first write (e.g. crash, lost item-update response,
         // or failed rollback) when the master is still in its pre-job state.
         if (
           initialRow &&
-          initialRow.thumbnail === prev.thumbnail &&
+          initialThumb === prev.thumbnail &&
           w.itemId &&
           w.previous.item &&
-          initialRow.item_id === w.itemId
+          initialItemId === w.itemId
         ) {
-          const i = await supabase
+          const itemRaw = await supabase
             .from('items')
             .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
             .eq('id', w.itemId)
             .eq('thumbnail', w.photoUrl)
             .select('id');
-          if (i.error) throw new Error(`restore items: ${describeDbError(i.error)}`);
-          const itemRestored = Array.isArray(i.data) ? i.data.length : 0;
+          const itemRestored = readPlacePhotoPostgrestArray(itemRaw, 'restore items').length;
           if (itemRestored === 1) {
             return { master: 0, item: 1, itemOnlyRestore: true };
           }
@@ -1124,15 +1395,14 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
       // Restore the linked Item BEFORE the master so that if the item restore errors,
       // the master still holds w.photoUrl and rerunning --revert can safely retry both.
       let item = 0;
-      if (w.itemId && w.previous.item && initialRow.item_id === w.itemId) {
-        const i = await supabase
+      if (w.itemId && w.previous.item && initialItemId === w.itemId) {
+        const itemRaw = await supabase
           .from('items')
           .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
           .eq('id', w.itemId)
           .eq('thumbnail', w.photoUrl)
           .select('id');
-        if (i.error) throw new Error(`restore items: ${describeDbError(i.error)}`);
-        item = Array.isArray(i.data) ? i.data.length : 0;
+        item = readPlacePhotoPostgrestArray(itemRaw, 'restore items').length;
       }
 
       const MAX_MASTER_REVERT_ATTEMPTS = 3;
@@ -1141,7 +1411,8 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
       let masterStillHoldsPhoto = true;
 
       for (let attempt = 0; attempt < MAX_MASTER_REVERT_ATTEMPTS; attempt += 1) {
-        const metadata: Record<string, unknown> = { ...(currentRow.metadata ?? {}) };
+        const rawMeta = readOwnPropStrict(currentRow, 'metadata');
+        const metadata: Record<string, unknown> = { ...(isPlainRecord(rawMeta) ? rawMeta : {}) };
         if ('image_source' in prev.metadata) metadata.image_source = prev.metadata.image_source;
         else delete metadata.image_source;
         let masterUpdate = supabase
@@ -1153,14 +1424,14 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
             updated_at: new Date().toISOString(),
           })
           .eq('id', w.masterId)
-          .eq('updated_at', currentRow.updated_at)
+          .eq('updated_at', String(readOwnPropStrict(currentRow, 'updated_at')))
           .eq('thumbnail', w.photoUrl);
-        if (typeof currentRow.item_id === 'string') {
-          masterUpdate = masterUpdate.eq('item_id', currentRow.item_id);
+        const currentItemId = readOwnPropStrict(currentRow, 'item_id');
+        if (typeof currentItemId === 'string') {
+          masterUpdate = masterUpdate.eq('item_id', currentItemId);
         }
-        const m = await masterUpdate.select('id');
-        if (m.error) throw new Error(`restore master_products: ${describeDbError(m.error)}`);
-        master = Array.isArray(m.data) ? m.data.length : 0;
+        const masterRaw = await masterUpdate.select('id');
+        master = readPlacePhotoPostgrestArray(masterRaw, 'restore master_products').length;
         if (master === 1) {
           masterStillHoldsPhoto = false;
           break;
