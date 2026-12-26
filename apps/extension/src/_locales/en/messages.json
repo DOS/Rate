@@ -960,7 +960,7 @@
     "message": "Cheaper verified offers"
   },
   "onboardingStep1Card3Body": {
-    "message": "Filters out sold-out and bait listings so you see trustworthy in-stock alternatives."
+    "message": "Lists in-stock offers first and labels sold-out or suspiciously cheap listings."
   },
   "onboardingStep2Title": {
     "message": "Fake discount radar & AI review filter"
