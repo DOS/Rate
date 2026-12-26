@@ -32,7 +32,6 @@ import {
   applyDocumentMessages,
   contentLangAttr,
   contentTextHtml,
-  getUiLocale,
   hydrateUiLocale,
   parseUiLocale,
   resolveExtensionMasterDisplayName,
@@ -770,6 +769,23 @@ let lastWatchlistRefreshKey = '';
 let lastWatchlistRefreshAt = 0;
 const WATCHLIST_REFRESH_COOLDOWN_MS = 5_000;
 const WATCHLIST_BATCH_LIMIT = 20;
+type RenderedPanelView =
+  | { kind: 'none' }
+  | { kind: 'loading'; query: string }
+  | {
+      kind: 'content';
+      signal: ExtractedPageProductSignal | null;
+      lookup: ExtensionLookupData | null;
+      onSelectVariant: (variantLabel: string) => void;
+    }
+  | {
+      kind: 'error';
+      status: number | null;
+      productTitle: string | null;
+      retry: () => void;
+      retryAfterSeconds: number | null;
+    };
+
 let currentRenderedSignal: ExtractedPageProductSignal | null = null;
 let currentRenderedLookup: ExtensionLookupData | null = null;
 let currentRenderedSettings: ExtensionSettings = {
@@ -777,6 +793,7 @@ let currentRenderedSettings: ExtensionSettings = {
   crowdContributeOptIn: false,
   checkoutGuardEnabled: true,
 };
+let currentRenderedView: RenderedPanelView = { kind: 'none' };
 
 function arePinnedAlertListsEqual(
   a: readonly PinnedPriceAlert[],
@@ -1136,6 +1153,12 @@ function renderPanelContent(
   currentRenderedSignal = signal;
   currentRenderedLookup = lookup;
   currentRenderedSettings = settings;
+  currentRenderedView = {
+    kind: 'content',
+    signal,
+    lookup,
+    onSelectVariant,
+  };
   syncPinnedAlertsFromCurrentLookup();
   renderPinnedAlertsSlot();
   void refreshPinnedAlertsLivePrices({ force: forceRefreshPinned });
@@ -2543,14 +2566,21 @@ function renderLookupError(
   retry: () => void,
   retryAfterSeconds?: number | null
 ): void {
-  currentRenderedSignal = null;
-  currentRenderedLookup = null;
   const safeStatus = safeHttpStatus(status);
   const safeTitle =
     typeof productTitle === 'string'
       ? safeString(productTitle, MAX_PANEL_TEXT_LENGTH).trim() || null
       : null;
   const safeRetryAfter = safeRetryAfterSeconds(retryAfterSeconds);
+  currentRenderedSignal = null;
+  currentRenderedLookup = null;
+  currentRenderedView = {
+    kind: 'error',
+    status: safeStatus,
+    productTitle: safeTitle,
+    retry,
+    retryAfterSeconds: safeRetryAfter,
+  };
   root.innerHTML = renderLookupErrorHtml(
     classifyLookupFailure(safeStatus),
     safeTitle,
@@ -2565,17 +2595,28 @@ function renderLookupError(
   }
 }
 
+function renderQuickQueryLoading(root: HTMLElement, query: string): void {
+  const cleanQuery = safeString(query, MAX_QUERY_LENGTH).trim();
+  currentRenderedSignal = null;
+  currentRenderedLookup = null;
+  currentRenderedView = {
+    kind: 'loading',
+    query: cleanQuery,
+  };
+  root.innerHTML = `
+    <div class="card">
+      <p style="color: #9ca3af;">${escapeHtml(t('quickLookupLoading', [cleanQuery]))}</p>
+    </div>
+  `;
+}
+
 async function runQuickQuery(query: string): Promise<void> {
   const root = safeGetElementById('panel-root');
   const cleanQuery = safeString(query, MAX_QUERY_LENGTH).trim();
   if (!root || !cleanQuery) return;
   const generation = ++panelLoadGeneration;
 
-  root.innerHTML = `
-    <div class="card">
-      <p style="color: #9ca3af;">${escapeHtml(t('quickLookupLoading', [cleanQuery]))}</p>
-    </div>
-  `;
+  renderQuickQueryLoading(root, cleanQuery);
 
   try {
     const rawRes: unknown = await chrome.runtime.sendMessage({
@@ -2634,53 +2675,6 @@ async function runQuickQuery(query: string): Promise<void> {
 document.addEventListener('DOMContentLoaded', () => {
   const btnLangVi = document.getElementById('btn-lang-vi');
   const btnLangEn = document.getElementById('btn-lang-en');
-  const rerenderForLocale = () => {
-    renderPinnedAlertsSlot();
-    const root = safeGetElementById('panel-root');
-    if (root && currentRenderedSignal && currentRenderedLookup) {
-      renderPanelContent(
-        root,
-        currentRenderedSignal,
-        currentRenderedLookup,
-        currentRenderedSettings,
-        (variantLabel) => {
-          void loadSidePanel(variantLabel);
-        }
-      );
-      return;
-    }
-    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
-  };
-  let displayedUiLocale: ExtensionUiLocale = 'vi';
-  const syncSidepanelLangUi = (locale: ExtensionUiLocale) => {
-    displayedUiLocale = locale;
-    setUiLocale(locale);
-    btnLangVi?.setAttribute('aria-pressed', String(locale === 'vi'));
-    btnLangEn?.setAttribute('aria-pressed', String(locale === 'en'));
-    applyDocumentMessages(document);
-  };
-  syncSidepanelLangUi('vi');
-  btnLangVi?.addEventListener('click', () => {
-    if (displayedUiLocale === 'vi') return;
-    syncSidepanelLangUi('vi');
-    void saveUiLocale('vi');
-    rerenderForLocale();
-  });
-  btnLangEn?.addEventListener('click', () => {
-    if (displayedUiLocale === 'en') return;
-    syncSidepanelLangUi('en');
-    void saveUiLocale('en');
-    rerenderForLocale();
-  });
-  void hydrateUiLocale('vi').then((locale) => {
-    if (locale !== displayedUiLocale) {
-      syncSidepanelLangUi(locale);
-      renderPinnedAlertsSlot();
-      if (currentRenderedSignal && currentRenderedLookup) {
-        rerenderForLocale();
-      }
-    }
-  });
   const btnRefresh = document.getElementById('btn-refresh');
   const formQuickInspect = document.getElementById(
     'form-quick-inspect'
@@ -2697,6 +2691,91 @@ document.addEventListener('DOMContentLoaded', () => {
   const inpApiBase = document.getElementById(
     'inp-api-base'
   ) as HTMLInputElement | null;
+
+  currentRenderedSignal = null;
+  currentRenderedLookup = null;
+  currentRenderedView = { kind: 'none' };
+  lastConfirmedApiBaseUrl = inpApiBase?.value.trim()
+    ? normalizeAllowedApiBaseUrl(inpApiBase.value)
+    : DEFAULT_API_BASE_URL;
+  lastLoadedPanelApiBaseUrl = lastConfirmedApiBaseUrl;
+  currentRenderedSettings = {
+    apiBaseUrl: lastConfirmedApiBaseUrl,
+    crowdContributeOptIn: false,
+    checkoutGuardEnabled: true,
+  };
+
+  const rerenderForLocale = () => {
+    renderPinnedAlertsSlot();
+    const root = safeGetElementById('panel-root');
+    if (!root) return;
+    if (currentRenderedView.kind === 'loading') {
+      renderQuickQueryLoading(root, currentRenderedView.query);
+      return;
+    }
+    if (currentRenderedView.kind === 'error') {
+      renderLookupError(
+        root,
+        currentRenderedView.status,
+        currentRenderedView.productTitle,
+        currentRenderedView.retry,
+        currentRenderedView.retryAfterSeconds
+      );
+      return;
+    }
+    if (currentRenderedView.kind === 'content') {
+      renderPanelContent(
+        root,
+        currentRenderedView.signal,
+        currentRenderedView.lookup,
+        currentRenderedSettings,
+        currentRenderedView.onSelectVariant
+      );
+      return;
+    }
+    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+  };
+  let displayedUiLocale: ExtensionUiLocale = 'vi';
+  let localeMutationSeq = 0;
+  let localeHydrated = false;
+  const syncSidepanelLangUi = (locale: ExtensionUiLocale) => {
+    displayedUiLocale = locale;
+    setUiLocale(locale);
+    btnLangVi?.setAttribute('aria-pressed', String(locale === 'vi'));
+    btnLangEn?.setAttribute('aria-pressed', String(locale === 'en'));
+    applyDocumentMessages(document);
+  };
+  const applyManualLocaleSelection = (locale: ExtensionUiLocale) => {
+    if (localeHydrated && displayedUiLocale === locale) return;
+    const changed = displayedUiLocale !== locale;
+    localeMutationSeq += 1;
+    localeHydrated = true;
+    syncSidepanelLangUi(locale);
+    void saveUiLocale(locale);
+    if (changed) {
+      rerenderForLocale();
+    }
+  };
+  syncSidepanelLangUi('vi');
+  btnLangVi?.addEventListener('click', () => {
+    applyManualLocaleSelection('vi');
+  });
+  btnLangEn?.addEventListener('click', () => {
+    applyManualLocaleSelection('en');
+  });
+  const hydrationLocaleSeq = localeMutationSeq;
+  void hydrateUiLocale('vi').then((locale) => {
+    localeHydrated = true;
+    if (localeMutationSeq !== hydrationLocaleSeq) return;
+    if (locale !== displayedUiLocale) {
+      syncSidepanelLangUi(locale);
+      if (currentRenderedView.kind !== 'none') {
+        rerenderForLocale();
+      } else {
+        renderPinnedAlertsSlot();
+      }
+    }
+  });
 
   const hasLocalStorageGet =
     typeof chrome !== 'undefined' &&
@@ -2732,10 +2811,6 @@ document.addEventListener('DOMContentLoaded', () => {
   lastConfirmedCheckoutGuardSeq = 0;
   checkoutGuardSaveInFlight = 0;
 
-  lastConfirmedApiBaseUrl = inpApiBase?.value.trim()
-    ? normalizeAllowedApiBaseUrl(inpApiBase.value)
-    : DEFAULT_API_BASE_URL;
-  lastLoadedPanelApiBaseUrl = lastConfirmedApiBaseUrl;
   apiBaseMutationSeq = 0;
   apiBaseOpCounter = 0;
   lastConfirmedApiBaseSeq = 0;
@@ -2927,9 +3002,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
     if (localeChange !== undefined) {
       const nextLocale = parseUiLocale(safeGetOwn(localeChange, 'newValue'));
-      if (nextLocale && nextLocale !== getUiLocale()) {
+      if (nextLocale) {
+        const changed = nextLocale !== displayedUiLocale;
+        localeMutationSeq += 1;
+        localeHydrated = true;
         syncSidepanelLangUi(nextLocale);
-        rerenderForLocale();
+        if (changed) {
+          rerenderForLocale();
+        }
       }
     }
 
