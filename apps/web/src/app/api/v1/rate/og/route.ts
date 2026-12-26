@@ -260,6 +260,11 @@ export interface DealsTruthCardResolution {
   readonly degraded: boolean;
 }
 
+export interface ComboTruthCardResolution {
+  readonly card: ComboTruthCardData | null;
+  readonly degraded: boolean;
+}
+
 export interface OgTruthCardResolvers {
   readonly resolveProduct: (
     slug: string,
@@ -275,7 +280,7 @@ export interface OgTruthCardResolvers {
   ) => Promise<DealsTruthCardData | DealsTruthCardResolution>;
   readonly resolveCombo?: (
     query: Extract<ParsedOgTruthCardQuery, { type: 'combo' }>
-  ) => Promise<ComboTruthCardData | null>;
+  ) => Promise<ComboTruthCardData | ComboTruthCardResolution | null>;
   readonly resolveBusiness?: (
     slug: string,
     locale?: string | null
@@ -926,9 +931,9 @@ function toComboPlanSummary(
   };
 }
 
-export async function defaultResolveComboTruthCard(
+async function defaultResolveComboTruthCardWithStatus(
   query: Extract<ParsedOgTruthCardQuery, { type: 'combo' }>
-): Promise<ComboTruthCardData | null> {
+): Promise<ComboTruthCardResolution> {
   const queryItems = collectDenseArrayItems<string>(query.items);
   const res = await executeComboCartOptimization({
     items: queryItems,
@@ -938,8 +943,9 @@ export async function defaultResolveComboTruthCard(
     shippingVnd: query.shippingVnd,
     locale: toFormatLocale(query.locale),
   });
-  if (!res.ok) {
-    return null;
+  const degraded = readOwnProperty(res, 'degraded') === true;
+  if (!isPlainRecord(res) || !res.ok || readOwnProperty(res, 'ok') !== true) {
+    return { card: null, degraded };
   }
   const allItems = collectDenseArrayItems<(typeof res.data.items)[number]>(
     res.data.items
@@ -956,29 +962,39 @@ export async function defaultResolveComboTruthCard(
   }
   const missingSlugs = collectDenseArrayItems<string>(res.data.missingSlugs);
   if (foundItems.length < 2 || missingSlugs.length > 0) {
-    return null;
+    return { card: null, degraded };
   }
   return {
-    type: 'combo',
-    items: foundItems,
-    query: {
-      officialOnly: res.data.query.officialOnly,
-      minTrust: safeFiniteNumber(res.data.query.minTrust, 0),
-      maxStores: safeNonNegativeInt(res.data.query.maxStores),
-      shippingVnd: safeFiniteNumber(res.data.query.shippingVnd, 0),
+    card: {
+      type: 'combo',
+      items: foundItems,
+      query: {
+        officialOnly: res.data.query.officialOnly,
+        minTrust: safeFiniteNumber(res.data.query.minTrust, 0),
+        maxStores: safeNonNegativeInt(res.data.query.maxStores),
+        shippingVnd: safeFiniteNumber(res.data.query.shippingVnd, 0),
+      },
+      singleStoreBest: toComboPlanSummary(res.data.singleStoreBest),
+      multiStoreOptimal: toComboPlanSummary(res.data.multiStoreOptimal),
+      savingsVsSingleStoreVnd: safeFiniteNumber(
+        res.data.savingsVsSingleStoreVnd,
+        0
+      ),
+      savingsVsSingleStorePct: safeFiniteNumber(
+        res.data.savingsVsSingleStorePct,
+        0
+      ),
+      snapshotTimestampIso: new Date().toISOString(),
     },
-    singleStoreBest: toComboPlanSummary(res.data.singleStoreBest),
-    multiStoreOptimal: toComboPlanSummary(res.data.multiStoreOptimal),
-    savingsVsSingleStoreVnd: safeFiniteNumber(
-      res.data.savingsVsSingleStoreVnd,
-      0
-    ),
-    savingsVsSingleStorePct: safeFiniteNumber(
-      res.data.savingsVsSingleStorePct,
-      0
-    ),
-    snapshotTimestampIso: new Date().toISOString(),
+    degraded,
   };
+}
+
+export async function defaultResolveComboTruthCard(
+  query: Extract<ParsedOgTruthCardQuery, { type: 'combo' }>
+): Promise<ComboTruthCardData | null> {
+  const { card } = await defaultResolveComboTruthCardWithStatus(query);
+  return card;
 }
 
 const BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT = 100;
@@ -1179,7 +1195,7 @@ const DEFAULT_RESOLVERS: OgTruthCardResolvers = {
   resolveProduct: defaultResolveProductTruthCardWithStatus,
   resolveVersus: defaultResolveVersusTruthCardWithStatus,
   resolveDeals: defaultResolveDealsTruthCardWithStatus,
-  resolveCombo: defaultResolveComboTruthCard,
+  resolveCombo: defaultResolveComboTruthCardWithStatus,
   resolveBusiness: defaultResolveBusinessTruthCard,
 };
 
@@ -1274,8 +1290,14 @@ export async function handleOgTruthCardRequest(
           safeResolvers,
           'resolveCombo'
         ) as OgTruthCardResolvers['resolveCombo']) ??
-        defaultResolveComboTruthCard;
-      cardData = await resolveCombo(parsed);
+        defaultResolveComboTruthCardWithStatus;
+      const resolvedCombo = unwrapTruthCardResolution(
+        await resolveCombo(parsed)
+      );
+      cardData = resolvedCombo.card;
+      if (resolvedCombo.degraded) {
+        cardCacheControl = 'no-store';
+      }
     } else if (parsed.type === 'business') {
       const resolveBusiness =
         (readOwnProperty(
