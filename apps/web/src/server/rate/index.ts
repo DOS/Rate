@@ -610,25 +610,39 @@ export function getCachedMasterProducts(params?: MasterProductFilterParams) {
   );
 }
 
+function safeReadOwnObjectProp(
+  target: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (
+    !target ||
+    typeof target !== 'object' ||
+    safeIsArray(target) ||
+    isUnsafeObjectKey(key)
+  ) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(target, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (target as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function safeReadOwnEnvelopeProp(
   record: Record<string, unknown>,
   key: string
 ):
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
-  if (isUnsafeObjectKey(key)) {
-    return { ok: false };
-  }
-  try {
-    const present = Object.prototype.hasOwnProperty.call(record, key);
-    return {
-      ok: true,
-      present,
-      value: present ? record[key] : undefined,
-    };
-  } catch {
-    return { ok: false };
-  }
+  return safeReadOwnObjectProp(record, key);
 }
 
 function parseEnvelopeHttpStatus(raw: unknown): {
@@ -673,9 +687,10 @@ export type RatePostgrestListEnvelopeValidation =
 /**
  * Strict PostgREST list response envelope validator for cached loaders in
  * `server/rate/index.ts`. Rejects non-record envelopes, throwing getters,
- * revoked proxies, empty envelopes, invalid HTTP statuses, HTTP >= 500
- * (including error-less 5xx before error-code inspection), non-null `error`,
- * error-less HTTP >= 400, and non-array `data`.
+ * revoked proxies, empty envelopes, invalid HTTP statuses, HTTP 0, HTTP 204
+ * (postgrest-js empty-body gateway 404/204), HTTP >= 500 (including error-less
+ * 5xx before error-code inspection), non-null `error`, error-less HTTP >= 400,
+ * and non-array `data`.
  *
  * @internal Exported for unit tests.
  */
@@ -714,10 +729,13 @@ export function validateRatePostgrestListEnvelope(
 
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0 && rawError !== null && rawError !== undefined) {
+  if (rawStatus === 0) {
     return {
       ok: false,
-      error: rawError,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : new Error('PostgREST transport failure (HTTP 0).'),
       status: 0,
       isServerStatusFailure: true,
     };
@@ -735,10 +753,11 @@ export function validateRatePostgrestListEnvelope(
 
   const status = parsedStatus.status;
 
-  // Reject HTTP 5xx before inspecting error payloads so transient 502/503
-  // outages can never be misclassified as missing-schema or cached as empty,
-  // while preserving any original database error cause for diagnostics.
-  if (status !== null && status >= 500) {
+  // Reject HTTP 204 (postgrest-js empty-body gateway 404/204) and HTTP 5xx
+  // before inspecting error payloads so transient gateway/upstream outages can
+  // never be misclassified as missing-schema or cached as empty, while
+  // preserving any original database error cause for diagnostics.
+  if (status === 204 || (status !== null && status >= 500)) {
     return {
       ok: false,
       error:
@@ -751,11 +770,31 @@ export function validateRatePostgrestListEnvelope(
   }
 
   if (rawError !== null && rawError !== undefined) {
+    let errIsServerStatus = false;
+    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
+      const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
+      if (!errStatusProp.ok) {
+        errIsServerStatus = true;
+      } else if (errStatusProp.present) {
+        if (errStatusProp.value === 0) {
+          errIsServerStatus = true;
+        } else {
+          const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
+          if (
+            !parsedErrStatus.ok ||
+            parsedErrStatus.status === 204 ||
+            (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
+          ) {
+            errIsServerStatus = true;
+          }
+        }
+      }
+    }
     return {
       ok: false,
       error: rawError,
       status,
-      isServerStatusFailure: false,
+      isServerStatusFailure: errIsServerStatus,
     };
   }
 

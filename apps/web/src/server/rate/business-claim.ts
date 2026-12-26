@@ -128,10 +128,12 @@ export async function readMerchantBusinessClaimUncached(
   }
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0 && rawError !== null && rawError !== undefined) {
+  if (rawStatus === 0) {
     throw new RateDataUnavailableError(
       'business_subscriptions',
-      rawError as { message?: string } | null
+      rawError !== null && rawError !== undefined
+        ? (rawError as { message?: string })
+        : { message: 'PostgREST transport failure (HTTP 0).' }
     );
   }
   const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
@@ -141,7 +143,7 @@ export async function readMerchantBusinessClaimUncached(
     });
   }
   const status = parsedStatus.status;
-  if (status !== null && status >= 500) {
+  if (status === 204 || (status !== null && status >= 500)) {
     throw new RateDataUnavailableError(
       'business_subscriptions',
       rawError !== null && rawError !== undefined

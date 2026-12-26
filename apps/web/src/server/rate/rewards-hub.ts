@@ -86,25 +86,51 @@ const VALID_LEDGER_TYPES = new Set<RewardLedgerEntryType>([
 
 const log = createLogger('server.rate.rewards-hub');
 
-function safeReadProp(target: unknown, key: string): unknown {
-  if (!target || typeof target !== 'object') return undefined;
+function safeReadOwnObjectProp(
+  target: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (!target || typeof target !== 'object' || safeIsArray(target)) {
+    return { ok: false };
+  }
   try {
-    if (Object.hasOwn(target, key)) {
-      return (target as Record<string, unknown>)[key];
-    }
-    if (key === 'message' && target instanceof Error) {
-      return target.message;
-    }
-    return undefined;
+    const present = Object.prototype.hasOwnProperty.call(target, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (target as Record<string, unknown>)[key] : undefined,
+    };
   } catch {
-    return undefined;
+    return { ok: false };
   }
 }
 
-function readFiniteHttpStatus(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? value
-    : undefined;
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | undefined;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: undefined };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: undefined };
+  }
+  return { ok: false, status: undefined };
 }
 
 interface NormalizedRewardsQueryResponse {
@@ -112,6 +138,7 @@ interface NormalizedRewardsQueryResponse {
   readonly error: unknown;
   readonly status: number | undefined;
   readonly hasError: boolean;
+  readonly isServerStatusFailure: boolean;
 }
 
 function normalizeRewardsQueryResponse(
@@ -123,24 +150,121 @@ function normalizeRewardsQueryResponse(
       error: { message: 'Malformed database response envelope' },
       status: undefined,
       hasError: true,
+      isServerStatusFailure: true,
     };
   }
-  const rawError = safeReadProp(raw, 'error');
-  const status = readFiniteHttpStatus(safeReadProp(raw, 'status'));
-  const isErrorless5xx = !rawError && status !== undefined && status >= 500;
-  const hasError = Boolean(rawError) || isErrorless5xx;
-  const rawData = safeReadProp(raw, 'data');
+  const statusProp = safeReadOwnObjectProp(raw, 'status');
+  const errorProp = safeReadOwnObjectProp(raw, 'error');
+  const dataProp = safeReadOwnObjectProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      data: null,
+      error: { message: 'Unreadable database response envelope' },
+      status: undefined,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      data: null,
+      error: { message: 'Empty database response envelope' },
+      status: undefined,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  if (rawStatus === 0) {
+    return {
+      data: null,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : { status: 0, message: 'PostgREST transport failure (HTTP 0).' },
+      status: 0,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      data: null,
+      error: { message: 'Invalid database HTTP status' },
+      status: undefined,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const status = parsedStatus.status;
+  if (status === 204 || (status !== undefined && status >= 500)) {
+    return {
+      data: null,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (rawError !== null && rawError !== undefined) {
+    let errIsServerStatus = false;
+    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
+      const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
+      if (!errStatusProp.ok) {
+        errIsServerStatus = true;
+      } else if (errStatusProp.present) {
+        if (errStatusProp.value === 0) {
+          errIsServerStatus = true;
+        } else {
+          const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
+          if (
+            !parsedErrStatus.ok ||
+            parsedErrStatus.status === 204 ||
+            (parsedErrStatus.status !== undefined &&
+              parsedErrStatus.status >= 500)
+          ) {
+            errIsServerStatus = true;
+          }
+        }
+      }
+    }
+    return {
+      data: null,
+      error: rawError,
+      status,
+      hasError: true,
+      isServerStatusFailure: errIsServerStatus,
+    };
+  }
+  if (status !== undefined && status >= 400) {
+    return {
+      data: null,
+      error: { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (!dataProp.present || !safeIsArray(dataProp.value)) {
+    return {
+      data: null,
+      error: { message: 'Malformed database response data' },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
   return {
-    data: safeIsArray(rawData)
-      ? (rawData as readonly Record<string, unknown>[])
-      : null,
-    error: rawError
-      ? rawError
-      : isErrorless5xx
-        ? { status, message: `HTTP ${status}` }
-        : null,
+    data: dataProp.value as readonly Record<string, unknown>[],
+    error: null,
     status,
-    hasError,
+    hasError: false,
+    isServerStatusFailure: false,
   };
 }
 
@@ -149,16 +273,47 @@ export function isMissingRelationError(
   responseStatus?: unknown
 ): boolean {
   if (isRateDataUnavailableError(error)) return false;
-  if (!error || typeof error !== 'object') return false;
-  const errStatus = readFiniteHttpStatus(safeReadProp(error, 'status')) ?? 0;
-  const resStatus = readFiniteHttpStatus(responseStatus) ?? 0;
-  // HTTP 5xx (on either the error object or response envelope) always takes
-  // precedence over error codes or schema-cache substrings.
-  if (errStatus >= 500 || resStatus >= 500) {
+  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  const nameProp = safeReadOwnObjectProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
     return false;
   }
-  const rawCode = safeReadProp(error, 'code');
-  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  const errStatusProp = safeReadOwnObjectProp(error, 'status');
+  if (!errStatusProp.ok) return false;
+  let errStatus: number | undefined;
+  if (errStatusProp.present) {
+    if (errStatusProp.value === 0) return false;
+    const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
+    if (
+      !parsedErrStatus.ok ||
+      parsedErrStatus.status === 204 ||
+      (parsedErrStatus.status !== undefined && parsedErrStatus.status >= 500)
+    ) {
+      return false;
+    }
+    errStatus = parsedErrStatus.status;
+  }
+  let resStatus: number | undefined;
+  if (responseStatus !== undefined) {
+    if (responseStatus === 0) return false;
+    const parsedResStatus = parseEnvelopeHttpStatus(responseStatus);
+    if (
+      !parsedResStatus.ok ||
+      parsedResStatus.status === 204 ||
+      (parsedResStatus.status !== undefined && parsedResStatus.status >= 500)
+    ) {
+      return false;
+    }
+    resStatus = parsedResStatus.status;
+  }
+  const codeProp = safeReadOwnObjectProp(error, 'code');
+  if (!codeProp.ok) return false;
+  const msgProp = safeReadOwnObjectProp(error, 'message');
+  if (!msgProp.ok) return false;
+  const code =
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
   if (code === 'PGRST205' || code === '42P01' || code === '404') {
     return true;
   }
@@ -168,9 +323,18 @@ export function isMissingRelationError(
   if (code) {
     return false;
   }
-  const effectiveStatus = errStatus > 0 ? errStatus : resStatus;
+  const effectiveStatus = errStatus ?? resStatus;
   if (effectiveStatus === 404) return true;
-  const rawMessage = safeReadProp(error, 'message');
+  let rawMessage: unknown = msgProp.present ? msgProp.value : undefined;
+  if (rawMessage === undefined) {
+    try {
+      if (error instanceof Error) {
+        rawMessage = error.message;
+      }
+    } catch {
+      return false;
+    }
+  }
   const message =
     typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
   return (
@@ -187,19 +351,35 @@ export function isMissingRelationError(
 }
 
 function logDegradedRead(table: string, error: unknown): void {
-  const record =
-    error && typeof error === 'object'
-      ? (error as Record<string, unknown>)
-      : null;
+  const codeProp = safeReadOwnObjectProp(error, 'code');
+  const statusProp = safeReadOwnObjectProp(error, 'status');
+  const msgProp = safeReadOwnObjectProp(error, 'message');
   const code =
-    record && typeof record.code === 'string' ? record.code : undefined;
+    codeProp.ok && typeof codeProp.value === 'string'
+      ? codeProp.value
+      : undefined;
   const status =
-    record && typeof record.status === 'number' ? record.status : undefined;
-  let message: string;
-  if (error instanceof Error) {
-    message = error.message;
-  } else if (record && typeof record.message === 'string') {
-    message = record.message;
+    statusProp.ok && typeof statusProp.value === 'number'
+      ? statusProp.value
+      : undefined;
+  let message = '[unserializable error]';
+  let isErrInstance = false;
+  try {
+    isErrInstance = error instanceof Error;
+  } catch {
+    isErrInstance = false;
+  }
+  if (isErrInstance) {
+    try {
+      message =
+        typeof (error as Error).message === 'string'
+          ? (error as Error).message
+          : '[unserializable error]';
+    } catch {
+      message = '[unserializable error]';
+    }
+  } else if (msgProp.ok && typeof msgProp.value === 'string') {
+    message = msgProp.value;
   } else {
     try {
       message = String(error);
@@ -588,7 +768,10 @@ export async function getRewardsHubSummary(options?: {
         epoch = mapEpochRow(epochRes.data[0]);
       }
     } else if (epochRes.hasError) {
-      if (!isMissingRelationError(epochRes.error, epochRes.status)) {
+      if (
+        epochRes.isServerStatusFailure ||
+        !isMissingRelationError(epochRes.error, epochRes.status)
+      ) {
         degraded = true;
         epochDegraded = true;
         logDegradedRead('reward_epochs', epochRes.error);
@@ -607,7 +790,10 @@ export async function getRewardsHubSummary(options?: {
         quests = mapQuestDefinitionRows(questRes.data);
       }
     } else if (questRes.hasError) {
-      if (!isMissingRelationError(questRes.error, questRes.status)) {
+      if (
+        questRes.isServerStatusFailure ||
+        !isMissingRelationError(questRes.error, questRes.status)
+      ) {
         degraded = true;
         questsDegraded = true;
         logDegradedRead('quest_definitions', questRes.error);
@@ -648,7 +834,10 @@ export async function getRewardsHubSummary(options?: {
     if (!bindingRes.hasError && Array.isArray(bindingRes.data)) {
       liveSchema = true;
     } else if (bindingRes.hasError) {
-      if (!isMissingRelationError(bindingRes.error, bindingRes.status)) {
+      if (
+        bindingRes.isServerStatusFailure ||
+        !isMissingRelationError(bindingRes.error, bindingRes.status)
+      ) {
         degraded = true;
         questsDegraded = true;
         logDegradedRead('reviewer_profile_bindings', bindingRes.error);
@@ -717,7 +906,10 @@ export async function getRewardsHubSummary(options?: {
       const ledgerRes = normalizeRewardsQueryResponse(rawLedgerRes);
 
       if (profileRes.hasError) {
-        if (!isMissingRelationError(profileRes.error, profileRes.status)) {
+        if (
+          profileRes.isServerStatusFailure ||
+          !isMissingRelationError(profileRes.error, profileRes.status)
+        ) {
           degraded = true;
           logDegradedRead('reviewer_profiles', profileRes.error);
         }
@@ -729,7 +921,10 @@ export async function getRewardsHubSummary(options?: {
       }
 
       if (accountRes.hasError) {
-        if (!isMissingRelationError(accountRes.error, accountRes.status)) {
+        if (
+          accountRes.isServerStatusFailure ||
+          !isMissingRelationError(accountRes.error, accountRes.status)
+        ) {
           degraded = true;
           logDegradedRead('reward_accounts', accountRes.error);
         }
@@ -760,6 +955,7 @@ export async function getRewardsHubSummary(options?: {
 
       if (profileQuestsRes.hasError) {
         if (
+          profileQuestsRes.isServerStatusFailure ||
           !isMissingRelationError(
             profileQuestsRes.error,
             profileQuestsRes.status
@@ -816,7 +1012,10 @@ export async function getRewardsHubSummary(options?: {
         liveSchema = true;
         ledger = mapLedgerRows(ledgerRes.data);
       } else if (ledgerRes.hasError) {
-        if (!isMissingRelationError(ledgerRes.error, ledgerRes.status)) {
+        if (
+          ledgerRes.isServerStatusFailure ||
+          !isMissingRelationError(ledgerRes.error, ledgerRes.status)
+        ) {
           degraded = true;
           logDegradedRead('reward_ledger', ledgerRes.error);
         }
