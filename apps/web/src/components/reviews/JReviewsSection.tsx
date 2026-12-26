@@ -1309,6 +1309,60 @@ export async function parseReviewVoteFetchResponse(
   return { kind: 'error', noticeKey: 'voteFailedNotice' };
 }
 
+/**
+ * Resolves the next `editingReviewId` after an edit completes or is cancelled
+ * for `targetReviewId`. Leaves another review's open edit form untouched.
+ */
+export function resolveNextEditingReviewIdAfterEdit(
+  currentEditingReviewId: string | null,
+  targetReviewId: string
+): string | null {
+  return currentEditingReviewId === targetReviewId
+    ? null
+    : currentEditingReviewId;
+}
+
+/**
+ * Resolves the next review dialog id (`confirmDeleteReviewId` or
+ * `editingReviewId`) after a delete completes or delete-confirmation is
+ * cancelled for `deletedReviewId`. Leaves dialogs for other reviews untouched.
+ */
+export function resolveNextReviewDialogIdAfterDelete(
+  currentDialogReviewId: string | null,
+  deletedReviewId: string
+): string | null {
+  return currentDialogReviewId === deletedReviewId
+    ? null
+    : currentDialogReviewId;
+}
+
+/**
+ * Returns true only when the legacy V1 edit form is still actively open for
+ * `submittedReviewId`, preventing a late failure from overwriting another
+ * review's edit error banner.
+ */
+export function shouldApplyLegacyEditError(
+  activeEditingReviewId: string | null,
+  submittedReviewId: string
+): boolean {
+  return (
+    typeof activeEditingReviewId === 'string' &&
+    activeEditingReviewId.length > 0 &&
+    activeEditingReviewId === submittedReviewId
+  );
+}
+
+/**
+ * Suppresses fetch errors only when the component unmounted or its own
+ * AbortController was aborted, never on an unsolicited AbortError.
+ */
+export function shouldSuppressReviewFetchError(
+  isMounted: boolean,
+  signalAborted: boolean
+): boolean {
+  return !isMounted || signalAborted;
+}
+
 export async function loadMyReviewHints({
   reviewIdsKey,
   signal,
@@ -1337,7 +1391,7 @@ export async function loadMyReviewHints({
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       };
-      const [valuesRes, myIdsRes] = await Promise.all([
+      const [valuesResult, myIdsResult] = await Promise.allSettled([
         fetch('/api/v1/rate/reviews/my-values', {
           method: 'POST',
           headers,
@@ -1353,35 +1407,54 @@ export async function loadMyReviewHints({
           redirect: 'error',
         }),
       ]);
-      if (signal.aborted) {
-        cancelUnreadResponseBody(valuesRes);
-        cancelUnreadResponseBody(myIdsRes);
-        return;
-      }
-      const [valuesPayload, myIdsPayload] = await Promise.all([
-        readJsonOrCancelBody<Record<string, unknown>>(valuesRes, signal),
-        readJsonOrCancelBody<Record<string, unknown>>(myIdsRes, signal),
-      ]);
-      if (signal.aborted) {
-        return;
-      }
-      const rawValues = readSafeOwnProp(valuesPayload, 'values');
-      for (const row of Array.isArray(rawValues) ? rawValues : []) {
-        if (!isPlainRecord(row)) continue;
-        const rowId = readSafeOwnProp(row, 'id');
-        const value = parseMyReviewValue(readSafeOwnProp(row, 'score'), {
-          gaps: readSafeOwnProp(row, 'gaps'),
-        });
-        if (isReviewId(rowId) && value) {
-          nextValues[rowId.toLowerCase()] = value;
+      if (
+        signal.aborted ||
+        valuesResult.status !== 'fulfilled' ||
+        myIdsResult.status !== 'fulfilled'
+      ) {
+        if (valuesResult.status === 'fulfilled') {
+          cancelUnreadResponseBody(valuesResult.value);
         }
-      }
-      const myIdsOk = readSafeOwnProp(myIdsPayload, 'ok');
-      const myIdsList = readSafeOwnProp(myIdsPayload, 'ids');
-      if (myIdsOk === true && Array.isArray(myIdsList)) {
-        nextOwnedIds = new Set(
-          myIdsList.filter(isReviewId).map((id) => id.toLowerCase())
-        );
+        if (myIdsResult.status === 'fulfilled') {
+          cancelUnreadResponseBody(myIdsResult.value);
+        }
+        if (signal.aborted) {
+          return;
+        }
+        nextValues = {};
+        nextOwnedIds = null;
+      } else {
+        const [valuesPayload, myIdsPayload] = await Promise.all([
+          readJsonOrCancelBody<Record<string, unknown>>(
+            valuesResult.value,
+            signal
+          ),
+          readJsonOrCancelBody<Record<string, unknown>>(
+            myIdsResult.value,
+            signal
+          ),
+        ]);
+        if (signal.aborted) {
+          return;
+        }
+        const rawValues = readSafeOwnProp(valuesPayload, 'values');
+        for (const row of Array.isArray(rawValues) ? rawValues : []) {
+          if (!isPlainRecord(row)) continue;
+          const rowId = readSafeOwnProp(row, 'id');
+          const value = parseMyReviewValue(readSafeOwnProp(row, 'score'), {
+            gaps: readSafeOwnProp(row, 'gaps'),
+          });
+          if (isReviewId(rowId) && value) {
+            nextValues[rowId.toLowerCase()] = value;
+          }
+        }
+        const myIdsOk = readSafeOwnProp(myIdsPayload, 'ok');
+        const myIdsList = readSafeOwnProp(myIdsPayload, 'ids');
+        if (myIdsOk === true && Array.isArray(myIdsList)) {
+          nextOwnedIds = new Set(
+            myIdsList.filter(isReviewId).map((id) => id.toLowerCase())
+          );
+        }
       }
     }
   } catch (err) {
@@ -1767,6 +1840,8 @@ export default function JReviewsSection({
   const [invalidatedFallbackCriteria, setInvalidatedFallbackCriteria] =
     useState<ReadonlySet<string>>(() => new Set());
   const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
+  const editingReviewIdRef = useRef<string | null>(editingReviewId);
+  editingReviewIdRef.current = editingReviewId;
   const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<
     string | null
   >(null);
@@ -2533,18 +2608,22 @@ export default function JReviewsSection({
           loaded: true,
         },
       }));
-    } catch (err) {
+    } catch {
       if (
-        !mountedRef.current ||
-        controller.signal.aborted ||
-        isAbortError(err)
+        shouldSuppressReviewFetchError(
+          mountedRef.current,
+          controller.signal.aborted
+        )
       ) {
         return;
       }
       setStarFilterError(t('starFilterLoadError'));
     } finally {
-      if (mountedRef.current && starFetchControllerRef.current === controller) {
-        setStarFilterLoading(false);
+      if (starFetchControllerRef.current === controller) {
+        starFetchControllerRef.current = null;
+        if (mountedRef.current) {
+          setStarFilterLoading(false);
+        }
       }
     }
   }
@@ -2682,6 +2761,15 @@ export default function JReviewsSection({
 
     try {
       const bearerToken = await getBrowserAccessToken();
+      if (!mountedRef.current) {
+        guestSimulatedVotesRef.current.delete(reviewId);
+        persistReconciledReviewVote(
+          getBrowserLocalStorage(),
+          reviewId,
+          accountPrevVote
+        );
+        return;
+      }
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -2829,18 +2917,22 @@ export default function JReviewsSection({
       ) {
         setCurrentPage(advanceToPage);
       }
-    } catch (err) {
+    } catch {
       if (
-        !mountedRef.current ||
-        controller.signal.aborted ||
-        isAbortError(err)
+        shouldSuppressReviewFetchError(
+          mountedRef.current,
+          controller.signal.aborted
+        )
       ) {
         return;
       }
       setLoadMoreError(t('loadMoreReviewsError'));
     } finally {
-      if (mountedRef.current && loadMoreControllerRef.current === controller) {
-        setLoadingMore(false);
+      if (loadMoreControllerRef.current === controller) {
+        loadMoreControllerRef.current = null;
+        if (mountedRef.current) {
+          setLoadingMore(false);
+        }
       }
     }
   }
@@ -2871,6 +2963,7 @@ export default function JReviewsSection({
           Object.values(criteriaScores).length
       );
       const headers = await jsonWriteHeaders();
+      if (!mountedRef.current) return;
       const res = await fetch('/api/v1/rate/reviews', {
         method: 'POST',
         headers,
@@ -2977,6 +3070,7 @@ export default function JReviewsSection({
   }
 
   function startEditingReview(rev: ReviewItem) {
+    editingReviewIdRef.current = rev.id;
     setEditingReviewId(rev.id);
     setConfirmDeleteReviewId(null);
     setMutationError(null);
@@ -2984,6 +3078,16 @@ export default function JReviewsSection({
     setEditV1Star(Math.max(1, Math.min(5, Math.round(rev.rating_star || 5))));
     setEditV1Variation(rev.variation ?? '');
     setEditV1Comment(rev.comment ?? '');
+  }
+
+  function closeEditingReview(reviewId: string) {
+    editingReviewIdRef.current = resolveNextEditingReviewIdAfterEdit(
+      editingReviewIdRef.current,
+      reviewId
+    );
+    setEditingReviewId((prev) =>
+      resolveNextEditingReviewIdAfterEdit(prev, reviewId)
+    );
   }
 
   function handleReviewEdited(updatedRev: ReviewItem) {
@@ -3005,7 +3109,13 @@ export default function JReviewsSection({
     } catch {
       // Ignore storage errors
     }
-    setEditingReviewId(null);
+    editingReviewIdRef.current = resolveNextEditingReviewIdAfterEdit(
+      editingReviewIdRef.current,
+      updatedRev.id
+    );
+    setEditingReviewId((prev) =>
+      resolveNextEditingReviewIdAfterEdit(prev, updatedRev.id)
+    );
     setMutationError(null);
     if (!updatedRev.include_in_rating && activeTabRef.current === 'authentic') {
       activeTabRef.current = 'all';
@@ -3024,10 +3134,15 @@ export default function JReviewsSection({
   async function handleLegacyV1EditSubmit(e: React.FormEvent, rev: ReviewItem) {
     e.preventDefault();
     if (!mountedRef.current || savingV1EditRef.current) return;
-    setEditV1Error(null);
+    const applyScopedEditV1Error = (message: string | null) => {
+      if (shouldApplyLegacyEditError(editingReviewIdRef.current, rev.id)) {
+        setEditV1Error(message);
+      }
+    };
+    applyScopedEditV1Error(null);
     const cleanComment = editV1Comment.trim();
     if (cleanComment.length < 15) {
-      setEditV1Error(t('errCommentTooShort'));
+      applyScopedEditV1Error(t('errCommentTooShort'));
       return;
     }
     savingV1EditRef.current = true;
@@ -3052,6 +3167,7 @@ export default function JReviewsSection({
         }
       }
       const headers = await jsonWriteHeaders();
+      if (!mountedRef.current) return;
       const res = await fetch(`/api/v1/rate/reviews/${rev.id}`, {
         method: 'PATCH',
         headers,
@@ -3077,14 +3193,14 @@ export default function JReviewsSection({
         storage: getBrowserLocalStorage(),
         isMounted: () => mountedRef.current,
         onAuth: () => {
-          setEditV1Error(t('errLoginRequired'));
+          applyScopedEditV1Error(t('errLoginRequired'));
         },
         onError: (code) => {
-          setEditV1Error(t(submitErrorKey(code, 'errEditFailed')));
+          applyScopedEditV1Error(t(submitErrorKey(code, 'errEditFailed')));
         },
         onSuccess: (review) => {
           if (!review) {
-            setEditV1Error(t(submitErrorKey(null, 'errEditFailed')));
+            applyScopedEditV1Error(t(submitErrorKey(null, 'errEditFailed')));
             return;
           }
           handleReviewEdited(review);
@@ -3092,7 +3208,7 @@ export default function JReviewsSection({
       });
     } catch {
       if (mountedRef.current) {
-        setEditV1Error(t('errNetworkFailed'));
+        applyScopedEditV1Error(t('errNetworkFailed'));
       }
     } finally {
       savingV1EditRef.current = false;
@@ -3117,6 +3233,7 @@ export default function JReviewsSection({
     const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
     try {
       const headers = await jsonWriteHeaders();
+      if (!mountedRef.current) return;
       const res = await fetch(`/api/v1/rate/reviews/${reviewId}`, {
         method: 'DELETE',
         headers,
@@ -3154,8 +3271,16 @@ export default function JReviewsSection({
             return next;
           });
           setMyValues((prev) => deleteOwnRecordKey(prev, idLower));
-          setConfirmDeleteReviewId(null);
-          if (editingReviewId === reviewId) setEditingReviewId(null);
+          setConfirmDeleteReviewId((prev) =>
+            resolveNextReviewDialogIdAfterDelete(prev, reviewId)
+          );
+          editingReviewIdRef.current = resolveNextReviewDialogIdAfterDelete(
+            editingReviewIdRef.current,
+            reviewId
+          );
+          setEditingReviewId((prev) =>
+            resolveNextReviewDialogIdAfterDelete(prev, reviewId)
+          );
           setSubmitSuccess(t('deleteSuccessNotice'));
         },
       });
@@ -4799,7 +4924,7 @@ export default function JReviewsSection({
                           aria-expanded={isEditingThis}
                           onClick={() =>
                             isEditingThis
-                              ? setEditingReviewId(null)
+                              ? closeEditingReview(rev.id)
                               : startEditingReview(rev)
                           }
                           data-testid="review-edit-btn"
@@ -4815,8 +4940,8 @@ export default function JReviewsSection({
                           disabled={isDeletingThis}
                           aria-expanded={isConfirmingDelete}
                           onClick={() => {
-                            setConfirmDeleteReviewId(
-                              isConfirmingDelete ? null : rev.id
+                            setConfirmDeleteReviewId((prev) =>
+                              prev === rev.id ? null : rev.id
                             );
                             setMutationError(null);
                           }}
@@ -4846,7 +4971,11 @@ export default function JReviewsSection({
                           size="sm"
                           className="min-h-11 sm:min-h-9"
                           disabled={isDeletingThis}
-                          onClick={() => setConfirmDeleteReviewId(null)}
+                          onClick={() =>
+                            setConfirmDeleteReviewId((prev) =>
+                              resolveNextReviewDialogIdAfterDelete(prev, rev.id)
+                            )
+                          }
                           data-testid="review-delete-cancel-btn"
                         >
                           {t('cancelEditBtn')}
@@ -4892,7 +5021,7 @@ export default function JReviewsSection({
                           >,
                         }}
                         onStored={handleReviewEdited}
-                        onCancel={() => setEditingReviewId(null)}
+                        onCancel={() => closeEditingReview(rev.id)}
                       />
                     </Suspense>
                   )}
@@ -4986,7 +5115,7 @@ export default function JReviewsSection({
                           size="sm"
                           className="min-h-11 sm:min-h-9"
                           disabled={savingV1Edit}
-                          onClick={() => setEditingReviewId(null)}
+                          onClick={() => closeEditingReview(rev.id)}
                           data-testid="review-edit-cancel-btn"
                         >
                           {t('cancelEditBtn')}
