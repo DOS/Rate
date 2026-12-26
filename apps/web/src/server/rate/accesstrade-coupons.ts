@@ -3,7 +3,11 @@ import {
   buildAffiliateOutboundLink,
   type AffiliateEnvConfig,
 } from '@/lib/affiliate-outbound';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import type { LiveCouponItem } from '@/lib/live-coupons';
 
 export type { LiveCouponItem };
@@ -14,6 +18,208 @@ const ACCESSTRADE_OFFERS_URLS: readonly string[] = [
 ];
 const FETCH_TIMEOUT_MS = 4_000;
 const REVALIDATE_SECONDS = 900;
+export const MAX_ACCESSTRADE_RESPONSE_BYTES = 512 * 1024;
+const ABORTED_READ = Symbol('aborted_read');
+
+function noop(): void {}
+
+async function readBoundedJsonResponse(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal
+): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean }
+> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: true };
+  }
+
+  let rawContentLength: string | null = null;
+  try {
+    rawContentLength = response.headers?.get?.('content-length') ?? null;
+  } catch {
+    rawContentLength = null;
+  }
+  if (typeof rawContentLength === 'string' && rawContentLength.trim() !== '') {
+    const declared = Number(rawContentLength.trim());
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      cancelUnreadResponseBody(response);
+      return { ok: false, aborted: false };
+    }
+  }
+
+  let body: ReadableStream<Uint8Array> | null | undefined;
+  try {
+    body = response.body;
+  } catch {
+    body = null;
+  }
+
+  if (body != null) {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      if (typeof body.getReader !== 'function') {
+        cancelUnreadResponseBody(response);
+        return { ok: false, aborted: false };
+      }
+      reader = body.getReader();
+      if (!reader || typeof reader.read !== 'function') {
+        cancelStreamReaderBestEffort(reader);
+        releaseStreamReaderLockBestEffort(reader);
+        cancelUnreadResponseBody(response);
+        return { ok: false, aborted: false };
+      }
+    } catch {
+      cancelStreamReaderBestEffort(reader);
+      releaseStreamReaderLockBestEffort(reader);
+      cancelUnreadResponseBody(response);
+      return { ok: false, aborted: false };
+    }
+
+    let cancelled = false;
+    const cancelOnce = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelStreamReaderBestEffort(reader);
+    };
+
+    let onAbort: (() => void) | null = null;
+    const abortPromise: Promise<typeof ABORTED_READ> | null = signal
+      ? new Promise<typeof ABORTED_READ>((resolve) => {
+          if (signal.aborted) {
+            resolve(ABORTED_READ);
+            return;
+          }
+          onAbort = () => {
+            cancelOnce();
+            resolve(ABORTED_READ);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        })
+      : null;
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        if (signal?.aborted) {
+          cancelOnce();
+          return { ok: false, aborted: true };
+        }
+        const readPromise = Promise.resolve(reader.read());
+        if (abortPromise) {
+          readPromise.then(noop, noop);
+        }
+        const raced = abortPromise
+          ? await Promise.race([readPromise, abortPromise])
+          : await readPromise;
+        if (raced === ABORTED_READ || signal?.aborted) {
+          cancelOnce();
+          return { ok: false, aborted: true };
+        }
+        if (typeof raced !== 'object' || raced === null) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        if (raced.done) break;
+        const chunk = raced.value;
+        if (!(chunk instanceof Uint8Array)) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        const chunkLen = chunk.byteLength;
+        if (
+          typeof chunkLen !== 'number' ||
+          !Number.isSafeInteger(chunkLen) ||
+          chunkLen < 0
+        ) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        totalBytes += chunkLen;
+        if (totalBytes > maxBytes) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        chunks.push(chunk);
+      }
+    } catch {
+      cancelOnce();
+      return { ok: false, aborted: Boolean(signal?.aborted) };
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      releaseStreamReaderLockBestEffort(reader);
+    }
+
+    if (signal?.aborted) {
+      return { ok: false, aborted: true };
+    }
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    try {
+      return {
+        ok: true,
+        value: JSON.parse(new TextDecoder().decode(combined)) as unknown,
+      };
+    } catch {
+      return { ok: false, aborted: false };
+    }
+  }
+
+  let onAbortText: (() => void) | null = null;
+  const abortTextPromise: Promise<typeof ABORTED_READ> | null = signal
+    ? new Promise<typeof ABORTED_READ>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_READ);
+          return;
+        }
+        onAbortText = () => {
+          resolve(ABORTED_READ);
+        };
+        signal.addEventListener('abort', onAbortText, { once: true });
+      })
+    : null;
+
+  try {
+    if (typeof response.text !== 'function') {
+      return { ok: false, aborted: false };
+    }
+    const textPromise = Promise.resolve(response.text());
+    if (abortTextPromise) {
+      textPromise.then(noop, noop);
+    }
+    const raced = abortTextPromise
+      ? await Promise.race([textPromise, abortTextPromise])
+      : await textPromise;
+    if (raced === ABORTED_READ || signal?.aborted) {
+      return { ok: false, aborted: true };
+    }
+    if (typeof raced !== 'string') {
+      return { ok: false, aborted: false };
+    }
+    if (new TextEncoder().encode(raced).byteLength > maxBytes) {
+      return { ok: false, aborted: false };
+    }
+    return {
+      ok: true,
+      value: JSON.parse(raced) as unknown,
+    };
+  } catch {
+    return { ok: false, aborted: Boolean(signal?.aborted) };
+  } finally {
+    if (signal && onAbortText) {
+      signal.removeEventListener('abort', onAbortText);
+    }
+  }
+}
 
 const DOMAIN_STORE_LABELS: Readonly<Record<string, string>> = {
   'shopee.vn': 'Shopee',
@@ -245,6 +451,7 @@ export async function getCachedLiveCoupons(
     fetchFn?: typeof fetch;
     apiKey?: string;
     affiliateEnv?: AffiliateEnvConfig;
+    timeoutMs?: number;
   } = {}
 ): Promise<LiveCouponItem[]> {
   const apiKey = (
@@ -256,7 +463,13 @@ export async function getCachedLiveCoupons(
 
   const limit = Math.max(1, Math.min(40, options.limit ?? 18));
   const fetchImpl = options.fetchFn ?? fetch;
-  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? Math.min(10_000, Math.max(10, Math.floor(options.timeoutMs)))
+      : FETCH_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(timeoutMs);
 
   try {
     const settled = await Promise.allSettled(
@@ -273,11 +486,18 @@ export async function getCachedLiveCoupons(
         } as RequestInit);
 
         if (!response.ok) {
-          await cancelUnreadResponseBody(response);
+          cancelUnreadResponseBody(response);
           return [] as LiveCouponItem[];
         }
-        const payload: unknown = await response.json();
-        return parseAccesstradeCouponsPayload(payload, {
+        const bodyRead = await readBoundedJsonResponse(
+          response,
+          MAX_ACCESSTRADE_RESPONSE_BYTES,
+          signal
+        );
+        if (!bodyRead.ok) {
+          return [] as LiveCouponItem[];
+        }
+        return parseAccesstradeCouponsPayload(bodyRead.value, {
           limit,
           affiliateEnv: options.affiliateEnv,
         });

@@ -406,7 +406,7 @@ export async function submitIndexNowUrls(
       signal: AbortSignal.timeout(timeoutMs),
     });
 
-    await cancelUnreadResponseBody(response);
+    cancelUnreadResponseBody(response);
 
     if (response.status === 200 || response.status === 202) {
       return {

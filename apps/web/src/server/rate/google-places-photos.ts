@@ -19,6 +19,11 @@
 import './server-only';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { sanitizeGooglePlaceId } from '@/lib/place-photo-bridge';
 
 export const GOOGLE_PLACES_KEY_ENV = 'GOOGLE_PLACES_SERVER_KEY';
@@ -49,7 +54,216 @@ const BREAKER_QUOTA_MS = 30 * 60_000;
 const BREAKER_REFUSED_MS = 15 * 60_000;
 const BREAKER_OUTAGE_MS = 60_000;
 
-const MAX_RESPONSE_BYTES = 1_000_000;
+export const MAX_PLACES_JSON_BYTES = 256 * 1024;
+const MAX_RESPONSE_BYTES = MAX_PLACES_JSON_BYTES;
+const ABORTED_READ = Symbol('aborted_read');
+
+class GooglePlacesResponseTooLargeError extends Error {
+  constructor() {
+    super('Google response too large');
+    this.name = 'GooglePlacesResponseTooLargeError';
+  }
+}
+
+function noop(): void {}
+
+async function readBoundedJsonResponse(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal
+): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean }
+> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: true };
+  }
+
+  let rawContentLength: string | null = null;
+  try {
+    rawContentLength = response.headers?.get?.('content-length') ?? null;
+  } catch {
+    rawContentLength = null;
+  }
+  if (typeof rawContentLength === 'string' && rawContentLength.trim() !== '') {
+    const declared = Number(rawContentLength.trim());
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      cancelUnreadResponseBody(response);
+      return { ok: false, aborted: false };
+    }
+  }
+
+  let body: ReadableStream<Uint8Array> | null | undefined;
+  try {
+    body = response.body;
+  } catch {
+    body = null;
+  }
+
+  if (body != null) {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      if (typeof body.getReader !== 'function') {
+        cancelUnreadResponseBody(response);
+        return { ok: false, aborted: false };
+      }
+      reader = body.getReader();
+      if (!reader || typeof reader.read !== 'function') {
+        cancelStreamReaderBestEffort(reader);
+        releaseStreamReaderLockBestEffort(reader);
+        cancelUnreadResponseBody(response);
+        return { ok: false, aborted: false };
+      }
+    } catch {
+      cancelStreamReaderBestEffort(reader);
+      releaseStreamReaderLockBestEffort(reader);
+      cancelUnreadResponseBody(response);
+      return { ok: false, aborted: false };
+    }
+
+    let cancelled = false;
+    const cancelOnce = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelStreamReaderBestEffort(reader);
+    };
+
+    let onAbort: (() => void) | null = null;
+    const abortPromise: Promise<typeof ABORTED_READ> | null = signal
+      ? new Promise<typeof ABORTED_READ>((resolve) => {
+          if (signal.aborted) {
+            resolve(ABORTED_READ);
+            return;
+          }
+          onAbort = () => {
+            cancelOnce();
+            resolve(ABORTED_READ);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        })
+      : null;
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        if (signal?.aborted) {
+          cancelOnce();
+          return { ok: false, aborted: true };
+        }
+        const readPromise = Promise.resolve(reader.read());
+        if (abortPromise) {
+          readPromise.then(noop, noop);
+        }
+        const raced = abortPromise
+          ? await Promise.race([readPromise, abortPromise])
+          : await readPromise;
+        if (raced === ABORTED_READ || signal?.aborted) {
+          cancelOnce();
+          return { ok: false, aborted: true };
+        }
+        if (typeof raced !== 'object' || raced === null) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        if (raced.done) break;
+        const chunk = raced.value;
+        if (!(chunk instanceof Uint8Array)) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        const chunkLen = chunk.byteLength;
+        if (
+          typeof chunkLen !== 'number' ||
+          !Number.isSafeInteger(chunkLen) ||
+          chunkLen < 0
+        ) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        totalBytes += chunkLen;
+        if (totalBytes > maxBytes) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        chunks.push(chunk);
+      }
+    } catch {
+      cancelOnce();
+      return { ok: false, aborted: Boolean(signal?.aborted) };
+    } finally {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      releaseStreamReaderLockBestEffort(reader);
+    }
+
+    if (signal?.aborted) {
+      return { ok: false, aborted: true };
+    }
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    try {
+      return {
+        ok: true,
+        value: JSON.parse(new TextDecoder().decode(combined)) as unknown,
+      };
+    } catch {
+      return { ok: false, aborted: false };
+    }
+  }
+
+  let onAbortText: (() => void) | null = null;
+  const abortTextPromise: Promise<typeof ABORTED_READ> | null = signal
+    ? new Promise<typeof ABORTED_READ>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_READ);
+          return;
+        }
+        onAbortText = () => {
+          resolve(ABORTED_READ);
+        };
+        signal.addEventListener('abort', onAbortText, { once: true });
+      })
+    : null;
+
+  try {
+    if (typeof response.text !== 'function') {
+      return { ok: false, aborted: false };
+    }
+    const textPromise = Promise.resolve(response.text());
+    if (abortTextPromise) {
+      textPromise.then(noop, noop);
+    }
+    const raced = abortTextPromise
+      ? await Promise.race([textPromise, abortTextPromise])
+      : await textPromise;
+    if (raced === ABORTED_READ || signal?.aborted) {
+      return { ok: false, aborted: true };
+    }
+    if (typeof raced !== 'string') {
+      return { ok: false, aborted: false };
+    }
+    if (new TextEncoder().encode(raced).byteLength > maxBytes) {
+      return { ok: false, aborted: false };
+    }
+    return {
+      ok: true,
+      value: JSON.parse(raced) as unknown,
+    };
+  } catch {
+    return { ok: false, aborted: Boolean(signal?.aborted) };
+  } finally {
+    if (signal && onAbortText) {
+      signal.removeEventListener('abort', onAbortText);
+    }
+  }
+}
 
 /**
  * Plain Node HTTP, not the global `fetch`. Next patches `fetch` and treats a `no-store` (or any
@@ -87,7 +301,7 @@ export function createNodeFetch(): typeof fetch {
           res.on('data', (chunk: Buffer) => {
             size += chunk.length;
             if (size > MAX_RESPONSE_BYTES) {
-              req.destroy(new Error('Google response too large'));
+              req.destroy(new GooglePlacesResponseTooLargeError());
               return;
             }
             chunks.push(chunk);
@@ -284,6 +498,7 @@ export function createGooglePlacesPhotoClient(
     timeoutMs: number
   ): Promise<CallOutcome> {
     let response: Response;
+    const signal = AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs)));
     try {
       response = await fetchImpl(url, {
         method: 'GET',
@@ -292,34 +507,50 @@ export function createGooglePlacesPhotoClient(
           ...(fieldMask ? { 'X-Goog-FieldMask': fieldMask } : {}),
         },
         redirect: 'error',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       });
-    } catch {
-      openBreaker(BREAKER_OUTAGE_MS);
+    } catch (err) {
+      if (!(err instanceof GooglePlacesResponseTooLargeError)) {
+        openBreaker(BREAKER_OUTAGE_MS);
+      }
       return { kind: 'fail' };
     }
     if (response.ok) {
-      try {
-        return { kind: 'ok', body: await response.json() };
-      } catch {
+      const bodyRead = await readBoundedJsonResponse(
+        response,
+        MAX_PLACES_JSON_BYTES,
+        signal
+      );
+      if (!bodyRead.ok) {
+        if (bodyRead.aborted) {
+          openBreaker(BREAKER_OUTAGE_MS);
+        }
         return { kind: 'fail' };
       }
+      return { kind: 'ok', body: bodyRead.value };
     }
-    if (response.status === 404) return { kind: 'skip' };
+    if (response.status === 404) {
+      cancelUnreadResponseBody(response);
+      return { kind: 'skip' };
+    }
     let status = '';
-    try {
-      const body: unknown = await response.json();
-      if (isRecord(body) && isRecord(body.error)) {
-        status = String(body.error.status ?? '');
-      }
-    } catch {
-      // An empty or non-JSON error body: the HTTP status decides.
+    const errRead = await readBoundedJsonResponse(
+      response,
+      MAX_PLACES_JSON_BYTES,
+      signal
+    );
+    if (
+      errRead.ok &&
+      isRecord(errRead.value) &&
+      isRecord(errRead.value.error)
+    ) {
+      status = String(errRead.value.error.status ?? '');
     }
     if (response.status === 429 || status === 'RESOURCE_EXHAUSTED') {
       openBreaker(BREAKER_QUOTA_MS);
     } else if (response.status === 401 || response.status === 403) {
       openBreaker(BREAKER_REFUSED_MS);
-    } else if (response.status >= 500) {
+    } else if (response.status >= 500 || (!errRead.ok && errRead.aborted)) {
       openBreaker(BREAKER_OUTAGE_MS);
     }
     return { kind: 'fail' };
