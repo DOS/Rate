@@ -595,29 +595,83 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
       assert.equal(socialInput.value, sampleUrl);
       assert.equal(socialSubmitBtn.disabled, false);
 
-      // 2b. 403 (account eligibility) -> baitReportEligibilityErr (NOT invalid URL)
-      nextSocialSubmitResponse = async () => ({
-        ok: false,
-        status: 403,
-        code: 'ACCOUNT_TOO_NEW',
-        data: null,
-      });
-      await triggerSocialSubmit(sampleUrl);
-      assert.equal(socialFeedbackEl.style.color, '#f87171');
-      assert.equal(socialFeedbackEl.textContent, t('baitReportEligibilityErr'));
-      assert.notEqual(socialFeedbackEl.textContent, t('socialLinkInvalidUrl'));
+      // 2b. 403 with allowlisted account eligibility codes -> baitReportEligibilityErr
+      for (const eligibilityCode of [
+        'ACCOUNT_ANONYMOUS',
+        'ACCOUNT_UNCONFIRMED',
+        'ACCOUNT_TOO_NEW',
+        'ACCOUNT_INELIGIBLE',
+      ] as const) {
+        nextSocialSubmitResponse = async () => ({
+          ok: false,
+          status: 403,
+          code: eligibilityCode,
+          data: null,
+        });
+        await triggerSocialSubmit(sampleUrl);
+        assert.equal(
+          socialFeedbackEl.style.color,
+          '#f87171',
+          `social-link 403 ${eligibilityCode}: must use error color`
+        );
+        assert.equal(
+          socialFeedbackEl.textContent,
+          t('baitReportEligibilityErr'),
+          `social-link 403 ${eligibilityCode}: must render baitReportEligibilityErr`
+        );
+        assert.notEqual(
+          socialFeedbackEl.textContent,
+          t('socialLinkInvalidUrl'),
+          `social-link 403 ${eligibilityCode}: must NOT render invalid URL`
+        );
+      }
 
-      // 2c. 403 + FORBIDDEN_ORIGIN -> socialLinkNetworkError (NOT invalid URL)
-      nextSocialSubmitResponse = async () => ({
-        ok: false,
-        status: 403,
-        code: 'FORBIDDEN_ORIGIN',
-        data: null,
-      });
-      await triggerSocialSubmit(sampleUrl);
-      assert.equal(socialFeedbackEl.style.color, '#f87171');
-      assert.equal(socialFeedbackEl.textContent, t('socialLinkNetworkError'));
-      assert.notEqual(socialFeedbackEl.textContent, t('socialLinkInvalidUrl'));
+      // 2c. Non-eligibility 403 responses (CROSS_SITE, FORBIDDEN_ORIGIN, empty/WAF, unauthorized sender) -> socialLinkNetworkError
+      for (const [desc, resp] of [
+        [
+          '403 CROSS_SITE',
+          { ok: false, status: 403, code: 'CROSS_SITE', data: null },
+        ],
+        [
+          '403 FORBIDDEN_ORIGIN',
+          { ok: false, status: 403, code: 'FORBIDDEN_ORIGIN', data: null },
+        ],
+        [
+          '403 empty code (WAF/proxy)',
+          { ok: false, status: 403, code: '', data: null },
+        ],
+        [
+          '403 missing code (Unauthorized sender)',
+          { ok: false, status: 403, error: 'Unauthorized sender' },
+        ],
+        [
+          '403 REPORTER_NOT_ELIGIBLE (not in social-link allowlist)',
+          { ok: false, status: 403, code: 'REPORTER_NOT_ELIGIBLE', data: null },
+        ],
+      ] as const) {
+        nextSocialSubmitResponse = async () => resp;
+        await triggerSocialSubmit(sampleUrl);
+        assert.equal(
+          socialFeedbackEl.style.color,
+          '#f87171',
+          `social-link ${desc}: must use error color`
+        );
+        assert.equal(
+          socialFeedbackEl.textContent,
+          t('socialLinkNetworkError'),
+          `social-link ${desc}: must render socialLinkNetworkError`
+        );
+        assert.notEqual(
+          socialFeedbackEl.textContent,
+          t('baitReportEligibilityErr'),
+          `social-link ${desc}: must NOT render baitReportEligibilityErr`
+        );
+        assert.notEqual(
+          socialFeedbackEl.textContent,
+          t('socialLinkInvalidUrl'),
+          `social-link ${desc}: must NOT render socialLinkInvalidUrl`
+        );
+      }
 
       // 2d. 500, 502, 503, 0, malformed 200, 204, 404, 409 non-duplicate -> socialLinkNetworkError
       for (const [desc, resp] of [
@@ -750,6 +804,12 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         1,
         'sidepanel must bind bait report submit click handler'
       );
+      const triggerBaitSubmit = async () => {
+        baitFeedbackEl.textContent = '';
+        baitFeedbackEl.style.color = '';
+        baitClickHandlers[0]!();
+        await flushMicrotasks(10);
+      };
       nextBaitSubmitResponse = async () => ({
         ok: false,
         status: 200,
@@ -757,14 +817,89 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         error: 'Invalid bait report response',
         data: null,
       });
-      baitFeedbackEl.textContent = '';
-      baitFeedbackEl.style.color = '';
-      baitClickHandlers[0]!();
-      await flushMicrotasks(10);
+      await triggerBaitSubmit();
       assert.equal(baitFeedbackEl.style.color, '#f87171');
       assert.equal(baitFeedbackEl.textContent, t('baitReportGenericErr'));
       assert.notEqual(baitFeedbackEl.textContent, t('baitReportSuccess'));
       assert.equal(baitSubmitBtn.disabled, false);
+
+      // 2k. Bait report 403 allowlist: dismissed, eligibility codes, and non-eligibility fallback
+      nextBaitSubmitResponse = async () => ({
+        ok: false,
+        status: 403,
+        code: 'REPORT_DISMISSED',
+        data: null,
+      });
+      await triggerBaitSubmit();
+      assert.equal(baitFeedbackEl.style.color, '#f87171');
+      assert.equal(baitFeedbackEl.textContent, t('baitReportDismissedErr'));
+
+      for (const eligibilityCode of [
+        'REPORTER_NOT_ELIGIBLE',
+        'ACCOUNT_ANONYMOUS',
+        'ACCOUNT_UNCONFIRMED',
+        'ACCOUNT_TOO_NEW',
+        'ACCOUNT_INELIGIBLE',
+      ] as const) {
+        nextBaitSubmitResponse = async () => ({
+          ok: false,
+          status: 403,
+          code: eligibilityCode,
+          data: null,
+        });
+        await triggerBaitSubmit();
+        assert.equal(
+          baitFeedbackEl.style.color,
+          '#f87171',
+          `bait-report 403 ${eligibilityCode}: must use error color`
+        );
+        assert.equal(
+          baitFeedbackEl.textContent,
+          t('baitReportEligibilityErr'),
+          `bait-report 403 ${eligibilityCode}: must render baitReportEligibilityErr`
+        );
+      }
+
+      for (const [desc, resp] of [
+        [
+          '403 CROSS_SITE',
+          { ok: false, status: 403, code: 'CROSS_SITE', data: null },
+        ],
+        [
+          '403 ORIGIN_NOT_ALLOWED',
+          { ok: false, status: 403, code: 'ORIGIN_NOT_ALLOWED', data: null },
+        ],
+        [
+          '403 FORBIDDEN_ORIGIN',
+          { ok: false, status: 403, code: 'FORBIDDEN_ORIGIN', data: null },
+        ],
+        [
+          '403 empty code (WAF/proxy)',
+          { ok: false, status: 403, code: '', data: null },
+        ],
+        [
+          '403 missing code (Unauthorized sender)',
+          { ok: false, status: 403, error: 'Unauthorized sender' },
+        ],
+      ] as const) {
+        nextBaitSubmitResponse = async () => resp;
+        await triggerBaitSubmit();
+        assert.equal(
+          baitFeedbackEl.style.color,
+          '#f87171',
+          `bait-report ${desc}: must use error color`
+        );
+        assert.equal(
+          baitFeedbackEl.textContent,
+          t('baitReportGenericErr'),
+          `bait-report ${desc}: must render baitReportGenericErr`
+        );
+        assert.notEqual(
+          baitFeedbackEl.textContent,
+          t('baitReportEligibilityErr'),
+          `bait-report ${desc}: must NOT render baitReportEligibilityErr`
+        );
+      }
     }
 
     await new Promise((resolve) => setTimeout(resolve, 25));
