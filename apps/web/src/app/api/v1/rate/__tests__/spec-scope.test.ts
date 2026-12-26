@@ -247,6 +247,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const size = Number(searchParams.get('limit') ?? merchantRows.length);
     return jsonResponse(200, merchantRows.slice(from, from + size));
   }
+  if (pathname === '/rest/v1/rpc/upsert_price_alert') {
+    return jsonResponse(200, { id: 'alert-1765', target_price: 20000000 });
+  }
   return jsonResponse(200, []);
 }) as typeof fetch;
 
