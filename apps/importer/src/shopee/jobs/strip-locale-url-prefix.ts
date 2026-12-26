@@ -62,6 +62,8 @@ const MAX_CLI_ARG_LENGTH = 65_536;
 const PAGE_SIZE = 500;
 /** Rows read per table; more than this and the job stops instead of planning on a partial read. */
 const MAX_ROWS_PER_TABLE = 20_000;
+/** Hard upper bound on PostgREST pages per table (MAX_ROWS_PER_TABLE plus a terminating page). */
+export const MAX_STRIP_PAGES = Math.ceil(MAX_ROWS_PER_TABLE / PAGE_SIZE) + 1;
 const MAX_SNAPSHOT_ROWS = 5_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -181,7 +183,7 @@ export interface StripStore {
   listCandidateRows(target: UrlTarget): Promise<UrlRow[]>;
   /** The id of a row of the table whose URL is exactly `url`, or null. */
   findIdByUrl(target: UrlTarget, url: string): Promise<string | null>;
-  /** The current URL of one row, or null when the row does not exist. */
+  /** The current URL of one row, or null when the row does not exist or has no URL. */
   readUrl(target: UrlTarget, id: string): Promise<string | null>;
   /** Sets the URL while the row still holds `oldUrl`; true when exactly that row changed. */
   updateUrl(target: UrlTarget, id: string, oldUrl: string, newUrl: string): Promise<boolean>;
@@ -611,12 +613,236 @@ export async function runRevert(
 /* Supabase store                                                                             */
 /* ------------------------------------------------------------------------------------------ */
 
+const OWN_PROP_THREW = Symbol('strip-locale-own-prop-threw');
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return false;
+    }
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnPropStrict(record: object, key: string): unknown {
+  try {
+    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(row);
+  } catch {
+    return null;
+  }
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const value = readOwnPropStrict(row, key);
+    if (value === OWN_PROP_THREW) {
+      return null;
+    }
+    copy[key] = value;
+  }
+  return copy;
+}
+
+function formatStripDbError(rawError: unknown): string {
+  if (rawError === OWN_PROP_THREW) {
+    return 'PostgREST response error getter threw';
+  }
+  if (typeof rawError === 'string') {
+    const clean = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return clean || 'no error detail returned by the API';
+  }
+  if (typeof rawError === 'object' && rawError !== null && !safeIsArray(rawError)) {
+    try {
+      const described = describeDbError(rawError as Parameters<typeof describeDbError>[0]);
+      if (described !== 'no error detail returned by the API') {
+        return described;
+      }
+      if (rawError instanceof Error && typeof rawError.message === 'string') {
+        const clean = rawError.message
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim()
+          .slice(0, 500);
+        if (clean) return clean;
+      }
+      return described;
+    } catch {
+      return 'no error detail returned by the API';
+    }
+  }
+  return 'no error detail returned by the API';
+}
+
+type StripPostgrestStatusResult =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validateStripPostgrestStatus(
+  envelope: Record<string, unknown>
+): StripPostgrestStatusResult {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) return { ok: true, status: undefined };
+  const status = readOwnPropStrict(envelope, 'status');
+  if (status === undefined) return { ok: true, status: undefined };
+  if (status === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof status !== 'number' || !Number.isInteger(status) || Object.is(status, -0)) {
+    const described = Object.is(status, -0)
+      ? '-0'
+      : typeof status === 'number'
+        ? String(status)
+        : typeof status;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (status === 0 || status < 200 || status === 204 || status === 205 || status >= 300) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${status}` };
+  }
+  return { ok: true, status };
+}
+
+function validateStripPostgrestEnvelope(
+  raw: unknown,
+  action: string
+): { readonly data: unknown; readonly status: number | undefined } {
+  if (!isPlainRecord(raw)) {
+    throw new Error(`${action}: PostgREST returned a malformed response envelope`);
+  }
+  const hasData = hasOwnStrict(raw, 'data');
+  const hasError = hasOwnStrict(raw, 'error');
+  if (hasData === OWN_PROP_THREW || hasError === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST returned an unreadable response envelope`);
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError !== null && rawError !== undefined) {
+    throw new Error(`${action}: ${formatStripDbError(rawError)}`);
+  }
+  const statusResult = validateStripPostgrestStatus(raw);
+  if (!statusResult.ok) {
+    throw new Error(`${action}: ${statusResult.problem}`);
+  }
+  if (!hasData && !hasError) {
+    throw new Error(`${action}: PostgREST returned an empty response envelope`);
+  }
+  const data = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (data === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST response data getter threw`);
+  }
+  if (!hasData || data === undefined) {
+    throw new Error(`${action}: PostgREST returned a response without data`);
+  }
+  return { data, status: statusResult.status };
+}
+
+/**
+ * Validates a PostgREST array-returning envelope (DOS/Rate#5247): fails closed on non-plain
+ * envelopes, throwing getters / revoked proxies, own `__proto__`, missing data/error, non-null
+ * errors, invalid/0/1xx/204/205/3xx/4xx/5xx HTTP statuses, non-array or sparse `data`, and
+ * malformed/throwing rows.
+ */
+function readStripPostgrestArray(raw: unknown, action: string): Record<string, unknown>[] {
+  const { data } = validateStripPostgrestEnvelope(raw, action);
+  if (!safeIsArray(data)) {
+    throw new Error(`${action}: PostgREST returned non-array data`);
+  }
+  let len: unknown;
+  try {
+    len = data.length;
+  } catch {
+    throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+    throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(data, indexKey);
+    if (present === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    if (!present) {
+      throw new Error(`${action}: PostgREST returned a malformed row at index ${i}`);
+    }
+    const row = readOwnPropStrict(data, indexKey);
+    if (row === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    if (!isPlainRecord(row)) {
+      throw new Error(`${action}: PostgREST returned a malformed row at index ${i}`);
+    }
+    const safeRow = snapshotPlainRow(row);
+    if (!safeRow) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    rows.push(safeRow);
+  }
+  return rows;
+}
+
+function readRequiredId(
+  row: Record<string, unknown>,
+  field: string,
+  action: string,
+  index: number
+): string {
+  const value = readOwnPropStrict(row, field);
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(
+      `${action}: PostgREST returned a malformed row at index ${index} (missing ${field})`
+    );
+  }
+  return value;
+}
+
 export function createSupabaseStripStore(supabase: RateSupabaseClient): StripStore {
   return {
     async listCandidateRows(target) {
+      const action = `read ${target.table}`;
       const out: UrlRow[] = [];
+      const seenIds = new Set<string>();
       let after: string | null = null;
-      for (;;) {
+      for (let pageIndex = 0; ; pageIndex += 1) {
+        if (pageIndex >= MAX_STRIP_PAGES) {
+          throw new Error(
+            `${action}: exceeded maximum pagination limit (${MAX_STRIP_PAGES} pages)`
+          );
+        }
         let query = supabase
           .from(target.table)
           .select(`id, ${target.column}`)
@@ -624,14 +850,34 @@ export function createSupabaseStripStore(supabase: RateSupabaseClient): StripSto
           .order('id')
           .limit(PAGE_SIZE);
         if (after !== null) query = query.gt('id', after);
-        const { data, error } = await query;
-        if (error) throw new Error(`read ${target.table}: ${describeDbError(error)}`);
-        const page = (data ?? []) as unknown as Array<Record<string, unknown>>;
-        for (const row of page) {
-          const url = row[target.column];
-          if (typeof row.id === 'string' && typeof url === 'string') {
-            out.push({ table: target.table, id: row.id, url });
+        const raw = await query;
+        const page = readStripPostgrestArray(raw, action);
+        if (page.length > PAGE_SIZE) {
+          throw new Error(
+            `${action}: PostgREST returned oversized page (${page.length} rows, max ${PAGE_SIZE})`
+          );
+        }
+        for (let i = 0; i < page.length; i += 1) {
+          const row = page[i]!;
+          const id = readRequiredId(row, 'id', action, i);
+          const url = readOwnPropStrict(row, target.column);
+          if (typeof url !== 'string') {
+            throw new Error(
+              `${action}: PostgREST returned a malformed row at index ${i} (invalid ${target.column})`
+            );
           }
+          if (after !== null && id <= after) {
+            throw new Error(
+              `${action}: PostgREST pagination stalled with non-advancing cursor id ${id} (after ${after})`
+            );
+          }
+          if (seenIds.has(id)) {
+            throw new Error(
+              `${action}: PostgREST returned duplicate row id ${id} on page ${pageIndex}`
+            );
+          }
+          seenIds.add(id);
+          out.push({ table: target.table, id, url });
         }
         if (out.length > MAX_ROWS_PER_TABLE) {
           throw new Error(
@@ -639,42 +885,77 @@ export function createSupabaseStripStore(supabase: RateSupabaseClient): StripSto
           );
         }
         if (page.length < PAGE_SIZE) return out;
-        after = String(page[page.length - 1]!.id);
+        const nextAfter = out[out.length - 1]!.id;
+        if (after !== null && nextAfter <= after) {
+          throw new Error(
+            `${action}: PostgREST pagination stalled with non-advancing cursor id ${nextAfter} (after ${after})`
+          );
+        }
+        after = nextAfter;
       }
     },
     async findIdByUrl(target, url) {
-      const { data, error } = await supabase
-        .from(target.table)
-        .select('id')
-        .eq(target.column, url)
-        .limit(2);
-      if (error) throw new Error(`read ${target.table}: ${describeDbError(error)}`);
-      const rows = (data ?? []) as unknown as Array<{ id: string }>;
+      const action = `read ${target.table}`;
+      const raw = await supabase.from(target.table).select('id').eq(target.column, url).limit(2);
+      const rows = readStripPostgrestArray(raw, action);
       if (rows.length > 1) {
         throw new Error(`${target.table} has more than one row with the URL ${printable(url)}`);
       }
-      return rows[0]?.id ?? null;
+      if (rows.length === 0) {
+        return null;
+      }
+      return readRequiredId(rows[0]!, 'id', action, 0);
     },
     async readUrl(target, id) {
-      const { data, error } = await supabase
-        .from(target.table)
-        .select(target.column)
-        .eq('id', id)
-        .limit(1);
-      if (error) throw new Error(`read ${target.table}: ${describeDbError(error)}`);
-      const row = ((data ?? []) as unknown as Array<Record<string, unknown>>)[0];
-      const url = row?.[target.column];
-      return typeof url === 'string' ? url : null;
+      const action = `read ${target.table}`;
+      const raw = await supabase.from(target.table).select(target.column).eq('id', id).limit(1);
+      const rows = readStripPostgrestArray(raw, action);
+      if (rows.length > 1) {
+        throw new Error(`${action}: PostgREST returned ${rows.length} rows for single id ${id}`);
+      }
+      if (rows.length === 0) {
+        return null;
+      }
+      const row = rows[0]!;
+      const hasUrl = hasOwnStrict(row, target.column);
+      if (hasUrl === OWN_PROP_THREW || !hasUrl) {
+        throw new Error(
+          `${action}: PostgREST returned a malformed row at index 0 (missing ${target.column})`
+        );
+      }
+      const url = readOwnPropStrict(row, target.column);
+      if (url === null) {
+        return null;
+      }
+      if (typeof url !== 'string') {
+        throw new Error(
+          `${action}: PostgREST returned a malformed row at index 0 (invalid ${target.column})`
+        );
+      }
+      return url;
     },
     async updateUrl(target, id, oldUrl, newUrl) {
-      const { data, error } = await supabase
+      const action = `update ${target.table} ${id}`;
+      const raw = await supabase
         .from(target.table)
         .update({ [target.column]: newUrl })
         .eq('id', id)
         .eq(target.column, oldUrl)
         .select('id');
-      if (error) throw new Error(`update ${target.table} ${id}: ${describeDbError(error)}`);
-      return Array.isArray(data) && data.length === 1;
+      const rows = readStripPostgrestArray(raw, action);
+      if (rows.length === 0) {
+        return false;
+      }
+      if (rows.length > 1) {
+        throw new Error(`${action}: PostgREST updated ${rows.length} rows for single id ${id}`);
+      }
+      const actualId = readRequiredId(rows[0]!, 'id', action, 0);
+      if (actualId !== id) {
+        throw new Error(
+          `${action}: PostgREST updated unexpected row id ${actualId} (expected ${id})`
+        );
+      }
+      return true;
     },
   };
 }

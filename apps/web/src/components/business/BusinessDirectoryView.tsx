@@ -389,6 +389,7 @@ function parsePublicBusinessProfileEntry(
 export interface ParsedBusinessDirectoryEnvelope {
   readonly businesses: readonly PublicBusinessProfile[];
   readonly total: number;
+  readonly degraded?: boolean;
 }
 
 export function parseBusinessDirectoryEnvelope(
@@ -472,7 +473,22 @@ export function parseBusinessDirectoryEnvelope(
     total = normalizeZero(totalProp.value);
   }
 
-  return { businesses, total };
+  const degradedProp = readStrictOwnProp(data, 'degraded');
+  if (!degradedProp.ok) {
+    return null;
+  }
+
+  let degraded: boolean | undefined;
+  if (degradedProp.present) {
+    if (typeof degradedProp.value !== 'boolean') {
+      return null;
+    }
+    degraded = degradedProp.value;
+  }
+
+  return degraded !== undefined
+    ? { businesses, total, degraded }
+    : { businesses, total };
 }
 
 async function readJsonPayloadOrCancel(
@@ -638,6 +654,13 @@ export async function requestBusinessDirectory(
     return { ok: false, aborted: true };
   }
   if (!parsed) {
+    return { ok: false };
+  }
+  if (
+    Object.hasOwn(parsed, 'degraded') &&
+    parsed.degraded === true &&
+    parsed.businesses.length === 0
+  ) {
     return { ok: false };
   }
 

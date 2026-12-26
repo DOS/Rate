@@ -232,41 +232,35 @@ async function testNullProtoParityAndMalformedRows(): Promise<void> {
     return makeStubClient(async (state) => {
       if (state.table === 'product_points') {
         if (state.from > 0) {
-          return wrap({ data: [], error: null, count: 9 });
+          return wrap({ data: [], error: null, count: 3 });
         }
-        const sparsePoints: unknown[] = [];
-        sparsePoints[0] = null;
-        sparsePoints[1] = 'bad-row';
-        sparsePoints[2] = Object.assign([], makeValidPointRow('arr-row'));
-        sparsePoints[3] = new Date('2026-11-01T00:00:00Z');
-        sparsePoints[4] = Object.create(makeValidPointRow('proto-row'));
-        // index 5 intentionally sparse
-        sparsePoints[6] = wrap(
-          makeValidPointRow('code-fallback', {
-            method: 'code',
-            label: 'Code only point',
-          })
-        );
-        sparsePoints[7] = wrap(
-          makeValidPointRow('__proto__', {
-            kind: 'pro',
-            criterion_key: 'battery',
-            label: 'Pin dung lau ca ngay',
-          })
-        );
-        sparsePoints[8] = wrap(
-          makeValidPointRow('constructor', {
-            kind: 'con',
-            criterion_key: 'toString',
-            label: 'Sac hoi cham mot chut',
-            support: 1,
-            reviewer_count: 2,
-          })
-        );
         return wrap({
-          data: sparsePoints,
+          data: [
+            wrap(
+              makeValidPointRow('code-fallback', {
+                method: 'code',
+                label: 'Code only point',
+              })
+            ),
+            wrap(
+              makeValidPointRow('__proto__', {
+                kind: 'pro',
+                criterion_key: 'battery',
+                label: 'Pin dung lau ca ngay',
+              })
+            ),
+            wrap(
+              makeValidPointRow('constructor', {
+                kind: 'con',
+                criterion_key: 'toString',
+                label: 'Sac hoi cham mot chut',
+                support: 1,
+                reviewer_count: 2,
+              })
+            ),
+          ],
           error: null,
-          count: sparsePoints.length,
+          count: 3,
         });
       }
 
@@ -279,11 +273,10 @@ async function testNullProtoParityAndMalformedRows(): Promise<void> {
 
       if (state.table === 'reviews' && state.isNulls.includes('product_id')) {
         if (state.from > 0) {
-          return wrap({ data: [], error: null, count: 2 });
+          return wrap({ data: [], error: null, count: 1 });
         }
         return wrap({
           data: [
-            Object.assign([], makeValidReviewRow('arr-direct')),
             wrap(
               makeValidReviewRow('__proto__', {
                 review_points: [
@@ -304,18 +297,16 @@ async function testNullProtoParityAndMalformedRows(): Promise<void> {
             ),
           ],
           error: null,
-          count: 2,
+          count: 1,
         });
       }
 
       if (state.table === 'reviews') {
         if (state.from > 0) {
-          return wrap({ data: [], error: null, count: 4 });
+          return wrap({ data: [], error: null, count: 2 });
         }
         return wrap({
           data: [
-            null,
-            Object.create(makeValidReviewRow('proto-rev')),
             wrap(
               makeValidReviewRow('rev-plain', {
                 review_points: [
@@ -342,7 +333,7 @@ async function testNullProtoParityAndMalformedRows(): Promise<void> {
                 }),
               })
             ),
-            // Duplicate review id across sources and excluded review
+            // Excluded review
             wrap(
               makeValidReviewRow('rev-excluded', {
                 review_flags: wrap({
@@ -353,7 +344,7 @@ async function testNullProtoParityAndMalformedRows(): Promise<void> {
             ),
           ],
           error: null,
-          count: 4,
+          count: 2,
         });
       }
 
@@ -385,6 +376,50 @@ async function testNullProtoParityAndMalformedRows(): Promise<void> {
   assert.equal(plainResult.rows[0]?.has_own_words, true);
   assert.equal(plainResult.rows[1]?.has_own_words, false);
   assert.equal(plainResult.reviewCount, 2);
+
+  // Malformed or sparse top-level rows must fail closed with RateDataUnavailableError.
+  const sparseRows: unknown[] = new Array(2);
+  sparseRows[1] = makeValidPointRow('after-hole');
+  const malformedRowPayloads: unknown[][] = [
+    [null],
+    ['bad-row'],
+    [Object.assign([], makeValidPointRow('arr-row'))],
+    [new Date('2026-11-01T00:00:00Z')],
+    [Object.create(makeValidPointRow('proto-row'))],
+    sparseRows,
+  ];
+  for (const badRows of malformedRowPayloads) {
+    const badPointsClient = makeStubClient(async (state) => {
+      if (state.table === 'product_points') {
+        return { data: badRows, error: null, count: badRows.length };
+      }
+      return { data: [], error: null, count: 0 };
+    });
+    await assert.rejects(
+      () =>
+        getMasterProductPoints(MASTER_ID, 'smartphones', null, {
+          client: badPointsClient,
+        }),
+      RateDataUnavailableError
+    );
+
+    const badReviewsClient = makeStubClient(async (state) => {
+      if (state.table === 'product_points') {
+        return { data: [makeValidPointRow('pt-ok')], error: null, count: 1 };
+      }
+      if (state.table === 'reviews') {
+        return { data: badRows, error: null, count: badRows.length };
+      }
+      return { data: [], error: null, count: 0 };
+    });
+    await assert.rejects(
+      () =>
+        getMasterProductPoints(MASTER_ID, 'smartphones', null, {
+          client: badReviewsClient,
+        }),
+      RateDataUnavailableError
+    );
+  }
 }
 
 async function testMissingSchemaAndErrorHandling(): Promise<void> {
@@ -479,7 +514,7 @@ async function testMissingSchemaAndErrorHandling(): Promise<void> {
     );
   }
 
-  // Non-plain master_products.data (array / inherited) is ignored instead of resolving item_id.
+  // Non-plain master_products.data (array / inherited) fails closed with RateDataUnavailableError.
   let itemDirectQueried = false;
   const badMasterDataClient = makeStubClient(async (state) => {
     if (state.table === 'product_points') {
@@ -496,9 +531,13 @@ async function testMissingSchemaAndErrorHandling(): Promise<void> {
     }
     return { data: [], error: null, count: 0 };
   });
-  await getMasterProductPoints(MASTER_ID, 'smartphones', null, {
-    client: badMasterDataClient,
-  });
+  await assert.rejects(
+    () =>
+      getMasterProductPoints(MASTER_ID, 'smartphones', null, {
+        client: badMasterDataClient,
+      }),
+    RateDataUnavailableError
+  );
   assert.equal(itemDirectQueried, false);
 }
 
@@ -721,12 +760,11 @@ async function testPrototypePollutionGuards(): Promise<void> {
         (err: unknown) => err instanceof RateDataUnavailableError
       );
 
-      // 4. Sparse arrays and rows missing optional fields ignore polluted Array.prototype[0] and Object.prototype.
-      const sparseClient = makeStubClient(async (state) => {
+      // 4. Top-level sparse arrays fail closed under polluted Array.prototype[0],
+      // while dense rows missing optional fields and nested sparse review_points/review_flags
+      // still ignore polluted prototypes.
+      const sparseTopLevelPointsClient = makeStubClient(async (state) => {
         if (state.table === 'product_points') {
-          if (state.from > 0) {
-            return { data: [], error: null, count: 2 };
-          }
           const rows: unknown[] = new Array(2);
           rows[1] = {
             id: 'clean-ai-row',
@@ -741,43 +779,115 @@ async function testPrototypePollutionGuards(): Promise<void> {
           };
           return { data: rows, error: null, count: 2 };
         }
+        return { data: [], error: null, count: 0 };
+      });
+      await assert.rejects(
+        () =>
+          getMasterProductPoints(MASTER_ID, 'smartphones', null, {
+            client: sparseTopLevelPointsClient,
+          }),
+        RateDataUnavailableError
+      );
+
+      const sparseTopLevelReviewsClient = makeStubClient(async (state) => {
+        if (state.table === 'product_points') {
+          return {
+            data: [
+              {
+                id: 'clean-ai-row',
+                criterion_key: null,
+                kind: 'pro',
+                label: 'Man hinh sang dep',
+                support: 1,
+                reviewer_count: 2,
+                has_expert: false,
+                method: 'ai',
+                updated_at: '2026-11-03T00:00:00Z',
+              },
+            ],
+            error: null,
+            count: 1,
+          };
+        }
+        if (state.table === 'reviews') {
+          const sparseReviews: unknown[] = new Array(2);
+          sparseReviews[1] = makeValidReviewRow('rev-after-hole');
+          return { data: sparseReviews, error: null, count: 2 };
+        }
+        return { data: [], error: null, count: 0 };
+      });
+      await assert.rejects(
+        () =>
+          getMasterProductPoints(MASTER_ID, 'smartphones', null, {
+            client: sparseTopLevelReviewsClient,
+          }),
+        RateDataUnavailableError
+      );
+
+      const denseRowsWithNestedSparseClient = makeStubClient(async (state) => {
+        if (state.table === 'product_points') {
+          if (state.from > 0) {
+            return { data: [], error: null, count: 1 };
+          }
+          return {
+            data: [
+              {
+                id: 'clean-ai-row',
+                criterion_key: null,
+                kind: 'pro',
+                label: 'Man hinh sang dep',
+                support: 1,
+                reviewer_count: 2,
+                has_expert: false,
+                method: 'ai',
+                updated_at: '2026-11-03T00:00:00Z',
+              },
+            ],
+            error: null,
+            count: 1,
+          };
+        }
         if (state.table === 'master_products') {
           return { data: {}, error: null };
         }
         if (state.table === 'reviews') {
           if (state.from > 0) {
-            return { data: [], error: null, count: 3 };
+            return { data: [], error: null, count: 2 };
           }
-          const sparseReviews: unknown[] = new Array(3);
           const sparsePoints: unknown[] = new Array(1);
           const sparseFlags: unknown[] = new Array(1);
-          sparseReviews[1] = {
-            id: 'rev-no-flags',
-            reviewer_type: 'user',
-            helpfulness_weight: 1,
-            created_at: '2026-11-01T12:00:00Z',
-            review_points: sparsePoints,
-            review_flags: sparseFlags,
-          };
-          sparseReviews[2] = {
-            id: 'rev-valid-sparse-pt',
-            reviewer_type: 'user',
-            helpfulness_weight: 1,
-            created_at: '2026-11-01T12:00:00Z',
-            review_points: [
-              undefined,
+          return {
+            data: [
               {
-                id: 'pt-real',
-                kind: 'pro',
-                criterion_key: null,
-                body: 'Man hinh sang dep',
-                method: 'ai',
+                id: 'rev-no-flags',
+                reviewer_type: 'user',
+                helpfulness_weight: 1,
                 created_at: '2026-11-01T12:00:00Z',
+                review_points: sparsePoints,
+                review_flags: sparseFlags,
+              },
+              {
+                id: 'rev-valid-sparse-pt',
+                reviewer_type: 'user',
+                helpfulness_weight: 1,
+                created_at: '2026-11-01T12:00:00Z',
+                review_points: [
+                  undefined,
+                  {
+                    id: 'pt-real',
+                    kind: 'pro',
+                    criterion_key: null,
+                    body: 'Man hinh sang dep',
+                    method: 'ai',
+                    created_at: '2026-11-01T12:00:00Z',
+                  },
+                ],
+                review_flags: { include_in_rating: true, verdict: 'authentic' },
               },
             ],
-            review_flags: { include_in_rating: true, verdict: 'authentic' },
+            error: null,
+            count: 2,
           };
-          return { data: sparseReviews, error: null, count: 3 };
         }
         return { data: [], error: null, count: 0 };
       });
@@ -786,7 +896,7 @@ async function testPrototypePollutionGuards(): Promise<void> {
         MASTER_ID,
         'smartphones',
         null,
-        { client: sparseClient }
+        { client: denseRowsWithNestedSparseClient }
       );
       assert.deepEqual(
         cleanRes.rows.map((r) => r.id),
