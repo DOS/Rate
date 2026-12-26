@@ -5,11 +5,15 @@ import {
 } from '@/lib/business-directory';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   payloadTooLargeResponse,
   rateLimitExceededResponse,
   readBoundedJsonBody,
 } from '@/server/rate/api-handler';
 import {
+  BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+  BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
   authenticateBusinessUser,
   buildBusinessApiResponseHeaders,
   checkBusinessListingMutationRateLimit,
@@ -140,7 +144,15 @@ export async function POST(request: NextRequest) {
   let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
   try {
     const cors = buildBusinessApiResponseHeaders(request, METHODS);
-    headers = cors.headers;
+    headers = {
+      ...cors.headers,
+      ...buildPublicPolicyRateLimitHeaders(
+        BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+        BUSINESS_LISTING_MUTATION_WINDOW_SECONDS
+      ),
+      'Access-Control-Expose-Headers':
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+    };
     if (cors.origin !== null && !cors.originAllowed) {
       return NextResponse.json(
         { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
@@ -163,10 +175,15 @@ export async function POST(request: NextRequest) {
         rateLimitExceededResponse(
           'Too many listing requests. Please wait before trying again.',
           headers,
-          limit.retryAfterSeconds
+          limit.retryAfterSeconds,
+          limit
         )
       );
     }
+    headers = {
+      ...headers,
+      ...buildRateLimitHeaders(limit),
+    };
 
     const bodyResult = await readBoundedJsonBody(request, 16_384);
     if (bodyResult.tooLarge) {
@@ -236,7 +253,15 @@ export async function PATCH(request: NextRequest) {
   let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
   try {
     const cors = buildBusinessApiResponseHeaders(request, METHODS);
-    headers = cors.headers;
+    headers = {
+      ...cors.headers,
+      ...buildPublicPolicyRateLimitHeaders(
+        BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+        BUSINESS_LISTING_MUTATION_WINDOW_SECONDS
+      ),
+      'Access-Control-Expose-Headers':
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+    };
     if (cors.origin !== null && !cors.originAllowed) {
       return NextResponse.json(
         { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
@@ -259,10 +284,15 @@ export async function PATCH(request: NextRequest) {
         rateLimitExceededResponse(
           'Too many listing updates. Please wait before trying again.',
           headers,
-          limit.retryAfterSeconds
+          limit.retryAfterSeconds,
+          limit
         )
       );
     }
+    headers = {
+      ...headers,
+      ...buildRateLimitHeaders(limit),
+    };
 
     const bodyResult = await readBoundedJsonBody(request, 16_384);
     if (bodyResult.tooLarge) {

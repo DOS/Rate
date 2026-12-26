@@ -1,16 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
   releaseStreamReaderLockBestEffort,
 } from '@/lib/fetch-response';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   jsonApiError,
   payloadTooLargeResponse,
   rateLimitExceededResponse,
 } from '@/server/rate/api-handler';
 import {
+  REVIEW_REQUEST_WATCH_RATE_LIMIT,
+  REVIEW_REQUEST_WATCH_WINDOW_SECONDS,
   authenticateReviewRequestUser,
   checkReviewRequestWatchRateLimit,
   isValidUuid,
@@ -23,6 +28,10 @@ const BODY_READ_TIMEOUT_MS = 5_000;
 
 const NO_STORE_HEADERS: Record<string, string> = Object.freeze({
   ...PUBLIC_API_CORS_HEADERS,
+  ...buildPublicPolicyRateLimitHeaders(
+    REVIEW_REQUEST_WATCH_RATE_LIMIT,
+    REVIEW_REQUEST_WATCH_WINDOW_SECONDS
+  ),
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Cache-Control': 'private, no-store',
 });
@@ -62,16 +71,69 @@ async function readBoundedOptionalBodyText(
   request: Request,
   maxBytes: number
 ): Promise<BoundedOptionalBodyResult> {
-  const rawContentLength = request.headers.get('content-length');
-  if (rawContentLength !== null && rawContentLength.trim() !== '') {
+  let rawContentLength: unknown = null;
+  try {
+    rawContentLength = request.headers.get('content-length');
+  } catch {
+    return { kind: 'invalid' };
+  }
+  if (typeof rawContentLength === 'string' && rawContentLength.trim() !== '') {
     const declared = Number(rawContentLength);
     if (Number.isFinite(declared) && declared > maxBytes) {
+      cancelUnreadResponseBody(request);
       return { kind: 'too_large' };
     }
   }
 
-  if (request.body) {
-    const reader = request.body.getReader();
+  let bodyUsed = false;
+  try {
+    bodyUsed = request.bodyUsed === true;
+  } catch {
+    return { kind: 'invalid' };
+  }
+  if (bodyUsed) {
+    return { kind: 'invalid' };
+  }
+
+  let body: ReadableStream<Uint8Array> | null;
+  try {
+    body = request.body;
+  } catch {
+    return { kind: 'invalid' };
+  }
+
+  if (body) {
+    let reader: ReadableStreamDefaultReader<Uint8Array>;
+    let candidate: unknown;
+    try {
+      if (typeof body.getReader !== 'function') {
+        return { kind: 'invalid' };
+      }
+      candidate = body.getReader();
+      if (
+        !candidate ||
+        typeof candidate !== 'object' ||
+        typeof (candidate as { read?: unknown }).read !== 'function'
+      ) {
+        cancelStreamReaderBestEffort(
+          candidate as { cancel?: () => unknown } | null | undefined
+        );
+        releaseStreamReaderLockBestEffort(
+          candidate as { releaseLock?: () => unknown } | null | undefined
+        );
+        return { kind: 'invalid' };
+      }
+      reader = candidate as ReadableStreamDefaultReader<Uint8Array>;
+    } catch {
+      cancelStreamReaderBestEffort(
+        candidate as { cancel?: () => unknown } | null | undefined
+      );
+      releaseStreamReaderLockBestEffort(
+        candidate as { releaseLock?: () => unknown } | null | undefined
+      );
+      return { kind: 'invalid' };
+    }
+
     const chunks: Uint8Array[] = [];
     let size = 0;
     let timedOut = false;
@@ -137,6 +199,16 @@ async function readBoundedOptionalBodyText(
     return { kind: 'ok', text: new TextDecoder().decode(bytes) };
   }
 
+  let hasTextFn = false;
+  try {
+    hasTextFn = typeof request.text === 'function';
+  } catch {
+    return { kind: 'invalid' };
+  }
+  if (!hasTextFn) {
+    return { kind: 'invalid' };
+  }
+
   let timedOut = false;
   let timerId: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<null>((resolve) => {
@@ -179,6 +251,7 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   let requestId = '';
+  let responseHeaders: Record<string, string> = NO_STORE_HEADERS;
 
   try {
     const paramsResult = await resolveRequestIdParam(context);
@@ -189,7 +262,7 @@ export async function POST(
           error: 'Invalid review request ID.',
           code: 'INVALID_ID',
         },
-        { status: 400, headers: NO_STORE_HEADERS }
+        { status: 400, headers: responseHeaders }
       );
     }
     requestId = paramsResult.requestId;
@@ -197,7 +270,7 @@ export async function POST(
     const auth = await authenticateReviewRequestUser(
       request,
       'watch a review request',
-      NO_STORE_HEADERS
+      responseHeaders
     );
     if (!auth.ok) {
       return ensurePrivateNoStore(auth.response);
@@ -208,11 +281,16 @@ export async function POST(
       return ensurePrivateNoStore(
         rateLimitExceededResponse(
           'Too many watch updates. Please wait before trying again.',
-          NO_STORE_HEADERS,
-          limit.retryAfterSeconds
+          responseHeaders,
+          limit.retryAfterSeconds,
+          limit
         )
       );
     }
+    responseHeaders = {
+      ...NO_STORE_HEADERS,
+      ...buildRateLimitHeaders(limit),
+    };
 
     let desiredWatch: boolean | undefined;
     const rawBody = await readBoundedOptionalBodyText(
@@ -220,11 +298,11 @@ export async function POST(
       MAX_WATCH_BODY_BYTES
     );
     if (rawBody.kind === 'too_large') {
-      return ensurePrivateNoStore(payloadTooLargeResponse(NO_STORE_HEADERS));
+      return ensurePrivateNoStore(payloadTooLargeResponse(responseHeaders));
     }
     if (rawBody.kind === 'invalid') {
       return ensurePrivateNoStore(
-        jsonApiError(400, 'Invalid request body.', undefined, NO_STORE_HEADERS)
+        jsonApiError(400, 'Invalid request body.', undefined, responseHeaders)
       );
     }
     const trimmedBody = rawBody.text.trim();
@@ -237,7 +315,7 @@ export async function POST(
           400,
           'Invalid JSON body.',
           undefined,
-          NO_STORE_HEADERS
+          responseHeaders
         );
       }
       if (
@@ -249,7 +327,7 @@ export async function POST(
           400,
           'Invalid JSON body.',
           undefined,
-          NO_STORE_HEADERS
+          responseHeaders
         );
       }
       if (Object.prototype.hasOwnProperty.call(parsedValue, 'watch')) {
@@ -259,7 +337,7 @@ export async function POST(
             400,
             'watch must be a boolean when provided.',
             undefined,
-            NO_STORE_HEADERS
+            responseHeaders
           );
         }
         desiredWatch = rawWatch;
@@ -275,7 +353,7 @@ export async function POST(
     if (!result.ok) {
       return NextResponse.json(
         { ok: false, code: result.code, error: result.error },
-        { status: result.status, headers: NO_STORE_HEADERS }
+        { status: result.status, headers: responseHeaders }
       );
     }
 
@@ -286,7 +364,7 @@ export async function POST(
         watching: result.watching,
         watcher_count: result.watcherCount,
       },
-      { status: 200, headers: NO_STORE_HEADERS }
+      { status: 200, headers: responseHeaders }
     );
   } catch (error) {
     log.error('unexpected error toggling review request watch', {
@@ -295,7 +373,7 @@ export async function POST(
     });
     return NextResponse.json(
       { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
-      { status: 500, headers: NO_STORE_HEADERS }
+      { status: 500, headers: responseHeaders }
     );
   }
 }

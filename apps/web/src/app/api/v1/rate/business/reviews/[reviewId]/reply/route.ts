@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   payloadTooLargeResponse,
   rateLimitExceededResponse,
   readBoundedJsonBody,
 } from '@/server/rate/api-handler';
 import {
+  BUSINESS_REVIEW_REPLY_RATE_LIMIT,
+  BUSINESS_REVIEW_REPLY_WINDOW_SECONDS,
   authenticateBusinessUser,
   buildBusinessApiResponseHeaders,
   checkBusinessReviewReplyRateLimit,
@@ -84,7 +88,15 @@ export async function POST(
 
   try {
     const cors = buildBusinessApiResponseHeaders(request, METHODS);
-    headers = cors.headers;
+    headers = {
+      ...cors.headers,
+      ...buildPublicPolicyRateLimitHeaders(
+        BUSINESS_REVIEW_REPLY_RATE_LIMIT,
+        BUSINESS_REVIEW_REPLY_WINDOW_SECONDS
+      ),
+      'Access-Control-Expose-Headers':
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+    };
     if (cors.origin !== null && !cors.originAllowed) {
       return NextResponse.json(
         { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
@@ -116,10 +128,15 @@ export async function POST(
         rateLimitExceededResponse(
           'Too many review reply requests. Please wait before trying again.',
           headers,
-          limit.retryAfterSeconds
+          limit.retryAfterSeconds,
+          limit
         )
       );
     }
+    headers = {
+      ...headers,
+      ...buildRateLimitHeaders(limit),
+    };
 
     const bodyResult = await readBoundedJsonBody(request, 12_288);
     if (bodyResult.tooLarge) {

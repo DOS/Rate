@@ -1,13 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   payloadTooLargeResponse,
   rateLimitExceededResponse,
   readBoundedJsonBody,
 } from '@/server/rate/api-handler';
 import {
+  PLACE_CLAIM_CREATE_RATE_LIMIT,
+  PLACE_CLAIM_CREATE_WINDOW_SECONDS,
   PLACE_CLAIM_EVIDENCE_NOTE_MAX,
   PLACE_CLAIM_SUBMISSION_METHODS,
+  PLACE_CLAIM_VERIFY_RATE_LIMIT,
+  PLACE_CLAIM_VERIFY_WINDOW_SECONDS,
   authenticatePlaceClaimUser,
   buildPlaceClaimsResponseHeaders,
   checkPlaceClaimCreateRateLimit,
@@ -226,7 +232,15 @@ export async function POST(
 
   try {
     const cors = buildPlaceClaimsResponseHeaders(request, CLAIM_METHODS);
-    headers = cors.headers;
+    headers = {
+      ...cors.headers,
+      ...buildPublicPolicyRateLimitHeaders(
+        PLACE_CLAIM_CREATE_RATE_LIMIT,
+        PLACE_CLAIM_CREATE_WINDOW_SECONDS
+      ),
+      'Access-Control-Expose-Headers':
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+    };
     if (cors.origin !== null && !cors.originAllowed) {
       return NextResponse.json(
         { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
@@ -258,10 +272,15 @@ export async function POST(
         rateLimitExceededResponse(
           'Too many ownership claim requests. Please wait before submitting again.',
           headers,
-          limit.retryAfterSeconds
+          limit.retryAfterSeconds,
+          limit
         )
       );
     }
+    headers = {
+      ...headers,
+      ...buildRateLimitHeaders(limit),
+    };
 
     const bodyResult = await readBoundedJsonBody(request, 8_192);
     if (bodyResult.tooLarge) {
@@ -398,7 +417,15 @@ export async function PATCH(
 
   try {
     const cors = buildPlaceClaimsResponseHeaders(request, CLAIM_METHODS);
-    headers = cors.headers;
+    headers = {
+      ...cors.headers,
+      ...buildPublicPolicyRateLimitHeaders(
+        PLACE_CLAIM_VERIFY_RATE_LIMIT,
+        PLACE_CLAIM_VERIFY_WINDOW_SECONDS
+      ),
+      'Access-Control-Expose-Headers':
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+    };
     if (cors.origin !== null && !cors.originAllowed) {
       return NextResponse.json(
         { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
@@ -430,10 +457,15 @@ export async function PATCH(
         rateLimitExceededResponse(
           'Too many DNS TXT verification attempts. Please wait before trying again.',
           headers,
-          limit.retryAfterSeconds
+          limit.retryAfterSeconds,
+          limit
         )
       );
     }
+    headers = {
+      ...headers,
+      ...buildRateLimitHeaders(limit),
+    };
 
     const adminClient = getPlaceClaimsAdminClient();
     if (!adminClient) {

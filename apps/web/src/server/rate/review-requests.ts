@@ -13,7 +13,10 @@ import {
   type ReviewRequestSort,
   type ReviewRequestStatus,
 } from '@/lib/review-requests-shared';
-import { BoundedSlidingWindowRateLimiter } from './api-handler';
+import {
+  BoundedSlidingWindowRateLimiter,
+  type RateLimitCheckResult,
+} from './api-handler';
 import { getPlacePhotosAdminClient } from './place-photos';
 import {
   authenticateRateRequest,
@@ -149,26 +152,33 @@ let writeCapabilityCache: {
   readonly expiresAt: number;
 } | null = null;
 
+export const REVIEW_REQUEST_CREATE_RATE_LIMIT = 10;
+export const REVIEW_REQUEST_CREATE_WINDOW_SECONDS = 600;
+export const REVIEW_REQUEST_WATCH_RATE_LIMIT = 30;
+export const REVIEW_REQUEST_WATCH_WINDOW_SECONDS = 60;
+export const REVIEW_REQUEST_MY_WATCHES_RATE_LIMIT = 60;
+export const REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS = 60;
+
 function createReviewRequestCreateLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
-    maxRequests: 10,
+    windowMs: REVIEW_REQUEST_CREATE_WINDOW_SECONDS * 1_000,
+    maxRequests: REVIEW_REQUEST_CREATE_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
 
 function createReviewRequestWatchLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 60_000,
-    maxRequests: 30,
+    windowMs: REVIEW_REQUEST_WATCH_WINDOW_SECONDS * 1_000,
+    maxRequests: REVIEW_REQUEST_WATCH_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
 
 function createReviewRequestMyWatchesLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 60_000,
-    maxRequests: 60,
+    windowMs: REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS * 1_000,
+    maxRequests: REVIEW_REQUEST_MY_WATCHES_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
@@ -195,37 +205,39 @@ export function resetReviewRequestsRateLimitersForTests(): void {
   reviewRequestMyWatchesLimiter = createReviewRequestMyWatchesLimiter();
 }
 
-export function checkReviewRequestCreateRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkReviewRequestCreateRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = reviewRequestCreateLimiter.check(
+    `review-request-create:${userId}`
+  );
   return {
-    allowed: reviewRequestCreateLimiter.allow(
-      `review-request-create:${userId}`
-    ),
-    retryAfterSeconds: 600,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
-export function checkReviewRequestWatchRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkReviewRequestWatchRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = reviewRequestWatchLimiter.check(
+    `review-request-watch:${userId}`
+  );
   return {
-    allowed: reviewRequestWatchLimiter.allow(`review-request-watch:${userId}`),
-    retryAfterSeconds: 60,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
-export function checkReviewRequestMyWatchesRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkReviewRequestMyWatchesRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = reviewRequestMyWatchesLimiter.check(
+    `review-request-my-watches:${userId}`
+  );
   return {
-    allowed: reviewRequestMyWatchesLimiter.allow(
-      `review-request-my-watches:${userId}`
-    ),
-    retryAfterSeconds: 60,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
