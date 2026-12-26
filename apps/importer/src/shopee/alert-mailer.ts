@@ -68,6 +68,125 @@ export interface SendPriceAlertEmailResult {
   readonly status: number;
 }
 
+export interface ParsedResendErrorPayload {
+  readonly errorName: string | null;
+  readonly errorMessage: string | null;
+}
+
+export interface ResendApiErrorOptions {
+  readonly status: number;
+  readonly endpoint: string;
+  readonly errorName?: string | null;
+  readonly message: string;
+}
+
+const RESEND_IDEMPOTENT_PAYLOAD_MISMATCH_NAMES: ReadonlySet<string> = new Set([
+  'invalid_idempotency_key',
+  'idempotent_request_mismatch',
+  'invalid_idempotent_request',
+]);
+
+/**
+ * Typed HTTP error thrown when a Resend API call fails, including structured 409
+ * idempotency conflict classification (`concurrent_idempotent_requests`,
+ * `invalid_idempotency_key`, `idempotent_request_mismatch`, `invalid_idempotent_request`).
+ */
+export class ResendApiError extends Error {
+  readonly status: number;
+  readonly endpoint: string;
+  readonly errorName: string | null;
+  readonly isIdempotencyConflict: boolean;
+  readonly isConcurrentIdempotentRequest: boolean;
+  readonly isIdempotentPayloadMismatch: boolean;
+
+  constructor(options: ResendApiErrorOptions) {
+    const safeMessage = stripHeaderCrLf(options.message, 512) || 'Resend API request failed.';
+    super(safeMessage);
+    this.name = 'ResendApiError';
+    Object.setPrototypeOf(this, new.target.prototype);
+    this.status = options.status;
+    this.endpoint = stripHeaderCrLf(options.endpoint, 128) || 'unknown';
+    const normalizedErrorName =
+      typeof options.errorName === 'string'
+        ? stripHeaderCrLf(options.errorName, 128).toLowerCase()
+        : '';
+    this.errorName = normalizedErrorName || null;
+    this.isConcurrentIdempotentRequest =
+      options.status === 409 && this.errorName === 'concurrent_idempotent_requests';
+    this.isIdempotentPayloadMismatch =
+      options.status === 409 &&
+      this.errorName !== null &&
+      RESEND_IDEMPOTENT_PAYLOAD_MISMATCH_NAMES.has(this.errorName);
+    this.isIdempotencyConflict =
+      this.isConcurrentIdempotentRequest || this.isIdempotentPayloadMismatch;
+  }
+}
+
+export function isResendApiError(err: unknown): err is ResendApiError {
+  try {
+    return err instanceof ResendApiError;
+  } catch {
+    return false;
+  }
+}
+
+function redactResendSecrets(raw: string, secretsToRedact?: readonly string[]): string {
+  if (!raw) return '';
+  let out = raw;
+  const safeSecrets = denseArrayElements(secretsToRedact, 16);
+  for (let i = 0; i < safeSecrets.length; i += 1) {
+    const secret = safeSecrets[i];
+    if (typeof secret === 'string' && secret.length >= 4 && out.includes(secret)) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+  out = out
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bre_[A-Za-z0-9_-]{6,}\b/g, '[REDACTED]')
+    .replace(/\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[REDACTED]');
+  return out;
+}
+
+/**
+ * Parses a bounded Resend JSON error payload (`name`, `message`) using own-property checks only,
+ * stripping CR/LF and redacting secrets before returning sanitized fields.
+ */
+export function parseResendErrorPayload(
+  rawBody: string,
+  secretsToRedact?: readonly string[]
+): ParsedResendErrorPayload {
+  if (
+    typeof rawBody !== 'string' ||
+    rawBody.length > MAX_RESEND_ERROR_BODY_BYTES ||
+    !rawBody.trim()
+  ) {
+    return { errorName: null, errorMessage: null };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return { errorName: null, errorMessage: null };
+  }
+  if (!isPlainRecord(parsed)) {
+    return { errorName: null, errorMessage: null };
+  }
+  const rawName = ownProp(parsed, 'name');
+  const rawMessage = ownProp(parsed, 'message');
+  const cleanedName =
+    typeof rawName === 'string'
+      ? stripHeaderCrLf(redactResendSecrets(rawName, secretsToRedact), 128).toLowerCase()
+      : '';
+  const cleanedMessage =
+    typeof rawMessage === 'string'
+      ? stripHeaderCrLf(redactResendSecrets(rawMessage, secretsToRedact), 240)
+      : '';
+  return {
+    errorName: cleanedName || null,
+    errorMessage: cleanedMessage || null,
+  };
+}
+
 export interface FetchResendUnsubscribedOptions {
   readonly resendApiKey: string;
   readonly audienceId: string;
@@ -901,7 +1020,10 @@ async function readResendResponseBody(
   response: unknown,
   endpointLabel: string,
   signal?: AbortSignal,
-  options: { readonly allowPost2xxBodyFailure?: boolean } = {}
+  options: {
+    readonly allowPost2xxBodyFailure?: boolean;
+    readonly secretsToRedact?: readonly string[];
+  } = {}
 ): Promise<{ readonly status: number; readonly rawBody: string }> {
   if (typeof response !== 'object' || response === null || safeIsArray(response)) {
     throw new Error(`Resend ${endpointLabel} returned non-object HTTP response.`);
@@ -935,17 +1057,32 @@ async function readResendResponseBody(
         signal,
         truncateOnLimit: true,
       });
-      rawErrBody = maybeText.slice(0, 2048);
+      rawErrBody = maybeText.slice(0, MAX_RESEND_ERROR_BODY_BYTES);
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) {
         throw normalizeThrownFetchError(err, `Resend ${endpointLabel} request aborted.`);
       }
       rawErrBody = '';
     }
-    const safeSnippet = stripHeaderCrLf(rawErrBody, 240);
-    throw new Error(
-      `Resend ${endpointLabel} failed with HTTP ${status}${safeSnippet ? `: ${safeSnippet}` : ''}`
-    );
+    const parsedErr = parseResendErrorPayload(rawErrBody, options.secretsToRedact);
+    let errMessage: string;
+    if (parsedErr.errorName || parsedErr.errorMessage) {
+      const namePart = parsedErr.errorName ? ` (${parsedErr.errorName})` : '';
+      const detailPart = parsedErr.errorMessage ? `: ${parsedErr.errorMessage}` : '';
+      errMessage = `Resend ${endpointLabel} failed with HTTP ${status}${namePart}${detailPart}`;
+    } else {
+      const safeSnippet = stripHeaderCrLf(
+        redactResendSecrets(rawErrBody, options.secretsToRedact),
+        240
+      );
+      errMessage = `Resend ${endpointLabel} failed with HTTP ${status}${safeSnippet ? `: ${safeSnippet}` : ''}`;
+    }
+    throw new ResendApiError({
+      status,
+      endpoint: endpointLabel,
+      errorName: parsedErr.errorName,
+      message: errMessage,
+    });
   }
 
   let rawBody: string;
@@ -1160,8 +1297,14 @@ export async function sendPriceAlertEmail(
       throw normalizeThrownFetchError(err, 'Resend POST /emails request failed.');
     }
 
+    const rawUnsubToken = ownProp(input, 'unsubscribeToken');
+    const secretsToRedact: string[] = [apiKey];
+    if (typeof rawUnsubToken === 'string' && rawUnsubToken.trim()) {
+      appendArrayElement(secretsToRedact, rawUnsubToken.trim());
+    }
     const readResult = await readResendResponseBody(response, 'POST /emails', controller.signal, {
       allowPost2xxBodyFailure: true,
+      secretsToRedact,
     });
     status = readResult.status;
     rawBody = readResult.rawBody;
@@ -1239,7 +1382,8 @@ export async function fetchResendUnsubscribedEmails(
       const readResult = await readResendResponseBody(
         response,
         'GET /audiences/contacts',
-        controller.signal
+        controller.signal,
+        { secretsToRedact: [apiKey] }
       );
       rawBody = readResult.rawBody;
     } finally {
