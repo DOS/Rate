@@ -12215,6 +12215,8 @@ async function runTests() {
         },
       };
 
+      const { setUiLocale: resetUiLocaleBefore1839 } = await import('./i18n.js');
+      resetUiLocaleBefore1839(null);
       for (const loc of ['vi', 'en'] as const) {
         g.chrome = { i18n: makeI18n(loc) };
         const varHtml = renderVariantPickerHtml(variantLookup);
@@ -15513,6 +15515,8 @@ async function runTests() {
         },
       } as const;
 
+      const { setUiLocale: resetUiLocale1897 } = await import('./i18n.js');
+      resetUiLocale1897(null);
       for (const loc of ['vi', 'en'] as const) {
         g.chrome = { i18n: make1897I18n(loc) };
         const copy = expectedByLocale[loc];
@@ -21336,6 +21340,8 @@ async function runTests() {
       assert.equal(contentTextHtml(null as unknown as string), '');
       assert.equal(contentTextHtml(Symbol('x') as unknown as string), '');
 
+      const { setUiLocale: resetUiLocale21341 } = await import('./i18n.js');
+      resetUiLocale21341(null);
       g.chrome = {
         i18n: {
           getMessage: (k: string) =>
@@ -22025,6 +22031,8 @@ async function runTests() {
       );
       assert.equal(csHostMounted3228, false);
     } finally {
+      const { setUiLocale: resetUiLocale3228 } = await import('./i18n.js');
+      resetUiLocale3228(null);
       for (const k of pollutedKeys3228) {
         delete objProto3228[k];
       }
@@ -23604,6 +23612,8 @@ async function runTests() {
         },
       };
 
+      const { setUiLocale: resetUiLocale3830 } = await import('./i18n.js');
+      resetUiLocale3830(null);
       for (const loc of ['vi', 'en'] as const) {
         g3830.chrome = { i18n: makeI18n3830(loc) };
         const exp = expectedByLocale[loc];

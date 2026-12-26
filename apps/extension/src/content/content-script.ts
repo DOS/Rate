@@ -1262,12 +1262,14 @@ if (typeof chrome !== 'undefined') {
       );
     }
   };
-  setUiLocale('vi');
-  void hydrateUiLocale('vi').then((locale) => {
-    if (locale !== 'vi') {
-      rerenderContentOverlaysForLocale();
-    }
-  });
+  if (typeof chrome.storage?.local?.get === 'function') {
+    setUiLocale('vi');
+    void hydrateUiLocale('vi').then((locale) => {
+      if (locale !== 'vi') {
+        rerenderContentOverlaysForLocale();
+      }
+    });
+  }
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
     if (areaName !== 'local' || !isPlainRecord(changes)) return;
     const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
