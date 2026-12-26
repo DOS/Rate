@@ -293,19 +293,170 @@ function readParamsMap(params: unknown): Map<string, unknown> {
   return out;
 }
 
-function readDbResult(raw: unknown): {
+function safeReadOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isUnsafeObjectKey(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+/**
+ * Parses a PostgREST envelope while preserving envelope validity (`ok`) and
+ * parsed HTTP `status` so callers fail closed on malformed envelopes, throwing
+ * getters, empty envelopes, and invalid HTTP status values.
+ *
+ * @internal Exported for unit tests.
+ */
+export function readDbResult(raw: unknown): {
+  ok: boolean;
   data: unknown;
   error: unknown;
   count: unknown;
+  status: number | null;
 } {
   if (!isPlainRecord(raw)) {
-    return { data: undefined, error: undefined, count: undefined };
+    return {
+      ok: false,
+      data: undefined,
+      error: undefined,
+      count: undefined,
+      status: null,
+    };
+  }
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const countProp = safeReadOwnEnvelopeProp(raw, 'count');
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  if (!dataProp.ok || !errorProp.ok || !countProp.ok || !statusProp.ok) {
+    return {
+      ok: false,
+      data: undefined,
+      error: undefined,
+      count: undefined,
+      status: null,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      data: undefined,
+      error: undefined,
+      count: undefined,
+      status: null,
+    };
+  }
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  const hasError =
+    errorProp.present &&
+    errorProp.value !== null &&
+    errorProp.value !== undefined;
+  if (rawStatus === 0 && hasError) {
+    return {
+      ok: true,
+      data: dataProp.value,
+      error: errorProp.value,
+      count: countProp.value,
+      status: 0,
+    };
+  }
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      data: undefined,
+      error: undefined,
+      count: undefined,
+      status: null,
+    };
   }
   return {
-    data: ownProp(raw, 'data'),
-    error: ownProp(raw, 'error'),
-    count: ownProp(raw, 'count'),
+    ok: true,
+    data: dataProp.value,
+    error: errorProp.value,
+    count: countProp.value,
+    status: parsedStatus.status,
   };
+}
+
+function assertValidCompareDbListResult(
+  what: string,
+  raw: unknown
+): { data: readonly unknown[]; count: unknown } {
+  const { ok, data, error, count, status } = readDbResult(raw);
+  if (!ok) {
+    throw new RateDataUnavailableError(what, {
+      message: 'Malformed database response envelope',
+    });
+  }
+  if (status === 0 || (status !== null && status >= 500)) {
+    const cause =
+      error !== null && error !== undefined
+        ? (error as { message?: string })
+        : {
+            message:
+              status === 0
+                ? 'PostgREST transport failure (HTTP 0).'
+                : `PostgREST upstream returned HTTP ${status}.`,
+          };
+    throw new RateDataUnavailableError(what, cause);
+  }
+  if (error !== null && error !== undefined) {
+    throw new RateDataUnavailableError(
+      what,
+      error as { message?: string } | null
+    );
+  }
+  if (status !== null && status >= 400) {
+    throw new RateDataUnavailableError(what, {
+      message: `PostgREST upstream returned HTTP ${status}.`,
+    });
+  }
+  if (!safeIsArray(data)) {
+    throw new RateDataUnavailableError(what, {
+      message: 'PostgREST response data is not an array.',
+    });
+  }
+  return { data, count };
 }
 
 function filterSafeMasterProducts(value: unknown): MasterProduct[] {
@@ -417,7 +568,10 @@ function legacyTarget(token: string, paramsMap: ReadonlyMap<string, unknown>) {
 
 // The picker only holds 50 rows. Check the published catalogue for the exact
 // slug and every conventional size, including variants outside that window.
-async function readUniqueCompareMaster(alias: string): Promise<string | null> {
+/** @internal Exported for unit tests. */
+export async function readUniqueCompareMaster(
+  alias: string
+): Promise<string | null> {
   if (typeof alias !== 'string' || !alias || isUnsafeObjectKey(alias)) {
     return null;
   }
@@ -429,8 +583,10 @@ async function readUniqueCompareMaster(alias: string): Promise<string | null> {
     .eq('status', 'published')
     .regexMatch('slug', pattern)
     .limit(1);
-  const { data, error, count } = readDbResult(rawAliasResult);
-  if (error) throw new RateDataUnavailableError('compare alias', error);
+  const { data, count } = assertValidCompareDbListResult(
+    'compare alias',
+    rawAliasResult
+  );
   const candidates = denseArrayElements(data);
   const candidate = candidates.length > 0 ? candidates[0] : undefined;
   if (!isPlainRecord(candidate)) return null;
@@ -460,11 +616,10 @@ async function readUniqueCompareMaster(alias: string): Promise<string | null> {
     .regexMatch('model_key', family)
     .neq('slug', candidateSlug)
     .limit(1);
-  const { data: siblings, error: siblingError } =
-    readDbResult(rawSiblingResult);
-  if (siblingError)
-    throw new RateDataUnavailableError('compare siblings', siblingError);
-  if (!safeIsArray(siblings)) return null;
+  const { data: siblings } = assertValidCompareDbListResult(
+    'compare siblings',
+    rawSiblingResult
+  );
   return denseArrayElements(siblings).length === 0 ? candidateSlug : null;
 }
 
