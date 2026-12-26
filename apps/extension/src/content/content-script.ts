@@ -482,6 +482,7 @@ let lastRenderedPillData: {
   data: ExtensionLookupData;
   canonicalUrl: string;
   signature: string;
+  generation: number;
 } | null = null;
 let dismissedTrustPillSignature = '';
 const dismissedTrustPillSignatures = new Set<string>();
@@ -492,6 +493,7 @@ let lastCheckoutSignature = '';
 let lastRenderedCheckoutWarnings: {
   warnings: readonly CheckoutPriceTrapWarning[];
   signature: string;
+  generation: number;
 } | null = null;
 let dismissedCheckoutSignature = '';
 let localCheckoutGuardEnabled = true;
@@ -945,12 +947,9 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
       lastRenderedCheckoutWarnings = {
         warnings: typedWarnings,
         signature,
-      };
-      renderShadowCheckoutGuardBanner(
-        typedWarnings,
         generation,
-        signature
-      );
+      };
+      renderShadowCheckoutGuardBanner(typedWarnings, generation, signature);
     } else {
       lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
@@ -1126,6 +1125,7 @@ async function inspectCurrentPage(): Promise<void> {
               data: lookupData,
               canonicalUrl: signal.canonicalUrl,
               signature,
+              generation,
             };
             if (isTrustPillSignatureDismissed(signature)) {
               removeTrustPillHost();
@@ -1245,6 +1245,8 @@ if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
 }
 
 if (typeof chrome !== 'undefined') {
+  // Replays keep the generation of the lookup they came from, so a result a
+  // newer lookup has replaced is never drawn again.
   const rerenderContentOverlaysForLocale = () => {
     if (
       lastRenderedPillData &&
@@ -1252,7 +1254,7 @@ if (typeof chrome !== 'undefined') {
     ) {
       renderShadowTrustPill(
         lastRenderedPillData.data,
-        detectGeneration,
+        lastRenderedPillData.generation,
         lastRenderedPillData.canonicalUrl,
         lastRenderedPillData.signature
       );
@@ -1264,7 +1266,7 @@ if (typeof chrome !== 'undefined') {
     ) {
       renderShadowCheckoutGuardBanner(
         lastRenderedCheckoutWarnings.warnings,
-        checkoutGeneration,
+        lastRenderedCheckoutWarnings.generation,
         lastRenderedCheckoutWarnings.signature
       );
     }

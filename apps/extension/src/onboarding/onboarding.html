@@ -17,7 +17,9 @@
         --text: #f3f4f6;
         --muted: #a6b0bf;
         --accent: #ff2e29;
-        --accent-hover: #e52520;
+        --accent-text: #ff6b66;
+        --accent-fill: #e02420;
+        --accent-fill-hover: #c81e1a;
         --accent-soft: rgba(255, 46, 41, 0.14);
         --green: #34d399;
         --green-soft: rgba(52, 211, 153, 0.14);
@@ -33,9 +35,11 @@
           --text: #111827;
           --muted: #4b5563;
           --accent: #e02420;
-          --accent-hover: #c81e1a;
+          --accent-text: #c81e1a;
+          --accent-fill: #e02420;
+          --accent-fill-hover: #c81e1a;
           --accent-soft: rgba(224, 36, 32, 0.1);
-          --green: #059669;
+          --green: #047857;
           --green-soft: rgba(5, 150, 105, 0.1);
           --focus: #2563eb;
         }
@@ -124,7 +128,7 @@
         cursor: pointer;
       }
       .lang-btn[aria-pressed='true'] {
-        background: var(--accent);
+        background: var(--accent-fill);
         color: #ffffff;
       }
       .stepper {
@@ -170,7 +174,7 @@
         gap: 6px;
         font-size: 12px;
         font-weight: 700;
-        color: var(--accent);
+        color: var(--accent-text);
         background: var(--accent-soft);
         border-radius: 999px;
         padding: 4px 12px;
@@ -331,14 +335,14 @@
         background: var(--card-soft);
       }
       #btn-yes.primary {
-        background: var(--accent);
-        border-color: var(--accent);
+        background: var(--accent-fill);
+        border-color: var(--accent-fill);
         color: #ffffff;
         font-weight: 700;
       }
       #btn-yes.primary:hover {
-        background: var(--accent-hover);
-        border-color: var(--accent-hover);
+        background: var(--accent-fill-hover);
+        border-color: var(--accent-fill-hover);
       }
       #btn-no {
         font: inherit;
@@ -363,13 +367,13 @@
         font-weight: 700;
       }
       .btn-next {
-        background: var(--accent);
-        border-color: var(--accent);
+        background: var(--accent-fill);
+        border-color: var(--accent-fill);
         color: #ffffff;
       }
       .btn-next:hover {
-        background: var(--accent-hover);
-        border-color: var(--accent-hover);
+        background: var(--accent-fill-hover);
+        border-color: var(--accent-fill-hover);
       }
       .nav-footer {
         display: flex;
@@ -393,7 +397,9 @@
       }
       button:focus-visible,
       a:focus-visible,
-      summary:focus-visible {
+      summary:focus-visible,
+      h1:focus-visible,
+      h2:focus-visible {
         outline: 3px solid var(--focus);
         outline-offset: 2px;
       }
@@ -413,7 +419,7 @@
         color: var(--muted);
       }
       a {
-        color: var(--accent);
+        color: var(--accent-text);
         text-decoration: none;
       }
       a:hover {
@@ -507,7 +513,7 @@
 
         <section class="step-panel" data-step="1">
           <span class="step-badge" data-i18n="onboardingStep1Badge"></span>
-          <h1 data-i18n="onboardingStep1Title"></h1>
+          <h1 tabindex="-1" data-i18n="onboardingStep1Title"></h1>
           <p class="lead" data-i18n="onboardingStep1Lead"></p>
           <div class="feature-grid">
             <article class="feature-card">
@@ -575,7 +581,7 @@
 
         <section class="step-panel" data-step="2" hidden>
           <span class="step-badge" data-i18n="onboardingStep2Badge"></span>
-          <h2 data-i18n="onboardingStep2Title"></h2>
+          <h2 tabindex="-1" data-i18n="onboardingStep2Title"></h2>
           <p class="lead" data-i18n="onboardingStep2Lead"></p>
           <div class="feature-grid">
             <article class="feature-card">
@@ -643,7 +649,7 @@
 
         <section class="step-panel" data-step="3" hidden>
           <span class="step-badge" data-i18n="onboardingStep3Badge"></span>
-          <h2 data-i18n="onboardingStep3Title"></h2>
+          <h2 tabindex="-1" data-i18n="onboardingStep3Title"></h2>
           <p class="lead" data-i18n="onboardingStep3Lead"></p>
           <div class="tip-list">
             <article class="tip-item">
@@ -672,7 +678,7 @@
 
         <section class="step-panel" data-step="4" hidden>
           <span class="step-badge" data-i18n="onboardingStep4Badge"></span>
-          <h2 data-i18n="onboardingQuestion"></h2>
+          <h2 tabindex="-1" data-i18n="onboardingQuestion"></h2>
           <p class="lead" data-i18n="onboardingOptInSummary"></p>
           <ul class="benefit-list">
             <li>

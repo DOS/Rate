@@ -448,6 +448,40 @@ function updateStepUi(step: number): void {
   }
 }
 
+/** The heading of the visible step, which takes focus when a control goes. */
+function focusStepHeading(step: number): void {
+  try {
+    const heading = document.querySelector<HTMLElement>(
+      `[data-step="${step}"] :is(h1, h2)`
+    );
+    heading?.focus?.();
+  } catch {
+    // Ignore malformed/revoked heading nodes.
+  }
+}
+
+/**
+ * Moves to a step on the user's action. Hiding or disabling the focused button
+ * would drop keyboard focus to the page, so the new heading takes it. A locale
+ * refresh calls `updateStepUi` directly and never moves focus.
+ */
+function goToStep(step: number): void {
+  let focused: Element | null = null;
+  try {
+    focused = document.activeElement;
+  } catch {
+    // Ignore malformed/revoked documents.
+  }
+  updateStepUi(step);
+  if (!focused) return;
+  for (const id of ['btn-prev', 'btn-next', 'btn-skip']) {
+    const btn = safeGetElementById(id) as HTMLButtonElement | null;
+    if (btn !== focused) continue;
+    if (btn.hidden || btn.disabled) focusStepHeading(currentStep);
+    return;
+  }
+}
+
 function applyLocalizedOnboarding(locale: ExtensionUiLocale): void {
   setUiLocale(locale);
   try {
@@ -497,13 +531,13 @@ function onDomContentLoaded(): void {
   }
   try {
     safeGetElementById('btn-next')?.addEventListener?.('click', () =>
-      updateStepUi(currentStep + 1)
+      goToStep(currentStep + 1)
     );
     safeGetElementById('btn-prev')?.addEventListener?.('click', () =>
-      updateStepUi(currentStep - 1)
+      goToStep(currentStep - 1)
     );
     safeGetElementById('btn-skip')?.addEventListener?.('click', () =>
-      updateStepUi(TOTAL_STEPS)
+      goToStep(TOTAL_STEPS)
     );
     safeGetElementById('btn-lang-vi')?.addEventListener?.('click', () => {
       sawUiLocaleChange = true;
@@ -536,13 +570,14 @@ function onDomContentLoaded(): void {
   // panel after this page saved it.
   if (typeof chrome === 'undefined' || chrome === null) return;
   const finishHydration = (stored: unknown) => {
-    if (hydrated) return;
+    // The saved language applies even when a consent choice hydrated first.
     if (!sawUiLocaleChange && isPlainRecord(stored)) {
       const savedLocale = parseUiLocale(ownProp(stored, UI_LOCALE_STORAGE_KEY));
       if (savedLocale && savedLocale !== 'vi') {
         applyLocalizedOnboarding(savedLocale);
       }
     }
+    if (hydrated) return;
     const buffered = bufferedHydrationUpdate;
     bufferedHydrationUpdate = null;
     const snapshot = parseStoredConsentSnapshot(stored);

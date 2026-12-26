@@ -99,7 +99,7 @@ function makeRevokedProxy<T extends object>(target: T): T {
   return proxy;
 }
 
-function makeValidLookupData(name = 'iPhone 16 Pro Max 256GB') {
+export function makeValidLookupData(name = 'iPhone 16 Pro Max 256GB') {
   return {
     matchStatus: 'exact_listing',
     isAccessoryOrPart: false,
@@ -146,15 +146,17 @@ interface ContentScriptHarnessOptions {
   sendMessageImpl: (msg: Record<string, unknown>) => unknown;
 }
 
-interface ContentScriptHarness {
+export interface ContentScriptHarness {
   bodyEl: FakeElement;
   setBody: (next: FakeElement | null) => void;
   setUrl: (url: string, title?: string) => void;
+  setCartItemTitle: (title: string) => void;
   setSendMessageImpl: (fn: (msg: Record<string, unknown>) => unknown) => void;
   sentMessages: Array<Record<string, unknown>>;
   observeCalls: Array<{ target: unknown; options: unknown }>;
   docListeners: Map<string, Array<{ fn: () => void; opts: unknown }>>;
   windowListeners: Map<string, () => void>;
+  fireStorageChange: (changes: Record<string, unknown>) => void;
   triggerMutation: () => void;
   fireDomContentLoaded: () => void;
   flushRaf: () => Promise<void>;
@@ -162,7 +164,7 @@ interface ContentScriptHarness {
   restore: () => void;
 }
 
-async function mountContentScript(
+export async function mountContentScript(
   options: ContentScriptHarnessOptions
 ): Promise<ContentScriptHarness> {
   const g = globalThis as Record<string, unknown>;
@@ -190,6 +192,7 @@ async function mountContentScript(
     options.initialBody === undefined ? bodyEl : options.initialBody;
   let currentHref = options.initialUrl;
   let currentTitle = options.initialTitle ?? 'iPhone 16 Pro Max 256GB | Shopee';
+  let cartItemTitle = 'iPhone 16 Pro Max 256GB';
   let sendMessageFn = options.sendMessageImpl;
 
   const sentMessages: Array<Record<string, unknown>> = [];
@@ -200,6 +203,7 @@ async function mountContentScript(
     Array<{ fn: () => void; opts: unknown }>
   >();
   const windowListeners = new Map<string, () => void>();
+  const storageListeners: Array<(changes: unknown, area: string) => void> = [];
   const rafQueue: Array<() => unknown> = [];
   const pendingTimers = new Map<number, () => void>();
   let nextTimerId = 1;
@@ -270,7 +274,7 @@ async function mountContentScript(
         const anchorNode = {
           nodeType: 1,
           tagName: 'A',
-          textContent: 'iPhone 16 Pro Max 256GB',
+          textContent: cartItemTitle,
           getAttribute: (attr: string) =>
             attr === 'href' ? 'https://shopee.vn/iphone-16-i.1.2' : null,
           hasAttribute: () => false,
@@ -290,7 +294,7 @@ async function mountContentScript(
           {
             nodeType: 1,
             tagName: 'DIV',
-            textContent: 'iPhone 16 Pro Max 256GB 29.990.000\u20ab',
+            textContent: `${cartItemTitle} 29.990.000\u20ab`,
             querySelector: (sub: string) =>
               sub.includes('a') ? anchorNode : priceNode,
             querySelectorAll: (sub: string) =>
@@ -316,7 +320,9 @@ async function mountContentScript(
         get: async () => ({ checkoutGuardEnabled: true }),
       },
       onChanged: {
-        addListener: () => {},
+        addListener: (fn: (changes: unknown, area: string) => void) => {
+          storageListeners.push(fn);
+        },
       },
     },
   };
@@ -387,6 +393,9 @@ async function mountContentScript(
       currentHref = url;
       if (title !== undefined) currentTitle = title;
     },
+    setCartItemTitle(title: string) {
+      cartItemTitle = title;
+    },
     setSendMessageImpl(fn: (msg: Record<string, unknown>) => unknown) {
       sendMessageFn = fn;
     },
@@ -394,6 +403,11 @@ async function mountContentScript(
     observeCalls,
     docListeners,
     windowListeners,
+    fireStorageChange(changes: Record<string, unknown>) {
+      for (const fn of storageListeners) {
+        fn(changes, 'local');
+      }
+    },
     triggerMutation() {
       for (const cb of observerCallbacks) {
         cb();
