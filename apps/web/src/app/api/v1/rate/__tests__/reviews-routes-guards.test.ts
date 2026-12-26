@@ -606,7 +606,7 @@ async function main() {
       }
     }
 
-    // 10. DELETE /api/v1/rate/reviews/[id] with non-plain rpcData
+    // 10. DELETE /api/v1/rate/reviews/[id] with non-plain rpcData fails closed (#5137)
     {
       const origRpc = rpcResponder;
       rpcResponder = () => ({ status: 200, json: ['unexpected-array'] });
@@ -618,13 +618,14 @@ async function main() {
           ),
           { params: Promise.resolve({ id: REVIEW_ID }) }
         );
-        assert.equal(res.status, 200);
+        assert.equal(res.status, 502);
+        assert.equal(res.headers.get('cache-control'), 'private, no-store');
         const body = (await res.json()) as {
           ok: boolean;
-          masterProductId: string | null;
+          code?: string;
         };
-        assert.equal(body.ok, true);
-        assert.equal(body.masterProductId, null);
+        assert.equal(body.ok, false);
+        assert.equal(body.code, 'PERSIST_FAILED');
       } finally {
         rpcResponder = origRpc;
       }

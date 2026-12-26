@@ -43,12 +43,15 @@ import {
   asNumber,
   buildReviewItemFromMutationRecord,
   buildReviewV2Submission,
+  executePostgrestRpcEnvelope,
   oneLine,
   reviewV2FieldFromRpcDetail,
   sanitizeLegacyCriteria,
   stripControls,
   submitCommunityReviewV2,
   toReviewItem,
+  validatePostgrestCountEnvelope,
+  validatePostgrestRecordEnvelope,
 } from '@/server/rate/review-v2';
 import { hasRatingCriteria } from '@repo/shared-data/rules';
 import { resolveApiItemContext } from '@/server/rate/item-api';
@@ -80,15 +83,6 @@ const MAX_BODY_DEPTH = 8;
 const MAX_BODY_KEYS = 200;
 const MAX_BODY_ARRAY_ITEMS = 500;
 const MAX_QUERY_PARAMS = 64;
-
-function safeHasOwn(obj: Record<string, unknown>, key: string): boolean {
-  if (UNSAFE_KEYS.has(key)) return false;
-  try {
-    return Object.hasOwn(obj, key);
-  } catch {
-    return false;
-  }
-}
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
@@ -544,49 +538,78 @@ export async function POST(request: NextRequest) {
         .trim()
         .slice(0, 120) || null;
 
-    const { data: rpcData, error: rpcError } = await auth.rateClient.rpc(
-      'submit_community_review',
-      {
-        p_master_product_id: body.masterProductId,
-        p_author_name: authorName,
-        p_rating_star: ratingStar,
-        p_comment: body.comment,
-        p_variation: variation ?? undefined,
-        p_reviewer_type: 'user',
-        p_criteria_ratings: criteria,
-      }
+    const rpcEnvelope = await executePostgrestRpcEnvelope(
+      () =>
+        auth.rateClient.rpc('submit_community_review', {
+          p_master_product_id: body.masterProductId,
+          p_author_name: authorName,
+          p_rating_star: ratingStar,
+          p_comment: body.comment,
+          p_variation: variation ?? undefined,
+          p_reviewer_type: 'user',
+          p_criteria_ratings: criteria,
+        }),
+      { requireId: true }
     );
 
-    if (rpcError) {
-      if (isMissingRpcError(rpcError)) {
+    if (!rpcEnvelope.ok) {
+      if (rpcEnvelope.kind === 'outage') {
+        log.error('submit_community_review outage', {
+          status: rpcEnvelope.status,
+          code: safeErrorField(rpcEnvelope.error, 'code'),
+          message: safeErrorField(rpcEnvelope.error, 'message'),
+        });
         return NextResponse.json(
           {
             ok: false,
-            error: 'Chức năng gửi đánh giá chưa sẵn sàng trên môi trường này.',
-            code: 'REVIEWS_UNAVAILABLE',
+            error:
+              'Dịch vụ đánh giá tạm thời không khả dụng, vui lòng thử lại sau.',
+            code: 'SERVICE_UNAVAILABLE',
           },
           { status: 503, headers: REVIEWS_POST_HEADERS }
         );
       }
-      // Errors the RPC raises on purpose carry a user-facing Vietnamese message.
-      const rejection = mapRpcRejection(rpcError, REVIEW_RPC_REJECTIONS);
-      // The database counts 5 reviews per rolling 24 hours (#1400).
-      if (rejection?.status === 429) {
-        return rateLimitExceededResponse(
-          rejection.error,
-          REVIEWS_POST_HEADERS,
-          86_400
-        );
-      }
-      if (rejection) {
-        return NextResponse.json(
-          { ok: false, error: rejection.error, code: rejection.code },
-          { status: rejection.status, headers: REVIEWS_POST_HEADERS }
-        );
+      if (rpcEnvelope.kind === 'rpc_error' && rpcEnvelope.error) {
+        if (
+          rpcEnvelope.allowMissingRpcMapping &&
+          isMissingRpcError(rpcEnvelope.error)
+        ) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                'Chức năng gửi đánh giá chưa sẵn sàng trên môi trường này.',
+              code: 'REVIEWS_UNAVAILABLE',
+            },
+            { status: 503, headers: REVIEWS_POST_HEADERS }
+          );
+        }
+        // Errors the RPC raises on purpose carry a user-facing Vietnamese message.
+        if (rpcEnvelope.allowRejectionMapping) {
+          const rejection = mapRpcRejection(
+            rpcEnvelope.error,
+            REVIEW_RPC_REJECTIONS
+          );
+          // The database counts 5 reviews per rolling 24 hours (#1400).
+          if (rejection?.status === 429) {
+            return rateLimitExceededResponse(
+              rejection.error,
+              REVIEWS_POST_HEADERS,
+              86_400
+            );
+          }
+          if (rejection) {
+            return NextResponse.json(
+              { ok: false, error: rejection.error, code: rejection.code },
+              { status: rejection.status, headers: REVIEWS_POST_HEADERS }
+            );
+          }
+        }
       }
       log.error('submit_community_review failed', {
-        code: safeErrorField(rpcError, 'code'),
-        message: safeErrorField(rpcError, 'message'),
+        status: rpcEnvelope.status,
+        code: safeErrorField(rpcEnvelope.error, 'code'),
+        message: safeErrorField(rpcEnvelope.error, 'message'),
       });
       return NextResponse.json(
         {
@@ -598,17 +621,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!isPlainRecord(rpcData) || !safeHasOwn(rpcData, 'id')) {
-      log.error('submit_community_review returned no review id');
-      return NextResponse.json(
-        {
-          ok: false,
-          error: 'Không thể lưu đánh giá lúc này.',
-          code: 'PERSIST_FAILED',
-        },
-        { status: 502, headers: REVIEWS_POST_HEADERS }
-      );
-    }
+    const rpcData = rpcEnvelope.data;
 
     // This product's reviews and page only, not the whole catalogue
     // (DOS/Rate#1962, #2082). Run hybrid auto-moderation first so clean
@@ -688,12 +701,14 @@ async function shouldRouteToListinglessV2(
       return true;
     }
 
-    const { data: masterRow } = await rateClient
+    const masterRes = await rateClient
       .from('master_products')
       .select('entity_type, min_price, merchant_count')
       .eq('id', masterId)
       .maybeSingle();
-    if (!isPlainRecord(masterRow)) return false;
+    const masterEnvelope = validatePostgrestRecordEnvelope(masterRes);
+    if (!masterEnvelope.ok) return false;
+    const masterRow = masterEnvelope.data;
     const entityType = safeGetOwn(masterRow, 'entity_type');
     if (entityType === 'organization' || entityType === 'place') {
       return true;
@@ -711,11 +726,12 @@ async function shouldRouteToListinglessV2(
       !Number.isFinite(merchantCount) ||
       merchantCount <= 0;
     if (hasNoPrice && hasNoMerchants) {
-      const { count, error } = await rateClient
+      const productsRes = await rateClient
         .from('products')
         .select('id', { count: 'exact', head: true })
         .eq('cluster_id', masterId);
-      if (!error && count === 0) {
+      const productsEnvelope = validatePostgrestCountEnvelope(productsRes);
+      if (productsEnvelope.ok && productsEnvelope.count === 0) {
         return true;
       }
     }
@@ -786,6 +802,21 @@ async function submitReviewV2(
 
   const result = await submitCommunityReviewV2(rateClient, checked.submission);
   if (!result.ok) {
+    if (result.outage) {
+      log.error('submit_community_review_v2 outage', {
+        code: safeErrorField(result.error, 'code'),
+        message: safeErrorField(result.error, 'message'),
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'Dịch vụ đánh giá tạm thời không khả dụng, vui lòng thử lại sau.',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        { status: 503, headers: REVIEWS_POST_HEADERS }
+      );
+    }
     if (result.missing) {
       return NextResponse.json(
         {
