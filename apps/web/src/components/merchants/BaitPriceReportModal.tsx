@@ -428,6 +428,288 @@ export async function executeBaitReportSubmit(options: {
   }
 }
 
+export interface BaitReportRequestRefs {
+  readonly mountedRef: { current: boolean };
+  readonly prefetchAbortRef: { current: AbortController | null };
+  readonly submitAbortRef: { current: AbortController | null };
+  readonly submittingRef: { current: boolean };
+  readonly prefetchResolvedRef: { current: boolean };
+  readonly targetSeqRef: { current: number };
+  readonly requestSeqRef: { current: number };
+}
+
+export interface BaitReportPrefetchHandle {
+  readonly controller: AbortController;
+  readonly promise: Promise<void>;
+}
+
+/**
+ * Pure decision helper for restarting an aborted or unresolved bait-report
+ * prefetch after a non-success submit outcome on the same mounted target.
+ */
+export function shouldRestartBaitReportPrefetch(options: {
+  readonly outcome: BaitReportSubmitOutcome | null;
+  readonly prefetchWasUnresolved: boolean;
+  readonly prefetchResolved: boolean;
+  readonly isStale: boolean;
+}): boolean {
+  if (options.isStale) return false;
+  if (!options.outcome || options.outcome.kind === 'success') return false;
+  return options.prefetchWasUnresolved && !options.prefetchResolved;
+}
+
+/**
+ * Applies a validated GET prefetch report to modal state. When `hydrateForm`
+ * is false (post-error recovery), only `existing` is updated so user-edited
+ * form inputs and visible submit feedback remain untouched.
+ */
+export function applyBaitReportPrefetchResult(
+  report: ExistingReportState | null,
+  options: {
+    readonly hydrateForm: boolean;
+    readonly setExisting: (next: ExistingReportState | null) => void;
+    readonly setReason: (next: BaitReportReason) => void;
+    readonly setQuotedPriceInput: (next: string) => void;
+  }
+): void {
+  if (!report) {
+    options.setExisting(null);
+    return;
+  }
+  options.setExisting(report);
+  if (!options.hydrateForm) {
+    return;
+  }
+  options.setReason(report.reason);
+  if (report.quoted_price_vnd !== null) {
+    options.setQuotedPriceInput(String(report.quoted_price_vnd));
+  }
+}
+
+/**
+ * Starts a target-scoped GET bait-report prefetch under a fresh AbortController
+ * and request sequence, marking `prefetchResolvedRef` true only on a non-stale
+ * `result.ok === true` response.
+ */
+export function startBaitReportPrefetch(options: {
+  readonly refs: BaitReportRequestRefs;
+  readonly merchantId: string;
+  readonly productId: string | null;
+  readonly targetSeq: number;
+  readonly hydrateForm: boolean;
+  readonly setExisting: (next: ExistingReportState | null) => void;
+  readonly setReason: (next: BaitReportReason) => void;
+  readonly setQuotedPriceInput: (next: string) => void;
+  readonly fetchImpl?: typeof fetch;
+}): BaitReportPrefetchHandle {
+  const { refs } = options;
+
+  refs.prefetchAbortRef.current?.abort();
+  const controller = new AbortController();
+  refs.prefetchAbortRef.current = controller;
+
+  refs.requestSeqRef.current += 1;
+  const requestSeq = refs.requestSeqRef.current;
+
+  const isStale = () =>
+    !refs.mountedRef.current ||
+    controller.signal.aborted ||
+    refs.targetSeqRef.current !== options.targetSeq ||
+    refs.requestSeqRef.current !== requestSeq;
+
+  const promise = executeBaitReportPrefetch({
+    merchantId: options.merchantId,
+    productId: options.productId,
+    signal: controller.signal,
+    isStale,
+    fetchImpl: options.fetchImpl,
+  }).then((result) => {
+    if (refs.prefetchAbortRef.current === controller) {
+      refs.prefetchAbortRef.current = null;
+    }
+    if (!result || !result.ok || isStale()) return;
+    refs.prefetchResolvedRef.current = true;
+    applyBaitReportPrefetchResult(result.report, {
+      hydrateForm: options.hydrateForm,
+      setExisting: options.setExisting,
+      setReason: options.setReason,
+      setQuotedPriceInput: options.setQuotedPriceInput,
+    });
+  });
+
+  return { controller, promise };
+}
+
+/**
+ * Runs a guarded bait-report submit/retract lifecycle. If an unresolved
+ * prefetch was aborted (or prefetch has not succeeded for this target) and the
+ * submit ends with a non-success outcome on the same mounted target, releases
+ * the submit lock first and restarts prefetch in existing-only mode.
+ */
+export async function runBaitReportSubmit(options: {
+  readonly refs: BaitReportRequestRefs;
+  readonly merchantId: string;
+  readonly productId: string | null;
+  readonly listedPriceVnd: number | null;
+  readonly action: BaitReportAction;
+  readonly reason: BaitReportReason;
+  readonly quotedPriceInput: string;
+  readonly note: string;
+  readonly t: (key: string) => string;
+  readonly setSubmitting: (next: boolean) => void;
+  readonly setFeedback: (
+    next: { kind: 'success' | 'error' | 'auth'; message: string } | null
+  ) => void;
+  readonly setExisting: (
+    next:
+      | ExistingReportState
+      | null
+      | ((prev: ExistingReportState | null) => ExistingReportState | null)
+  ) => void;
+  readonly setReason: (next: BaitReportReason) => void;
+  readonly setQuotedPriceInput: (next: string) => void;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<{ readonly restartedPrefetch: BaitReportPrefetchHandle | null }> {
+  const { refs } = options;
+  if (refs.submittingRef.current || !refs.mountedRef.current) {
+    return { restartedPrefetch: null };
+  }
+  refs.submittingRef.current = true;
+  options.setSubmitting(true);
+  options.setFeedback(null);
+
+  const prefetchWasUnresolved = !refs.prefetchResolvedRef.current;
+
+  refs.prefetchAbortRef.current?.abort();
+  refs.prefetchAbortRef.current = null;
+
+  refs.submitAbortRef.current?.abort();
+  const controller = new AbortController();
+  refs.submitAbortRef.current = controller;
+
+  refs.requestSeqRef.current += 1;
+  const submitTargetSeq = refs.targetSeqRef.current;
+  const submitRequestSeq = refs.requestSeqRef.current;
+
+  const isStale = () =>
+    !refs.mountedRef.current ||
+    controller.signal.aborted ||
+    refs.targetSeqRef.current !== submitTargetSeq ||
+    refs.requestSeqRef.current !== submitRequestSeq;
+
+  let outcome: BaitReportSubmitOutcome | null = null;
+  let outcomeApplied = false;
+
+  try {
+    const digitsOnly = options.quotedPriceInput.replace(/[^\d]/g, '');
+    const parsedQuoted =
+      options.action === 'report' &&
+      options.reason === 'quoted_higher_price' &&
+      digitsOnly.length > 0
+        ? Number.parseInt(digitsOnly, 10)
+        : null;
+    const normalizedQuoted =
+      parsedQuoted !== null && Number.isFinite(parsedQuoted) && parsedQuoted > 0
+        ? parsedQuoted
+        : null;
+
+    const body: Record<string, unknown> = {
+      action: options.action,
+      productId: options.productId,
+    };
+    if (options.action === 'report') {
+      body.reason = options.reason;
+      if (
+        typeof options.listedPriceVnd === 'number' &&
+        Number.isFinite(options.listedPriceVnd) &&
+        options.listedPriceVnd > 0
+      ) {
+        body.listedPriceVnd = Math.round(options.listedPriceVnd);
+      }
+      if (normalizedQuoted !== null) {
+        body.quotedPriceVnd = normalizedQuoted;
+      }
+      const trimmedNote = options.note.trim();
+      if (trimmedNote.length > 0) {
+        body.note = trimmedNote;
+      }
+    }
+
+    outcome = await executeBaitReportSubmit({
+      merchantId: options.merchantId,
+      action: options.action,
+      body,
+      signal: controller.signal,
+      isStale,
+      fetchImpl: options.fetchImpl,
+    });
+
+    if (!outcome || isStale()) {
+      return { restartedPrefetch: null };
+    }
+    outcomeApplied = true;
+
+    if (outcome.kind === 'success') {
+      if (options.action === 'retract') {
+        const resolvedReport = outcome.report;
+        options.setExisting((prev) =>
+          resolvedReport
+            ? resolvedReport
+            : prev
+              ? { ...prev, status: 'retracted' }
+              : null
+        );
+      } else {
+        options.setExisting(
+          outcome.report ?? {
+            status: 'active',
+            reason: options.reason,
+            quoted_price_vnd: normalizedQuoted,
+          }
+        );
+      }
+    }
+
+    options.setFeedback({
+      kind: outcome.kind,
+      message: options.t(outcome.messageKey),
+    });
+  } finally {
+    if (refs.submitAbortRef.current === controller) {
+      refs.submitAbortRef.current = null;
+      refs.submittingRef.current = false;
+      if (refs.mountedRef.current) {
+        options.setSubmitting(false);
+      }
+    }
+  }
+
+  if (
+    outcomeApplied &&
+    shouldRestartBaitReportPrefetch({
+      outcome,
+      prefetchWasUnresolved,
+      prefetchResolved: refs.prefetchResolvedRef.current,
+      isStale: isStale(),
+    })
+  ) {
+    const restartedPrefetch = startBaitReportPrefetch({
+      refs,
+      merchantId: options.merchantId,
+      productId: options.productId,
+      targetSeq: submitTargetSeq,
+      hydrateForm: false,
+      setExisting: options.setExisting,
+      setReason: options.setReason,
+      setQuotedPriceInput: options.setQuotedPriceInput,
+      fetchImpl: options.fetchImpl,
+    });
+    return { restartedPrefetch };
+  }
+
+  return { restartedPrefetch: null };
+}
+
 function BaitPriceReportDialogCore({
   merchantId,
   merchantName,
@@ -456,6 +738,7 @@ function BaitPriceReportDialogCore({
   const prefetchAbortRef = useRef<AbortController | null>(null);
   const submitAbortRef = useRef<AbortController | null>(null);
   const submittingRef = useRef(false);
+  const prefetchResolvedRef = useRef(false);
   const targetSeqRef = useRef(0);
   const requestSeqRef = useRef(0);
   const prevTargetKeyRef = useRef<string | null>(null);
@@ -482,13 +765,8 @@ function BaitPriceReportDialogCore({
     prevTargetKeyRef.current = targetKey;
 
     targetSeqRef.current += 1;
-    requestSeqRef.current += 1;
     const targetSeq = targetSeqRef.current;
-    const requestSeq = requestSeqRef.current;
-
-    prefetchAbortRef.current?.abort();
-    const controller = new AbortController();
-    prefetchAbortRef.current = controller;
+    prefetchResolvedRef.current = false;
 
     if (targetChanged) {
       submitAbortRef.current?.abort();
@@ -502,142 +780,58 @@ function BaitPriceReportDialogCore({
       setNote('');
     }
 
-    const isStale = () =>
-      !mountedRef.current ||
-      controller.signal.aborted ||
-      targetSeqRef.current !== targetSeq ||
-      requestSeqRef.current !== requestSeq;
-
-    void executeBaitReportPrefetch({
+    const { controller } = startBaitReportPrefetch({
+      refs: {
+        mountedRef,
+        prefetchAbortRef,
+        submitAbortRef,
+        submittingRef,
+        prefetchResolvedRef,
+        targetSeqRef,
+        requestSeqRef,
+      },
       merchantId,
       productId,
-      signal: controller.signal,
-      isStale,
-    }).then((result) => {
-      if (!result || !result.ok || isStale()) return;
-      if (!result.report) {
-        setExisting(null);
-        return;
-      }
-      setExisting(result.report);
-      setReason(result.report.reason);
-      if (result.report.quoted_price_vnd !== null) {
-        setQuotedPriceInput(String(result.report.quoted_price_vnd));
-      }
+      targetSeq,
+      hydrateForm: true,
+      setExisting,
+      setReason,
+      setQuotedPriceInput,
     });
 
     return () => {
       controller.abort();
-      if (prefetchAbortRef.current === controller) {
-        prefetchAbortRef.current = null;
-      }
+      prefetchAbortRef.current?.abort();
+      prefetchAbortRef.current = null;
     };
   }, [merchantId, productId]);
 
   const handleSubmit = useCallback(
     async (action: BaitReportAction) => {
-      if (submittingRef.current || !mountedRef.current) return;
-      submittingRef.current = true;
-      setSubmitting(true);
-      setFeedback(null);
-
-      prefetchAbortRef.current?.abort();
-      prefetchAbortRef.current = null;
-
-      submitAbortRef.current?.abort();
-      const controller = new AbortController();
-      submitAbortRef.current = controller;
-
-      requestSeqRef.current += 1;
-      const submitTargetSeq = targetSeqRef.current;
-      const submitRequestSeq = requestSeqRef.current;
-
-      const isStale = () =>
-        !mountedRef.current ||
-        controller.signal.aborted ||
-        targetSeqRef.current !== submitTargetSeq ||
-        requestSeqRef.current !== submitRequestSeq;
-
-      try {
-        const digitsOnly = quotedPriceInput.replace(/[^\d]/g, '');
-        const parsedQuoted =
-          action === 'report' &&
-          reason === 'quoted_higher_price' &&
-          digitsOnly.length > 0
-            ? Number.parseInt(digitsOnly, 10)
-            : null;
-        const normalizedQuoted =
-          parsedQuoted !== null &&
-          Number.isFinite(parsedQuoted) &&
-          parsedQuoted > 0
-            ? parsedQuoted
-            : null;
-
-        const body: Record<string, unknown> = {
-          action,
-          productId,
-        };
-        if (action === 'report') {
-          body.reason = reason;
-          if (
-            typeof listedPriceVnd === 'number' &&
-            Number.isFinite(listedPriceVnd) &&
-            listedPriceVnd > 0
-          ) {
-            body.listedPriceVnd = Math.round(listedPriceVnd);
-          }
-          if (normalizedQuoted !== null) {
-            body.quotedPriceVnd = normalizedQuoted;
-          }
-          const trimmedNote = note.trim();
-          if (trimmedNote.length > 0) {
-            body.note = trimmedNote;
-          }
-        }
-
-        const outcome = await executeBaitReportSubmit({
-          merchantId,
-          action,
-          body,
-          signal: controller.signal,
-          isStale,
-        });
-
-        if (!outcome || isStale()) return;
-
-        if (outcome.kind === 'success') {
-          if (action === 'retract') {
-            setExisting((prev) =>
-              outcome.report
-                ? outcome.report
-                : prev
-                  ? { ...prev, status: 'retracted' }
-                  : null
-            );
-          } else {
-            setExisting(
-              outcome.report ?? {
-                status: 'active',
-                reason,
-                quoted_price_vnd: normalizedQuoted,
-              }
-            );
-          }
-        }
-
-        setFeedback({
-          kind: outcome.kind,
-          message: t(outcome.messageKey),
-        });
-      } finally {
-        if (submitAbortRef.current === controller) {
-          submitAbortRef.current = null;
-          submittingRef.current = false;
-          if (mountedRef.current) {
-            setSubmitting(false);
-          }
-        }
-      }
+      await runBaitReportSubmit({
+        refs: {
+          mountedRef,
+          prefetchAbortRef,
+          submitAbortRef,
+          submittingRef,
+          prefetchResolvedRef,
+          targetSeqRef,
+          requestSeqRef,
+        },
+        merchantId,
+        productId,
+        listedPriceVnd,
+        action,
+        reason,
+        quotedPriceInput,
+        note,
+        t,
+        setSubmitting,
+        setFeedback,
+        setExisting,
+        setReason,
+        setQuotedPriceInput,
+      });
     },
     [merchantId, productId, listedPriceVnd, reason, quotedPriceInput, note, t]
   );
