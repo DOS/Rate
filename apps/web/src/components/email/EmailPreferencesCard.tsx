@@ -75,7 +75,56 @@ const VALID_LOCALE_RE = /^[a-z]{2,3}(?:-[A-Z]{2})?$/;
 
 function readOwnProp(source: unknown, key: string): unknown {
   if (!isPlainRecord(source) || UNSAFE_KEYS.has(key)) return undefined;
-  return Object.hasOwn(source, key) ? source[key] : undefined;
+  try {
+    return Object.hasOwn(source, key) ? source[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function hasOwnPropSafe(source: Record<string, unknown>, key: string): boolean {
+  if (UNSAFE_KEYS.has(key)) return false;
+  try {
+    return Object.hasOwn(source, key);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates that a `2xx` `GET /api/v1/rate/email/preferences` envelope
+ * explicitly confirms `{ ok: true }` on a plain own-property record.
+ */
+export function isValidEmailPreferencesOkEnvelope(
+  raw: unknown
+): raw is Record<string, unknown> {
+  if (!isPlainRecord(raw)) return false;
+  return readOwnProp(raw, 'ok') === true;
+}
+
+/**
+ * Validates that a `2xx` `PATCH /api/v1/rate/email/preferences` envelope
+ * explicitly confirms `{ ok: true }` and a persisted boolean `marketingOptIn`
+ * (either inside `preferences.marketingOptIn` or top-level `marketingOptIn`)
+ * before merging into UI state.
+ */
+export function isValidEmailPreferencesPatchEnvelope(
+  raw: unknown
+): raw is Record<string, unknown> {
+  if (!isPlainRecord(raw)) return false;
+  if (readOwnProp(raw, 'ok') !== true) return false;
+
+  if (hasOwnPropSafe(raw, 'schemaReady')) {
+    if (typeof readOwnProp(raw, 'schemaReady') !== 'boolean') return false;
+  }
+
+  if (hasOwnPropSafe(raw, 'preferences')) {
+    const rawPrefs = readOwnProp(raw, 'preferences');
+    if (!isPlainRecord(rawPrefs)) return false;
+    return typeof readOwnProp(rawPrefs, 'marketingOptIn') === 'boolean';
+  }
+
+  return typeof readOwnProp(raw, 'marketingOptIn') === 'boolean';
 }
 
 function sanitizeIsoTimestamp(value: unknown): string | null {
@@ -324,6 +373,156 @@ async function readJsonSafely(response: Response): Promise<unknown> {
   }
 }
 
+export interface EmailPreferencesGetResult {
+  readonly view: EmailPreferencesViewState;
+}
+
+export interface EmailPreferencesPatchResult {
+  readonly view?: EmailPreferencesViewState;
+  readonly feedback?: EmailPreferencesFeedback;
+}
+
+/**
+ * Executes `GET /api/v1/rate/email/preferences` with `cache: 'no-store'` and
+ * strict `204`/envelope checks so stale caches or malformed `2xx` replies fail
+ * closed into the error recovery view instead of masking preference state.
+ */
+export async function executeEmailPreferencesGet(options?: {
+  readonly signal?: AbortSignal;
+  readonly isAborted?: () => boolean;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<EmailPreferencesGetResult | null> {
+  const fetchFn = options?.fetchImpl ?? fetch;
+  const isAborted = () =>
+    Boolean(options?.isAborted?.()) || Boolean(options?.signal?.aborted);
+
+  try {
+    const response = await fetchFn(PREFERENCES_API_PATH, {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: options?.signal,
+    });
+
+    if (isAborted()) {
+      cancelUnreadResponseBody(response);
+      return null;
+    }
+
+    if (response.status === 401) {
+      cancelUnreadResponseBody(response);
+      return { view: { kind: 'signed_out' } };
+    }
+
+    if (!response.ok || response.status === 204) {
+      cancelUnreadResponseBody(response);
+      return { view: { kind: 'error' } };
+    }
+
+    const payload = await readJsonSafely(response);
+    if (isAborted()) return null;
+
+    if (!isValidEmailPreferencesOkEnvelope(payload)) {
+      return { view: { kind: 'error' } };
+    }
+
+    const parsed = parseEmailPreferencesPayload(payload);
+    if (!parsed) {
+      return { view: { kind: 'error' } };
+    }
+
+    return { view: { kind: 'ready', data: parsed } };
+  } catch {
+    if (isAborted()) return null;
+    return { view: { kind: 'error' } };
+  }
+}
+
+/**
+ * Executes `PATCH /api/v1/rate/email/preferences` and validates that `2xx`
+ * responses are not HTTP `204` and carry a valid `{ ok: true }` envelope before
+ * merging into local UI state.
+ */
+export async function executeEmailPreferencesPatch(
+  currentData: EmailPreferencesData,
+  nextOptIn: boolean,
+  options?: {
+    readonly isMounted?: () => boolean;
+    readonly fetchImpl?: typeof fetch;
+  }
+): Promise<EmailPreferencesPatchResult | null> {
+  const fetchFn = options?.fetchImpl ?? fetch;
+  const isMounted = () => (options?.isMounted ? options.isMounted() : true);
+
+  try {
+    const response = await fetchFn(PREFERENCES_API_PATH, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ marketingOptIn: nextOptIn }),
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'error',
+    });
+
+    if (!isMounted()) {
+      cancelUnreadResponseBody(response);
+      return null;
+    }
+
+    if (response.status === 401) {
+      cancelUnreadResponseBody(response);
+      return { view: { kind: 'signed_out' } };
+    }
+
+    if (response.status === 429) {
+      cancelUnreadResponseBody(response);
+      return { feedback: { tone: 'warning', key: 'saveRateLimited' } };
+    }
+
+    if (response.status === 204) {
+      cancelUnreadResponseBody(response);
+      return { feedback: { tone: 'error', key: 'saveGenericError' } };
+    }
+
+    const payload = await readJsonSafely(response);
+    if (!isMounted()) return null;
+
+    if (response.status === 503 && isSchemaNotReadyErrorPayload(payload)) {
+      return {
+        view: {
+          kind: 'ready',
+          data: { ...currentData, schemaReady: false },
+        },
+        feedback: { tone: 'warning', key: 'saveRolloutUnavailable' },
+      };
+    }
+
+    if (!response.ok || !isValidEmailPreferencesPatchEnvelope(payload)) {
+      return { feedback: { tone: 'error', key: 'saveGenericError' } };
+    }
+
+    const updated = mergeEmailPreferencesPatchPayload(
+      currentData,
+      payload,
+      nextOptIn
+    );
+    return {
+      view: { kind: 'ready', data: updated },
+      feedback: {
+        tone: 'success',
+        key:
+          (updated.marketingOptIn ?? nextOptIn)
+            ? 'saveSuccessOn'
+            : 'saveSuccessOff',
+      },
+    };
+  } catch {
+    if (!isMounted()) return null;
+    return { feedback: { tone: 'error', key: 'saveGenericError' } };
+  }
+}
+
 function DosIdSeparationCallout({
   title,
   body,
@@ -395,45 +594,14 @@ export function EmailPreferencesCard({
       setFeedback(null);
     }
 
-    try {
-      const response = await fetch(PREFERENCES_API_PATH, {
-        method: 'GET',
-        credentials: 'same-origin',
-        redirect: 'error',
-        signal: controller.signal,
-      });
-
-      if (!mountedRef.current || controller.signal.aborted) {
-        cancelUnreadResponseBody(response);
-        return;
-      }
-
-      if (response.status === 401) {
-        cancelUnreadResponseBody(response);
-        setView({ kind: 'signed_out' });
-        return;
-      }
-
-      if (!response.ok) {
-        cancelUnreadResponseBody(response);
-        setView({ kind: 'error' });
-        return;
-      }
-
-      const payload = await readJsonSafely(response);
-      if (!mountedRef.current || controller.signal.aborted) return;
-
-      const parsed = parseEmailPreferencesPayload(payload);
-      if (!parsed) {
-        setView({ kind: 'error' });
-        return;
-      }
-
-      setView({ kind: 'ready', data: parsed });
-    } catch {
-      if (!mountedRef.current || controller.signal.aborted) return;
-      setView({ kind: 'error' });
+    const result = await executeEmailPreferencesGet({
+      signal: controller.signal,
+      isAborted: () => !mountedRef.current || controller.signal.aborted,
+    });
+    if (!result || !mountedRef.current || controller.signal.aborted) {
+      return;
     }
+    setView(result.view);
   }, []);
 
   useEffect(() => {
@@ -455,64 +623,22 @@ export function EmailPreferencesCard({
     setFeedback(null);
 
     try {
-      const response = await fetch(PREFERENCES_API_PATH, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ marketingOptIn: nextOptIn }),
-        credentials: 'same-origin',
-        redirect: 'error',
-      });
-
-      if (!mountedRef.current) {
-        cancelUnreadResponseBody(response);
-        return;
-      }
-
-      if (response.status === 401) {
-        cancelUnreadResponseBody(response);
-        setView({ kind: 'signed_out' });
-        return;
-      }
-
-      if (response.status === 429) {
-        cancelUnreadResponseBody(response);
-        setFeedback({ tone: 'warning', key: 'saveRateLimited' });
-        return;
-      }
-
-      const payload = await readJsonSafely(response);
-      if (!mountedRef.current) return;
-
-      if (response.status === 503 && isSchemaNotReadyErrorPayload(payload)) {
-        setView({
-          kind: 'ready',
-          data: { ...currentData, schemaReady: false },
-        });
-        setFeedback({ tone: 'warning', key: 'saveRolloutUnavailable' });
-        return;
-      }
-
-      if (!response.ok) {
-        setFeedback({ tone: 'error', key: 'saveGenericError' });
-        return;
-      }
-
-      const updated = mergeEmailPreferencesPatchPayload(
+      const result = await executeEmailPreferencesPatch(
         currentData,
-        payload,
-        nextOptIn
+        nextOptIn,
+        {
+          isMounted: () => mountedRef.current,
+        }
       );
-      setView({ kind: 'ready', data: updated });
-      setFeedback({
-        tone: 'success',
-        key:
-          (updated.marketingOptIn ?? nextOptIn)
-            ? 'saveSuccessOn'
-            : 'saveSuccessOff',
-      });
-    } catch {
-      if (!mountedRef.current) return;
-      setFeedback({ tone: 'error', key: 'saveGenericError' });
+      if (!result || !mountedRef.current) {
+        return;
+      }
+      if (result.view) {
+        setView(result.view);
+      }
+      if (result.feedback) {
+        setFeedback(result.feedback);
+      }
     } finally {
       if (mountedRef.current) {
         setSaving(false);
