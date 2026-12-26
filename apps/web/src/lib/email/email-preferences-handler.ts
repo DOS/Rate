@@ -35,7 +35,7 @@ import {
   signEmailUnsubscribeWebhook,
 } from './email-unsubscribe-token';
 import type { OnboardingEmailLocale } from './onboarding-template';
-import { isPlainRecord } from '../client-guards';
+import { isPlainRecord, safeIsArray } from '../client-guards';
 
 const log = createLogger('api.email.preferences');
 
@@ -400,20 +400,79 @@ function normalizeDbErrorCode(error: unknown): string {
     .slice(0, 64);
 }
 
-function readResponseHttpStatus(value: unknown): number | undefined {
-  if (!value || typeof value !== 'object') return undefined;
+type OwnPropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+type ParsedPostgrestStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false };
+
+function readOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+): OwnPropRead {
+  if (UNSAFE_KEYS.has(key)) {
+    return { ok: false };
+  }
   try {
-    const raw = Object.hasOwn(value, 'status')
-      ? (value as Record<string, unknown>).status
-      : undefined;
-    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+    const present = Object.hasOwn(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
   } catch {
-    return undefined;
+    return { ok: false };
   }
 }
 
-function isHttp5xxStatus(status: number | undefined): status is number {
-  return status !== undefined && status >= 500;
+function parsePostgrestHttpStatus(raw: unknown): ParsedPostgrestStatus {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return { ok: false };
+  }
+  if (Object.is(raw, -0)) {
+    return { ok: false };
+  }
+  if (raw === 0) {
+    return { ok: true, status: 0 };
+  }
+  if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    return { ok: false };
+  }
+  return { ok: true, status: raw };
+}
+
+function readErrorHttpStatus(value: unknown): ParsedPostgrestStatus {
+  if (!value || typeof value !== 'object') {
+    return { ok: true, status: undefined };
+  }
+  try {
+    if (!Object.hasOwn(value, 'status')) {
+      return { ok: true, status: undefined };
+    }
+    return parsePostgrestHttpStatus((value as Record<string, unknown>).status);
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isValidPostgrest2xxStatus(status: number | undefined): boolean {
+  if (status === undefined) {
+    return true;
+  }
+  return status >= 200 && status < 300 && status !== 204;
+}
+
+function isExplicitNon2xxStatus(status: number | undefined): status is number {
+  return status !== undefined && !isValidPostgrest2xxStatus(status);
+}
+
+function isMissingSchemaAllowedStatus(status: number | undefined): boolean {
+  return status === undefined || status === 400 || status === 404;
 }
 
 function isMissingSchemaError(
@@ -421,13 +480,22 @@ function isMissingSchemaError(
   error?: unknown,
   responseStatus?: number
 ): boolean {
-  if (
-    isHttp5xxStatus(readResponseHttpStatus(error)) ||
-    isHttp5xxStatus(responseStatus)
-  ) {
+  if (!isMissingSchemaAllowedStatus(responseStatus)) {
+    return false;
+  }
+  const errStatus = readErrorHttpStatus(error);
+  if (!errStatus.ok || !isMissingSchemaAllowedStatus(errStatus.status)) {
     return false;
   }
   return Boolean(code) && MISSING_SCHEMA_ERROR_CODES.has(code);
+}
+
+function isForbiddenAllowedStatus(status: number | undefined): boolean {
+  return status === undefined || status === 403;
+}
+
+function isMalformedNonObjectError(error: unknown): boolean {
+  return typeof error !== 'object' || error === null || safeIsArray(error);
 }
 
 function normalizeTimestamp(value: unknown): string | null {
@@ -901,14 +969,34 @@ async function parsePatchPreferencesBody(
   return { ok: true, marketingOptIn };
 }
 
-function parsePreferencesRow(data: unknown): EmailPreferencesState {
-  if (!isPlainRecord(data)) {
+function parsePreferencesRow(data: unknown): EmailPreferencesState | null {
+  if (data === null) {
     return { ...DEFAULT_EMAIL_PREFERENCES };
   }
-  const marketingUnsubscribedAt = normalizeTimestamp(
-    readOwnProperty(data, 'marketing_unsubscribed_at')
-  );
-  const updatedAt = normalizeTimestamp(readOwnProperty(data, 'updated_at'));
+  if (!isPlainRecord(data)) {
+    return null;
+  }
+  const unsubProp = readOwnEnvelopeProp(data, 'marketing_unsubscribed_at');
+  const updatedProp = readOwnEnvelopeProp(data, 'updated_at');
+  if (!unsubProp.ok || !updatedProp.ok || !unsubProp.present) {
+    return null;
+  }
+  let marketingUnsubscribedAt: string | null = null;
+  if (unsubProp.value !== null) {
+    const normalizedUnsub = normalizeTimestamp(unsubProp.value);
+    if (normalizedUnsub === null) {
+      return null;
+    }
+    marketingUnsubscribedAt = normalizedUnsub;
+  }
+  let updatedAt: string | null = null;
+  if (updatedProp.present && updatedProp.value !== null) {
+    const normalizedUpdated = normalizeTimestamp(updatedProp.value);
+    if (normalizedUpdated === null) {
+      return null;
+    }
+    updatedAt = normalizedUpdated;
+  }
   return {
     marketingOptIn: marketingUnsubscribedAt === null,
     marketingUnsubscribedAt,
@@ -920,7 +1008,14 @@ function parseOnboardingEmailRow(data: unknown): OnboardingEmailSummary | null {
   if (!isPlainRecord(data)) {
     return null;
   }
-  const rawStatus = readOwnProperty(data, 'status');
+  const statusProp = readOwnEnvelopeProp(data, 'status');
+  const localeProp = readOwnEnvelopeProp(data, 'locale');
+  const sentAtProp = readOwnEnvelopeProp(data, 'sent_at');
+  const updatedAtProp = readOwnEnvelopeProp(data, 'updated_at');
+  if (!statusProp.ok || !localeProp.ok || !sentAtProp.ok || !updatedAtProp.ok) {
+    return null;
+  }
+  const rawStatus = statusProp.value;
   if (
     typeof rawStatus !== 'string' ||
     HAS_LONE_SURROGATE_RE.test(rawStatus) ||
@@ -930,7 +1025,7 @@ function parseOnboardingEmailRow(data: unknown): OnboardingEmailSummary | null {
   }
   const status = rawStatus.trim() as OnboardingEmailSummaryStatus;
 
-  const rawLocale = readOwnProperty(data, 'locale');
+  const rawLocale = localeProp.value;
   const trimmedLocale =
     typeof rawLocale === 'string' && !HAS_LONE_SURROGATE_RE.test(rawLocale)
       ? rawLocale.trim().toLowerCase()
@@ -941,8 +1036,8 @@ function parseOnboardingEmailRow(data: unknown): OnboardingEmailSummary | null {
     ? (trimmedLocale as OnboardingEmailLocale)
     : 'vi';
 
-  const sentAt = normalizeTimestamp(readOwnProperty(data, 'sent_at'));
-  const updatedAt = normalizeTimestamp(readOwnProperty(data, 'updated_at'));
+  const sentAt = normalizeTimestamp(sentAtProp.value);
+  const updatedAt = normalizeTimestamp(updatedAtProp.value);
 
   return {
     status,
@@ -954,31 +1049,64 @@ function parseOnboardingEmailRow(data: unknown): OnboardingEmailSummary | null {
 
 function parseSetPreferencesRpcRow(
   data: unknown,
-  requestedOptIn: boolean,
   fallbackNowIso: string
-): EmailPreferencesState {
+): EmailPreferencesState | null {
   let row: unknown = data;
-  if (Array.isArray(data)) {
-    row = data.length > 0 ? data[0] : null;
+  if (safeIsArray(data)) {
+    let len: number;
+    try {
+      len = data.length;
+    } catch {
+      return null;
+    }
+    if (len !== 1) {
+      return null;
+    }
+    try {
+      if (!Object.hasOwn(data, '0')) {
+        return null;
+      }
+      row = data[0];
+    } catch {
+      return null;
+    }
   }
   if (!isPlainRecord(row)) {
-    return {
-      marketingOptIn: requestedOptIn,
-      marketingUnsubscribedAt: requestedOptIn ? null : fallbackNowIso,
-      updatedAt: fallbackNowIso,
-    };
+    return null;
   }
-  const rawOptIn = readOwnProperty(row, 'marketing_opt_in');
-  const marketingOptIn =
-    typeof rawOptIn === 'boolean' ? rawOptIn : requestedOptIn;
-  const rawUnsubAt = normalizeTimestamp(
-    readOwnProperty(row, 'marketing_unsubscribed_at')
-  );
+  const optInProp = readOwnEnvelopeProp(row, 'marketing_opt_in');
+  const unsubProp = readOwnEnvelopeProp(row, 'marketing_unsubscribed_at');
+  const updatedProp = readOwnEnvelopeProp(row, 'updated_at');
+  if (
+    !optInProp.ok ||
+    !unsubProp.ok ||
+    !updatedProp.ok ||
+    !optInProp.present ||
+    typeof optInProp.value !== 'boolean'
+  ) {
+    return null;
+  }
+  const marketingOptIn = optInProp.value;
+  let rawUnsubAt: string | null = null;
+  if (unsubProp.present && unsubProp.value !== null) {
+    const normalizedUnsub = normalizeTimestamp(unsubProp.value);
+    if (normalizedUnsub === null) {
+      return null;
+    }
+    rawUnsubAt = normalizedUnsub;
+  }
+  let rawUpdatedAt: string | null = null;
+  if (updatedProp.present && updatedProp.value !== null) {
+    const normalizedUpdated = normalizeTimestamp(updatedProp.value);
+    if (normalizedUpdated === null) {
+      return null;
+    }
+    rawUpdatedAt = normalizedUpdated;
+  }
   const marketingUnsubscribedAt = marketingOptIn
     ? null
     : (rawUnsubAt ?? fallbackNowIso);
-  const updatedAt =
-    normalizeTimestamp(readOwnProperty(row, 'updated_at')) ?? fallbackNowIso;
+  const updatedAt = rawUpdatedAt ?? fallbackNowIso;
 
   return {
     marketingOptIn,
@@ -1008,43 +1136,89 @@ async function queryUserEmailPreferences(
         httpStatus: 503,
       };
     }
-    const resStatus = readResponseHttpStatus(res);
-    const resError = readOwnProperty(res, 'error');
-    if (resError) {
+    const statusProp = readOwnEnvelopeProp(res, 'status');
+    const errorProp = readOwnEnvelopeProp(res, 'error');
+    const dataProp = readOwnEnvelopeProp(res, 'data');
+    if (
+      !statusProp.ok ||
+      !errorProp.ok ||
+      !dataProp.ok ||
+      (!dataProp.present && !errorProp.present)
+    ) {
+      return {
+        kind: 'error',
+        code: 'PREFERENCES_MALFORMED_RESPONSE',
+        httpStatus: 503,
+      };
+    }
+    const parsedStatus = parsePostgrestHttpStatus(
+      statusProp.present ? statusProp.value : undefined
+    );
+    if (!parsedStatus.ok) {
+      return {
+        kind: 'error',
+        code: 'PREFERENCES_INVALID_STATUS',
+        httpStatus: 503,
+      };
+    }
+    const resStatus = parsedStatus.status;
+    const resError = errorProp.present ? errorProp.value : null;
+    const hasError = resError !== null && resError !== undefined;
+    if (hasError) {
       const code = normalizeDbErrorCode(resError);
       if (isMissingSchemaError(code, resError, resStatus)) {
         return { kind: 'missing_schema', code };
       }
-      const is5xx =
-        isHttp5xxStatus(resStatus) ||
-        isHttp5xxStatus(readResponseHttpStatus(resError));
+      const errStatus = readErrorHttpStatus(resError);
+      const isOutage =
+        isExplicitNon2xxStatus(resStatus) ||
+        !errStatus.ok ||
+        isExplicitNon2xxStatus(errStatus.status) ||
+        isMalformedNonObjectError(resError);
       return {
         kind: 'error',
-        code: code || (is5xx ? 'UPSTREAM_5XX' : 'PREFERENCES_QUERY_ERROR'),
-        httpStatus: is5xx ? 503 : 500,
+        code:
+          code || (isOutage ? 'UPSTREAM_OUTAGE' : 'PREFERENCES_QUERY_ERROR'),
+        httpStatus: isOutage ? 503 : 500,
       };
     }
-    if (isHttp5xxStatus(resStatus)) {
+    if (isExplicitNon2xxStatus(resStatus)) {
       return {
         kind: 'error',
-        code: `HTTP_${Math.trunc(resStatus)}`,
+        code: `HTTP_${resStatus}`,
+        httpStatus: 503,
+      };
+    }
+    if (!dataProp.present) {
+      return {
+        kind: 'error',
+        code: 'PREFERENCES_MALFORMED_DATA',
+        httpStatus: 503,
+      };
+    }
+    const preferences = parsePreferencesRow(dataProp.value);
+    if (!preferences) {
+      return {
+        kind: 'error',
+        code: 'PREFERENCES_MALFORMED_DATA',
         httpStatus: 503,
       };
     }
     return {
       kind: 'ok',
-      preferences: parsePreferencesRow(readOwnProperty(res, 'data')),
+      preferences,
     };
   } catch (err: unknown) {
     const code = normalizeDbErrorCode(err);
     if (isMissingSchemaError(code, err)) {
       return { kind: 'missing_schema', code };
     }
-    const is5xx = isHttp5xxStatus(readResponseHttpStatus(err));
+    const errStatus = readErrorHttpStatus(err);
+    const isOutage = !errStatus.ok || isExplicitNon2xxStatus(errStatus.status);
     return {
       kind: 'error',
       code: code || 'PREFERENCES_QUERY_THREW',
-      httpStatus: is5xx ? 503 : 500,
+      httpStatus: isOutage ? 503 : 500,
     };
   }
 }
@@ -1066,21 +1240,49 @@ async function queryOnboardingEmailSummary(
     if (!isPlainRecord(res)) {
       return { kind: 'error', code: 'ONBOARDING_MALFORMED_RESPONSE' };
     }
-    const resStatus = readResponseHttpStatus(res);
-    const resError = readOwnProperty(res, 'error');
-    if (resError) {
+    const statusProp = readOwnEnvelopeProp(res, 'status');
+    const errorProp = readOwnEnvelopeProp(res, 'error');
+    const dataProp = readOwnEnvelopeProp(res, 'data');
+    if (
+      !statusProp.ok ||
+      !errorProp.ok ||
+      !dataProp.ok ||
+      (!dataProp.present && !errorProp.present)
+    ) {
+      return { kind: 'error', code: 'ONBOARDING_MALFORMED_RESPONSE' };
+    }
+    const parsedStatus = parsePostgrestHttpStatus(
+      statusProp.present ? statusProp.value : undefined
+    );
+    if (!parsedStatus.ok) {
+      return { kind: 'error', code: 'ONBOARDING_INVALID_STATUS' };
+    }
+    const resStatus = parsedStatus.status;
+    const resError = errorProp.present ? errorProp.value : null;
+    const hasError = resError !== null && resError !== undefined;
+    if (hasError) {
       const code = normalizeDbErrorCode(resError);
       if (isMissingSchemaError(code, resError, resStatus)) {
         return { kind: 'missing_schema', code };
       }
       return { kind: 'error', code: code || 'ONBOARDING_QUERY_ERROR' };
     }
-    if (isHttp5xxStatus(resStatus)) {
-      return { kind: 'error', code: `HTTP_${Math.trunc(resStatus)}` };
+    if (isExplicitNon2xxStatus(resStatus)) {
+      return { kind: 'error', code: `HTTP_${resStatus}` };
+    }
+    if (!dataProp.present) {
+      return { kind: 'error', code: 'ONBOARDING_MALFORMED_DATA' };
+    }
+    if (dataProp.value === null) {
+      return { kind: 'ok', summary: null };
+    }
+    const summary = parseOnboardingEmailRow(dataProp.value);
+    if (!summary) {
+      return { kind: 'error', code: 'ONBOARDING_MALFORMED_DATA' };
     }
     return {
       kind: 'ok',
-      summary: parseOnboardingEmailRow(readOwnProperty(res, 'data')),
+      summary,
     };
   } catch (err: unknown) {
     const code = normalizeDbErrorCode(err);
@@ -1107,25 +1309,62 @@ async function queryActivePriceAlertsCount(
       });
       return 0;
     }
-    const resStatus = readResponseHttpStatus(res);
-    const resError = readOwnProperty(res, 'error');
-    if (resError || isHttp5xxStatus(resStatus)) {
+    const statusProp = readOwnEnvelopeProp(res, 'status');
+    const errorProp = readOwnEnvelopeProp(res, 'error');
+    const countProp = readOwnEnvelopeProp(res, 'count');
+    if (
+      !statusProp.ok ||
+      !errorProp.ok ||
+      !countProp.ok ||
+      (!countProp.present && !errorProp.present)
+    ) {
+      log.warn('Malformed active price alerts response for email preferences', {
+        code: 'PRICE_ALERTS_MALFORMED_RESPONSE',
+      });
+      return 0;
+    }
+    const parsedStatus = parsePostgrestHttpStatus(
+      statusProp.present ? statusProp.value : undefined
+    );
+    if (!parsedStatus.ok) {
+      log.warn('Invalid status for active price alerts count', {
+        code: 'PRICE_ALERTS_INVALID_STATUS',
+      });
+      return 0;
+    }
+    const resStatus = parsedStatus.status;
+    const resError = errorProp.present ? errorProp.value : null;
+    const hasError = resError !== null && resError !== undefined;
+    if (hasError || isExplicitNon2xxStatus(resStatus)) {
       const code = normalizeDbErrorCode(resError);
       log.warn('Failed to count active price alerts for email preferences', {
         code:
           code ||
-          (isHttp5xxStatus(resStatus)
-            ? `HTTP_${Math.trunc(resStatus)}`
+          (isExplicitNon2xxStatus(resStatus)
+            ? `HTTP_${resStatus}`
             : 'PRICE_ALERTS_COUNT_ERROR'),
       });
       return 0;
     }
-    const rawCount = readOwnProperty(res, 'count');
-    return typeof rawCount === 'number' &&
-      Number.isSafeInteger(rawCount) &&
-      rawCount >= 0
-      ? rawCount
-      : 0;
+    if (!countProp.present) {
+      log.warn('Missing count in active price alerts response', {
+        code: 'PRICE_ALERTS_MALFORMED_COUNT',
+      });
+      return 0;
+    }
+    const rawCount = countProp.value;
+    if (
+      typeof rawCount !== 'number' ||
+      Object.is(rawCount, -0) ||
+      !Number.isSafeInteger(rawCount) ||
+      rawCount < 0
+    ) {
+      log.warn('Malformed count in active price alerts response', {
+        code: 'PRICE_ALERTS_MALFORMED_COUNT',
+      });
+      return 0;
+    }
+    return rawCount;
   } catch (err: unknown) {
     const code = normalizeDbErrorCode(err);
     log.warn('Active price alerts count query threw', {
@@ -1552,11 +1791,12 @@ export async function handleEmailPreferencesPatch(
       }
       return schemaNotReadyResponse();
     }
-    const is5xx = isHttp5xxStatus(readResponseHttpStatus(err));
+    const errStatus = readErrorHttpStatus(err);
+    const isOutage = !errStatus.ok || isExplicitNon2xxStatus(errStatus.status);
     log.warn('set_email_preferences RPC threw', {
       code: code || 'RPC_THREW',
     });
-    return jsonPrivateNoStore(is5xx ? 503 : 500, {
+    return jsonPrivateNoStore(isOutage ? 503 : 500, {
       ok: false,
       code: 'PREFERENCES_UPDATE_FAILED',
       error: 'Failed to update email preferences.',
@@ -1574,9 +1814,43 @@ export async function handleEmailPreferencesPatch(
     });
   }
 
-  const rpcStatus = readResponseHttpStatus(rpcRes);
-  const rpcError = readOwnProperty(rpcRes, 'error');
-  if (rpcError) {
+  const rpcStatusProp = readOwnEnvelopeProp(rpcRes, 'status');
+  const rpcErrorProp = readOwnEnvelopeProp(rpcRes, 'error');
+  const rpcDataProp = readOwnEnvelopeProp(rpcRes, 'data');
+  if (
+    !rpcStatusProp.ok ||
+    !rpcErrorProp.ok ||
+    !rpcDataProp.ok ||
+    (!rpcDataProp.present && !rpcErrorProp.present)
+  ) {
+    log.warn('set_email_preferences RPC returned malformed response', {
+      code: 'RPC_MALFORMED_RESPONSE',
+    });
+    return jsonPrivateNoStore(503, {
+      ok: false,
+      code: 'PREFERENCES_UPDATE_FAILED',
+      error: 'Failed to update email preferences.',
+    });
+  }
+
+  const parsedRpcStatus = parsePostgrestHttpStatus(
+    rpcStatusProp.present ? rpcStatusProp.value : undefined
+  );
+  if (!parsedRpcStatus.ok) {
+    log.warn('set_email_preferences RPC returned invalid status', {
+      code: 'RPC_INVALID_STATUS',
+    });
+    return jsonPrivateNoStore(503, {
+      ok: false,
+      code: 'PREFERENCES_UPDATE_FAILED',
+      error: 'Failed to update email preferences.',
+    });
+  }
+
+  const rpcStatus = parsedRpcStatus.status;
+  const rpcError = rpcErrorProp.present ? rpcErrorProp.value : null;
+  const hasRpcError = rpcError !== null && rpcError !== undefined;
+  if (hasRpcError) {
     const code = normalizeDbErrorCode(rpcError);
     if (isMissingSchemaError(code, rpcError, rpcStatus)) {
       log.warn('set_email_preferences RPC unavailable', { code });
@@ -1585,10 +1859,13 @@ export async function handleEmailPreferencesPatch(
       }
       return schemaNotReadyResponse();
     }
-    const is5xx =
-      isHttp5xxStatus(rpcStatus) ||
-      isHttp5xxStatus(readResponseHttpStatus(rpcError));
-    if (!is5xx && code === '42501') {
+    const errStatus = readErrorHttpStatus(rpcError);
+    if (
+      code === '42501' &&
+      isForbiddenAllowedStatus(rpcStatus) &&
+      errStatus.ok &&
+      isForbiddenAllowedStatus(errStatus.status)
+    ) {
       log.warn('set_email_preferences RPC permission denied', { code });
       return jsonPrivateNoStore(403, {
         ok: false,
@@ -1596,20 +1873,36 @@ export async function handleEmailPreferencesPatch(
         error: 'Not authorized to update email preferences.',
       });
     }
+    const isOutage =
+      isExplicitNon2xxStatus(rpcStatus) ||
+      !errStatus.ok ||
+      isExplicitNon2xxStatus(errStatus.status) ||
+      isMalformedNonObjectError(rpcError);
     log.warn('set_email_preferences RPC returned error', {
       code: code || 'RPC_ERROR',
       ...(rpcStatus !== undefined ? { status: rpcStatus } : {}),
     });
-    return jsonPrivateNoStore(is5xx ? 503 : 500, {
+    return jsonPrivateNoStore(isOutage ? 503 : 500, {
       ok: false,
       code: 'PREFERENCES_UPDATE_FAILED',
       error: 'Failed to update email preferences.',
     });
   }
 
-  if (isHttp5xxStatus(rpcStatus)) {
-    log.warn('set_email_preferences RPC returned error-less 5xx', {
+  if (isExplicitNon2xxStatus(rpcStatus)) {
+    log.warn('set_email_preferences RPC returned error-less non-2xx status', {
       status: rpcStatus,
+    });
+    return jsonPrivateNoStore(503, {
+      ok: false,
+      code: 'PREFERENCES_UPDATE_FAILED',
+      error: 'Failed to update email preferences.',
+    });
+  }
+
+  if (!rpcDataProp.present) {
+    log.warn('set_email_preferences RPC omitted data property', {
+      code: 'RPC_MALFORMED_DATA',
     });
     return jsonPrivateNoStore(503, {
       ok: false,
@@ -1622,10 +1915,19 @@ export async function handleEmailPreferencesPatch(
     ? deps.nowIso()
     : new Date().toISOString();
   const preferences = parseSetPreferencesRpcRow(
-    readOwnProperty(rpcRes, 'data'),
-    marketingOptIn,
+    rpcDataProp.value,
     fallbackNowIso
   );
+  if (!preferences) {
+    log.warn('set_email_preferences RPC returned empty or malformed data', {
+      code: 'RPC_MALFORMED_DATA',
+    });
+    return jsonPrivateNoStore(503, {
+      ok: false,
+      code: 'PREFERENCES_UPDATE_FAILED',
+      error: 'Failed to update email preferences.',
+    });
+  }
 
   return jsonPrivateNoStore(200, {
     ok: true,
