@@ -14,6 +14,7 @@ import {
   isPlainRecord,
   normalizeZero,
   safeIsArray,
+  safeIsError,
   sanitizeLoneSurrogates,
   setOwnProperty,
 } from './client-guards';
@@ -42,6 +43,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const STRICT_HTTP_STATUS_STRING_RE = /^[1-5]\d{2}$/;
 const MISSING_BANK_RPC_OR_SCHEMA_CODES: ReadonlySet<string> = new Set([
   '42883',
   '42P01',
@@ -227,6 +229,104 @@ function emptyNullProtoRecord(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
 
+function isWriteOnlyDescriptor(desc: PropertyDescriptor): boolean {
+  const hasOwnGet = Object.hasOwn(desc, 'get') && desc.get !== undefined;
+  const hasOwnSet = Object.hasOwn(desc, 'set') && desc.set !== undefined;
+  return hasOwnSet && !hasOwnGet;
+}
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    const ownKeys = Reflect.ownKeys(value);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      if (ownKeys[i] === '__proto__') {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeErrorObject(value: unknown): value is Error {
+  if (!safeIsError(value)) return false;
+  try {
+    const ownKeys = Reflect.ownKeys(value);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      if (ownKeys[i] === '__proto__') {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidDenseArray(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) return false;
+  let len: number;
+  try {
+    const rawLen = value.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return false;
+    }
+    len = rawLen;
+  } catch {
+    return false;
+  }
+  let ownKeys: Array<string | symbol>;
+  try {
+    ownKeys = Reflect.ownKeys(value);
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    if (ownKeys[i] === '__proto__') {
+      return false;
+    }
+  }
+  let enumerableKeys: string[];
+  try {
+    enumerableKeys = Object.keys(value);
+  } catch {
+    return false;
+  }
+  // Reject sparse arrays and non-enumerable index slots before touching indices
+  // so huge sparse arrays fail in O(present keys) without probing holes.
+  if (enumerableKeys.length < len) {
+    return false;
+  }
+  let indexCount = 0;
+  for (let i = 0; i < enumerableKeys.length; i += 1) {
+    if (isArrayIndexKey(enumerableKeys[i]!, len)) {
+      indexCount += 1;
+    }
+  }
+  if (indexCount !== len) {
+    return false;
+  }
+  for (let i = 0; i < len; i += 1) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(value, i);
+      if (desc === undefined || isWriteOnlyDescriptor(desc)) {
+        return false;
+      }
+      // Access slot to surface throwing element getters.
+      void value[i];
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function safeReadOwnEnvelopeProp(
   record: Record<string, unknown>,
   key: string
@@ -237,12 +337,62 @@ function safeReadOwnEnvelopeProp(
     return { ok: false };
   }
   try {
-    const present = Object.hasOwn(record, key);
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    if (isWriteOnlyDescriptor(desc)) {
+      return { ok: false };
+    }
     return {
       ok: true,
-      present,
-      value: present ? record[key] : undefined,
+      present: true,
+      value: record[key],
     };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadErrorProp(
+  error: unknown,
+  key: 'status' | 'code' | 'message'
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isPlainRecord(error)) {
+    return safeReadOwnEnvelopeProp(error, key);
+  }
+  if (!safeIsError(error)) {
+    return { ok: true, present: false, value: undefined };
+  }
+  try {
+    let cur: object | null = error;
+    let depth = 0;
+    while (
+      cur &&
+      cur !== Error.prototype &&
+      cur !== Object.prototype &&
+      depth < 16
+    ) {
+      const desc = Object.getOwnPropertyDescriptor(cur, key);
+      if (desc !== undefined) {
+        if (isWriteOnlyDescriptor(desc)) {
+          return { ok: false };
+        }
+        return {
+          ok: true,
+          present: true,
+          value: (error as unknown as Record<string, unknown>)[key],
+        };
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+    if (cur && cur !== Error.prototype && cur !== Object.prototype) {
+      return { ok: false };
+    }
+    return { ok: true, present: false, value: undefined };
   } catch {
     return { ok: false };
   }
@@ -256,30 +406,65 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: undefined };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length !== 3 ||
+      CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw) ||
+      !STRICT_HTTP_STATUS_STRING_RE.test(raw)
+    ) {
+      return { ok: false, status: undefined };
     }
-    return { ok: false, status: undefined };
+    return { ok: true, status: Number(raw) };
   }
   return { ok: false, status: undefined };
 }
 
-function coerceStatusCode(raw: unknown): number {
-  const parsed = parseEnvelopeHttpStatus(raw);
-  if (parsed.ok && parsed.status !== undefined) {
-    return parsed.status;
+function isAcceptedSuccessHttpStatus(status: number | undefined): boolean {
+  return status === undefined || status === 200 || status === 206;
+}
+
+function isActionableErrorHttpStatus(
+  status: number | undefined,
+  allow403 = false
+): boolean {
+  if (status === undefined) return true;
+  if (status < 400 || status >= 500) return false;
+  if (status === 401 || status === 408 || status === 429) return false;
+  if (status === 403 && !allow403) return false;
+  return true;
+}
+
+async function runDbQuery(
+  query: PromiseLike<unknown>,
+  errorSubject: string
+): Promise<unknown> {
+  try {
+    return await query;
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    const message = safeErrorMessage(err);
+    log.error('database query threw unexpectedly', {
+      subject: errorSubject,
+      ...(message.length > 0 ? { message } : {}),
+    });
+    throw new RateDataUnavailableError(
+      errorSubject,
+      message.length > 0 ? { message } : { message: 'Database query failed' }
+    );
   }
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 }
 
 function readDbResponse(
@@ -291,7 +476,7 @@ function readDbResponse(
   status: number | undefined;
   hasError: boolean;
 } {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     log.error('malformed database response envelope', {
       subject: errorSubject,
     });
@@ -323,7 +508,10 @@ function readDbResponse(
   const rawStatus = statusProp.present ? statusProp.value : undefined;
   const hasExplicitError = rawError !== null && rawError !== undefined;
 
-  if (rawStatus === 0 && hasExplicitError) {
+  if (
+    (Object.is(rawStatus, 0) || Object.is(rawStatus, -0)) &&
+    hasExplicitError
+  ) {
     const { code, message } = readErrorDetails(rawError);
     log.error('database transport error response', {
       subject: errorSubject,
@@ -333,7 +521,7 @@ function readDbResponse(
     });
     throw new RateDataUnavailableError(
       errorSubject,
-      message !== undefined
+      message !== undefined && message.length > 0
         ? { message }
         : { message: 'Invalid database response HTTP status' }
     );
@@ -350,34 +538,117 @@ function readDbResponse(
   }
 
   const status = parsedStatus.status;
-  if (status !== undefined && status >= 500) {
-    const { code, message } = hasExplicitError
-      ? readErrorDetails(rawError)
-      : { code: undefined, message: undefined };
-    log.error('database upstream 5xx response', {
-      subject: errorSubject,
-      code,
+
+  if (hasExplicitError) {
+    if (!isActionableErrorHttpStatus(status, true)) {
+      const { code, message } = readErrorDetails(rawError);
+      log.error('database upstream non-actionable error response', {
+        subject: errorSubject,
+        code,
+        status,
+        message,
+      });
+      throw new RateDataUnavailableError(errorSubject, {
+        message:
+          message !== undefined && message.length > 0
+            ? message
+            : `HTTP ${status}`,
+      });
+    }
+
+    if (
+      (isPlainRecord(rawError) && !isSafePlainRecord(rawError)) ||
+      (safeIsError(rawError) && !isSafeErrorObject(rawError))
+    ) {
+      log.error('unsafe database error payload', {
+        subject: errorSubject,
+        ...(status !== undefined ? { status } : {}),
+      });
+      throw new RateDataUnavailableError(errorSubject, {
+        message: 'Malformed database error payload',
+      });
+    }
+
+    const errorStatusProp = safeReadErrorProp(rawError, 'status');
+    const errorCodeProp = safeReadErrorProp(rawError, 'code');
+    const errorMessageProp = safeReadErrorProp(rawError, 'message');
+    if (!errorStatusProp.ok || !errorCodeProp.ok || !errorMessageProp.ok) {
+      const { code, message } = readErrorDetails(rawError);
+      log.error('unreadable database error payload', {
+        subject: errorSubject,
+        code,
+        ...(status !== undefined ? { status } : {}),
+        message,
+      });
+      throw new RateDataUnavailableError(
+        errorSubject,
+        message !== undefined && message.length > 0
+          ? { message }
+          : { message: 'Unreadable database error payload' }
+      );
+    }
+
+    if (errorStatusProp.present) {
+      const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+      if (
+        !parsedErrorStatus.ok ||
+        !isActionableErrorHttpStatus(parsedErrorStatus.status, true)
+      ) {
+        const { code, message } = readErrorDetails(rawError);
+        const failStatus = parsedErrorStatus.status;
+        log.error(
+          'database error carries non-actionable or invalid HTTP status',
+          {
+            subject: errorSubject,
+            code,
+            ...(failStatus !== undefined ? { status: failStatus } : {}),
+            message,
+          }
+        );
+        throw new RateDataUnavailableError(errorSubject, {
+          message:
+            message !== undefined && message.length > 0
+              ? message
+              : failStatus !== undefined
+                ? `HTTP ${failStatus}`
+                : 'Invalid database error HTTP status',
+        });
+      }
+    }
+
+    if (
+      errorCodeProp.present &&
+      typeof errorCodeProp.value === 'string' &&
+      (CONTROL_CHAR_RE.test(errorCodeProp.value) ||
+        HAS_LONE_SURROGATE_RE.test(errorCodeProp.value))
+    ) {
+      const { message } = readErrorDetails(rawError);
+      log.error('invalid database error code', {
+        subject: errorSubject,
+        ...(status !== undefined ? { status } : {}),
+        message,
+      });
+      throw new RateDataUnavailableError(
+        errorSubject,
+        message !== undefined && message.length > 0
+          ? { message }
+          : { message: 'Invalid database error code' }
+      );
+    }
+
+    return {
+      data: dataProp.present ? dataProp.value : undefined,
+      error: rawError,
       status,
-      message,
-    });
-    throw new RateDataUnavailableError(errorSubject, {
-      message: message ?? `HTTP ${status}`,
-    });
+      hasError: true,
+    };
   }
 
-  // postgrest-js converts an empty-body HTTP 404 into { data: null, error: null, status: 204 }.
-  if (status === 204) {
-    log.error('database upstream 204 empty response', {
-      subject: errorSubject,
-      status,
-    });
-    throw new RateDataUnavailableError(errorSubject, {
-      message: 'HTTP 204',
-    });
-  }
-
-  if (!hasExplicitError && status !== undefined && status >= 400) {
-    log.error('database upstream error-less 4xx response', {
+  // Only accept HTTP 200, 206, or omitted status on success; reject 1xx,
+  // 201-205, 207-299, 3xx, error-less 4xx (including 429), and 5xx so proxy
+  // anomalies never poison the 30m Data Cache.
+  if (!isAcceptedSuccessHttpStatus(status)) {
+    log.error('database upstream non-200/206 success response', {
       subject: errorSubject,
       status,
     });
@@ -386,7 +657,7 @@ function readDbResponse(
     });
   }
 
-  if (!hasExplicitError && !dataProp.present) {
+  if (!dataProp.present) {
     log.error('malformed database response envelope', {
       subject: errorSubject,
     });
@@ -395,10 +666,10 @@ function readDbResponse(
     });
   }
 
-  const rawData = dataProp.present ? dataProp.value : undefined;
+  const rawData = dataProp.value;
   // postgrest-js leaves data=null on an empty-body HTTP 200; reject null/undefined
   // payloads so empty-body gateway responses never poison the 30m Data Cache.
-  if (!hasExplicitError && (rawData === null || rawData === undefined)) {
+  if (rawData === null || rawData === undefined) {
     log.error('empty database response payload', {
       subject: errorSubject,
       ...(status !== undefined ? { status } : {}),
@@ -408,89 +679,76 @@ function readDbResponse(
     });
   }
 
+  if (!isValidDenseArray(rawData)) {
+    log.error('unexpected database response payload shape (expected array)', {
+      subject: errorSubject,
+      ...(status !== undefined ? { status } : {}),
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Unexpected database response payload shape',
+    });
+  }
+
   return {
     data: rawData,
-    error: hasExplicitError ? rawError : null,
+    error: null,
     status,
-    hasError: hasExplicitError,
+    hasError: false,
   };
 }
 
 function readErrorDetails(error: unknown): {
   code: unknown;
   message: string | undefined;
-  status: unknown;
+  status: number | undefined;
 } {
   if (isPlainRecord(error)) {
-    const rawMessage = ownProp(error, 'message');
+    const codeProp = safeReadOwnEnvelopeProp(error, 'code');
+    const messageProp = safeReadOwnEnvelopeProp(error, 'message');
+    const statusProp = safeReadOwnEnvelopeProp(error, 'status');
+    const cleanMessage =
+      messageProp.ok && typeof messageProp.value === 'string'
+        ? truncateUtf16Safe(
+            sanitizeLoneSurrogates(messageProp.value),
+            MAX_ERROR_MESSAGE_LEN
+          )
+        : '';
+    const parsedStatus =
+      statusProp.ok && statusProp.present
+        ? parseEnvelopeHttpStatus(statusProp.value)
+        : { ok: true, status: undefined };
     return {
-      code: ownProp(error, 'code'),
-      message:
-        typeof rawMessage === 'string'
-          ? sanitizeLoneSurrogates(rawMessage)
-          : undefined,
-      status: ownProp(error, 'status'),
+      code: codeProp.ok && codeProp.present ? codeProp.value : undefined,
+      message: cleanMessage.length > 0 ? cleanMessage : undefined,
+      status: parsedStatus.ok ? parsedStatus.status : undefined,
     };
   }
   if (typeof error === 'string') {
-    const clean = sanitizeLoneSurrogates(error);
+    const clean = truncateUtf16Safe(
+      sanitizeLoneSurrogates(error),
+      MAX_ERROR_MESSAGE_LEN
+    );
     return {
       code: undefined,
       message: clean.length > 0 ? clean : undefined,
       status: undefined,
     };
   }
-  let isErrorInstance = false;
-  try {
-    isErrorInstance = error instanceof Error;
-  } catch {
-    isErrorInstance = false;
-  }
-  if (isErrorInstance) {
-    const errObj = error as Error;
-    let code: unknown;
-    let status: unknown;
-    try {
-      code = Object.hasOwn(errObj, 'code')
-        ? (errObj as unknown as Record<string, unknown>).code
-        : undefined;
-    } catch {
-      code = undefined;
-    }
-    try {
-      status = Object.hasOwn(errObj, 'status')
-        ? (errObj as unknown as Record<string, unknown>).status
-        : undefined;
-    } catch {
-      status = undefined;
-    }
-    const msg = safeErrorMessage(errObj);
+  if (safeIsError(error)) {
+    const codeProp = safeReadErrorProp(error, 'code');
+    const statusProp = safeReadErrorProp(error, 'status');
+    const parsedStatus =
+      statusProp.ok && statusProp.present
+        ? parseEnvelopeHttpStatus(statusProp.value)
+        : { ok: true, status: undefined };
+    const msg = safeErrorMessage(error);
     return {
-      code,
+      code: codeProp.ok && codeProp.present ? codeProp.value : undefined,
       message: msg.length > 0 ? msg : undefined,
-      status,
+      status: parsedStatus.ok ? parsedStatus.status : undefined,
     };
   }
   return { code: undefined, message: undefined, status: undefined };
-}
-
-function isSafeErrorInstance(value: unknown): value is Error {
-  try {
-    return value instanceof Error;
-  } catch {
-    return false;
-  }
-}
-
-function resolveEffectiveStatus(
-  errorStatus: unknown,
-  responseStatus: unknown
-): number {
-  const errNum = coerceStatusCode(errorStatus);
-  const resNum = coerceStatusCode(responseStatus);
-  if (errNum >= 500) return errNum;
-  if (resNum >= 500) return resNum;
-  return errNum > 0 ? errNum : resNum;
 }
 
 function isMissingBankRpcOrSchemaError(
@@ -498,29 +756,84 @@ function isMissingBankRpcOrSchemaError(
   responseStatus?: unknown,
   options?: { readonly allowPermissionDenied?: boolean }
 ): boolean {
+  const isPlain = isSafePlainRecord(error);
+  const isErr = !isPlain && isSafeErrorObject(error);
+  // Bare string errors, non-plain objects, own __proto__, and revoked Proxies
+  // must always fail closed.
+  if (!isPlain && !isErr) {
+    return false;
+  }
+
+  const parsedResponseStatus = parseEnvelopeHttpStatus(responseStatus);
+  if (!parsedResponseStatus.ok) {
+    return false;
+  }
+
+  const statusProp = safeReadErrorProp(error, 'status');
+  const codeProp = safeReadErrorProp(error, 'code');
+  const messageProp = safeReadErrorProp(error, 'message');
+  if (!statusProp.ok || !codeProp.ok || !messageProp.ok) {
+    return false;
+  }
+
+  let parsedErrorStatus: number | undefined;
+  if (statusProp.present) {
+    const parsed = parseEnvelopeHttpStatus(statusProp.value);
+    if (!parsed.ok) {
+      return false;
+    }
+    parsedErrorStatus = parsed.status;
+  }
+
+  let normalizedCode = '';
   if (
-    !isPlainRecord(error) &&
-    !isSafeErrorInstance(error) &&
-    typeof error !== 'string'
+    codeProp.present &&
+    codeProp.value !== undefined &&
+    codeProp.value !== null
   ) {
-    return false;
+    if (typeof codeProp.value !== 'string') {
+      return false;
+    }
+    if (
+      CONTROL_CHAR_RE.test(codeProp.value) ||
+      HAS_LONE_SURROGATE_RE.test(codeProp.value)
+    ) {
+      return false;
+    }
+    normalizedCode = codeProp.value.trim().toUpperCase();
   }
-  const { code, message, status } = readErrorDetails(error);
-  const effectiveStatus = resolveEffectiveStatus(status, responseStatus);
-  if (effectiveStatus >= 500) {
-    return false;
-  }
-  const normalizedCode =
-    typeof code === 'string' ? code.trim().toUpperCase() : '';
+
   if (normalizedCode.length > 0) {
     if (options?.allowPermissionDenied && normalizedCode === '42501') {
-      return true;
+      return (
+        isActionableErrorHttpStatus(parsedResponseStatus.status, true) &&
+        isActionableErrorHttpStatus(parsedErrorStatus, true)
+      );
     }
-    return MISSING_BANK_RPC_OR_SCHEMA_CODES.has(normalizedCode);
+    if (!MISSING_BANK_RPC_OR_SCHEMA_CODES.has(normalizedCode)) {
+      return false;
+    }
+    return (
+      isActionableErrorHttpStatus(parsedResponseStatus.status, false) &&
+      isActionableErrorHttpStatus(parsedErrorStatus, false)
+    );
   }
-  if (typeof message === 'string' && MISSING_SCHEMA_MESSAGE_RE.test(message)) {
-    return true;
+
+  // Code-less missing-schema message fallback applies only to safe plain
+  // records with actionable non-auth/non-timeout/non-rate-limit statuses.
+  if (
+    isPlain &&
+    messageProp.present &&
+    typeof messageProp.value === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(messageProp.value) &&
+    MISSING_SCHEMA_MESSAGE_RE.test(messageProp.value)
+  ) {
+    return (
+      isActionableErrorHttpStatus(parsedResponseStatus.status, false) &&
+      isActionableErrorHttpStatus(parsedErrorStatus, false)
+    );
   }
+
   return false;
 }
 
@@ -533,7 +846,7 @@ function throwOrIgnoreMissingSchema(
   options?: { readonly allowPermissionDenied?: boolean }
 ): void {
   const { code, message, status } = readErrorDetails(error);
-  const effectiveStatus = resolveEffectiveStatus(status, responseStatus);
+  const effectiveStatus = status ?? responseStatus;
   if (isMissingBankRpcOrSchemaError(error, responseStatus, options)) {
     const normalizedCode =
       typeof code === 'string' ? code.trim().toUpperCase() : '';
@@ -541,7 +854,7 @@ function throwOrIgnoreMissingSchema(
       log.warn(`${logMessage} (permission denied 42501)`, {
         ...extraContext,
         code: normalizedCode,
-        ...(effectiveStatus > 0 ? { status: effectiveStatus } : {}),
+        ...(effectiveStatus !== undefined ? { status: effectiveStatus } : {}),
       });
     }
     return;
@@ -549,7 +862,7 @@ function throwOrIgnoreMissingSchema(
   log.error(logMessage, {
     ...extraContext,
     code,
-    ...(effectiveStatus > 0 ? { status: effectiveStatus } : {}),
+    ...(effectiveStatus !== undefined ? { status: effectiveStatus } : {}),
     message,
   });
   throw new RateDataUnavailableError(
@@ -647,7 +960,10 @@ export async function getBankTypeFacets(deps?: {
   readonly client?: BankDirectoryClient;
 }): Promise<BankTypeFacet[]> {
   const { data, error, status, hasError } = readDbResponse(
-    await resolveClient(deps).rpc('get_bank_type_facets', {}),
+    await runDbQuery(
+      resolveClient(deps).rpc('get_bank_type_facets', {}),
+      'bank type facets'
+    ),
     'bank type facets'
   );
 
@@ -678,9 +994,12 @@ export async function getBankItemIdsByType(
   if (!cleanType) return [];
 
   const { data, error, status, hasError } = readDbResponse(
-    await resolveClient(deps).rpc('get_bank_item_ids_by_type', {
-      p_bank_type: cleanType,
-    }),
+    await runDbQuery(
+      resolveClient(deps).rpc('get_bank_item_ids_by_type', {
+        p_bank_type: cleanType,
+      }),
+      'bank type filter'
+    ),
     'bank type filter'
   );
 
@@ -733,7 +1052,7 @@ export async function getBankProductCountsBatch(
   if (!safeIsArray(bankSlugs)) {
     return emptyNullProtoRecord();
   }
-  const cleanSlugs = extractCleanBankSlugs(bankSlugs, false);
+  const cleanSlugs = extractCleanBankSlugs(bankSlugs, true);
   if (cleanSlugs.length === 0) return emptyNullProtoRecord();
 
   const db = resolveClient(deps);
@@ -743,10 +1062,14 @@ export async function getBankProductCountsBatch(
     status: catStatus,
     hasError: hasCatError,
   } = readDbResponse(
-    await db
-      .from('categories')
-      .select('id, slug')
-      .in('slug', ['banks', ...BANK_PRODUCT_SOURCE_CATEGORIES]),
+    await runDbQuery(
+      db
+        .from('categories')
+        .select('id, slug')
+        .in('slug', ['banks', ...BANK_PRODUCT_SOURCE_CATEGORIES])
+        .order('id', { ascending: true }),
+      'bank product counts'
+    ),
     'bank product counts'
   );
 
@@ -789,12 +1112,16 @@ export async function getBankProductCountsBatch(
   for (let i = 0; i < cleanSlugs.length; i += BANK_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + BANK_COUNT_CHUNK_SIZE);
     const { data, error, status, hasError } = readDbResponse(
-      await db
-        .from('items')
-        .select('id, slug')
-        .eq('status', 'published')
-        .eq('category_id', banksCategoryId)
-        .in('slug', chunk),
+      await runDbQuery(
+        db
+          .from('items')
+          .select('id, slug')
+          .eq('status', 'published')
+          .eq('category_id', banksCategoryId)
+          .in('slug', chunk)
+          .order('id', { ascending: true }),
+        'bank product counts'
+      ),
       'bank product counts'
     );
 
@@ -825,25 +1152,30 @@ export async function getBankProductCountsBatch(
   for (const id of itemIdToSlug.keys()) {
     appendItem(bankItemIds, id);
   }
+  bankItemIds.sort();
   if (bankItemIds.length === 0) return emptyNullProtoRecord();
 
   const productsByBank = new Map<string, Set<string>>();
   const allSourceIds = new Set<string>();
   for (let i = 0; i < bankItemIds.length; i += BANK_COUNT_CHUNK_SIZE) {
     const chunk = bankItemIds.slice(i, i + BANK_COUNT_CHUNK_SIZE);
+    let pageCompleted = false;
     for (let page = 0; page < BANK_REL_MAX_PAGES; page++) {
       const from = page * BANK_REL_PAGE_SIZE;
       const to = from + BANK_REL_PAGE_SIZE - 1;
       const { data, error, status, hasError } = readDbResponse(
-        await db
-          .from('item_relations')
-          .select('target_item_id, source_item_id')
-          .eq('relation_type', 'issued_by')
-          .eq('status', 'published')
-          .in('target_item_id', chunk)
-          .order('target_item_id', { ascending: true })
-          .order('source_item_id', { ascending: true })
-          .range(from, to),
+        await runDbQuery(
+          db
+            .from('item_relations')
+            .select('target_item_id, source_item_id')
+            .eq('relation_type', 'issued_by')
+            .eq('status', 'published')
+            .in('target_item_id', chunk)
+            .order('target_item_id', { ascending: true })
+            .order('source_item_id', { ascending: true })
+            .range(from, to),
+          'bank product counts'
+        ),
         'bank product counts'
       );
 
@@ -879,7 +1211,21 @@ export async function getBankProductCountsBatch(
         allSourceIds.add(sourceId);
       }
 
-      if (rows.length < BANK_REL_PAGE_SIZE) break;
+      if (rows.length < BANK_REL_PAGE_SIZE) {
+        pageCompleted = true;
+        break;
+      }
+    }
+
+    if (!pageCompleted) {
+      log.error('bank product count relations exceeded pagination cap', {
+        chunkSize: chunk.length,
+        maxPages: BANK_REL_MAX_PAGES,
+        pageSize: BANK_REL_PAGE_SIZE,
+      });
+      throw new RateDataUnavailableError('bank product counts', {
+        message: `Bank product count relations pagination exceeded ${BANK_REL_MAX_PAGES} pages`,
+      });
     }
   }
 
@@ -890,19 +1236,25 @@ export async function getBankProductCountsBatch(
   for (const sourceId of allSourceIds) {
     appendItem(candidateSources, sourceId);
   }
+  candidateSources.sort();
   const allowedCategoryIdList: string[] = [];
   for (const catId of allowedProductCategoryIds) {
     appendItem(allowedCategoryIdList, catId);
   }
+  allowedCategoryIdList.sort();
   for (let i = 0; i < candidateSources.length; i += BANK_SOURCE_CHUNK_SIZE) {
     const sourceChunk = candidateSources.slice(i, i + BANK_SOURCE_CHUNK_SIZE);
     const { data, error, status, hasError } = readDbResponse(
-      await db
-        .from('items')
-        .select('id, category_id')
-        .eq('status', 'published')
-        .in('category_id', allowedCategoryIdList)
-        .in('id', sourceChunk),
+      await runDbQuery(
+        db
+          .from('items')
+          .select('id, category_id')
+          .eq('status', 'published')
+          .in('category_id', allowedCategoryIdList)
+          .in('id', sourceChunk)
+          .order('id', { ascending: true }),
+        'bank product counts'
+      ),
       'bank product counts'
     );
 
