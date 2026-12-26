@@ -1164,12 +1164,34 @@ export async function readResponseTextBounded(
   const stream = response.body as { getReader?: () => ReadableStreamDefaultReader<unknown> } | null;
   if (stream && typeof stream.getReader === 'function') {
     const reader = stream.getReader();
+    if (!reader || typeof reader.read !== 'function') {
+      try {
+        if (reader && typeof reader.cancel === 'function') {
+          void Promise.resolve(reader.cancel()).catch(() => {});
+        }
+      } catch {
+        // Ignore stream cancel errors during cleanup.
+      }
+      try {
+        if (reader && typeof reader.releaseLock === 'function') {
+          reader.releaseLock();
+        }
+      } catch {
+        // Ignore lock release errors on malformed readers.
+      }
+      releaseResponseBody(response);
+      return '';
+    }
     let readerCancelled = false;
+    let usedReaderCancel = false;
     const cancelReaderBestEffort = (reason?: unknown): void => {
       if (readerCancelled) return;
       readerCancelled = true;
       try {
-        void Promise.resolve(reader.cancel(reason)).catch(() => {});
+        if (typeof reader.cancel === 'function') {
+          usedReaderCancel = true;
+          void Promise.resolve(reader.cancel(reason)).catch(() => {});
+        }
       } catch {
         // Ignore stream cancel errors during cleanup.
       }
@@ -1195,15 +1217,22 @@ export async function readResponseTextBounded(
     let totalBytes = 0;
     let exceededLimit = false;
     let truncated = false;
+    let malformedStep = false;
+    let caughtError = false;
     try {
       while (true) {
-        const readPromise = reader.read();
+        const readPromise = Promise.resolve(reader.read());
         void readPromise.catch(() => {});
         const step = abortPromise
           ? await Promise.race([readPromise, abortPromise])
           : await readPromise;
         if (signal?.aborted) {
           throw createAbortError(signal);
+        }
+        if (typeof step !== 'object' || step === null || Array.isArray(step)) {
+          malformedStep = true;
+          cancelReaderBestEffort();
+          break;
         }
         if (step.done) break;
         const chunk = toUint8ArrayChunk(step.value);
@@ -1224,26 +1253,41 @@ export async function readResponseTextBounded(
         chunks.push(chunk);
         totalBytes += chunk.byteLength;
       }
+
+      if (exceededLimit) {
+        const limitErr = new ResponseSizeLimitError(maxBytes);
+        cancelReaderBestEffort(limitErr);
+        throw limitErr;
+      }
+      if (truncated) {
+        cancelReaderBestEffort();
+      }
     } catch (err) {
+      caughtError = true;
       cancelReaderBestEffort(err);
+      if (
+        signal?.aborted &&
+        !(err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))
+      ) {
+        throw createAbortError(signal);
+      }
       throw err;
     } finally {
       if (signal && onAbort) {
         signal.removeEventListener('abort', onAbort);
       }
       try {
-        reader.releaseLock();
+        if (typeof reader.releaseLock === 'function') {
+          reader.releaseLock();
+        }
       } catch {
         // Ignore if reader lock was already released.
       }
-      if (exceededLimit || truncated) {
+      if ((exceededLimit || truncated || malformedStep || caughtError) && !usedReaderCancel) {
         releaseResponseBody(response);
       }
     }
 
-    if (exceededLimit) {
-      throw new ResponseSizeLimitError(maxBytes);
-    }
     if (totalBytes === 0) return '';
     if (chunks.length === 1) {
       return new TextDecoder('utf-8', { fatal: false }).decode(chunks[0]);
@@ -1280,6 +1324,10 @@ export async function readResponseTextBounded(
       const text = abortPromise
         ? await Promise.race([textPromise, abortPromise])
         : await textPromise;
+      if (signal?.aborted) {
+        releaseResponseBody(response);
+        throw createAbortError(signal);
+      }
       if (typeof text !== 'string') return '';
       const bytes = new TextEncoder().encode(text);
       if (bytes.byteLength > maxBytes) {
@@ -1323,6 +1371,16 @@ export async function readResponseJsonBounded(
       releaseResponseBody(response);
       throw createAbortError(signal);
     }
+    if (response.headers && typeof response.headers.get === 'function') {
+      const rawContentLength = response.headers.get('content-length');
+      if (rawContentLength !== null && /^\s*\d+\s*$/.test(rawContentLength)) {
+        const declaredBytes = Number(rawContentLength.trim());
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+          releaseResponseBody(response);
+          throw new ResponseSizeLimitError(maxBytes);
+        }
+      }
+    }
     let onAbort: (() => void) | null = null;
     const abortPromise = signal
       ? new Promise<never>((_, reject) => {
@@ -1341,7 +1399,34 @@ export async function readResponseJsonBounded(
     try {
       const jsonPromise = Promise.resolve(response.json());
       void jsonPromise.catch(() => {});
-      return abortPromise ? await Promise.race([jsonPromise, abortPromise]) : await jsonPromise;
+      const parsed = abortPromise
+        ? await Promise.race([jsonPromise, abortPromise])
+        : await jsonPromise;
+      if (signal?.aborted) {
+        releaseResponseBody(response);
+        throw createAbortError(signal);
+      }
+      let serialized: string | undefined;
+      try {
+        serialized = JSON.stringify(parsed);
+      } catch {
+        releaseResponseBody(response);
+        throw new SyntaxError('HTTP response JSON payload could not be serialized.');
+      }
+      if (typeof serialized === 'string' && Buffer.byteLength(serialized, 'utf8') > maxBytes) {
+        releaseResponseBody(response);
+        throw new ResponseSizeLimitError(maxBytes);
+      }
+      return parsed;
+    } catch (err) {
+      if (
+        signal?.aborted &&
+        !(err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))
+      ) {
+        releaseResponseBody(response);
+        throw createAbortError(signal);
+      }
+      throw err;
     } finally {
       if (signal && onAbort) {
         signal.removeEventListener('abort', onAbort);
