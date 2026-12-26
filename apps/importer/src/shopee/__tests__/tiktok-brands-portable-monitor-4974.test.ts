@@ -46,6 +46,7 @@ test('#4974 portable monitor with trailing compatibility clause classifies as mo
 test('#4974 portable monitor compatibility variants (Compatible with / Works with / Dùng cho) classify as monitors', () => {
   const titles = [
     'Màn hình di động ARZOPA Z1C 15.6 inch FHD IPS dùng cho Laptop, iPad, Điện thoại, Switch',
+    'Màn hình di động ARZOPA Z1C tương thích với iPad Pro',
     'ARZOPA Z1C Portable Monitor 15.6 inch IPS Compatible with MacBook, iPad, iPhone, PS5',
     'ARZOPA Z1C Portable Monitor 15.6 inch Works with iPad, Phone, Laptop',
   ];

@@ -852,7 +852,7 @@ const HUAWEI_BRANDLESS_PHONE_RE =
  * GIFT_CUT, which also decides sizes, 5G and phone names, where a " | " or "và" is often a spec.
  */
 const BUNDLE_CUT =
-  /\||,(?!\d)|(?<!\d),| [-–—] (?!\d)|(?<!\d) [-–—] | & |(?<![\p{L}\d])(?:và|combo|free|quà|bonus|gift|with|cùng|với)(?![\p{L}\d])/iu;
+  /\||,(?!\d)|(?<!\d),| [-–—] (?!\d)|(?<!\d) [-–—] | & |(?<![\p{L}\d])(?:và|combo|free|quà|bonus|gift|(?<!compatible )(?<!works )with|cùng|(?<!tương thích )(?<!tuong thich )với)(?![\p{L}\d])/iu;
 
 const BUNDLE_CUT_ALL = new RegExp(BUNDLE_CUT.source, 'giu');
 
