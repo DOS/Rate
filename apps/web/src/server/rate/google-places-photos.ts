@@ -20,9 +20,8 @@ import './server-only';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import {
-  cancelStreamReaderBestEffort,
   cancelUnreadResponseBody,
-  releaseStreamReaderLockBestEffort,
+  readBoundedJsonResponse,
 } from '@/lib/fetch-response';
 import { sanitizeGooglePlaceId } from '@/lib/place-photo-bridge';
 
@@ -56,212 +55,11 @@ const BREAKER_OUTAGE_MS = 60_000;
 
 export const MAX_PLACES_JSON_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = MAX_PLACES_JSON_BYTES;
-const ABORTED_READ = Symbol('aborted_read');
 
 class GooglePlacesResponseTooLargeError extends Error {
   constructor() {
     super('Google response too large');
     this.name = 'GooglePlacesResponseTooLargeError';
-  }
-}
-
-function noop(): void {}
-
-async function readBoundedJsonResponse(
-  response: Response,
-  maxBytes: number,
-  signal?: AbortSignal
-): Promise<
-  | { readonly ok: true; readonly value: unknown }
-  | { readonly ok: false; readonly aborted: boolean }
-> {
-  if (signal?.aborted) {
-    cancelUnreadResponseBody(response);
-    return { ok: false, aborted: true };
-  }
-
-  let rawContentLength: string | null = null;
-  try {
-    rawContentLength = response.headers?.get?.('content-length') ?? null;
-  } catch {
-    rawContentLength = null;
-  }
-  if (typeof rawContentLength === 'string' && rawContentLength.trim() !== '') {
-    const declared = Number(rawContentLength.trim());
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      cancelUnreadResponseBody(response);
-      return { ok: false, aborted: false };
-    }
-  }
-
-  let body: ReadableStream<Uint8Array> | null | undefined;
-  try {
-    body = response.body;
-  } catch {
-    body = null;
-  }
-
-  if (body != null) {
-    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-    try {
-      if (typeof body.getReader !== 'function') {
-        cancelUnreadResponseBody(response);
-        return { ok: false, aborted: false };
-      }
-      reader = body.getReader();
-      if (!reader || typeof reader.read !== 'function') {
-        cancelStreamReaderBestEffort(reader);
-        releaseStreamReaderLockBestEffort(reader);
-        cancelUnreadResponseBody(response);
-        return { ok: false, aborted: false };
-      }
-    } catch {
-      cancelStreamReaderBestEffort(reader);
-      releaseStreamReaderLockBestEffort(reader);
-      cancelUnreadResponseBody(response);
-      return { ok: false, aborted: false };
-    }
-
-    let cancelled = false;
-    const cancelOnce = (): void => {
-      if (cancelled) return;
-      cancelled = true;
-      cancelStreamReaderBestEffort(reader);
-    };
-
-    let onAbort: (() => void) | null = null;
-    const abortPromise: Promise<typeof ABORTED_READ> | null = signal
-      ? new Promise<typeof ABORTED_READ>((resolve) => {
-          if (signal.aborted) {
-            resolve(ABORTED_READ);
-            return;
-          }
-          onAbort = () => {
-            cancelOnce();
-            resolve(ABORTED_READ);
-          };
-          signal.addEventListener('abort', onAbort, { once: true });
-        })
-      : null;
-
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      for (;;) {
-        if (signal?.aborted) {
-          cancelOnce();
-          return { ok: false, aborted: true };
-        }
-        const readPromise = Promise.resolve(reader.read());
-        if (abortPromise) {
-          readPromise.then(noop, noop);
-        }
-        const raced = abortPromise
-          ? await Promise.race([readPromise, abortPromise])
-          : await readPromise;
-        if (raced === ABORTED_READ || signal?.aborted) {
-          cancelOnce();
-          return { ok: false, aborted: true };
-        }
-        if (typeof raced !== 'object' || raced === null) {
-          cancelOnce();
-          return { ok: false, aborted: false };
-        }
-        if (raced.done) break;
-        const chunk = raced.value;
-        if (!(chunk instanceof Uint8Array)) {
-          cancelOnce();
-          return { ok: false, aborted: false };
-        }
-        const chunkLen = chunk.byteLength;
-        if (
-          typeof chunkLen !== 'number' ||
-          !Number.isSafeInteger(chunkLen) ||
-          chunkLen < 0
-        ) {
-          cancelOnce();
-          return { ok: false, aborted: false };
-        }
-        totalBytes += chunkLen;
-        if (totalBytes > maxBytes) {
-          cancelOnce();
-          return { ok: false, aborted: false };
-        }
-        chunks.push(chunk);
-      }
-    } catch {
-      cancelOnce();
-      return { ok: false, aborted: Boolean(signal?.aborted) };
-    } finally {
-      if (signal && onAbort) {
-        signal.removeEventListener('abort', onAbort);
-      }
-      releaseStreamReaderLockBestEffort(reader);
-    }
-
-    if (signal?.aborted) {
-      return { ok: false, aborted: true };
-    }
-    const combined = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      combined.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    try {
-      return {
-        ok: true,
-        value: JSON.parse(new TextDecoder().decode(combined)) as unknown,
-      };
-    } catch {
-      return { ok: false, aborted: false };
-    }
-  }
-
-  let onAbortText: (() => void) | null = null;
-  const abortTextPromise: Promise<typeof ABORTED_READ> | null = signal
-    ? new Promise<typeof ABORTED_READ>((resolve) => {
-        if (signal.aborted) {
-          resolve(ABORTED_READ);
-          return;
-        }
-        onAbortText = () => {
-          resolve(ABORTED_READ);
-        };
-        signal.addEventListener('abort', onAbortText, { once: true });
-      })
-    : null;
-
-  try {
-    if (typeof response.text !== 'function') {
-      return { ok: false, aborted: false };
-    }
-    const textPromise = Promise.resolve(response.text());
-    if (abortTextPromise) {
-      textPromise.then(noop, noop);
-    }
-    const raced = abortTextPromise
-      ? await Promise.race([textPromise, abortTextPromise])
-      : await textPromise;
-    if (raced === ABORTED_READ || signal?.aborted) {
-      return { ok: false, aborted: true };
-    }
-    if (typeof raced !== 'string') {
-      return { ok: false, aborted: false };
-    }
-    if (new TextEncoder().encode(raced).byteLength > maxBytes) {
-      return { ok: false, aborted: false };
-    }
-    return {
-      ok: true,
-      value: JSON.parse(raced) as unknown,
-    };
-  } catch {
-    return { ok: false, aborted: Boolean(signal?.aborted) };
-  } finally {
-    if (signal && onAbortText) {
-      signal.removeEventListener('abort', onAbortText);
-    }
   }
 }
 
@@ -276,6 +74,11 @@ async function readBoundedJsonResponse(
 export function createNodeFetch(): typeof fetch {
   return ((input: string | URL | Request, init?: RequestInit) =>
     new Promise<Response>((resolve, reject) => {
+      const signal = init?.signal ?? undefined;
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error('The operation was aborted'));
+        return;
+      }
       const url = new URL(
         typeof input === 'string'
           ? input
@@ -283,31 +86,42 @@ export function createNodeFetch(): typeof fetch {
             ? input.href
             : input.url
       );
+      const method = init?.method ?? 'GET';
+      const isHead = method.toUpperCase() === 'HEAD';
       const send = url.protocol === 'http:' ? httpRequest : httpsRequest;
       const headers: Record<string, string> = {};
       new Headers(init?.headers).forEach((value, name) => {
         headers[name] = value;
       });
       let settled = false;
+      let onSignalAbort: (() => void) | null = null;
+      let errorStatusFallback: (() => void) | null = null;
+      const cleanupSignal = (): void => {
+        if (signal && onSignalAbort) {
+          signal.removeEventListener('abort', onSignalAbort);
+          onSignalAbort = null;
+        }
+      };
       const settleResolve = (response: Response): void => {
         if (settled) return;
         settled = true;
+        cleanupSignal();
         resolve(response);
       };
       const settleReject = (err: unknown): void => {
         if (settled) return;
         settled = true;
+        cleanupSignal();
         reject(err);
       };
       const req = send(
         url,
         {
-          method: init?.method ?? 'GET',
+          method,
           headers,
-          signal: init?.signal ?? undefined,
+          signal,
         },
         (res) => {
-          res.on('error', settleReject);
           const rawStatus = res.statusCode ?? 502;
           // Node http never follows a redirect; `redirect: 'error'` makes that a failure, as fetch does.
           if (
@@ -315,6 +129,7 @@ export function createNodeFetch(): typeof fetch {
             rawStatus < 400 &&
             init?.redirect === 'error'
           ) {
+            res.on('error', () => {});
             settleReject(new TypeError('redirect mode is set to error'));
             res.destroy();
             req.destroy();
@@ -324,14 +139,40 @@ export function createNodeFetch(): typeof fetch {
             Number.isInteger(rawStatus) && rawStatus >= 200 && rawStatus <= 599
               ? rawStatus
               : 502;
-          const handleOversized = (): void => {
+          const isErrorStatus = clampedStatus >= 400;
+          const chunks: Buffer[] = [];
+          const settleErrorStatus = (): void => {
             if (settled) return;
-            if (clampedStatus >= 400) {
-              settleResolve(new Response(null, { status: clampedStatus }));
-              res.destroy();
-              req.destroy();
+            chunks.length = 0;
+            settleResolve(new Response(null, { status: clampedStatus }));
+            res.destroy();
+            req.destroy();
+          };
+          res.on('error', (err) => {
+            if (isErrorStatus) {
+              settleErrorStatus();
               return;
             }
+            settleReject(err);
+          });
+          if (isErrorStatus) {
+            errorStatusFallback = settleErrorStatus;
+            if (signal?.aborted) {
+              settleErrorStatus();
+              return;
+            }
+            if (signal) {
+              onSignalAbort = settleErrorStatus;
+              signal.addEventListener('abort', onSignalAbort, { once: true });
+            }
+          }
+          const handleOversized = (): void => {
+            if (settled) return;
+            if (isErrorStatus) {
+              settleErrorStatus();
+              return;
+            }
+            chunks.length = 0;
             settleReject(new GooglePlacesResponseTooLargeError());
             res.destroy();
             req.destroy();
@@ -339,26 +180,33 @@ export function createNodeFetch(): typeof fetch {
           const rawContentLength = Array.isArray(res.headers['content-length'])
             ? res.headers['content-length'][0]
             : res.headers['content-length'];
+          let declaredLength: number | null = null;
           if (
             typeof rawContentLength === 'string' &&
             rawContentLength.trim() !== ''
           ) {
-            const declaredLength = Number(rawContentLength.trim());
+            const trimmedLength = rawContentLength.trim();
+            const parsedLength = Number(trimmedLength);
             if (
-              Number.isFinite(declaredLength) &&
-              declaredLength > MAX_RESPONSE_BYTES
+              Number.isFinite(parsedLength) &&
+              parsedLength > MAX_RESPONSE_BYTES
             ) {
               handleOversized();
               return;
             }
+            if (
+              /^\d+$/.test(trimmedLength) &&
+              Number.isSafeInteger(parsedLength) &&
+              parsedLength >= 0
+            ) {
+              declaredLength = parsedLength;
+            }
           }
-          const chunks: Buffer[] = [];
           let size = 0;
           res.on('data', (chunk: Buffer) => {
             if (settled) return;
             size += chunk.length;
             if (size > MAX_RESPONSE_BYTES) {
-              chunks.length = 0;
               handleOversized();
               return;
             }
@@ -370,6 +218,23 @@ export function createNodeFetch(): typeof fetch {
               clampedStatus === 204 ||
               clampedStatus === 205 ||
               clampedStatus === 304;
+            const truncated =
+              !res.complete ||
+              (!isHead &&
+                !bodyless &&
+                declaredLength !== null &&
+                size < declaredLength);
+            if (truncated) {
+              if (isErrorStatus) {
+                settleErrorStatus();
+                return;
+              }
+              chunks.length = 0;
+              settleReject(new Error('Upstream response truncated'));
+              res.destroy();
+              req.destroy();
+              return;
+            }
             settleResolve(
               new Response(bodyless ? null : Buffer.concat(chunks), {
                 status: clampedStatus,
@@ -378,12 +243,25 @@ export function createNodeFetch(): typeof fetch {
           });
           res.on('close', () => {
             if (!settled && !res.complete) {
+              if (isErrorStatus) {
+                settleErrorStatus();
+                return;
+              }
+              chunks.length = 0;
               settleReject(new Error('Upstream response closed prematurely'));
+              res.destroy();
+              req.destroy();
             }
           });
         }
       );
-      req.on('error', settleReject);
+      req.on('error', (err) => {
+        if (errorStatusFallback) {
+          errorStatusFallback();
+          return;
+        }
+        settleReject(err);
+      });
       req.end();
     })) as typeof fetch;
 }
@@ -582,7 +460,7 @@ export function createGooglePlacesPhotoClient(
         signal
       );
       if (!bodyRead.ok) {
-        if (bodyRead.aborted) {
+        if (bodyRead.aborted || bodyRead.reason === 'stream_error') {
           openBreaker(BREAKER_OUTAGE_MS);
         }
         return { kind: 'fail' };
@@ -610,7 +488,10 @@ export function createGooglePlacesPhotoClient(
       openBreaker(BREAKER_QUOTA_MS);
     } else if (response.status === 401 || response.status === 403) {
       openBreaker(BREAKER_REFUSED_MS);
-    } else if (response.status >= 500 || (!errRead.ok && errRead.aborted)) {
+    } else if (
+      response.status >= 500 ||
+      (!errRead.ok && (errRead.aborted || errRead.reason === 'stream_error'))
+    ) {
       openBreaker(BREAKER_OUTAGE_MS);
     }
     return { kind: 'fail' };
