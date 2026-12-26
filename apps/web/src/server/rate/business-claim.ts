@@ -1,5 +1,14 @@
 import { cache } from 'react';
-import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import {
+  ARRAY_INDEX_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  isPlainRecord,
+  safeIsArray,
+  safeIsError,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
 import { getRateClient, RateDataUnavailableError } from '@/lib/rate-api';
 import {
   RATE_CACHE_TAGS,
@@ -17,8 +26,39 @@ export interface MerchantBusinessClaimDeps {
   readonly client?: unknown;
 }
 
+export type ParsedEnvelopeHttpStatus =
+  | { readonly kind: 'absent'; readonly status: null }
+  | { readonly kind: 'transport_zero'; readonly status: 0 }
+  | { readonly kind: 'http'; readonly status: number }
+  | { readonly kind: 'invalid'; readonly status: null };
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
+const MAX_CLAIM_FIELD_LENGTH = 64;
+const MAX_ERROR_MESSAGE_LENGTH = 500;
+const ALLOWED_CLAIM_STATUSES: ReadonlySet<string> = new Set([
+  'active',
+  'verified',
+  'trialing',
+]);
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    const ownKeys = Reflect.ownKeys(value);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      if (ownKeys[i] === '__proto__') {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function safeReadOwnEnvelopeProp(
   record: Record<string, unknown>,
@@ -41,74 +81,385 @@ function safeReadOwnEnvelopeProp(
   }
 }
 
-function parseEnvelopeHttpStatus(raw: unknown): {
-  readonly ok: boolean;
-  readonly status: number | null;
-} {
+/**
+ * Parses a PostgREST envelope HTTP `status` field for `business_subscriptions`
+ * reads. Rejects `-0`, control characters, lone UTF-16 surrogates, unbounded
+ * strings, and non-ASCII whitespace, and distinguishes transport `0` from
+ * valid HTTP status codes (`100..599`).
+ *
+ * @internal Exported for unit tests.
+ */
+export function parseEnvelopeHttpStatus(
+  raw: unknown
+): ParsedEnvelopeHttpStatus {
   if (raw === undefined) {
-    return { ok: true, status: null };
+    return { kind: 'absent', status: null };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
-      return { ok: false, status: null };
+    if (Object.is(raw, -0)) {
+      return { kind: 'invalid', status: null };
     }
-    return { ok: true, status: raw };
+    if (raw === 0) {
+      return { kind: 'transport_zero', status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { kind: 'invalid', status: null };
+    }
+    return { kind: 'http', status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { kind: 'invalid', status: null };
     }
-    return { ok: false, status: null };
+    if (/^ *0 *$/.test(raw)) {
+      return { kind: 'transport_zero', status: 0 };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { kind: 'http', status: Number(raw.trim()) };
+    }
+    return { kind: 'invalid', status: null };
   }
-  return { ok: false, status: null };
+  return { kind: 'invalid', status: null };
+}
+
+function isAllowedReadHttpStatus(status: number | null): boolean {
+  return status === null || status === 200 || status === 206;
+}
+
+function toSafeErrorCause(
+  rawError: unknown,
+  fallbackMessage: string
+): { readonly message: string } {
+  if (typeof rawError === 'string') {
+    const cleaned = sanitizeInlineText(
+      rawError,
+      MAX_ERROR_MESSAGE_LENGTH,
+      true
+    );
+    return { message: cleaned || fallbackMessage };
+  }
+  if (
+    rawError === null ||
+    (typeof rawError !== 'object' && typeof rawError !== 'function')
+  ) {
+    return { message: fallbackMessage };
+  }
+  if (safeIsError(rawError)) {
+    try {
+      const msg = rawError.message;
+      if (typeof msg === 'string') {
+        const cleaned = sanitizeInlineText(msg, MAX_ERROR_MESSAGE_LENGTH, true);
+        if (cleaned) return { message: cleaned };
+      }
+    } catch {
+      return { message: fallbackMessage };
+    }
+    return { message: fallbackMessage };
+  }
+  if (isSafePlainRecord(rawError)) {
+    const msgProp = safeReadOwnEnvelopeProp(rawError, 'message');
+    if (msgProp.ok && msgProp.present && typeof msgProp.value === 'string') {
+      const cleaned = sanitizeInlineText(
+        msgProp.value,
+        MAX_ERROR_MESSAGE_LENGTH,
+        true
+      );
+      if (cleaned) return { message: cleaned };
+    }
+  }
+  return { message: fallbackMessage };
+}
+
+function invokeChainMethod(
+  target: unknown,
+  method: string,
+  args: readonly unknown[]
+): unknown {
+  if (
+    target === null ||
+    (typeof target !== 'object' && typeof target !== 'function')
+  ) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: `Database client missing .${method}()`,
+    });
+  }
+  let fn: unknown;
+  try {
+    fn = (target as Record<string, unknown>)[method];
+  } catch {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: `Database client .${method} getter threw`,
+    });
+  }
+  if (typeof fn !== 'function') {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: `Database client .${method} is not callable`,
+    });
+  }
+  try {
+    return Reflect.apply(fn, target, args);
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) throw err;
+    throw new RateDataUnavailableError(
+      'business_subscriptions',
+      toSafeErrorCause(err, `Database client .${method}() failed`)
+    );
+  }
+}
+
+function extractSingleClaimRow(
+  rawData: unknown
+): Record<string, unknown> | null {
+  if (!safeIsArray(rawData)) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: 'Malformed database response data',
+    });
+  }
+  let dataLen: number;
+  let ownNames: string[];
+  let keys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(rawData) !== Array.prototype ||
+      Object.prototype.hasOwnProperty.call(rawData, '__proto__')
+    ) {
+      throw new RateDataUnavailableError('business_subscriptions', {
+        message: 'Malformed database response data',
+      });
+    }
+    const rawLen: unknown = rawData.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      throw new RateDataUnavailableError('business_subscriptions', {
+        message: 'Invalid database response array length',
+      });
+    }
+    if (rawLen > 1) {
+      throw new RateDataUnavailableError('business_subscriptions', {
+        message: 'Unexpected extra rows in database response',
+      });
+    }
+    dataLen = rawLen;
+    ownNames = Object.getOwnPropertyNames(rawData);
+    keys = Object.keys(rawData);
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) throw err;
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: 'Unreadable database response data',
+    });
+  }
+
+  let hasOwnIndexZero = false;
+  for (let i = 0; i < ownNames.length; i += 1) {
+    const name = ownNames[i]!;
+    if (!ARRAY_INDEX_RE.test(name)) continue;
+    if (dataLen === 0 || name !== '0') {
+      throw new RateDataUnavailableError('business_subscriptions', {
+        message: 'Unexpected array indices in database response',
+      });
+    }
+    hasOwnIndexZero = true;
+  }
+
+  if (dataLen === 0) {
+    return null;
+  }
+
+  let hasEnumerableIndexZero = false;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    if (key !== '0') {
+      throw new RateDataUnavailableError('business_subscriptions', {
+        message: 'Unexpected enumerable array indices in database response',
+      });
+    }
+    hasEnumerableIndexZero = true;
+  }
+
+  if (!hasOwnIndexZero || !hasEnumerableIndexZero) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: 'Sparse or non-enumerable hole in database response array',
+    });
+  }
+
+  let row: unknown;
+  try {
+    row = rawData[0];
+  } catch {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: 'Malformed database response row',
+    });
+  }
+  if (!isSafePlainRecord(row)) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: 'Malformed database response row',
+    });
+  }
+  return row;
+}
+
+function parseOptionalClaimString(
+  row: Record<string, unknown>,
+  key: 'plan_tier' | 'updated_at',
+  rejectUnsafeKey: boolean
+): string | null {
+  const prop = safeReadOwnEnvelopeProp(row, key);
+  if (!prop.ok) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: `Unreadable business claim ${key}`,
+    });
+  }
+  if (!prop.present || prop.value === null) {
+    return null;
+  }
+  if (typeof prop.value !== 'string') {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: `Malformed business claim ${key}`,
+    });
+  }
+  const raw = prop.value;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_CLAIM_FIELD_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: `Invalid business claim ${key}`,
+    });
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    (rejectUnsafeKey && UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase()))
+  ) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: `Invalid business claim ${key}`,
+    });
+  }
+  return trimmed;
+}
+
+function parseBusinessClaimRow(
+  row: Record<string, unknown>
+): MerchantBusinessClaimStatus {
+  const statusProp = safeReadOwnEnvelopeProp(row, 'status');
+  if (
+    !statusProp.ok ||
+    !statusProp.present ||
+    typeof statusProp.value !== 'string'
+  ) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: 'Malformed business claim status',
+    });
+  }
+  const rawRowStatus = statusProp.value;
+  if (
+    rawRowStatus.length === 0 ||
+    rawRowStatus.length > 32 ||
+    HAS_CONTROL_CHAR_RE.test(rawRowStatus) ||
+    HAS_LONE_SURROGATE_RE.test(rawRowStatus) ||
+    !ALLOWED_CLAIM_STATUSES.has(rawRowStatus)
+  ) {
+    throw new RateDataUnavailableError('business_subscriptions', {
+      message: 'Unexpected business claim status',
+    });
+  }
+  const tier = parseOptionalClaimString(row, 'plan_tier', true);
+  const updatedAt = parseOptionalClaimString(row, 'updated_at', false);
+  return {
+    claimed: true,
+    tier,
+    updatedAt,
+  };
 }
 
 export async function readMerchantBusinessClaimUncached(
   cleanId: string,
   deps?: MerchantBusinessClaimDeps
 ): Promise<MerchantBusinessClaimStatus | null> {
-  const depsClientProp = isPlainRecord(deps)
-    ? safeReadOwnEnvelopeProp(deps, 'client')
-    : null;
-  const injectedClient =
-    depsClientProp && depsClientProp.ok && depsClientProp.present
-      ? depsClientProp.value
-      : undefined;
+  let hasInjectedClient = false;
+  let injectedClient: unknown;
+  if (deps !== undefined) {
+    if (!isSafePlainRecord(deps)) {
+      throw new RateDataUnavailableError('business_subscriptions', {
+        message: 'Malformed business claim dependencies',
+      });
+    }
+    const depsClientProp = safeReadOwnEnvelopeProp(deps, 'client');
+    if (!depsClientProp.ok) {
+      throw new RateDataUnavailableError('business_subscriptions', {
+        message: 'Unreadable business claim client dependency',
+      });
+    }
+    if (depsClientProp.present && depsClientProp.value !== undefined) {
+      hasInjectedClient = true;
+      injectedClient = depsClientProp.value;
+    }
+  }
+
   if (
-    !injectedClient &&
-    !process.env.NEXT_PUBLIC_SUPABASE_URL &&
-    !process.env.SUPABASE_URL
+    !hasInjectedClient &&
+    !process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
+    !process.env.SUPABASE_URL?.trim()
   ) {
     return null;
   }
-  const client = (injectedClient ?? getRateClient()) as unknown as {
-    from: (table: string) => {
-      select: (cols: string) => {
-        eq: (
-          col: string,
-          val: string
-        ) => {
-          in: (
-            col: string,
-            vals: readonly string[]
-          ) => {
-            limit: (n: number) => Promise<unknown>;
-          };
-        };
-      };
-    };
-  };
-  const rawRes = await client
-    .from('business_subscriptions')
-    .select('status, plan_tier, updated_at')
-    .eq('merchant_id', cleanId)
-    .in('status', ['active', 'verified', 'trialing'])
-    .limit(1);
-  if (!isPlainRecord(rawRes)) {
+
+  let client: unknown;
+  if (hasInjectedClient) {
+    client = injectedClient;
+  } else {
+    try {
+      client = getRateClient();
+    } catch (err) {
+      if (err instanceof RateDataUnavailableError) throw err;
+      throw new RateDataUnavailableError(
+        'business_subscriptions',
+        toSafeErrorCause(err, 'Failed to initialize database client')
+      );
+    }
+  }
+
+  let rawRes: unknown;
+  try {
+    const query = invokeChainMethod(
+      invokeChainMethod(
+        invokeChainMethod(
+          invokeChainMethod(
+            invokeChainMethod(client, 'from', ['business_subscriptions']),
+            'select',
+            ['status, plan_tier, updated_at']
+          ),
+          'eq',
+          ['merchant_id', cleanId]
+        ),
+        'in',
+        ['status', ['active', 'verified', 'trialing']]
+      ),
+      'limit',
+      [1]
+    );
+    rawRes = await query;
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) throw err;
+    throw new RateDataUnavailableError(
+      'business_subscriptions',
+      toSafeErrorCause(err, 'Database query failed')
+    );
+  }
+
+  if (!isSafePlainRecord(rawRes)) {
     throw new RateDataUnavailableError('business_subscriptions', {
       message: 'Malformed database response envelope',
     });
@@ -121,90 +472,52 @@ export async function readMerchantBusinessClaimUncached(
       message: 'Unreadable database response envelope',
     });
   }
-  if (!dataProp.present && !errorProp.present) {
+  const hasError =
+    errorProp.present &&
+    errorProp.value !== null &&
+    errorProp.value !== undefined;
+  if (!dataProp.present && !hasError) {
     throw new RateDataUnavailableError('business_subscriptions', {
       message: 'Empty database response envelope',
     });
   }
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0) {
-    throw new RateDataUnavailableError(
-      'business_subscriptions',
-      rawError !== null && rawError !== undefined
-        ? (rawError as { message?: string })
-        : { message: 'PostgREST transport failure (HTTP 0).' }
-    );
-  }
   const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
-  if (!parsedStatus.ok) {
+  if (parsedStatus.kind === 'invalid') {
     throw new RateDataUnavailableError('business_subscriptions', {
       message: 'Invalid database HTTP status',
     });
   }
-  const status = parsedStatus.status;
-  if (status === 204 || (status !== null && status >= 500)) {
+  if (parsedStatus.kind === 'transport_zero') {
     throw new RateDataUnavailableError(
       'business_subscriptions',
-      rawError !== null && rawError !== undefined
-        ? (rawError as { message?: string })
-        : { message: `HTTP ${status}` }
+      hasError
+        ? toSafeErrorCause(rawError, 'PostgREST transport failure (HTTP 0).')
+        : { message: 'PostgREST transport failure (HTTP 0).' }
     );
   }
-  if (rawError !== null && rawError !== undefined) {
+  if (hasError) {
     // Throw on transient DB/network errors so withRateDataCache does not
     // negative-cache the Data Cache entry; the outer caller still fails open.
+    const fallbackMsg = !isAllowedReadHttpStatus(parsedStatus.status)
+      ? `HTTP ${parsedStatus.status}`
+      : 'Database query returned an error.';
     throw new RateDataUnavailableError(
       'business_subscriptions',
-      rawError as { message?: string } | null
+      toSafeErrorCause(rawError, fallbackMsg)
     );
   }
-  if (status !== null && status >= 400) {
+  if (!isAllowedReadHttpStatus(parsedStatus.status)) {
     throw new RateDataUnavailableError('business_subscriptions', {
-      message: `HTTP ${status}`,
+      message: `HTTP ${parsedStatus.status}`,
     });
   }
-  const data = dataProp.present ? dataProp.value : undefined;
-  if (!safeIsArray(data)) {
-    throw new RateDataUnavailableError('business_subscriptions', {
-      message: 'Malformed database response data',
-    });
-  }
-  let rowCount = 0;
-  try {
-    rowCount = data.length;
-  } catch {
-    throw new RateDataUnavailableError('business_subscriptions', {
-      message: 'Unreadable database response data',
-    });
-  }
-  if (rowCount === 0) {
+  const row = extractSingleClaimRow(dataProp.value);
+  if (!row) {
     return null;
   }
-  let row: unknown;
-  try {
-    row = Object.prototype.hasOwnProperty.call(data, 0) ? data[0] : undefined;
-  } catch {
-    throw new RateDataUnavailableError('business_subscriptions', {
-      message: 'Malformed database response row',
-    });
-  }
-  if (!isPlainRecord(row)) {
-    throw new RateDataUnavailableError('business_subscriptions', {
-      message: 'Malformed database response row',
-    });
-  }
-  const planTierProp = safeReadOwnEnvelopeProp(row, 'plan_tier');
-  const updatedAtProp = safeReadOwnEnvelopeProp(row, 'updated_at');
-  const planTier =
-    planTierProp.ok && planTierProp.present ? planTierProp.value : undefined;
-  const updatedAt =
-    updatedAtProp.ok && updatedAtProp.present ? updatedAtProp.value : undefined;
-  return {
-    claimed: true,
-    tier: typeof planTier === 'string' ? planTier : null,
-    updatedAt: typeof updatedAt === 'string' ? updatedAt : null,
-  };
+  return parseBusinessClaimRow(row);
 }
 
 async function _readMerchantBusinessClaim(
@@ -231,7 +544,16 @@ const _getCachedBusinessClaimById = cache(async (cleanId: string) =>
 export async function getMerchantBusinessClaimStatus(
   merchantId: string
 ): Promise<MerchantBusinessClaimStatus | null> {
-  const cleanId = typeof merchantId === 'string' ? merchantId.trim() : '';
+  if (
+    typeof merchantId !== 'string' ||
+    merchantId.length === 0 ||
+    merchantId.length > 64 ||
+    HAS_CONTROL_CHAR_RE.test(merchantId) ||
+    HAS_LONE_SURROGATE_RE.test(merchantId)
+  ) {
+    return null;
+  }
+  const cleanId = merchantId.trim();
   if (!UUID_RE.test(cleanId)) return null;
   try {
     return await _getCachedBusinessClaimById(cleanId);
