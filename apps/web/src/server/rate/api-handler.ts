@@ -61,6 +61,11 @@ import {
   safeIsArray,
   setOwnProperty,
 } from '@/lib/client-guards';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 
 export {
   REVIEW_REPORT_REASONS,
@@ -1703,17 +1708,6 @@ export const SUPPORTED_PLATFORM_SLUGS: ReadonlySet<string> = new Set([
  */
 export const MAX_JSON_BODY_BYTES = 32_768;
 
-async function safeCancelReader(
-  cancelReader: (() => Promise<unknown>) | null
-): Promise<void> {
-  if (!cancelReader) return;
-  try {
-    await Promise.resolve(cancelReader());
-  } catch {
-    // Ignore cancel errors from aborted or already-closed readers.
-  }
-}
-
 function readRequestBodyProp(request: unknown): unknown {
   let desc: PropertyDescriptor | undefined;
   try {
@@ -1778,6 +1772,7 @@ export async function readBoundedJsonBody(
           ? Number(rawContentLength)
           : Number.NaN;
       if (Number.isFinite(declared) && declared > safeMaxBytes) {
+        cancelUnreadResponseBody(request);
         return { tooLarge: true };
       }
     } catch {
@@ -1789,57 +1784,78 @@ export async function readBoundedJsonBody(
   if (body != null) {
     let reader: unknown;
     let readChunk: (() => Promise<{ done?: unknown; value?: unknown }>) | null;
-    let cancelReader: (() => Promise<unknown>) | null;
     try {
       const getReader = resolveObjectMethod<() => unknown>(body, 'getReader');
       if (!getReader) {
+        cancelUnreadResponseBody(request);
         return { tooLarge: false, value: null };
       }
       reader = getReader();
       readChunk = resolveObjectMethod<
         () => Promise<{ done?: unknown; value?: unknown }>
       >(reader, 'read');
-      cancelReader = resolveObjectMethod<() => Promise<unknown>>(
-        reader,
-        'cancel'
-      );
     } catch {
+      cancelStreamReaderBestEffort(
+        reader as { cancel?: () => unknown } | null | undefined
+      );
+      releaseStreamReaderLockBestEffort(
+        reader as { releaseLock?: () => unknown } | null | undefined
+      );
+      cancelUnreadResponseBody(request);
       return { tooLarge: false, value: null };
     }
     if (!readChunk) {
+      cancelStreamReaderBestEffort(
+        reader as { cancel?: () => unknown } | null | undefined
+      );
+      releaseStreamReaderLockBestEffort(
+        reader as { releaseLock?: () => unknown } | null | undefined
+      );
+      cancelUnreadResponseBody(request);
       return { tooLarge: false, value: null };
     }
+    const readerHandle = reader as {
+      cancel?: () => unknown;
+      releaseLock?: () => unknown;
+    };
     const chunks: Uint8Array[] = [];
     let size = 0;
-    for (;;) {
-      // Stream read errors intentionally propagate to callers (DOS/Rate#1811).
-      const step = await readChunk();
-      if (typeof step !== 'object' || step === null) {
-        await safeCancelReader(cancelReader);
-        return { tooLarge: false, value: null };
+    try {
+      for (;;) {
+        // Stream read errors intentionally propagate to callers (DOS/Rate#1811).
+        const step = await readChunk();
+        if (typeof step !== 'object' || step === null) {
+          cancelStreamReaderBestEffort(readerHandle);
+          return { tooLarge: false, value: null };
+        }
+        const done = resolveObjectProp(step, 'done');
+        if (done) break;
+        const value = resolveObjectProp(step, 'value');
+        if (!(value instanceof Uint8Array)) {
+          cancelStreamReaderBestEffort(readerHandle);
+          return { tooLarge: false, value: null };
+        }
+        const chunkLen = value.byteLength;
+        if (
+          typeof chunkLen !== 'number' ||
+          !Number.isSafeInteger(chunkLen) ||
+          chunkLen < 0
+        ) {
+          cancelStreamReaderBestEffort(readerHandle);
+          return { tooLarge: false, value: null };
+        }
+        size += chunkLen;
+        if (size > safeMaxBytes) {
+          cancelStreamReaderBestEffort(readerHandle);
+          return { tooLarge: true };
+        }
+        chunks.push(value);
       }
-      const done = resolveObjectProp(step, 'done');
-      if (done) break;
-      const value = resolveObjectProp(step, 'value');
-      if (!(value instanceof Uint8Array)) {
-        await safeCancelReader(cancelReader);
-        return { tooLarge: false, value: null };
-      }
-      const chunkLen = value.byteLength;
-      if (
-        typeof chunkLen !== 'number' ||
-        !Number.isSafeInteger(chunkLen) ||
-        chunkLen < 0
-      ) {
-        await safeCancelReader(cancelReader);
-        return { tooLarge: false, value: null };
-      }
-      size += chunkLen;
-      if (size > safeMaxBytes) {
-        await safeCancelReader(cancelReader);
-        return { tooLarge: true };
-      }
-      chunks.push(value);
+    } catch (err) {
+      cancelStreamReaderBestEffort(readerHandle);
+      throw err;
+    } finally {
+      releaseStreamReaderLockBestEffort(readerHandle);
     }
     const bytes = new Uint8Array(size);
     let at = 0;

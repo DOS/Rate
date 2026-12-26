@@ -1,6 +1,11 @@
 import { cache } from 'react';
 import { isValidPublicBusinessSlug } from '@/lib/business-directory';
-import { getRateClient } from '@/lib/rate-api';
+import {
+  isPlainRecord,
+  readSafeOwnProp,
+  safeIsArray,
+} from '@/lib/client-guards';
+import { getRateClient, RateDataUnavailableError } from '@/lib/rate-api';
 import { sanitizeSellerReply } from '@/lib/review-display';
 import type { MerchantSummary } from '@/lib/rate-domain-core';
 import { getCachedMerchantsList } from '@/server/rate';
@@ -254,6 +259,7 @@ interface RateMerchantReadClient {
             limit: (n: number) => Promise<{
               data: readonly LinkedListingRow[] | null;
               error: unknown;
+              status?: number | null;
             }>;
           };
         };
@@ -273,12 +279,74 @@ interface RateMerchantReadClient {
             limit: (n: number) => Promise<{
               data: readonly VerifiedBusinessRow[] | null;
               error: unknown;
+              status?: number | null;
             }>;
           };
         };
       };
     };
   };
+}
+
+function toUnavailableCause(err: unknown): { message?: string } | null {
+  if (err instanceof Error) return err;
+  if (isPlainRecord(err)) {
+    const rawMsg = readSafeOwnProp(err, 'message');
+    if (typeof rawMsg === 'string') return { message: rawMsg };
+    const rawCode = readSafeOwnProp(err, 'code');
+    if (typeof rawCode === 'string') return { message: rawCode };
+  }
+  if (typeof err === 'string') return { message: err };
+  return null;
+}
+
+function parsePostgrestArrayEnvelope<T>(
+  raw: unknown,
+  subject: string
+):
+  | { readonly ok: true; readonly rows: readonly T[] }
+  | { readonly ok: false; readonly error: RateDataUnavailableError } {
+  if (!isPlainRecord(raw)) {
+    return {
+      ok: false,
+      error: new RateDataUnavailableError(subject, {
+        message: 'Malformed database response envelope',
+      }),
+    };
+  }
+  const rawError = readSafeOwnProp(raw, 'error');
+  if (rawError !== null && rawError !== undefined && rawError !== false) {
+    return {
+      ok: false,
+      error:
+        rawError instanceof RateDataUnavailableError
+          ? rawError
+          : new RateDataUnavailableError(subject, toUnavailableCause(rawError)),
+    };
+  }
+  const rawStatus = readSafeOwnProp(raw, 'status');
+  const status =
+    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
+      ? rawStatus
+      : undefined;
+  if (status !== undefined && status >= 500) {
+    return {
+      ok: false,
+      error: new RateDataUnavailableError(subject, {
+        message: `HTTP ${status}`,
+      }),
+    };
+  }
+  const rawData = readSafeOwnProp(raw, 'data');
+  if (!safeIsArray(rawData)) {
+    return {
+      ok: false,
+      error: new RateDataUnavailableError(subject, {
+        message: 'Malformed database response data',
+      }),
+    };
+  }
+  return { ok: true, rows: rawData as readonly T[] };
 }
 
 export async function readLinkedVerifiedBusinessWithClient(
@@ -289,7 +357,7 @@ export async function readLinkedVerifiedBusinessWithClient(
   if (!UUID_RE.test(cleanId)) return null;
   const throwOnError = options?.throwOnError === true;
   try {
-    const { data: listingRows, error: listingErr } = await client
+    const listingRes: unknown = await client
       .from('business_listings')
       .select('business_id')
       .eq('merchant_id', cleanId)
@@ -297,11 +365,16 @@ export async function readLinkedVerifiedBusinessWithClient(
       .order('created_at', { ascending: false })
       .limit(5);
 
-    if (listingErr) {
-      if (throwOnError) throw listingErr;
+    const parsedListings = parsePostgrestArrayEnvelope<LinkedListingRow>(
+      listingRes,
+      'merchant linked verified business'
+    );
+    if (!parsedListings.ok) {
+      if (throwOnError) throw parsedListings.error;
       return null;
     }
-    if (!Array.isArray(listingRows) || listingRows.length === 0) {
+    const listingRows = parsedListings.rows;
+    if (listingRows.length === 0) {
       return null;
     }
 
@@ -314,7 +387,7 @@ export async function readLinkedVerifiedBusinessWithClient(
     );
     if (businessIds.length === 0) return null;
 
-    const { data: bizRows, error: bizErr } = await client
+    const bizRes: unknown = await client
       .from('businesses')
       .select('id, slug, name, primary_domain, verification_status')
       .in('id', businessIds)
@@ -322,11 +395,16 @@ export async function readLinkedVerifiedBusinessWithClient(
       .order('verified_at', { ascending: false, nullsFirst: false })
       .limit(1);
 
-    if (bizErr) {
-      if (throwOnError) throw bizErr;
+    const parsedBiz = parsePostgrestArrayEnvelope<VerifiedBusinessRow>(
+      bizRes,
+      'merchant linked verified business'
+    );
+    if (!parsedBiz.ok) {
+      if (throwOnError) throw parsedBiz.error;
       return null;
     }
-    if (!Array.isArray(bizRows) || bizRows.length === 0) {
+    const bizRows = parsedBiz.rows;
+    if (bizRows.length === 0) {
       return null;
     }
 
@@ -351,7 +429,13 @@ export async function readLinkedVerifiedBusinessWithClient(
       primaryDomain: asNonEmptyString(row?.primary_domain),
     };
   } catch (err) {
-    if (throwOnError) throw err;
+    if (throwOnError) {
+      if (err instanceof RateDataUnavailableError) throw err;
+      throw new RateDataUnavailableError(
+        'merchant linked verified business',
+        toUnavailableCause(err)
+      );
+    }
     return null;
   }
 }
@@ -421,6 +505,7 @@ interface RateReviewReplyReadClient {
       ) => Promise<{
         data: readonly ReviewReplyRow[] | null;
         error: unknown;
+        status?: number | null;
       }>;
     };
   };
@@ -442,16 +527,21 @@ export async function readSellerRepliesWithClient(
 
   const throwOnError = options?.throwOnError === true;
   try {
-    const { data, error } = await client
+    const res: unknown = await client
       .from('reviews')
       .select('id, seller_reply')
       .in('id', cleanIds);
 
-    if (error) {
-      if (throwOnError) throw error;
+    const parsed = parsePostgrestArrayEnvelope<ReviewReplyRow>(
+      res,
+      'merchant review seller replies'
+    );
+    if (!parsed.ok) {
+      if (throwOnError) throw parsed.error;
       return {};
     }
-    if (!Array.isArray(data) || data.length === 0) {
+    const data = parsed.rows;
+    if (data.length === 0) {
       return {};
     }
 
@@ -466,7 +556,13 @@ export async function readSellerRepliesWithClient(
     }
     return replies;
   } catch (err) {
-    if (throwOnError) throw err;
+    if (throwOnError) {
+      if (err instanceof RateDataUnavailableError) throw err;
+      throw new RateDataUnavailableError(
+        'merchant review seller replies',
+        toUnavailableCause(err)
+      );
+    }
     return {};
   }
 }
