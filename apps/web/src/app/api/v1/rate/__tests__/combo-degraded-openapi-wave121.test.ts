@@ -308,7 +308,11 @@ function makeComboClient(options: {
         }
         return await options.cachedCategories();
       }
-      return { data: [], error: null, status: 200 };
+      return {
+        data: state.isMaybeSingle || state.isSingle ? null : [],
+        error: null,
+        status: 200,
+      };
     }),
   } as unknown as RateSchemaClient;
 }
