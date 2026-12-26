@@ -15,6 +15,19 @@ import { useTranslations } from 'next-intl';
 import { useRouter } from '@/lib/navigation';
 import { CompareIcon, type CompareIconName } from './CompareIcon';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  appendItem,
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  safeIsArray,
+} from '@/lib/client-guards';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1179,6 +1192,489 @@ export function resolveComparePopularBattles(
 export const MAX_COMPARE_ITEM_LOOKUP_ATTEMPTS = 2;
 export const COMPARE_ITEM_LOOKUP_RETRY_MS = 800;
 export const COMPARE_ITEM_LOOKUP_TIMEOUT_MS = 5_000;
+export const MAX_COMPARE_FETCH_RESPONSE_BYTES = 1_048_576;
+
+const MAX_COMPARE_CONTENT_TYPE_LEN = 512;
+const MAX_COMPARE_STREAM_CHUNKS = 10_000;
+const MAX_COMPARE_AUTOCOMPLETE_ITEMS = 50;
+const COMPARE_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const COMPARE_STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const COMPARE_ABORTED_RACE = Symbol('compare_aborted_race');
+
+function noopCompare(): void {}
+
+function compareUtf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function hasCompareUnsafeOwnKey(record: Record<string, unknown>): boolean {
+  try {
+    return (
+      Object.hasOwn(record, '__proto__') ||
+      Object.hasOwn(record, 'constructor') ||
+      Object.hasOwn(record, 'prototype')
+    );
+  } catch {
+    return true;
+  }
+}
+
+function readSafeOwnPropStrict(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return { ok: false };
+  }
+  try {
+    if (!Object.hasOwn(record, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: record[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isCompareSignalAborted(
+  signal: AbortSignal | null | undefined
+): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+async function raceCompareWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | null | undefined
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  promise.then(noopCompare, noopCompare);
+  if (isCompareSignalAborted(signal)) {
+    const raced = await Promise.race([
+      promise,
+      Promise.resolve(COMPARE_ABORTED_RACE),
+    ]);
+    if (raced === COMPARE_ABORTED_RACE || isCompareSignalAborted(signal)) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof COMPARE_ABORTED_RACE>((resolve) => {
+    onAbort = () => resolve(COMPARE_ABORTED_RACE);
+    try {
+      signal.addEventListener('abort', onAbort, { once: true });
+    } catch {
+      resolve(COMPARE_ABORTED_RACE);
+    }
+  });
+  try {
+    const raced = await Promise.race([promise, abortPromise]);
+    if (raced === COMPARE_ABORTED_RACE || isCompareSignalAborted(signal)) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore listener teardown failures on custom signals.
+      }
+    }
+  }
+}
+
+function readSafeCompareResponseHeader(
+  res: unknown,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    const headers = (res as { headers?: unknown }).headers;
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { ok: false };
+    }
+    const val = (headers as { get: (headerName: string) => unknown }).get(name);
+    if (val === null || val === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof val === 'string' ? { ok: true, value: val } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function hasInvalidCompareJsonContentType(res: unknown): boolean {
+  const header = readSafeCompareResponseHeader(res, 'content-type');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_COMPARE_CONTENT_TYPE_LEN ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return false;
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !COMPARE_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function hasInvalidOrOversizedCompareContentLength(
+  res: unknown,
+  maxBytes: number
+): boolean {
+  const header = readSafeCompareResponseHeader(res, 'content-length');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  if (
+    HAS_CONTROL_CHAR_RE.test(header.value) ||
+    HAS_LONE_SURROGATE_RE.test(header.value)
+  ) {
+    return true;
+  }
+  const trimmed = header.value.trim();
+  if (trimmed === '') return false;
+  if (!COMPARE_STRICT_CONTENT_LENGTH_RE.test(trimmed)) return true;
+  const declared = Number(trimmed);
+  return !Number.isSafeInteger(declared) || declared > maxBytes;
+}
+
+export type BoundedCompareJsonResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean };
+
+/**
+ * Validates HTTP status, response type, redirect state, Content-Type, and
+ * Content-Length, then reads JSON within `maxBytes` via streaming
+ * `body.getReader()` (with non-blocking best-effort cancel/lock teardown),
+ * bounded `text()`, or size-checked `json()` fallback for minimal mocks.
+ */
+export async function readBoundedCompareJsonResponse(
+  res: unknown,
+  signal?: AbortSignal,
+  maxBytes = MAX_COMPARE_FETCH_RESPONSE_BYTES
+): Promise<BoundedCompareJsonResult> {
+  if (isCompareSignalAborted(signal)) {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: true };
+  }
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return { ok: false, aborted: false };
+  }
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: false };
+  }
+
+  let resOk: unknown;
+  let resStatus: unknown;
+  let resType: unknown;
+  let resRedirected: unknown;
+  try {
+    resOk = (res as { ok?: unknown }).ok;
+    resStatus = (res as { status?: unknown }).status;
+    resType = (res as { type?: unknown }).type;
+    resRedirected = (res as { redirected?: unknown }).redirected;
+  } catch {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: false };
+  }
+
+  if (
+    resType !== undefined &&
+    (typeof resType !== 'string' ||
+      (resType !== 'basic' && resType !== 'cors' && resType !== 'default'))
+  ) {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: false };
+  }
+  if (resRedirected !== undefined && resRedirected !== false) {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: false };
+  }
+
+  const validStatus =
+    typeof resStatus === 'number' &&
+    Number.isInteger(resStatus) &&
+    resStatus >= 200 &&
+    resStatus < 300 &&
+    resStatus !== 204 &&
+    resStatus !== 205;
+  if (resOk !== true || !validStatus) {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: false };
+  }
+
+  if (hasInvalidCompareJsonContentType(res)) {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: false };
+  }
+  if (hasInvalidOrOversizedCompareContentLength(res, maxBytes)) {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: false };
+  }
+
+  let streamBody: unknown;
+  let hasReadableBody = false;
+  let isCancelOnlyMockBody = false;
+  try {
+    streamBody = (res as { body?: unknown }).body;
+    if (streamBody !== null && streamBody !== undefined) {
+      if (typeof streamBody === 'object') {
+        hasReadableBody =
+          typeof (streamBody as { getReader?: unknown }).getReader ===
+          'function';
+        isCancelOnlyMockBody =
+          !hasReadableBody &&
+          typeof (streamBody as { cancel?: unknown }).cancel === 'function';
+      }
+    }
+  } catch {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: isCompareSignalAborted(signal) };
+  }
+
+  if (
+    streamBody !== null &&
+    streamBody !== undefined &&
+    !hasReadableBody &&
+    !isCancelOnlyMockBody
+  ) {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: false };
+  }
+
+  if (hasReadableBody) {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      reader = (
+        streamBody as {
+          getReader: () => ReadableStreamDefaultReader<Uint8Array>;
+        }
+      ).getReader();
+      if (!reader || typeof reader.read !== 'function') {
+        cancelStreamReaderBestEffort(reader);
+        releaseStreamReaderLockBestEffort(reader);
+        cancelUnreadResponseBody(res as Response);
+        return { ok: false, aborted: false };
+      }
+    } catch {
+      cancelStreamReaderBestEffort(reader);
+      releaseStreamReaderLockBestEffort(reader);
+      cancelUnreadResponseBody(res as Response);
+      return { ok: false, aborted: isCompareSignalAborted(signal) };
+    }
+
+    let cancelled = false;
+    const cancelOnce = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelStreamReaderBestEffort(reader);
+    };
+
+    let onAbort: (() => void) | null = null;
+    const abortPromise: Promise<typeof COMPARE_ABORTED_RACE> | null = signal
+      ? new Promise<typeof COMPARE_ABORTED_RACE>((resolve) => {
+          if (isCompareSignalAborted(signal)) {
+            cancelOnce();
+            resolve(COMPARE_ABORTED_RACE);
+            return;
+          }
+          onAbort = () => {
+            cancelOnce();
+            resolve(COMPARE_ABORTED_RACE);
+          };
+          try {
+            signal.addEventListener('abort', onAbort, { once: true });
+          } catch {
+            cancelOnce();
+            resolve(COMPARE_ABORTED_RACE);
+          }
+        })
+      : null;
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let chunkCount = 0;
+    try {
+      for (;;) {
+        if (isCompareSignalAborted(signal)) {
+          cancelOnce();
+          return { ok: false, aborted: true };
+        }
+        const readPromise = Promise.resolve().then(() => reader.read());
+        if (abortPromise) {
+          readPromise.then(noopCompare, noopCompare);
+        }
+        const raced = abortPromise
+          ? await Promise.race([readPromise, abortPromise])
+          : await readPromise;
+        if (raced === COMPARE_ABORTED_RACE || isCompareSignalAborted(signal)) {
+          cancelOnce();
+          return { ok: false, aborted: true };
+        }
+        if (typeof raced !== 'object' || raced === null) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        if (raced.done) break;
+        chunkCount += 1;
+        if (chunkCount > MAX_COMPARE_STREAM_CHUNKS) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        const chunk = raced.value;
+        if (!(chunk instanceof Uint8Array)) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        const chunkLen = chunk.byteLength;
+        if (
+          typeof chunkLen !== 'number' ||
+          !Number.isSafeInteger(chunkLen) ||
+          chunkLen < 0 ||
+          chunkLen > maxBytes - totalBytes
+        ) {
+          cancelOnce();
+          return { ok: false, aborted: false };
+        }
+        totalBytes += chunkLen;
+        chunks.push(chunk);
+      }
+    } catch {
+      cancelOnce();
+      return { ok: false, aborted: isCompareSignalAborted(signal) };
+    } finally {
+      if (signal && onAbort) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore listener teardown failures on custom signals.
+        }
+      }
+      releaseStreamReaderLockBestEffort(reader);
+    }
+
+    if (isCompareSignalAborted(signal)) {
+      return { ok: false, aborted: true };
+    }
+    if (totalBytes === 0) {
+      return { ok: false, aborted: false };
+    }
+
+    try {
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const decoded = new TextDecoder().decode(combined);
+      return { ok: true, value: JSON.parse(decoded) as unknown };
+    } catch {
+      return { ok: false, aborted: false };
+    }
+  }
+
+  let textFn: (() => Promise<string>) | null = null;
+  let jsonFn: (() => Promise<unknown>) | null = null;
+  try {
+    const candidateText = (res as { text?: unknown }).text;
+    const candidateJson = (res as { json?: unknown }).json;
+    textFn =
+      typeof candidateText === 'function'
+        ? (candidateText as () => Promise<string>)
+        : null;
+    jsonFn =
+      typeof candidateJson === 'function'
+        ? (candidateJson as () => Promise<unknown>)
+        : null;
+  } catch {
+    cancelUnreadResponseBody(res as Response);
+    return { ok: false, aborted: isCompareSignalAborted(signal) };
+  }
+
+  if (textFn) {
+    try {
+      const textPromise = Promise.resolve().then(() => textFn.call(res));
+      const racedText = await raceCompareWithSignal(textPromise, signal);
+      if (racedText.aborted || isCompareSignalAborted(signal)) {
+        cancelUnreadResponseBody(res as Response);
+        return { ok: false, aborted: true };
+      }
+      const rawText = racedText.value;
+      if (
+        typeof rawText !== 'string' ||
+        rawText.length === 0 ||
+        rawText.length > maxBytes ||
+        compareUtf8ByteLength(rawText) > maxBytes
+      ) {
+        cancelUnreadResponseBody(res as Response);
+        return { ok: false, aborted: false };
+      }
+      return { ok: true, value: JSON.parse(rawText) as unknown };
+    } catch {
+      cancelUnreadResponseBody(res as Response);
+      return { ok: false, aborted: isCompareSignalAborted(signal) };
+    }
+  }
+
+  if (jsonFn) {
+    try {
+      const jsonPromise = Promise.resolve().then(() => jsonFn.call(res));
+      const racedJson = await raceCompareWithSignal(jsonPromise, signal);
+      if (racedJson.aborted || isCompareSignalAborted(signal)) {
+        cancelUnreadResponseBody(res as Response);
+        return { ok: false, aborted: true };
+      }
+      const parsed = racedJson.value;
+      const serialized = JSON.stringify(parsed);
+      if (
+        typeof serialized !== 'string' ||
+        serialized.length === 0 ||
+        serialized.length > maxBytes ||
+        compareUtf8ByteLength(serialized) > maxBytes
+      ) {
+        cancelUnreadResponseBody(res as Response);
+        return { ok: false, aborted: false };
+      }
+      return { ok: true, value: parsed };
+    } catch {
+      cancelUnreadResponseBody(res as Response);
+      return { ok: false, aborted: isCompareSignalAborted(signal) };
+    }
+  }
+
+  cancelUnreadResponseBody(res as Response);
+  return { ok: false, aborted: false };
+}
 
 export interface CompareItemLookupFailure {
   attempts: number;
@@ -1191,14 +1687,342 @@ export function parseCompareItemLookupAnswer(
   slug: string
 ): string | null {
   if (
-    !responseOk ||
-    !json ||
-    typeof json !== 'object' ||
-    (json as { ok?: unknown }).ok !== true
+    responseOk !== true ||
+    typeof slug !== 'string' ||
+    !slug.trim() ||
+    HAS_LONE_SURROGATE_RE.test(slug) ||
+    !isPlainRecord(json) ||
+    hasCompareUnsafeOwnKey(json)
   ) {
     return null;
   }
-  return itemSlugFromProductAnswer(json, slug);
+  const okProp = readSafeOwnPropStrict(json, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
+    return null;
+  }
+  const dataProp = readSafeOwnPropStrict(json, 'data');
+  if (
+    !dataProp.ok ||
+    !dataProp.present ||
+    !isPlainRecord(dataProp.value) ||
+    hasCompareUnsafeOwnKey(dataProp.value)
+  ) {
+    return null;
+  }
+  const dataRecord = dataProp.value;
+  const itemProp = readSafeOwnPropStrict(dataRecord, 'item');
+  if (!itemProp.ok) {
+    return null;
+  }
+  if (
+    itemProp.present &&
+    itemProp.value !== null &&
+    itemProp.value !== undefined
+  ) {
+    if (
+      !isPlainRecord(itemProp.value) ||
+      hasCompareUnsafeOwnKey(itemProp.value)
+    ) {
+      return null;
+    }
+    const itemSlugProp = readSafeOwnPropStrict(itemProp.value, 'slug');
+    if (!itemSlugProp.ok) {
+      return null;
+    }
+  }
+  const productProp = readSafeOwnPropStrict(dataRecord, 'product');
+  if (!productProp.ok) {
+    return null;
+  }
+  if (
+    productProp.present &&
+    productProp.value !== null &&
+    productProp.value !== undefined &&
+    (!isPlainRecord(productProp.value) ||
+      hasCompareUnsafeOwnKey(productProp.value))
+  ) {
+    return null;
+  }
+  try {
+    return itemSlugFromProductAnswer(json, slug);
+  } catch {
+    return null;
+  }
+}
+
+export function parseCompareFullProductAnswer(
+  json: unknown,
+  slug: string
+): CompareProductTitleInput | null {
+  if (
+    typeof slug !== 'string' ||
+    !slug.trim() ||
+    HAS_LONE_SURROGATE_RE.test(slug) ||
+    !isPlainRecord(json) ||
+    hasCompareUnsafeOwnKey(json)
+  ) {
+    return null;
+  }
+  const okProp = readSafeOwnPropStrict(json, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
+    return null;
+  }
+  const dataProp = readSafeOwnPropStrict(json, 'data');
+  if (
+    !dataProp.ok ||
+    !dataProp.present ||
+    !isPlainRecord(dataProp.value) ||
+    hasCompareUnsafeOwnKey(dataProp.value)
+  ) {
+    return null;
+  }
+  const productProp = readSafeOwnPropStrict(dataProp.value, 'product');
+  if (
+    !productProp.ok ||
+    !productProp.present ||
+    !isPlainRecord(productProp.value) ||
+    hasCompareUnsafeOwnKey(productProp.value)
+  ) {
+    return null;
+  }
+  try {
+    return productFromProductAnswer<CompareProductTitleInput>(json, slug);
+  } catch {
+    return null;
+  }
+}
+
+export function parseCompareAutocompleteAnswer(
+  json: unknown,
+  activeCategory: CanonicalCategorySlug,
+  locale: string
+): CompareProductTitleInput[] | null {
+  if (!isPlainRecord(json) || hasCompareUnsafeOwnKey(json)) {
+    return null;
+  }
+  const okProp = readSafeOwnPropStrict(json, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
+    return null;
+  }
+  const dataProp = readSafeOwnPropStrict(json, 'data');
+  if (!dataProp.ok || !dataProp.present || !safeIsArray(dataProp.value)) {
+    return null;
+  }
+  let dataLength: unknown;
+  try {
+    dataLength = dataProp.value.length;
+  } catch {
+    return null;
+  }
+  if (
+    typeof dataLength !== 'number' ||
+    !Number.isSafeInteger(dataLength) ||
+    dataLength < 0
+  ) {
+    return null;
+  }
+  const results: CompareProductTitleInput[] = [];
+  forEachOwnArrayEntry(
+    dataProp.value,
+    MAX_COMPARE_AUTOCOMPLETE_ITEMS,
+    (entry) => {
+      if (!isPlainRecord(entry) || hasCompareUnsafeOwnKey(entry)) {
+        return;
+      }
+      const slugProp = readSafeOwnPropStrict(entry, 'slug');
+      if (
+        !slugProp.ok ||
+        !slugProp.present ||
+        typeof slugProp.value !== 'string' ||
+        !slugProp.value.trim() ||
+        HAS_LONE_SURROGATE_RE.test(slugProp.value) ||
+        HAS_CONTROL_CHAR_RE.test(slugProp.value)
+      ) {
+        return;
+      }
+      const nameProp = readSafeOwnPropStrict(entry, 'name');
+      const displayNameProp = readSafeOwnPropStrict(entry, 'display_name');
+      const metadataProp = readSafeOwnPropStrict(entry, 'metadata');
+      const specsProp = readSafeOwnPropStrict(entry, 'specifications');
+      if (
+        !nameProp.ok ||
+        !displayNameProp.ok ||
+        !metadataProp.ok ||
+        !specsProp.ok
+      ) {
+        return;
+      }
+      if (
+        metadataProp.present &&
+        metadataProp.value !== null &&
+        metadataProp.value !== undefined &&
+        (!isPlainRecord(metadataProp.value) ||
+          hasCompareUnsafeOwnKey(metadataProp.value))
+      ) {
+        return;
+      }
+      if (
+        specsProp.present &&
+        specsProp.value !== null &&
+        specsProp.value !== undefined &&
+        (!isPlainRecord(specsProp.value) ||
+          hasCompareUnsafeOwnKey(specsProp.value))
+      ) {
+        return;
+      }
+      try {
+        const candidate = entry as unknown as CompareProductTitleInput;
+        if (getMasterProductCategorySlug(candidate) !== activeCategory) {
+          return;
+        }
+        const resolved = withResolvedCompareDisplayName(candidate, locale, {
+          categorySlug: activeCategory,
+        });
+        appendItem(results, resolved);
+      } catch {
+        // Ignore items with hostile or throwing getters on nested fields.
+      }
+    }
+  );
+  return results;
+}
+
+export async function fetchCompareFullProductRow(
+  slug: string,
+  requestLocale: string,
+  signal: AbortSignal,
+  isCancelled: () => boolean = () => false
+): Promise<CompareProductTitleInput | null> {
+  if (isCancelled() || isCompareSignalAborted(signal)) {
+    return null;
+  }
+  let fetchPromise: Promise<Response>;
+  try {
+    fetchPromise = Promise.resolve(
+      fetch(
+        `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(requestLocale)}`,
+        { signal, redirect: 'error' }
+      )
+    );
+  } catch (syncErr) {
+    fetchPromise = Promise.reject(syncErr);
+  }
+
+  try {
+    const racedFetch = await raceCompareWithSignal(fetchPromise, signal);
+    if (racedFetch.aborted || isCancelled() || isCompareSignalAborted(signal)) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noopCompare);
+      return null;
+    }
+    const bounded = await readBoundedCompareJsonResponse(
+      racedFetch.value,
+      signal
+    );
+    if (!bounded.ok || isCancelled() || isCompareSignalAborted(signal)) {
+      return null;
+    }
+    return parseCompareFullProductAnswer(bounded.value, slug);
+  } catch {
+    return null;
+  }
+}
+
+export interface CompareRemoteSearchOwnership {
+  readonly mountedRef: { current: boolean };
+  readonly generationRef: { current: number };
+}
+
+export interface CompareRemoteSearchCallbacks {
+  readonly setRemoteResults: (rows: CompareProductTitleInput[]) => void;
+  readonly setIsSearching: (searching: boolean) => void;
+}
+
+export async function runCompareRemoteAutocompleteSearch(options: {
+  readonly activeCategory: CanonicalCategorySlug;
+  readonly q: string;
+  readonly locale: string;
+  readonly controller: AbortController;
+  readonly generation: number;
+  readonly ownership: CompareRemoteSearchOwnership;
+  readonly callbacks: CompareRemoteSearchCallbacks;
+}): Promise<'committed' | 'aborted' | 'error'> {
+  const {
+    activeCategory,
+    q,
+    locale,
+    controller,
+    generation,
+    ownership,
+    callbacks,
+  } = options;
+  const isOwner = (): boolean =>
+    ownership.mountedRef.current &&
+    ownership.generationRef.current === generation &&
+    !isCompareSignalAborted(controller.signal);
+
+  if (!isOwner()) {
+    return 'aborted';
+  }
+
+  callbacks.setIsSearching(true);
+  try {
+    let fetchPromise: Promise<Response>;
+    try {
+      fetchPromise = Promise.resolve(
+        fetch(
+          `/api/v1/rate/products?category=${encodeURIComponent(activeCategory)}&q=${encodeURIComponent(q)}&limit=8&locale=${encodeURIComponent(toFormatLocale(locale))}`,
+          { signal: controller.signal, redirect: 'error' }
+        )
+      );
+    } catch (syncErr) {
+      fetchPromise = Promise.reject(syncErr);
+    }
+
+    const racedFetch = await raceCompareWithSignal(
+      fetchPromise,
+      controller.signal
+    );
+    if (racedFetch.aborted || !isOwner()) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noopCompare);
+      return 'aborted';
+    }
+    const bounded = await readBoundedCompareJsonResponse(
+      racedFetch.value,
+      controller.signal
+    );
+    if (!bounded.ok) {
+      return bounded.aborted || !isOwner() ? 'aborted' : 'error';
+    }
+    if (!isOwner()) {
+      return 'aborted';
+    }
+    const parsed = parseCompareAutocompleteAnswer(
+      bounded.value,
+      activeCategory,
+      locale
+    );
+    if (parsed === null) {
+      return 'error';
+    }
+    if (!isOwner()) {
+      return 'aborted';
+    }
+    callbacks.setRemoteResults(parsed);
+    return 'committed';
+  } catch {
+    // Ignore abort and network errors
+    return isCompareSignalAborted(controller.signal) || !isOwner()
+      ? 'aborted'
+      : 'error';
+  } finally {
+    if (isOwner() && !controller.signal.aborted) {
+      callbacks.setIsSearching(false);
+    }
+  }
 }
 
 export function planCompareItemLookupBatch(
@@ -1314,18 +2138,33 @@ export function startCompareItemLookup(
   void (async () => {
     let itemSlug: string | null = null;
     try {
-      const response = await fetchProduct(
-        `/api/v1/rate/products/${encodeURIComponent(slug)}`,
-        { signal: controller.signal, redirect: 'error' }
-      );
-      if (!response.ok || controller.signal.aborted) {
-        cancelUnreadResponseBody(response);
-      } else {
-        itemSlug = parseCompareItemLookupAnswer(
-          true,
-          await response.json(),
-          slug
+      let fetchPromise: Promise<Response>;
+      try {
+        fetchPromise = Promise.resolve(
+          fetchProduct(`/api/v1/rate/products/${encodeURIComponent(slug)}`, {
+            signal: controller.signal,
+            redirect: 'error',
+          })
         );
+      } catch (syncErr) {
+        fetchPromise = Promise.reject(syncErr);
+      }
+      const racedFetch = await raceCompareWithSignal(
+        fetchPromise,
+        controller.signal
+      );
+      if (racedFetch.aborted) {
+        fetchPromise.then((lateRes) => {
+          cancelUnreadResponseBody(lateRes);
+        }, noopCompare);
+      } else {
+        const bounded = await readBoundedCompareJsonResponse(
+          racedFetch.value,
+          controller.signal
+        );
+        if (bounded.ok && !isCompareSignalAborted(controller.signal)) {
+          itemSlug = parseCompareItemLookupAnswer(true, bounded.value, slug);
+        }
       }
     } catch {
       // A failed request or body read follows the same per-slug backoff.
@@ -2712,6 +3551,15 @@ export default function CompareWorkspace({
     null
   );
   const [isSearching, setIsSearching] = useState(false);
+  const mountedRef = useRef(true);
+  const remoteSearchGenerationRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      remoteSearchGenerationRef.current += 1;
+    };
+  }, []);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [replaceIndex, setReplaceIndex] = useState<number | null>(null);
   const [showDiffOnly, setShowDiffOnly] = useState(false);
@@ -3448,21 +4296,12 @@ export default function CompareWorkspace({
     const controller = new AbortController();
     void Promise.all(
       missing.map((slug) =>
-        fetch(
-          `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(requestLocale)}`,
-          { signal: controller.signal, redirect: 'error' }
+        fetchCompareFullProductRow(
+          slug,
+          requestLocale,
+          controller.signal,
+          () => cancelled
         )
-          .then((res) => {
-            if (!res.ok || cancelled || controller.signal.aborted) {
-              cancelUnreadResponseBody(res);
-              return null;
-            }
-            return res.json();
-          })
-          .then((json: unknown) =>
-            productFromProductAnswer<CompareProductTitleInput>(json, slug)
-          )
-          .catch(() => null)
       )
     ).then((rows) => {
       if (cancelled || controller.signal.aborted) return;
@@ -3796,6 +4635,8 @@ export default function CompareWorkspace({
 
   // Debounced remote search via Layer 1 REST API `/api/v1/rate/products` (locked to activeCategory)
   useEffect(() => {
+    const generation = remoteSearchGenerationRef.current + 1;
+    remoteSearchGenerationRef.current = generation;
     const q = searchQuery.trim();
     if (q.length < 2) {
       setRemoteResults(null);
@@ -3804,49 +4645,30 @@ export default function CompareWorkspace({
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      setIsSearching(true);
-      try {
-        const res = await fetch(
-          `/api/v1/rate/products?category=${encodeURIComponent(activeCategory)}&q=${encodeURIComponent(q)}&limit=8&locale=${encodeURIComponent(toFormatLocale(locale))}`,
-          { signal: controller.signal, redirect: 'error' }
-        );
-        if (!res.ok || controller.signal.aborted) {
-          cancelUnreadResponseBody(res);
-        } else {
-          const json = (await res.json()) as {
-            ok: boolean;
-            data?: CompareProductTitleInput[];
-          };
-          if (
-            !controller.signal.aborted &&
-            json.ok &&
-            Array.isArray(json.data)
-          ) {
-            setRemoteResults(
-              json.data
-                .filter(
-                  (item) =>
-                    getMasterProductCategorySlug(item) === activeCategory
-                )
-                .map((item) =>
-                  withResolvedCompareDisplayName(item, locale, {
-                    categorySlug: activeCategory,
-                  })
-                )
-            );
-          }
-        }
-      } catch {
-        // Ignore abort errors
-      } finally {
-        setIsSearching(false);
-      }
+    const timer = setTimeout(() => {
+      void runCompareRemoteAutocompleteSearch({
+        activeCategory,
+        q,
+        locale,
+        controller,
+        generation,
+        ownership: {
+          mountedRef,
+          generationRef: remoteSearchGenerationRef,
+        },
+        callbacks: {
+          setRemoteResults,
+          setIsSearching,
+        },
+      });
     }, 180);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (remoteSearchGenerationRef.current === generation) {
+        remoteSearchGenerationRef.current += 1;
+      }
     };
   }, [searchQuery, activeCategory, locale]);
 
