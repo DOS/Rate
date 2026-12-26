@@ -1444,7 +1444,7 @@ function buildBaseRateOpenApiSpec(
                   'public, s-maxage=3600, stale-while-revalidate=86400',
                   {
                     degradedReason:
-                      'auxiliary DB reads degrade on `type=product` (filtered review counts, category lookup, or place location), `type=versus` (category lookup or place location), `type=deals` (category map or item-link lookup), or `type=business` (business listings, organization rating, or approved listing count)',
+                      'auxiliary DB reads degrade on `type=product` (filtered review counts, category lookup, or place location), `type=versus` (category lookup or place location), `type=deals` (category map or item-link lookup), `type=combo` (item category-slug resolution), or `type=business` (business listings, organization rating, or approved listing count)',
                     errorNote:
                       '400, 429, 500, and 503 responses return `no-store`; clean 404 responses return `public, max-age=0, s-maxage=60` (or `no-store` when degraded).',
                   }
@@ -1537,9 +1537,9 @@ function buildBaseRateOpenApiSpec(
                   'public, s-maxage=300, stale-while-revalidate=3600',
                   {
                     degradedReason:
-                      'primary or auxiliary DB reads degrade (covering `/`, `/categories`, `/chains`, `/deals`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/requests`, `/merchants/{slug}`, `/compare/{a}-vs-{b}`, `/{category}`, and `/{category}/{slug}`)',
+                      'primary or auxiliary DB reads degrade (covering `/`, `/categories`, `/chains`, `/combo-cart`, `/deals`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/requests`, `/merchants/{slug}`, `/compare/{a}-vs-{b}`, `/{category}`, and `/{category}/{slug}`)',
                     extraNotes:
-                      'Static routes (`/compare`, `/developers`, `/inspect`, `/faq`, `/about-us`, `/methodology`, `/privacy-policy`, `/terms`, `/contact-us`, and `/combo-cart` without `items`) use `public, s-maxage=3600, stale-while-revalidate=86400`; `/combo-cart?items=...` uses `public, s-maxage=60, stale-while-revalidate=300`; cookie-customized negotiated requests return `private, no-store`.',
+                      'Static routes (`/compare`, `/developers`, `/inspect`, `/faq`, `/about-us`, `/methodology`, `/privacy-policy`, `/terms`, `/contact-us`, and `/combo-cart` without `items`) use `public, s-maxage=3600, stale-while-revalidate=86400`; `/combo-cart?items=...` uses `public, s-maxage=60, stale-while-revalidate=300` on clean reads (or `no-store` when item category-slug reads degrade); cookie-customized negotiated requests return `private, no-store`.',
                   }
                 ),
                 Vary: {
@@ -2147,7 +2147,11 @@ function buildBaseRateOpenApiSpec(
                 'Live watchlist status keyed by slug, each item with `deal_radar` and `radar_signal`.',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
-                  'public, s-maxage=30, stale-while-revalidate=120'
+                  'public, s-maxage=30, stale-while-revalidate=120',
+                  {
+                    degradedReason:
+                      'auxiliary item category-slug reads degrade while resolving watched Item links',
+                  }
                 ),
               },
               content: jsonBody({
@@ -3185,7 +3189,11 @@ function buildBaseRateOpenApiSpec(
                 'Exact single-store and multi-store combo plans, savings metrics, per-item diagnostics, and live merchant trust badges.',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
-                  'public, s-maxage=60, stale-while-revalidate=300'
+                  'public, s-maxage=60, stale-while-revalidate=300',
+                  {
+                    degradedReason:
+                      'auxiliary item category-slug reads degrade while resolving combo Item links',
+                  }
                 ),
               },
               content: jsonBody({
@@ -3903,6 +3911,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '500': publicNoStoreErrorResponse(
               'Origin lookup failed unexpectedly.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Product origin lookup is temporarily unavailable because the primary catalog read failed or the Supabase client is unavailable.'
             ),
           },
         },

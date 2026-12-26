@@ -220,6 +220,12 @@ export function createPinnedFetch(
   const lookup = createPinnedLookup(addresses);
   return ((input: string | URL, init?: RequestInit) =>
     new Promise<Response>((resolve, reject) => {
+      let settled = false;
+      const settle = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        fn();
+      };
       const target = new URL(String(input));
       const request =
         target.protocol === 'https:' && requestImpl === http.request ? https.request : requestImpl;
@@ -236,22 +242,47 @@ export function createPinnedFetch(
           signal: init?.signal ?? undefined,
         },
         res => {
-          const responseHeaders = new Headers();
-          for (const [key, value] of Object.entries(res.headers)) {
-            if (value !== undefined) responseHeaders.set(key, String(value));
-          }
-          // Only the status and headers matter; drop the body and the socket.
-          res.destroy();
+          // Attach an error listener before tearing down so post-destroy errors never crash.
+          if (typeof res.on === 'function') res.on('error', () => {});
           try {
-            resolve(new Response(null, { status: res.statusCode ?? 0, headers: responseHeaders }));
+            const status = res.statusCode;
+            if (
+              typeof status !== 'number' ||
+              !Number.isInteger(status) ||
+              status < 200 ||
+              status > 599
+            ) {
+              settle(() => reject(new RangeError(`invalid HTTP status code ${String(status)}`)));
+              return;
+            }
+            const responseHeaders = new Headers();
+            for (const [key, value] of Object.entries(res.headers)) {
+              if (value !== undefined) responseHeaders.set(key, String(value));
+            }
+            const response = new Response(null, { status, headers: responseHeaders });
+            settle(() => resolve(response));
           } catch (error) {
-            reject(error);
+            settle(() => reject(error));
+          } finally {
+            // Only the status and headers matter; drop the body and the socket.
+            res.destroy();
+            if (typeof req.destroy === 'function') req.destroy();
           }
         }
       );
-      req.on('error', reject);
+      req.on('error', err => settle(() => reject(err)));
       req.end();
     })) as typeof fetch;
+}
+
+function cancelResponseBody(res: Response): void {
+  try {
+    const body = res.body;
+    if (!body || typeof body.cancel !== 'function') return;
+    void Promise.resolve(body.cancel()).catch(() => undefined);
+  } catch {
+    // Stream cancel failures must never poison a valid HTTP verdict.
+  }
 }
 
 /** Content types a CDN uses for a real picture it does not label as one: not proof of a dead file. */
@@ -284,7 +315,7 @@ export async function probeImageUrlDetailed(
       signal: AbortSignal.timeout(timeoutMs),
     });
     // The body is one byte at most; drop it so the socket is released.
-    void res.body?.cancel().catch(() => undefined);
+    cancelResponseBody(res);
     const treat403AsDead =
       Object.prototype.hasOwnProperty.call(options, 'treat403AsDead') &&
       options.treat403AsDead === true;

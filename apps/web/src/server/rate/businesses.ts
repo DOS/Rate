@@ -544,7 +544,13 @@ export function validateBusinessPostgrestEnvelope(
 ): BusinessPostgrestEnvelopeValidation<Record<string, unknown> | null>;
 export function validateBusinessPostgrestEnvelope(
   raw: unknown,
-  options: { readonly expectArray: boolean }
+  options: { readonly expectArray: null }
+): BusinessPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null
+>;
+export function validateBusinessPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: boolean | null }
 ): BusinessPostgrestEnvelopeValidation<
   unknown[] | Record<string, unknown> | null
 > {
@@ -641,7 +647,7 @@ export function validateBusinessPostgrestEnvelope(
       ? rawCount
       : null;
 
-  if (options.expectArray) {
+  if (options.expectArray === true) {
     const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
     if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
       return {
@@ -677,7 +683,26 @@ export function validateBusinessPostgrestEnvelope(
     };
   }
   const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-  if (!singleDataArrayCheck.ok || singleDataArrayCheck.isArray) {
+  if (!singleDataArrayCheck.ok) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+    };
+  }
+  if (options.expectArray === null) {
+    return {
+      ok: true,
+      data: singleDataArrayCheck.isArray
+        ? (dataProp.value as unknown[])
+        : (dataProp.value as Record<string, unknown>),
+      count,
+      status,
+    };
+  }
+  if (singleDataArrayCheck.isArray) {
     return {
       ok: false,
       error: new Error(
@@ -2153,40 +2178,70 @@ function emptyListingCounts(): OwnerBusinessListingCounts {
   };
 }
 
+function postgrestFailureStatus(status: number | null): 500 | 503 {
+  return status === 429 || status === 502 || status === 503 || status === 504
+    ? 503
+    : 500;
+}
+
+type ActiveMembershipResult =
+  | { readonly ok: true; readonly role: BusinessMemberRole }
+  | {
+      readonly ok: false;
+      readonly reason: 'not_member' | 'schema_unavailable' | 'query_failed';
+      readonly status: number | null;
+    };
+
 async function getActiveMembership(
   client: BusinessesClient,
   businessId: string,
   userId: string
-): Promise<
-  | { readonly ok: true; readonly role: BusinessMemberRole }
-  | { readonly ok: false; readonly schemaUnavailable: boolean }
-> {
+): Promise<ActiveMembershipResult> {
   try {
-    const { data, error } = await client
-      .schema('rate')
-      .from('business_members')
-      .select('role, status')
-      .eq('business_id', businessId)
-      .eq('user_id', userId)
-      .eq('status', 'active')
-      .maybeSingle();
-    if (error) {
+    const envelope = validateBusinessPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_members')
+        .select('role, status')
+        .eq('business_id', businessId)
+        .eq('user_id', userId)
+        .eq('status', 'active')
+        .maybeSingle(),
+      { expectArray: false }
+    );
+    if (!envelope.ok) {
+      if (isSchemaUnavailableError(envelope.error)) {
+        return {
+          ok: false,
+          reason: 'schema_unavailable',
+          status: envelope.status,
+        };
+      }
       return {
         ok: false,
-        schemaUnavailable: isSchemaUnavailableError(error),
+        reason: 'query_failed',
+        status: envelope.status,
       };
     }
-    if (!data || typeof data !== 'object') {
-      return { ok: false, schemaUnavailable: false };
+    if (!envelope.data) {
+      return { ok: false, reason: 'not_member', status: envelope.status };
     }
     return {
       ok: true,
-      role: toMemberRole((data as Record<string, unknown>).role),
+      role: toMemberRole(envelope.data.role),
     };
   } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        reason: 'schema_unavailable',
+        status: null,
+      };
+    }
     return {
       ok: false,
-      schemaUnavailable: isSchemaUnavailableError(error),
+      reason: 'query_failed',
+      status: null,
     };
   }
 }
@@ -2431,21 +2486,33 @@ export async function getOwnerBusinessWorkspace(
       }
     }
 
-    // Load user's legacy business_claims (fail-open if table/column not migrated).
+    // Load user's legacy business_claims (fail-open only if table/column not migrated).
     const legacyClaims: OwnerLegacyClaim[] = [];
     try {
-      const { data: claimRows, error: claimErr } = await adminClient
-        .schema('rate')
-        .from('business_claims')
-        .select(
-          'id, item_id, merchant_id, business_id, business_email, verification_method, status, verified_at, created_at'
-        )
-        .eq('claimant_user_id', userId)
-        .order('created_at', { ascending: false })
-        .limit(50);
+      const claimsEnvelope = validateBusinessPostgrestEnvelope(
+        await adminClient
+          .schema('rate')
+          .from('business_claims')
+          .select(
+            'id, item_id, merchant_id, business_id, business_email, verification_method, status, verified_at, created_at'
+          )
+          .eq('claimant_user_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        { expectArray: true }
+      );
 
-      if (!claimErr && Array.isArray(claimRows) && claimRows.length > 0) {
-        const claimRecords = (claimRows as unknown[]).filter(
+      if (!claimsEnvelope.ok) {
+        if (!isSchemaUnavailableError(claimsEnvelope.error)) {
+          return {
+            ok: false,
+            status: postgrestFailureStatus(claimsEnvelope.status),
+            code: 'LEGACY_CLAIMS_QUERY_FAILED',
+            error: 'Failed to load legacy business claims.',
+          };
+        }
+      } else if (claimsEnvelope.data.length > 0) {
+        const claimRecords = claimsEnvelope.data.filter(
           (r): r is Record<string, unknown> =>
             Boolean(r) && typeof r === 'object'
         );
@@ -2489,8 +2556,15 @@ export async function getOwnerBusinessWorkspace(
           });
         }
       }
-    } catch {
-      // Fail-open legacy claims
+    } catch (error) {
+      if (!isSchemaUnavailableError(error)) {
+        return {
+          ok: false,
+          status: 500,
+          code: 'LEGACY_CLAIMS_QUERY_FAILED',
+          error: 'Failed to load legacy business claims.',
+        };
+      }
     }
 
     // Load recent customer reviews on verified businesses' approved linked items.
@@ -2835,16 +2909,19 @@ export async function createOwnerBusiness(
 
   try {
     // Reject if another verified business already owns this normalized primary_domain.
-    const { data: existingVerified, error: domainCheckErr } = await adminClient
-      .schema('rate')
-      .from('businesses')
-      .select('id')
-      .eq('primary_domain', normalizedSite.domain)
-      .eq('verification_status', 'verified')
-      .limit(1);
+    const domainCheckEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('businesses')
+        .select('id')
+        .eq('primary_domain', normalizedSite.domain)
+        .eq('verification_status', 'verified')
+        .limit(1),
+      { expectArray: true }
+    );
 
-    if (domainCheckErr) {
-      if (isSchemaUnavailableError(domainCheckErr)) {
+    if (!domainCheckEnvelope.ok) {
+      if (isSchemaUnavailableError(domainCheckEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -2854,13 +2931,13 @@ export async function createOwnerBusiness(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(domainCheckEnvelope.status),
         code: 'DOMAIN_CHECK_FAILED',
         error: 'Could not check domain availability.',
       };
     }
 
-    if (Array.isArray(existingVerified) && existingVerified.length > 0) {
+    if (domainCheckEnvelope.data.length > 0) {
       return {
         ok: false,
         status: 409,
@@ -2872,6 +2949,7 @@ export async function createOwnerBusiness(
     const baseSlug = buildBusinessSlug(name, normalizedSite.domain);
     let createdRow: Record<string, unknown> | null = null;
     let lastError: unknown = null;
+    let lastStatus: number | null = null;
 
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const slug =
@@ -2879,36 +2957,45 @@ export async function createOwnerBusiness(
           ? baseSlug
           : `${baseSlug.slice(0, 72)}-${randomBytes(3).toString('hex')}`;
 
-      const { data, error } = await adminClient
-        .schema('rate')
-        .from('businesses')
-        .insert({
-          slug,
-          name,
-          legal_name: legalName,
-          primary_type: primaryType,
-          business_roles: businessRoles,
-          country_code: countryRaw,
-          website_url: normalizedSite.url,
-          primary_domain: normalizedSite.domain,
-          contact_email: contactEmail,
-          contact_phone: contactPhone,
-          tax_id: taxId,
-          logo_url: logoUrl,
-          description,
-          verification_status: 'pending',
-          created_by: userId,
-        })
-        .select(OWNER_BUSINESS_COLUMNS)
-        .single();
+      const insertEnvelope = validateBusinessPostgrestEnvelope(
+        await adminClient
+          .schema('rate')
+          .from('businesses')
+          .insert({
+            slug,
+            name,
+            legal_name: legalName,
+            primary_type: primaryType,
+            business_roles: businessRoles,
+            country_code: countryRaw,
+            website_url: normalizedSite.url,
+            primary_domain: normalizedSite.domain,
+            contact_email: contactEmail,
+            contact_phone: contactPhone,
+            tax_id: taxId,
+            logo_url: logoUrl,
+            description,
+            verification_status: 'pending',
+            created_by: userId,
+          })
+          .select(OWNER_BUSINESS_COLUMNS)
+          .single(),
+        { expectArray: false }
+      );
 
-      if (!error && data && typeof data === 'object') {
-        createdRow = data as Record<string, unknown>;
+      if (insertEnvelope.ok && insertEnvelope.data) {
+        createdRow = insertEnvelope.data;
         break;
       }
 
-      lastError = error;
-      if (isSchemaUnavailableError(error)) {
+      lastStatus = insertEnvelope.status;
+      if (insertEnvelope.ok) {
+        lastError = new Error('Created business row payload was empty.');
+        break;
+      }
+
+      lastError = insertEnvelope.error;
+      if (isSchemaUnavailableError(insertEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -2917,8 +3004,8 @@ export async function createOwnerBusiness(
         };
       }
 
-      const pgCode = parsePgErrorCode(error);
-      const details = parsePgErrorDetails(error);
+      const pgCode = parsePgErrorCode(insertEnvelope.error);
+      const details = parsePgErrorDetails(insertEnvelope.error);
       if (pgCode === '23505' && details.includes('verified_domain')) {
         return {
           ok: false,
@@ -2944,7 +3031,7 @@ export async function createOwnerBusiness(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(lastStatus),
         code: 'BUSINESS_CREATE_FAILED',
         error: 'Could not create business profile.',
       };
@@ -2961,27 +3048,30 @@ export async function createOwnerBusiness(
     }
 
     // Atomically create the caller's owner membership; roll back business if this fails.
-    const { error: memberInsertErr } = await adminClient
-      .schema('rate')
-      .from('business_members')
-      .insert({
+    const memberInsertEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient.schema('rate').from('business_members').insert({
         business_id: businessId,
         user_id: userId,
         role: 'owner',
         status: 'active',
-      });
+      }),
+      { expectArray: null }
+    );
 
-    if (memberInsertErr) {
+    if (!memberInsertEnvelope.ok) {
       try {
-        await adminClient
-          .schema('rate')
-          .from('businesses')
-          .delete()
-          .eq('id', businessId);
+        validateBusinessPostgrestEnvelope(
+          await adminClient
+            .schema('rate')
+            .from('businesses')
+            .delete()
+            .eq('id', businessId),
+          { expectArray: null }
+        );
       } catch {
         // Best-effort rollback
       }
-      if (isSchemaUnavailableError(memberInsertErr)) {
+      if (isSchemaUnavailableError(memberInsertEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -2991,7 +3081,7 @@ export async function createOwnerBusiness(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(memberInsertEnvelope.status),
         code: 'BUSINESS_MEMBER_CREATE_FAILED',
         error: 'Failed to assign owner membership; business creation reverted.',
       };
@@ -3077,12 +3167,20 @@ export async function updateOwnerBusiness(
 
   const membership = await getActiveMembership(adminClient, businessId, userId);
   if (!membership.ok) {
-    if (membership.schemaUnavailable) {
+    if (membership.reason === 'schema_unavailable') {
       return {
         ok: false,
         status: 503,
         code: 'schema_unavailable',
         error: 'Business profiles schema is not available yet.',
+      };
+    }
+    if (membership.reason === 'query_failed') {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(membership.status),
+        code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
+        error: 'Failed to verify business membership.',
       };
     }
     return {
@@ -3103,15 +3201,18 @@ export async function updateOwnerBusiness(
   }
 
   try {
-    const { data: currentRow, error: currentErr } = await adminClient
-      .schema('rate')
-      .from('businesses')
-      .select(OWNER_BUSINESS_COLUMNS)
-      .eq('id', businessId)
-      .maybeSingle();
+    const currentEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('businesses')
+        .select(OWNER_BUSINESS_COLUMNS)
+        .eq('id', businessId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (currentErr) {
-      if (isSchemaUnavailableError(currentErr)) {
+    if (!currentEnvelope.ok) {
+      if (isSchemaUnavailableError(currentEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -3121,13 +3222,13 @@ export async function updateOwnerBusiness(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(currentEnvelope.status),
         code: 'BUSINESS_QUERY_FAILED',
         error: 'Failed to load business profile.',
       };
     }
 
-    if (!currentRow || typeof currentRow !== 'object') {
+    if (!currentEnvelope.data) {
       return {
         ok: false,
         status: 404,
@@ -3136,7 +3237,7 @@ export async function updateOwnerBusiness(
       };
     }
 
-    const current = currentRow as Record<string, unknown>;
+    const current = currentEnvelope.data;
     const currentPrimaryType = isBusinessType(current.primary_type)
       ? current.primary_type
       : 'other';
@@ -3249,15 +3350,34 @@ export async function updateOwnerBusiness(
         };
       }
       if (normalizedSite.domain !== currentDomain) {
-        const { data: conflictRows } = await adminClient
-          .schema('rate')
-          .from('businesses')
-          .select('id')
-          .eq('primary_domain', normalizedSite.domain)
-          .eq('verification_status', 'verified')
-          .neq('id', businessId)
-          .limit(1);
-        if (Array.isArray(conflictRows) && conflictRows.length > 0) {
+        const conflictEnvelope = validateBusinessPostgrestEnvelope(
+          await adminClient
+            .schema('rate')
+            .from('businesses')
+            .select('id')
+            .eq('primary_domain', normalizedSite.domain)
+            .eq('verification_status', 'verified')
+            .neq('id', businessId)
+            .limit(1),
+          { expectArray: true }
+        );
+        if (!conflictEnvelope.ok) {
+          if (isSchemaUnavailableError(conflictEnvelope.error)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'schema_unavailable',
+              error: 'Business profiles schema is not available yet.',
+            };
+          }
+          return {
+            ok: false,
+            status: postgrestFailureStatus(conflictEnvelope.status),
+            code: 'DOMAIN_CHECK_FAILED',
+            error: 'Could not check domain availability.',
+          };
+        }
+        if (conflictEnvelope.data.length > 0) {
           return {
             ok: false,
             status: 409,
@@ -3355,16 +3475,19 @@ export async function updateOwnerBusiness(
       };
     }
 
-    const { data: updatedRow, error: updateErr } = await adminClient
-      .schema('rate')
-      .from('businesses')
-      .update(updates)
-      .eq('id', businessId)
-      .select(OWNER_BUSINESS_COLUMNS)
-      .single();
+    const updateEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('businesses')
+        .update(updates)
+        .eq('id', businessId)
+        .select(OWNER_BUSINESS_COLUMNS)
+        .single(),
+      { expectArray: false }
+    );
 
-    if (updateErr) {
-      if (isSchemaUnavailableError(updateErr)) {
+    if (!updateEnvelope.ok) {
+      if (isSchemaUnavailableError(updateEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -3372,7 +3495,7 @@ export async function updateOwnerBusiness(
           error: 'Business profiles schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(updateErr) === '23505') {
+      if (parsePgErrorCode(updateEnvelope.error) === '23505') {
         return {
           ok: false,
           status: 409,
@@ -3382,13 +3505,22 @@ export async function updateOwnerBusiness(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(updateEnvelope.status),
         code: 'BUSINESS_UPDATE_FAILED',
         error: 'Could not update business profile.',
       };
     }
 
-    const rec = (updatedRow ?? current) as Record<string, unknown>;
+    if (!updateEnvelope.data) {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(updateEnvelope.status),
+        code: 'BUSINESS_UPDATE_FAILED',
+        error: 'Updated business profile payload is missing.',
+      };
+    }
+
+    const rec = updateEnvelope.data;
     invalidatePublicBusinessesCache([
       asString(rec.slug),
       asString((current as Record<string, unknown>).slug),
@@ -3483,12 +3615,20 @@ export async function listOwnerBusinessListings(
     userId
   );
   if (!membership.ok) {
-    if (membership.schemaUnavailable) {
+    if (membership.reason === 'schema_unavailable') {
       return {
         ok: false,
         status: 503,
         code: 'schema_unavailable',
         error: 'Business listings schema is not available yet.',
+      };
+    }
+    if (membership.reason === 'query_failed') {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(membership.status),
+        code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
+        error: 'Failed to verify business membership.',
       };
     }
     return {
@@ -3510,12 +3650,13 @@ export async function listOwnerBusinessListings(
       query = query.eq('status', options.status);
     }
 
-    const { data, error } = await query
-      .order('updated_at', { ascending: false })
-      .limit(100);
+    const listingsEnvelope = validateBusinessPostgrestEnvelope(
+      await query.order('updated_at', { ascending: false }).limit(100),
+      { expectArray: true }
+    );
 
-    if (error) {
-      if (isSchemaUnavailableError(error)) {
+    if (!listingsEnvelope.ok) {
+      if (isSchemaUnavailableError(listingsEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -3525,18 +3666,16 @@ export async function listOwnerBusinessListings(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(listingsEnvelope.status),
         code: 'LISTINGS_QUERY_FAILED',
         error: 'Failed to load business listings.',
       };
     }
 
-    const rows = Array.isArray(data)
-      ? (data as unknown[]).filter(
-          (row): row is Record<string, unknown> =>
-            Boolean(row) && typeof row === 'object'
-        )
-      : [];
+    const rows = listingsEnvelope.data.filter(
+      (row): row is Record<string, unknown> =>
+        Boolean(row) && typeof row === 'object'
+    );
 
     const enrichment = await fetchEnrichedItemMetaMap(
       adminClient,
@@ -3607,12 +3746,20 @@ export async function createOwnerBusinessListing(
 
   const membership = await getActiveMembership(adminClient, businessId, userId);
   if (!membership.ok) {
-    if (membership.schemaUnavailable) {
+    if (membership.reason === 'schema_unavailable') {
       return {
         ok: false,
         status: 503,
         code: 'schema_unavailable',
         error: 'Business listings schema is not available yet.',
+      };
+    }
+    if (membership.reason === 'query_failed') {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(membership.status),
+        code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
+        error: 'Failed to verify business membership.',
       };
     }
     return {
@@ -3691,9 +3838,12 @@ export async function createOwnerBusinessListing(
         ? itemQuery.eq('id', rawItemId)
         : itemQuery.eq('slug', rawItemSlug);
 
-      const { data: itemRow, error: itemErr } = await itemQuery.maybeSingle();
-      if (itemErr) {
-        if (isSchemaUnavailableError(itemErr)) {
+      const itemEnvelope = validateBusinessPostgrestEnvelope(
+        await itemQuery.maybeSingle(),
+        { expectArray: false }
+      );
+      if (!itemEnvelope.ok) {
+        if (isSchemaUnavailableError(itemEnvelope.error)) {
           return {
             ok: false,
             status: 503,
@@ -3703,12 +3853,12 @@ export async function createOwnerBusinessListing(
         }
         return {
           ok: false,
-          status: 500,
+          status: postgrestFailureStatus(itemEnvelope.status),
           code: 'ITEM_LOOKUP_FAILED',
           error: 'Could not look up catalog item.',
         };
       }
-      if (!itemRow || typeof itemRow !== 'object') {
+      if (!itemEnvelope.data) {
         return {
           ok: false,
           status: 404,
@@ -3717,7 +3867,7 @@ export async function createOwnerBusinessListing(
         };
       }
 
-      const itemRec = itemRow as Record<string, unknown>;
+      const itemRec = itemEnvelope.data;
       resolvedItemId = asString(itemRec.id);
       if (!resolvedItemId) {
         return {
@@ -3743,34 +3893,70 @@ export async function createOwnerBusinessListing(
 
       const catId = asString(itemRec.category_id);
       if (catId) {
-        const { data: catRow } = await adminClient
-          .schema('rate')
-          .from('categories')
-          .select('slug')
-          .eq('id', catId)
-          .maybeSingle();
-        if (catRow && typeof catRow === 'object') {
-          resolvedCategorySlug = asString(
-            (catRow as Record<string, unknown>).slug
-          );
+        const catEnvelope = validateBusinessPostgrestEnvelope(
+          await adminClient
+            .schema('rate')
+            .from('categories')
+            .select('slug')
+            .eq('id', catId)
+            .maybeSingle(),
+          { expectArray: false }
+        );
+        if (!catEnvelope.ok) {
+          if (isSchemaUnavailableError(catEnvelope.error)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'schema_unavailable',
+              error: 'Catalog categories schema is not available yet.',
+            };
+          }
+          return {
+            ok: false,
+            status: postgrestFailureStatus(catEnvelope.status),
+            code: 'CATEGORY_LOOKUP_FAILED',
+            error: 'Could not look up catalog category.',
+          };
+        }
+        if (catEnvelope.data) {
+          resolvedCategorySlug = asString(catEnvelope.data.slug);
         }
       }
 
       // Resolve master_product_id if present.
-      const { data: masterRow } = await adminClient
-        .schema('rate')
-        .from('master_products')
-        .select('id')
-        .eq('item_id', resolvedItemId)
-        .limit(1)
-        .maybeSingle();
-      if (masterRow && typeof masterRow === 'object') {
-        resolvedMasterId = asString((masterRow as Record<string, unknown>).id);
+      const masterEnvelope = validateBusinessPostgrestEnvelope(
+        await adminClient
+          .schema('rate')
+          .from('master_products')
+          .select('id')
+          .eq('item_id', resolvedItemId)
+          .limit(1)
+          .maybeSingle(),
+        { expectArray: false }
+      );
+      if (!masterEnvelope.ok) {
+        if (isSchemaUnavailableError(masterEnvelope.error)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Master products schema is not available yet.',
+          };
+        }
+        return {
+          ok: false,
+          status: postgrestFailureStatus(masterEnvelope.status),
+          code: 'MASTER_PRODUCT_LOOKUP_FAILED',
+          error: 'Could not look up master product.',
+        };
+      }
+      if (masterEnvelope.data) {
+        resolvedMasterId = asString(masterEnvelope.data.id);
       }
 
       // Auto-approve ONLY if caller ALREADY holds an active verified business_claims row
       // for this exact item_id AND this business is verified.
-      const [{ data: bizRow }, { data: verifiedClaimRow }] = await Promise.all([
+      const [rawBizRes, rawVerifiedClaimRes] = await Promise.all([
         adminClient
           .schema('rate')
           .from('businesses')
@@ -3788,13 +3974,48 @@ export async function createOwnerBusinessListing(
           .maybeSingle(),
       ]);
 
+      const bizEnvelope = validateBusinessPostgrestEnvelope(rawBizRes, {
+        expectArray: false,
+      });
+      if (!bizEnvelope.ok) {
+        if (isSchemaUnavailableError(bizEnvelope.error)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Business profiles schema is not available yet.',
+          };
+        }
+        return {
+          ok: false,
+          status: postgrestFailureStatus(bizEnvelope.status),
+          code: 'BUSINESS_QUERY_FAILED',
+          error: 'Failed to load business verification status.',
+        };
+      }
+
+      const verifiedClaimEnvelope = validateBusinessPostgrestEnvelope(
+        rawVerifiedClaimRes,
+        { expectArray: false }
+      );
+      if (
+        !verifiedClaimEnvelope.ok &&
+        !isSchemaUnavailableError(verifiedClaimEnvelope.error)
+      ) {
+        return {
+          ok: false,
+          status: postgrestFailureStatus(verifiedClaimEnvelope.status),
+          code: 'CLAIM_LOOKUP_FAILED',
+          error: 'Could not verify business claim.',
+        };
+      }
+
       const bizVerified =
-        bizRow &&
-        typeof bizRow === 'object' &&
-        (bizRow as Record<string, unknown>).verification_status === 'verified';
+        bizEnvelope.data !== null &&
+        bizEnvelope.data.verification_status === 'verified';
       const verifiedClaimId =
-        verifiedClaimRow && typeof verifiedClaimRow === 'object'
-          ? asString((verifiedClaimRow as Record<string, unknown>).id)
+        verifiedClaimEnvelope.ok && verifiedClaimEnvelope.data
+          ? asString(verifiedClaimEnvelope.data.id)
           : null;
 
       if (verifiedClaimId) {
@@ -3899,31 +4120,34 @@ export async function createOwnerBusinessListing(
         ? 'pending_review'
         : 'draft';
 
-    const { data: insertedRow, error: insertErr } = await adminClient
-      .schema('rate')
-      .from('business_listings')
-      .insert({
-        business_id: businessId,
-        item_id: resolvedItemId,
-        master_product_id: resolvedMasterId,
-        claim_id: resolvedClaimId,
-        listing_kind: resolvedListingKind,
-        relationship_role: relationshipRole,
-        title: resolvedTitle,
-        category_slug: resolvedCategorySlug,
-        summary,
-        website_url: websiteUrl,
-        address,
-        province,
-        price_vnd: priceVnd,
-        status,
-        created_by: userId,
-      })
-      .select(OWNER_LISTING_COLUMNS)
-      .single();
+    const insertEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('business_listings')
+        .insert({
+          business_id: businessId,
+          item_id: resolvedItemId,
+          master_product_id: resolvedMasterId,
+          claim_id: resolvedClaimId,
+          listing_kind: resolvedListingKind,
+          relationship_role: relationshipRole,
+          title: resolvedTitle,
+          category_slug: resolvedCategorySlug,
+          summary,
+          website_url: websiteUrl,
+          address,
+          province,
+          price_vnd: priceVnd,
+          status,
+          created_by: userId,
+        })
+        .select(OWNER_LISTING_COLUMNS)
+        .single(),
+      { expectArray: false }
+    );
 
-    if (insertErr) {
-      if (isSchemaUnavailableError(insertErr)) {
+    if (!insertEnvelope.ok) {
+      if (isSchemaUnavailableError(insertEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -3931,8 +4155,8 @@ export async function createOwnerBusinessListing(
           error: 'Business listings schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(insertErr) === '23505') {
-        const details = parsePgErrorDetails(insertErr);
+      if (parsePgErrorCode(insertEnvelope.error) === '23505') {
+        const details = parsePgErrorDetails(insertEnvelope.error);
         if (details.includes('exclusive_role')) {
           return {
             ok: false,
@@ -3951,26 +4175,38 @@ export async function createOwnerBusinessListing(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(insertEnvelope.status),
         code: 'LISTING_CREATE_FAILED',
         error: 'Could not create business listing.',
       };
     }
 
+    if (!insertEnvelope.data) {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(insertEnvelope.status),
+        code: 'LISTING_CREATE_FAILED',
+        error: 'Created listing payload is incomplete.',
+      };
+    }
+
     if (resolvedClaimId) {
       try {
-        await adminClient
-          .schema('rate')
-          .from('business_claims')
-          .update({ business_id: businessId })
-          .eq('id', resolvedClaimId)
-          .is('business_id', null);
+        validateBusinessPostgrestEnvelope(
+          await adminClient
+            .schema('rate')
+            .from('business_claims')
+            .update({ business_id: businessId })
+            .eq('id', resolvedClaimId)
+            .is('business_id', null),
+          { expectArray: null }
+        );
       } catch {
         // Non-fatal linkage update
       }
     }
 
-    const row = insertedRow as Record<string, unknown>;
+    const row = insertEnvelope.data;
     const enrichment = await fetchEnrichedItemMetaMap(
       adminClient,
       resolvedItemId ? [resolvedItemId] : [],
@@ -4042,15 +4278,18 @@ export async function updateOwnerBusinessListing(
   }
 
   try {
-    const { data: currentRow, error: currentErr } = await adminClient
-      .schema('rate')
-      .from('business_listings')
-      .select(OWNER_LISTING_COLUMNS)
-      .eq('id', listingId)
-      .maybeSingle();
+    const currentEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('business_listings')
+        .select(OWNER_LISTING_COLUMNS)
+        .eq('id', listingId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (currentErr) {
-      if (isSchemaUnavailableError(currentErr)) {
+    if (!currentEnvelope.ok) {
+      if (isSchemaUnavailableError(currentEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -4060,13 +4299,13 @@ export async function updateOwnerBusinessListing(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(currentEnvelope.status),
         code: 'LISTING_QUERY_FAILED',
         error: 'Could not load listing.',
       };
     }
 
-    if (!currentRow || typeof currentRow !== 'object') {
+    if (!currentEnvelope.data) {
       return {
         ok: false,
         status: 404,
@@ -4075,7 +4314,7 @@ export async function updateOwnerBusinessListing(
       };
     }
 
-    const current = currentRow as Record<string, unknown>;
+    const current = currentEnvelope.data;
     const businessId = asString(current.business_id);
     if (!businessId) {
       return {
@@ -4091,7 +4330,31 @@ export async function updateOwnerBusinessListing(
       businessId,
       userId
     );
-    if (!membership.ok || !LISTING_MANAGER_ROLES.has(membership.role)) {
+    if (!membership.ok) {
+      if (membership.reason === 'schema_unavailable') {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business listings schema is not available yet.',
+        };
+      }
+      if (membership.reason === 'query_failed') {
+        return {
+          ok: false,
+          status: postgrestFailureStatus(membership.status),
+          code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
+          error: 'Failed to verify business membership.',
+        };
+      }
+      return {
+        ok: false,
+        status: 403,
+        code: 'BUSINESS_MANAGER_REQUIRED',
+        error: 'You do not have permission to edit listings for this business.',
+      };
+    }
+    if (!LISTING_MANAGER_ROLES.has(membership.role)) {
       return {
         ok: false,
         status: 403,
@@ -4290,16 +4553,19 @@ export async function updateOwnerBusinessListing(
       };
     }
 
-    const { data: updatedRow, error: updateErr } = await adminClient
-      .schema('rate')
-      .from('business_listings')
-      .update(updates)
-      .eq('id', listingId)
-      .select(OWNER_LISTING_COLUMNS)
-      .single();
+    const updateEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('business_listings')
+        .update(updates)
+        .eq('id', listingId)
+        .select(OWNER_LISTING_COLUMNS)
+        .single(),
+      { expectArray: false }
+    );
 
-    if (updateErr) {
-      if (isSchemaUnavailableError(updateErr)) {
+    if (!updateEnvelope.ok) {
+      if (isSchemaUnavailableError(updateEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -4307,7 +4573,7 @@ export async function updateOwnerBusinessListing(
           error: 'Business listings schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(updateErr) === '23505') {
+      if (parsePgErrorCode(updateEnvelope.error) === '23505') {
         return {
           ok: false,
           status: 409,
@@ -4318,13 +4584,22 @@ export async function updateOwnerBusinessListing(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(updateEnvelope.status),
         code: 'LISTING_UPDATE_FAILED',
         error: 'Could not update listing.',
       };
     }
 
-    const rec = updatedRow as Record<string, unknown>;
+    if (!updateEnvelope.data) {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(updateEnvelope.status),
+        code: 'LISTING_UPDATE_FAILED',
+        error: 'Updated listing payload is incomplete.',
+      };
+    }
+
+    const rec = updateEnvelope.data;
     invalidatePublicBusinessesCache();
     const itemId = asString(rec.item_id);
     const masterId = asString(rec.master_product_id);
@@ -4416,15 +4691,18 @@ export async function replyToBusinessReview(
   }
 
   try {
-    const { data: reviewRow, error: reviewErr } = await adminClient
-      .schema('rate')
-      .from('reviews')
-      .select('id, item_id, product_id')
-      .eq('id', reviewId)
-      .maybeSingle();
+    const reviewEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('reviews')
+        .select('id, item_id, product_id')
+        .eq('id', reviewId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (reviewErr) {
-      if (isSchemaUnavailableError(reviewErr)) {
+    if (!reviewEnvelope.ok) {
+      if (isSchemaUnavailableError(reviewEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -4434,13 +4712,13 @@ export async function replyToBusinessReview(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(reviewEnvelope.status),
         code: 'REVIEW_QUERY_FAILED',
         error: 'Failed to load review.',
       };
     }
 
-    if (!reviewRow || typeof reviewRow !== 'object') {
+    if (!reviewEnvelope.data) {
       return {
         ok: false,
         status: 404,
@@ -4449,24 +4727,42 @@ export async function replyToBusinessReview(
       };
     }
 
-    const reviewRec = reviewRow as Record<string, unknown>;
+    const reviewRec = reviewEnvelope.data;
     let reviewItemId = asString(reviewRec.item_id);
     const reviewProductId = asString(reviewRec.product_id);
     let reviewClusterId: string | null = null;
     let reviewMerchantId: string | null = null;
 
     if (reviewProductId) {
-      const { data: prodRow } = await adminClient
-        .schema('rate')
-        .from('products')
-        .select('item_id, merchant_id, cluster_id')
-        .eq('id', reviewProductId)
-        .maybeSingle();
-      if (prodRow && typeof prodRow === 'object') {
-        const prodRec = prodRow as Record<string, unknown>;
-        if (!reviewItemId) reviewItemId = asString(prodRec.item_id);
-        reviewMerchantId = asString(prodRec.merchant_id);
-        reviewClusterId = asString(prodRec.cluster_id);
+      const prodEnvelope = validateBusinessPostgrestEnvelope(
+        await adminClient
+          .schema('rate')
+          .from('products')
+          .select('item_id, merchant_id, cluster_id')
+          .eq('id', reviewProductId)
+          .maybeSingle(),
+        { expectArray: false }
+      );
+      if (!prodEnvelope.ok) {
+        if (isSchemaUnavailableError(prodEnvelope.error)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Products schema is not available yet.',
+          };
+        }
+        return {
+          ok: false,
+          status: postgrestFailureStatus(prodEnvelope.status),
+          code: 'REVIEW_PRODUCT_QUERY_FAILED',
+          error: 'Failed to load product metadata for review.',
+        };
+      }
+      if (prodEnvelope.data) {
+        if (!reviewItemId) reviewItemId = asString(prodEnvelope.data.item_id);
+        reviewMerchantId = asString(prodEnvelope.data.merchant_id);
+        reviewClusterId = asString(prodEnvelope.data.cluster_id);
       }
     }
 
@@ -4479,12 +4775,20 @@ export async function replyToBusinessReview(
         userId
       );
       if (!membership.ok) {
-        if (membership.schemaUnavailable) {
+        if (membership.reason === 'schema_unavailable') {
           return {
             ok: false,
             status: 503,
             code: 'schema_unavailable',
             error: 'Business profiles schema is not available yet.',
+          };
+        }
+        if (membership.reason === 'query_failed') {
+          return {
+            ok: false,
+            status: postgrestFailureStatus(membership.status),
+            code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
+            error: 'Failed to verify business membership.',
           };
         }
         return {
@@ -4503,16 +4807,34 @@ export async function replyToBusinessReview(
         };
       }
 
-      const { data: bizRow } = await adminClient
-        .schema('rate')
-        .from('businesses')
-        .select('verification_status')
-        .eq('id', businessId)
-        .maybeSingle();
+      const bizEnvelope = validateBusinessPostgrestEnvelope(
+        await adminClient
+          .schema('rate')
+          .from('businesses')
+          .select('verification_status')
+          .eq('id', businessId)
+          .maybeSingle(),
+        { expectArray: false }
+      );
+      if (!bizEnvelope.ok) {
+        if (isSchemaUnavailableError(bizEnvelope.error)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Business profiles schema is not available yet.',
+          };
+        }
+        return {
+          ok: false,
+          status: postgrestFailureStatus(bizEnvelope.status),
+          code: 'BUSINESS_QUERY_FAILED',
+          error: 'Failed to verify business status.',
+        };
+      }
       if (
-        !bizRow ||
-        typeof bizRow !== 'object' ||
-        (bizRow as Record<string, unknown>).verification_status !== 'verified'
+        !bizEnvelope.data ||
+        bizEnvelope.data.verification_status !== 'verified'
       ) {
         return {
           ok: false,
@@ -4544,7 +4866,7 @@ export async function replyToBusinessReview(
       }
 
       if (listingAuthClauses.length > 0) {
-        const { data: matchedListings, error: listingAuthErr } =
+        const listingAuthEnvelope = validateBusinessPostgrestEnvelope(
           await adminClient
             .schema('rate')
             .from('business_listings')
@@ -4552,10 +4874,12 @@ export async function replyToBusinessReview(
             .eq('business_id', businessId)
             .eq('status', 'approved')
             .or(listingAuthClauses.join(','))
-            .limit(1);
+            .limit(1),
+          { expectArray: true }
+        );
 
-        if (listingAuthErr) {
-          if (isSchemaUnavailableError(listingAuthErr)) {
+        if (!listingAuthEnvelope.ok) {
+          if (isSchemaUnavailableError(listingAuthEnvelope.error)) {
             return {
               ok: false,
               status: 503,
@@ -4565,13 +4889,13 @@ export async function replyToBusinessReview(
           }
           return {
             ok: false,
-            status: 500,
+            status: postgrestFailureStatus(listingAuthEnvelope.status),
             code: 'REVIEW_REPLY_AUTH_QUERY_FAILED',
             error: 'Failed to verify business listing authorization.',
           };
         }
 
-        if (Array.isArray(matchedListings) && matchedListings.length > 0) {
+        if (listingAuthEnvelope.data.length > 0) {
           authorized = true;
         }
       }
@@ -4597,8 +4921,27 @@ export async function replyToBusinessReview(
         } else if (validClaimMerchantId) {
           claimQuery = claimQuery.eq('merchant_id', validClaimMerchantId);
         }
-        const { data: claimRows } = await claimQuery.limit(1);
-        if (Array.isArray(claimRows) && claimRows.length > 0) {
+        const claimEnvelope = validateBusinessPostgrestEnvelope(
+          await claimQuery.limit(1),
+          { expectArray: true }
+        );
+        if (!claimEnvelope.ok) {
+          if (isSchemaUnavailableError(claimEnvelope.error)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'schema_unavailable',
+              error: 'Business claims schema is not available yet.',
+            };
+          }
+          return {
+            ok: false,
+            status: postgrestFailureStatus(claimEnvelope.status),
+            code: 'REVIEW_REPLY_AUTH_QUERY_FAILED',
+            error: 'Failed to verify business claim authorization.',
+          };
+        }
+        if (claimEnvelope.data.length > 0) {
           authorized = true;
         }
       }
@@ -4615,19 +4958,22 @@ export async function replyToBusinessReview(
     }
 
     const replyAt = new Date().toISOString();
-    const { data: updatedReview, error: updateErr } = await adminClient
-      .schema('rate')
-      .from('reviews')
-      .update({
-        seller_reply: cleanReply,
-        seller_reply_at: replyAt,
-      })
-      .eq('id', reviewId)
-      .select('id, seller_reply, seller_reply_at')
-      .single();
+    const updateEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('reviews')
+        .update({
+          seller_reply: cleanReply,
+          seller_reply_at: replyAt,
+        })
+        .eq('id', reviewId)
+        .select('id, seller_reply, seller_reply_at')
+        .single(),
+      { expectArray: false }
+    );
 
-    if (updateErr) {
-      if (isSchemaUnavailableError(updateErr)) {
+    if (!updateEnvelope.ok) {
+      if (isSchemaUnavailableError(updateEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -4637,7 +4983,16 @@ export async function replyToBusinessReview(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(updateEnvelope.status),
+        code: 'REVIEW_REPLY_FAILED',
+        error: 'Could not save official business reply.',
+      };
+    }
+
+    if (!updateEnvelope.data) {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(updateEnvelope.status),
         code: 'REVIEW_REPLY_FAILED',
         error: 'Could not save official business reply.',
       };
@@ -4649,7 +5004,7 @@ export async function replyToBusinessReview(
       itemId: reviewItemId,
     });
 
-    const updatedRec = (updatedReview ?? {}) as Record<string, unknown>;
+    const updatedRec = updateEnvelope.data;
     return {
       ok: true,
       review: {
@@ -4699,12 +5054,13 @@ export async function listAdminBusinesses(
     if (options.status && isBusinessVerificationStatus(options.status)) {
       query = query.eq('verification_status', options.status);
     }
-    const { data, error } = await query
-      .order('created_at', { ascending: false })
-      .limit(limit);
+    const businessesEnvelope = validateBusinessPostgrestEnvelope(
+      await query.order('created_at', { ascending: false }).limit(limit),
+      { expectArray: true }
+    );
 
-    if (error) {
-      if (isSchemaUnavailableError(error)) {
+    if (!businessesEnvelope.ok) {
+      if (isSchemaUnavailableError(businessesEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -4714,13 +5070,13 @@ export async function listAdminBusinesses(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(businessesEnvelope.status),
         code: 'ADMIN_BUSINESSES_QUERY_FAILED',
         error: 'Failed to list businesses.',
       };
     }
 
-    const rows = Array.isArray(data) ? data : [];
+    const rows = businessesEnvelope.data;
     const businesses: AdminBusinessRow[] = [];
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue;
@@ -4801,12 +5157,13 @@ export async function listAdminBusinessListings(
     if (options.status && isBusinessListingStatus(options.status)) {
       query = query.eq('status', options.status);
     }
-    const { data, error } = await query
-      .order('updated_at', { ascending: false })
-      .limit(limit);
+    const listingsEnvelope = validateBusinessPostgrestEnvelope(
+      await query.order('updated_at', { ascending: false }).limit(limit),
+      { expectArray: true }
+    );
 
-    if (error) {
-      if (isSchemaUnavailableError(error)) {
+    if (!listingsEnvelope.ok) {
+      if (isSchemaUnavailableError(listingsEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -4816,18 +5173,16 @@ export async function listAdminBusinessListings(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(listingsEnvelope.status),
         code: 'ADMIN_LISTINGS_QUERY_FAILED',
         error: 'Failed to list business listings.',
       };
     }
 
-    const rows = Array.isArray(data)
-      ? (data as unknown[]).filter(
-          (row): row is Record<string, unknown> =>
-            Boolean(row) && typeof row === 'object'
-        )
-      : [];
+    const rows = listingsEnvelope.data.filter(
+      (row): row is Record<string, unknown> =>
+        Boolean(row) && typeof row === 'object'
+    );
 
     const bizIds = Array.from(
       new Set(
@@ -4842,13 +5197,16 @@ export async function listAdminBusinessListings(
     >();
     if (bizIds.length > 0) {
       for (const bizChunk of chunkArray(bizIds)) {
-        const { data: bizRows, error: bizError } = await adminClient
-          .schema('rate')
-          .from('businesses')
-          .select('id, name, primary_domain')
-          .in('id', bizChunk);
-        if (bizError) {
-          if (isSchemaUnavailableError(bizError)) {
+        const bizEnvelope = validateBusinessPostgrestEnvelope(
+          await adminClient
+            .schema('rate')
+            .from('businesses')
+            .select('id, name, primary_domain')
+            .in('id', bizChunk),
+          { expectArray: true }
+        );
+        if (!bizEnvelope.ok) {
+          if (isSchemaUnavailableError(bizEnvelope.error)) {
             return {
               ok: false,
               status: 503,
@@ -4858,20 +5216,12 @@ export async function listAdminBusinessListings(
           }
           return {
             ok: false,
-            status: 500,
+            status: postgrestFailureStatus(bizEnvelope.status),
             code: 'ADMIN_LISTINGS_QUERY_FAILED',
             error: 'Failed to load business metadata for listings.',
           };
         }
-        if (!Array.isArray(bizRows)) {
-          return {
-            ok: false,
-            status: 500,
-            code: 'ADMIN_LISTINGS_QUERY_FAILED',
-            error: 'Failed to load business metadata for listings.',
-          };
-        }
-        for (const b of bizRows) {
+        for (const b of bizEnvelope.data) {
           if (!b || typeof b !== 'object') continue;
           const rec = b as Record<string, unknown>;
           const bid = asString(rec.id);
@@ -4964,15 +5314,18 @@ export async function moderateAdminBusiness(
   }
 
   try {
-    const { data: existing, error: fetchErr } = await adminClient
-      .schema('rate')
-      .from('businesses')
-      .select(ADMIN_BUSINESS_COLUMNS)
-      .eq('id', input.businessId)
-      .maybeSingle();
+    const fetchEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('businesses')
+        .select(ADMIN_BUSINESS_COLUMNS)
+        .eq('id', input.businessId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (fetchErr) {
-      if (isSchemaUnavailableError(fetchErr)) {
+    if (!fetchEnvelope.ok) {
+      if (isSchemaUnavailableError(fetchEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -4982,13 +5335,13 @@ export async function moderateAdminBusiness(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(fetchEnvelope.status),
         code: 'ADMIN_BUSINESS_MODERATE_FAILED',
         error: 'Could not load business.',
       };
     }
 
-    if (!existing || typeof existing !== 'object') {
+    if (!fetchEnvelope.data) {
       return {
         ok: false,
         status: 404,
@@ -4997,6 +5350,7 @@ export async function moderateAdminBusiness(
       };
     }
 
+    const existing = fetchEnvelope.data;
     const now = new Date().toISOString();
     const updates: Record<string, unknown> = {
       verification_status: input.status,
@@ -5009,16 +5363,19 @@ export async function moderateAdminBusiness(
       }
     }
 
-    const { data: updated, error: updateErr } = await adminClient
-      .schema('rate')
-      .from('businesses')
-      .update(updates)
-      .eq('id', input.businessId)
-      .select(ADMIN_BUSINESS_COLUMNS)
-      .single();
+    const updateEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('businesses')
+        .update(updates)
+        .eq('id', input.businessId)
+        .select(ADMIN_BUSINESS_COLUMNS)
+        .single(),
+      { expectArray: false }
+    );
 
-    if (updateErr) {
-      if (isSchemaUnavailableError(updateErr)) {
+    if (!updateEnvelope.ok) {
+      if (isSchemaUnavailableError(updateEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -5026,7 +5383,7 @@ export async function moderateAdminBusiness(
           error: 'Business profiles schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(updateErr) === '23505') {
+      if (parsePgErrorCode(updateEnvelope.error) === '23505') {
         return {
           ok: false,
           status: 409,
@@ -5036,16 +5393,25 @@ export async function moderateAdminBusiness(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(updateEnvelope.status),
         code: 'ADMIN_BUSINESS_MODERATE_FAILED',
         error: 'Could not update business verification status.',
       };
     }
 
-    const rec = updated as Record<string, unknown>;
+    if (!updateEnvelope.data) {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(updateEnvelope.status),
+        code: 'ADMIN_BUSINESS_MODERATE_FAILED',
+        error: 'Updated business payload is missing.',
+      };
+    }
+
+    const rec = updateEnvelope.data;
     invalidatePublicBusinessesCache([
       asString(rec.slug),
-      asString((existing as Record<string, unknown>).slug),
+      asString(existing.slug),
     ]);
     const primaryType = isBusinessType(rec.primary_type)
       ? rec.primary_type
@@ -5129,15 +5495,18 @@ export async function moderateAdminBusinessListing(
   }
 
   try {
-    const { data: existing, error: fetchErr } = await adminClient
-      .schema('rate')
-      .from('business_listings')
-      .select(ADMIN_LISTING_COLUMNS)
-      .eq('id', input.listingId)
-      .maybeSingle();
+    const fetchEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('business_listings')
+        .select(ADMIN_LISTING_COLUMNS)
+        .eq('id', input.listingId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (fetchErr) {
-      if (isSchemaUnavailableError(fetchErr)) {
+    if (!fetchEnvelope.ok) {
+      if (isSchemaUnavailableError(fetchEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -5147,13 +5516,13 @@ export async function moderateAdminBusinessListing(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(fetchEnvelope.status),
         code: 'ADMIN_LISTING_MODERATE_FAILED',
         error: 'Could not load listing.',
       };
     }
 
-    if (!existing || typeof existing !== 'object') {
+    if (!fetchEnvelope.data) {
       return {
         ok: false,
         status: 404,
@@ -5162,6 +5531,7 @@ export async function moderateAdminBusinessListing(
       };
     }
 
+    const existing = fetchEnvelope.data;
     const now = new Date().toISOString();
     const updates: Record<string, unknown> = {
       status: input.status,
@@ -5176,9 +5546,7 @@ export async function moderateAdminBusinessListing(
           )
         : null;
     }
-    const existingItemId = asString(
-      (existing as Record<string, unknown>).item_id
-    );
+    const existingItemId = asString(existing.item_id);
     const normalizedItemId = input.itemId ? input.itemId.trim() : null;
     if (normalizedItemId) {
       updates.item_id = normalizedItemId;
@@ -5192,16 +5560,19 @@ export async function moderateAdminBusinessListing(
       }
     }
 
-    const { data: updated, error: updateErr } = await adminClient
-      .schema('rate')
-      .from('business_listings')
-      .update(updates)
-      .eq('id', input.listingId)
-      .select(ADMIN_LISTING_COLUMNS)
-      .single();
+    const updateEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('business_listings')
+        .update(updates)
+        .eq('id', input.listingId)
+        .select(ADMIN_LISTING_COLUMNS)
+        .single(),
+      { expectArray: false }
+    );
 
-    if (updateErr) {
-      if (isSchemaUnavailableError(updateErr)) {
+    if (!updateEnvelope.ok) {
+      if (isSchemaUnavailableError(updateEnvelope.error)) {
         return {
           ok: false,
           status: 503,
@@ -5209,7 +5580,7 @@ export async function moderateAdminBusinessListing(
           error: 'Business listings schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(updateErr) === '23505') {
+      if (parsePgErrorCode(updateEnvelope.error) === '23505') {
         return {
           ok: false,
           status: 409,
@@ -5220,13 +5591,22 @@ export async function moderateAdminBusinessListing(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(updateEnvelope.status),
         code: 'ADMIN_LISTING_MODERATE_FAILED',
         error: 'Could not moderate business listing.',
       };
     }
 
-    const rec = updated as Record<string, unknown>;
+    if (!updateEnvelope.data) {
+      return {
+        ok: false,
+        status: postgrestFailureStatus(updateEnvelope.status),
+        code: 'ADMIN_LISTING_MODERATE_FAILED',
+        error: 'Moderated listing payload is missing.',
+      };
+    }
+
+    const rec = updateEnvelope.data;
     invalidatePublicBusinessesCache();
     return {
       ok: true,

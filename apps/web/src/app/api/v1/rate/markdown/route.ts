@@ -1547,6 +1547,8 @@ export async function GET(request: NextRequest) {
         );
       }
 
+      const isComboDegraded = readOwnProperty(comboResult, 'degraded') === true;
+
       return markdownResponse(
         renderComboCartMarkdown({
           locale: parsedCombo.value.locale,
@@ -1555,7 +1557,9 @@ export async function GET(request: NextRequest) {
         }),
         {
           isNegotiated: false,
-          cacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+          cacheControl: isComboDegraded
+            ? 'no-store'
+            : 'public, s-maxage=60, stale-while-revalidate=300',
           ...(comboRateLimitHeaders
             ? { extraHeaders: comboRateLimitHeaders }
             : {}),
