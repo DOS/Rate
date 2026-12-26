@@ -65,11 +65,27 @@ function makeStatefulSupabase(
   const calls: RecordedCall[] = [];
   let triggerSeq = 0;
 
+  const readColumnValue = (row: Row, col: string): unknown => {
+    const arrowIdx = col.indexOf('->>');
+    if (arrowIdx !== -1) {
+      const jsonCol = col.slice(0, arrowIdx);
+      const jsonKey = col.slice(arrowIdx + 3);
+      const obj = row[jsonCol];
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        const val = (obj as Row)[jsonKey];
+        return val === undefined || val === null ? null : String(val);
+      }
+      return null;
+    }
+    return row[col];
+  };
+
   const matches = (row: Row, filters: readonly RecordedFilter[]): boolean =>
     filters.every(f => {
-      if (f.kind === 'eq') return row[f.col] === f.value;
-      if (f.kind === 'is') return row[f.col] === f.value;
-      if (f.kind === 'in') return Array.isArray(f.value) && f.value.includes(row[f.col]);
+      const val = readColumnValue(row, f.col);
+      if (f.kind === 'eq') return val === f.value;
+      if (f.kind === 'is') return val === f.value;
+      if (f.kind === 'in') return Array.isArray(f.value) && f.value.includes(val);
       return false;
     });
 
@@ -122,7 +138,7 @@ function makeStatefulSupabase(
           const nextPatch = patch!;
           for (const row of matched) {
             Object.assign(row, structuredClone(nextPatch));
-            if (table === 'master_products') {
+            if (table === 'master_products' || (table === 'items' && 'updated_at' in row)) {
               triggerSeq += 1;
               // Simulate Postgres BEFORE UPDATE trigger stamping server now() with microseconds.
               row.updated_at = `2026-12-26T16:40:00.${String(triggerSeq).padStart(6, '0')}+00:00`;
@@ -463,14 +479,20 @@ test('#5245 writeLogo: rolls back master_products across write items failure mod
     // 5 queries: master update -> items maybeSingle -> items update (failed) -> items CAS rollback
     // (0 rows, confirming item did not commit) -> master CAS rollback
     assert.equal(calls.length, 5, tc.label);
+    const itemWriteCall = calls[2]!;
+    const writeToken = (itemWriteCall.patch!.metadata as Row)?.official_logo_write_token;
+    assert.equal(typeof writeToken, 'string', tc.label);
+    assert.ok((writeToken as string).length > 0, tc.label);
+
     const itemRollbackCall = calls[3]!;
     assert.equal(itemRollbackCall.table, 'items');
     assert.equal(itemRollbackCall.op, 'update');
     assert.equal(itemRollbackCall.selectCols, 'id');
-    assert.deepEqual(itemRollbackCall.patch, { images: [], thumbnail: null });
+    assert.deepEqual(itemRollbackCall.patch, { images: [], thumbnail: null, metadata: {} });
     assert.deepEqual(itemRollbackCall.filters, [
       { kind: 'eq', col: 'id', value: 'i-1' },
       { kind: 'eq', col: 'thumbnail', value: LOGO_URL },
+      { kind: 'eq', col: 'metadata->>official_logo_write_token', value: writeToken },
     ]);
 
     const triggerUpdatedAt = calls[0]!.returnedRows?.[0]?.updated_at;
@@ -1410,6 +1432,7 @@ test('#5245 writeLogo & restoreLogo: falls back to client updated_at when RETURN
       'restoreLogo fallback updated_at'
     );
     assert.equal(masterUpdates, 2);
+    assert.equal(calls[3]!.filters.length, 3);
     const clientUpdatedAt = calls[1]!.patch!.updated_at;
     assert.deepEqual(calls[3]!.filters, [
       { kind: 'eq', col: 'id', value: 'm-1' },
@@ -1417,4 +1440,157 @@ test('#5245 writeLogo & restoreLogo: falls back to client updated_at when RETURN
       { kind: 'is', col: 'thumbnail', value: null },
     ]);
   }
+});
+
+test('#5245 writeLogo: overlapping applies sharing an Item never undo each other on compensation', async () => {
+  // Master A and Master B share Item i-shared and the same LOGO_URL.
+  // Apply A reads empty i-shared; Apply B writes m-B and i-shared and succeeds; then Apply A's
+  // items update fails (500/503). Apply A's compensation must guard on its own write token and
+  // match 0 rows on i-shared, leaving B's Item logo intact while rolling back m-A.
+  const wA = makeWrite({
+    masterId: 'm-A',
+    itemId: 'i-shared',
+    modelKey: 'acb:express:v1',
+    name: 'ACB Express v1',
+  });
+  const wB = makeWrite({
+    masterId: 'm-B',
+    itemId: 'i-shared',
+    modelKey: 'acb:express:v2',
+    name: 'ACB Express v2',
+  });
+
+  let bStarted = false;
+  let bResult: { master: number; item: number } | null = null;
+  let itemUpdatesSeen = 0;
+
+  const { client, tables, calls } = makeStatefulSupabase(
+    {
+      master_products: [
+        {
+          id: 'm-A',
+          item_id: 'i-shared',
+          images: [],
+          thumbnail: null,
+          metadata: { note: 'kept-A' },
+          updated_at: PREV_UPDATED_AT,
+        },
+        {
+          id: 'm-B',
+          item_id: 'i-shared',
+          images: [],
+          thumbnail: null,
+          metadata: { note: 'kept-B' },
+          updated_at: PREV_UPDATED_AT,
+        },
+      ],
+      items: [
+        {
+          id: 'i-shared',
+          images: [],
+          thumbnail: null,
+          metadata: { existing: 'keep' },
+          updated_at: PREV_UPDATED_AT,
+        },
+      ],
+    },
+    async call => {
+      // Interleave Apply B right when Apply A attempts its items update (after A already read empty i-shared).
+      if (call.table === 'items' && call.op === 'update' && !bStarted) {
+        bStarted = true;
+        bResult = await createSupabaseLogoStore(client).writeLogo(wB);
+        // Apply A's items update now fails with 503.
+        return {
+          handled: true,
+          response: { data: null, error: { message: 'apply A items 503' }, status: 503 },
+        };
+      }
+      if (call.table === 'items' && call.op === 'update') {
+        itemUpdatesSeen += 1;
+      }
+      return { handled: false };
+    }
+  );
+
+  await assertRejectsNoSecret(
+    () => createSupabaseLogoStore(client).writeLogo(wA),
+    /^write items: apply A items 503$/,
+    'overlapping shared-item apply A failure'
+  );
+
+  // Apply B succeeded completely for both m-B and i-shared.
+  assert.deepEqual(bResult, { master: 1, item: 1 });
+  assert.ok(itemUpdatesSeen >= 2, 'Apply B write + Apply A compensation both executed');
+
+  // Apply B's master AND shared Item BOTH retain the logo intact!
+  const masterA = tables.master_products.find(r => r.id === 'm-A')!;
+  const masterB = tables.master_products.find(r => r.id === 'm-B')!;
+  const sharedItem = tables.items[0]!;
+  assert.equal(masterB.thumbnail, LOGO_URL);
+  assert.deepEqual(masterB.images, [LOGO_URL]);
+  assert.equal(sharedItem.thumbnail, LOGO_URL);
+  assert.deepEqual(sharedItem.images, [LOGO_URL]);
+  assert.equal((sharedItem.metadata as Row).existing, 'keep');
+
+  // Apply A's master was cleanly rolled back; its Item compensation matched 0 rows.
+  assert.equal(masterA.thumbnail, null);
+  assert.deepEqual(masterA.images, []);
+  const aItemRollback = calls.find(
+    c =>
+      c.table === 'items' &&
+      c.op === 'update' &&
+      c.filters.some(f => f.col === 'metadata->>official_logo_write_token')
+  );
+  assert.ok(aItemRollback, 'Apply A ran token-guarded item rollback');
+  assert.deepEqual(aItemRollback.returnedRows, [], 'Apply A did not touch Apply B item row');
+});
+
+test('#5245 restoreLogo: when items restore commits before failing (503), master rolls back and re-running --revert converges cleanly', async () => {
+  let failFirstItemRestore = true;
+  const w = makeWrite();
+  const snapshot: LogoSnapshot = {
+    version: 1,
+    createdAt: '2026-12-10T00:00:00Z',
+    writes: [w],
+  };
+
+  const { client, tables } = makeStatefulSupabase(
+    {
+      master_products: [makeMasterAfterApply()],
+      items: [{ id: 'i-1', images: [LOGO_URL], thumbnail: LOGO_URL }],
+    },
+    (call, db) => {
+      if (call.table === 'items' && call.op === 'update' && failFirstItemRestore) {
+        failFirstItemRestore = false;
+        // Simulate DB commit succeeding right before gateway returns 503.
+        Object.assign(db.items![0]!, structuredClone(call.patch!));
+        return {
+          handled: true,
+          response: { data: [{ id: 'i-1' }], error: null, status: 503 },
+        };
+      }
+      return { handled: false };
+    }
+  );
+
+  const store = createSupabaseLogoStore(client);
+
+  // Revert Run 1: items restore committed then returned 503 -> master rolls back to holding logo.
+  await assertRejectsNoSecret(
+    () => runRevert(store, snapshot, { apply: true, expect: 1, revert: 'snap.json' }),
+    /^restore items: PostgREST returned HTTP status 503$/,
+    'committed items restore 503'
+  );
+  assert.equal(tables.master_products[0]!.thumbnail, LOGO_URL);
+  assert.equal(tables.items[0]!.thumbnail, null);
+
+  // Revert Run 2: converges cleanly (master restored, items update safely matches 0 rows).
+  const second = await runRevert(store, snapshot, { apply: true, expect: 1, revert: 'snap.json' });
+  assert.equal(second.restored, 1);
+  assert.deepEqual(second.skipped, []);
+  assert.equal(tables.master_products[0]!.thumbnail, null);
+  assert.deepEqual(tables.master_products[0]!.images, []);
+  assert.equal((tables.master_products[0]!.metadata as Row).image_source, undefined);
+  assert.equal(tables.items[0]!.thumbnail, null);
+  assert.deepEqual(tables.items[0]!.images, []);
 });

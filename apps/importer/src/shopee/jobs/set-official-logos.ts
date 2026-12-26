@@ -34,6 +34,7 @@
  * and its Item is put back only while it still belongs to the master. A snapshot whose previous
  * pictures are not https URLs is refused. Unknown, repeated or `--flag=value` arguments fail.
  */
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1536,8 +1537,10 @@ async function rollbackItemLogo(
   restorePatch: {
     readonly images: string[];
     readonly thumbnail: string | null;
+    readonly metadata: Record<string, unknown>;
   },
-  expectedLogoUrl: string
+  expectedLogoUrl: string,
+  expectedWriteToken: string
 ): Promise<boolean> {
   try {
     const rbRaw = await supabase
@@ -1545,6 +1548,7 @@ async function rollbackItemLogo(
       .update(restorePatch)
       .eq('id', itemId)
       .eq('thumbnail', expectedLogoUrl)
+      .eq('metadata->>official_logo_write_token', expectedWriteToken)
       .select('id');
     const rbRows = readLogoPostgrestArray(rbRaw, 'rollback items');
     if (rbRows.length > 1) {
@@ -1769,11 +1773,12 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       let item = 0;
       // The Item is only touched when its master was, and only while the Item has no picture.
       if (master === 1 && w.itemId && w.previous.item && !w.previous.item.thumbnail) {
-        let itemWriteAttempted = false;
+        let itemWriteToken: string | null = null;
+        let prevItemMetadata: Record<string, unknown> = {};
         try {
           const curRaw = await supabase
             .from('items')
-            .select('images, thumbnail')
+            .select('images, thumbnail, metadata, updated_at')
             .eq('id', w.itemId)
             .maybeSingle();
           const row = readLogoPostgrestMaybeSingle(curRaw, 'read items');
@@ -1782,13 +1787,27 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
             const rawThumb = readOwnPropStrict(row, 'thumbnail');
             const curImages = readSafeStrings(readOwnPropStrict(row, 'images'), 'read items');
             if (!rawThumb && curImages.every(x => x.trim() === '')) {
-              itemWriteAttempted = true;
-              const iRaw = await supabase
+              const curItemMetadata = readSafePlainRecord(
+                readOwnPropStrict(row, 'metadata'),
+                'read items'
+              );
+              const rawItemUpdatedAt = readOwnPropStrict(row, 'updated_at');
+              prevItemMetadata = curItemMetadata;
+              const writeToken = randomUUID();
+              itemWriteToken = writeToken;
+              let itemUpdate = supabase
                 .from('items')
-                .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
+                .update({
+                  images: [w.logoUrl],
+                  thumbnail: w.logoUrl,
+                  metadata: { ...curItemMetadata, official_logo_write_token: writeToken },
+                })
                 .eq('id', w.itemId)
-                .is('thumbnail', null)
-                .select('id');
+                .is('thumbnail', null);
+              if (typeof rawItemUpdatedAt === 'string' && rawItemUpdatedAt.trim() !== '') {
+                itemUpdate = itemUpdate.eq('updated_at', rawItemUpdatedAt);
+              }
+              const iRaw = await itemUpdate.select('id');
               const iRows = readLogoPostgrestArray(iRaw, 'write items');
               if (iRows.length > 1) {
                 throw new Error(
@@ -1803,19 +1822,22 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
           }
         } catch (itemErr) {
           // If the items update was already issued, it may have committed before the error
-          // (lost response / 5xx after commit). Restore the Item first via CAS; only roll back
-          // master_products once the Item is confirmed clean so --revert stays usable if the
-          // Item rollback itself fails.
+          // (lost response / 5xx after commit). Restore the Item first via CAS guarded by our
+          // attributable write token so overlapping applies sharing an Item can never clear each
+          // other's logo; only roll back master_products once the Item is confirmed clean so
+          // --revert stays usable if the Item rollback itself fails.
           const itemClean =
-            !itemWriteAttempted ||
+            itemWriteToken === null ||
             (await rollbackItemLogo(
               supabase,
               w.itemId,
               {
                 images: [...w.previous.item.images],
                 thumbnail: w.previous.item.thumbnail,
+                metadata: { ...prevItemMetadata },
               },
-              w.logoUrl
+              w.logoUrl,
+              itemWriteToken
             ));
           if (!itemClean) {
             try {
@@ -1968,8 +1990,8 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
             try {
               logger.warn(
                 'logos.master_rollback_unconfirmed',
-                'Compensating master_products rollback was not confirmed after items restore failure; inspect row or re-run --revert.',
-                { masterId: w.masterId, stage: 'restore', outcome }
+                'Compensating master_products rollback was not confirmed after items restore failure; item may still hold the logo and needs manual inspection because re-running --revert skips rows whose master no longer holds the logo.',
+                { masterId: w.masterId, itemId: w.itemId, stage: 'restore', outcome }
               );
             } catch {
               // Never mask the primary items error.
