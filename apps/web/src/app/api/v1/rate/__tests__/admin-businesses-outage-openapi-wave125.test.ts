@@ -1043,12 +1043,52 @@ describe('Wave 125 admin businesses 503 outage propagation & OpenAPI sync (DOS/R
         ),
         'fetchBusinessListingsQueue must use parseAdminBusinessesQueueResponse'
       );
-      const patchGuardMatches = consoleSrc.match(
-        /isModerationNotConfiguredResponse\(res\.status,\s*json\?\.code\)/g
+      const guardMatches = consoleSrc.match(
+        /isModerationNotConfiguredResponse\(res\.status,\s*rawCode\)/g
       );
       assert.ok(
-        patchGuardMatches && patchGuardMatches.length >= 3,
-        'PlaceModerationConsole must guard 503 auth locking on MODERATION_NOT_CONFIGURED across GET and PATCH'
+        guardMatches && guardMatches.length >= 2,
+        'PlaceModerationConsole must guard 503 auth locking on MODERATION_NOT_CONFIGURED across shared GET and mutation parsers'
+      );
+      const extractSection = (
+        startMarker: string,
+        endMarker: string
+      ): string => {
+        const start = consoleSrc.indexOf(startMarker);
+        const end = consoleSrc.indexOf(endMarker, start + startMarker.length);
+        assert.ok(
+          start >= 0 && end > start,
+          `Expected section starting with ${startMarker}`
+        );
+        return consoleSrc.slice(start, end);
+      };
+      assert.ok(
+        extractSection(
+          'export async function executeAdminBusinessModerationPatch(',
+          'export async function executeAdminBusinessListingModerationPatch('
+        ).includes('return parseAdminModerationMutationResponse('),
+        'executeAdminBusinessModerationPatch must delegate through parseAdminModerationMutationResponse'
+      );
+      assert.ok(
+        extractSection(
+          'export async function executeAdminBusinessListingModerationPatch(',
+          'export async function executeAdminPhotoModerationPatch('
+        ).includes('return parseAdminModerationMutationResponse('),
+        'executeAdminBusinessListingModerationPatch must delegate through parseAdminModerationMutationResponse'
+      );
+      assert.ok(
+        extractSection(
+          'const executeBusinessModerationRequest = (',
+          'const executeBusinessListingModerationRequest = ('
+        ).includes('executeAdminBusinessModerationPatch('),
+        'executeBusinessModerationRequest must delegate to executeAdminBusinessModerationPatch'
+      );
+      assert.ok(
+        extractSection(
+          'const executeBusinessListingModerationRequest = (',
+          'const executePhotoModerationRequest = ('
+        ).includes('executeAdminBusinessListingModerationPatch('),
+        'executeBusinessListingModerationRequest must delegate to executeAdminBusinessListingModerationPatch'
       );
     });
   });
