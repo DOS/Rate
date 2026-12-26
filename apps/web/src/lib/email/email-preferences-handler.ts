@@ -1296,7 +1296,7 @@ async function queryOnboardingEmailSummary(
 async function queryActivePriceAlertsCount(
   rateClient: EmailPreferencesRateClient,
   userId: string
-): Promise<number> {
+): Promise<number | null> {
   try {
     const res = await rateClient
       .from('price_alerts')
@@ -1307,7 +1307,7 @@ async function queryActivePriceAlertsCount(
       log.warn('Malformed active price alerts response for email preferences', {
         code: 'PRICE_ALERTS_MALFORMED_RESPONSE',
       });
-      return 0;
+      return null;
     }
     const statusProp = readOwnEnvelopeProp(res, 'status');
     const errorProp = readOwnEnvelopeProp(res, 'error');
@@ -1321,7 +1321,7 @@ async function queryActivePriceAlertsCount(
       log.warn('Malformed active price alerts response for email preferences', {
         code: 'PRICE_ALERTS_MALFORMED_RESPONSE',
       });
-      return 0;
+      return null;
     }
     const parsedStatus = parsePostgrestHttpStatus(
       statusProp.present ? statusProp.value : undefined
@@ -1330,7 +1330,7 @@ async function queryActivePriceAlertsCount(
       log.warn('Invalid status for active price alerts count', {
         code: 'PRICE_ALERTS_INVALID_STATUS',
       });
-      return 0;
+      return null;
     }
     const resStatus = parsedStatus.status;
     const resError = errorProp.present ? errorProp.value : null;
@@ -1344,13 +1344,13 @@ async function queryActivePriceAlertsCount(
             ? `HTTP_${resStatus}`
             : 'PRICE_ALERTS_COUNT_ERROR'),
       });
-      return 0;
+      return null;
     }
     if (!countProp.present) {
       log.warn('Missing count in active price alerts response', {
         code: 'PRICE_ALERTS_MALFORMED_COUNT',
       });
-      return 0;
+      return null;
     }
     const rawCount = countProp.value;
     if (
@@ -1362,7 +1362,7 @@ async function queryActivePriceAlertsCount(
       log.warn('Malformed count in active price alerts response', {
         code: 'PRICE_ALERTS_MALFORMED_COUNT',
       });
-      return 0;
+      return null;
     }
     return rawCount;
   } catch (err: unknown) {
@@ -1370,7 +1370,7 @@ async function queryActivePriceAlertsCount(
     log.warn('Active price alerts count query threw', {
       code: code || 'PRICE_ALERTS_COUNT_THREW',
     });
-    return 0;
+    return null;
   }
 }
 
