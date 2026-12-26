@@ -13,6 +13,7 @@ export type KeysetFilter = (
 
 export interface FetchByKeyOptions {
   readonly pageSize?: number;
+  readonly maxPages?: number;
 }
 
 export interface ParseShopeeEnqueueUrlOptions {
@@ -306,6 +307,34 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   return 'unknown error';
 }
 
+function validateSupabasePageStatus(raw: object): string | null {
+  const rawStatus = readOwnPropStrict(raw, 'status');
+  if (rawStatus === undefined) {
+    return null;
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return 'PostgREST response status getter threw';
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isFinite(rawStatus) ||
+    !Number.isInteger(rawStatus)
+  ) {
+    const statusDesc =
+      typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return `PostgREST returned invalid HTTP status (${statusDesc})`;
+  }
+  const status = Object.is(rawStatus, -0) ? 0 : rawStatus;
+  if (status === 0 || status === 204 || status < 200 || status >= 300) {
+    return `PostgREST returned HTTP status ${status}`;
+  }
+  return null;
+}
+
 function readSupabasePageResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
@@ -314,10 +343,17 @@ function readSupabasePageResponse(raw: unknown): {
     return { data: null, errorMessage: null };
   }
   const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
+  if (errorMessage !== null) {
+    return { data: null, errorMessage };
+  }
+  const statusError = validateSupabasePageStatus(raw);
+  if (statusError !== null) {
+    return { data: null, errorMessage: statusError };
+  }
   const data = ownProp(raw, 'data');
   return {
     data: data === undefined ? null : data,
-    errorMessage,
+    errorMessage: null,
   };
 }
 
@@ -348,13 +384,31 @@ function parsePositivePagingInt(raw: unknown, fallback: number, max: number): nu
   return fallback;
 }
 
-function resolveFetchByKeyPageSize(raw: unknown): number {
+function resolveFetchByKeyOptions(raw: unknown): {
+  pageSize: number;
+  maxPages: number;
+} {
   if (isPlainRecord(raw)) {
     const rawPageSize = readOwnPropStrict(raw, 'pageSize');
-    if (rawPageSize === OWN_PROP_THREW) return PAGE_ROWS;
-    return parsePositivePagingInt(rawPageSize, PAGE_ROWS, PAGE_ROWS);
+    const pageSize =
+      rawPageSize === OWN_PROP_THREW
+        ? PAGE_ROWS
+        : parsePositivePagingInt(rawPageSize, PAGE_ROWS, PAGE_ROWS);
+    const rawMaxPages = readOwnPropStrict(raw, 'maxPages');
+    const maxPages =
+      rawMaxPages === OWN_PROP_THREW
+        ? MAX_FETCH_ALL_PAGES_CEILING
+        : parsePositivePagingInt(
+            rawMaxPages,
+            MAX_FETCH_ALL_PAGES_CEILING,
+            MAX_FETCH_ALL_PAGES_CEILING
+          );
+    return { pageSize, maxPages };
   }
-  return parsePositivePagingInt(raw, PAGE_ROWS, PAGE_ROWS);
+  return {
+    pageSize: parsePositivePagingInt(raw, PAGE_ROWS, PAGE_ROWS),
+    maxPages: MAX_FETCH_ALL_PAGES_CEILING,
+  };
 }
 
 /**
@@ -371,7 +425,7 @@ export async function fetchAllPages<T>(
   buildPage: (
     from: number,
     to: number
-  ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  ) => PromiseLike<{ data: T[] | null; error: { message: string } | null; status?: number }>,
   pageSize = MAX_FETCH_ALL_PAGE_SIZE,
   maxPages = DEFAULT_FETCH_ALL_MAX_PAGES
 ): Promise<T[]> {
@@ -415,6 +469,8 @@ export async function fetchAllPages<T>(
  * (default `PAGE_ROWS = 1000`) keyed on `key` (keyset `.gt(key, last)`, not
  * `OFFSET`): each page costs the same however deep it is, concurrent writes
  * never shift boundary rows, and there is no 500-page OFFSET ceiling.
+ * Enforces a bounded `maxPages` safety ceiling (default
+ * `MAX_FETCH_ALL_PAGES_CEILING = 10_000`, clamped to `[1, MAX_FETCH_ALL_PAGES_CEILING]`).
  * `columns` must include `key`.
  */
 export async function fetchByKey<T>(
@@ -459,10 +515,11 @@ export async function fetchByKey<T>(
   if (!fromFn) {
     throw new Error(`${safeTable}: Supabase query builder method "from" is not available`);
   }
-  const safePageSize = resolveFetchByKeyPageSize(pageSize);
+  const { pageSize: safePageSize, maxPages: safeMaxPages } = resolveFetchByKeyOptions(pageSize);
   const rows: T[] = [];
   const seenCursors = new Set<string>();
   let last: string | null = null;
+  let nonEmptyPages = 0;
   for (;;) {
     const tableBuilder = fromFn(rawTable);
     const selected = callChainMethod(safeTable, tableBuilder, 'select', columns);
@@ -482,6 +539,12 @@ export async function fetchByKey<T>(
     }
     const page = denseArrayElements<T>(data);
     if (page.length === 0) return rows;
+    nonEmptyPages += 1;
+    if (nonEmptyPages > safeMaxPages) {
+      const cleanedCursor = last !== null ? sanitizeLabel(last, '', 160) : '';
+      const cursorSuffix = cleanedCursor ? ` after cursor "${cleanedCursor}"` : '';
+      throw new Error(`${safeTable}: exceeded maxPages (${safeMaxPages})${cursorSuffix}`);
+    }
     for (const row of page) {
       rows.push(row);
     }
