@@ -20,6 +20,7 @@ import {
   isPlainRecord,
   normalizeZero,
   safeIsArray,
+  safeIsError,
   sanitizeLoneSurrogates,
   setOwnProperty,
 } from './client-guards';
@@ -49,6 +50,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const NON_DECIMAL_PREFIX_RE = /^[+-]?0[xbo]/i;
+const STRICT_HTTP_STATUS_STRING_RE = /^[1-5]\d{2}$/;
 const MISSING_SERVICE_PROVIDER_RPC_OR_SCHEMA_CODES: ReadonlySet<string> =
   new Set(['42883', '42P01', 'PGRST200', 'PGRST202', 'PGRST204', 'PGRST205']);
 const MISSING_SCHEMA_MESSAGE_RE =
@@ -279,6 +281,91 @@ function emptyNullProtoRecord(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
 
+function hasUnsafeOwnProtoKey(value: object): boolean {
+  try {
+    const ownKeys = Reflect.ownKeys(value);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      if (ownKeys[i] === '__proto__') {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  return !hasUnsafeOwnProtoKey(value);
+}
+
+function isWriteOnlyAccessor(desc: PropertyDescriptor): boolean {
+  if (Object.hasOwn(desc, 'value')) return false;
+  const getter = Object.hasOwn(desc, 'get') ? desc.get : undefined;
+  const setter = Object.hasOwn(desc, 'set') ? desc.set : undefined;
+  return getter === undefined && setter !== undefined;
+}
+
+function isValidDenseArray(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) return false;
+  let len: number;
+  try {
+    const rawLen = value.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return false;
+    }
+    len = rawLen;
+  } catch {
+    return false;
+  }
+  if (hasUnsafeOwnProtoKey(value)) {
+    return false;
+  }
+  let enumerableKeys: string[];
+  try {
+    enumerableKeys = Object.keys(value);
+  } catch {
+    return false;
+  }
+  // Reject sparse arrays and non-enumerable index slots before touching indices
+  // so huge sparse arrays fail in O(present keys) without probing holes.
+  if (enumerableKeys.length < len) {
+    return false;
+  }
+  let indexCount = 0;
+  for (let i = 0; i < enumerableKeys.length; i += 1) {
+    if (isArrayIndexKey(enumerableKeys[i]!, len)) {
+      indexCount += 1;
+    }
+  }
+  if (indexCount !== len) {
+    return false;
+  }
+  for (let i = 0; i < len; i += 1) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(value, i);
+      if (
+        !desc ||
+        !Object.hasOwn(desc, 'enumerable') ||
+        desc.enumerable !== true ||
+        isWriteOnlyAccessor(desc)
+      ) {
+        return false;
+      }
+      // Access slot to surface throwing element getters.
+      void value[i];
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function safeReadOwnEnvelopeProp(
   record: Record<string, unknown>,
   key: string
@@ -289,12 +376,59 @@ function safeReadOwnEnvelopeProp(
     return { ok: false };
   }
   try {
-    const present = Object.hasOwn(record, key);
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (!desc) {
+      return { ok: true, present: false, value: undefined };
+    }
+    if (isWriteOnlyAccessor(desc)) {
+      return { ok: false };
+    }
     return {
       ok: true,
-      present,
-      value: present ? record[key] : undefined,
+      present: true,
+      value: record[key],
     };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadErrorProp(
+  error: unknown,
+  key: 'status' | 'code' | 'message'
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isPlainRecord(error)) {
+    return safeReadOwnEnvelopeProp(error, key);
+  }
+  if (!safeIsError(error)) {
+    return { ok: true, present: false, value: undefined };
+  }
+  try {
+    let cur: object | null = error;
+    let depth = 0;
+    while (
+      cur &&
+      cur !== Error.prototype &&
+      cur !== Object.prototype &&
+      depth < 16
+    ) {
+      const desc = Object.getOwnPropertyDescriptor(cur, key);
+      if (desc) {
+        if (isWriteOnlyAccessor(desc)) {
+          return { ok: false };
+        }
+        return {
+          ok: true,
+          present: true,
+          value: (error as unknown as Record<string, unknown>)[key],
+        };
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+    return { ok: true, present: false, value: undefined };
   } catch {
     return { ok: false };
   }
@@ -308,30 +442,81 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: undefined };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length !== 3 ||
+      CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw) ||
+      !STRICT_HTTP_STATUS_STRING_RE.test(raw)
+    ) {
+      return { ok: false, status: undefined };
     }
-    return { ok: false, status: undefined };
+    return { ok: true, status: Number(raw) };
   }
   return { ok: false, status: undefined };
 }
 
-function coerceStatusCode(raw: unknown): number {
-  const parsed = parseEnvelopeHttpStatus(raw);
-  if (parsed.ok && parsed.status !== undefined) {
-    return parsed.status;
+function isAcceptedSuccessHttpStatus(status: number | undefined): boolean {
+  return status === undefined || status === 200 || status === 206;
+}
+
+function isActionableErrorHttpStatus(status: number | undefined): boolean {
+  return (
+    status === undefined ||
+    (status >= 400 &&
+      status < 500 &&
+      status !== 401 &&
+      status !== 408 &&
+      status !== 429)
+  );
+}
+
+function isMissingSchemaHttpStatus(status: number | undefined): boolean {
+  return (
+    status === undefined ||
+    (status >= 400 &&
+      status < 500 &&
+      status !== 401 &&
+      status !== 403 &&
+      status !== 408 &&
+      status !== 429)
+  );
+}
+
+function isPermissionDeniedHttpStatus(status: number | undefined): boolean {
+  return status === undefined || status === 403;
+}
+
+async function runDbQuery(
+  execute: () => PromiseLike<unknown>,
+  errorSubject: string
+): Promise<unknown> {
+  try {
+    return await execute();
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    const message = safeErrorMessage(err);
+    log.error('database query threw unexpectedly', {
+      subject: errorSubject,
+      ...(message.length > 0 ? { message } : {}),
+    });
+    throw new RateDataUnavailableError(
+      errorSubject,
+      message.length > 0 ? { message } : { message: 'Database query failed' }
+    );
   }
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 }
 
 function readDbResponse(
@@ -343,7 +528,7 @@ function readDbResponse(
   status: number | undefined;
   hasError: boolean;
 } {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     log.error('malformed database response envelope', {
       subject: errorSubject,
     });
@@ -375,7 +560,10 @@ function readDbResponse(
   const rawStatus = statusProp.present ? statusProp.value : undefined;
   const hasExplicitError = rawError !== null && rawError !== undefined;
 
-  if (rawStatus === 0 && hasExplicitError) {
+  if (
+    (Object.is(rawStatus, 0) || Object.is(rawStatus, -0)) &&
+    hasExplicitError
+  ) {
     const { code, message } = readErrorDetails(rawError);
     log.error('database transport error response', {
       subject: errorSubject,
@@ -385,7 +573,7 @@ function readDbResponse(
     });
     throw new RateDataUnavailableError(
       errorSubject,
-      message !== undefined
+      message !== undefined && message.length > 0
         ? { message }
         : { message: 'Invalid database response HTTP status' }
     );
@@ -402,34 +590,117 @@ function readDbResponse(
   }
 
   const status = parsedStatus.status;
-  if (status !== undefined && status >= 500) {
-    const { code, message } = hasExplicitError
-      ? readErrorDetails(rawError)
-      : { code: undefined, message: undefined };
-    log.error('database upstream 5xx response', {
-      subject: errorSubject,
-      code,
+
+  if (hasExplicitError) {
+    if (!isActionableErrorHttpStatus(status)) {
+      const { code, message } = readErrorDetails(rawError);
+      log.error('database upstream non-actionable error response', {
+        subject: errorSubject,
+        code,
+        status,
+        message,
+      });
+      throw new RateDataUnavailableError(errorSubject, {
+        message:
+          message !== undefined && message.length > 0
+            ? message
+            : `HTTP ${status}`,
+      });
+    }
+
+    if (
+      (isPlainRecord(rawError) && !isSafePlainRecord(rawError)) ||
+      (safeIsError(rawError) && hasUnsafeOwnProtoKey(rawError))
+    ) {
+      log.error('unsafe database error payload', {
+        subject: errorSubject,
+        ...(status !== undefined ? { status } : {}),
+      });
+      throw new RateDataUnavailableError(errorSubject, {
+        message: 'Malformed database error payload',
+      });
+    }
+
+    const errorStatusProp = safeReadErrorProp(rawError, 'status');
+    const errorCodeProp = safeReadErrorProp(rawError, 'code');
+    const errorMessageProp = safeReadErrorProp(rawError, 'message');
+    if (!errorStatusProp.ok || !errorCodeProp.ok || !errorMessageProp.ok) {
+      const { code, message } = readErrorDetails(rawError);
+      log.error('unreadable database error payload', {
+        subject: errorSubject,
+        code,
+        ...(status !== undefined ? { status } : {}),
+        message,
+      });
+      throw new RateDataUnavailableError(
+        errorSubject,
+        message !== undefined && message.length > 0
+          ? { message }
+          : { message: 'Unreadable database error payload' }
+      );
+    }
+
+    if (errorStatusProp.present) {
+      const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+      if (
+        !parsedErrorStatus.ok ||
+        !isActionableErrorHttpStatus(parsedErrorStatus.status)
+      ) {
+        const { code, message } = readErrorDetails(rawError);
+        const failStatus = parsedErrorStatus.status;
+        log.error(
+          'database error carries non-actionable or invalid HTTP status',
+          {
+            subject: errorSubject,
+            code,
+            ...(failStatus !== undefined ? { status: failStatus } : {}),
+            message,
+          }
+        );
+        throw new RateDataUnavailableError(errorSubject, {
+          message:
+            message !== undefined && message.length > 0
+              ? message
+              : failStatus !== undefined
+                ? `HTTP ${failStatus}`
+                : 'Invalid database error HTTP status',
+        });
+      }
+    }
+
+    if (
+      errorCodeProp.present &&
+      typeof errorCodeProp.value === 'string' &&
+      (CONTROL_CHAR_RE.test(errorCodeProp.value) ||
+        HAS_LONE_SURROGATE_RE.test(errorCodeProp.value))
+    ) {
+      const { message } = readErrorDetails(rawError);
+      log.error('invalid database error code', {
+        subject: errorSubject,
+        ...(status !== undefined ? { status } : {}),
+        message,
+      });
+      throw new RateDataUnavailableError(
+        errorSubject,
+        message !== undefined && message.length > 0
+          ? { message }
+          : { message: 'Invalid database error code' }
+      );
+    }
+
+    return {
+      data: dataProp.present ? dataProp.value : undefined,
+      error: rawError,
       status,
-      message,
-    });
-    throw new RateDataUnavailableError(errorSubject, {
-      message: message ?? `HTTP ${status}`,
-    });
+      hasError: true,
+    };
   }
 
-  // postgrest-js converts an empty-body HTTP 404 into { data: null, error: null, status: 204 }.
-  if (status === 204) {
-    log.error('database upstream 204 empty response', {
-      subject: errorSubject,
-      status,
-    });
-    throw new RateDataUnavailableError(errorSubject, {
-      message: 'HTTP 204',
-    });
-  }
-
-  if (!hasExplicitError && status !== undefined && status >= 400) {
-    log.error('database upstream error-less 4xx response', {
+  // Only accept HTTP 200, 206, or omitted status on success; reject 1xx,
+  // 201-205, 207-299, 3xx, error-less 4xx (including 429), and 5xx so proxy
+  // anomalies never poison the 30m Data Cache.
+  if (!isAcceptedSuccessHttpStatus(status)) {
+    log.error('database upstream non-200/206 success response', {
       subject: errorSubject,
       status,
     });
@@ -438,7 +709,7 @@ function readDbResponse(
     });
   }
 
-  if (!hasExplicitError && !dataProp.present) {
+  if (!dataProp.present) {
     log.error('malformed database response envelope', {
       subject: errorSubject,
     });
@@ -447,10 +718,10 @@ function readDbResponse(
     });
   }
 
-  const rawData = dataProp.present ? dataProp.value : undefined;
+  const rawData = dataProp.value;
   // postgrest-js leaves data=null on an empty-body HTTP 200; reject null/undefined
   // payloads so empty-body gateway responses never poison the 30m Data Cache.
-  if (!hasExplicitError && (rawData === null || rawData === undefined)) {
+  if (rawData === null || rawData === undefined) {
     log.error('empty database response payload', {
       subject: errorSubject,
       ...(status !== undefined ? { status } : {}),
@@ -460,11 +731,21 @@ function readDbResponse(
     });
   }
 
+  if (!isValidDenseArray(rawData)) {
+    log.error('unexpected database response payload shape (expected array)', {
+      subject: errorSubject,
+      ...(status !== undefined ? { status } : {}),
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Unexpected database response payload shape',
+    });
+  }
+
   return {
     data: rawData,
-    error: hasExplicitError ? rawError : null,
+    error: null,
     status,
-    hasError: hasExplicitError,
+    hasError: false,
   };
 }
 
@@ -474,75 +755,68 @@ function readErrorDetails(error: unknown): {
   status: unknown;
 } {
   if (isPlainRecord(error)) {
-    const rawMessage = ownProp(error, 'message');
+    if (hasUnsafeOwnProtoKey(error)) {
+      return { code: undefined, message: undefined, status: undefined };
+    }
+    const codeProp = safeReadOwnEnvelopeProp(error, 'code');
+    const msgProp = safeReadOwnEnvelopeProp(error, 'message');
+    const statusProp = safeReadOwnEnvelopeProp(error, 'status');
+    const rawMessage =
+      msgProp.ok && msgProp.present ? msgProp.value : undefined;
+    const clean =
+      typeof rawMessage === 'string'
+        ? truncateUtf16Safe(
+            sanitizeLoneSurrogates(rawMessage),
+            MAX_ERROR_MESSAGE_LEN
+          )
+        : '';
     return {
-      code: ownProp(error, 'code'),
-      message:
-        typeof rawMessage === 'string'
-          ? sanitizeLoneSurrogates(rawMessage)
-          : undefined,
-      status: ownProp(error, 'status'),
+      code: codeProp.ok && codeProp.present ? codeProp.value : undefined,
+      message: clean.length > 0 ? clean : undefined,
+      status:
+        statusProp.ok && statusProp.present ? statusProp.value : undefined,
     };
   }
   if (typeof error === 'string') {
-    const clean = sanitizeLoneSurrogates(error);
+    const clean = truncateUtf16Safe(
+      sanitizeLoneSurrogates(error),
+      MAX_ERROR_MESSAGE_LEN
+    );
     return {
       code: undefined,
       message: clean.length > 0 ? clean : undefined,
       status: undefined,
     };
   }
-  let isErrorInstance = false;
-  try {
-    isErrorInstance = error instanceof Error;
-  } catch {
-    isErrorInstance = false;
-  }
-  if (isErrorInstance) {
-    const errObj = error as Error;
-    let code: unknown;
-    let status: unknown;
-    try {
-      code = Object.hasOwn(errObj, 'code')
-        ? (errObj as unknown as Record<string, unknown>).code
-        : undefined;
-    } catch {
-      code = undefined;
+  if (safeIsError(error)) {
+    if (hasUnsafeOwnProtoKey(error)) {
+      return { code: undefined, message: undefined, status: undefined };
     }
-    try {
-      status = Object.hasOwn(errObj, 'status')
-        ? (errObj as unknown as Record<string, unknown>).status
-        : undefined;
-    } catch {
-      status = undefined;
-    }
-    const msg = safeErrorMessage(errObj);
+    const codeProp = safeReadErrorProp(error, 'code');
+    const msgProp = safeReadErrorProp(error, 'message');
+    const statusProp = safeReadErrorProp(error, 'status');
+    const msg = msgProp.ok ? safeErrorMessage(error) : '';
     return {
-      code,
+      code: codeProp.ok && codeProp.present ? codeProp.value : undefined,
       message: msg.length > 0 ? msg : undefined,
-      status,
+      status:
+        statusProp.ok && statusProp.present ? statusProp.value : undefined,
     };
   }
   return { code: undefined, message: undefined, status: undefined };
 }
 
-function isSafeErrorInstance(value: unknown): value is Error {
-  try {
-    return value instanceof Error;
-  } catch {
-    return false;
-  }
-}
-
-function resolveEffectiveStatus(
+function resolveLoggedStatus(
   errorStatus: unknown,
-  responseStatus: unknown
-): number {
-  const errNum = coerceStatusCode(errorStatus);
-  const resNum = coerceStatusCode(responseStatus);
-  if (errNum >= 500) return errNum;
-  if (resNum >= 500) return resNum;
-  return errNum > 0 ? errNum : resNum;
+  responseStatus: number | undefined
+): number | undefined {
+  const parsedErr = parseEnvelopeHttpStatus(errorStatus);
+  const errNum = parsedErr.ok ? parsedErr.status : undefined;
+  if (errNum !== undefined && errNum >= 500) return errNum;
+  if (responseStatus !== undefined && responseStatus >= 500) {
+    return responseStatus;
+  }
+  return errNum ?? responseStatus;
 }
 
 function isMissingServiceProviderRpcOrSchemaError(
@@ -550,30 +824,83 @@ function isMissingServiceProviderRpcOrSchemaError(
   responseStatus?: unknown,
   options?: { readonly allowPermissionDenied?: boolean }
 ): boolean {
+  const isPlain = isSafePlainRecord(error);
+  const isErr = !isPlain && safeIsError(error) && !hasUnsafeOwnProtoKey(error);
+  if (!isPlain && !isErr) {
+    return false;
+  }
+
+  const parsedResponseStatus = parseEnvelopeHttpStatus(responseStatus);
+  if (!parsedResponseStatus.ok) {
+    return false;
+  }
+
+  const errorStatusProp = safeReadErrorProp(error, 'status');
+  const errorCodeProp = safeReadErrorProp(error, 'code');
+  const errorMessageProp = safeReadErrorProp(error, 'message');
+  if (!errorStatusProp.ok || !errorCodeProp.ok || !errorMessageProp.ok) {
+    return false;
+  }
+
+  let nestedStatus: number | undefined;
+  if (errorStatusProp.present) {
+    const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+    if (!parsedErrorStatus.ok) {
+      return false;
+    }
+    nestedStatus = parsedErrorStatus.status;
+  }
+
+  const envStatus = parsedResponseStatus.status;
+  const rawCode = errorCodeProp.present ? errorCodeProp.value : undefined;
+  if (rawCode !== undefined && rawCode !== null) {
+    if (
+      typeof rawCode !== 'string' ||
+      CONTROL_CHAR_RE.test(rawCode) ||
+      HAS_LONE_SURROGATE_RE.test(rawCode)
+    ) {
+      return false;
+    }
+    const normalizedCode = rawCode.trim().toUpperCase();
+    if (normalizedCode.length === 0) {
+      return false;
+    }
+    if (options?.allowPermissionDenied && normalizedCode === '42501') {
+      return (
+        isPermissionDeniedHttpStatus(envStatus) &&
+        isPermissionDeniedHttpStatus(nestedStatus)
+      );
+    }
+    if (!MISSING_SERVICE_PROVIDER_RPC_OR_SCHEMA_CODES.has(normalizedCode)) {
+      return false;
+    }
+    return (
+      isMissingSchemaHttpStatus(envStatus) &&
+      isMissingSchemaHttpStatus(nestedStatus)
+    );
+  }
+
+  // Only plain PostgREST error records without a code may match missing-schema
+  // messages (never bare strings or Error instances).
+  if (!isPlain) {
+    return false;
+  }
   if (
-    !isPlainRecord(error) &&
-    !isSafeErrorInstance(error) &&
-    typeof error !== 'string'
+    !isMissingSchemaHttpStatus(envStatus) ||
+    !isMissingSchemaHttpStatus(nestedStatus)
   ) {
     return false;
   }
-  const { code, message, status } = readErrorDetails(error);
-  const effectiveStatus = resolveEffectiveStatus(status, responseStatus);
-  if (effectiveStatus >= 500) {
+  const rawMessage = errorMessageProp.present
+    ? errorMessageProp.value
+    : undefined;
+  if (
+    typeof rawMessage !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(rawMessage)
+  ) {
     return false;
   }
-  const normalizedCode =
-    typeof code === 'string' ? code.trim().toUpperCase() : '';
-  if (normalizedCode.length > 0) {
-    if (options?.allowPermissionDenied && normalizedCode === '42501') {
-      return true;
-    }
-    return MISSING_SERVICE_PROVIDER_RPC_OR_SCHEMA_CODES.has(normalizedCode);
-  }
-  if (typeof message === 'string' && MISSING_SCHEMA_MESSAGE_RE.test(message)) {
-    return true;
-  }
-  return false;
+  return MISSING_SCHEMA_MESSAGE_RE.test(rawMessage);
 }
 
 function throwOrIgnoreMissingSchema(
@@ -585,7 +912,7 @@ function throwOrIgnoreMissingSchema(
   options?: { readonly allowPermissionDenied?: boolean }
 ): void {
   const { code, message, status } = readErrorDetails(error);
-  const effectiveStatus = resolveEffectiveStatus(status, responseStatus);
+  const effectiveStatus = resolveLoggedStatus(status, responseStatus);
   if (
     isMissingServiceProviderRpcOrSchemaError(error, responseStatus, options)
   ) {
@@ -595,7 +922,7 @@ function throwOrIgnoreMissingSchema(
       log.warn(`${logMessage} (permission denied 42501)`, {
         ...extraContext,
         code: normalizedCode,
-        ...(effectiveStatus > 0 ? { status: effectiveStatus } : {}),
+        ...(effectiveStatus !== undefined ? { status: effectiveStatus } : {}),
       });
     }
     return;
@@ -603,7 +930,7 @@ function throwOrIgnoreMissingSchema(
   log.error(logMessage, {
     ...extraContext,
     code,
-    ...(effectiveStatus > 0 ? { status: effectiveStatus } : {}),
+    ...(effectiveStatus !== undefined ? { status: effectiveStatus } : {}),
     message,
   });
   throw new RateDataUnavailableError(
@@ -702,8 +1029,9 @@ async function fetchProviderTypeFacets<TFacet>(
   normalize: (raw: unknown) => TFacet[],
   deps?: { readonly client?: ServiceProviderDirectoryClient }
 ): Promise<TFacet[]> {
+  const db = resolveClient(deps);
   const { data, error, status, hasError } = readDbResponse(
-    await resolveClient(deps).rpc(rpcName, {}),
+    await runDbQuery(() => db.rpc(rpcName, {}), errorSubject),
     errorSubject
   );
 
@@ -734,8 +1062,12 @@ async function fetchProviderItemIdsByType<TCode extends string>(
   const cleanType = sanitizeType(providerType);
   if (!cleanType) return [];
 
+  const db = resolveClient(deps);
   const { data, error, status, hasError } = readDbResponse(
-    await resolveClient(deps).rpc(rpcName, { p_provider_type: cleanType }),
+    await runDbQuery(
+      () => db.rpc(rpcName, { p_provider_type: cleanType }),
+      errorSubject
+    ),
     errorSubject
   );
 
@@ -887,6 +1219,7 @@ export async function getProviderServiceCountsBatch(
 
   const cleanSlugs = extractCleanProviderSlugs(providerSlugs, false);
   if (cleanSlugs.length === 0) return emptyNullProtoRecord();
+  cleanSlugs.sort();
 
   const db = resolveClient(deps);
   const {
@@ -895,10 +1228,15 @@ export async function getProviderServiceCountsBatch(
     status: catStatus,
     hasError: hasCatError,
   } = readDbResponse(
-    await db
-      .from('categories')
-      .select('id, slug')
-      .in('slug', [orgCategorySlug, sourceCategorySlug]),
+    await runDbQuery(
+      () =>
+        db
+          .from('categories')
+          .select('id, slug')
+          .in('slug', [orgCategorySlug, sourceCategorySlug])
+          .order('id', { ascending: true }),
+      'provider service counts'
+    ),
     'provider service counts'
   );
 
@@ -941,12 +1279,17 @@ export async function getProviderServiceCountsBatch(
   for (let i = 0; i < cleanSlugs.length; i += PROVIDER_COUNT_CHUNK_SIZE) {
     const chunk = cleanSlugs.slice(i, i + PROVIDER_COUNT_CHUNK_SIZE);
     const { data, error, status, hasError } = readDbResponse(
-      await db
-        .from('items')
-        .select('id, slug')
-        .eq('status', 'published')
-        .eq('category_id', orgCategoryId)
-        .in('slug', chunk),
+      await runDbQuery(
+        () =>
+          db
+            .from('items')
+            .select('id, slug')
+            .eq('status', 'published')
+            .eq('category_id', orgCategoryId)
+            .in('slug', chunk)
+            .order('id', { ascending: true }),
+        'provider service counts'
+      ),
       'provider service counts'
     );
 
@@ -978,24 +1321,31 @@ export async function getProviderServiceCountsBatch(
     appendItem(providerItemIds, id);
   }
   if (providerItemIds.length === 0) return emptyNullProtoRecord();
+  providerItemIds.sort();
 
   const plansByProvider = new Map<string, Set<string>>();
   const allSourceIds = new Set<string>();
   for (let i = 0; i < providerItemIds.length; i += PROVIDER_COUNT_CHUNK_SIZE) {
     const chunk = providerItemIds.slice(i, i + PROVIDER_COUNT_CHUNK_SIZE);
+    let pageCompleted = false;
     for (let page = 0; page < PROVIDER_REL_MAX_PAGES; page++) {
       const from = page * PROVIDER_REL_PAGE_SIZE;
       const to = from + PROVIDER_REL_PAGE_SIZE - 1;
       const { data, error, status, hasError } = readDbResponse(
-        await db
-          .from('item_relations')
-          .select('target_item_id, source_item_id')
-          .eq('relation_type', 'provided_by')
-          .eq('status', 'published')
-          .in('target_item_id', chunk)
-          .order('target_item_id', { ascending: true })
-          .order('source_item_id', { ascending: true })
-          .range(from, to),
+        await runDbQuery(
+          () =>
+            db
+              .from('item_relations')
+              .select('target_item_id, source_item_id')
+              .eq('relation_type', 'provided_by')
+              .eq('status', 'published')
+              .in('target_item_id', chunk)
+              .order('target_item_id', { ascending: true })
+              .order('source_item_id', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to),
+          'provider service counts'
+        ),
         'provider service counts'
       );
 
@@ -1031,7 +1381,22 @@ export async function getProviderServiceCountsBatch(
         allSourceIds.add(sourceId);
       }
 
-      if (rows.length < PROVIDER_REL_PAGE_SIZE) break;
+      if (rows.length < PROVIDER_REL_PAGE_SIZE) {
+        pageCompleted = true;
+        break;
+      }
+    }
+
+    if (!pageCompleted) {
+      log.error('provider service count relations exceeded pagination cap', {
+        orgCategorySlug,
+        chunkSize: chunk.length,
+        maxPages: PROVIDER_REL_MAX_PAGES,
+        pageSize: PROVIDER_REL_PAGE_SIZE,
+      });
+      throw new RateDataUnavailableError('provider service counts', {
+        message: `Provider service relations pagination exceeded ${PROVIDER_REL_MAX_PAGES} pages`,
+      });
     }
   }
 
@@ -1042,6 +1407,7 @@ export async function getProviderServiceCountsBatch(
   for (const sourceId of allSourceIds) {
     appendItem(candidateSources, sourceId);
   }
+  candidateSources.sort();
   for (
     let i = 0;
     i < candidateSources.length;
@@ -1052,12 +1418,17 @@ export async function getProviderServiceCountsBatch(
       i + PROVIDER_SOURCE_CHUNK_SIZE
     );
     const { data, error, status, hasError } = readDbResponse(
-      await db
-        .from('items')
-        .select('id, category_id')
-        .eq('status', 'published')
-        .eq('category_id', sourceCategoryId)
-        .in('id', sourceChunk),
+      await runDbQuery(
+        () =>
+          db
+            .from('items')
+            .select('id, category_id')
+            .eq('status', 'published')
+            .eq('category_id', sourceCategoryId)
+            .in('id', sourceChunk)
+            .order('id', { ascending: true }),
+        'provider service counts'
+      ),
       'provider service counts'
     );
 
