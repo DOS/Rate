@@ -633,7 +633,7 @@ test('GET fails open with schemaReady: false on PGRST205, PGRST202, 42P01, 42883
         updatedAt: null,
       },
       onboardingEmail: null,
-      activePriceAlerts: 0,
+      activePriceAlerts: null,
     });
   }
 });
@@ -1394,6 +1394,11 @@ test('Route OPTIONS, proxy.ts api.rate.vn registration, and OpenAPI spec are ali
                     marketingOptIn?: { type?: unknown };
                   };
                 };
+                activePriceAlerts?: {
+                  type?: unknown;
+                  minimum?: unknown;
+                  description?: unknown;
+                };
               };
             };
           };
@@ -1405,6 +1410,21 @@ test('Route OPTIONS, proxy.ts api.rate.vn registration, and OpenAPI spec are ali
     get200Schema?.properties?.preferences?.properties?.marketingOptIn?.type,
     ['boolean', 'null'],
     'OpenAPI GET /email/preferences must document marketingOptIn as nullable'
+  );
+  assert.deepEqual(
+    get200Schema?.properties?.activePriceAlerts?.type,
+    ['integer', 'null'],
+    'OpenAPI GET /email/preferences must document activePriceAlerts as nullable integer'
+  );
+  assert.equal(
+    get200Schema?.properties?.activePriceAlerts?.minimum,
+    0,
+    'OpenAPI GET /email/preferences must keep minimum: 0 for activePriceAlerts'
+  );
+  assert.equal(
+    typeof get200Schema?.properties?.activePriceAlerts?.description,
+    'string',
+    'OpenAPI GET /email/preferences must describe activePriceAlerts null fallback'
   );
 
   const declaredSchemes = new Set(

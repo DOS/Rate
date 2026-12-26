@@ -892,12 +892,9 @@ test('loadAndScoreMerchant handles DB errors, non-plain merchant rows, and throw
       }),
     }),
   };
-  assert.equal(
-    await loadAndScoreMerchant(
-      throwingResDb as unknown as RateSupabaseClient,
-      analyzer,
-      'seller-1'
-    ),
-    null
+  await assert.rejects(
+    () =>
+      loadAndScoreMerchant(throwingResDb as unknown as RateSupabaseClient, analyzer, 'seller-1'),
+    /merchants: PostgREST response error getter threw/
   );
 });

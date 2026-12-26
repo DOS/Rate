@@ -2549,8 +2549,10 @@ function buildBaseRateOpenApiSpec(
                     },
                   },
                   activePriceAlerts: {
-                    type: 'integer',
+                    type: ['integer', 'null'],
                     minimum: 0,
+                    description:
+                      'Count of active price alerts for the authenticated user, or `null` when the alert count query is temporarily unavailable.',
                     example: 2,
                   },
                 },

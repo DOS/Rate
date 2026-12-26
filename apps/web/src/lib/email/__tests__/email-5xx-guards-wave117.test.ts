@@ -214,13 +214,13 @@ describe('email-preferences-handler 5xx and malformed envelope guards (DOS/Rate#
       schemaReady?: boolean;
       preferences?: { marketingOptIn?: boolean | null };
       onboardingEmail?: unknown;
-      activePriceAlerts?: number;
+      activePriceAlerts?: number | null;
     };
     assert.equal(body.ok, true);
     assert.equal(body.schemaReady, true);
     assert.equal(body.preferences?.marketingOptIn, false);
     assert.equal(body.onboardingEmail, null);
-    assert.equal(body.activePriceAlerts, 0);
+    assert.equal(body.activePriceAlerts, null);
   });
 
   it('PATCH returns 503 PREFERENCES_UPDATE_FAILED on error-less 503, malformed response, and 503+PGRST202/42501', async () => {

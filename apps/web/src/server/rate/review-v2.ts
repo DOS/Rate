@@ -863,30 +863,467 @@ export function buildReviewV2Submission(
   };
 }
 
-interface ReviewV2RpcError {
+export interface ReviewV2RpcError {
   code?: string;
   message?: string;
   details?: string | null;
 }
 
+export type PostgrestRpcEnvelopeResult =
+  | {
+      readonly ok: true;
+      readonly data: Record<string, unknown>;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly kind: 'outage' | 'malformed' | 'rpc_error';
+      readonly status: number | null;
+      readonly error: ReviewV2RpcError | null;
+      readonly allowRejectionMapping: boolean;
+      readonly allowMissingRpcMapping: boolean;
+    };
+
+export type PostgrestRecordEnvelopeResult =
+  | { readonly ok: true; readonly data: Record<string, unknown> }
+  | { readonly ok: false };
+
+export type PostgrestCountEnvelopeResult =
+  { readonly ok: true; readonly count: number } | { readonly ok: false };
+
 export type ReviewV2SubmitResult =
   | { ok: true; record: Record<string, unknown> }
-  | { ok: false; missing: boolean; error: ReviewV2RpcError | null };
+  | {
+      ok: false;
+      missing: boolean;
+      error: ReviewV2RpcError | null;
+      outage?: true;
+    };
 
-function normalizeRpcError(rawError: unknown): ReviewV2RpcError {
-  if (!rawError || typeof rawError !== 'object') {
-    return {};
+const GATEWAY_OUTAGE_HTTP_STATUSES: ReadonlySet<number> = new Set([
+  0, 429, 502, 503, 504,
+]);
+
+type SafeOwnPropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function safeReadOwnProp(obj: object, key: string): SafeOwnPropRead {
+  if (isUnsafeObjectKey(key)) {
+    return { ok: false };
   }
-  const rawCode = ownProp(rawError, 'code');
-  const rawMessage = ownProp(rawError, 'message');
-  const rawDetails = ownProp(rawError, 'details');
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeIsAccessiblePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsAccessibleObject(
+  value: unknown
+): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parsePostgrestHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return { ok: false, status: null };
+  }
+  if (Object.is(raw, -0)) {
+    return { ok: false, status: null };
+  }
+  if (raw === 0) {
+    return { ok: true, status: 0 };
+  }
+  if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    return { ok: false, status: null };
+  }
+  return { ok: true, status: raw };
+}
+
+function isGatewayOrServerOutageStatus(status: number | null): boolean {
+  if (status === null) return false;
+  return (
+    GATEWAY_OUTAGE_HTTP_STATUSES.has(status) || (status >= 501 && status < 600)
+  );
+}
+
+function isTransientPgErrorCode(code: string | undefined): boolean {
+  if (!code) return false;
+  const upper = code.trim().toUpperCase();
+  return (
+    upper.startsWith('PGRST00') ||
+    upper.startsWith('08') ||
+    upper.startsWith('53') ||
+    upper.startsWith('57') ||
+    upper.startsWith('58')
+  );
+}
+
+function isValidMutationRecordId(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (hasLoneSurrogate(value) || /\p{Cc}/u.test(value)) return false;
+  return value.trim().length > 0;
+}
+
+function inspectRpcErrorObject(rawError: unknown): {
+  readonly readable: boolean;
+  readonly error: ReviewV2RpcError;
+  readonly errorStatus: number | null;
+} {
+  if (!safeIsAccessibleObject(rawError)) {
+    return { readable: false, error: {}, errorStatus: null };
+  }
+  const codeProp = safeReadOwnProp(rawError, 'code');
+  const messageProp = safeReadOwnProp(rawError, 'message');
+  const detailsProp = safeReadOwnProp(rawError, 'details');
+  const statusProp = safeReadOwnProp(rawError, 'status');
+  if (!codeProp.ok || !messageProp.ok || !detailsProp.ok || !statusProp.ok) {
+    return { readable: false, error: {}, errorStatus: null };
+  }
   const normalized: ReviewV2RpcError = {};
-  if (typeof rawCode === 'string') normalized.code = rawCode;
-  if (typeof rawMessage === 'string') normalized.message = rawMessage;
-  if (typeof rawDetails === 'string' || rawDetails === null) {
-    normalized.details = rawDetails;
+  if (codeProp.present && typeof codeProp.value === 'string') {
+    normalized.code = codeProp.value;
   }
-  return normalized;
+  if (messageProp.present && typeof messageProp.value === 'string') {
+    normalized.message = messageProp.value;
+  }
+  if (
+    detailsProp.present &&
+    (typeof detailsProp.value === 'string' || detailsProp.value === null)
+  ) {
+    normalized.details = detailsProp.value;
+  }
+  let errorStatus: number | null = null;
+  if (statusProp.present && statusProp.value !== undefined) {
+    const parsedErrStatus = parsePostgrestHttpStatus(statusProp.value);
+    if (parsedErrStatus.ok) {
+      errorStatus = parsedErrStatus.status;
+    }
+  }
+  return { readable: true, error: normalized, errorStatus };
+}
+
+/**
+ * Validates a PostgREST RPC response envelope with prototype-safe own-property
+ * reads, strict HTTP status validation, and gateway/transport outage detection.
+ * Preserves deliberate Postgres RAISE EXCEPTION SQLSTATEs on HTTP 400-499
+ * (excluding 429) and HTTP 500 while failing closed on gateway/server outages
+ * (0, 429, 501-599), 204, error-less non-2xx, malformed envelopes, throwing
+ * getters, and missing/invalid mutation IDs.
+ */
+export function validatePostgrestRpcEnvelope(
+  raw: unknown,
+  options?: { readonly requireId?: boolean }
+): PostgrestRpcEnvelopeResult {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return {
+      ok: false,
+      kind: 'malformed',
+      status: null,
+      error: null,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+
+  const dataProp = safeReadOwnProp(raw, 'data');
+  const errorProp = safeReadOwnProp(raw, 'error');
+  const statusProp = safeReadOwnProp(raw, 'status');
+  if (!dataProp.ok || !errorProp.ok || !statusProp.ok) {
+    return {
+      ok: false,
+      kind: 'malformed',
+      status: null,
+      error: null,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+
+  if (!dataProp.present || !errorProp.present) {
+    return {
+      ok: false,
+      kind: 'malformed',
+      status: null,
+      error: null,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+
+  const parsedStatus = parsePostgrestHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      kind: 'malformed',
+      status: null,
+      error: null,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.value;
+  const hasError = rawError !== null && rawError !== undefined;
+
+  if (isGatewayOrServerOutageStatus(status)) {
+    const safeError = hasError ? inspectRpcErrorObject(rawError).error : null;
+    return {
+      ok: false,
+      kind: 'outage',
+      status,
+      error: safeError,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+
+  if (hasError) {
+    const inspected = inspectRpcErrorObject(rawError);
+    if (status !== null && status >= 200 && status < 300) {
+      return {
+        ok: false,
+        kind: 'malformed',
+        status,
+        error: inspected.error,
+        allowRejectionMapping: false,
+        allowMissingRpcMapping: false,
+      };
+    }
+    if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
+      return {
+        ok: false,
+        kind: 'malformed',
+        status,
+        error: inspected.error,
+        allowRejectionMapping: false,
+        allowMissingRpcMapping: false,
+      };
+    }
+    if (!inspected.readable) {
+      return {
+        ok: false,
+        kind: 'malformed',
+        status,
+        error: inspected.error,
+        allowRejectionMapping: false,
+        allowMissingRpcMapping: false,
+      };
+    }
+    if (
+      status === null &&
+      isGatewayOrServerOutageStatus(inspected.errorStatus)
+    ) {
+      return {
+        ok: false,
+        kind: 'outage',
+        status: inspected.errorStatus,
+        error: inspected.error,
+        allowRejectionMapping: false,
+        allowMissingRpcMapping: false,
+      };
+    }
+    if (isTransientPgErrorCode(inspected.error.code)) {
+      return {
+        ok: false,
+        kind: 'outage',
+        status,
+        error: inspected.error,
+        allowRejectionMapping: false,
+        allowMissingRpcMapping: false,
+      };
+    }
+    const allowMissingRpcMapping =
+      status === null || (status >= 400 && status < 500);
+    return {
+      ok: false,
+      kind: 'rpc_error',
+      status,
+      error: inspected.error,
+      allowRejectionMapping: true,
+      allowMissingRpcMapping,
+    };
+  }
+
+  if (status === 500) {
+    return {
+      ok: false,
+      kind: 'outage',
+      status: 500,
+      error: null,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+
+  if (status !== null && (status === 204 || status < 200 || status >= 300)) {
+    return {
+      ok: false,
+      kind: 'malformed',
+      status,
+      error: null,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+
+  const rawData = dataProp.value;
+  if (!safeIsAccessiblePlainRecord(rawData)) {
+    return {
+      ok: false,
+      kind: 'malformed',
+      status,
+      error: null,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+
+  if (options?.requireId) {
+    const idProp = safeReadOwnProp(rawData, 'id');
+    if (
+      !idProp.ok ||
+      !idProp.present ||
+      !isValidMutationRecordId(idProp.value)
+    ) {
+      return {
+        ok: false,
+        kind: 'malformed',
+        status,
+        error: null,
+        allowRejectionMapping: false,
+        allowMissingRpcMapping: false,
+      };
+    }
+  }
+
+  return { ok: true, data: rawData, status };
+}
+
+/**
+ * Executes a PostgREST RPC promise and validates its response envelope,
+ * treating rejected/thrown transport calls as fail-closed outages.
+ */
+export async function executePostgrestRpcEnvelope(
+  rpcCall: () => PromiseLike<unknown>,
+  options?: { readonly requireId?: boolean }
+): Promise<PostgrestRpcEnvelopeResult> {
+  let raw: unknown;
+  try {
+    raw = await rpcCall();
+  } catch {
+    return {
+      ok: false,
+      kind: 'outage',
+      status: null,
+      error: null,
+      allowRejectionMapping: false,
+      allowMissingRpcMapping: false,
+    };
+  }
+  return validatePostgrestRpcEnvelope(raw, options);
+}
+
+/**
+ * Validates a PostgREST single-record query response (`maybeSingle()` / `single()`),
+ * failing closed on any error, non-2xx/204/invalid status, malformed envelope,
+ * or non-plain-record `data`.
+ */
+export function validatePostgrestRecordEnvelope(
+  raw: unknown
+): PostgrestRecordEnvelopeResult {
+  const validated = validatePostgrestRpcEnvelope(raw, { requireId: false });
+  if (!validated.ok) {
+    return { ok: false };
+  }
+  return { ok: true, data: validated.data };
+}
+
+/**
+ * Validates a PostgREST count query response (`{ count: 'exact', head: true }`),
+ * failing closed on any error, non-2xx/204/invalid status, malformed envelope,
+ * throwing getters, or invalid non-integer/negative/`-0` count.
+ */
+export function validatePostgrestCountEnvelope(
+  raw: unknown
+): PostgrestCountEnvelopeResult {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { ok: false };
+  }
+  const errorProp = safeReadOwnProp(raw, 'error');
+  const countProp = safeReadOwnProp(raw, 'count');
+  const statusProp = safeReadOwnProp(raw, 'status');
+  const dataProp = safeReadOwnProp(raw, 'data');
+  if (!errorProp.ok || !countProp.ok || !statusProp.ok || !dataProp.ok) {
+    return { ok: false };
+  }
+  if (!errorProp.present || !countProp.present) {
+    return { ok: false };
+  }
+  const parsedStatus = parsePostgrestHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return { ok: false };
+  }
+  const status = parsedStatus.status;
+  if (
+    status !== null &&
+    (status === 0 || status === 204 || status < 200 || status >= 300)
+  ) {
+    return { ok: false };
+  }
+  const rawError = errorProp.value;
+  if (rawError !== null && rawError !== undefined) {
+    return { ok: false };
+  }
+  const rawCount = countProp.value;
+  if (
+    typeof rawCount !== 'number' ||
+    !Number.isSafeInteger(rawCount) ||
+    rawCount < 0 ||
+    Object.is(rawCount, -0)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, count: rawCount };
 }
 
 /**
@@ -934,40 +1371,50 @@ export async function submitCommunityReviewV2(
   const variation =
     typeof rawVariation === 'string' && rawVariation ? rawVariation : null;
 
-  const rpcResult = await rpcFn('submit_community_review_v2', {
-    p_master_product_id: masterProductId,
-    p_criteria_ratings: criteria,
-    p_verdict: verdict,
-    p_pros: pros,
-    p_cons: cons,
-    ...(Object.keys(cleanPoints).length > 0
-      ? { p_criterion_points: cleanPoints as Record<string, never> }
-      : {}),
-    ...(comment ? { p_comment: comment } : {}),
-    p_author_name: authorName,
-    ...(variation ? { p_variation: variation } : {}),
-  });
-  const rawError =
-    rpcResult && typeof rpcResult === 'object'
-      ? ownProp(rpcResult, 'error')
-      : undefined;
-  if (rawError) {
-    const safeError = normalizeRpcError(rawError);
-    return {
-      ok: false,
-      missing: isMissingRpcError(safeError),
-      error: safeError,
-    };
+  const envelope = await executePostgrestRpcEnvelope(
+    () =>
+      rpcFn('submit_community_review_v2', {
+        p_master_product_id: masterProductId,
+        p_criteria_ratings: criteria,
+        p_verdict: verdict,
+        p_pros: pros,
+        p_cons: cons,
+        ...(Object.keys(cleanPoints).length > 0
+          ? { p_criterion_points: cleanPoints as Record<string, never> }
+          : {}),
+        ...(comment ? { p_comment: comment } : {}),
+        p_author_name: authorName,
+        ...(variation ? { p_variation: variation } : {}),
+      }) as PromiseLike<unknown>,
+    { requireId: true }
+  );
+
+  if (!envelope.ok) {
+    if (envelope.kind === 'outage') {
+      return {
+        ok: false,
+        missing: false,
+        error: envelope.error,
+        outage: true,
+      };
+    }
+    if (envelope.kind === 'rpc_error') {
+      const safeError = envelope.error ?? {};
+      return {
+        ok: false,
+        missing:
+          envelope.allowMissingRpcMapping && isMissingRpcError(safeError),
+        error: safeError,
+      };
+    }
+    const safeMalformedError =
+      envelope.error !== null && Object.keys(envelope.error).length === 0
+        ? envelope.error
+        : null;
+    return { ok: false, missing: false, error: safeMalformedError };
   }
-  const rawData =
-    rpcResult && typeof rpcResult === 'object'
-      ? ownProp(rpcResult, 'data')
-      : undefined;
-  const recordId = isPlainRecord(rawData) ? ownProp(rawData, 'id') : undefined;
-  if (!isPlainRecord(rawData) || recordId === undefined || recordId === null) {
-    return { ok: false, missing: false, error: null };
-  }
-  return { ok: true, record: rawData };
+
+  return { ok: true, record: envelope.data };
 }
 
 interface EditCommunityReviewV2Input {

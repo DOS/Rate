@@ -420,13 +420,13 @@ describe('email-preferences-handler GET outage and envelope guards (DOS/Rate#511
         schemaReady?: boolean;
         preferences?: { marketingOptIn?: boolean | null };
         onboardingEmail?: unknown;
-        activePriceAlerts?: number;
+        activePriceAlerts?: number | null;
       };
       assert.equal(body.ok, true);
       assert.equal(body.schemaReady, true);
       assert.equal(body.preferences?.marketingOptIn, false);
       assert.equal(body.onboardingEmail, null);
-      assert.equal(body.activePriceAlerts, 0);
+      assert.equal(body.activePriceAlerts, null);
     }
 
     // Onboarding missing-schema code with 429 does not falsely downgrade schemaReady
@@ -450,13 +450,20 @@ describe('email-preferences-handler GET outage and envelope guards (DOS/Rate#511
     const body429 = (await res429Onboarding.json()) as {
       schemaReady?: boolean;
       onboardingEmail?: unknown;
-      activePriceAlerts?: number;
+      activePriceAlerts?: number | null;
     };
     assert.equal(body429.schemaReady, true);
     assert.equal(body429.onboardingEmail, null);
-    assert.equal(Object.is(body429.activePriceAlerts, 0), true);
+    assert.equal(body429.activePriceAlerts, null);
 
-    // Malformed onboarding data and malformed alert counts degrade safely to null / 0
+    // Malformed onboarding data and malformed/throwing alert counts degrade safely to null
+    const throwingCountGetter = {
+      error: null,
+      status: 200,
+      get count() {
+        throw new Error('hostile count getter');
+      },
+    };
     for (const [onboardingRes, alertsRes] of [
       [
         { error: null, status: 200 },
@@ -474,6 +481,29 @@ describe('email-preferences-handler GET outage and envelope guards (DOS/Rate#511
         { data: 'corrupt', error: null, status: 200 },
         { count: -2, error: null, status: 200 },
       ],
+      [
+        { data: null, error: null, status: 200 },
+        { count: null, error: null, status: 200 },
+      ],
+      [
+        { data: null, error: null, status: 200 },
+        { count: Number.MAX_SAFE_INTEGER + 1, error: null, status: 200 },
+      ],
+      [
+        { data: null, error: null, status: 200 },
+        { count: 2, error: { code: '57014', message: 'timeout' }, status: 200 },
+      ],
+      [
+        { data: null, error: null, status: 200 },
+        { count: 2, error: null, status: -0 },
+      ],
+      [{ data: null, error: null, status: 200 }, null],
+      [{ data: null, error: null, status: 200 }, []],
+      [
+        { data: null, error: null, status: 200 },
+        Object.create({ count: 3, error: null, status: 200 }),
+      ],
+      [{ data: null, error: null, status: 200 }, throwingCountGetter],
     ] as const) {
       const res = await handleEmailPreferencesGet(makeGetReq(), {
         authenticate: async () =>
@@ -491,11 +521,56 @@ describe('email-preferences-handler GET outage and envelope guards (DOS/Rate#511
       const body = (await res.json()) as {
         schemaReady?: boolean;
         onboardingEmail?: unknown;
-        activePriceAlerts?: number;
+        activePriceAlerts?: number | null;
       };
       assert.equal(body.schemaReady, true);
       assert.equal(body.onboardingEmail, null);
-      assert.equal(body.activePriceAlerts, 0);
+      assert.equal(body.activePriceAlerts, null);
+    }
+
+    // Thrown alert count query degrades to null rather than fabricating 0
+    const resAlertsThrown = await handleEmailPreferencesGet(makeGetReq(), {
+      authenticate: async () =>
+        makeAuth(
+          makePreferencesClient({
+            prefsRes: { data: VALID_UNSUB_ROW, error: null, status: 200 },
+            alertsThrow: new Error('price_alerts connection reset'),
+          })
+        ),
+      preAuthIpRateLimiter: ALLOW_LIMITER,
+      getRateLimiter: ALLOW_LIMITER,
+    });
+    assert.equal(resAlertsThrown.status, 200);
+    const bodyAlertsThrown = (await resAlertsThrown.json()) as {
+      ok?: boolean;
+      schemaReady?: boolean;
+      activePriceAlerts?: number | null;
+    };
+    assert.equal(bodyAlertsThrown.ok, true);
+    assert.equal(bodyAlertsThrown.schemaReady, true);
+    assert.equal(bodyAlertsThrown.activePriceAlerts, null);
+
+    // Legitimate 2xx zero count preserves exact 0 (never downgraded to null)
+    for (const alertsRes of [
+      { count: 0, error: null, status: 200 },
+      { count: 0, error: null },
+    ]) {
+      const resZero = await handleEmailPreferencesGet(makeGetReq(), {
+        authenticate: async () =>
+          makeAuth(
+            makePreferencesClient({
+              prefsRes: { data: VALID_UNSUB_ROW, error: null, status: 200 },
+              alertsRes,
+            })
+          ),
+        preAuthIpRateLimiter: ALLOW_LIMITER,
+        getRateLimiter: ALLOW_LIMITER,
+      });
+      assert.equal(resZero.status, 200);
+      const bodyZero = (await resZero.json()) as {
+        activePriceAlerts?: number | null;
+      };
+      assert.equal(Object.is(bodyZero.activePriceAlerts, 0), true);
     }
   });
 });
@@ -903,6 +978,53 @@ describe('EmailPreferencesCard GET no-store and PATCH 2xx/204 envelope guards (D
     );
     assert.equal(fallbackMerged.marketingOptIn, false);
     assert.equal(fallbackMerged.activePriceAlerts, 3);
+
+    // GET accepts activePriceAlerts: null and PATCH preserves null when omitted
+    const nullAlertsGet = await executeEmailPreferencesGet({
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            schemaReady: true,
+            preferences: {
+              marketingOptIn: true,
+              marketingUnsubscribedAt: null,
+              updatedAt: '2026-12-20T08:00:00.000Z',
+            },
+            onboardingEmail: null,
+            activePriceAlerts: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch,
+    });
+    assert.equal(nullAlertsGet?.view.kind, 'ready');
+    if (nullAlertsGet?.view.kind === 'ready') {
+      assert.equal(nullAlertsGet.view.data.activePriceAlerts, null);
+      const patchKeepingNull = await executeEmailPreferencesPatch(
+        nullAlertsGet.view.data,
+        false,
+        {
+          fetchImpl: (async () =>
+            new Response(
+              JSON.stringify({
+                ok: true,
+                schemaReady: true,
+                persistedVia: 'rpc',
+                preferences: {
+                  marketingOptIn: false,
+                  marketingUnsubscribedAt: '2026-12-20T10:00:00.000Z',
+                  updatedAt: '2026-12-20T10:00:00.000Z',
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )) as typeof fetch,
+        }
+      );
+      assert.equal(patchKeepingNull?.view?.kind, 'ready');
+      if (patchKeepingNull?.view?.kind === 'ready') {
+        assert.equal(patchKeepingNull.view.data.activePriceAlerts, null);
+      }
+    }
 
     // Source guard confirms cache: 'no-store' is wired in EmailPreferencesCard.tsx
     const cardSource = readFileSync(

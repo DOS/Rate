@@ -290,18 +290,43 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
 async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
+  if (safeInstanceOfPromise(value)) {
     return await value;
   }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
   >(value, 'then');
   if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        Object.getPrototypeOf(value);
+      } catch {
+        return null;
+      }
+    }
     return value;
   }
   return await new Promise<unknown>((resolve, reject) => {
-    thenFn(resolve, reject);
+    thenFn(v => {
+      if (typeof v === 'object' && v !== null) {
+        try {
+          Object.getPrototypeOf(v);
+        } catch {
+          resolve(null);
+          return;
+        }
+      }
+      resolve(v);
+    }, reject);
   });
 }
 
@@ -320,7 +345,7 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
-  const msg = ownProp(rawError, 'message');
+  const msg = readOwnPropStrict(rawError, 'message');
   if (typeof msg === 'string') {
     const cleaned = truncateUtf16Safe(
       stripLoneSurrogates(msg)
@@ -333,19 +358,77 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   return 'unknown error';
 }
 
+function validateSupabaseStatus(raw: object): string | null {
+  const rawStatus = readOwnPropStrict(raw, 'status');
+  if (rawStatus === undefined) {
+    return null;
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return 'PostgREST response status getter threw';
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isFinite(rawStatus) ||
+    !Number.isInteger(rawStatus)
+  ) {
+    const statusDesc =
+      typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return `PostgREST returned invalid HTTP status (${statusDesc})`;
+  }
+  const status = Object.is(rawStatus, -0) ? 0 : rawStatus;
+  if (status === 0 || status === 204 || status < 200 || status >= 300) {
+    return `PostgREST returned HTTP status ${status}`;
+  }
+  return null;
+}
+
 function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
   if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorMessage: null };
+    return {
+      data: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
+  }
+  try {
+    Object.getPrototypeOf(raw);
+  } catch {
+    return {
+      data: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
   }
   const rawError = readOwnPropStrict(raw, 'error');
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorMessage: 'unknown error (PostgREST response error getter threw)',
+    };
+  }
   const errorMessage = readSupabaseErrorMessage(rawError);
-  const data = ownProp(raw, 'data');
+  if (errorMessage !== null) {
+    return { data: null, errorMessage };
+  }
+  const statusError = validateSupabaseStatus(raw);
+  if (statusError !== null) {
+    return { data: null, errorMessage: statusError };
+  }
+  const rawData = readOwnPropStrict(raw, 'data');
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
   return {
-    data: data === undefined ? null : data,
-    errorMessage,
+    data: rawData,
+    errorMessage: null,
   };
 }
 
@@ -363,6 +446,13 @@ function wrapQueryBuilder(
     const { data, errorMessage } = readSupabaseResponse(rawRes);
     if (errorMessage !== null) {
       return { data: null, error: { message: errorMessage } };
+    }
+    if (!safeIsArray(data)) {
+      const dataDesc = data === null ? 'null' : typeof data;
+      return {
+        data: null,
+        error: { message: `PostgREST returned non-array data (${dataDesc})` },
+      };
     }
     const rawRows = denseArrayElements<unknown>(data, MAX_CATALOG_ARRAY_ITEMS, true);
     onRows(rawRows.length);

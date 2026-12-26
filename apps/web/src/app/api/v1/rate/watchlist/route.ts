@@ -202,16 +202,16 @@ function isResolvableWatchlistItemSlug(slug: unknown): slug is string {
 function tryReadOwnProp(
   obj: unknown,
   key: string
-): { ok: true; value: unknown } | { ok: false } {
+): { ok: true; present: boolean; value: unknown } | { ok: false } {
   if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
     return { ok: false };
   }
   try {
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
-      value: Object.hasOwn(obj, key)
-        ? (obj as Record<string, unknown>)[key]
-        : undefined,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
     };
   } catch {
     return { ok: false };
@@ -225,23 +225,19 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   if (raw === undefined) {
     return { ok: true, status: null };
   }
-  if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
-      return { ok: false, status: null };
-    }
-    return { ok: true, status: raw };
-  }
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
-    }
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
     return { ok: false, status: null };
   }
-  return { ok: false, status: null };
+  if (Object.is(raw, -0)) {
+    return { ok: false, status: null };
+  }
+  if (raw === 0) {
+    return { ok: true, status: 0 };
+  }
+  if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    return { ok: false, status: null };
+  }
+  return { ok: true, status: raw };
 }
 
 function parseCategoryLookupEnvelope(
@@ -256,28 +252,23 @@ function parseCategoryLookupEnvelope(
   if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
     return { ok: false };
   }
-  let hasDataOrError = false;
-  try {
-    hasDataOrError =
-      Object.hasOwn(rawResponse, 'data') || Object.hasOwn(rawResponse, 'error');
-  } catch {
+  if (!dataProp.present && !errorProp.present) {
     return { ok: false };
   }
-  if (!hasDataOrError) {
-    return { ok: false };
-  }
-  const parsedStatus = parseEnvelopeHttpStatus(statusProp.value);
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
   if (!parsedStatus.ok) {
     return { ok: false };
   }
   const status = parsedStatus.status;
-  if (status !== null && status >= 500) {
-    return { ok: false };
-  }
   if (errorProp.value !== null && errorProp.value !== undefined) {
     return { ok: false };
   }
-  if (status !== null && status >= 400) {
+  if (
+    status !== null &&
+    (status < 200 || status >= 300 || status === 204 || status === 205)
+  ) {
     return { ok: false };
   }
   const data = dataProp.value;
@@ -456,6 +447,243 @@ const RPC_REJECTIONS: Record<string, RpcRejection> = Object.assign(
     },
   }
 );
+
+const RPC_GATEWAY_OUTAGE_STATUSES: ReadonlySet<number> = new Set([
+  0, 429, 502, 503, 504,
+]);
+
+type ValidatedPriceAlertRpcEnvelope =
+  | { readonly kind: 'ok'; readonly data: Record<string, unknown> }
+  | { readonly kind: 'missing_rpc' }
+  | { readonly kind: 'rejected'; readonly rejection: RpcRejection }
+  | {
+      readonly kind: 'outage';
+      readonly status: number | null;
+      readonly code?: string;
+      readonly message?: string;
+    }
+  | {
+      readonly kind: 'persist_failed';
+      readonly status: number | null;
+      readonly code?: string;
+      readonly message?: string;
+    };
+
+function tryCloneSafePlainRecord(
+  value: Record<string, unknown>
+): { ok: true; record: Record<string, unknown> } | { ok: false } {
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return { ok: false };
+  }
+  const out = Object.create(null) as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (typeof key !== 'string' || UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (Object.hasOwn(value, key)) {
+        setOwnProperty(out, key, value[key]);
+      }
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, record: out };
+}
+
+function validatePriceAlertRpcEnvelope(
+  raw: unknown
+): ValidatedPriceAlertRpcEnvelope {
+  if (!isPlainRecord(raw)) {
+    return {
+      kind: 'persist_failed',
+      status: null,
+      message: 'Malformed PostgREST RPC response envelope',
+    };
+  }
+  const statusProp = tryReadOwnProp(raw, 'status');
+  const errorProp = tryReadOwnProp(raw, 'error');
+  const dataProp = tryReadOwnProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      kind: 'persist_failed',
+      status: null,
+      message: 'Unreadable PostgREST RPC response envelope',
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      kind: 'persist_failed',
+      status: null,
+      message: 'Empty PostgREST RPC response envelope',
+    };
+  }
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      kind: 'persist_failed',
+      status: null,
+      message: 'Invalid PostgREST RPC HTTP status',
+    };
+  }
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+  const hasError = rawError !== null && rawError !== undefined;
+
+  // Reject gateway/transport outages (0, 429, 502, 503, 504) as 503 before
+  // interpreting SQLSTATEs or PGRST202, so spoofed error codes cannot mask an outage.
+  if (status !== null && RPC_GATEWAY_OUTAGE_STATUSES.has(status)) {
+    let outageCode: string | undefined;
+    let outageMessage: string | undefined;
+    if (hasError && typeof rawError === 'object' && !safeIsArray(rawError)) {
+      const codeProp = tryReadOwnProp(rawError, 'code');
+      const msgProp = tryReadOwnProp(rawError, 'message');
+      if (codeProp.ok && typeof codeProp.value === 'string') {
+        outageCode = codeProp.value;
+      }
+      if (msgProp.ok && typeof msgProp.value === 'string') {
+        outageMessage = msgProp.value;
+      }
+    }
+    return {
+      kind: 'outage',
+      status,
+      code: outageCode,
+      message: outageMessage ?? `PostgREST RPC outage (HTTP ${status})`,
+    };
+  }
+
+  if (hasError) {
+    let errorCode: string | undefined;
+    let errorMessage: string | undefined;
+    let errorOutageStatus: number | null = null;
+    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
+      const codeProp = tryReadOwnProp(rawError, 'code');
+      const msgProp = tryReadOwnProp(rawError, 'message');
+      const errStatusProp = tryReadOwnProp(rawError, 'status');
+      if (!codeProp.ok || !msgProp.ok || !errStatusProp.ok) {
+        return {
+          kind: 'persist_failed',
+          status,
+          message: 'Unreadable PostgREST RPC error object',
+        };
+      }
+      if (typeof codeProp.value === 'string') {
+        errorCode = codeProp.value;
+      }
+      if (typeof msgProp.value === 'string') {
+        errorMessage = msgProp.value;
+      }
+      if (errStatusProp.present) {
+        const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
+        if (
+          parsedErrStatus.ok &&
+          parsedErrStatus.status !== null &&
+          RPC_GATEWAY_OUTAGE_STATUSES.has(parsedErrStatus.status)
+        ) {
+          errorOutageStatus = parsedErrStatus.status;
+        }
+      }
+    }
+
+    if (status === null && errorOutageStatus !== null) {
+      return {
+        kind: 'outage',
+        status: errorOutageStatus,
+        code: errorCode,
+        message:
+          errorMessage ?? `PostgREST RPC outage (HTTP ${errorOutageStatus})`,
+      };
+    }
+
+    const safeRpcError = Object.create(null) as {
+      code?: string;
+      message?: string;
+    };
+    if (errorCode !== undefined) {
+      setOwnProperty(safeRpcError, 'code', errorCode);
+    }
+    if (errorMessage !== undefined) {
+      setOwnProperty(safeRpcError, 'message', errorMessage);
+    }
+
+    // Preserve deliberate Postgres RAISE EXCEPTION rejections on PostgREST
+    // HTTP 400/500 (plus 403 for 42501, 404 for P0002, 413 for 54000, and omitted status).
+    if (
+      status === null ||
+      status === 400 ||
+      status === 403 ||
+      status === 404 ||
+      status === 413 ||
+      status === 500
+    ) {
+      const rejection = mapRpcRejection(safeRpcError, RPC_REJECTIONS);
+      if (
+        rejection &&
+        (status === null ||
+          status === 400 ||
+          status === 500 ||
+          (status === 403 && rejection.code === 'FORBIDDEN') ||
+          (status === 404 && rejection.code === 'NOT_FOUND') ||
+          (status === 413 && rejection.code === 'RATE_LIMITED'))
+      ) {
+        return { kind: 'rejected', rejection };
+      }
+    }
+
+    // Return persistedInCloud: false ONLY when PostgREST reports an explicit
+    // missing-RPC error on a non-outage status (omitted, 404, or 400).
+    if (
+      isMissingRpcError(safeRpcError) &&
+      (status === null || status === 404 || status === 400)
+    ) {
+      return { kind: 'missing_rpc' };
+    }
+
+    return {
+      kind: 'persist_failed',
+      status,
+      code: errorCode,
+      message: errorMessage,
+    };
+  }
+
+  // Error-less envelope must have an explicit 2xx (non-204/205) or omitted
+  // status and a plain-record data payload.
+  if (
+    status !== null &&
+    (status < 200 || status >= 300 || status === 204 || status === 205)
+  ) {
+    return {
+      kind: 'persist_failed',
+      status,
+      message: `PostgREST RPC unexpected HTTP status ${status}`,
+    };
+  }
+
+  if (!dataProp.present || !isPlainRecord(dataProp.value)) {
+    return {
+      kind: 'persist_failed',
+      status,
+      message: 'PostgREST RPC response data is not a plain record',
+    };
+  }
+
+  const cloned = tryCloneSafePlainRecord(dataProp.value);
+  if (!cloned.ok) {
+    return {
+      kind: 'persist_failed',
+      status,
+      message: 'PostgREST RPC response data is unreadable',
+    };
+  }
+
+  return { kind: 'ok', data: cloned.record };
+}
 
 /**
  * GET /api/v1/rate/watchlist?slugs=apple-iphone-16-128gb,apple-iphone-16-pro-max-256gb
@@ -883,36 +1111,73 @@ export async function POST(request: NextRequest) {
     const isReached =
       currentMinPrice > 0 && currentMinPrice <= normalizedTargetPrice;
 
-    const { data: rpcData, error: rpcError } = await auth.rateClient.rpc(
-      'upsert_price_alert',
-      {
+    let rawRpcResult: unknown;
+    try {
+      rawRpcResult = await auth.rateClient.rpc('upsert_price_alert', {
         p_product_slug: slug,
         p_target_price: normalizedTargetPrice,
         // The RPC keys signed-in callers by auth.uid(); the fingerprint is not used for them.
         p_client_fingerprint: `user:${auth.userId}`,
         p_subscriber_email: auth.email ?? undefined,
         p_locale: locale,
+      });
+    } catch (rpcError) {
+      try {
+        log.error('upsert_price_alert threw', {
+          error: serializeError(
+            safeIsError(rpcError) ? rpcError : 'non-error throw'
+          ),
+        });
+      } catch {
+        // Ignore logger failure on adversarial error objects
       }
-    );
-
-    const rejection = mapRpcRejection(rpcError, RPC_REJECTIONS);
-    if (rejection) {
       return NextResponse.json(
-        { ok: false, error: rejection.error, code: rejection.code },
-        { status: rejection.status, headers: WATCHLIST_POST_HEADERS }
+        {
+          ok: false,
+          error: 'Price alert service is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        { status: 503, headers: WATCHLIST_POST_HEADERS }
       );
     }
 
-    if (rpcError && !isMissingRpcError(rpcError)) {
-      const rpcErrCode = isPlainRecord(rpcError)
-        ? readOwnProperty(rpcError, 'code')
-        : undefined;
-      const rpcErrMessage = isPlainRecord(rpcError)
-        ? readOwnProperty(rpcError, 'message')
-        : undefined;
+    const validatedRpc = validatePriceAlertRpcEnvelope(rawRpcResult);
+
+    if (validatedRpc.kind === 'rejected') {
+      const { rejection } = validatedRpc;
+      return NextResponse.json(
+        { ok: false, error: rejection.error, code: rejection.code },
+        {
+          status: rejection.status,
+          headers:
+            rejection.status === 429
+              ? { ...WATCHLIST_POST_HEADERS, 'Retry-After': '60' }
+              : WATCHLIST_POST_HEADERS,
+        }
+      );
+    }
+
+    if (validatedRpc.kind === 'outage') {
+      log.error('upsert_price_alert unavailable', {
+        status: validatedRpc.status ?? undefined,
+        code: validatedRpc.code,
+        message: validatedRpc.message,
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Price alert service is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        { status: 503, headers: WATCHLIST_POST_HEADERS }
+      );
+    }
+
+    if (validatedRpc.kind === 'persist_failed') {
       log.error('upsert_price_alert failed', {
-        code: typeof rpcErrCode === 'string' ? rpcErrCode : undefined,
-        message: typeof rpcErrMessage === 'string' ? rpcErrMessage : undefined,
+        status: validatedRpc.status ?? undefined,
+        code: validatedRpc.code,
+        message: validatedRpc.message,
       });
       return NextResponse.json(
         {
@@ -924,12 +1189,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!rpcError && rpcData) {
-      const safeRpcData = cloneSafePlainRecord(rpcData);
+    if (validatedRpc.kind === 'ok') {
       const responseData = Object.create(null) as Record<string, unknown>;
-      for (const key of Object.keys(safeRpcData)) {
+      for (const key of Object.keys(validatedRpc.data)) {
         if (UNSAFE_KEYS.has(key)) continue;
-        setOwnProperty(responseData, key, safeRpcData[key]);
+        setOwnProperty(responseData, key, validatedRpc.data[key]);
       }
       setOwnProperty(responseData, 'best_offer', bestOffer);
       setOwnProperty(responseData, 'offer_platforms', offerPlatforms);
