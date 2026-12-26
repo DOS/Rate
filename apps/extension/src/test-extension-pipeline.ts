@@ -26317,7 +26317,7 @@ async function runTests() {
     assert.equal(singleSkuMatchedSignal.skuId, 'ssr-sku-512');
     assert.equal(singleSkuMatchedSignal.extractorSource, 'dom');
 
-    // 8. Version parity 2.1.1 across manifest.json, package.json & CHROMEWEBSTORE.md
+    // 8. Version parity 2.1.2 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
     ) as { version: string };
@@ -26328,9 +26328,9 @@ async function runTests() {
       path.resolve(__dirname, '../CHROMEWEBSTORE.md'),
       'utf8'
     );
-    assert.equal(manifestV21.version, '2.1.1');
-    assert.equal(pkgV21.version, '2.1.1');
-    assert.ok(cwsV21.includes('**Current Version:** 2.1.1'));
+    assert.equal(manifestV21.version, '2.1.2');
+    assert.equal(pkgV21.version, '2.1.2');
+    assert.ok(cwsV21.includes('**Current Version:** 2.1.2'));
 
     // 9. DOS/Rate#5184: Default Vietnamese override, VI/EN switcher & 4-step onboarding HTML structure
     const {
@@ -26430,7 +26430,32 @@ async function runTests() {
       onboardingV211Html,
       /<details[\s\S]*?data-i18n="onboardingOptInBody"[\s\S]*?<\/details>/
     );
-    assert.equal(onboardingV211Html.includes('v2.1.1'), true);
+    assert.equal(onboardingV211Html.includes('v2.1.2'), true);
+    assert.ok(
+      onboardingV211Html.includes('id="step-counter" aria-live="polite"'),
+      'step counter must announce step transitions via aria-live'
+    );
+    assert.ok(
+      onboardingV211Html.includes('--accent-bg:') &&
+        onboardingV211Html.includes('--accent-text:'),
+      'onboarding.html must define separate WCAG AA accent tokens'
+    );
+    const cats5213 = readLocaleCatalogues();
+    assert.ok(
+      cats5213.en.onboardingStep1Card3Body!.message.includes('Prioritizes') &&
+        !cats5213.en.onboardingStep1Card3Body!.message.includes('Filters out'),
+      'en onboardingStep1Card3Body must describe prioritization, not removal'
+    );
+    assert.ok(
+      cats5213.vi.onboardingStep1Card3Body!.message.includes('Ưu tiên') &&
+        cats5213.vi.onboardingStep1Card3Body!.message.includes('cảnh báo'),
+      'vi onboardingStep1Card3Body must describe prioritization and warning labels'
+    );
+    assert.equal(
+      (onboardingV211Html.match(/<h[12][^>]*tabindex="-1"/g) ?? []).length,
+      4,
+      'all 4 step headings must accept programmatic focus'
+    );
 
     // Behavioral check: onboarding step nav + error status survives VI/EN switch
     const savedOnbDesc = ['chrome', 'document'].map(
@@ -26552,7 +26577,297 @@ async function runTests() {
     }
 
     console.log(
-      '  ✅ [DOS/Rate#4941/#5184: Extension v2.1.1 TikTok Shop extractor, 4-step onboarding & default Vietnamese UI] Verified'
+      '  ✅ [DOS/Rate#4941/#5184/#5213: Extension v2.1.2 TikTok Shop extractor, 4-step onboarding & VI/EN polish] Verified'
+    );
+  }
+
+  // DOS/Rate#5213: v2.1.2 regression tests (quick-query/empty locale replay, onboarding race & focus, content-script generation guard)
+  {
+    const { setUiLocale: setUiLocale5213 } = await import('./i18n.js');
+    const g5213 = globalThis as Record<string, unknown>;
+    const saved5213 = ['chrome', 'document'].map(
+      (k) => [k, Object.getOwnPropertyDescriptor(g5213, k)] as const
+    );
+
+    // 1. Sidepanel preserves failed & pending quick query across VI/EN toggle and hydrates empty view to saved 'en'
+    try {
+      const makeBtn = () => {
+        const listeners: Record<string, Array<(e?: unknown) => void>> = {};
+        const attrs = new Map<string, string>();
+        return {
+          attrs,
+          setAttribute: (k: string, v: string) => attrs.set(k, v),
+          getAttribute: (k: string) => attrs.get(k) ?? null,
+          addEventListener: (ev: string, cb: (e?: unknown) => void) => {
+            (listeners[ev] ??= []).push(cb);
+          },
+          click: () => {
+            for (const cb of listeners.click ?? []) cb();
+          },
+          submit: () => {
+            for (const cb of listeners.submit ?? [])
+              cb({ preventDefault: () => undefined });
+          },
+        };
+      };
+      const btnVi = makeBtn();
+      const btnEn = makeBtn();
+      const formQuick = makeBtn();
+      const inpQuick = { value: 'iphone 16 pro' };
+      let retryBtn = makeBtn();
+      let panelHtml = '';
+      const panelRoot = {
+        get innerHTML() {
+          return panelHtml;
+        },
+        set innerHTML(next: string) {
+          panelHtml = next;
+          retryBtn = makeBtn();
+        },
+        querySelector: (sel: string) =>
+          sel === '[data-action="retry"]' ? retryBtn : null,
+        querySelectorAll: () => [],
+      };
+      let fullFetchCalls = 0;
+      let quickQueryCalls = 0;
+      let resolveQuickQuery: ((v: unknown) => void) | null = null;
+      let quickQueryMode: 'pending' | 'fail' = 'pending';
+      let domReady5213: (() => void) | undefined;
+
+      g5213.document = {
+        documentElement: { lang: 'vi' },
+        title: '',
+        querySelectorAll: () => [],
+        getElementById: (id: string) => {
+          if (id === 'panel-root') return panelRoot;
+          if (id === 'btn-lang-vi') return btnVi;
+          if (id === 'btn-lang-en') return btnEn;
+          if (id === 'form-quick-inspect') return formQuick;
+          if (id === 'inp-quick-query') return inpQuick;
+          return null;
+        },
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'DOMContentLoaded') domReady5213 = cb;
+        },
+      };
+      g5213.chrome = {
+        storage: {
+          local: {
+            get: async () => ({ uiLocale: 'en' }),
+            set: async () => undefined,
+          },
+          onChanged: { addListener: () => undefined },
+        },
+        runtime: {
+          sendMessage: async (msg: Record<string, unknown>) => {
+            if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+              fullFetchCalls += 1;
+              return {
+                ok: true,
+                settings: {
+                  apiBaseUrl: 'https://rate.vn',
+                  crowdContributeOptIn: false,
+                },
+                signal: null,
+                data: null,
+              };
+            }
+            if (msg.type === 'RATE_SIDEPANEL_QUICK_QUERY') {
+              quickQueryCalls += 1;
+              if (quickQueryMode === 'pending') {
+                return await new Promise((resolve) => {
+                  resolveQuickQuery = resolve;
+                });
+              }
+              return {
+                ok: false,
+                status: 500,
+                settings: {
+                  apiBaseUrl: 'https://rate.vn',
+                  crowdContributeOptIn: false,
+                },
+                signal: null,
+                data: null,
+              };
+            }
+            return { ok: false };
+          },
+        },
+      };
+
+      await import(
+        new URL('./sidepanel/sidepanel.js?case=5213', import.meta.url).href
+      );
+      domReady5213!();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(fullFetchCalls, 1);
+      assert.ok(
+        panelRoot.innerHTML.includes('Open a product page'),
+        'hydrated saved en locale must rerender the empty/no-product view'
+      );
+
+      // Pending quick query survives EN -> VI switch without firing RATE_SIDEPANEL_FETCH_FULL
+      formQuick.submit();
+      assert.ok(panelRoot.innerHTML.includes('Checking data for'));
+      btnVi.click();
+      assert.equal(fullFetchCalls, 1, 'must not call full fetch while quick query pending');
+      assert.ok(
+        panelRoot.innerHTML.includes('Đang kiểm tra nhanh'),
+        'pending quick query loading text must translate to Vietnamese'
+      );
+
+      // Resolve pending quick query as error, then switch VI -> EN and verify Retry re-runs quick query
+      resolveQuickQuery!({
+        ok: false,
+        status: 503,
+        settings: { apiBaseUrl: 'https://rate.vn', crowdContributeOptIn: false },
+        signal: null,
+        data: null,
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.ok(panelRoot.innerHTML.includes('iphone 16 pro'));
+      btnEn.click();
+      assert.equal(fullFetchCalls, 1, 'must not call full fetch on failed quick query locale switch');
+      assert.ok(panelRoot.innerHTML.includes('iphone 16 pro'));
+      quickQueryMode = 'fail';
+      retryBtn.click();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(quickQueryCalls, 2, 'Retry button must re-run quick query after locale switch');
+    } finally {
+      setUiLocale5213(null);
+      for (const [k, desc] of saved5213) {
+        if (desc) Object.defineProperty(g5213, k, desc);
+        else delete g5213[k];
+      }
+    }
+
+    // 2. Onboarding applies stored 'en' uiLocale even if consent response resolves first & focuses new step heading only on step change
+    try {
+      let focusedHeadingStep = 0;
+      let focusCount = 0;
+      const headings = [1, 2, 3, 4].map((n) => ({
+        focus: () => {
+          focusedHeadingStep = n;
+          focusCount += 1;
+        },
+      }));
+      const panels = [1, 2, 3, 4].map((n) => ({
+        hidden: n !== 1,
+        getAttribute: (a: string) => (a === 'data-step' ? String(n) : null),
+        querySelector: (sel: string) =>
+          sel === 'h1, h2' ? headings[n - 1] : null,
+      }));
+      const mkBtn = () => {
+        const clicks: Array<() => void> = [];
+        return {
+          hidden: false,
+          disabled: false,
+          textContent: '',
+          setAttribute: () => undefined,
+          removeAttribute: () => undefined,
+          classList: { toggle: () => false },
+          addEventListener: (ev: string, cb: () => void) => {
+            if (ev === 'click') clicks.push(cb);
+          },
+          click: () => {
+            for (const cb of clicks) cb();
+          },
+        };
+      };
+      const elMap: Record<string, ReturnType<typeof mkBtn>> = {
+        'btn-no': mkBtn(),
+        'btn-yes': mkBtn(),
+        'btn-next': mkBtn(),
+        'btn-prev': mkBtn(),
+        'btn-skip': mkBtn(),
+        'btn-lang-vi': mkBtn(),
+        'btn-lang-en': mkBtn(),
+        'step-counter': mkBtn(),
+        status: mkBtn(),
+      };
+      let resolveStorageGet: ((v: unknown) => void) | undefined;
+      let domReadyOnb5213: (() => void) | undefined;
+      g5213.document = {
+        documentElement: { lang: 'vi' },
+        title: '',
+        querySelectorAll: (sel: string) =>
+          sel === '[data-step]' ? panels : [],
+        getElementById: (id: string) => elMap[id] ?? null,
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'DOMContentLoaded') domReadyOnb5213 = cb;
+        },
+      };
+      g5213.chrome = {
+        runtime: {
+          sendMessage: async () => ({
+            ok: true,
+            settings: { crowdContributeOptIn: true },
+          }),
+        },
+        storage: {
+          local: {
+            get: async () =>
+              await new Promise((resolve) => {
+                resolveStorageGet = resolve;
+              }),
+            set: async () => undefined,
+          },
+          onChanged: { addListener: () => undefined },
+        },
+      };
+      await import(
+        new URL('./onboarding/onboarding.js?case=5213', import.meta.url).href
+      );
+      domReadyOnb5213!();
+      assert.equal(focusCount, 0, 'initial load must not move focus');
+      elMap['btn-next']!.click();
+      assert.equal(focusedHeadingStep, 2);
+      assert.equal(focusCount, 1);
+
+      // Consent finishes BEFORE storage.get resolves (sets hydrated = true)
+      elMap['btn-yes']!.click();
+      await new Promise((r) => setTimeout(r, 15));
+      // Now storage.get resolves with saved uiLocale: 'en' -> must still switch to English without moving focus
+      resolveStorageGet!({
+        crowdContributeOptIn: true,
+        crowdConsentVersion: 2,
+        uiLocale: 'en',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(
+        elMap['step-counter']!.textContent,
+        'Step 2 of 4',
+        'saved uiLocale must still apply after consent sets hydrated = true'
+      );
+      assert.match(
+        elMap.status!.textContent ?? '',
+        /Anonymous contribution enabled/i,
+        'saved consent status must translate to English after hydration race'
+      );
+      assert.equal(focusCount, 1, 'locale refresh must not steal focus');
+    } finally {
+      setUiLocale5213(null);
+      for (const [k, desc] of saved5213) {
+        if (desc) Object.defineProperty(g5213, k, desc);
+        else delete g5213[k];
+      }
+    }
+
+    // 3. Content script guards overlay locale replay with stored generation
+    const csSrc5213 = fs.readFileSync(
+      path.resolve(__dirname, 'content/content-script.ts'),
+      'utf8'
+    );
+    assert.ok(
+      csSrc5213.includes('lastRenderedPillData.generation === detectGeneration') &&
+        csSrc5213.includes(
+          'lastRenderedCheckoutWarnings.generation === checkoutGeneration'
+        ),
+      'content-script must guard locale replays against stale generations'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#5213: quick-query/empty locale replay, onboarding race/focus & content-script generation guard] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

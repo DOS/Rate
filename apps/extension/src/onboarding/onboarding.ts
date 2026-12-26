@@ -379,9 +379,11 @@ function updateLangButtons(locale: ExtensionUiLocale): void {
   }
 }
 
-function updateStepUi(step: number): void {
+function updateStepUi(step: number, options?: { moveFocus?: boolean }): void {
+  const prevStep = currentStep;
   const clamped = Math.max(1, Math.min(TOTAL_STEPS, Math.trunc(step)));
   currentStep = clamped;
+  let activePanel: HTMLElement | null = null;
   try {
     if (
       typeof document !== 'undefined' &&
@@ -394,6 +396,7 @@ function updateStepUi(step: number): void {
         if (!panel) continue;
         const stepNum = Number(panel.getAttribute?.('data-step'));
         panel.hidden = stepNum !== clamped;
+        if (stepNum === clamped) activePanel = panel;
       }
       const dots = document.querySelectorAll('[data-step-dot]');
       for (let i = 0; i < dots.length; i += 1) {
@@ -444,6 +447,17 @@ function updateStepUi(step: number): void {
       skipBtn.hidden = clamped >= TOTAL_STEPS;
     } catch {
       // Ignore malformed/revoked button.
+    }
+  }
+  if (options?.moveFocus && clamped !== prevStep && activePanel) {
+    try {
+      const heading = activePanel.querySelector?.('h1, h2') as
+        | HTMLElement
+        | null
+        | undefined;
+      heading?.focus?.();
+    } catch {
+      // Ignore malformed/revoked heading focus target.
     }
   }
 }
@@ -497,13 +511,13 @@ function onDomContentLoaded(): void {
   }
   try {
     safeGetElementById('btn-next')?.addEventListener?.('click', () =>
-      updateStepUi(currentStep + 1)
+      updateStepUi(currentStep + 1, { moveFocus: true })
     );
     safeGetElementById('btn-prev')?.addEventListener?.('click', () =>
-      updateStepUi(currentStep - 1)
+      updateStepUi(currentStep - 1, { moveFocus: true })
     );
     safeGetElementById('btn-skip')?.addEventListener?.('click', () =>
-      updateStepUi(TOTAL_STEPS)
+      updateStepUi(TOTAL_STEPS, { moveFocus: true })
     );
     safeGetElementById('btn-lang-vi')?.addEventListener?.('click', () => {
       sawUiLocaleChange = true;
@@ -525,7 +539,9 @@ function onDomContentLoaded(): void {
         const dot = dots[i] as HTMLElement | undefined;
         const target = Number(dot?.getAttribute?.('data-step-dot'));
         if (Number.isInteger(target) && target >= 1 && target <= TOTAL_STEPS) {
-          dot?.addEventListener?.('click', () => updateStepUi(target));
+          dot?.addEventListener?.('click', () =>
+            updateStepUi(target, { moveFocus: true })
+          );
         }
       }
     }
@@ -536,13 +552,13 @@ function onDomContentLoaded(): void {
   // panel after this page saved it.
   if (typeof chrome === 'undefined' || chrome === null) return;
   const finishHydration = (stored: unknown) => {
-    if (hydrated) return;
     if (!sawUiLocaleChange && isPlainRecord(stored)) {
       const savedLocale = parseUiLocale(ownProp(stored, UI_LOCALE_STORAGE_KEY));
       if (savedLocale && savedLocale !== 'vi') {
         applyLocalizedOnboarding(savedLocale);
       }
     }
+    if (hydrated) return;
     const buffered = bufferedHydrationUpdate;
     bufferedHydrationUpdate = null;
     const snapshot = parseStoredConsentSnapshot(stored);

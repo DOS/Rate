@@ -482,6 +482,7 @@ let lastRenderedPillData: {
   data: ExtensionLookupData;
   canonicalUrl: string;
   signature: string;
+  generation: number;
 } | null = null;
 let dismissedTrustPillSignature = '';
 const dismissedTrustPillSignatures = new Set<string>();
@@ -492,6 +493,7 @@ let lastCheckoutSignature = '';
 let lastRenderedCheckoutWarnings: {
   warnings: readonly CheckoutPriceTrapWarning[];
   signature: string;
+  generation: number;
 } | null = null;
 let dismissedCheckoutSignature = '';
 let localCheckoutGuardEnabled = true;
@@ -872,6 +874,7 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
 
   lastCheckoutSignature = signature;
   rateLimitRetry.track(signature);
+  lastRenderedCheckoutWarnings = null;
   const generation = ++checkoutGeneration;
 
   try {
@@ -945,6 +948,7 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
       lastRenderedCheckoutWarnings = {
         warnings: typedWarnings,
         signature,
+        generation,
       };
       renderShadowCheckoutGuardBanner(
         typedWarnings,
@@ -1035,6 +1039,7 @@ async function inspectCurrentPage(): Promise<void> {
         hasDetectedProduct = true;
         // Only the latest page's answer may draw or clear the pill: on a
         // single-page shop an earlier lookup can answer after a later one.
+        lastRenderedPillData = null;
         const generation = ++detectGeneration;
 
         try {
@@ -1126,6 +1131,7 @@ async function inspectCurrentPage(): Promise<void> {
               data: lookupData,
               canonicalUrl: signal.canonicalUrl,
               signature,
+              generation,
             };
             if (isTrustPillSignatureDismissed(signature)) {
               removeTrustPillHost();
@@ -1248,11 +1254,12 @@ if (typeof chrome !== 'undefined') {
   const rerenderContentOverlaysForLocale = () => {
     if (
       lastRenderedPillData &&
+      lastRenderedPillData.generation === detectGeneration &&
       !isTrustPillSignatureDismissed(lastRenderedPillData.signature)
     ) {
       renderShadowTrustPill(
         lastRenderedPillData.data,
-        detectGeneration,
+        lastRenderedPillData.generation,
         lastRenderedPillData.canonicalUrl,
         lastRenderedPillData.signature
       );
@@ -1260,11 +1267,12 @@ if (typeof chrome !== 'undefined') {
     if (
       localCheckoutGuardEnabled &&
       lastRenderedCheckoutWarnings &&
+      lastRenderedCheckoutWarnings.generation === checkoutGeneration &&
       lastRenderedCheckoutWarnings.signature !== dismissedCheckoutSignature
     ) {
       renderShadowCheckoutGuardBanner(
         lastRenderedCheckoutWarnings.warnings,
-        checkoutGeneration,
+        lastRenderedCheckoutWarnings.generation,
         lastRenderedCheckoutWarnings.signature
       );
     }
