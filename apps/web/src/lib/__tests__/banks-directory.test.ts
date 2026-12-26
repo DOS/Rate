@@ -885,8 +885,8 @@ async function main() {
     ])
   );
 
-  // Malformed non-record RPC response envelopes must fail closed (RateDataUnavailableError, #4937),
-  // while valid plain-record envelopes with non-array data degrade cleanly to [].
+  // Malformed non-record RPC response envelopes AND non-array PostgREST payloads
+  // must fail closed (RateDataUnavailableError, #4937, #5411).
   const nonRecordRpcResponses: unknown[] = [
     null,
     undefined,
@@ -921,10 +921,13 @@ async function main() {
       rpc: async () =>
         resp as { data: unknown; error: { message: string } | null },
     });
-    assert.deepEqual(await getBankTypeFacets({ client: stub }), []);
-    assert.deepEqual(
-      await getBankItemIdsByType('state_owned', { client: stub }),
-      []
+    await assert.rejects(
+      () => getBankTypeFacets({ client: stub }),
+      RateDataUnavailableError
+    );
+    await assert.rejects(
+      () => getBankItemIdsByType('state_owned', { client: stub }),
+      RateDataUnavailableError
     );
   }
 
@@ -1225,9 +1228,9 @@ async function main() {
       const sparseIdsClient = createBankStubClient({
         rpc: async () => ({ data: sparseIds, error: null }),
       });
-      assert.deepEqual(
-        await getBankItemIdsByType('state_owned', { client: sparseIdsClient }),
-        [uuid3]
+      await assert.rejects(
+        () => getBankItemIdsByType('state_owned', { client: sparseIdsClient }),
+        RateDataUnavailableError
       );
     }
   );
@@ -1241,25 +1244,16 @@ async function main() {
       const sparseSlugs: string[] = [];
       sparseSlugs[2] = 'bank-1';
       let queriedSlugIns: readonly unknown[] = [];
-      const sparseCatRows: unknown[] = [];
-      sparseCatRows[1] = { id: catBanksId, slug: 'banks' };
-      sparseCatRows[2] = { id: catCreditCardsId, slug: 'credit-cards' };
-      const sparseItemRows: unknown[] = [];
-      sparseItemRows[1] = { id: bankIds[0]!, slug: 'bank-1' };
-      const sparseRelRows: unknown[] = [];
-      sparseRelRows[1] = {
-        target_item_id: bankIds[0]!,
-        source_item_id: ccPub1,
-      };
-      const sparseSourceRows: unknown[] = [];
-      sparseSourceRows[1] = { id: ccPub1, category_id: catCreditCardsId };
 
-      const sparseCounts = await getBankProductCountsBatch(sparseSlugs, {
+      const denseCounts = await getBankProductCountsBatch(sparseSlugs, {
         client: createBankStubClient({
           from(table) {
             if (table === 'categories') {
               return makeStubQuery(async () => ({
-                data: sparseCatRows,
+                data: [
+                  { id: catBanksId, slug: 'banks' },
+                  { id: catCreditCardsId, slug: 'credit-cards' },
+                ],
                 error: null,
               }));
             }
@@ -1267,14 +1261,20 @@ async function main() {
               return makeStubQuery(async ({ ins }) => {
                 if (Array.isArray(ins.slug)) {
                   queriedSlugIns = ins.slug;
-                  return { data: sparseItemRows, error: null };
+                  return {
+                    data: [{ id: bankIds[0]!, slug: 'bank-1' }],
+                    error: null,
+                  };
                 }
-                return { data: sparseSourceRows, error: null };
+                return {
+                  data: [{ id: ccPub1, category_id: catCreditCardsId }],
+                  error: null,
+                };
               });
             }
             if (table === 'item_relations') {
               return makeStubQuery(async () => ({
-                data: sparseRelRows,
+                data: [{ target_item_id: bankIds[0]!, source_item_id: ccPub1 }],
                 error: null,
               }));
             }
@@ -1283,8 +1283,8 @@ async function main() {
         }),
       });
       assert.deepEqual(queriedSlugIns, ['bank-1']);
-      assert.equal(sparseCounts['bank-1'], 1);
-      assert.equal(sparseCounts['bank-polluted'], undefined);
+      assert.equal(denseCounts['bank-1'], 1);
+      assert.equal(denseCounts['bank-polluted'], undefined);
 
       // Sparse slugs with only holes must not read Array.prototype[0] in getCachedBankProductCountsBatch
       const emptySparseSlugs: string[] = new Array<string>(2);
@@ -1304,37 +1304,23 @@ async function main() {
       const sparseDbRows: unknown[] = new Array<unknown>(2);
       sparseDbRows[2] = { id: catBanksId, slug: 'banks' };
       sparseDbRows[3] = { id: catCreditCardsId, slug: 'credit-cards' };
-      const res = await getBankProductCountsBatch(['bank-1'], {
-        client: createBankStubClient({
-          from(table) {
-            if (table === 'categories') {
-              return makeStubQuery(async () => ({
-                data: sparseDbRows,
-                error: null,
-              }));
-            }
-            if (table === 'items') {
-              return makeStubQuery(async ({ ins }) => {
-                if (Array.isArray(ins.slug)) {
-                  const rows: unknown[] = new Array<unknown>(2);
-                  rows[2] = { id: bankIds[0]!, slug: 'bank-1' };
-                  return { data: rows, error: null };
+      await assert.rejects(
+        () =>
+          getBankProductCountsBatch(['bank-1'], {
+            client: createBankStubClient({
+              from(table) {
+                if (table === 'categories') {
+                  return makeStubQuery(async () => ({
+                    data: sparseDbRows,
+                    error: null,
+                  }));
                 }
-                const rows: unknown[] = new Array<unknown>(2);
-                rows[2] = { id: ccPub1, category_id: catCreditCardsId };
-                return { data: rows, error: null };
-              });
-            }
-            if (table === 'item_relations') {
-              const rows: unknown[] = new Array<unknown>(2);
-              rows[2] = { target_item_id: bankIds[0]!, source_item_id: ccPub1 };
-              return makeStubQuery(async () => ({ data: rows, error: null }));
-            }
-            throw new Error(`Unexpected table ${table}`);
-          },
-        }),
-      });
-      assert.equal(res['bank-1'], 1);
+                throw new Error(`Unexpected table ${table}`);
+              },
+            }),
+          }),
+        RateDataUnavailableError
+      );
     }
   );
 
