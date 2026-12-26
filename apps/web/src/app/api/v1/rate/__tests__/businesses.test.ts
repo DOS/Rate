@@ -1651,6 +1651,17 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
       healthyListRes.headers.get('access-control-allow-origin'),
       'https://rate.vn'
     );
+    const healthyListBody = (await healthyListRes.json()) as {
+      ok: boolean;
+      data: {
+        businesses: unknown[];
+        total: number;
+        degraded?: boolean;
+      };
+    };
+    assert.equal(healthyListBody.ok, true);
+    assert.equal(Object.hasOwn(healthyListBody.data, 'degraded'), false);
+    assert.equal(healthyListBody.data.degraded, undefined);
 
     const healthyEmptyRes = await getPublicBusinesses(
       new NextRequest('https://rate.vn/api/v1/rate/businesses?q=no-match-xyz', {
@@ -1662,6 +1673,19 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
       healthyEmptyRes.headers.get('cache-control'),
       'public, s-maxage=120, stale-while-revalidate=300'
     );
+    const healthyEmptyBody = (await healthyEmptyRes.json()) as {
+      ok: boolean;
+      data: {
+        businesses: unknown[];
+        total: number;
+        degraded?: boolean;
+      };
+    };
+    assert.equal(healthyEmptyBody.ok, true);
+    assert.deepEqual(healthyEmptyBody.data.businesses, []);
+    assert.equal(healthyEmptyBody.data.total, 0);
+    assert.equal(Object.hasOwn(healthyEmptyBody.data, 'degraded'), false);
+    assert.equal(healthyEmptyBody.data.degraded, undefined);
 
     // 3. GET /businesses: 400 validation errors emit Cache-Control: no-store
     const badTypeRes = await getPublicBusinesses(
@@ -1691,6 +1715,18 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
     );
     assert.equal(nullClientListRes.status, 200);
     assertNoStore(nullClientListRes, 'businesses degraded null readClient');
+    const nullClientListBody = (await nullClientListRes.json()) as {
+      ok: boolean;
+      data: {
+        businesses: unknown[];
+        total: number;
+        degraded?: boolean;
+      };
+    };
+    assert.equal(nullClientListBody.ok, true);
+    assert.deepEqual(nullClientListBody.data.businesses, []);
+    assert.equal(nullClientListBody.data.total, 0);
+    assert.equal(nullClientListBody.data.degraded, true);
 
     const partialErrorClient = {
       schema(name: string) {
@@ -1744,6 +1780,17 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
     );
     assert.equal(partialListRes.status, 200);
     assertNoStore(partialListRes, 'businesses partial listing error');
+    const partialListBody = (await partialListRes.json()) as {
+      ok: boolean;
+      data: {
+        businesses: unknown[];
+        total: number;
+        degraded?: boolean;
+      };
+    };
+    assert.equal(partialListBody.ok, true);
+    assert.ok(partialListBody.data.businesses.length > 0);
+    assert.equal(partialListBody.data.degraded, true);
 
     const partialDetailRes = await getPublicBusinessBySlug(
       new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn', {
