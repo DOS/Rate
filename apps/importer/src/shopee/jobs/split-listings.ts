@@ -1008,6 +1008,215 @@ const MASTER_COLUMNS = 'id, model_key, slug, status, item_id, category_id, entit
 const LISTING_COLUMNS =
   'id, title, platform, merchant_id, category_id, price_current, cluster_id, item_id, variant_source';
 
+const OWN_PROP_THREW = Symbol('split-own-prop-threw');
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnPropStrict(record: object, key: string): unknown {
+  try {
+    return Object.prototype.hasOwnProperty.call(record, key)
+      ? (record as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function hasThrowingOwnProp(record: Record<string, unknown>): boolean {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(record);
+  } catch {
+    return true;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    if (readOwnPropStrict(record, keys[i]!) === OWN_PROP_THREW) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function formatSplitDbError(rawError: unknown): string {
+  if (rawError === OWN_PROP_THREW) {
+    return 'PostgREST response error getter threw';
+  }
+  if (typeof rawError === 'string') {
+    const clean = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return clean || 'no error detail returned by the API';
+  }
+  if (typeof rawError === 'object' && rawError !== null && !safeIsArray(rawError)) {
+    try {
+      const described = describeDbError(rawError as Parameters<typeof describeDbError>[0]);
+      if (described !== 'no error detail returned by the API') {
+        return described;
+      }
+      if (rawError instanceof Error && typeof rawError.message === 'string') {
+        const clean = rawError.message
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim()
+          .slice(0, 500);
+        if (clean) return clean;
+      }
+      return described;
+    } catch {
+      return 'no error detail returned by the API';
+    }
+  }
+  return 'no error detail returned by the API';
+}
+
+type SplitPostgrestStatusResult =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validateSplitPostgrestStatus(
+  envelope: Record<string, unknown>,
+  allowNoContent: boolean
+): SplitPostgrestStatusResult {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) return { ok: true, status: undefined };
+  const status = readOwnPropStrict(envelope, 'status');
+  if (status === undefined) return { ok: true, status: undefined };
+  if (status === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof status !== 'number' || !Number.isInteger(status) || Object.is(status, -0)) {
+    const described = Object.is(status, -0)
+      ? '-0'
+      : typeof status === 'number'
+        ? String(status)
+        : typeof status;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (status < 200 || status >= 300 || status === 205 || (status === 204 && !allowNoContent)) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${status}` };
+  }
+  return { ok: true, status };
+}
+
+function validateSplitPostgrestEnvelope(
+  raw: unknown,
+  action: string,
+  options: { readonly allowNoContent: boolean }
+): { readonly data: unknown; readonly status: number | undefined } {
+  if (!isPlainRecord(raw)) {
+    throw new Error(`${action}: PostgREST returned a malformed response envelope`);
+  }
+  const hasData = hasOwnStrict(raw, 'data');
+  const hasError = hasOwnStrict(raw, 'error');
+  if (hasData === OWN_PROP_THREW || hasError === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST returned an unreadable response envelope`);
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError !== null && rawError !== undefined) {
+    throw new Error(`${action}: ${formatSplitDbError(rawError)}`);
+  }
+  const statusResult = validateSplitPostgrestStatus(raw, options.allowNoContent);
+  if (!statusResult.ok) {
+    throw new Error(`${action}: ${statusResult.problem}`);
+  }
+  if (!hasData && !hasError) {
+    throw new Error(`${action}: PostgREST returned an empty response envelope`);
+  }
+  const data = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (data === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST response data getter threw`);
+  }
+  if (statusResult.status === 204 && data !== null && data !== undefined) {
+    throw new Error(`${action}: PostgREST returned HTTP status 204 with unexpected data`);
+  }
+  if (!options.allowNoContent && (!hasData || data === undefined)) {
+    throw new Error(`${action}: PostgREST returned a response without data`);
+  }
+  return { data: data ?? null, status: statusResult.status };
+}
+
+/**
+ * Validates a PostgREST array-returning envelope (DOS/Rate#5191): fails closed on non-plain
+ * envelopes, throwing getters, truthy/non-null errors, non-2xx/204/205/0/non-integer statuses,
+ * non-array `data`, and malformed or throwing row elements.
+ */
+function readSplitPostgrestArrayResponse(raw: unknown, action: string): Record<string, unknown>[] {
+  const { data } = validateSplitPostgrestEnvelope(raw, action, { allowNoContent: false });
+  if (!safeIsArray(data)) {
+    throw new Error(`${action}: PostgREST returned non-array data`);
+  }
+  let len: unknown;
+  try {
+    len = data.length;
+  } catch {
+    throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+    throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(data, indexKey);
+    if (present === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    if (!present) {
+      throw new Error(`${action}: PostgREST returned a malformed row at index ${i}`);
+    }
+    const row = readOwnPropStrict(data, indexKey);
+    if (row === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    if (!isPlainRecord(row)) {
+      throw new Error(`${action}: PostgREST returned a malformed row at index ${i}`);
+    }
+    if (hasThrowingOwnProp(row)) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
+ * Validates a void PostgREST RPC envelope (DOS/Rate#5191): allows 200/204 (and omitted status on
+ * unit-test mocks) while failing closed on non-plain envelopes, throwing getters, errors, and
+ * 0/1xx/205/3xx/4xx/5xx/malformed statuses.
+ */
+function assertSplitPostgrestRpcResponse(raw: unknown, action: string): void {
+  validateSplitPostgrestEnvelope(raw, action, { allowNoContent: true });
+}
+
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -1017,45 +1226,50 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
 export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitStore {
   return {
     async findMasterByKey(modelKey) {
-      const { data, error } = await supabase
+      const raw = await supabase
         .from('master_products')
         .select(MASTER_COLUMNS)
         .eq('model_key', modelKey)
         .limit(2);
-      if (error) throw new Error(`read master_products: ${describeDbError(error)}`);
-      const rows = (data ?? []) as unknown as SplitMaster[];
+      const rows = readSplitPostgrestArrayResponse(
+        raw,
+        'read master_products'
+      ) as unknown as SplitMaster[];
       if (rows.length > 1) throw new Error(`master_products has more than one row for ${modelKey}`);
       return rows[0] ?? null;
     },
     async listListingsByIds(ids) {
       const out: SplitListing[] = [];
       for (const part of chunks(ids, IN_CHUNK)) {
-        const { data, error } = await supabase
-          .from('products')
-          .select(LISTING_COLUMNS)
-          .in('id', part);
-        if (error) throw new Error(`read products: ${describeDbError(error)}`);
-        out.push(...((data ?? []) as unknown as SplitListing[]));
+        const raw = await supabase.from('products').select(LISTING_COLUMNS).in('id', part);
+        const rows = readSplitPostgrestArrayResponse(
+          raw,
+          'read products'
+        ) as unknown as SplitListing[];
+        out.push(...rows);
       }
       return out;
     },
     async listListings(masterId, limit) {
-      const { data, error } = await supabase
+      const raw = await supabase
         .from('products')
         .select(LISTING_COLUMNS)
         .eq('cluster_id', masterId)
         .order('id')
         .limit(limit + 1);
-      if (error) throw new Error(`read products: ${describeDbError(error)}`);
-      return (data ?? []) as unknown as SplitListing[];
+      return readSplitPostgrestArrayResponse(raw, 'read products') as unknown as SplitListing[];
     },
     async merchantNames(ids) {
       const out = new Map<string, string>();
       for (const part of chunks(ids, IN_CHUNK)) {
-        const { data, error } = await supabase.from('merchants').select('id, name').in('id', part);
-        if (error) throw new Error(`read merchants: ${describeDbError(error)}`);
-        for (const row of (data ?? []) as unknown as Array<{ id: string; name: string }>) {
-          out.set(row.id, row.name);
+        const raw = await supabase.from('merchants').select('id, name').in('id', part);
+        const rows = readSplitPostgrestArrayResponse(raw, 'read merchants');
+        for (const row of rows) {
+          const id = readOwnPropStrict(row, 'id');
+          const name = readOwnPropStrict(row, 'name');
+          if (typeof id === 'string' && typeof name === 'string') {
+            out.set(id, name);
+          }
         }
       }
       return out;
@@ -1063,7 +1277,7 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
     async moveListings(ids, fromMasterId, toMasterId, toItemId) {
       let changed = 0;
       for (const part of chunks(ids, IN_CHUNK)) {
-        const { data, error } = await supabase
+        const raw = await supabase
           .from('products')
           .update({
             cluster_id: toMasterId,
@@ -1074,16 +1288,17 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
           .eq('cluster_id', fromMasterId)
           .or('variant_source.is.null,variant_source.neq.manual')
           .select('id, cluster_id');
-        if (error) {
+        let rows: Record<string, unknown>[];
+        try {
+          rows = readSplitPostgrestArrayResponse(raw, 'move listings');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
           throw new Error(
-            `move listings: ${describeDbError(error)}${changed > 0 ? ` (after ${changed} listing(s) of this group moved)` : ''}`
+            `${msg}${changed > 0 ? ` (after ${changed} listing(s) of this group moved)` : ''}`
           );
         }
         // A row a trigger sent elsewhere (cluster_id not the target) does not count as moved.
-        const landed = Array.isArray(data)
-          ? (data as Array<{ cluster_id?: unknown }>).filter(r => r.cluster_id === toMasterId)
-              .length
-          : 0;
+        const landed = rows.filter(r => readOwnPropStrict(r, 'cluster_id') === toMasterId).length;
         changed += landed;
         // A short chunk means a listing changed after the plan: stop, the caller reports it.
         if (landed !== part.length) return changed;
@@ -1091,44 +1306,44 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
       return changed;
     },
     async categorySlug(categoryId) {
-      const { data, error } = await supabase
-        .from('categories')
-        .select('slug')
-        .eq('id', categoryId)
-        .limit(1);
-      if (error) throw new Error(`read categories: ${describeDbError(error)}`);
-      const row = ((data ?? []) as unknown as Array<{ slug?: unknown }>)[0];
-      return typeof row?.slug === 'string' ? row.slug : null;
+      const raw = await supabase.from('categories').select('slug').eq('id', categoryId).limit(1);
+      const rows = readSplitPostgrestArrayResponse(raw, 'read categories');
+      const row = rows[0];
+      if (!row) return null;
+      const slug = readOwnPropStrict(row, 'slug');
+      return typeof slug === 'string' ? slug : null;
     },
     async findItemByKey(itemKey) {
-      const { data, error } = await supabase
+      const raw = await supabase
         .from('items')
         .select('id, item_key, slug, name, status, category_id, entity_type')
         .eq('item_key', itemKey)
         .limit(2);
-      if (error) throw new Error(`read items: ${describeDbError(error)}`);
-      const rows = (data ?? []) as unknown as SplitItem[];
+      const rows = readSplitPostgrestArrayResponse(raw, 'read items') as unknown as SplitItem[];
       if (rows.length > 1) throw new Error(`items has more than one row for ${itemKey}`);
       return rows[0] ?? null;
     },
     async itemHasPublishedMaster(itemId) {
-      const { data, error } = await supabase
+      const raw = await supabase
         .from('master_products')
         .select('id')
         .eq('item_id', itemId)
         .eq('status', 'published')
         .limit(1);
-      if (error) throw new Error(`read master_products: ${describeDbError(error)}`);
-      return (data ?? []).length > 0;
+      const rows = readSplitPostgrestArrayResponse(raw, 'read master_products');
+      return rows.length > 0;
     },
     async findMasterBySlug(slug) {
-      const { data, error } = await supabase
+      const raw = await supabase
         .from('master_products')
         .select(MASTER_COLUMNS)
         .eq('slug', slug)
         .limit(2);
-      if (error) throw new Error(`read master_products: ${describeDbError(error)}`);
-      return ((data ?? []) as unknown as SplitMaster[])[0] ?? null;
+      const rows = readSplitPostgrestArrayResponse(
+        raw,
+        'read master_products'
+      ) as unknown as SplitMaster[];
+      return rows[0] ?? null;
     },
     async createMaster(row) {
       const { seed } = row;
@@ -1161,23 +1376,20 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
         },
         { forStorage: true }
       );
-      const { data, error } = await supabase
-        .from('master_products')
-        .insert(insert)
-        .select(MASTER_COLUMNS);
-      if (error) throw new Error(`insert master_products: ${describeDbError(error)}`);
-      const rows = (data ?? []) as unknown as SplitMaster[];
+      const raw = await supabase.from('master_products').insert(insert).select(MASTER_COLUMNS);
+      const rows = readSplitPostgrestArrayResponse(
+        raw,
+        'insert master_products'
+      ) as unknown as SplitMaster[];
       if (rows.length !== 1) throw new Error(`insert master_products returned ${rows.length} rows`);
       return rows[0]!;
     },
     async refreshStats(masterId, itemId) {
       const market = await supabase.rpc('refresh_master_market_stats', { p_master_id: masterId });
-      if (market.error) {
-        throw new Error(`refresh_master_market_stats: ${describeDbError(market.error)}`);
-      }
+      assertSplitPostgrestRpcResponse(market, 'refresh_master_market_stats');
       if (!itemId) return;
       const item = await supabase.rpc('refresh_item_stats', { p_item_id: itemId });
-      if (item.error) throw new Error(`refresh_item_stats: ${describeDbError(item.error)}`);
+      assertSplitPostgrestRpcResponse(item, 'refresh_item_stats');
     },
   };
 }
