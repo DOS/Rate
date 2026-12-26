@@ -274,18 +274,43 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
 async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
+  if (safeInstanceOfPromise(value)) {
     return await value;
   }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
   >(value, 'then');
   if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        Object.getPrototypeOf(value);
+      } catch {
+        return null;
+      }
+    }
     return value;
   }
   return await new Promise<unknown>((resolve, reject) => {
-    thenFn(resolve, reject);
+    thenFn(v => {
+      if (typeof v === 'object' && v !== null) {
+        try {
+          Object.getPrototypeOf(v);
+        } catch {
+          resolve(null);
+          return;
+        }
+      }
+      resolve(v);
+    }, reject);
   });
 }
 
@@ -317,20 +342,77 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   return 'unknown error';
 }
 
+function validateSupabaseStatus(raw: object): string | null {
+  const rawStatus = readOwnPropStrict(raw, 'status');
+  if (rawStatus === undefined) {
+    return null;
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return 'PostgREST response status getter threw';
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isFinite(rawStatus) ||
+    !Number.isInteger(rawStatus)
+  ) {
+    const statusDesc =
+      typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return `PostgREST returned invalid HTTP status (${statusDesc})`;
+  }
+  const status = Object.is(rawStatus, -0) ? 0 : rawStatus;
+  if (status === 0 || status === 204 || status < 200 || status >= 300) {
+    return `PostgREST returned HTTP status ${status}`;
+  }
+  return null;
+}
+
 function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
   if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorMessage: null };
+    return {
+      data: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
+  }
+  try {
+    Object.getPrototypeOf(raw);
+  } catch {
+    return {
+      data: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
   }
   const rawError = readOwnPropStrict(raw, 'error');
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorMessage: 'PostgREST response error getter threw',
+    };
+  }
   const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    return { data: null, errorMessage };
+  }
+  const statusError = validateSupabaseStatus(raw);
+  if (statusError !== null) {
+    return { data: null, errorMessage: statusError };
+  }
   const rawData = readOwnPropStrict(raw, 'data');
-  const data = rawData === OWN_PROP_THREW || rawData === undefined ? null : rawData;
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
   return {
-    data,
-    errorMessage,
+    data: rawData,
+    errorMessage: null,
   };
 }
 
@@ -1469,6 +1551,7 @@ export class ArenaSpecSyncer {
             ) => PromiseLike<{
               data: ArenaAuditMasterRow[] | null;
               error: { message: string } | null;
+              status?: number;
             }>;
           };
         };
@@ -1496,28 +1579,32 @@ export class ArenaSpecSyncer {
           if (errorMessage !== null) {
             return { data: null, error: { message: errorMessage } };
           }
-          if (safeIsArray(rawData)) {
-            let rawLength = 0;
-            try {
-              rawLength = rawData.length;
-            } catch {
-              rawLength = 0;
-            }
-            if (typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0) {
-              if (
-                rawLength > MAX_CATALOG_ARRAY_ITEMS ||
-                seenRawRows + rawLength > MAX_CATALOG_ARRAY_ITEMS
-              ) {
-                throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
-              }
-              seenRawRows += rawLength;
-            }
+          if (!safeIsArray(rawData)) {
+            const dataDesc = rawData === null ? 'null' : typeof rawData;
             return {
-              data: denseArrayElements<TRow>(rawData, MAX_CATALOG_ARRAY_ITEMS, true),
-              error: null,
+              data: null,
+              error: { message: `PostgREST returned non-array data (${dataDesc})` },
             };
           }
-          return { data: null, error: null };
+          let rawLength = 0;
+          try {
+            rawLength = rawData.length;
+          } catch {
+            rawLength = 0;
+          }
+          if (typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0) {
+            if (
+              rawLength > MAX_CATALOG_ARRAY_ITEMS ||
+              seenRawRows + rawLength > MAX_CATALOG_ARRAY_ITEMS
+            ) {
+              throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+            }
+            seenRawRows += rawLength;
+          }
+          return {
+            data: denseArrayElements<TRow>(rawData, MAX_CATALOG_ARRAY_ITEMS, true),
+            error: null,
+          };
         },
         pageSize,
         MAX_FETCH_ALL_PAGES_CEILING
@@ -1716,6 +1803,12 @@ async function updateIfUnchanged(
   const res = await awaitQueryResult(selectOp);
   const { data, errorMessage } = readSupabaseResponse(res);
   if (errorMessage !== null) throw new Error(`Failed to update ${table} ${id}: ${errorMessage}`);
+  if (!safeIsArray(data)) {
+    const dataDesc = data === null ? 'null' : typeof data;
+    throw new Error(
+      `Failed to update ${table} ${id}: PostgREST returned non-array data (${dataDesc})`
+    );
+  }
   const rows = sanitizePlainRows(data);
   return rows.length > 0;
 }
@@ -1836,6 +1929,11 @@ export async function syncArenaSpecsToItem(
   const itemRes = await awaitQueryResult(itemsMaybe);
   const { data: item, errorMessage: itemErr } = readSupabaseResponse(itemRes);
   if (itemErr !== null) throw new Error(`Failed to look up Item ${itemKey}: ${itemErr}`);
+  if (item === undefined) {
+    throw new Error(
+      `Failed to look up Item ${itemKey}: PostgREST returned a malformed response envelope`
+    );
+  }
   const itemRow = isPlainRecord(item) ? item : null;
   const itemId = itemRow ? readOwnNonEmptyId(itemRow, 'id') : null;
   if (!itemRow || !itemId) {
@@ -1904,6 +2002,12 @@ export async function syncArenaSpecsToItem(
   const mpRes = await awaitQueryResult(mpEq);
   const { data: rawVariants, errorMessage: varErr } = readSupabaseResponse(mpRes);
   if (varErr !== null) throw new Error(`Failed to read the variants of ${itemKey}: ${varErr}`);
+  if (!safeIsArray(rawVariants)) {
+    const dataDesc = rawVariants === null ? 'null' : typeof rawVariants;
+    throw new Error(
+      `Failed to read the variants of ${itemKey}: PostgREST returned non-array data (${dataDesc})`
+    );
+  }
   const variants = sanitizePlainRows<Record<string, unknown>>(rawVariants);
   const ramByStorage = new Map<number, number | null>();
   for (const v of denseArrayElements(ownProp(spec, 'memoryVariants'), MAX_DENSE_ARRAY_ITEMS)) {
