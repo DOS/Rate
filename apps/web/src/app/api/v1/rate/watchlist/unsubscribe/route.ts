@@ -11,7 +11,11 @@ import {
   unsubscribePostRateLimiter,
   validatePublicWebhookUrl,
 } from '@/lib/alert-unsubscribe-webhook';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   extractClientRateLimitKey,
@@ -344,7 +348,7 @@ async function readBoundedRawBody(
     (resolve) => {
       timerId = setTimeout(() => {
         timedOut = true;
-        void reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         resolve({ done: true, value: undefined });
       }, BODY_READ_TIMEOUT_MS);
     }
@@ -361,26 +365,27 @@ async function readBoundedRawBody(
       }
       if (done) break;
       if (!safeIsUint8Array(value)) {
-        await reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
       }
       const chunkLen = value.byteLength;
       if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
-        await reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
       }
       size += chunkLen;
       if (size > safeMaxBytes) {
-        await reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         return { kind: 'too_large' };
       }
       appendItem(chunks, value);
     }
   } catch {
-    await reader.cancel().catch(() => undefined);
+    cancelStreamReaderBestEffort(reader);
     return { kind: 'malformed' };
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);
+    releaseStreamReaderLockBestEffort(reader);
   }
 
   const combined = new Uint8Array(size);

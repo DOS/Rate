@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { CSP_CACHED_POLICY_TAG, CSP_INLINE_POLICY_TAG } from '@/lib/csp';
 import { parseCspViolations } from '@/lib/csp-report-parser';
+import {
+  cancelStreamReaderBestEffort,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { createLogger } from '@/lib/logger';
 import {
   appendItem,
@@ -253,30 +257,26 @@ async function readCapped(
       const { done, value } = await reader.read();
       if (done) break;
       if (!(value instanceof Uint8Array)) {
-        await reader.cancel().catch(() => {});
+        cancelStreamReaderBestEffort(reader);
         return null;
       }
       const chunkLen = value.byteLength;
       if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
-        await reader.cancel().catch(() => {});
+        cancelStreamReaderBestEffort(reader);
         return null;
       }
       size += chunkLen;
       if (size > limit) {
-        await reader.cancel().catch(() => {});
+        cancelStreamReaderBestEffort(reader);
         return null;
       }
       appendItem(chunks, value);
     }
   } catch {
-    await reader.cancel().catch(() => {});
+    cancelStreamReaderBestEffort(reader);
     return null;
   } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // Already released.
-    }
+    releaseStreamReaderLockBestEffort(reader);
   }
   const all = new Uint8Array(size);
   let at = 0;

@@ -18,7 +18,11 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { formatNumber } from '@/lib/locale-format';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -1371,7 +1375,7 @@ async function readBoundedResponseText(
     try {
       while (true) {
         if (signal?.aborted) {
-          await reader.cancel().catch(() => {});
+          cancelStreamReaderBestEffort(reader);
           return { text: '', oversized: false, aborted: true };
         }
         const { done, value } = await reader.read();
@@ -1385,7 +1389,7 @@ async function readBoundedResponseText(
             );
           }
           oversized = true;
-          await reader.cancel().catch(() => {});
+          cancelStreamReaderBestEffort(reader);
           break;
         }
         totalBytes += value.byteLength;
@@ -1393,12 +1397,11 @@ async function readBoundedResponseText(
       }
       chunks.push(decoder.decode());
       return { text: chunks.join(''), oversized, aborted: false };
+    } catch (err) {
+      cancelStreamReaderBestEffort(reader);
+      throw err;
     } finally {
-      try {
-        reader.releaseLock();
-      } catch {
-        // ignore reader lock release failures
-      }
+      releaseStreamReaderLockBestEffort(reader);
     }
   }
 
