@@ -77,6 +77,140 @@ function safeGetOwn(record: unknown, key: string): unknown {
   }
 }
 
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+/** Own-property read that reports a throwing getter or Proxy trap instead of hiding it. */
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (obj === null || typeof obj !== 'object') return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readPostgrestErrorMessage(error: unknown): string {
+  const message = typeof error === 'string' ? error : readOwnPropStrict(error, 'message');
+  return typeof message === 'string' && message.trim() ? message : 'unknown error';
+}
+
+type PostgrestStatus =
+  | { readonly status: number | undefined; readonly problem: null }
+  | { readonly status: null; readonly problem: string };
+
+/** Reads an envelope's HTTP status. An omitted status is valid, a malformed one is a problem. */
+function parsePostgrestStatus(envelope: Record<string, unknown>): PostgrestStatus {
+  const raw = readOwnPropStrict(envelope, 'status');
+  if (raw === undefined) return { status: undefined, problem: null };
+  if (raw === OWN_PROP_THREW) {
+    return { status: null, problem: 'PostgREST response status getter threw' };
+  }
+  const isHttpStatus =
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    !Object.is(raw, -0) &&
+    (raw === 0 || (raw >= 100 && raw <= 599));
+  if (!isHttpStatus) {
+    const described = Object.is(raw, -0)
+      ? '-0'
+      : typeof raw === 'number'
+        ? String(raw)
+        : typeof raw;
+    return { status: null, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  return { status: raw, problem: null };
+}
+
+type PostgrestEnvelope =
+  | {
+      readonly ok: true;
+      readonly envelope: Record<string, unknown>;
+      readonly status: number | undefined;
+    }
+  | {
+      readonly ok: false;
+      readonly problem: string;
+      /** The PostgREST error's own `code`, when the envelope carried an error. */
+      readonly errorCode?: unknown;
+      /** The HTTP status, or null when it is malformed or was never read. */
+      readonly status: number | undefined | null;
+    };
+
+/** Accepts only a plain-object envelope with no error and an omitted or 2xx status. */
+function readPostgrestEnvelope(raw: unknown): PostgrestEnvelope {
+  if (!isPlainRecord(raw)) {
+    return { ok: false, problem: 'PostgREST returned a malformed response envelope', status: null };
+  }
+  const error = readOwnPropStrict(raw, 'error');
+  if (error === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response error getter threw', status: null };
+  }
+  const { status, problem } = parsePostgrestStatus(raw);
+  if (error !== undefined && error !== null) {
+    return {
+      ok: false,
+      problem: readPostgrestErrorMessage(error),
+      errorCode: readOwnPropStrict(error, 'code'),
+      status,
+    };
+  }
+  if (problem !== null) return { ok: false, problem, status };
+  if (status !== undefined && (status < 200 || status >= 300)) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${status}`, status };
+  }
+  let hasResult: boolean;
+  try {
+    hasResult = Object.hasOwn(raw, 'data') || Object.hasOwn(raw, 'error');
+  } catch {
+    hasResult = false;
+  }
+  if (!hasResult) {
+    return { ok: false, problem: 'PostgREST returned an empty response envelope', status };
+  }
+  return { ok: true, envelope: raw, status };
+}
+
+/**
+ * Validates one page of stored flags. Returns null at a clean end of range (PGRST103 past the
+ * first page). Anything else that is not a readable array throws, because treating an outage as
+ * "no stored flags" would let the caller overwrite another detector's flags.
+ */
+function validatePreservedFlagsResponse(
+  raw: unknown,
+  from: number
+): { readonly data: readonly unknown[]; readonly count: number | null } | null {
+  const fail = (problem: string): Error =>
+    new Error(`[AiReviewAnalyzer] Failed to read existing review_flags: ${problem}`);
+  const parsed = readPostgrestEnvelope(raw);
+  if (!parsed.ok) {
+    if (
+      parsed.errorCode === 'PGRST103' &&
+      from > 0 &&
+      (parsed.status === undefined || parsed.status === 416)
+    ) {
+      return null;
+    }
+    throw fail(parsed.problem);
+  }
+  if (parsed.status === 204) throw fail('PostgREST returned HTTP status 204');
+  const data = readOwnPropStrict(parsed.envelope, 'data');
+  if (data === OWN_PROP_THREW) throw fail('PostgREST response data getter threw');
+  if (!safeIsArray(data)) throw fail('PostgREST returned non-array data');
+  const count = readOwnPropStrict(parsed.envelope, 'count');
+  return {
+    data,
+    count: typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : null,
+  };
+}
+
+/** Throws `[AiReviewAnalyzer] Failed to <action>: ...` unless a write or RPC succeeded. */
+function assertPostgrestWriteResponse(raw: unknown, action: string): void {
+  const parsed = readPostgrestEnvelope(raw);
+  if (!parsed.ok) {
+    throw new Error(`[AiReviewAnalyzer] Failed to ${action}: ${parsed.problem}`);
+  }
+}
+
 function setOwnProperty<T extends object>(target: T, key: PropertyKey, value: unknown): void {
   const desc = Object.create(null) as PropertyDescriptor;
   desc.value = value;
@@ -3263,35 +3397,9 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
               .order('detector', { ascending: true })
               .range(from, from + PRESERVED_FLAGS_PAGE_SIZE - 1)
           : baseQuery;
-        const res = await pagedQuery;
-        const error =
-          res !== null && typeof res === 'object' && Object.hasOwn(res, 'error')
-            ? (res as { error?: { message?: string; code?: unknown } | null }).error
-            : null;
-        if (error) {
-          const ownCode =
-            typeof error === 'object' && Object.hasOwn(error, 'code')
-              ? (error as { code?: unknown }).code
-              : undefined;
-          if (ownCode === 'PGRST103' && from > 0) {
-            break;
-          }
-          throw new Error(
-            `[AiReviewAnalyzer] Failed to read existing review_flags: ${error.message}`
-          );
-        }
-        const data =
-          res !== null && typeof res === 'object' && Object.hasOwn(res, 'data')
-            ? (res as { data?: unknown }).data
-            : null;
-        const rawCount =
-          res !== null && typeof res === 'object' && Object.hasOwn(res, 'count')
-            ? (res as { count?: unknown }).count
-            : null;
-        const exactCount =
-          typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
-            ? rawCount
-            : null;
+        const page = validatePreservedFlagsResponse(await pagedQuery, from);
+        if (page === null) break;
+        const { data, count: exactCount } = page;
         let pageCount = 0;
         forEachDenseOwnElement(data, MAX_DENSE_ARRAY_ITEMS, row => {
           pageCount += 1;
@@ -3480,77 +3588,65 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
 
       for (let i = 0; i < writableFlagRows.length; i += 200) {
         const chunk = writableFlagRows.slice(i, i + 200);
-        const { error: flagErr } = await supabase
-          .from('review_flags')
-          .upsert(chunk, { onConflict: 'review_id' });
-
-        if (flagErr) {
-          throw new Error(`[AiReviewAnalyzer] Failed to upsert review_flags: ${flagErr.message}`);
-        }
+        assertPostgrestWriteResponse(
+          await supabase.from('review_flags').upsert(chunk, { onConflict: 'review_id' }),
+          'upsert review_flags'
+        );
       }
 
       for (const r of results) {
         const safeRevId = normalizeSafeDbId(r.review_id);
         if (!safeRevId) continue;
-        const { error: revErr } = await supabase
-          .from('reviews')
-          .update({ helpfulness_weight: r.helpfulness_weight })
-          .eq('id', safeRevId);
-        if (revErr) {
-          throw new Error(
-            `[AiReviewAnalyzer] Failed to update review helpfulness_weight: ${revErr.message}`
-          );
-        }
+        assertPostgrestWriteResponse(
+          await supabase
+            .from('reviews')
+            .update({ helpfulness_weight: r.helpfulness_weight })
+            .eq('id', safeRevId),
+          'update review helpfulness_weight'
+        );
       }
     }
 
     // 2. Upsert product-level summary into rate.review_analysis
-    const { error: analysisErr } = await supabase.from('review_analysis').upsert(
-      {
-        product_id: safeProductId,
-        total_reviews_analyzed: summary.total_reviews_analyzed,
-        authenticity_score: summary.authenticity_score,
-        sentiment_positive_ratio: summary.sentiment_positive_ratio,
-        pros: summary.pros,
-        cons: summary.cons,
-        ai_summary: summary.ai_summary,
-        analyzed_at: new Date().toISOString(),
-      },
-      { onConflict: 'product_id' }
+    assertPostgrestWriteResponse(
+      await supabase.from('review_analysis').upsert(
+        {
+          product_id: safeProductId,
+          total_reviews_analyzed: summary.total_reviews_analyzed,
+          authenticity_score: summary.authenticity_score,
+          sentiment_positive_ratio: summary.sentiment_positive_ratio,
+          pros: summary.pros,
+          cons: summary.cons,
+          ai_summary: summary.ai_summary,
+          analyzed_at: new Date().toISOString(),
+        },
+        { onConflict: 'product_id' }
+      ),
+      'upsert review_analysis'
     );
-
-    if (analysisErr) {
-      throw new Error(
-        `[AiReviewAnalyzer] Failed to upsert review_analysis: ${analysisErr.message}`
-      );
-    }
 
     // 3. Update master_products weighted rating & authentic count via canonical SQL RPC (Audit C5)
     if (safeMasterId) {
       if (typeof supabase.rpc === 'function') {
-        const { error: rpcErr } = await supabase.rpc('refresh_master_product_rating', {
-          p_master_id: safeMasterId,
-        });
-        if (rpcErr) {
-          throw new Error(
-            `[AiReviewAnalyzer] Failed to refresh master_products rating via RPC: ${rpcErr.message}`
-          );
-        }
+        assertPostgrestWriteResponse(
+          await supabase.rpc('refresh_master_product_rating', {
+            p_master_id: safeMasterId,
+          }),
+          'refresh master_products rating via RPC'
+        );
       } else {
         // Unit-test stub fallback when .rpc() is not provided on the mock client
-        const { error: masterErr } = await supabase
-          .from('master_products')
-          .update({
-            user_rating_weighted: summary.user_rating_weighted,
-            authentic_review_count: summary.authentic_review_count,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', safeMasterId);
-        if (masterErr) {
-          throw new Error(
-            `[AiReviewAnalyzer] Failed to update master_products rating: ${masterErr.message}`
-          );
-        }
+        assertPostgrestWriteResponse(
+          await supabase
+            .from('master_products')
+            .update({
+              user_rating_weighted: summary.user_rating_weighted,
+              authentic_review_count: summary.authentic_review_count,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', safeMasterId),
+          'update master_products rating'
+        );
       }
     }
 
@@ -3558,14 +3654,12 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     // recomputes the Item's pooled rating over all its listings. With a variant,
     // `refresh_master_product_rating` above resolves the Item itself (M2 body).
     if (!safeMasterId && safeItemId && typeof supabase.rpc === 'function') {
-      const { error: itemRpcErr } = await supabase.rpc('refresh_item_stats', {
-        p_item_id: safeItemId,
-      });
-      if (itemRpcErr) {
-        throw new Error(
-          `[AiReviewAnalyzer] Failed to refresh the Item rating via RPC: ${itemRpcErr.message}`
-        );
-      }
+      assertPostgrestWriteResponse(
+        await supabase.rpc('refresh_item_stats', {
+          p_item_id: safeItemId,
+        }),
+        'refresh the Item rating via RPC'
+      );
     }
 
     // 4. Evaluate the merchant's review risk for the caller's log. Nothing is
@@ -3626,31 +3720,30 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
       : null;
 
     if (!vote && !reported) {
-      const { error } = await supabase
-        .from('review_votes')
-        .delete()
-        .eq('review_id', reviewId)
-        .eq('voter_id', voterId);
-      if (error) {
-        throw new Error(`[AiReviewAnalyzer] Failed to delete review_vote: ${error.message}`);
-      }
+      assertPostgrestWriteResponse(
+        await supabase
+          .from('review_votes')
+          .delete()
+          .eq('review_id', reviewId)
+          .eq('voter_id', voterId),
+        'delete review_vote'
+      );
       return { action: 'deleted' };
     }
 
-    const { error } = await supabase.from('review_votes').upsert(
-      {
-        review_id: reviewId,
-        voter_id: voterId,
-        vote,
-        reported,
-        report_reason: reportReason,
-      },
-      { onConflict: 'review_id,voter_id' }
+    assertPostgrestWriteResponse(
+      await supabase.from('review_votes').upsert(
+        {
+          review_id: reviewId,
+          voter_id: voterId,
+          vote,
+          reported,
+          report_reason: reportReason,
+        },
+        { onConflict: 'review_id,voter_id' }
+      ),
+      'upsert review_vote'
     );
-
-    if (error) {
-      throw new Error(`[AiReviewAnalyzer] Failed to upsert review_vote: ${error.message}`);
-    }
     return { action: 'upserted' };
   }
 }
