@@ -22,7 +22,12 @@ import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
 } from './item-route';
-import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsArray,
+} from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 
 // Compare, versus and watchlist per Item while `RATE_ITEM_MODEL` is on
@@ -361,6 +366,56 @@ function safeReadOwnProp(
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isReadableEnvelopeError(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value) && !isErrorInstance(value)) {
+    return false;
+  }
+  try {
+    if (
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set
+    ) {
+      return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isNonActionablePostgrestStatus(status: number | null): boolean {
+  return (
+    status !== null &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
 function parseEnvelopeHttpStatus(raw: unknown): {
   readonly ok: boolean;
   readonly status: number | null;
@@ -369,18 +424,27 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: null };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: null };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: null };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
     }
     return { ok: false, status: null };
   }
@@ -402,8 +466,8 @@ function readOwnHttpStatus(target: unknown): {
 }
 
 function toDbErrorRecord(rawError: unknown): Record<string, unknown> {
-  if (isPlainRecord(rawError) || isErrorInstance(rawError)) {
-    return rawError as unknown as Record<string, unknown>;
+  if (isReadableEnvelopeError(rawError)) {
+    return rawError;
   }
   return {
     message:
@@ -419,7 +483,7 @@ function readDbResult(raw: unknown): {
   status: number | undefined;
   isServerStatusFailure: boolean;
 } {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     return {
       data: undefined,
       error: { message: 'Malformed database response envelope' },
@@ -448,10 +512,13 @@ function readDbResult(raw: unknown): {
   }
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0 && rawError !== null && rawError !== undefined) {
+  if (Object.is(rawStatus, 0)) {
     return {
       data: dataProp.value,
-      error: toDbErrorRecord(rawError),
+      error:
+        rawError !== null && rawError !== undefined
+          ? toDbErrorRecord(rawError)
+          : { status: 0, message: 'PostgREST transport failure (HTTP 0)' },
       status: 0,
       isServerStatusFailure: true,
     };
@@ -466,38 +533,38 @@ function readDbResult(raw: unknown): {
     };
   }
   const status = parsedStatus.status;
-  // Reject HTTP 5xx before inspecting error payloads so transient 502/503
-  // outages can never be misclassified as missing-schema errors.
-  if (status !== null && status >= 500) {
+  // Reject non-actionable HTTP statuses (1xx, 204, 205, 3xx, 429, 5xx) before
+  // inspecting error payloads so transient gateway/proxy/rate-limit outages
+  // can never be misclassified as missing-schema errors or cached as empty.
+  if (isNonActionablePostgrestStatus(status)) {
     return {
       data: dataProp.value,
       error:
         rawError !== null && rawError !== undefined
           ? toDbErrorRecord(rawError)
           : { status, message: `HTTP ${status}` },
-      status,
+      status: status ?? undefined,
       isServerStatusFailure: true,
     };
   }
   if (rawError !== null && rawError !== undefined) {
+    let errIsServerStatus = false;
+    if (!isReadableEnvelopeError(rawError)) {
+      errIsServerStatus = true;
+    } else {
+      const errStatus = readOwnHttpStatus(rawError);
+      if (!errStatus.ok || isNonActionablePostgrestStatus(errStatus.status)) {
+        errIsServerStatus = true;
+      }
+    }
     return {
       data: dataProp.value,
       error: toDbErrorRecord(rawError),
       status: status ?? undefined,
-      isServerStatusFailure: false,
+      isServerStatusFailure: errIsServerStatus,
     };
   }
-  // Reject error-less HTTP 204 (postgrest-js empty-body gateway 404/204) as a
-  // server/gateway failure rather than a clean empty result.
-  if (status === 204) {
-    return {
-      data: dataProp.value,
-      error: { status: 204, message: 'HTTP 204' },
-      status: 204,
-      isServerStatusFailure: true,
-    };
-  }
-  // Reject error-less HTTP 4xx (400/401/403/429, etc.) as degraded outages.
+  // Reject error-less HTTP 4xx (400/401/403/404, etc.) as degraded outages.
   if (status !== null && status >= 400) {
     return {
       data: dataProp.value,
@@ -531,6 +598,11 @@ function itemReadError(
   if (isRateDataUnavailableError(error)) {
     return error;
   }
+  if (!isReadableEnvelopeError(error)) {
+    return new RateDataUnavailableError(what, {
+      message: 'Database query failed',
+    });
+  }
   const errStatus = readOwnHttpStatus(error);
   const codeProp = safeReadOwnProp(error, 'code');
   const messageProp = safeReadOwnProp(error, 'message');
@@ -550,11 +622,83 @@ function itemReadError(
     isServerStatusFailure ||
     !errStatus.ok ||
     !codeProp.ok ||
-    (errStatus.status !== null && errStatus.status >= 500) ||
-    (responseStatus !== undefined && responseStatus >= 500);
+    !messageProp.ok ||
+    isNonActionablePostgrestStatus(errStatus.status) ||
+    (responseStatus !== undefined &&
+      (Object.is(responseStatus, 0) ||
+        isNonActionablePostgrestStatus(responseStatus)));
   return !isServerOrInvalidStatus && code && MISSING_SCHEMA_CODES.has(code)
     ? new ItemModelUnavailableError(what, { code, message })
     : new RateDataUnavailableError(what, { message });
+}
+
+function readPlainListArray(
+  data: unknown,
+  what: string
+): { readonly elements: unknown[]; readonly length: number } {
+  if (!safeIsArray(data)) {
+    throw new RateDataUnavailableError(what, {
+      message: 'Malformed database list response',
+    });
+  }
+  let dataLen: number;
+  let keys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(data) !== Array.prototype ||
+      Object.prototype.hasOwnProperty.call(data, '__proto__')
+    ) {
+      throw new RateDataUnavailableError(what, {
+        message: 'Malformed database list response',
+      });
+    }
+    const rawLen: unknown = data.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > 0xffffffff
+    ) {
+      throw new RateDataUnavailableError(what, {
+        message: 'Malformed database list response',
+      });
+    }
+    dataLen = rawLen;
+    keys = Object.keys(data);
+  } catch (err) {
+    if (isRateDataUnavailableError(err)) throw err;
+    throw new RateDataUnavailableError(what, {
+      message: 'Malformed database list response',
+    });
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_REGEX.test(key)) continue;
+    const index = Number(key);
+    if (index >= 0 && index < 0xffffffff) {
+      if (index >= dataLen) {
+        throw new RateDataUnavailableError(what, {
+          message: 'Malformed database list response',
+        });
+      }
+      indices.push(index);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, MAX_ARRAY_ELEMENTS);
+  const elements: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      elements.push(data[indices[i]!]);
+    } catch {
+      throw new RateDataUnavailableError(what, {
+        message: 'Malformed database list response',
+      });
+    }
+  }
+  return { elements, length: dataLen };
 }
 
 function normalizeRateItem(raw: unknown): RateItem | null {
@@ -728,16 +872,13 @@ async function getItemVariantsWithClient(
         isServerStatusFailure
       );
     }
-    if (!safeIsArray(data)) break;
-    const normalizedBatch = normalizeRateItemVariants(data, clean);
+    const { elements, length: dataLen } = readPlainListArray(
+      data,
+      'item variants'
+    );
+    const normalizedBatch = normalizeRateItemVariants(elements, clean);
     for (let i = 0; i < normalizedBatch.length; i += 1) {
       rows.push(normalizedBatch[i]!);
-    }
-    let dataLen = 0;
-    try {
-      dataLen = data.length;
-    } catch {
-      dataLen = 0;
     }
     if (dataLen < VARIANT_BATCH_SIZE) break;
   }
@@ -766,7 +907,7 @@ async function getItemByPreviousSlugWithClient(
   if (error) {
     throw itemReadError('item', error, status, isServerStatusFailure);
   }
-  const rows = denseArrayElements(data);
+  const { elements: rows } = readPlainListArray(data, 'item');
   const moved = rows.length > 0 ? normalizeRateItem(rows[0]) : null;
   if (!moved || moved.slug === clean) return null;
   return (await getItemVariantsWithClient(client, moved.id)).length > 0
