@@ -669,8 +669,13 @@ async function runPart03() {
     assert.ok(
       !compSrc.includes("from '@/lib/rate-api'") &&
         (compSrc.includes("from '@/lib/rate-domain'") ||
-          compSrc.includes("from '@/lib/rate-domain-shell'")),
-      `${compRel} must import from @/lib/rate-domain or @/lib/rate-domain-shell instead of @/lib/rate-api (Audit T12, #173)`
+          compSrc.includes("from '@/lib/rate-domain-shell'") ||
+          compSrc.includes("from '@/lib/category-entity-slugs'") ||
+          compSrc.includes("from '@/lib/category-route-href'") ||
+          compSrc.includes("from '@/lib/listing-price-currency'") ||
+          compSrc.includes("from '@/lib/master-category-slug'") ||
+          compSrc.includes("from '@/lib/product-image-url'")),
+      `${compRel} must import from @/lib/rate-domain, @/lib/rate-domain-shell, or extracted domain leaves instead of @/lib/rate-api (Audit T12, #173)`
     );
   }
 
