@@ -21,7 +21,7 @@ import {
   sharedScoredCriteria,
   weightedCriteriaScore5,
   type LeaderboardCriteriaBreakdown,
-} from './leaderboard-engine';
+} from './leaderboard-score-utils';
 import {
   displayedScore5,
   formatScoreFixed,

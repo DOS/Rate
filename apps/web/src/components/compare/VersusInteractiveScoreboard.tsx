@@ -32,12 +32,12 @@ import {
   CRITERION_RANK_WRITERS,
   comparePositiveMinPrices,
   sharedScoredCriteria,
-} from '@/lib/leaderboard-engine';
+} from '@/lib/leaderboard-score-utils';
 import {
   availableCategoryUseCasePresets,
   computeCustomWeightedScore5,
   defaultCategoryWeights,
-  extractCategoryCriteriaScores,
+  extractCategoryCriteriaScoresForCategory,
   isDefaultCategoryWeights,
   mergeUseCaseQueryIntoSearch,
   normalizeCategoryWeights,
@@ -50,7 +50,7 @@ import {
   toLegacyVersusPersona,
   type ActiveWeightMode,
   type CategoryCriterionWeights,
-} from '@/lib/use-case-weights';
+} from '@/lib/use-case-weights-core';
 import UseCaseWeightBar from './UseCaseWeightBar';
 import {
   getRadarSignal,
@@ -338,7 +338,7 @@ export default function VersusInteractiveScoreboard({
 
   const catScoresA = useMemo(
     () =>
-      extractCategoryCriteriaScores(
+      extractCategoryCriteriaScoresForCategory(
         scoreA.product,
         catSlug,
         CRITERION_RANK_WRITERS,
@@ -348,7 +348,7 @@ export default function VersusInteractiveScoreboard({
   );
   const catScoresB = useMemo(
     () =>
-      extractCategoryCriteriaScores(
+      extractCategoryCriteriaScoresForCategory(
         scoreB.product,
         catSlug,
         CRITERION_RANK_WRITERS,

@@ -2174,6 +2174,7 @@ export interface TiktokRehydrationProductData {
   selectedVariant: string | null;
   multiSkuMatched?: boolean;
   multiSkuConflict?: boolean;
+  singleSkuVariantMatched?: boolean;
 }
 
 export interface ExtractTiktokRehydrationOptions {
@@ -2294,7 +2295,8 @@ function matchTiktokSkuByVariant(
   for (const sku of skuRecords) {
     const rawSkuId = safeGetOwn(sku, 'sku_id') ?? safeGetOwn(sku, 'id');
     const safeSkuStr =
-      typeof rawSkuId === 'string' && rawSkuId.length <= MAX_VARIANT_INPUT_LENGTH
+      typeof rawSkuId === 'string' &&
+      rawSkuId.length <= MAX_VARIANT_INPUT_LENGTH
         ? stripLoneSurrogates(rawSkuId).trim().toLowerCase()
         : null;
     const isExactSkuId = safeSkuStr !== null && safeSkuStr === wantedLower;
@@ -2783,8 +2785,14 @@ export function extractTiktokRehydrationData(
       }
     }
 
-    if (selectedSku !== null) {
+    if (selectedSku !== null && skuRecords.length > 1) {
       setOwnProperty(out, 'multiSkuMatched', true);
+    } else if (
+      selectedSku !== null &&
+      skuRecords.length === 1 &&
+      domSelectedVariant !== null
+    ) {
+      setOwnProperty(out, 'singleSkuVariantMatched', true);
     } else if (skuVariantConflict) {
       setOwnProperty(out, 'multiSkuConflict', true);
     }
@@ -2946,7 +2954,12 @@ export function extractTiktokRehydrationData(
         if (isLikelyTiktokProductNode(entry)) {
           roots.push({ node: entry, currencyDisallowed: entryDisallowed });
         }
-        for (const subKey of ['pdp', 'product_info', 'productInfo', 'pageData']) {
+        for (const subKey of [
+          'pdp',
+          'product_info',
+          'productInfo',
+          'pageData',
+        ]) {
           const sub = safeGetOwn(entry, subKey);
           if (isPlainRecord(sub) && !hasMismatchedProductId(sub)) {
             roots.push({
@@ -3241,6 +3254,22 @@ export function extractProductSignalFromDom(
       priceFromJsonLd = false;
       originalPrice = null;
       originalFromDom = false;
+    } else if (tiktokRehydration.singleSkuVariantMatched === true) {
+      // Single-SKU listing matched an explicit DOM variant: override JSON-LD only
+      // when SSR actually carries price data so missing SSR fields preserve JSON-LD.
+      if (tiktokRehydration.price !== null) {
+        price = tiktokRehydration.price;
+        priceFromJsonLd = false;
+        originalPrice = tiktokRehydration.originalPrice;
+        originalFromDom = originalPrice !== null;
+      } else if (
+        originalPrice === null &&
+        tiktokRehydration.originalPrice !== null &&
+        (price === null || tiktokRehydration.originalPrice > price)
+      ) {
+        originalPrice = tiktokRehydration.originalPrice;
+        originalFromDom = true;
+      }
     } else {
       if (price === null && tiktokRehydration.price !== null) {
         price = tiktokRehydration.price;
@@ -3433,6 +3462,36 @@ export function extractProductSignalFromDom(
     stockState = null;
     stockQty = null;
     resolvedSkuId = null;
+  } else if (tiktokRehydration?.singleSkuVariantMatched === true) {
+    if (tiktokRehydration.stockState !== null) {
+      stockState = tiktokRehydration.stockState;
+      stockQty = tiktokRehydration.stockQty;
+      stockFromJsonLd = false;
+    } else {
+      ({ stockState, stockQty } = stockOfOffer(offer));
+      stockFromJsonLd = stockState !== null;
+      if (!stockState && offers.length <= 1) {
+        const meta = safeCallMethod(
+          doc,
+          'querySelector',
+          'meta[property="product:availability"], meta[property="og:availability"]'
+        );
+        const metaOffer = {} as Record<string, unknown>;
+        setOwnProperty(
+          metaOffer,
+          'availability',
+          safeCallMethod(meta, 'getAttribute', 'content')
+        );
+        ({ stockState, stockQty } = stockOfOffer(metaOffer));
+      }
+    }
+    const offerSku = offer ? safeGetOwn(offer, 'sku') : undefined;
+    const jsonLdSku =
+      offerSku ?? (offers.length <= 1 ? productSku : null) ?? null;
+    resolvedSkuId =
+      tiktokRehydration.skuId ??
+      extractSkuId(platform, currentUrl, jsonLdSku) ??
+      null;
   } else {
     ({ stockState, stockQty } = stockOfOffer(offer));
     stockFromJsonLd = stockState !== null;

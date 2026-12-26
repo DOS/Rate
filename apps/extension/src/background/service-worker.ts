@@ -37,6 +37,7 @@ import { LookupCooldown } from '../rate-limit.js';
 import {
   ObservationClient,
   PENDING_ERASURE_KEY,
+  readBoundedJsonResponse,
   releaseResponseBody,
 } from './observation-client.js';
 import { t } from '../i18n.js';
@@ -47,6 +48,7 @@ const MAX_VARIANT_LENGTH = 200;
 const MAX_ENDPOINT_URL_LENGTH = 8192;
 const MAX_BARE_URL_LENGTH = 2048;
 const MAX_SUBMIT_RESPONSE_BYTES = 64 * 1024;
+const MAX_LOOKUP_RESPONSE_BYTES = 256 * 1024;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -305,159 +307,6 @@ function parseSafeSocialReviewUrl(rawUrl: unknown): string | null {
   }
 }
 
-/**
- * Reads and parses a JSON Response up to `maxBytes`, cancelling and releasing
- * the response body whenever the payload is malformed, oversized, or unreadable.
- */
-async function readBoundedJsonResponse(
-  res: Response,
-  maxBytes: number
-): Promise<unknown> {
-  if (!res || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-    releaseResponseBody(res);
-    return null;
-  }
-  try {
-    const rawContentLength = res.headers?.get?.('content-length');
-    if (typeof rawContentLength === 'string') {
-      const trimmedLen = rawContentLength.trim();
-      if (/^\d+$/.test(trimmedLen)) {
-        const declaredBytes = Number(trimmedLen);
-        if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-          releaseResponseBody(res);
-          return null;
-        }
-      }
-    }
-  } catch {
-    // Ignore throwing headers getters; fall through to bounded body read.
-  }
-
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  try {
-    const body = res.body as
-      | { getReader?: () => ReadableStreamDefaultReader<Uint8Array> }
-      | null
-      | undefined;
-    if (body && typeof body.getReader === 'function') {
-      reader = body.getReader();
-    }
-  } catch {
-    releaseResponseBody(res);
-    return null;
-  }
-
-  if (reader) {
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      while (true) {
-        const step = await reader.read();
-        if (step.done) break;
-        const rawChunk: unknown = step.value;
-        let bytes: Uint8Array;
-        if (rawChunk instanceof Uint8Array) {
-          bytes = rawChunk;
-        } else if (ArrayBuffer.isView(rawChunk)) {
-          bytes = new Uint8Array(
-            rawChunk.buffer,
-            rawChunk.byteOffset,
-            rawChunk.byteLength
-          );
-        } else {
-          try {
-            await reader.cancel();
-          } catch {
-            // Ignore reader cancel errors.
-          }
-          try {
-            reader.releaseLock();
-          } catch {
-            // Ignore lock release errors.
-          }
-          releaseResponseBody(res);
-          return null;
-        }
-        totalBytes += bytes.byteLength;
-        if (totalBytes > maxBytes) {
-          try {
-            await reader.cancel();
-          } catch {
-            // Ignore reader cancel errors.
-          }
-          try {
-            reader.releaseLock();
-          } catch {
-            // Ignore lock release errors.
-          }
-          releaseResponseBody(res);
-          return null;
-        }
-        if (bytes.byteLength > 0) {
-          chunks.push(bytes);
-        }
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignore lock release errors after EOF.
-      }
-      const merged = new Uint8Array(totalBytes);
-      let offset = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      const text = new TextDecoder('utf-8').decode(merged);
-      if (!text.trim()) {
-        releaseResponseBody(res);
-        return null;
-      }
-      return JSON.parse(text) as unknown;
-    } catch {
-      try {
-        await reader.cancel();
-      } catch {
-        // Ignore reader cancel errors.
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignore lock release errors.
-      }
-      releaseResponseBody(res);
-      return null;
-    }
-  }
-
-  try {
-    if (typeof res.text === 'function') {
-      const text = await res.text();
-      if (typeof text !== 'string' || !text.trim()) {
-        releaseResponseBody(res);
-        return null;
-      }
-      if (
-        text.length > maxBytes ||
-        new TextEncoder().encode(text).byteLength > maxBytes
-      ) {
-        releaseResponseBody(res);
-        return null;
-      }
-      return JSON.parse(text) as unknown;
-    }
-    if (typeof res.json === 'function') {
-      return (await res.json()) as unknown;
-    }
-  } catch {
-    releaseResponseBody(res);
-    return null;
-  }
-
-  releaseResponseBody(res);
-  return null;
-}
-
 const DEFAULT_SETTINGS: ExtensionSettings = {
   apiBaseUrl: DEFAULT_API_BASE_URL,
   crowdContributeOptIn: false,
@@ -615,10 +464,16 @@ async function requestLookup(endpoint: string): Promise<LookupOutcome> {
     return { ok: false, status };
   }
   try {
-    const parsed = parseLookupJsonPayload(await response.json());
+    const rawJson = await readBoundedJsonResponse(
+      response,
+      MAX_LOOKUP_RESPONSE_BYTES
+    );
+    if (rawJson === null) return { ok: false, status };
+    const parsed = parseLookupJsonPayload(rawJson);
     if (!parsed.ok) return { ok: false, status };
     return { ok: true, data: parsed.data };
   } catch {
+    releaseResponseBody(response);
     return { ok: false, status };
   }
 }

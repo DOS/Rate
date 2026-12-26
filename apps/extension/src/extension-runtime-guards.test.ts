@@ -29,6 +29,7 @@ import {
   extractSelectedVariantFromDom,
   extractSkuId,
   extractStockFromJsonLdOffers,
+  extractTiktokRehydrationData,
   flattenJsonLdEntities,
   isUsefulTitleSpecSegment,
   parseVndPriceText,
@@ -42,6 +43,7 @@ import {
   PENDING_ERASURE_KEY,
   SUBMITTER_KEY,
   normalizeObservationOrigin,
+  readBoundedJsonResponse,
   releaseResponseBody,
 } from './background/observation-client.js';
 import {
@@ -4020,6 +4022,661 @@ async function testIssue4926HostAndFetchResilienceGuards(): Promise<void> {
   }
 }
 
+async function testIssue4965TiktokSingleSkuAndBoundedJsonGuards(): Promise<void> {
+  const makeMockTiktokDoc = (opts: {
+    jsonLd?: string[];
+    scriptsById?: Record<string, string>;
+    selectors?: Record<string, Array<{ textContent?: string }>>;
+  }): Document => {
+    const scriptsById = opts.scriptsById ?? {};
+    const selectors = opts.selectors ?? {};
+    const jsonLdNodes = (opts.jsonLd ?? []).map((textContent) => ({
+      textContent,
+    }));
+    const getById = (id: string) =>
+      Object.hasOwn(scriptsById, id) ? { textContent: scriptsById[id] } : null;
+    const queryAll = (sel: string) => {
+      if (sel === 'script[type="application/ld+json"]') return jsonLdNodes;
+      if (Object.hasOwn(selectors, sel)) return selectors[sel]!;
+      return [];
+    };
+    const queryOne = (sel: string) => {
+      if (sel.startsWith('script#')) {
+        return getById(sel.slice('script#'.length));
+      }
+      const list = queryAll(sel);
+      return list.length > 0 ? list[0] : null;
+    };
+    return {
+      title: '',
+      getElementById: getById,
+      querySelectorAll: queryAll,
+      querySelector: queryOne,
+    } as unknown as Document;
+  };
+
+  // 1a. Single-SKU TikTok SSR lacking price/stock (no DOM variant) preserves JSON-LD
+  // price, originalPrice, stockState, stockQty, and skuId fallback, and does NOT set multiSkuMatched.
+  const singleSkuMissingFieldsDoc = makeMockTiktokDoc({
+    jsonLd: [
+      JSON.stringify({
+        '@type': 'Product',
+        name: 'Samsung Galaxy S25 Ultra 256GB',
+        sku: 'jsonld-sku-s25-256',
+        offers: {
+          '@type': 'Offer',
+          price: 29_990_000,
+          highPrice: 33_990_000,
+          availability: 'https://schema.org/InStock',
+          inventoryLevel: { value: 12 },
+        },
+      }),
+    ],
+    scriptsById: {
+      __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+        __DEFAULT_SCOPE__: {
+          'webapp.pdp': {
+            product_info: {
+              product_id: '7777777778001',
+              product_base: { title: 'Samsung Galaxy S25 Ultra 256GB' },
+              seller: { seller_id: 'shop_samsung_vn' },
+              skus: [
+                {
+                  sale_props: [{ prop_value: '256GB' }],
+                },
+              ],
+            },
+          },
+        },
+      }),
+    },
+  });
+  const singleSkuRehydration = extractTiktokRehydrationData(
+    singleSkuMissingFieldsDoc,
+    { expectedItemId: '7777777778001' }
+  );
+  assert.notEqual(singleSkuRehydration.multiSkuMatched, true);
+  assert.notEqual(singleSkuRehydration.multiSkuConflict, true);
+  assert.equal(singleSkuRehydration.price, null);
+  assert.equal(singleSkuRehydration.stockState, null);
+
+  const singleSkuSignal = extractProductSignalFromDom(
+    singleSkuMissingFieldsDoc,
+    'https://shop.tiktok.com/view/product/7777777778001'
+  );
+  assert.ok(singleSkuSignal);
+  assert.equal(singleSkuSignal.price, 29_990_000);
+  assert.equal(singleSkuSignal.originalPrice, 33_990_000);
+  assert.equal(singleSkuSignal.stockState, 'in_stock');
+  assert.equal(singleSkuSignal.stockQty, 12);
+  assert.equal(singleSkuSignal.skuId, 'jsonld-sku-s25-256');
+  assert.equal(singleSkuSignal.externalShopId, 'shop_samsung_vn');
+  assert.equal(singleSkuSignal.extractorSource, 'json_ld');
+
+  // 1b. Single-SKU TikTok SSR lacking price/stock WITH matching live DOM variant
+  // still preserves valid JSON-LD price/originalPrice/stockState/stockQty/skuId and does NOT set multiSkuMatched.
+  const singleSkuDomMatchedMissingDoc = makeMockTiktokDoc({
+    jsonLd: [
+      JSON.stringify({
+        '@type': 'Product',
+        name: 'Samsung Galaxy S25 Ultra 256GB',
+        sku: 'jsonld-sku-s25-256',
+        offers: {
+          '@type': 'Offer',
+          price: 29_990_000,
+          highPrice: 33_990_000,
+          availability: 'https://schema.org/InStock',
+          inventoryLevel: { value: 7 },
+        },
+      }),
+    ],
+    scriptsById: {
+      __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+        __DEFAULT_SCOPE__: {
+          'webapp.pdp': {
+            product_info: {
+              product_id: '7777777778002',
+              product_base: { title: 'Samsung Galaxy S25 Ultra 256GB' },
+              skus: [
+                {
+                  sale_props: [{ prop_value: '256GB' }],
+                },
+              ],
+            },
+          },
+        },
+      }),
+    },
+    selectors: {
+      '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+        { textContent: '256GB' },
+      ],
+    },
+  });
+  const singleSkuDomMatchedRehydration = extractTiktokRehydrationData(
+    singleSkuDomMatchedMissingDoc,
+    { expectedItemId: '7777777778002', selectedVariant: '256GB' }
+  );
+  assert.notEqual(singleSkuDomMatchedRehydration.multiSkuMatched, true);
+  assert.notEqual(singleSkuDomMatchedRehydration.multiSkuConflict, true);
+  const singleSkuDomMatchedSignal = extractProductSignalFromDom(
+    singleSkuDomMatchedMissingDoc,
+    'https://shop.tiktok.com/view/product/7777777778002'
+  );
+  assert.ok(singleSkuDomMatchedSignal);
+  assert.equal(singleSkuDomMatchedSignal.price, 29_990_000);
+  assert.equal(singleSkuDomMatchedSignal.originalPrice, 33_990_000);
+  assert.equal(singleSkuDomMatchedSignal.stockState, 'in_stock');
+  assert.equal(singleSkuDomMatchedSignal.stockQty, 7);
+  assert.equal(singleSkuDomMatchedSignal.skuId, 'jsonld-sku-s25-256');
+  assert.equal(singleSkuDomMatchedSignal.extractorSource, 'json_ld');
+
+  // 2. Multi-SKU (skuRecords.length > 1) matched SKU still sets multiSkuMatched: true and overrides JSON-LD.
+  const multiSkuMatchedDoc = makeMockTiktokDoc({
+    jsonLd: [
+      JSON.stringify({
+        '@type': 'Product',
+        name: 'iPhone 16 Pro Max VN/A',
+        sku: 'jsonld-sku-256',
+        offers: {
+          '@type': 'Offer',
+          price: 28_990_000,
+          highPrice: 32_990_000,
+          availability: 'https://schema.org/InStock',
+          inventoryLevel: { value: 20 },
+        },
+      }),
+    ],
+    scriptsById: {
+      __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+        __DEFAULT_SCOPE__: {
+          'webapp.pdp': {
+            product_info: {
+              product_id: '7777777778003',
+              product_base: { title: 'iPhone 16 Pro Max VN/A' },
+              skus: [
+                {
+                  sku_id: 'sku-256',
+                  is_default: true,
+                  price: { real_price: '28.990.000\u20ab' },
+                  stock: 20,
+                  sale_props: [{ prop_value: '256GB' }],
+                },
+                {
+                  sku_id: 'sku-512',
+                  price: {
+                    real_price: '34.990.000\u20ab',
+                    original_price: '39.990.000\u20ab',
+                  },
+                  stock: 0,
+                  sale_props: [{ prop_value: '512GB' }],
+                },
+              ],
+            },
+          },
+        },
+      }),
+    },
+    selectors: {
+      '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+        { textContent: '512GB' },
+      ],
+    },
+  });
+  const multiSkuRehydration = extractTiktokRehydrationData(multiSkuMatchedDoc, {
+    expectedItemId: '7777777778003',
+    selectedVariant: '512GB',
+  });
+  assert.equal(multiSkuRehydration.multiSkuMatched, true);
+  assert.notEqual(multiSkuRehydration.multiSkuConflict, true);
+  const multiSkuSignal = extractProductSignalFromDom(
+    multiSkuMatchedDoc,
+    'https://shop.tiktok.com/view/product/7777777778003'
+  );
+  assert.ok(multiSkuSignal);
+  assert.equal(multiSkuSignal.price, 34_990_000);
+  assert.equal(multiSkuSignal.originalPrice, 39_990_000);
+  assert.equal(multiSkuSignal.stockState, 'out_of_stock');
+  assert.equal(multiSkuSignal.stockQty, 0);
+  assert.equal(multiSkuSignal.skuId, 'sku-512');
+
+  // 3. Single-SKU conflicting DOM variant still sets multiSkuConflict: true and withholds JSON-LD.
+  const singleSkuConflictDoc = makeMockTiktokDoc({
+    jsonLd: [
+      JSON.stringify({
+        '@type': 'Product',
+        name: 'iPhone 16 Pro Max VN/A',
+        sku: 'jsonld-sku-256',
+        offers: {
+          '@type': 'Offer',
+          price: 28_990_000,
+          availability: 'https://schema.org/InStock',
+        },
+      }),
+    ],
+    scriptsById: {
+      __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+        __DEFAULT_SCOPE__: {
+          'webapp.pdp': {
+            product_info: {
+              product_id: '7777777778004',
+              product_base: { title: 'iPhone 16 Pro Max VN/A' },
+              skus: [
+                {
+                  sku_id: 'sku-256',
+                  price: { real_price: '28.990.000\u20ab' },
+                  stock: 15,
+                  sale_props: [{ prop_value: '256GB' }],
+                },
+              ],
+            },
+          },
+        },
+      }),
+    },
+    selectors: {
+      '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+        { textContent: '1TB' },
+      ],
+      '[data-e2e="pdp-price"]': [{ textContent: '41.990.000\u20ab' }],
+    },
+  });
+  const singleSkuConflictRehydration = extractTiktokRehydrationData(
+    singleSkuConflictDoc,
+    { expectedItemId: '7777777778004', selectedVariant: '1TB' }
+  );
+  assert.equal(singleSkuConflictRehydration.multiSkuConflict, true);
+  assert.notEqual(singleSkuConflictRehydration.multiSkuMatched, true);
+  const singleSkuConflictSignal = extractProductSignalFromDom(
+    singleSkuConflictDoc,
+    'https://shop.tiktok.com/view/product/7777777778004'
+  );
+  assert.ok(singleSkuConflictSignal);
+  assert.equal(singleSkuConflictSignal.price, 41_990_000);
+  assert.equal(singleSkuConflictSignal.stockState, 'unknown');
+  assert.equal(singleSkuConflictSignal.skuId, null);
+
+  // 4a. Direct readBoundedJsonResponse guard: overflowing Content-Length digits reject and cancel
+  let overflowCancelCalls = 0;
+  const overflowRes = await readBoundedJsonResponse(
+    {
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'content-length' ? '9'.repeat(400) : null,
+      },
+      body: {
+        getReader: () => {
+          throw new Error('must not read overflowing content-length stream');
+        },
+        cancel: () => {
+          overflowCancelCalls += 1;
+        },
+      },
+    } as unknown as Response,
+    64 * 1024
+  );
+  assert.equal(overflowRes, null);
+  assert.equal(overflowCancelCalls, 1);
+
+  // 4b. ObservationClient register() and code() reject oversized Content-Length and streams and cancel bodies
+  const obsPayload = {
+    schema_version: 1,
+    marketplace: 'shopee',
+    listing_url: 'https://shopee.vn/item-i.1.2',
+    external_item_id: '2',
+    external_shop_id: '1',
+    sku_id: null,
+    variant_label: null,
+    price_vnd: 10_000_000,
+    list_price_vnd: null,
+    stock_state: 'in_stock',
+    stock_qty: 5,
+    observed_at: new Date().toISOString(),
+    extractor: { source: 'dom', extension_version: '2.1.0' },
+  } as ExtensionObservationV1;
+
+  // Oversized Content-Length on register()
+  const regClStore = new Map<string, unknown>();
+  let regClCancelCalls = 0;
+  let regClReaderCalls = 0;
+  const regClClient = new ObservationClient({
+    storage: {
+      get: async (k) => (regClStore.has(k) ? { [k]: regClStore.get(k) } : {}),
+      set: async (items) => {
+        for (const [k, v] of Object.entries(items)) regClStore.set(k, v);
+      },
+      remove: async (k) => {
+        regClStore.delete(k);
+      },
+    },
+    fetch: async () =>
+      ({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === 'content-length' ? '131072' : null,
+        },
+        body: {
+          getReader: () => {
+            regClReaderCalls += 1;
+            throw new Error('must not read oversized register Content-Length');
+          },
+          cancel: () => {
+            regClCancelCalls += 1;
+          },
+        },
+      }) as unknown as Response,
+    now: () => 1_700_000_000_000,
+    extensionVersion: '2.1.0',
+    optedIn: async () => true,
+    submitterPath: '/api/v1/rate/extension/submitter',
+    observationPath: '/api/v1/rate/extension/observations',
+  });
+  await regClClient.send('https://rate.vn', obsPayload);
+  assert.equal(regClStore.has(SUBMITTER_KEY), false);
+  assert.equal(regClReaderCalls, 0);
+  assert.ok(regClCancelCalls >= 1);
+
+  // Oversized streaming ReadableStream on register()
+  const regStreamStore = new Map<string, unknown>();
+  let regStreamCancelled = false;
+  let regStreamPulls = 0;
+  const chunk40k = new Uint8Array(40 * 1024).fill(65);
+  const regStreamClient = new ObservationClient({
+    storage: {
+      get: async (k) =>
+        regStreamStore.has(k) ? { [k]: regStreamStore.get(k) } : {},
+      set: async (items) => {
+        for (const [k, v] of Object.entries(items)) regStreamStore.set(k, v);
+      },
+      remove: async (k) => {
+        regStreamStore.delete(k);
+      },
+    },
+    fetch: async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            regStreamPulls += 1;
+            if (regStreamPulls <= 5) {
+              controller.enqueue(chunk40k);
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            regStreamCancelled = true;
+          },
+        }),
+        { status: 200 }
+      ),
+    now: () => 1_700_000_000_000,
+    extensionVersion: '2.1.0',
+    optedIn: async () => true,
+    submitterPath: '/api/v1/rate/extension/submitter',
+    observationPath: '/api/v1/rate/extension/observations',
+  });
+  await regStreamClient.send('https://rate.vn', obsPayload);
+  assert.equal(regStreamStore.has(SUBMITTER_KEY), false);
+  assert.equal(regStreamCancelled, true);
+  assert.ok(regStreamPulls < 5);
+
+  // Oversized Content-Length and oversized streaming 404 observation response in code(res)
+  const existingSubmitter = {
+    id: '11111111-1111-4111-8111-111111111111',
+    apiBaseUrl: 'https://rate.vn',
+  };
+  const obsClStore = new Map<string, unknown>([
+    [SUBMITTER_KEY, existingSubmitter],
+  ]);
+  let obsClCancelCalls = 0;
+  let obsClReaderCalls = 0;
+  const obsClClient = new ObservationClient({
+    storage: {
+      get: async (k) => (obsClStore.has(k) ? { [k]: obsClStore.get(k) } : {}),
+      set: async (items) => {
+        for (const [k, v] of Object.entries(items)) obsClStore.set(k, v);
+      },
+      remove: async (k) => {
+        obsClStore.delete(k);
+      },
+    },
+    fetch: async () =>
+      ({
+        ok: false,
+        status: 404,
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === 'content-length' ? '131072' : null,
+        },
+        body: {
+          getReader: () => {
+            obsClReaderCalls += 1;
+            throw new Error(
+              'must not read oversized observation Content-Length'
+            );
+          },
+          cancel: () => {
+            obsClCancelCalls += 1;
+          },
+        },
+      }) as unknown as Response,
+    now: () => 1_700_000_000_000,
+    extensionVersion: '2.1.0',
+    optedIn: async () => true,
+    submitterPath: '/api/v1/rate/extension/submitter',
+    observationPath: '/api/v1/rate/extension/observations',
+  });
+  await obsClClient.send('https://rate.vn', obsPayload);
+  assert.equal(
+    obsClStore.has(SUBMITTER_KEY),
+    true,
+    'Oversized 404 response must not be parsed as UNKNOWN_SUBMITTER'
+  );
+  assert.equal(obsClReaderCalls, 0);
+  assert.ok(obsClCancelCalls >= 1);
+
+  const obsStreamStore = new Map<string, unknown>([
+    [SUBMITTER_KEY, existingSubmitter],
+  ]);
+  let obsStreamCancelled = false;
+  let obsStreamPulls = 0;
+  const obsStreamClient = new ObservationClient({
+    storage: {
+      get: async (k) =>
+        obsStreamStore.has(k) ? { [k]: obsStreamStore.get(k) } : {},
+      set: async (items) => {
+        for (const [k, v] of Object.entries(items)) obsStreamStore.set(k, v);
+      },
+      remove: async (k) => {
+        obsStreamStore.delete(k);
+      },
+    },
+    fetch: async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            obsStreamPulls += 1;
+            if (obsStreamPulls <= 5) {
+              controller.enqueue(chunk40k);
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            obsStreamCancelled = true;
+          },
+        }),
+        { status: 404 }
+      ),
+    now: () => 1_700_000_000_000,
+    extensionVersion: '2.1.0',
+    optedIn: async () => true,
+    submitterPath: '/api/v1/rate/extension/submitter',
+    observationPath: '/api/v1/rate/extension/observations',
+  });
+  await obsStreamClient.send('https://rate.vn', obsPayload);
+  assert.equal(obsStreamStore.has(SUBMITTER_KEY), true);
+  assert.equal(obsStreamCancelled, true);
+  assert.ok(obsStreamPulls < 5);
+
+  // 4c. Service-worker requestLookup rejects oversized Content-Length and oversized stream (> 256 KiB)
+  const g = globalThis as Record<string, unknown>;
+  const prevChrome = g.chrome;
+  const prevFetch = g.fetch;
+  try {
+    const onMessageListeners: Array<
+      (
+        msg: unknown,
+        sender: unknown,
+        sendResponse: (res: unknown) => void
+      ) => boolean
+    > = [];
+    let nextLookupFetch: () => Promise<unknown> = async () =>
+      new Response(JSON.stringify({ ok: true, data: null }), { status: 200 });
+
+    g.fetch = async () => nextLookupFetch();
+    g.chrome = {
+      i18n: { getMessage: () => '' },
+      runtime: {
+        id: 'rate-ext-4965',
+        getManifest: () => ({ version: '2.1.0' }),
+        getURL: (p: string) => `chrome-extension://rate-ext-4965/${p}`,
+        onStartup: { addListener: () => {} },
+        onInstalled: { addListener: () => {} },
+        onMessage: {
+          addListener: (
+            fn: (
+              msg: unknown,
+              sender: unknown,
+              sendResponse: (res: unknown) => void
+            ) => boolean
+          ) => {
+            onMessageListeners.push(fn);
+          },
+        },
+      },
+      sidePanel: { setPanelBehavior: async () => {}, open: async () => {} },
+      action: {
+        setBadgeText: async () => {},
+        setBadgeBackgroundColor: async () => {},
+      },
+      tabs: { create: async () => {}, query: async () => [] },
+      storage: {
+        local: {
+          get: async () => ({ apiBaseUrl: 'https://rate.vn' }),
+          set: async () => {},
+          remove: async () => {},
+        },
+        session: {
+          get: async () => ({}),
+          set: async () => {},
+          remove: async () => {},
+        },
+      },
+    };
+
+    await import(
+      new URL('./background/service-worker.js?case=4965sw', import.meta.url)
+        .href
+    );
+    const onMessage = onMessageListeners[0];
+    assert.ok(onMessage);
+
+    const dispatch = (
+      msg: unknown,
+      sender: unknown
+    ): Promise<Record<string, unknown>> =>
+      new Promise((resolve) => {
+        const ret = onMessage(msg, sender, (res) =>
+          resolve(res as Record<string, unknown>)
+        );
+        if (ret === false) {
+          queueMicrotask(() => resolve({ __noResponse: true }));
+        }
+      });
+
+    const privilegedSender = {
+      id: 'rate-ext-4965',
+      url: 'chrome-extension://rate-ext-4965/sidepanel/sidepanel.html',
+    };
+
+    // Oversized Content-Length (> 256 KiB) in requestLookup fails closed and cancels body
+    let lookupClCancelCalls = 0;
+    let lookupClReaderCalls = 0;
+    nextLookupFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === 'content-length' ? '524288' : null,
+      },
+      body: {
+        getReader: () => {
+          lookupClReaderCalls += 1;
+          throw new Error('must not read oversized lookup Content-Length');
+        },
+        cancel: () => {
+          lookupClCancelCalls += 1;
+        },
+      },
+    });
+    const oversizedClLookupRes = await dispatch(
+      { type: 'RATE_SIDEPANEL_QUICK_QUERY', query: 'iPhone 16 Pro Max' },
+      privilegedSender
+    );
+    assert.equal(oversizedClLookupRes.ok, false);
+    assert.equal(oversizedClLookupRes.status, 200);
+    assert.equal(lookupClReaderCalls, 0);
+    assert.equal(lookupClCancelCalls, 1);
+
+    // Oversized streaming ReadableStream (> 256 KiB) in requestLookup aborts early and cancels
+    let lookupStreamCancelled = false;
+    let lookupStreamPulls = 0;
+    const chunk100k = new Uint8Array(100 * 1024).fill(65);
+    nextLookupFetch = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            lookupStreamPulls += 1;
+            if (lookupStreamPulls <= 6) {
+              controller.enqueue(chunk100k);
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            lookupStreamCancelled = true;
+          },
+        }),
+        { status: 200 }
+      );
+    const oversizedStreamLookupRes = await dispatch(
+      { type: 'RATE_SIDEPANEL_QUICK_QUERY', query: 'Samsung S25 Ultra' },
+      privilegedSender
+    );
+    assert.equal(oversizedStreamLookupRes.ok, false);
+    assert.equal(oversizedStreamLookupRes.status, 200);
+    assert.equal(lookupStreamCancelled, true);
+    assert.ok(
+      lookupStreamPulls < 6,
+      `Oversized lookup stream should abort early (pulls=${lookupStreamPulls})`
+    );
+  } finally {
+    if (prevChrome === undefined) {
+      delete g.chrome;
+    } else {
+      g.chrome = prevChrome;
+    }
+    if (prevFetch === undefined) {
+      delete g.fetch;
+    } else {
+      g.fetch = prevFetch;
+    }
+  }
+}
+
 async function main(): Promise<void> {
   await testCheckoutDetectorGuards();
   testEcommerceDetectorGuards();
@@ -4033,8 +4690,9 @@ async function main(): Promise<void> {
   await testContentScriptGuards();
   await testSidepanelGuards();
   await testIssue4926HostAndFetchResilienceGuards();
+  await testIssue4965TiktokSingleSkuAndBoundedJsonGuards();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (12 modules).\n'
+    'All extension-runtime-guards tests passed (13 modules).\n'
   );
 }
 

@@ -33,6 +33,16 @@ const LISTING_PRICE_CURRENCY_BASE = resolve(
   'lib',
   'listing-price-currency'
 );
+const LEADERBOARD_SCORE_UTILS_BASE = resolve(
+  webSrcDir,
+  'lib',
+  'leaderboard-score-utils'
+);
+const USE_CASE_WEIGHTS_CORE_BASE = resolve(
+  webSrcDir,
+  'lib',
+  'use-case-weights-core'
+);
 const ITEM_DIRECTORY_BASE = resolve(webSrcDir, 'lib', 'item-directory');
 
 const BANNED_DOMAIN_BASES: readonly string[] = [
@@ -68,9 +78,29 @@ const DIRECT_GUARD_TARGETS = [
         label: 'listing-price-currency',
         symbols: ['resolveListingPriceCurrency'],
       },
+      {
+        base: LEADERBOARD_SCORE_UTILS_BASE,
+        label: 'leaderboard-score-utils',
+        symbols: [
+          'CRITERION_RANK_WRITERS',
+          'comparePositiveMinPrices',
+          'sharedScoredCriteria',
+        ],
+      },
+      {
+        base: USE_CASE_WEIGHTS_CORE_BASE,
+        label: 'use-case-weights-core',
+        symbols: [
+          'availableCategoryUseCasePresets',
+          'computeCustomWeightedScore5',
+          'extractCategoryCriteriaScoresForCategory',
+          'normalizeCategoryWeights',
+        ],
+      },
     ],
     banItemDirectoryRuntime: true,
     requireTransitiveClean: true,
+    expectTransitiveShell: false,
   },
   {
     rel: 'lib/leaderboard-engine.ts',
@@ -87,6 +117,7 @@ const DIRECT_GUARD_TARGETS = [
     ],
     banItemDirectoryRuntime: true,
     requireTransitiveClean: true,
+    expectTransitiveShell: true,
   },
   {
     rel: 'lib/use-case-weights.ts',
@@ -96,18 +127,21 @@ const DIRECT_GUARD_TARGETS = [
     ],
     banItemDirectoryRuntime: true,
     requireTransitiveClean: true,
+    expectTransitiveShell: true,
   },
   {
     rel: 'lib/item-canonical-href.ts',
     expectedShellSymbols: ['isCanonicalCategorySlug'],
     banItemDirectoryRuntime: true,
     requireTransitiveClean: true,
+    expectTransitiveShell: true,
   },
   {
     rel: 'lib/product-detail-copy.ts',
     expectedShellSymbols: ['MAX_VALID_VND_PRICE'],
     banItemDirectoryRuntime: true,
     requireTransitiveClean: true,
+    expectTransitiveShell: true,
   },
   {
     rel: 'lib/product-variant-links.ts',
@@ -116,12 +150,14 @@ const DIRECT_GUARD_TARGETS = [
     // Transitive deps (product-market-stats.ts, item-page.ts -> seo.ts) are
     // outside DOS/Rate#4011 scope; direct import is banned above.
     requireTransitiveClean: false,
+    expectTransitiveShell: true,
   },
   {
     rel: 'lib/item-directory.ts',
     expectedShellSymbols: ['catalogRowSlug', 'isServiceCategorySlug'],
     banItemDirectoryRuntime: false,
     requireTransitiveClean: true,
+    expectTransitiveShell: true,
   },
 ] as const;
 
@@ -664,10 +700,18 @@ describe('Versus & leaderboard client helpers rate-domain-shell migration (DOS/R
         [],
         `${target.rel} must have zero transitive runtime paths to rate-domain-core or rate-domain`
       );
-      assert.ok(
-        visitedRelPaths.has('lib/rate-domain-shell.ts'),
-        `${target.rel} transitive runtime graph must include lib/rate-domain-shell.ts`
-      );
+      if (target.expectTransitiveShell) {
+        assert.ok(
+          visitedRelPaths.has('lib/rate-domain-shell.ts'),
+          `${target.rel} transitive runtime graph must include lib/rate-domain-shell.ts`
+        );
+      } else {
+        assert.equal(
+          visitedRelPaths.has('lib/rate-domain-shell.ts'),
+          false,
+          `${target.rel} transitive runtime graph must stay decoupled from lib/rate-domain-shell.ts`
+        );
+      }
     }
 
     const scoreboardGraph = traceTransitiveRuntimeGraph(
@@ -675,27 +719,30 @@ describe('Versus & leaderboard client helpers rate-domain-shell migration (DOS/R
     );
     assert.deepEqual(scoreboardGraph.violations, []);
     for (const expectedHop of [
-      'lib/leaderboard-engine.ts',
-      'lib/use-case-weights.ts',
+      'lib/leaderboard-score-utils.ts',
+      'lib/use-case-weights-core.ts',
       'lib/deal-radar-client.ts',
       'lib/deal-radar-format.ts',
-      'lib/rate-domain-shell.ts',
     ]) {
       assert.ok(
         scoreboardGraph.visitedRelPaths.has(expectedHop),
         `VersusInteractiveScoreboard transitive walk must traverse ${expectedHop}`
       );
     }
-    assert.equal(
-      scoreboardGraph.visitedRelPaths.has('lib/deal-radar.ts'),
-      false,
-      'VersusInteractiveScoreboard must not pull lib/deal-radar.ts at runtime'
-    );
-    assert.equal(
-      scoreboardGraph.visitedRelPaths.has('lib/item-directory.ts'),
-      false,
-      'VersusInteractiveScoreboard must not pull lib/item-directory.ts at runtime'
-    );
+    for (const decoupledHop of [
+      'lib/leaderboard-engine.ts',
+      'lib/use-case-weights.ts',
+      'lib/rate-domain-shell.ts',
+      'lib/master-category-slug.ts',
+      'lib/deal-radar.ts',
+      'lib/item-directory.ts',
+    ]) {
+      assert.equal(
+        scoreboardGraph.visitedRelPaths.has(decoupledHop),
+        false,
+        `VersusInteractiveScoreboard must not pull ${decoupledHop} at runtime`
+      );
+    }
   });
 
   it('keeps zero em-dashes, en-dashes, or HTML dash entities across all edited files and this guard test', () => {
