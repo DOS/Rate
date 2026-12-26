@@ -20,7 +20,12 @@ import {
   withRateDataCache,
 } from './cache-tags';
 import { planItemRoute, type ItemRoutePlan } from './item-model';
-import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsArray,
+} from '@/lib/client-guards';
 
 const log = createLogger('server.item-route');
 
@@ -43,6 +48,7 @@ const DISALLOWED_ITEM_SLUG_REGEX =
 const MAX_ARRAY_ELEMENTS = 10_000;
 const MAX_ID_LENGTH = 256;
 const MAX_TEXT_LENGTH = 2048;
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
 const ARRAY_INDEX_REGEX = /^(?:0|[1-9]\d{0,9})$/;
 
 function isUnsafeObjectKey(key: string): boolean {
@@ -309,33 +315,70 @@ function safeReadOwnEnvelopeProp(
   }
 }
 
-function parseEnvelopeHttpStatus(raw: unknown): {
-  readonly ok: boolean;
-  readonly status: number | undefined;
-} {
+export type ParsedEnvelopeHttpStatus =
+  | { readonly kind: 'absent'; readonly status: undefined }
+  | { readonly kind: 'transport_zero'; readonly status: 0 }
+  | { readonly kind: 'http'; readonly status: number }
+  | { readonly kind: 'invalid'; readonly status: undefined };
+
+/**
+ * Parses a PostgREST envelope HTTP `status` field.
+ *
+ * Rejects `-0`, control characters, lone UTF-16 surrogates, unbounded strings,
+ * and non-ASCII whitespace before trimming, and classifies `+0` / `'0'` as
+ * `transport_zero` distinctly from valid HTTP status codes (`100..599`).
+ *
+ * @internal Exported for unit tests.
+ */
+export function parseEnvelopeHttpStatus(
+  raw: unknown
+): ParsedEnvelopeHttpStatus {
   if (raw === undefined) {
-    return { ok: true, status: undefined };
+    return { kind: 'absent', status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
-      return { ok: false, status: undefined };
+    if (Object.is(raw, -0)) {
+      return { kind: 'invalid', status: undefined };
     }
-    return { ok: true, status: raw };
+    if (raw === 0) {
+      return { kind: 'transport_zero', status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { kind: 'invalid', status: undefined };
+    }
+    return { kind: 'http', status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { kind: 'invalid', status: undefined };
     }
-    return { ok: false, status: undefined };
+    if (/^ *0 *$/.test(raw)) {
+      return { kind: 'transport_zero', status: 0 };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { kind: 'http', status: Number(raw.trim()) };
+    }
+    return { kind: 'invalid', status: undefined };
   }
-  return { ok: false, status: undefined };
+  return { kind: 'invalid', status: undefined };
 }
 
-function readDbResponse(raw: unknown): {
+function isErrorlessEnvelopeHttpFailureStatus(
+  status: number | undefined
+): status is number {
+  return (
+    status !== undefined &&
+    (status < 200 || status === 204 || status === 205 || status >= 300)
+  );
+}
+
+/** @internal Exported for unit tests. */
+export function readDbResponse(raw: unknown): {
   data: unknown;
   error: unknown;
   status: number | undefined;
@@ -345,6 +388,16 @@ function readDbResponse(raw: unknown): {
     return {
       data: null,
       error: { message: 'Malformed database response envelope' },
+      status: undefined,
+      hasError: true,
+    };
+  }
+  try {
+    Reflect.ownKeys(raw);
+  } catch {
+    return {
+      data: null,
+      error: { message: 'Unreadable database response envelope' },
       status: undefined,
       hasError: true,
     };
@@ -373,7 +426,17 @@ function readDbResponse(raw: unknown): {
   const rawStatus = statusProp.present ? statusProp.value : undefined;
   const hasExplicitError = rawError !== null && rawError !== undefined;
 
-  if (rawStatus === 0) {
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (parsedStatus.kind === 'invalid') {
+    return {
+      data: null,
+      error: { message: 'Invalid database response HTTP status' },
+      status: undefined,
+      hasError: true,
+    };
+  }
+
+  if (parsedStatus.kind === 'transport_zero') {
     return {
       data: null,
       error: {
@@ -383,16 +446,6 @@ function readDbResponse(raw: unknown): {
           : 'HTTP 0',
       },
       status: 0,
-      hasError: true,
-    };
-  }
-
-  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
-  if (!parsedStatus.ok) {
-    return {
-      data: null,
-      error: { message: 'Invalid database response HTTP status' },
-      status: undefined,
       hasError: true,
     };
   }
@@ -421,16 +474,7 @@ function readDbResponse(raw: unknown): {
     };
   }
 
-  if (status === 204) {
-    return {
-      data: null,
-      error: { status: 204, message: 'HTTP 204' },
-      status: 204,
-      hasError: true,
-    };
-  }
-
-  if (status !== undefined && status >= 400) {
+  if (isErrorlessEnvelopeHttpFailureStatus(status)) {
     return {
       data: null,
       error: { status, message: `HTTP ${status}` },
@@ -728,12 +772,147 @@ function resolveDeps(deps: unknown): ResolvedItemRouteDeps {
   };
 }
 
-// Cached like the variant pages: refreshed every 5 minutes, or when the slug's
+function assertReadablePlainRecord(
+  value: unknown,
+  subject: string,
+  malformedMessage: string,
+  unreadableMessage: string
+): asserts value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    throw new RateDataUnavailableError(subject, {
+      message: malformedMessage,
+    });
+  }
+  try {
+    Reflect.ownKeys(value);
+  } catch {
+    throw new RateDataUnavailableError(subject, {
+      message: unreadableMessage,
+    });
+  }
+}
+
+/**
+ * Pre-cache validator for `_getCachedCatalogSlug`. Permits explicit `null`
+ * (not found) and valid `CatalogSlugResolution` objects, while throwing
+ * `RateDataUnavailableError` on malformed or unreadable non-null payloads so
+ * `unstable_cache` never caches a coerced false-404 for 1800s.
+ *
+ * @internal Exported for unit tests.
+ */
+export function validateCachedCatalogSlugResolution(
+  raw: unknown
+): CatalogSlugResolution | null {
+  if (raw === null) return null;
+  assertReadablePlainRecord(
+    raw,
+    'catalog-slug',
+    'Malformed catalog slug resolution payload',
+    'Unreadable catalog slug resolution payload'
+  );
+  const kind = ownProp(raw, 'kind');
+  if (kind === 'item') {
+    assertReadablePlainRecord(
+      ownProp(raw, 'item'),
+      'catalog-slug',
+      'Malformed catalog slug resolution item payload',
+      'Unreadable catalog slug resolution item payload'
+    );
+  } else if (kind === 'variant') {
+    assertReadablePlainRecord(
+      ownProp(raw, 'item'),
+      'catalog-slug',
+      'Malformed catalog slug resolution item payload',
+      'Unreadable catalog slug resolution item payload'
+    );
+    assertReadablePlainRecord(
+      ownProp(raw, 'variant'),
+      'catalog-slug',
+      'Malformed catalog slug resolution variant payload',
+      'Unreadable catalog slug resolution variant payload'
+    );
+  }
+  const normalized = normalizeCatalogSlugResolution(raw);
+  if (!normalized) {
+    throw new RateDataUnavailableError('catalog-slug', {
+      message: 'Malformed catalog slug resolution payload',
+    });
+  }
+  return normalized;
+}
+
+/**
+ * Pre-cache validator for `_getCachedItemVariants`. Permits valid arrays
+ * (including empty `[]`) of `RateItemVariant` rows, while throwing
+ * `RateDataUnavailableError` on non-array, proxy-hostile, or all-malformed
+ * payloads so `unstable_cache` never caches a coerced empty list for 1800s.
+ *
+ * @internal Exported for unit tests.
+ */
+export function validateCachedVariantList(raw: unknown): RateItemVariant[] {
+  if (!safeIsArray(raw)) {
+    throw new RateDataUnavailableError('item-variants', {
+      message: 'Malformed item variants payload',
+    });
+  }
+  let rawLength: number;
+  try {
+    rawLength = raw.length;
+    Reflect.ownKeys(raw);
+  } catch {
+    throw new RateDataUnavailableError('item-variants', {
+      message: 'Unreadable item variants payload',
+    });
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0
+  ) {
+    throw new RateDataUnavailableError('item-variants', {
+      message: 'Malformed item variants payload',
+    });
+  }
+  const normalized = normalizeVariantList(raw);
+  if (rawLength > 0 && normalized.length === 0) {
+    throw new RateDataUnavailableError('item-variants', {
+      message: 'Malformed item variants payload',
+    });
+  }
+  return normalized;
+}
+
+/**
+ * Pre-cache validator for `_getCachedItemBySlug`. Permits explicit `null`
+ * (not found) and valid `RateItem` records, while throwing
+ * `RateDataUnavailableError` on malformed or unreadable non-null payloads so
+ * `unstable_cache` never caches a coerced false-404 for 1800s.
+ *
+ * @internal Exported for unit tests.
+ */
+export function validateCachedRateItem(raw: unknown): RateItem | null {
+  if (raw === null) return null;
+  assertReadablePlainRecord(
+    raw,
+    'item',
+    'Malformed item payload',
+    'Unreadable item payload'
+  );
+  const normalized = normalizeRateItem(raw);
+  if (!normalized) {
+    throw new RateDataUnavailableError('item', {
+      message: 'Malformed item payload',
+    });
+  }
+  return normalized;
+}
+
+// Cached like the variant pages: refreshed every 30 minutes, or when the slug's
 // (or its Item's) product tag is revalidated (DOS/Rate#1153).
 const _getCachedCatalogSlug = cache((slug: string) =>
   withRateDataCache(
     async (cleanSlug: string) =>
-      normalizeCatalogSlugResolution(await _resolveCatalogSlug(cleanSlug)),
+      validateCachedCatalogSlugResolution(await _resolveCatalogSlug(cleanSlug)),
     ['rate-catalog-slug', slug],
     {
       revalidate: 1800,
@@ -744,7 +923,7 @@ const _getCachedCatalogSlug = cache((slug: string) =>
 
 const _getCachedItemVariants = cache((itemId: string, itemSlug: string) =>
   withRateDataCache(
-    async (id: string) => normalizeVariantList(await _getItemVariants(id)),
+    async (id: string) => validateCachedVariantList(await _getItemVariants(id)),
     ['rate-item-variants', itemId],
     {
       revalidate: 1800,
@@ -755,7 +934,7 @@ const _getCachedItemVariants = cache((itemId: string, itemSlug: string) =>
 
 const _getCachedItemBySlug = cache((cleanSlug: string) =>
   withRateDataCache(
-    async (slug: string) => normalizeRateItem(await _getItemBySlug(slug)),
+    async (slug: string) => validateCachedRateItem(await _getItemBySlug(slug)),
     ['rate-item-by-slug', cleanSlug],
     {
       revalidate: 1800,
@@ -793,6 +972,13 @@ async function fetchCategorySlugPairs(
   if (!safeIsArray(data)) {
     throw new RateDataUnavailableError('categories', {
       message: 'Malformed categories response data',
+    });
+  }
+  try {
+    Reflect.ownKeys(data);
+  } catch {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Unreadable categories response data',
     });
   }
   const pairs: Array<[string, string]> = [];
@@ -843,6 +1029,13 @@ async function fetchCategorySlugByIdUncached(
   if (!isPlainRecord(data)) {
     throw new RateDataUnavailableError('categories', {
       message: 'Malformed categories lookup response data',
+    });
+  }
+  try {
+    Reflect.ownKeys(data);
+  } catch {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Unreadable categories lookup response data',
     });
   }
   const slug = readNonEmptyString(ownProp(data, 'slug'));
