@@ -341,70 +341,77 @@ async function testProductPointsGuards(): Promise<void> {
     { rows: [], reviewCount: 0 }
   );
 
-  // 2. Sparse [1e7] Proxy responses + numeric/UTF-16 hostile payloads.
-  const sparsePoints = makeHoleWatchedSparseArray<unknown>(10_000_000, [
-    [
-      9_999_999,
-      {
-        id: 'pt-inf',
-        master_id: MASTER_ID,
-        criterion_key: 'battery',
-        kind: 'pro',
-        label: 'Infinity support must be rejected',
-        support: Number.POSITIVE_INFINITY,
-        reviewer_count: -0,
-        has_expert: false,
-        method: 'code',
-        updated_at: '2026-12-01T00:00:00Z',
-      },
-    ],
-    [
-      8_000_000,
-      {
-        id: 'pt-neg',
-        master_id: MASTER_ID,
-        criterion_key: 'camera',
-        kind: 'pro',
-        label: 'Negative support must be rejected',
-        support: -5,
-        reviewer_count: Number.POSITIVE_INFINITY,
-        has_expert: false,
-        method: 'code',
-        updated_at: '2026-12-01T00:00:00Z',
-      },
-    ],
-    [
-      6_000_000,
-      {
-        id: 'pt-emoji',
-        master_id: MASTER_ID,
-        criterion_key: 'battery',
-        kind: 'pro',
-        label: `${'a'.repeat(499)}😀`,
-        support: 1.2,
-        reviewer_count: 2,
-        has_expert: false,
-        method: 'code',
-        updated_at: '2026-12-01T00:00:00Z',
-      },
-    ],
-    [
-      5_000_000,
-      {
-        id: 'pt-lone',
-        master_id: MASTER_ID,
-        criterion_key: 'screen',
-        kind: 'pro',
-        label: 'Man hinh\uD800 sang\uDC00 dep',
-        support: 1.0,
-        reviewer_count: 2,
-        has_expert: false,
-        method: 'code',
-        updated_at: '2026-12-01T00:00:00Z',
-      },
-    ],
-    [3_000_000, makeRevokedObject()],
+  // 2. A sparse [1e7] page fails closed without probing a single hole (#5246).
+  const sparsePage = makeHoleWatchedSparseArray<unknown>(10_000_000, [
+    [9_999_999, { id: 'pt-sparse', master_id: MASTER_ID }],
   ]);
+  const sparsePageBuilder: Record<string, unknown> = {
+    select: () => sparsePageBuilder,
+    eq: () => sparsePageBuilder,
+    in: () => sparsePageBuilder,
+    order: () => sparsePageBuilder,
+    range: async () => ({ data: sparsePage.array, error: null, count: 1 }),
+  };
+  await assert.rejects(
+    () =>
+      getMasterProductPoints(MASTER_ID, 'smartphones', null, {
+        client: { from: () => sparsePageBuilder } as never,
+      }),
+    /Malformed database response data/
+  );
+  assert.deepEqual(sparsePage.probedHoles, []);
+
+  // 3. Numeric/UTF-16 hostile payloads + sparse [1e7] nested Proxy arrays.
+  const points: unknown[] = [
+    {
+      id: 'pt-inf',
+      master_id: MASTER_ID,
+      criterion_key: 'battery',
+      kind: 'pro',
+      label: 'Infinity support must be rejected',
+      support: Number.POSITIVE_INFINITY,
+      reviewer_count: -0,
+      has_expert: false,
+      method: 'code',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'pt-neg',
+      master_id: MASTER_ID,
+      criterion_key: 'camera',
+      kind: 'pro',
+      label: 'Negative support must be rejected',
+      support: -5,
+      reviewer_count: Number.POSITIVE_INFINITY,
+      has_expert: false,
+      method: 'code',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'pt-emoji',
+      master_id: MASTER_ID,
+      criterion_key: 'battery',
+      kind: 'pro',
+      label: `${'a'.repeat(499)}😀`,
+      support: 1.2,
+      reviewer_count: 2,
+      has_expert: false,
+      method: 'code',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'pt-lone',
+      master_id: MASTER_ID,
+      criterion_key: 'screen',
+      kind: 'pro',
+      label: 'Man hinh\uD800 sang\uDC00 dep',
+      support: 1.0,
+      reviewer_count: 2,
+      has_expert: false,
+      method: 'code',
+      updated_at: '2026-12-01T00:00:00Z',
+    },
+  ];
 
   const sparseReviewPoints = makeHoleWatchedSparseArray<unknown>(10_000_000, [
     [
@@ -424,22 +431,18 @@ async function testProductPointsGuards(): Promise<void> {
     [7_000_000, { include_in_rating: true, verdict: 'authentic' }],
   ]);
 
-  const sparseReviews = makeHoleWatchedSparseArray<unknown>(10_000_000, [
-    [
-      9_000_000,
-      {
-        id: 'rev-sparse-1',
-        reviewer_type: 'user',
-        helpfulness_weight: 1.5,
-        created_at: '2026-11-30T00:00:00Z',
-        platform_created_at: '2026-11-30T00:00:00Z',
-        criteria_version: -0,
-        review_points: sparseReviewPoints.array,
-        review_flags: sparseReviewFlags.array,
-      },
-    ],
-    [4_000_000, makeRevokedObject()],
-  ]);
+  const reviews: unknown[] = [
+    {
+      id: 'rev-sparse-1',
+      reviewer_type: 'user',
+      helpfulness_weight: 1.5,
+      created_at: '2026-11-30T00:00:00Z',
+      platform_created_at: '2026-11-30T00:00:00Z',
+      criteria_version: -0,
+      review_points: sparseReviewPoints.array,
+      review_flags: sparseReviewFlags.array,
+    },
+  ];
 
   const stubClient = {
     from(table: string) {
@@ -467,10 +470,10 @@ async function testProductPointsGuards(): Promise<void> {
         },
         async range() {
           if (table === 'product_points') {
-            return { data: sparsePoints.array, error: null, count: 2 };
+            return { data: points, error: null, count: 4 };
           }
           if (table === 'reviews') {
-            return { data: sparseReviews.array, error: null, count: 1 };
+            return { data: reviews, error: null, count: 1 };
           }
           return { data: [], error: null, count: 0 };
         },
@@ -487,8 +490,6 @@ async function testProductPointsGuards(): Promise<void> {
   });
 
   // Sparse [1e7] proxies must never probe holes.
-  assert.deepEqual(sparsePoints.probedHoles, []);
-  assert.deepEqual(sparseReviews.probedHoles, []);
   assert.deepEqual(sparseReviewPoints.probedHoles, []);
   assert.deepEqual(sparseReviewFlags.probedHoles, []);
 

@@ -303,6 +303,55 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   return { ok: false, status: null };
 }
 
+/**
+ * Statuses that say nothing reliable about the query itself: no response (0),
+ * 1xx, 204/205 (a read always has a body), 3xx, 429 and 5xx. An error body sent
+ * with one of them is not trusted as a missing-schema or end-of-range answer
+ * (DOS/Rate#5246).
+ */
+function isNonActionablePostgrestStatus(status: number | null): boolean {
+  return (
+    status !== null &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
+/**
+ * Returns the rows of a page, or `null` when the array is oversized, sparse,
+ * unreadable or holds anything but plain records.
+ */
+function readDenseRecordRows(
+  value: unknown
+): Array<Record<string, unknown>> | null {
+  if (!safeIsArray(value)) return null;
+  try {
+    const length: unknown = value.length;
+    if (
+      typeof length !== 'number' ||
+      !Number.isSafeInteger(length) ||
+      length < 0 ||
+      length > MAX_ARRAY_ELEMENTS
+    ) {
+      return null;
+    }
+    const rows: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, i)) return null;
+      const row: unknown = value[i];
+      if (!isPlainRecord(row)) return null;
+      rows.push(row);
+    }
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
 function readDbResponse(raw: unknown): {
   data: unknown;
   hasData: boolean;
@@ -375,7 +424,7 @@ function readDbResponse(raw: unknown): {
     };
   }
   const status = parsedStatus.status;
-  if (status !== null && status >= 500) {
+  if (isNonActionablePostgrestStatus(status)) {
     return {
       data: null,
       hasData: dataProp.present,
@@ -399,7 +448,7 @@ function readDbResponse(raw: unknown): {
         const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
         if (
           !parsedErrStatus.ok ||
-          (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
+          isNonActionablePostgrestStatus(parsedErrStatus.status)
         ) {
           errIsServerStatus = true;
         }
@@ -415,17 +464,7 @@ function readDbResponse(raw: unknown): {
       count: null,
     };
   }
-  if (status === 204) {
-    return {
-      data: null,
-      hasData: dataProp.present,
-      error: { status: 204, message: 'HTTP 204' },
-      status: 204,
-      hasError: true,
-      isServerStatusFailure: true,
-      count: null,
-    };
-  }
+  // Every other non-2xx status was rejected above, so this leaves 4xx.
   if (status !== null && status >= 400) {
     return {
       data: null,
@@ -487,8 +526,8 @@ function normalizePagedDbResponse<T>(
         : errStatusNum !== null && errStatusNum >= 500
           ? errStatusNum
           : undefined;
-    // Never forward PGRST103 on HTTP 5xx or envelope/server failures, which
-    // would otherwise short-circuit fetchAllRows pagination on from > 0 as a
+    // Never forward PGRST103 on a non-actionable status or envelope failure,
+    // which would otherwise short-circuit fetchAllRows pagination on from > 0 as a
     // clean end-of-range.
     const safeCode =
       effective5xx !== undefined
@@ -507,7 +546,8 @@ function normalizePagedDbResponse<T>(
       count: null,
     };
   }
-  if (!hasData || !safeIsArray(data)) {
+  const rows = hasData ? readDenseRecordRows(data) : null;
+  if (rows === null) {
     return {
       data: null,
       error: { message: 'Malformed database response data' },
@@ -515,7 +555,7 @@ function normalizePagedDbResponse<T>(
     };
   }
   return {
-    data: denseArrayElements(data) as T[],
+    data: rows as T[],
     error: null,
     count,
   };
@@ -1219,6 +1259,11 @@ export async function getMasterProductPoints(
     } else if (isPlainRecord(masterItemRes.data)) {
       parentItemId = sanitizeRelationUuid(
         ownProp(masterItemRes.data, 'item_id')
+      );
+    } else if (masterItemRes.data !== null) {
+      throw new RateDataUnavailableError(
+        `product_points master item lookup for ${cleanId}`,
+        { message: 'Malformed database response data' }
       );
     }
   }
