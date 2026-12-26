@@ -777,7 +777,7 @@ test('ingestExtensionCrowdSignal blocks Object.prototype.rpc and polluted fields
       assert.equal(blockedProtoRpc.accepted, false);
       assert.equal(blockedProtoRpc.jobState, 'queue_error');
 
-      // Empty array RPC data must not fall back to Array.prototype[0].
+      // Empty array RPC data fails closed and must not fall back to Array.prototype[0] (DOS/Rate#5308).
       const emptyArrayRpc = await ingestExtensionCrowdSignal({
         platform: 'shopee',
         externalItemId: '29512841920',
@@ -790,8 +790,8 @@ test('ingestExtensionCrowdSignal blocks Object.prototype.rpc and polluted fields
           rpc: async () => ({ data: [], error: null }),
         },
       });
-      assert.equal(emptyArrayRpc.accepted, true);
-      assert.equal(emptyArrayRpc.jobState, 'enqueued');
+      assert.equal(emptyArrayRpc.accepted, false);
+      assert.equal(emptyArrayRpc.jobState, 'queue_error');
       assert.equal(emptyArrayRpc.jobId, null);
 
       // Throwing getter on input must be safely handled.

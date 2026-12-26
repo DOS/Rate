@@ -22,7 +22,16 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { authorizedJsonHeaders } from '@/lib/auth/access-token';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsArray,
+} from '@/lib/client-guards';
 import {
   formatListingPrice,
   formatNumber,
@@ -848,26 +857,396 @@ export function reconcileActivePanelStateOnInlineEdit(input: {
   };
 }
 
+export const MAX_SHOPPING_INTENT_RESPONSE_BYTES = 512 * 1024;
+const MAX_SHOPPING_INTENT_CONTENT_TYPE_LENGTH = 512;
+const MAX_SHOPPING_INTENT_PAYLOAD_ITEMS = 100;
+const SHOPPING_INTENT_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const SHOPPING_INTENT_CONTENT_LENGTH_RE = /^\d+$/;
+const SHOPPING_INTENT_ABORTED_RACE = Symbol('shopping_intent_aborted_race');
+
+function noopShoppingIntent(): void {}
+
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
 function classifyHttpErrorKind(status: number): IntentErrorKind {
+  if (typeof status !== 'number' || !Number.isInteger(status)) {
+    return 'generic';
+  }
   if (status === 429) return 'rate_limit';
   if (status === 400 || status === 413) return 'invalid';
   return 'generic';
 }
 
-function isAbortLikeError(err: unknown, signal: AbortSignal): boolean {
-  return (
-    signal.aborted ||
-    (err instanceof Error && err.name === 'AbortError') ||
-    (typeof err === 'object' &&
-      err !== null &&
-      (err as { name?: unknown }).name === 'AbortError')
-  );
+function isAbortLikeError(err: unknown, signal?: AbortSignal | null): boolean {
+  if (isSignalAbortedSafe(signal)) return true;
+  if (err === null || typeof err !== 'object') return false;
+  try {
+    return (err as { name?: unknown }).name === 'AbortError';
+  } catch {
+    return false;
+  }
 }
 
-async function fetchShoppingIntentParse(input: {
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function hasUnsafeOwnProtoKey(record: Record<string, unknown>): boolean {
+  try {
+    return (
+      Object.hasOwn(record, '__proto__') ||
+      Object.hasOwn(record, 'constructor') ||
+      Object.hasOwn(record, 'prototype')
+    );
+  } catch {
+    return true;
+  }
+}
+
+function readOwnDataProperty(
+  record: Record<string, unknown>,
+  key: string
+): {
+  readonly present: boolean;
+  readonly valid: boolean;
+  readonly value: unknown;
+} {
+  try {
+    if (!Object.hasOwn(record, key)) {
+      return { present: false, valid: true, value: undefined };
+    }
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (!desc || !('value' in desc)) {
+      return { present: true, valid: false, value: undefined };
+    }
+    return { present: true, valid: true, value: desc.value };
+  } catch {
+    return { present: false, valid: false, value: undefined };
+  }
+}
+
+function readDensePlainRecordArray(
+  raw: unknown,
+  maxLength: number
+): readonly Record<string, unknown>[] | null {
+  if (!safeIsArray(raw)) return null;
+  let len: number;
+  try {
+    len = raw.length;
+  } catch {
+    return null;
+  }
+  if (!Number.isSafeInteger(len) || len < 0 || len > maxLength) {
+    return null;
+  }
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < len; i += 1) {
+    try {
+      if (!Object.hasOwn(raw, i)) return null;
+      const desc = Object.getOwnPropertyDescriptor(raw, i);
+      if (!desc || !('value' in desc)) return null;
+      if (!isPlainRecord(desc.value) || hasUnsafeOwnProtoKey(desc.value)) {
+        return null;
+      }
+      out.push(desc.value);
+    } catch {
+      return null;
+    }
+  }
+  return out;
+}
+
+async function racePromiseWithAbortSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | null | undefined
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  promise.then(noopShoppingIntent, noopShoppingIntent);
+  if (isSignalAbortedSafe(signal)) {
+    const raced = await Promise.race([
+      promise,
+      Promise.resolve(SHOPPING_INTENT_ABORTED_RACE),
+    ]);
+    if (raced === SHOPPING_INTENT_ABORTED_RACE) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof SHOPPING_INTENT_ABORTED_RACE>(
+    (resolve) => {
+      onAbort = () => resolve(SHOPPING_INTENT_ABORTED_RACE);
+      try {
+        signal.addEventListener('abort', onAbort, { once: true });
+      } catch {
+        resolve(SHOPPING_INTENT_ABORTED_RACE);
+      }
+    }
+  );
+  try {
+    const raced = await Promise.race([promise, abortPromise]);
+    if (raced === SHOPPING_INTENT_ABORTED_RACE) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore listener teardown failures on custom signals.
+      }
+    }
+  }
+}
+
+function inspectShoppingIntentHttpResponse(res: unknown): {
+  readonly status: number;
+  readonly isSuccess: boolean;
+} {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return { status: 0, isSuccess: false };
+  }
+  let resType: unknown;
+  let resOk: unknown;
+  let resStatus: unknown;
+  try {
+    resType = (res as { type?: unknown }).type;
+    resOk = (res as { ok?: unknown }).ok;
+    resStatus = (res as { status?: unknown }).status;
+  } catch {
+    return { status: 0, isSuccess: false };
+  }
+  if (resType !== undefined) {
+    if (typeof resType !== 'string') {
+      return { status: 0, isSuccess: false };
+    }
+    const normalizedType = resType.trim().toLowerCase();
+    if (
+      normalizedType !== 'basic' &&
+      normalizedType !== 'cors' &&
+      normalizedType !== 'default'
+    ) {
+      return { status: 0, isSuccess: false };
+    }
+  }
+  if (
+    typeof resOk !== 'boolean' ||
+    typeof resStatus !== 'number' ||
+    !Number.isInteger(resStatus) ||
+    resStatus < 100 ||
+    resStatus > 599
+  ) {
+    return { status: 0, isSuccess: false };
+  }
+  const isSuccess =
+    resOk &&
+    resStatus >= 200 &&
+    resStatus < 300 &&
+    resStatus !== 204 &&
+    resStatus !== 205;
+  return { status: resStatus, isSuccess };
+}
+
+function readShoppingIntentHeaderSafe(
+  res: unknown,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    const headers = (res as { headers?: unknown }).headers;
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { ok: false };
+    }
+    const raw = (headers as { get: (headerName: string) => unknown }).get(name);
+    if (raw === null || raw === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof raw === 'string' ? { ok: true, value: raw } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isShoppingIntentJsonContentType(res: unknown): boolean {
+  const header = readShoppingIntentHeaderSafe(res, 'content-type');
+  if (!header.ok || header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_SHOPPING_INTENT_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return SHOPPING_INTENT_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function isShoppingIntentBoundedContentLength(
+  res: unknown,
+  maxBytes: number
+): boolean {
+  const header = readShoppingIntentHeaderSafe(res, 'content-length');
+  if (!header.ok) return false;
+  if (header.value === null) return true;
+  const trimmed = header.value.trim();
+  if (trimmed === '') return true;
+  if (!SHOPPING_INTENT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+async function readShoppingIntentBoundedJson(
+  res: Response,
+  maxBytes: number,
+  signal: AbortSignal
+): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: true };
+  }
+
+  let capturedBody: ReadableStream<Uint8Array> | null | undefined;
+  let hasReadableBody = false;
+  try {
+    capturedBody = (res as { body?: ReadableStream<Uint8Array> | null }).body;
+    hasReadableBody =
+      capturedBody != null && typeof capturedBody.getReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: isSignalAbortedSafe(signal) };
+  }
+
+  if (hasReadableBody && capturedBody != null) {
+    const bounded = await readBoundedJsonResponse(
+      { body: capturedBody } as unknown as Response,
+      maxBytes,
+      signal
+    );
+    if (!bounded.ok) {
+      cancelUnreadResponseBody({ body: capturedBody });
+      return {
+        ok: false,
+        aborted: bounded.aborted || isSignalAbortedSafe(signal),
+      };
+    }
+    return { ok: true, value: bounded.value };
+  }
+
+  let textFn: (() => Promise<string>) | null = null;
+  let jsonFn: (() => Promise<unknown>) | null = null;
+  try {
+    const candidateText = (res as { text?: unknown }).text;
+    const candidateJson = (res as { json?: unknown }).json;
+    textFn =
+      typeof candidateText === 'function'
+        ? (candidateText as () => Promise<string>)
+        : null;
+    jsonFn =
+      typeof candidateJson === 'function'
+        ? (candidateJson as () => Promise<unknown>)
+        : null;
+  } catch {
+    cancelUnreadResponseBody({ body: capturedBody });
+    return { ok: false, aborted: isSignalAbortedSafe(signal) };
+  }
+
+  if (textFn) {
+    try {
+      const textPromise = Promise.resolve().then(() => textFn.call(res));
+      const racedText = await racePromiseWithAbortSignal(textPromise, signal);
+      if (racedText.aborted || isSignalAbortedSafe(signal)) {
+        cancelUnreadResponseBody({ body: capturedBody });
+        return { ok: false, aborted: true };
+      }
+      const rawText = racedText.value;
+      if (
+        typeof rawText !== 'string' ||
+        rawText.trim().length === 0 ||
+        rawText.length > maxBytes ||
+        utf8ByteLength(rawText) > maxBytes
+      ) {
+        cancelUnreadResponseBody({ body: capturedBody });
+        return { ok: false, aborted: false };
+      }
+      return { ok: true, value: JSON.parse(rawText) as unknown };
+    } catch (err) {
+      cancelUnreadResponseBody({ body: capturedBody });
+      return { ok: false, aborted: isAbortLikeError(err, signal) };
+    }
+  }
+
+  if (jsonFn) {
+    try {
+      const jsonPromise = Promise.resolve().then(() => jsonFn.call(res));
+      const racedJson = await racePromiseWithAbortSignal(jsonPromise, signal);
+      if (racedJson.aborted || isSignalAbortedSafe(signal)) {
+        cancelUnreadResponseBody({ body: capturedBody });
+        return { ok: false, aborted: true };
+      }
+      return { ok: true, value: racedJson.value };
+    } catch (err) {
+      cancelUnreadResponseBody({ body: capturedBody });
+      return { ok: false, aborted: isAbortLikeError(err, signal) };
+    }
+  }
+
+  cancelUnreadResponseBody({ body: capturedBody });
+  return { ok: false, aborted: false };
+}
+
+function extractShoppingIntentEnvelopeData(
+  raw: unknown
+): Record<string, unknown> | null {
+  if (!isPlainRecord(raw) || hasUnsafeOwnProtoKey(raw)) {
+    return null;
+  }
+  const okProp = readOwnDataProperty(raw, 'ok');
+  const dataProp = readOwnDataProperty(raw, 'data');
+  if (
+    !okProp.present ||
+    !okProp.valid ||
+    okProp.value !== true ||
+    !dataProp.present ||
+    !dataProp.valid ||
+    !isPlainRecord(dataProp.value) ||
+    hasUnsafeOwnProtoKey(dataProp.value)
+  ) {
+    return null;
+  }
+  return dataProp.value;
+}
+
+export async function fetchShoppingIntentParse(input: {
   readonly query: string;
   readonly locale: 'vi' | 'en';
   readonly signal: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
 }): Promise<
   | { readonly ok: true; readonly data: ShoppingIntentParsePayload }
   | {
@@ -876,40 +1255,110 @@ async function fetchShoppingIntentParse(input: {
       readonly errorKind: IntentErrorKind;
     }
 > {
+  if (isSignalAbortedSafe(input.signal)) {
+    return { ok: false, aborted: true, errorKind: 'none' };
+  }
+  const doFetch = input.fetchImpl ?? fetch;
   try {
-    const parseRes = await fetch('/api/v1/rate/watchlist/intent-parse', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: input.query,
-        locale: input.locale,
-      }),
-      redirect: 'error',
-      signal: input.signal,
-    });
+    const fetchPromise = Promise.resolve(
+      doFetch('/api/v1/rate/watchlist/intent-parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: input.query,
+          locale: input.locale,
+        }),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: input.signal,
+      })
+    );
+    const racedFetch = await racePromiseWithAbortSignal(
+      fetchPromise,
+      input.signal
+    );
+    if (racedFetch.aborted) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noopShoppingIntent);
+      return { ok: false, aborted: true, errorKind: 'none' };
+    }
 
-    if (input.signal.aborted) {
+    const parseRes = racedFetch.value;
+    if (isSignalAbortedSafe(input.signal)) {
       cancelUnreadResponseBody(parseRes);
       return { ok: false, aborted: true, errorKind: 'none' };
     }
 
-    const contentType = parseRes.headers.get('content-type') ?? '';
-    if (!contentType.toLowerCase().includes('application/json')) {
+    const responseMeta = inspectShoppingIntentHttpResponse(parseRes);
+    if (!responseMeta.isSuccess) {
       cancelUnreadResponseBody(parseRes);
-      return { ok: false, errorKind: classifyHttpErrorKind(parseRes.status) };
+      return {
+        ok: false,
+        errorKind: classifyHttpErrorKind(responseMeta.status),
+      };
     }
 
-    const parsedJson = (await parseRes.json()) as {
-      readonly ok?: boolean;
-      readonly data?: ShoppingIntentParsePayload;
-    };
-    if (input.signal.aborted) {
+    if (
+      !isShoppingIntentJsonContentType(parseRes) ||
+      !isShoppingIntentBoundedContentLength(
+        parseRes,
+        MAX_SHOPPING_INTENT_RESPONSE_BYTES
+      )
+    ) {
+      cancelUnreadResponseBody(parseRes);
+      return { ok: false, errorKind: 'generic' };
+    }
+
+    const bodyRead = await readShoppingIntentBoundedJson(
+      parseRes,
+      MAX_SHOPPING_INTENT_RESPONSE_BYTES,
+      input.signal
+    );
+    if (!bodyRead.ok) {
+      if (bodyRead.aborted || isSignalAbortedSafe(input.signal)) {
+        return { ok: false, aborted: true, errorKind: 'none' };
+      }
+      return { ok: false, errorKind: 'generic' };
+    }
+    if (isSignalAbortedSafe(input.signal)) {
       return { ok: false, aborted: true, errorKind: 'none' };
     }
-    if (!parseRes.ok || parsedJson?.ok !== true || !parsedJson.data) {
-      return { ok: false, errorKind: classifyHttpErrorKind(parseRes.status) };
+
+    const data = extractShoppingIntentEnvelopeData(bodyRead.value);
+    if (!data) {
+      return { ok: false, errorKind: 'generic' };
     }
-    return { ok: true, data: parsedJson.data };
+    const criteriaProp = readOwnDataProperty(data, 'criteria');
+    if (
+      !criteriaProp.present ||
+      !criteriaProp.valid ||
+      !isPlainRecord(criteriaProp.value) ||
+      hasUnsafeOwnProtoKey(criteriaProp.value)
+    ) {
+      return { ok: false, errorKind: 'generic' };
+    }
+    const brandsProp = readOwnDataProperty(criteriaProp.value, 'brands');
+    const keywordsProp = readOwnDataProperty(criteriaProp.value, 'keywords');
+    const summaryChipsProp = readOwnDataProperty(data, 'summaryChips');
+    if (
+      !brandsProp.present ||
+      !brandsProp.valid ||
+      !safeIsArray(brandsProp.value) ||
+      !keywordsProp.present ||
+      !keywordsProp.valid ||
+      !safeIsArray(keywordsProp.value) ||
+      !summaryChipsProp.present ||
+      !summaryChipsProp.valid ||
+      !readDensePlainRecordArray(
+        summaryChipsProp.value,
+        MAX_SHOPPING_INTENT_PAYLOAD_ITEMS
+      )
+    ) {
+      return { ok: false, errorKind: 'generic' };
+    }
+
+    return { ok: true, data: data as unknown as ShoppingIntentParsePayload };
   } catch (err) {
     if (isAbortLikeError(err, input.signal)) {
       return { ok: false, aborted: true, errorKind: 'none' };
@@ -918,10 +1367,11 @@ async function fetchShoppingIntentParse(input: {
   }
 }
 
-async function fetchShoppingIntentMatch(input: {
+export async function fetchShoppingIntentMatch(input: {
   readonly criteria: ShoppingIntentCriteria;
   readonly locale: 'vi' | 'en';
   readonly signal: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
 }): Promise<
   | { readonly ok: true; readonly data: ShoppingIntentMatchPayload }
   | {
@@ -930,41 +1380,110 @@ async function fetchShoppingIntentMatch(input: {
       readonly errorKind: IntentErrorKind;
     }
 > {
+  if (isSignalAbortedSafe(input.signal)) {
+    return { ok: false, aborted: true, errorKind: 'none' };
+  }
+  const doFetch = input.fetchImpl ?? fetch;
   try {
-    const response = await fetch('/api/v1/rate/watchlist/intent-match', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        criteria: input.criteria,
-        locale: input.locale,
-        limit: MATCH_RESULT_LIMIT,
-      }),
-      redirect: 'error',
-      signal: input.signal,
-    });
+    const fetchPromise = Promise.resolve(
+      doFetch('/api/v1/rate/watchlist/intent-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          criteria: input.criteria,
+          locale: input.locale,
+          limit: MATCH_RESULT_LIMIT,
+        }),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: input.signal,
+      })
+    );
+    const racedFetch = await racePromiseWithAbortSignal(
+      fetchPromise,
+      input.signal
+    );
+    if (racedFetch.aborted) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noopShoppingIntent);
+      return { ok: false, aborted: true, errorKind: 'none' };
+    }
 
-    if (input.signal.aborted) {
+    const response = racedFetch.value;
+    if (isSignalAbortedSafe(input.signal)) {
       cancelUnreadResponseBody(response);
       return { ok: false, aborted: true, errorKind: 'none' };
     }
 
-    const contentType = response.headers.get('content-type') ?? '';
-    if (!contentType.toLowerCase().includes('application/json')) {
+    const responseMeta = inspectShoppingIntentHttpResponse(response);
+    if (!responseMeta.isSuccess) {
       cancelUnreadResponseBody(response);
-      return { ok: false, errorKind: classifyHttpErrorKind(response.status) };
+      return {
+        ok: false,
+        errorKind: classifyHttpErrorKind(responseMeta.status),
+      };
     }
 
-    const json = (await response.json()) as {
-      readonly ok?: boolean;
-      readonly data?: ShoppingIntentMatchPayload;
-    };
-    if (input.signal.aborted) {
+    if (
+      !isShoppingIntentJsonContentType(response) ||
+      !isShoppingIntentBoundedContentLength(
+        response,
+        MAX_SHOPPING_INTENT_RESPONSE_BYTES
+      )
+    ) {
+      cancelUnreadResponseBody(response);
+      return { ok: false, errorKind: 'generic' };
+    }
+
+    const bodyRead = await readShoppingIntentBoundedJson(
+      response,
+      MAX_SHOPPING_INTENT_RESPONSE_BYTES,
+      input.signal
+    );
+    if (!bodyRead.ok) {
+      if (bodyRead.aborted || isSignalAbortedSafe(input.signal)) {
+        return { ok: false, aborted: true, errorKind: 'none' };
+      }
+      return { ok: false, errorKind: 'generic' };
+    }
+    if (isSignalAbortedSafe(input.signal)) {
       return { ok: false, aborted: true, errorKind: 'none' };
     }
-    if (!response.ok || json?.ok !== true || !json.data) {
-      return { ok: false, errorKind: classifyHttpErrorKind(response.status) };
+
+    const data = extractShoppingIntentEnvelopeData(bodyRead.value);
+    if (!data) {
+      return { ok: false, errorKind: 'generic' };
     }
-    return { ok: true, data: json.data };
+    const matchesProp = readOwnDataProperty(data, 'matches');
+    if (
+      !matchesProp.present ||
+      !matchesProp.valid ||
+      !readDensePlainRecordArray(
+        matchesProp.value,
+        MAX_SHOPPING_INTENT_PAYLOAD_ITEMS
+      )
+    ) {
+      return { ok: false, errorKind: 'generic' };
+    }
+    const criteriaProp = readOwnDataProperty(data, 'criteria');
+    const summaryChipsProp = readOwnDataProperty(data, 'summaryChips');
+    if (
+      !criteriaProp.present ||
+      !criteriaProp.valid ||
+      !isPlainRecord(criteriaProp.value) ||
+      hasUnsafeOwnProtoKey(criteriaProp.value) ||
+      !summaryChipsProp.present ||
+      !summaryChipsProp.valid ||
+      !readDensePlainRecordArray(
+        summaryChipsProp.value,
+        MAX_SHOPPING_INTENT_PAYLOAD_ITEMS
+      )
+    ) {
+      return { ok: false, errorKind: 'generic' };
+    }
+
+    return { ok: true, data: data as unknown as ShoppingIntentMatchPayload };
   } catch (err) {
     if (isAbortLikeError(err, input.signal)) {
       return { ok: false, aborted: true, errorKind: 'none' };
@@ -1013,24 +1532,51 @@ export async function executeShoppingIntentBatchCheck(input: {
   if (batch.length === 0) {
     return { ok: false, errorKind: 'none', skippedPausedCount };
   }
+  if (isSignalAbortedSafe(input.signal)) {
+    return {
+      ok: false,
+      aborted: true,
+      errorKind: 'none',
+      skippedPausedCount,
+    };
+  }
   const doFetch = input.fetchImpl ?? fetch;
   try {
-    const response = await doFetch('/api/v1/rate/watchlist/intent-check', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        intents: batch.map((item) => ({
-          id: item.id,
-          criteria: item.criteria,
-        })),
-        locale: input.locale,
-        limit: MATCH_RESULT_LIMIT,
-      }),
-      redirect: 'error',
-      signal: input.signal,
-    });
+    const fetchPromise = Promise.resolve(
+      doFetch('/api/v1/rate/watchlist/intent-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          intents: batch.map((item) => ({
+            id: item.id,
+            criteria: item.criteria,
+          })),
+          locale: input.locale,
+          limit: MATCH_RESULT_LIMIT,
+        }),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: input.signal,
+      })
+    );
+    const racedFetch = await racePromiseWithAbortSignal(
+      fetchPromise,
+      input.signal
+    );
+    if (racedFetch.aborted) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noopShoppingIntent);
+      return {
+        ok: false,
+        aborted: true,
+        errorKind: 'none',
+        skippedPausedCount,
+      };
+    }
 
-    if (input.signal.aborted) {
+    const response = racedFetch.value;
+    if (isSignalAbortedSafe(input.signal)) {
       cancelUnreadResponseBody(response);
       return {
         ok: false,
@@ -1040,27 +1586,41 @@ export async function executeShoppingIntentBatchCheck(input: {
       };
     }
 
-    const statusErrorKind: IntentErrorKind =
-      response.status === 429
-        ? 'rate_limit'
-        : response.status === 400 || response.status === 413
-          ? 'invalid'
-          : 'generic';
+    const responseMeta = inspectShoppingIntentHttpResponse(response);
+    const statusErrorKind = classifyHttpErrorKind(responseMeta.status);
+    if (!responseMeta.isSuccess) {
+      cancelUnreadResponseBody(response);
+      return { ok: false, errorKind: statusErrorKind, skippedPausedCount };
+    }
 
-    const contentType = response.headers.get('content-type') ?? '';
     if (
-      !response.ok ||
-      !contentType.toLowerCase().includes('application/json')
+      !isShoppingIntentJsonContentType(response) ||
+      !isShoppingIntentBoundedContentLength(
+        response,
+        MAX_SHOPPING_INTENT_RESPONSE_BYTES
+      )
     ) {
       cancelUnreadResponseBody(response);
-      return { ok: false, errorKind: statusErrorKind, skippedPausedCount };
+      return { ok: false, errorKind: 'generic', skippedPausedCount };
     }
 
-    const json = (await response.json()) as {
-      readonly ok?: boolean;
-      readonly data?: ShoppingIntentCheckPayload;
-    };
-    if (input.signal.aborted) {
+    const bodyRead = await readShoppingIntentBoundedJson(
+      response,
+      MAX_SHOPPING_INTENT_RESPONSE_BYTES,
+      input.signal
+    );
+    if (!bodyRead.ok) {
+      if (bodyRead.aborted || isSignalAbortedSafe(input.signal)) {
+        return {
+          ok: false,
+          aborted: true,
+          errorKind: 'none',
+          skippedPausedCount,
+        };
+      }
+      return { ok: false, errorKind: 'generic', skippedPausedCount };
+    }
+    if (isSignalAbortedSafe(input.signal)) {
       return {
         ok: false,
         aborted: true,
@@ -1068,8 +1628,32 @@ export async function executeShoppingIntentBatchCheck(input: {
         skippedPausedCount,
       };
     }
-    if (json?.ok !== true || !json.data || !Array.isArray(json.data.results)) {
-      return { ok: false, errorKind: statusErrorKind, skippedPausedCount };
+
+    const data = extractShoppingIntentEnvelopeData(bodyRead.value);
+    if (!data) {
+      return { ok: false, errorKind: 'generic', skippedPausedCount };
+    }
+    const resultsProp = readOwnDataProperty(data, 'results');
+    if (
+      !resultsProp.present ||
+      !resultsProp.valid ||
+      !safeIsArray(resultsProp.value)
+    ) {
+      return { ok: false, errorKind: 'generic', skippedPausedCount };
+    }
+
+    let resultsLen: number;
+    try {
+      resultsLen = resultsProp.value.length;
+    } catch {
+      return { ok: false, errorKind: 'generic', skippedPausedCount };
+    }
+    if (
+      !Number.isSafeInteger(resultsLen) ||
+      resultsLen < 0 ||
+      resultsLen > MAX_SHOPPING_INTENT_PAYLOAD_ITEMS
+    ) {
+      return { ok: false, errorKind: 'generic', skippedPausedCount };
     }
 
     const savedById = new Map<string, SavedShoppingIntent>();
@@ -1091,36 +1675,74 @@ export async function executeShoppingIntentBatchCheck(input: {
       readonly expectedCriteriaSignature: string;
     }> = [];
 
+    const checkedAtProp = readOwnDataProperty(data, 'checkedAt');
     const checkedAt =
-      typeof json.data.checkedAt === 'string' && json.data.checkedAt.trim()
-        ? json.data.checkedAt
+      checkedAtProp.present &&
+      checkedAtProp.valid &&
+      typeof checkedAtProp.value === 'string' &&
+      checkedAtProp.value.trim()
+        ? checkedAtProp.value
         : new Date().toISOString();
 
-    for (let i = 0; i < json.data.results.length; i += 1) {
-      const resItem = json.data.results[i];
+    for (let i = 0; i < resultsLen; i += 1) {
+      let rawItem: unknown;
+      try {
+        if (!Object.hasOwn(resultsProp.value, i)) continue;
+        const desc = Object.getOwnPropertyDescriptor(resultsProp.value, i);
+        if (!desc || !('value' in desc)) continue;
+        rawItem = desc.value;
+      } catch {
+        continue;
+      }
+      if (!isPlainRecord(rawItem) || hasUnsafeOwnProtoKey(rawItem)) {
+        continue;
+      }
+      const idProp = readOwnDataProperty(rawItem, 'id');
+      const matchesProp = readOwnDataProperty(rawItem, 'matches');
+      const criteriaProp = readOwnDataProperty(rawItem, 'criteria');
+      const summaryChipsProp = readOwnDataProperty(rawItem, 'summaryChips');
       if (
-        !resItem ||
-        typeof resItem.id !== 'string' ||
-        !isSafeRecordKey(resItem.id) ||
-        !Array.isArray(resItem.matches)
+        !idProp.present ||
+        !idProp.valid ||
+        typeof idProp.value !== 'string' ||
+        !isSafeRecordKey(idProp.value) ||
+        !matchesProp.present ||
+        !matchesProp.valid ||
+        !readDensePlainRecordArray(
+          matchesProp.value,
+          MAX_SHOPPING_INTENT_PAYLOAD_ITEMS
+        ) ||
+        !criteriaProp.present ||
+        !criteriaProp.valid ||
+        !isPlainRecord(criteriaProp.value) ||
+        hasUnsafeOwnProtoKey(criteriaProp.value) ||
+        !summaryChipsProp.present ||
+        !summaryChipsProp.valid ||
+        !readDensePlainRecordArray(
+          summaryChipsProp.value,
+          MAX_SHOPPING_INTENT_PAYLOAD_ITEMS
+        )
       ) {
         continue;
       }
-      const saved = savedById.get(resItem.id);
-      const expectedSig = expectedSigById.get(resItem.id);
+      const resItemId = idProp.value;
+      const resMatches = matchesProp.value as ShoppingIntentMatchItem[];
+      const resItem = rawItem as unknown as ShoppingIntentCheckResultItem;
+      const saved = savedById.get(resItemId);
+      const expectedSig = expectedSigById.get(resItemId);
       if (!saved || !expectedSig) continue;
       const deltaResult = computeShoppingIntentDeltas({
         previousSnapshot: extractShoppingIntentSnapshot(saved),
-        matches: resItem.matches,
+        matches: resMatches,
         checkedAt,
       });
       const diff = buildDiffSummaryFromDeltas(deltaResult);
-      setOwnRecordProp(diffsById, resItem.id, diff);
-      setOwnRecordProp(resultsById, resItem.id, resItem);
+      setOwnRecordProp(diffsById, resItemId, diff);
+      setOwnRecordProp(resultsById, resItemId, resItem);
       snapshotUpdates.push({
-        id: resItem.id,
+        id: resItemId,
         checkedAt,
-        matches: resItem.matches,
+        matches: resMatches,
         expectedCriteriaSignature: expectedSig,
       });
     }
@@ -1177,7 +1799,7 @@ export async function executeShoppingIntentBatchCheck(input: {
 
     return {
       ok: true,
-      payload: json.data,
+      payload: data as unknown as ShoppingIntentCheckPayload,
       diffsById: filteredDiffsById,
       resultsById: filteredResultsById,
       updatedSavedIntents,
@@ -1728,7 +2350,7 @@ export async function promoteShoppingIntentMatchToWatchlist(input: {
 
   input.onLocalPersisted?.(watchedSlugs);
 
-  if (input.signal?.aborted) {
+  if (isSignalAbortedSafe(input.signal)) {
     return {
       promoted: true,
       alreadyWatched: false,
@@ -1742,20 +2364,37 @@ export async function promoteShoppingIntentMatchToWatchlist(input: {
   const doFetch = input.fetchImpl ?? fetch;
   try {
     const headers = await resolveAuthHeaders();
-    if (headers && !input.signal?.aborted) {
-      const res = await doFetch('/api/v1/rate/watchlist', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          slug: match.slug,
-          targetPrice,
-          locale: input.locale,
-        }),
-        redirect: 'error',
-        signal: input.signal,
-      });
-      syncedCloud = res.ok;
-      cancelUnreadResponseBody(res);
+    if (headers && !isSignalAbortedSafe(input.signal)) {
+      const fetchPromise = Promise.resolve(
+        doFetch('/api/v1/rate/watchlist', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            slug: match.slug,
+            targetPrice,
+            locale: input.locale,
+          }),
+          cache: 'no-store',
+          redirect: 'error',
+          signal: input.signal,
+        })
+      );
+      const racedFetch = await racePromiseWithAbortSignal(
+        fetchPromise,
+        input.signal
+      );
+      if (racedFetch.aborted) {
+        fetchPromise.then((lateRes) => {
+          cancelUnreadResponseBody(lateRes);
+        }, noopShoppingIntent);
+      } else {
+        const res = racedFetch.value;
+        if (!isSignalAbortedSafe(input.signal)) {
+          const responseMeta = inspectShoppingIntentHttpResponse(res);
+          syncedCloud = responseMeta.isSuccess;
+        }
+        cancelUnreadResponseBody(res);
+      }
     }
   } catch {
     // Local watchlist entry is already persisted; ignore optional cloud sync failure.
