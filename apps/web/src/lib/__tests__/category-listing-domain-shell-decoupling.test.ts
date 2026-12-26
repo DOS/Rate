@@ -266,12 +266,19 @@ describe('DOS/Rate#4922: Full-app 108/108 route decoupling from rate-domain-shel
   });
 
   it('keeps category-entity-slugs.ts, master-category-slug.ts, ProductCard.tsx, and catalog-grid-item.ts strictly decoupled with full re-export compatibility', () => {
-    // 1. category-entity-slugs.ts is a zero-runtime-import leaf module.
+    // 1. category-entity-slugs.ts depends ONLY on the zero-runtime-import
+    // place-category-slugs leaf (for isNonRetailCategoryOrEntity, DOS/Rate#4997).
     const entitySlugsInfo = parseModuleEdges('lib/category-entity-slugs.ts');
-    assert.deepEqual(entitySlugsInfo.staticSpecifiers, []);
+    assert.deepEqual(entitySlugsInfo.staticSpecifiers, [
+      './place-category-slugs',
+    ]);
     assert.deepEqual(entitySlugsInfo.dynamicSpecifiers, []);
 
     // Strict backwards-compatible re-export identity on rate-domain-shell.ts.
+    assert.equal(
+      rateDomainShell.isNonRetailCategoryOrEntity,
+      categoryEntitySlugs.isNonRetailCategoryOrEntity
+    );
     assert.equal(
       rateDomainShell.MAX_VALID_VND_PRICE,
       categoryEntitySlugs.MAX_VALID_VND_PRICE

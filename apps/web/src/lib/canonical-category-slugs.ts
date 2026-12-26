@@ -92,12 +92,52 @@ export const ALL_CANONICAL_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'schools',
 ] as const;
 
+export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  'smartphones',
+  'tablets',
+  'laptops',
+  'smartwatches',
+  'earbuds',
+] as const;
+
 const CANONICAL_CATEGORY_SLUG_SET = new Set<string>(
   ALL_CANONICAL_CATEGORY_SLUGS
 );
+const CORE_TECH_CATEGORY_SLUG_SET = new Set<string>(CORE_TECH_CATEGORY_SLUGS);
 
 export function isCanonicalCategorySlug(
   value: unknown
 ): value is CanonicalCategorySlug {
   return typeof value === 'string' && CANONICAL_CATEGORY_SLUG_SET.has(value);
+}
+
+export function isCoreTechCategorySlug(value: unknown): boolean {
+  return typeof value === 'string' && CORE_TECH_CATEGORY_SLUG_SET.has(value);
+}
+
+/**
+ * Keep the 5 core tech categories, any populated category, or the explicitly
+ * opened category visible while hiding unseeded Wave E1/E2 tabs/cards.
+ */
+export function isCategoryVisibleInDirectory(
+  slug: string,
+  productCount: number,
+  activeSlug?: string | null
+): boolean {
+  if (
+    typeof productCount === 'number' &&
+    Number.isFinite(productCount) &&
+    productCount > 0
+  ) {
+    return true;
+  }
+  if (
+    typeof slug === 'string' &&
+    typeof activeSlug === 'string' &&
+    activeSlug.length > 0 &&
+    slug === activeSlug
+  ) {
+    return true;
+  }
+  return isCoreTechCategorySlug(slug);
 }

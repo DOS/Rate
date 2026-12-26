@@ -53,10 +53,19 @@ const TARGET_FILES = [
   },
   {
     rel: 'components/item/ReverseRelatedItemsSection.tsx',
-    expectedShellSymbols: [
-      'isCanonicalCategorySlug',
-      'normalizeCompareFiveStarRating',
-      'resolveCompareExpertRating10',
+    expectedShellSymbols: [] as readonly string[],
+    expectedLeafImports: [
+      {
+        specifier: '@/lib/canonical-category-slugs',
+        symbols: ['isCanonicalCategorySlug'],
+      },
+      {
+        specifier: '@/lib/rating-score-resolvers',
+        symbols: [
+          'normalizeCompareFiveStarRating',
+          'resolveCompareExpertRating10',
+        ],
+      },
     ],
     expectedRadarClientSymbols: [],
   },

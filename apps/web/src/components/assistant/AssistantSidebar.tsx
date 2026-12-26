@@ -59,8 +59,8 @@ import { usePathname } from '@/lib/navigation';
 import {
   MAX_VALID_VND_PRICE,
   isNonRetailCategoryOrEntity,
-  resolveListingPriceCurrency,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/category-entity-slugs';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
 import { hasActiveShoppingIntentCriteria } from '@/components/watchlist/shopping-intent-store';
 import type {
   ShoppingIntentCriteria,
