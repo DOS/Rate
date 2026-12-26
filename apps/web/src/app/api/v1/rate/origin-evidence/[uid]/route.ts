@@ -8,7 +8,15 @@ import {
   parseOriginEvidenceUidParam,
   type DosChainId,
 } from '@/lib/product-origin-attestation';
-import { isPlainRecord, safeIsArray, safeIsError } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  isPlainRecord,
+  safeIsArray,
+  safeIsError,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
 import { isOriginSchemaMissingError } from '@/lib/product-origin-profile';
 import { getRateClient } from '@/lib/rate-api';
 import {
@@ -21,6 +29,8 @@ import {
   jsonApiError,
   type RateLimitCheckResult,
 } from '@/server/rate/api-handler';
+
+export const runtime = 'nodejs';
 
 const log = createLogger('api.rate.origin-evidence');
 
@@ -40,6 +50,8 @@ const NOT_FOUND_CACHE_CONTROL =
   'public, s-maxage=60, stale-while-revalidate=120';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const MAX_QUERY_PARAMS = 16;
+const MAX_STATUS_STRING_LENGTH = 16;
+const MAX_HEX32_STRING_LENGTH = 80;
 const utf8Encoder = new TextEncoder();
 
 interface OriginEvidenceRouteContext {
@@ -121,49 +133,137 @@ function hashesMatchConstantTime(
   return timingSafeEqual(a, b);
 }
 
-function parseEvidenceQueryHttpStatus(raw: unknown): {
-  readonly ok: boolean;
-  readonly status: number | undefined;
-} {
+type ParsedEvidenceHttpStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false };
+
+function isSafeEvidencePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.hasOwn(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseEvidenceQueryHttpStatus(raw: unknown): ParsedEvidenceHttpStatus {
   if (raw === undefined) {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
-      return { ok: false, status: undefined };
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
+      return { ok: false };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false };
     }
-    return { ok: false, status: undefined };
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
+    }
+    return { ok: false };
   }
-  return { ok: false, status: undefined };
+  return { ok: false };
+}
+
+function isEvidenceErrorlessFailureStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    (status < 200 || status === 204 || status === 205 || status >= 300)
+  );
+}
+
+function formatLoggedStatus(
+  rawStatus: unknown,
+  parsedStatus: ParsedEvidenceHttpStatus
+): number | string {
+  if (parsedStatus.ok && parsedStatus.status !== undefined) {
+    return parsedStatus.status;
+  }
+  if (typeof rawStatus === 'number') {
+    if (Object.is(rawStatus, -0)) return 0;
+    return Number.isFinite(rawStatus) ? rawStatus : String(rawStatus);
+  }
+  if (typeof rawStatus === 'string') {
+    return sanitizeInlineText(rawStatus, 32, true) || 'invalid_string';
+  }
+  return typeof rawStatus;
+}
+
+function normalizeStrictHex32(raw: unknown): string | null {
+  if (
+    typeof raw !== 'string' ||
+    raw.length > MAX_HEX32_STRING_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return null;
+  }
+  return normalizeHex32(raw);
 }
 
 function tryReadEvidenceOwnProp(
   obj: unknown,
   key: string
-): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
-  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (
+    !obj ||
+    typeof obj !== 'object' ||
+    safeIsArray(obj) ||
+    typeof key !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+  ) {
     return { ok: false };
   }
   try {
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
-      value: Object.hasOwn(obj, key)
-        ? (obj as Record<string, unknown>)[key]
-        : undefined,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
     };
   } catch {
     return { ok: false };
   }
+}
+
+function buildIntegrityMismatchResponse(
+  rateLimitCheck: RateLimitCheckResult
+): NextResponse {
+  return NextResponse.json(
+    {
+      ok: false,
+      code: 'EVIDENCE_INTEGRITY_MISMATCH',
+      error: 'Stored attestation evidence failed integrity verification.',
+    },
+    {
+      status: 500,
+      headers: {
+        ...PUBLIC_API_ERROR_HEADERS,
+        ...buildRateLimitHeaders(rateLimitCheck),
+      },
+    }
+  );
 }
 
 function buildNotFoundResponse(rateLimitLimit: number): NextResponse {
@@ -275,27 +375,31 @@ export async function GET(
       .eq('attestation_uid', normalizedUid)
       .maybeSingle();
 
+    if (!isSafeEvidencePlainRecord(rawRes)) {
+      log.error('origin-evidence query returned malformed response envelope', {
+        chainId,
+        attestationUid: normalizedUid,
+      });
+      return jsonApiError(
+        500,
+        'Failed to load attestation evidence',
+        undefined,
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
+      );
+    }
+
     const statusProp = tryReadEvidenceOwnProp(rawRes, 'status');
     const errorProp = tryReadEvidenceOwnProp(rawRes, 'error');
     const dataProp = tryReadEvidenceOwnProp(rawRes, 'data');
-    let hasData = false;
-    let hasError = false;
-    if (statusProp.ok && errorProp.ok && dataProp.ok) {
-      try {
-        hasData = Object.hasOwn(rawRes as object, 'data');
-        hasError = Object.hasOwn(rawRes as object, 'error');
-      } catch {
-        hasData = false;
-        hasError = false;
-      }
-    }
 
     if (
-      !isPlainRecord(rawRes) ||
       !statusProp.ok ||
       !errorProp.ok ||
       !dataProp.ok ||
-      (!hasData && !hasError)
+      (!dataProp.present && !errorProp.present)
     ) {
       log.error('origin-evidence query returned malformed response envelope', {
         chainId,
@@ -312,24 +416,16 @@ export async function GET(
       );
     }
 
-    const error = errorProp.value;
+    const error = errorProp.present ? errorProp.value : undefined;
     const hasExplicitError = error !== null && error !== undefined;
-    const rawStatus = statusProp.value;
+    const rawStatus = statusProp.present ? statusProp.value : undefined;
     const parsedStatus = parseEvidenceQueryHttpStatus(rawStatus);
 
     if (
-      rawStatus === 0 ||
       !parsedStatus.ok ||
       (parsedStatus.status !== undefined && parsedStatus.status >= 500)
     ) {
-      const loggedStatus =
-        rawStatus === 0
-          ? 0
-          : parsedStatus.status !== undefined
-            ? parsedStatus.status
-            : typeof rawStatus === 'number' || typeof rawStatus === 'string'
-              ? rawStatus
-              : typeof rawStatus;
+      const loggedStatus = formatLoggedStatus(rawStatus, parsedStatus);
       log.error(
         'origin-evidence query failed with invalid or HTTP 5xx status',
         {
@@ -373,7 +469,7 @@ export async function GET(
       );
     }
 
-    if (status === 204 || (status !== undefined && status >= 400)) {
+    if (isEvidenceErrorlessFailureStatus(status)) {
       log.error(
         'origin-evidence query returned error-less failure HTTP status',
         {
@@ -393,12 +489,15 @@ export async function GET(
       );
     }
 
-    if (!hasData) {
-      log.error('origin-evidence query envelope missing data property', {
-        chainId,
-        attestationUid: normalizedUid,
-        status,
-      });
+    if (!dataProp.present || dataProp.value === undefined) {
+      log.error(
+        'origin-evidence query envelope missing or undefined data property',
+        {
+          chainId,
+          attestationUid: normalizedUid,
+          status,
+        }
+      );
       return jsonApiError(
         500,
         'Failed to load attestation evidence',
@@ -411,11 +510,11 @@ export async function GET(
     }
 
     const data = dataProp.value;
-    if (data === null || data === undefined) {
+    if (data === null) {
       return buildNotFoundResponse(rateLimitCheck.limit);
     }
 
-    if (!isPlainRecord(data)) {
+    if (!isSafeEvidencePlainRecord(data)) {
       log.error('origin-evidence query returned malformed data payload', {
         chainId,
         attestationUid: normalizedUid,
@@ -432,9 +531,10 @@ export async function GET(
       );
     }
 
+    const uidProp = tryReadEvidenceOwnProp(data, 'attestation_uid');
     const hashProp = tryReadEvidenceOwnProp(data, 'evidence_bundle_hash');
     const bytesProp = tryReadEvidenceOwnProp(data, 'canonical_jcs_bytes');
-    if (!hashProp.ok || !bytesProp.ok) {
+    if (!uidProp.ok || !hashProp.ok || !bytesProp.ok) {
       log.error('origin-evidence row properties unreadable', {
         chainId,
         attestationUid: normalizedUid,
@@ -450,29 +550,37 @@ export async function GET(
       );
     }
 
-    const expectedHash = normalizeHex32(hashProp.value);
-    const rawCanonicalJcs =
-      typeof bytesProp.value === 'string' ? bytesProp.value : '';
-
-    if (!expectedHash || rawCanonicalJcs.length === 0) {
-      log.error('origin-evidence row missing canonical bytes or hash', {
+    const rowUid = uidProp.present ? normalizeStrictHex32(uidProp.value) : null;
+    if (!rowUid || !hashesMatchConstantTime(rowUid, normalizedUid)) {
+      log.error('origin-evidence row attestation_uid missing or mismatched', {
         chainId,
         attestationUid: normalizedUid,
+        rowUid: rowUid ?? 'invalid',
       });
-      return NextResponse.json(
+      return buildIntegrityMismatchResponse(rateLimitCheck);
+    }
+
+    const expectedHash = hashProp.present
+      ? normalizeStrictHex32(hashProp.value)
+      : null;
+    const rawCanonicalJcs =
+      bytesProp.present && typeof bytesProp.value === 'string'
+        ? bytesProp.value
+        : '';
+
+    if (
+      !expectedHash ||
+      rawCanonicalJcs.length === 0 ||
+      HAS_LONE_SURROGATE_RE.test(rawCanonicalJcs)
+    ) {
+      log.error(
+        'origin-evidence row missing canonical bytes, hash, or contains invalid UTF-16 surrogates',
         {
-          ok: false,
-          code: 'EVIDENCE_INTEGRITY_MISMATCH',
-          error: 'Stored attestation evidence failed integrity verification.',
-        },
-        {
-          status: 500,
-          headers: {
-            ...PUBLIC_API_ERROR_HEADERS,
-            ...buildRateLimitHeaders(rateLimitCheck),
-          },
+          chainId,
+          attestationUid: normalizedUid,
         }
       );
+      return buildIntegrityMismatchResponse(rateLimitCheck);
     }
 
     const rawBytes = utf8Encoder.encode(rawCanonicalJcs);
@@ -485,20 +593,7 @@ export async function GET(
         expectedHash,
         actualHash,
       });
-      return NextResponse.json(
-        {
-          ok: false,
-          code: 'EVIDENCE_INTEGRITY_MISMATCH',
-          error: 'Stored attestation evidence failed integrity verification.',
-        },
-        {
-          status: 500,
-          headers: {
-            ...PUBLIC_API_ERROR_HEADERS,
-            ...buildRateLimitHeaders(rateLimitCheck),
-          },
-        }
-      );
+      return buildIntegrityMismatchResponse(rateLimitCheck);
     }
 
     return new NextResponse(rawBytes, {
@@ -519,7 +614,7 @@ export async function GET(
     return jsonApiError(
       500,
       'Failed to load attestation evidence',
-      error instanceof Error ? error : undefined,
+      safeIsError(error) ? error : undefined,
       {
         ...PUBLIC_API_ERROR_HEADERS,
         ...(rateLimitCheck
