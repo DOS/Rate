@@ -126,13 +126,16 @@ async function handleGet(request: NextRequest) {
     limit,
   });
   if (!result.ok) {
-    if (result.status === 503) {
+    if (result.status === 503 && result.code === 'schema_unavailable') {
       return NextResponse.json(
         { ok: true, data: { claims: [] } },
         { status: 200, headers }
       );
     }
-    log.error('failed to query business claims queue', { code: result.code });
+    log.error('failed to query business claims queue', {
+      code: result.code,
+      status: result.status,
+    });
     return NextResponse.json(
       { ok: false, error: result.error, code: result.code },
       { status: result.status, headers }
