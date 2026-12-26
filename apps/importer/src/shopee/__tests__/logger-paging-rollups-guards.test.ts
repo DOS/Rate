@@ -222,13 +222,17 @@ test('paging.ts survives revoked Proxy inputs and sparse [1e7] arrays without pr
     /Missing or malformed SUPABASE_URL/
   );
 
-  // fetchAllPages with revoked Proxy response returns [] cleanly.
-  assert.deepEqual(await fetchAllPages('revoked_page', () => revokedObj as never), []);
-  assert.deepEqual(
-    await fetchAllPages('revoked_data', () =>
-      Promise.resolve({ data: revokedArr as never, error: null })
-    ),
-    []
+  // fetchAllPages with revoked Proxy response or data fails closed with sanitized messages (#5121).
+  await assert.rejects(
+    () => fetchAllPages('revoked_page', () => revokedObj as never),
+    /^Error: revoked_page: PostgREST returned a malformed response envelope$/
+  );
+  await assert.rejects(
+    () =>
+      fetchAllPages('revoked_data', () =>
+        Promise.resolve({ data: revokedArr as never, error: null })
+      ),
+    /^Error: revoked_data: PostgREST returned non-array data \(object\)$/
   );
 
   // fetchAllPages with sparse [1e7] array does not probe holes.

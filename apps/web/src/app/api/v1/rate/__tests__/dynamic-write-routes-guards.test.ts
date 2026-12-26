@@ -1098,7 +1098,7 @@ describe('reviewers/[slug]/claim/route.ts hardening (DOS/Rate#4083)', () => {
       }),
       { params: Promise.resolve({ slug: 'rtings' }) }
     );
-    assert.ok(dbThrowRes.status === 404 || dbThrowRes.status === 500);
+    assert.equal(dbThrowRes.status, 503);
     assertPrivateNoStore(dbThrowRes, 'reviewer claim POST db throw');
     assert.equal(dbThrowRes.headers.get('access-control-allow-origin'), '*');
     assertNoSensitiveLeak(

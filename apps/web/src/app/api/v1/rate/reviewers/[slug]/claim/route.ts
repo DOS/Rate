@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -121,18 +122,48 @@ export async function POST(
       slug,
       body.value
     );
+    if (
+      !result.ok &&
+      (result.code === 'SERVICE_UNAVAILABLE' ||
+        result.code === 'CLAIM_INSERT_FAILED')
+    ) {
+      log.warn('expert claim request failed with server/upstream error', {
+        slug,
+        status: result.status,
+        code: result.code,
+      });
+    }
     return NextResponse.json(result, {
       status: result.status,
       headers: responseHeaders,
     });
   } catch (error) {
+    if (isRateDataUnavailableError(error)) {
+      log.warn('expert claim temporarily unavailable due to upstream outage', {
+        slug: slug || undefined,
+        error: serializeError(error),
+      });
+      return ensurePrivateNoStore(
+        NextResponse.json(
+          {
+            ok: false,
+            code: 'SERVICE_UNAVAILABLE',
+            error:
+              'Expert claim service is temporarily unavailable. Please try again shortly.',
+          },
+          { status: 503, headers: responseHeaders }
+        )
+      );
+    }
     log.error('unexpected error initiating expert claim', {
       slug: slug || undefined,
       error: serializeError(error),
     });
-    return NextResponse.json(
-      { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
-      { status: 500, headers: responseHeaders }
+    return ensurePrivateNoStore(
+      NextResponse.json(
+        { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+        { status: 500, headers: responseHeaders }
+      )
     );
   }
 }

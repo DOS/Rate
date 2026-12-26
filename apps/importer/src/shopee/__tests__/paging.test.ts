@@ -117,14 +117,30 @@ async function run() {
   );
   assert.deepEqual(clampedCalls, [[0, 999]], 'fetchAllPages must clamp pageSize at 1000');
 
-  // Issue #873: non-array data, boolean pageSize/maxPages, C1 control chars, port check & resolveBackfillSupabaseTarget
-  const nonArrayRes = await fetchAllPages(
-    'non-array\u0000label',
-    () => Promise.resolve({ data: { notAnArray: true } as unknown as never[], error: null }),
-    true as unknown as number,
-    true as unknown as number
+  // Issue #873 + #5121: non-array data fails closed with sanitized label, and boolean pageSize/maxPages fall back safely
+  await assert.rejects(
+    fetchAllPages(
+      'non-array\u0000label',
+      () => Promise.resolve({ data: { notAnArray: true } as unknown as never[], error: null }),
+      true as unknown as number,
+      true as unknown as number
+    ),
+    /^Error: non-array label: PostgREST returned non-array data \(object\)$/
   );
-  assert.deepEqual(nonArrayRes, []);
+  const boolBoundsCalls: Array<[number, number]> = [];
+  assert.deepEqual(
+    await fetchAllPages(
+      'bool-bounds',
+      (from, to) => {
+        boolBoundsCalls.push([from, to]);
+        return Promise.resolve({ data: [], error: null });
+      },
+      true as unknown as number,
+      true as unknown as number
+    ),
+    []
+  );
+  assert.deepEqual(boolBoundsCalls, [[0, 999]]);
 
   assert.equal(
     parseShopeeEnqueueUrl('https://shopee.vn:8443/product/88201679/27110898667'),
@@ -163,9 +179,9 @@ async function run() {
     fetchAllPages('bad_builder', null as unknown as never),
     /bad_builder: buildPage must be a function/
   );
-  assert.deepEqual(
-    await fetchAllPages('null_page', () => Promise.resolve(null as unknown as never)),
-    []
+  await assert.rejects(
+    fetchAllPages('null_page', () => Promise.resolve(null as unknown as never)),
+    /^Error: null_page: PostgREST returned a malformed response envelope$/
   );
   await assert.rejects(
     fetchAllPages('ctrl_err', () =>

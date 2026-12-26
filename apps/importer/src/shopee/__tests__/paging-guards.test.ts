@@ -279,18 +279,25 @@ test('fetchAllPages resists Object.prototype and Array.prototype pollution, spar
     }
   );
 
-  // Throwing getters on page response, error.message, and array element do not leak raw getter errors.
+  // Throwing getters on page response fail closed without leaking raw getter errors.
   const throwingRes = withThrowingGetter(
     withThrowingGetter({} as Record<string, unknown>, 'data'),
     'error'
   );
-  assert.deepEqual(
-    await fetchAllPages('throwing_res', () =>
-      Promise.resolve(
-        throwingRes as unknown as { data: unknown[] | null; error: { message: string } | null }
-      )
-    ),
-    []
+  await assert.rejects(
+    () =>
+      fetchAllPages('throwing_res', () =>
+        Promise.resolve(
+          throwingRes as unknown as { data: unknown[] | null; error: { message: string } | null }
+        )
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /^throwing_res: PostgREST response error getter threw$/);
+      assert.ok(!err.message.includes('getter error exploded'));
+      assert.ok(!err.message.includes('getter data exploded'));
+      return true;
+    }
   );
 
   const throwingMsgErr = withThrowingGetter({} as Record<string, unknown>, 'message');
