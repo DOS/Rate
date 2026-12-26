@@ -1970,6 +1970,7 @@ export interface AdminModerationQueueFetchParams<
     readonly lockWithError: (message: string | null) => void;
   };
   readonly fetchImpl?: typeof fetch;
+  readonly suppressErrorNotice?: boolean;
 }
 
 export async function executeAdminModerationQueueFetch<
@@ -1983,6 +1984,7 @@ export async function executeAdminModerationQueueFetch<
   refs,
   callbacks,
   fetchImpl,
+  suppressErrorNotice = false,
 }: AdminModerationQueueFetchParams<T>): Promise<AdminQueueFetchResult> {
   if (!refs.mountedRef.current) return 'stale';
 
@@ -2040,10 +2042,12 @@ export async function executeAdminModerationQueueFetch<
 
     if (outcome.kind === 'queue_error') {
       callbacks.setQueueError(true, outcome.error);
-      callbacks.setStatusNotice({
-        kind: 'error',
-        message: outcome.error,
-      });
+      if (!suppressErrorNotice) {
+        callbacks.setStatusNotice({
+          kind: 'error',
+          message: outcome.error,
+        });
+      }
       return 'queue_error';
     }
 
@@ -2057,10 +2061,12 @@ export async function executeAdminModerationQueueFetch<
       return 'stale';
     }
     callbacks.setQueueError(true, messages.genericError);
-    callbacks.setStatusNotice({
-      kind: 'error',
-      message: messages.genericError,
-    });
+    if (!suppressErrorNotice) {
+      callbacks.setStatusNotice({
+        kind: 'error',
+        message: messages.genericError,
+      });
+    }
     return 'queue_error';
   } finally {
     if (refs.fetchAbortRef.current[scope] === controller) {
@@ -2543,7 +2549,12 @@ export async function executeAdminModerationSingleMutation({
     }
 
     callbacks.onSuccess();
-    await callbacks.refreshQueue();
+    try {
+      await callbacks.refreshQueue();
+    } catch {
+      // Queue refresh failed unexpectedly after the mutation already committed;
+      // preserve the success notice and let the per-scope retry banner reload the list.
+    }
     return 'ok';
   } catch {
     if (
@@ -2782,12 +2793,14 @@ export default function PlaceModerationConsole({
   const fetchPhotosQueue = useCallback(
     async (
       secret: string,
-      filter: PhotoFilter
+      filter: PhotoFilter,
+      options?: { readonly suppressErrorNotice?: boolean }
     ): Promise<AdminQueueFetchResult> =>
       executeAdminModerationQueueFetch<AdminPlacePhoto>({
         scope: 'photos',
         url: `/api/v1/rate/admin/place-photos?filter=${encodeURIComponent(filter)}&limit=50`,
         secret,
+        suppressErrorNotice: options?.suppressErrorNotice,
         messages: {
           unauthorizedError: copy.unauthorizedError,
           notConfiguredError: copy.notConfiguredError,
@@ -2842,12 +2855,14 @@ export default function PlaceModerationConsole({
   const fetchClaimsQueue = useCallback(
     async (
       secret: string,
-      status: ClaimStatusFilter
+      status: ClaimStatusFilter,
+      options?: { readonly suppressErrorNotice?: boolean }
     ): Promise<AdminQueueFetchResult> =>
       executeAdminModerationQueueFetch<AdminPlaceClaim>({
         scope: 'claims',
         url: `/api/v1/rate/admin/place-claims?status=${encodeURIComponent(status)}&limit=50`,
         secret,
+        suppressErrorNotice: options?.suppressErrorNotice,
         messages: {
           unauthorizedError: copy.unauthorizedError,
           notConfiguredError: copy.notConfiguredError,
@@ -2902,12 +2917,14 @@ export default function PlaceModerationConsole({
   const fetchBusinessesQueue = useCallback(
     async (
       secret: string,
-      status: BusinessVerificationStatus
+      status: BusinessVerificationStatus,
+      options?: { readonly suppressErrorNotice?: boolean }
     ): Promise<AdminQueueFetchResult> =>
       executeAdminModerationQueueFetch<AdminBusinessRow>({
         scope: 'businesses',
         url: `/api/v1/rate/admin/businesses?entity=businesses&status=${encodeURIComponent(status)}&limit=50`,
         secret,
+        suppressErrorNotice: options?.suppressErrorNotice,
         messages: {
           unauthorizedError: copy.unauthorizedError,
           notConfiguredError: copy.notConfiguredError,
@@ -2966,12 +2983,14 @@ export default function PlaceModerationConsole({
   const fetchBusinessListingsQueue = useCallback(
     async (
       secret: string,
-      status: BusinessListingStatus
+      status: BusinessListingStatus,
+      options?: { readonly suppressErrorNotice?: boolean }
     ): Promise<AdminQueueFetchResult> =>
       executeAdminModerationQueueFetch<AdminBusinessListingRow>({
         scope: 'listings',
         url: `/api/v1/rate/admin/businesses?entity=listings&status=${encodeURIComponent(status)}&limit=50`,
         secret,
+        suppressErrorNotice: options?.suppressErrorNotice,
         messages: {
           unauthorizedError: copy.unauthorizedError,
           notConfiguredError: copy.notConfiguredError,
@@ -3279,7 +3298,9 @@ export default function PlaceModerationConsole({
           });
         },
         refreshQueue: () =>
-          fetchBusinessesQueue(activeSecret, businessFilterRef.current),
+          fetchBusinessesQueue(activeSecret, businessFilterRef.current, {
+            suppressErrorNotice: true,
+          }),
       },
     });
   };
@@ -3324,7 +3345,8 @@ export default function PlaceModerationConsole({
         refreshQueue: () =>
           fetchBusinessListingsQueue(
             activeSecret,
-            businessListingFilterRef.current
+            businessListingFilterRef.current,
+            { suppressErrorNotice: true }
           ),
       },
     });
@@ -3376,7 +3398,9 @@ export default function PlaceModerationConsole({
           }
         },
         refreshQueue: () =>
-          fetchPhotosQueue(activeSecret, photoFilterRef.current),
+          fetchPhotosQueue(activeSecret, photoFilterRef.current, {
+            suppressErrorNotice: true,
+          }),
       },
     });
   };
@@ -3434,7 +3458,9 @@ export default function PlaceModerationConsole({
           }
         },
         refreshQueue: () =>
-          fetchClaimsQueue(activeSecret, claimFilterRef.current),
+          fetchClaimsQueue(activeSecret, claimFilterRef.current, {
+            suppressErrorNotice: true,
+          }),
       },
     });
   };
@@ -3923,15 +3949,22 @@ export default function PlaceModerationConsole({
       }));
 
       if (scope === 'photos') {
-        await fetchPhotosQueue(activeSecret, photoFilterRef.current);
+        await fetchPhotosQueue(activeSecret, photoFilterRef.current, {
+          suppressErrorNotice: true,
+        });
       } else if (scope === 'claims') {
-        await fetchClaimsQueue(activeSecret, claimFilterRef.current);
+        await fetchClaimsQueue(activeSecret, claimFilterRef.current, {
+          suppressErrorNotice: true,
+        });
       } else if (scope === 'businesses') {
-        await fetchBusinessesQueue(activeSecret, businessFilterRef.current);
+        await fetchBusinessesQueue(activeSecret, businessFilterRef.current, {
+          suppressErrorNotice: true,
+        });
       } else {
         await fetchBusinessListingsQueue(
           activeSecret,
-          businessListingFilterRef.current
+          businessListingFilterRef.current,
+          { suppressErrorNotice: true }
         );
       }
 
