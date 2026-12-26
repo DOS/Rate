@@ -53,11 +53,686 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+const GATEWAY_OUTAGE_HTTP_STATUSES: ReadonlySet<number> = new Set([
+  0, 429, 502, 503, 504,
+]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const MAX_BODY_DEPTH = 6;
 const MAX_BODY_KEYS = 100;
 const MAX_BODY_ARRAY_ITEMS = 200;
+
+type StrictOwnPropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+interface SafePostgrestError {
+  code?: string;
+  message?: string;
+  details?: string | null;
+  hint?: string | null;
+}
+
+type DeleteVoteEnvelopeResult =
+  | { readonly ok: true; readonly deletedCount: number | null }
+  | {
+      readonly ok: false;
+      readonly kind: 'outage' | 'malformed';
+      readonly status: number | null;
+      readonly error: SafePostgrestError | null;
+    }
+  | {
+      readonly ok: false;
+      readonly kind: 'client_error';
+      readonly status: number | null;
+      readonly error: SafePostgrestError;
+    };
+
+type ExistingVoteEnvelopeResult =
+  | {
+      readonly ok: true;
+      readonly record: {
+        readonly vote: unknown;
+        readonly reported: boolean;
+        readonly reportReason: unknown;
+      } | null;
+    }
+  | {
+      readonly ok: false;
+      readonly kind: 'outage' | 'malformed';
+      readonly status: number | null;
+      readonly error: SafePostgrestError | null;
+    };
+
+type UpsertVoteEnvelopeResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly kind: 'outage' | 'malformed';
+      readonly status: number | null;
+      readonly error: SafePostgrestError | null;
+    }
+  | {
+      readonly ok: false;
+      readonly kind: 'rate_limit' | 'not_eligible' | 'rejected';
+      readonly status: number | null;
+      readonly error: SafePostgrestError;
+    };
+
+type UpdatedReviewEnvelopeResult =
+  | {
+      readonly ok: true;
+      readonly kind: 'found';
+      readonly upvotes: number;
+      readonly downvotes: number;
+      readonly reports: number;
+      readonly helpfulnessWeight: number;
+    }
+  | { readonly ok: true; readonly kind: 'not_found' }
+  | {
+      readonly ok: false;
+      readonly kind: 'outage' | 'malformed';
+      readonly status: number | null;
+      readonly error: SafePostgrestError | null;
+    };
+
+function readOwnPropStrict(obj: object, key: string): StrictOwnPropRead {
+  if (UNSAFE_KEYS.has(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeIsAccessiblePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsAccessibleObject(
+  value: unknown
+): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsAccessibleArray(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const len = value.length;
+    if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+      return false;
+    }
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parsePostgrestHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return { ok: false, status: null };
+  }
+  if (Object.is(raw, -0)) {
+    return { ok: false, status: null };
+  }
+  if (raw === 0) {
+    return { ok: true, status: 0 };
+  }
+  if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    return { ok: false, status: null };
+  }
+  return { ok: true, status: raw };
+}
+
+function isGatewayOrServerOutageStatus(status: number | null): boolean {
+  if (status === null) return false;
+  return (
+    GATEWAY_OUTAGE_HTTP_STATUSES.has(status) || (status >= 501 && status < 600)
+  );
+}
+
+function isAnyOutageStatus(status: number | null): boolean {
+  if (status === null) return false;
+  return status === 0 || status === 429 || (status >= 500 && status < 600);
+}
+
+function isTransientPgErrorCode(code: string | undefined): boolean {
+  if (!code) return false;
+  const upper = sanitizeLoneSurrogates(code).trim().toUpperCase();
+  return (
+    upper.startsWith('PGRST00') ||
+    upper.startsWith('08') ||
+    upper.startsWith('53') ||
+    upper.startsWith('57') ||
+    upper.startsWith('58')
+  );
+}
+
+function inspectPostgrestError(rawError: unknown): {
+  readonly readable: boolean;
+  readonly error: SafePostgrestError;
+  readonly errorStatus: number | null;
+} {
+  if (!safeIsAccessibleObject(rawError)) {
+    return { readable: false, error: {}, errorStatus: null };
+  }
+  const codeProp = readOwnPropStrict(rawError, 'code');
+  const messageProp = readOwnPropStrict(rawError, 'message');
+  const detailsProp = readOwnPropStrict(rawError, 'details');
+  const hintProp = readOwnPropStrict(rawError, 'hint');
+  const statusProp = readOwnPropStrict(rawError, 'status');
+  if (
+    !codeProp.ok ||
+    !messageProp.ok ||
+    !detailsProp.ok ||
+    !hintProp.ok ||
+    !statusProp.ok
+  ) {
+    return { readable: false, error: {}, errorStatus: null };
+  }
+  const normalized = Object.create(null) as SafePostgrestError;
+  if (codeProp.present && typeof codeProp.value === 'string') {
+    setOwnProperty(normalized, 'code', codeProp.value);
+  }
+  if (messageProp.present && typeof messageProp.value === 'string') {
+    setOwnProperty(normalized, 'message', messageProp.value);
+  }
+  if (
+    detailsProp.present &&
+    (typeof detailsProp.value === 'string' || detailsProp.value === null)
+  ) {
+    setOwnProperty(normalized, 'details', detailsProp.value);
+  }
+  if (
+    hintProp.present &&
+    (typeof hintProp.value === 'string' || hintProp.value === null)
+  ) {
+    setOwnProperty(normalized, 'hint', hintProp.value);
+  }
+  let errorStatus: number | null = null;
+  if (statusProp.present && statusProp.value !== undefined) {
+    const parsedErrStatus = parsePostgrestHttpStatus(statusProp.value);
+    if (!parsedErrStatus.ok) {
+      return { readable: false, error: {}, errorStatus: null };
+    }
+    errorStatus = parsedErrStatus.status;
+  }
+  return { readable: true, error: normalized, errorStatus };
+}
+
+function serviceUnavailableResponse(
+  error = 'Review voting is temporarily unavailable'
+): NextResponse {
+  return NextResponse.json(
+    {
+      ok: false,
+      error,
+      code: 'SERVICE_UNAVAILABLE',
+    },
+    { status: 503, headers: REVIEW_VOTE_CORS_HEADERS }
+  );
+}
+
+function logVoteServiceUnavailable(
+  step: string,
+  kind: 'outage' | 'malformed' | 'transport_throw',
+  status: number | null,
+  error: SafePostgrestError | null
+): void {
+  try {
+    log.warn('review vote PostgREST call failed closed', {
+      step,
+      kind,
+      status: status ?? undefined,
+      code:
+        typeof error?.code === 'string'
+          ? sanitizeLoneSurrogates(error.code)
+          : undefined,
+      message:
+        typeof error?.message === 'string'
+          ? sanitizeLoneSurrogates(error.message)
+          : undefined,
+    });
+  } catch {
+    // Ignore logger failures on adversarial inputs
+  }
+}
+
+function validateDeleteVoteEnvelope(raw: unknown): DeleteVoteEnvelopeResult {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const errorProp = readOwnPropStrict(raw, 'error');
+  const dataProp = readOwnPropStrict(raw, 'data');
+  const statusProp = readOwnPropStrict(raw, 'status');
+  const countProp = readOwnPropStrict(raw, 'count');
+  if (!errorProp.ok || !dataProp.ok || !statusProp.ok || !countProp.ok) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  if (!errorProp.present) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const parsedStatus = parsePostgrestHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const status = parsedStatus.status;
+  const rawError = errorProp.value;
+  const hasError = rawError !== null && rawError !== undefined;
+
+  if (isAnyOutageStatus(status)) {
+    const safeError = hasError ? inspectPostgrestError(rawError).error : null;
+    return { ok: false, kind: 'outage', status, error: safeError };
+  }
+
+  if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+
+  if (hasError) {
+    const inspected = inspectPostgrestError(rawError);
+    if (!inspected.readable) {
+      return { ok: false, kind: 'malformed', status, error: null };
+    }
+    if (status !== null && status >= 200 && status < 300) {
+      return { ok: false, kind: 'malformed', status, error: inspected.error };
+    }
+    if (status === null && inspected.errorStatus !== null) {
+      if (isAnyOutageStatus(inspected.errorStatus)) {
+        return {
+          ok: false,
+          kind: 'outage',
+          status: inspected.errorStatus,
+          error: inspected.error,
+        };
+      }
+      if (inspected.errorStatus < 400) {
+        return {
+          ok: false,
+          kind: 'malformed',
+          status: inspected.errorStatus,
+          error: inspected.error,
+        };
+      }
+    }
+    if (isTransientPgErrorCode(inspected.error.code)) {
+      return { ok: false, kind: 'outage', status, error: inspected.error };
+    }
+    return { ok: false, kind: 'client_error', status, error: inspected.error };
+  }
+
+  if (rawError === undefined) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  if (!countProp.present && !dataProp.present) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  if (status !== null && (status < 200 || status >= 300)) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  let deletedCount: number | null = null;
+  if (
+    countProp.present &&
+    countProp.value !== null &&
+    countProp.value !== undefined
+  ) {
+    const c = countProp.value;
+    if (
+      typeof c !== 'number' ||
+      !Number.isSafeInteger(c) ||
+      c < 0 ||
+      Object.is(c, -0)
+    ) {
+      return { ok: false, kind: 'malformed', status, error: null };
+    }
+    deletedCount = c;
+  }
+  if (
+    dataProp.present &&
+    dataProp.value !== null &&
+    dataProp.value !== undefined &&
+    !safeIsAccessibleArray(dataProp.value)
+  ) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  return { ok: true, deletedCount };
+}
+
+function validateExistingVoteEnvelope(
+  raw: unknown
+): ExistingVoteEnvelopeResult {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const dataProp = readOwnPropStrict(raw, 'data');
+  const errorProp = readOwnPropStrict(raw, 'error');
+  const statusProp = readOwnPropStrict(raw, 'status');
+  if (!dataProp.ok || !errorProp.ok || !statusProp.ok) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  if (!errorProp.present) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const parsedStatus = parsePostgrestHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const status = parsedStatus.status;
+  const rawError = errorProp.value;
+  const hasError = rawError !== null && rawError !== undefined;
+
+  if (isAnyOutageStatus(status)) {
+    const safeError = hasError ? inspectPostgrestError(rawError).error : null;
+    return { ok: false, kind: 'outage', status, error: safeError };
+  }
+
+  if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+
+  if (hasError) {
+    const inspected = inspectPostgrestError(rawError);
+    if (!inspected.readable) {
+      return { ok: false, kind: 'malformed', status, error: null };
+    }
+    if (status !== null && status >= 200 && status < 300) {
+      return { ok: false, kind: 'malformed', status, error: inspected.error };
+    }
+    if (status === null && inspected.errorStatus !== null) {
+      if (isAnyOutageStatus(inspected.errorStatus)) {
+        return {
+          ok: false,
+          kind: 'outage',
+          status: inspected.errorStatus,
+          error: inspected.error,
+        };
+      }
+      if (inspected.errorStatus < 400) {
+        return {
+          ok: false,
+          kind: 'malformed',
+          status: inspected.errorStatus,
+          error: inspected.error,
+        };
+      }
+    }
+    if (isTransientPgErrorCode(inspected.error.code)) {
+      return { ok: false, kind: 'outage', status, error: inspected.error };
+    }
+    // Non-outage 4xx (e.g., RLS hiding the voter's own row): preserve existing
+    // behavior and proceed to upsert as if no prior vote were read.
+    return { ok: true, record: null };
+  }
+
+  if (rawError === undefined || !dataProp.present) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  if (
+    status !== null &&
+    (status < 200 || status >= 300 || status === 204 || status === 205)
+  ) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  const rawData = dataProp.value;
+  if (rawData === null) {
+    return { ok: true, record: null };
+  }
+  if (!safeIsAccessiblePlainRecord(rawData)) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  const voteProp = readOwnPropStrict(rawData, 'vote');
+  const reportedProp = readOwnPropStrict(rawData, 'reported');
+  const reportReasonProp = readOwnPropStrict(rawData, 'report_reason');
+  if (!voteProp.ok || !reportedProp.ok || !reportReasonProp.ok) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  return {
+    ok: true,
+    record: {
+      vote: voteProp.value ?? null,
+      reported: reportedProp.value === true,
+      reportReason: reportReasonProp.value ?? null,
+    },
+  };
+}
+
+function validateUpsertVoteEnvelope(raw: unknown): UpsertVoteEnvelopeResult {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const dataProp = readOwnPropStrict(raw, 'data');
+  const errorProp = readOwnPropStrict(raw, 'error');
+  const statusProp = readOwnPropStrict(raw, 'status');
+  if (!dataProp.ok || !errorProp.ok || !statusProp.ok) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  if (!errorProp.present) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const parsedStatus = parsePostgrestHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const status = parsedStatus.status;
+  const rawError = errorProp.value;
+  const hasError = rawError !== null && rawError !== undefined;
+
+  // Fail closed on gateway/transport outages (0, 429, 501-599) before inspecting
+  // error codes so spoofed bodies cannot mask an upstream outage.
+  if (isGatewayOrServerOutageStatus(status)) {
+    const safeError = hasError ? inspectPostgrestError(rawError).error : null;
+    return { ok: false, kind: 'outage', status, error: safeError };
+  }
+
+  if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+
+  if (hasError) {
+    const inspected = inspectPostgrestError(rawError);
+    if (!inspected.readable) {
+      return { ok: false, kind: 'malformed', status, error: null };
+    }
+    if (status !== null && status >= 200 && status < 300) {
+      return { ok: false, kind: 'malformed', status, error: inspected.error };
+    }
+    if (status === null && inspected.errorStatus !== null) {
+      if (isGatewayOrServerOutageStatus(inspected.errorStatus)) {
+        return {
+          ok: false,
+          kind: 'outage',
+          status: inspected.errorStatus,
+          error: inspected.error,
+        };
+      }
+      if (inspected.errorStatus < 400) {
+        return {
+          ok: false,
+          kind: 'malformed',
+          status: inspected.errorStatus,
+          error: inspected.error,
+        };
+      }
+    }
+    // Check SQLSTATE 54000 ahead of generic HTTP 500 outage mapping because
+    // PostgREST wraps Postgres program_limit_exceeded (54000) in HTTP 500.
+    if (inspected.error.code === '54000') {
+      return { ok: false, kind: 'rate_limit', status, error: inspected.error };
+    }
+    if (status === 500 || (status === null && inspected.errorStatus === 500)) {
+      return {
+        ok: false,
+        kind: 'outage',
+        status: status ?? 500,
+        error: inspected.error,
+      };
+    }
+    if (isTransientPgErrorCode(inspected.error.code)) {
+      return { ok: false, kind: 'outage', status, error: inspected.error };
+    }
+    // The database guard rejects ineligible voters with 42501 and this
+    // message (DOS/Rate#613). Other 42501s (a missing grant) are not the
+    // voter's fault: they fall through to VOTE_REJECTED.
+    if (
+      inspected.error.code === '42501' &&
+      typeof inspected.error.message === 'string' &&
+      inspected.error.message.startsWith(
+        'review_votes: account is not eligible'
+      )
+    ) {
+      return {
+        ok: false,
+        kind: 'not_eligible',
+        status,
+        error: inspected.error,
+      };
+    }
+    return { ok: false, kind: 'rejected', status, error: inspected.error };
+  }
+
+  if (rawError === undefined || !dataProp.present) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  if (status === 500) {
+    return { ok: false, kind: 'outage', status: 500, error: null };
+  }
+  if (status !== null && (status < 200 || status >= 300)) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  if (
+    dataProp.value !== null &&
+    !safeIsAccessibleArray(dataProp.value) &&
+    !safeIsAccessiblePlainRecord(dataProp.value)
+  ) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  return { ok: true };
+}
+
+function validateUpdatedReviewEnvelope(
+  raw: unknown
+): UpdatedReviewEnvelopeResult {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const dataProp = readOwnPropStrict(raw, 'data');
+  const errorProp = readOwnPropStrict(raw, 'error');
+  const statusProp = readOwnPropStrict(raw, 'status');
+  if (!dataProp.ok || !errorProp.ok || !statusProp.ok) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  if (!dataProp.present || !errorProp.present) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const parsedStatus = parsePostgrestHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return { ok: false, kind: 'malformed', status: null, error: null };
+  }
+  const status = parsedStatus.status;
+  const rawError = errorProp.value;
+
+  if (rawError !== null) {
+    if (rawError === undefined) {
+      return { ok: false, kind: 'malformed', status, error: null };
+    }
+    const inspected = inspectPostgrestError(rawError);
+    const isOutage =
+      isAnyOutageStatus(status) ||
+      (status === null && isAnyOutageStatus(inspected.errorStatus)) ||
+      isTransientPgErrorCode(inspected.error.code);
+    return {
+      ok: false,
+      kind: isOutage ? 'outage' : 'malformed',
+      status,
+      error: inspected.readable ? inspected.error : null,
+    };
+  }
+
+  if (isAnyOutageStatus(status)) {
+    return { ok: false, kind: 'outage', status, error: null };
+  }
+  if (
+    status !== null &&
+    (status < 200 || status >= 300 || status === 204 || status === 205)
+  ) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+
+  const rawData = dataProp.value;
+  if (rawData === null) {
+    return { ok: true, kind: 'not_found' };
+  }
+  if (!safeIsAccessiblePlainRecord(rawData)) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  const idProp = readOwnPropStrict(rawData, 'id');
+  const upvotesProp = readOwnPropStrict(rawData, 'upvotes');
+  const downvotesProp = readOwnPropStrict(rawData, 'downvotes');
+  const reportCountProp = readOwnPropStrict(rawData, 'report_count');
+  const helpfulnessWeightProp = readOwnPropStrict(
+    rawData,
+    'helpfulness_weight'
+  );
+  if (
+    !idProp.ok ||
+    !upvotesProp.ok ||
+    !downvotesProp.ok ||
+    !reportCountProp.ok ||
+    !helpfulnessWeightProp.ok
+  ) {
+    return { ok: false, kind: 'malformed', status, error: null };
+  }
+  return {
+    ok: true,
+    kind: 'found',
+    upvotes: toSafeVoteCount(upvotesProp.value),
+    downvotes: toSafeVoteCount(downvotesProp.value),
+    reports: toSafeVoteCount(reportCountProp.value),
+    helpfulnessWeight: toSafeHelpfulnessWeight(helpfulnessWeightProp.value, 1),
+  };
+}
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
@@ -421,51 +1096,78 @@ export async function POST(
     // rate limit (DOS/Rate#771).
     let votesChanged = true;
     if (voteType === 'clear') {
-      const { error: delErr, count: deletedCount } = await rateClient
-        .from('review_votes')
-        .delete({ count: 'exact' })
-        .eq('review_id', reviewId)
-        .eq('voter_id', voterId);
-      votesChanged = deletedCount !== 0;
-
-      if (delErr) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: sanitizePublicApiError(
-              delErr,
-              'Failed to clear review vote'
-            ),
-          },
-          { status: 400, headers: REVIEW_VOTE_CORS_HEADERS }
-        );
+      let rawDeleteResult: unknown;
+      try {
+        rawDeleteResult = await rateClient
+          .from('review_votes')
+          .delete({ count: 'exact' })
+          .eq('review_id', reviewId)
+          .eq('voter_id', voterId);
+      } catch {
+        logVoteServiceUnavailable('clear', 'transport_throw', null, null);
+        return serviceUnavailableResponse();
       }
+      const deleteCheck = validateDeleteVoteEnvelope(rawDeleteResult);
+      if (!deleteCheck.ok) {
+        if (deleteCheck.kind === 'client_error') {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: sanitizePublicApiError(
+                deleteCheck.error,
+                'Failed to clear review vote'
+              ),
+            },
+            { status: 400, headers: REVIEW_VOTE_CORS_HEADERS }
+          );
+        }
+        logVoteServiceUnavailable(
+          'clear',
+          deleteCheck.kind,
+          deleteCheck.status,
+          deleteCheck.error
+        );
+        return serviceUnavailableResponse();
+      }
+      votesChanged = deleteCheck.deletedCount !== 0;
     } else {
       // The same vote again changes nothing: no write, no cache flush. Its
       // own row is readable to the voter (RLS); if it is not, vote as before.
-      const { data: current } = await rateClient
-        .from('review_votes')
-        .select('vote, reported, report_reason')
-        .eq('review_id', reviewId)
-        .eq('voter_id', voterId)
-        .maybeSingle();
-      const currentRecord = isPlainRecord(current) ? current : null;
-      const currentVote = currentRecord
-        ? (safeGetOwn(currentRecord, 'vote') ?? null)
-        : null;
-      const currentReported = currentRecord
-        ? safeGetOwn(currentRecord, 'reported') === true
-        : false;
-      const currentReportReason = currentRecord
-        ? (safeGetOwn(currentRecord, 'report_reason') ?? null)
-        : null;
+      let rawExistingResult: unknown;
+      try {
+        rawExistingResult = await rateClient
+          .from('review_votes')
+          .select('vote, reported, report_reason')
+          .eq('review_id', reviewId)
+          .eq('voter_id', voterId)
+          .maybeSingle();
+      } catch {
+        logVoteServiceUnavailable(
+          'dedup_select',
+          'transport_throw',
+          null,
+          null
+        );
+        return serviceUnavailableResponse();
+      }
+      const existingCheck = validateExistingVoteEnvelope(rawExistingResult);
+      if (!existingCheck.ok) {
+        logVoteServiceUnavailable(
+          'dedup_select',
+          existingCheck.kind,
+          existingCheck.status,
+          existingCheck.error
+        );
+        return serviceUnavailableResponse();
+      }
+      const currentRecord = existingCheck.record;
       const sameVote =
         currentRecord !== null &&
         (voteType === 'report'
-          ? currentReported &&
-            currentVote === null &&
-            currentReportReason === reportReason
-          : currentVote === voteType && !currentReported);
+          ? currentRecord.reported &&
+            currentRecord.vote === null &&
+            currentRecord.reportReason === reportReason
+          : currentRecord.vote === voteType && !currentRecord.reported);
       if (sameVote) votesChanged = false;
     }
     if (voteType !== 'clear' && votesChanged) {
@@ -492,21 +1194,19 @@ export async function POST(
               report_reason: null,
             };
 
-      const { error: upsertErr } = await rateClient
-        .from('review_votes')
-        .upsert(votePayload, { onConflict: 'review_id,voter_id' });
+      let rawUpsertResult: unknown;
+      try {
+        rawUpsertResult = await rateClient
+          .from('review_votes')
+          .upsert(votePayload, { onConflict: 'review_id,voter_id' });
+      } catch {
+        logVoteServiceUnavailable('upsert', 'transport_throw', null, null);
+        return serviceUnavailableResponse();
+      }
 
-      if (upsertErr) {
-        // The database guard rejects ineligible voters with 42501 and this
-        // message (DOS/Rate#613). Other 42501s (a missing grant) are not the
-        // voter's fault: they fall through to the logged generic answer.
-        const upsertCode = safeReadOwnField(upsertErr, 'code');
-        const upsertMessage = safeReadOwnField(upsertErr, 'message');
-        if (
-          upsertCode === '42501' &&
-          typeof upsertMessage === 'string' &&
-          upsertMessage.startsWith('review_votes: account is not eligible')
-        ) {
+      const upsertCheck = validateUpsertVoteEnvelope(rawUpsertResult);
+      if (!upsertCheck.ok) {
+        if (upsertCheck.kind === 'not_eligible') {
           return NextResponse.json(
             {
               ok: false,
@@ -516,29 +1216,43 @@ export async function POST(
             { status: 403, headers: REVIEW_VOTE_CORS_HEADERS }
           );
         }
-        const isRateLimit = upsertCode === '54000';
-        if (!isRateLimit) {
-          log.warn('vote upsert rejected', {
-            code: typeof upsertCode === 'string' ? upsertCode : undefined,
-            message:
-              typeof upsertMessage === 'string'
-                ? sanitizeLoneSurrogates(upsertMessage)
-                : undefined,
-          });
-        }
         // The database counts 60 vote actions per rolling hour (#1400).
-        if (isRateLimit) {
+        if (upsertCheck.kind === 'rate_limit') {
           return rateLimitExceededResponse(
             'Rate limit exceeded (maximum 60 vote actions per hour)',
             REVIEW_VOTE_CORS_HEADERS,
             3600
           );
         }
+        if (upsertCheck.kind !== 'rejected') {
+          logVoteServiceUnavailable(
+            'upsert',
+            upsertCheck.kind,
+            upsertCheck.status,
+            upsertCheck.error
+          );
+          return serviceUnavailableResponse();
+        }
+        const rejectedError = upsertCheck.error;
+        try {
+          log.warn('vote upsert rejected', {
+            code:
+              typeof rejectedError.code === 'string'
+                ? sanitizeLoneSurrogates(rejectedError.code)
+                : undefined,
+            message:
+              typeof rejectedError.message === 'string'
+                ? sanitizeLoneSurrogates(rejectedError.message)
+                : undefined,
+          });
+        } catch {
+          // Ignore logger failure on adversarial objects
+        }
         return NextResponse.json(
           {
             ok: false,
             error: sanitizePublicApiError(
-              upsertErr,
+              rejectedError,
               'Failed to record review vote'
             ),
             code: 'VOTE_REJECTED',
@@ -548,13 +1262,36 @@ export async function POST(
       }
     }
 
-    const { data: updatedReview, error: selectErr } = await rateClient
-      .from('reviews')
-      .select('id, upvotes, downvotes, report_count, helpfulness_weight')
-      .eq('id', reviewId)
-      .maybeSingle();
+    let rawUpdatedReviewResult: unknown;
+    try {
+      rawUpdatedReviewResult = await rateClient
+        .from('reviews')
+        .select('id, upvotes, downvotes, report_count, helpfulness_weight')
+        .eq('id', reviewId)
+        .maybeSingle();
+    } catch {
+      logVoteServiceUnavailable(
+        'post_write_select',
+        'transport_throw',
+        null,
+        null
+      );
+      return serviceUnavailableResponse();
+    }
 
-    if (selectErr || !isPlainRecord(updatedReview)) {
+    const updatedReviewCheck = validateUpdatedReviewEnvelope(
+      rawUpdatedReviewResult
+    );
+    if (!updatedReviewCheck.ok) {
+      logVoteServiceUnavailable(
+        'post_write_select',
+        updatedReviewCheck.kind,
+        updatedReviewCheck.status,
+        updatedReviewCheck.error
+      );
+      return serviceUnavailableResponse();
+    }
+    if (updatedReviewCheck.kind === 'not_found') {
       return NextResponse.json(
         { ok: false, error: 'Review not found after vote update' },
         { status: 404, headers: REVIEW_VOTE_CORS_HEADERS }
@@ -584,13 +1321,10 @@ export async function POST(
         mode: 'authenticated',
         reviewId,
         voteType,
-        upvotes: toSafeVoteCount(safeGetOwn(updatedReview, 'upvotes')),
-        downvotes: toSafeVoteCount(safeGetOwn(updatedReview, 'downvotes')),
-        reports: toSafeVoteCount(safeGetOwn(updatedReview, 'report_count')),
-        helpfulnessWeight: toSafeHelpfulnessWeight(
-          safeGetOwn(updatedReview, 'helpfulness_weight'),
-          1
-        ),
+        upvotes: updatedReviewCheck.upvotes,
+        downvotes: updatedReviewCheck.downvotes,
+        reports: updatedReviewCheck.reports,
+        helpfulnessWeight: updatedReviewCheck.helpfulnessWeight,
       },
       {
         status: 200,
