@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { hasRatingCriteria } from '@repo/shared-data/rules';
 import { createLogger, serializeError } from '@/lib/logger';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { REVIEW_FORM_VERSION } from '@/lib/review-form-v2';
 import { getCachedPublishedMasterProductCategory } from '@/server/rate';
 import {
@@ -57,6 +58,40 @@ const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const MAX_BODY_DEPTH = 8;
 const MAX_BODY_KEYS = 200;
 const MAX_BODY_ARRAY_ITEMS = 500;
+
+type SafeOwnPropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function safeReadOwnProp(obj: object, key: string): SafeOwnPropRead {
+  if (UNSAFE_KEYS.has(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.hasOwn(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeIsAccessiblePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function safeHasOwn(obj: Record<string, unknown>, key: string): boolean {
   if (UNSAFE_KEYS.has(key)) return false;
@@ -208,6 +243,18 @@ const REVIEW_ITEM_CORS_HEADERS: Record<string, string> = {
     'Content-Type, Authorization, X-Rate-Extension-Version',
   'Cache-Control': 'private, no-store',
 };
+
+function reviewEditServiceUnavailableResponse(): NextResponse {
+  return NextResponse.json(
+    {
+      ok: false,
+      error:
+        'Dịch vụ chỉnh sửa đánh giá tạm thời không khả dụng, vui lòng thử lại sau.',
+      code: 'SERVICE_UNAVAILABLE',
+    },
+    { status: 503, headers: REVIEW_ITEM_CORS_HEADERS }
+  );
+}
 
 const reviewMutationLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
@@ -399,8 +446,42 @@ export async function PATCH(
         isPlainRecord(body.criterionPoints) &&
         safeOwnRecordKeys(body.criterionPoints).length > 0;
       if (body.masterProductId) {
-        const { published, category: categorySlug } =
-          await getCachedPublishedMasterProductCategory(body.masterProductId);
+        let published: boolean;
+        let categorySlug: string | null;
+        try {
+          const categoryLookup = await getCachedPublishedMasterProductCategory(
+            body.masterProductId
+          );
+          if (!safeIsAccessiblePlainRecord(categoryLookup)) {
+            throw new Error('Malformed master product category lookup result');
+          }
+          const publishedProp = safeReadOwnProp(categoryLookup, 'published');
+          const categoryProp = safeReadOwnProp(categoryLookup, 'category');
+          const hasValidCategory =
+            categoryProp.ok &&
+            (categoryProp.value === undefined ||
+              categoryProp.value === null ||
+              typeof categoryProp.value === 'string');
+          if (
+            !publishedProp.ok ||
+            !publishedProp.present ||
+            typeof publishedProp.value !== 'boolean' ||
+            !hasValidCategory
+          ) {
+            throw new Error('Invalid master product category lookup fields');
+          }
+          published = publishedProp.value;
+          categorySlug =
+            typeof categoryProp.value === 'string' ? categoryProp.value : null;
+        } catch (err) {
+          log.error('PATCH review v2 category lookup unavailable', {
+            reviewId,
+            masterProductId: body.masterProductId,
+            isRateDataUnavailable: isRateDataUnavailableError(err),
+            error: serializeError(err),
+          });
+          return reviewEditServiceUnavailableResponse();
+        }
         if (!published) {
           return NextResponse.json(
             { ok: false, error: 'Product not found', code: 'NOT_FOUND' },
@@ -507,15 +588,7 @@ export async function PATCH(
           code: safeErrorField(rpcEnvelope.error, 'code'),
           message: safeErrorField(rpcEnvelope.error, 'message'),
         });
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              'Dịch vụ chỉnh sửa đánh giá tạm thời không khả dụng, vui lòng thử lại sau.',
-            code: 'SERVICE_UNAVAILABLE',
-          },
-          { status: 503, headers: REVIEW_ITEM_CORS_HEADERS }
-        );
+        return reviewEditServiceUnavailableResponse();
       }
       if (rpcEnvelope.kind === 'rpc_error' && rpcEnvelope.error) {
         if (
