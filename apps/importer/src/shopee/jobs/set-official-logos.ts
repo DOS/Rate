@@ -63,6 +63,7 @@ import {
 const logger = createImporterLogger('SetOfficialLogosJob');
 
 const PAGE_SIZE = 1000;
+export const MAX_OFFICIAL_LOGO_PAGES = 1_000;
 const IN_CHUNK = 100;
 const FETCH_CONCURRENCY = 4;
 const MAX_CLI_ARG_LENGTH = 4096;
@@ -1221,23 +1222,326 @@ export function formatRevert(snapshot: LogoSnapshot): string {
 /* Supabase store                                                                             */
 /* ------------------------------------------------------------------------------------------ */
 
+const VALID_LOGO_ENTITIES: ReadonlySet<string> = new Set<LogoEntity>([
+  'organization',
+  'service',
+  'place',
+]);
+
+const OWN_PROP_THREW = Symbol('official-logo-own-prop-threw');
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return false;
+    }
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnPropStrict(record: object, key: string): unknown {
+  try {
+    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(row);
+  } catch {
+    return null;
+  }
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const value = readOwnPropStrict(row, key);
+    if (value === OWN_PROP_THREW) {
+      return null;
+    }
+    copy[key] = value;
+  }
+  return copy;
+}
+
+function formatLogoDbError(rawError: unknown): string {
+  if (rawError === OWN_PROP_THREW) {
+    return 'PostgREST response error getter threw';
+  }
+  if (typeof rawError === 'string') {
+    const clean = rawError
+      .replace(/\p{Cc}+/gu, ' ')
+      .trim()
+      .slice(0, 500);
+    return clean || 'no error detail returned by the API';
+  }
+  if (typeof rawError === 'object' && rawError !== null && !safeIsArray(rawError)) {
+    try {
+      const described = describeDbError(rawError as Parameters<typeof describeDbError>[0]);
+      if (described !== 'no error detail returned by the API') {
+        return described;
+      }
+      if (rawError instanceof Error && typeof rawError.message === 'string') {
+        const clean = rawError.message
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim()
+          .slice(0, 500);
+        if (clean) return clean;
+      }
+      return described;
+    } catch {
+      return 'no error detail returned by the API';
+    }
+  }
+  return 'no error detail returned by the API';
+}
+
+type LogoPostgrestStatusResult =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validateLogoPostgrestStatus(envelope: Record<string, unknown>): LogoPostgrestStatusResult {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) return { ok: true, status: undefined };
+  const status = readOwnPropStrict(envelope, 'status');
+  if (status === undefined) return { ok: true, status: undefined };
+  if (status === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof status !== 'number' || !Number.isInteger(status) || Object.is(status, -0)) {
+    const described = Object.is(status, -0)
+      ? '-0'
+      : typeof status === 'number'
+        ? String(status)
+        : typeof status;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (status === 0 || status < 200 || status === 204 || status === 205 || status >= 300) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${status}` };
+  }
+  return { ok: true, status };
+}
+
+function validateLogoPostgrestEnvelope(
+  raw: unknown,
+  action: string
+): { readonly data: unknown; readonly status: number | undefined } {
+  if (!isPlainRecord(raw)) {
+    throw new Error(`${action}: PostgREST returned a malformed response envelope`);
+  }
+  const hasData = hasOwnStrict(raw, 'data');
+  const hasError = hasOwnStrict(raw, 'error');
+  if (hasData === OWN_PROP_THREW || hasError === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST returned an unreadable response envelope`);
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError !== null && rawError !== undefined) {
+    throw new Error(`${action}: ${formatLogoDbError(rawError)}`);
+  }
+  const statusResult = validateLogoPostgrestStatus(raw);
+  if (!statusResult.ok) {
+    throw new Error(`${action}: ${statusResult.problem}`);
+  }
+  if (!hasData && !hasError) {
+    throw new Error(`${action}: PostgREST returned an empty response envelope`);
+  }
+  const data = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (data === OWN_PROP_THREW) {
+    throw new Error(`${action}: PostgREST response data getter threw`);
+  }
+  if (!hasData || data === undefined) {
+    throw new Error(`${action}: PostgREST returned a response without data`);
+  }
+  return { data, status: statusResult.status };
+}
+
+/**
+ * Validates a PostgREST array-returning envelope (DOS/Rate#5219): fails closed on non-plain
+ * envelopes, throwing getters / revoked proxies, own `__proto__`, missing data/error, non-null
+ * errors, invalid/0/1xx/204/205/3xx/4xx/5xx HTTP statuses, non-array or sparse `data`, and
+ * malformed/throwing rows.
+ */
+function readLogoPostgrestArray(raw: unknown, action: string): Record<string, unknown>[] {
+  const { data } = validateLogoPostgrestEnvelope(raw, action);
+  if (!safeIsArray(data)) {
+    throw new Error(`${action}: PostgREST returned non-array data`);
+  }
+  let len: unknown;
+  try {
+    len = data.length;
+  } catch {
+    throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+    throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(data, indexKey);
+    if (present === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    if (!present) {
+      throw new Error(`${action}: PostgREST returned a malformed row at index ${i}`);
+    }
+    const row = readOwnPropStrict(data, indexKey);
+    if (row === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    if (!isPlainRecord(row)) {
+      throw new Error(`${action}: PostgREST returned a malformed row at index ${i}`);
+    }
+    const safeRow = snapshotPlainRow(row);
+    if (!safeRow) {
+      throw new Error(`${action}: PostgREST returned an unreadable row at index ${i}`);
+    }
+    rows.push(safeRow);
+  }
+  return rows;
+}
+
+/**
+ * Validates a PostgREST `.maybeSingle()` envelope (DOS/Rate#5219): allows `data === null` or a
+ * plain record with readable own properties, while failing closed on non-plain envelopes/payloads,
+ * throwing getters / revoked proxies, own `__proto__`, non-null errors, and
+ * invalid/0/1xx/204/205/3xx/4xx/5xx HTTP statuses.
+ */
+function readLogoPostgrestMaybeSingle(
+  raw: unknown,
+  action: string
+): Record<string, unknown> | null {
+  const { data } = validateLogoPostgrestEnvelope(raw, action);
+  if (data === null) {
+    return null;
+  }
+  if (!isPlainRecord(data)) {
+    throw new Error(`${action}: PostgREST returned non-object maybeSingle data`);
+  }
+  const safeRow = snapshotPlainRow(data);
+  if (!safeRow) {
+    throw new Error(`${action}: PostgREST returned an unreadable maybeSingle row`);
+  }
+  return safeRow;
+}
+
+function readRequiredId(
+  row: Record<string, unknown>,
+  field: string,
+  action: string,
+  index: number
+): string {
+  const value = readOwnPropStrict(row, field);
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(
+      `${action}: PostgREST returned a malformed row at index ${index} (missing ${field})`
+    );
+  }
+  return value;
+}
+
+function readSafeStrings(value: unknown, action: string): string[] {
+  if (value === null || value === undefined) return [];
+  if (!safeIsArray(value)) return [];
+  let len: unknown;
+  try {
+    len = value.length;
+  } catch {
+    throw new Error(`${action}: PostgREST returned an unreadable images field`);
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+    throw new Error(`${action}: PostgREST returned an unreadable images field`);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(value, indexKey);
+    if (present === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable images field`);
+    }
+    if (!present) continue;
+    const item = readOwnPropStrict(value, indexKey);
+    if (item === OWN_PROP_THREW) {
+      throw new Error(`${action}: PostgREST returned an unreadable images field`);
+    }
+    if (typeof item === 'string') out.push(item);
+  }
+  return out;
+}
+
+function readSafePlainRecord(value: unknown, action: string): Record<string, unknown> {
+  if (value === null || value === undefined || typeof value !== 'object' || safeIsArray(value)) {
+    return {};
+  }
+  if (!isPlainRecord(value)) {
+    throw new Error(`${action}: PostgREST returned malformed row metadata`);
+  }
+  const snap = snapshotPlainRow(value);
+  if (!snap) {
+    throw new Error(`${action}: PostgREST returned an unreadable row metadata`);
+  }
+  return { ...snap };
+}
+
+function assertExpectedUpdateId(
+  row: Record<string, unknown>,
+  expectedId: string,
+  action: string
+): void {
+  const actualId = readRequiredId(row, 'id', action, 0);
+  if (actualId !== expectedId) {
+    throw new Error(
+      `${action}: PostgREST updated unexpected row id ${actualId} (expected ${expectedId})`
+    );
+  }
+}
+
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
 }
 
-const asStrings = (v: unknown): string[] =>
-  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-const asRecord = (v: unknown): Record<string, unknown> =>
-  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-
 export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore {
   return {
     async listMasters() {
       const rows: LogoMasterRow[] = [];
-      for (let from = 0; ; from += PAGE_SIZE) {
-        const { data, error } = await supabase
+      const seenMasterIds = new Set<string>();
+      for (let pageIndex = 0; ; pageIndex += 1) {
+        if (pageIndex >= MAX_OFFICIAL_LOGO_PAGES) {
+          throw new Error(
+            `read master_products: exceeded maximum pagination limit (${MAX_OFFICIAL_LOGO_PAGES} pages)`
+          );
+        }
+        const from = pageIndex * PAGE_SIZE;
+        const raw = await supabase
           .from('master_products')
           .select(
             'id, model_key, name, brand, entity_type, item_id, images, thumbnail, metadata, updated_at'
@@ -1246,23 +1550,64 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
           .eq('status', 'published')
           .order('id')
           .range(from, from + PAGE_SIZE - 1);
-        if (error) throw new Error(`read master_products: ${describeDbError(error)}`);
-        const page = (data ?? []) as unknown as Array<Record<string, unknown>>;
-        for (const r of page) {
+        const page = readLogoPostgrestArray(raw, 'read master_products');
+        if (page.length > PAGE_SIZE) {
+          throw new Error(
+            `read master_products: PostgREST returned oversized page (${page.length} rows, max ${PAGE_SIZE})`
+          );
+        }
+        const pageIds = new Set<string>();
+        let newInPage = 0;
+        for (let i = 0; i < page.length; i += 1) {
+          const r = page[i]!;
+          const id = readRequiredId(r, 'id', 'read master_products', i);
+          if (pageIds.has(id)) {
+            throw new Error(
+              `read master_products: PostgREST returned duplicate master id ${id} within page ${pageIndex}`
+            );
+          }
+          pageIds.add(id);
+          const rawEntityType = readOwnPropStrict(r, 'entity_type');
+          if (typeof rawEntityType !== 'string' || !VALID_LOGO_ENTITIES.has(rawEntityType)) {
+            throw new Error(
+              `read master_products: PostgREST returned a malformed row at index ${i} (invalid entity_type)`
+            );
+          }
+          const rawModelKey = readOwnPropStrict(r, 'model_key');
+          const rawName = readOwnPropStrict(r, 'name');
+          const rawBrand = readOwnPropStrict(r, 'brand');
+          const rawItemId = readOwnPropStrict(r, 'item_id');
+          const rawThumbnail = readOwnPropStrict(r, 'thumbnail');
+          const rawUpdatedAt = readOwnPropStrict(r, 'updated_at');
+          const images = readSafeStrings(readOwnPropStrict(r, 'images'), 'read master_products');
+          const metadata = readSafePlainRecord(
+            readOwnPropStrict(r, 'metadata'),
+            'read master_products'
+          );
+          if (seenMasterIds.has(id)) {
+            continue;
+          }
+          seenMasterIds.add(id);
+          newInPage += 1;
           rows.push({
-            id: String(r.id),
-            model_key: String(r.model_key ?? ''),
-            name: String(r.name ?? ''),
-            brand: String(r.brand ?? ''),
-            entity_type: r.entity_type as LogoEntity,
-            item_id: typeof r.item_id === 'string' ? r.item_id : null,
-            images: asStrings(r.images),
-            thumbnail: typeof r.thumbnail === 'string' ? r.thumbnail : null,
-            metadata: asRecord(r.metadata),
-            updated_at: String(r.updated_at ?? ''),
+            id,
+            model_key: typeof rawModelKey === 'string' ? rawModelKey : '',
+            name: typeof rawName === 'string' ? rawName : '',
+            brand: typeof rawBrand === 'string' ? rawBrand : '',
+            entity_type: rawEntityType as LogoEntity,
+            item_id: typeof rawItemId === 'string' ? rawItemId : null,
+            images,
+            thumbnail: typeof rawThumbnail === 'string' ? rawThumbnail : null,
+            metadata,
+            updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : '',
             branch_group_key: null,
             website: null,
           });
+        }
+        if (page.length === PAGE_SIZE && newInPage === 0) {
+          throw new Error(
+            `read master_products: PostgREST pagination stalled on a repeated page (page ${pageIndex})`
+          );
         }
         if (page.length < PAGE_SIZE) break;
       }
@@ -1272,15 +1617,19 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
         { branch_group_key: string | null; website: string | null }
       >();
       for (const part of chunks(placeIds, IN_CHUNK)) {
-        const { data, error } = await supabase
+        const raw = await supabase
           .from('place_details')
           .select('master_id, branch_group_key, website')
           .in('master_id', part);
-        if (error) throw new Error(`read place_details: ${describeDbError(error)}`);
-        for (const d of (data ?? []) as unknown as Array<Record<string, unknown>>) {
-          details.set(String(d.master_id), {
-            branch_group_key: typeof d.branch_group_key === 'string' ? d.branch_group_key : null,
-            website: typeof d.website === 'string' ? d.website : null,
+        const detailRows = readLogoPostgrestArray(raw, 'read place_details');
+        for (let i = 0; i < detailRows.length; i += 1) {
+          const d = detailRows[i]!;
+          const masterId = readRequiredId(d, 'master_id', 'read place_details', i);
+          const rawBranchGroupKey = readOwnPropStrict(d, 'branch_group_key');
+          const rawWebsite = readOwnPropStrict(d, 'website');
+          details.set(masterId, {
+            branch_group_key: typeof rawBranchGroupKey === 'string' ? rawBranchGroupKey : null,
+            website: typeof rawWebsite === 'string' ? rawWebsite : null,
           });
         }
       }
@@ -1292,16 +1641,16 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
     async listItems(ids) {
       const out = new Map<string, LogoItemRow>();
       for (const part of chunks(ids, IN_CHUNK)) {
-        const { data, error } = await supabase
-          .from('items')
-          .select('id, images, thumbnail')
-          .in('id', part);
-        if (error) throw new Error(`read items: ${describeDbError(error)}`);
-        for (const r of (data ?? []) as unknown as Array<Record<string, unknown>>) {
-          out.set(String(r.id), {
-            id: String(r.id),
-            images: asStrings(r.images),
-            thumbnail: typeof r.thumbnail === 'string' ? r.thumbnail : null,
+        const raw = await supabase.from('items').select('id, images, thumbnail').in('id', part);
+        const itemRows = readLogoPostgrestArray(raw, 'read items');
+        for (let i = 0; i < itemRows.length; i += 1) {
+          const r = itemRows[i]!;
+          const id = readRequiredId(r, 'id', 'read items', i);
+          const rawThumbnail = readOwnPropStrict(r, 'thumbnail');
+          out.set(id, {
+            id,
+            images: readSafeStrings(readOwnPropStrict(r, 'images'), 'read items'),
+            thumbnail: typeof rawThumbnail === 'string' ? rawThumbnail : null,
           });
         }
       }
@@ -1309,7 +1658,7 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
     },
     async writeLogo(w) {
       const metadata = { ...w.previous.master.metadata, image_source: w.imageSource };
-      const m = await supabase
+      const mRaw = await supabase
         .from('master_products')
         .update({
           images: [w.logoUrl],
@@ -1321,28 +1670,47 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
         .eq('updated_at', w.previous.master.updated_at)
         .is('thumbnail', null)
         .select('id');
-      if (m.error) throw new Error(`write master_products: ${describeDbError(m.error)}`);
-      const master = Array.isArray(m.data) ? m.data.length : 0;
+      const mRows = readLogoPostgrestArray(mRaw, 'write master_products');
+      if (mRows.length > 1) {
+        throw new Error(
+          `write master_products: PostgREST updated ${mRows.length} rows for single master ${w.masterId}`
+        );
+      }
+      if (mRows.length === 1) {
+        assertExpectedUpdateId(mRows[0]!, w.masterId, 'write master_products');
+      }
+      const master = mRows.length;
       let item = 0;
       // The Item is only touched when its master was, and only while the Item has no picture.
       if (master === 1 && w.itemId && w.previous.item && !w.previous.item.thumbnail) {
-        const cur = await supabase
+        const curRaw = await supabase
           .from('items')
           .select('images, thumbnail')
           .eq('id', w.itemId)
           .maybeSingle();
-        if (cur.error) throw new Error(`read items: ${describeDbError(cur.error)}`);
-        const row = cur.data as { images?: unknown; thumbnail?: unknown } | null;
+        const row = readLogoPostgrestMaybeSingle(curRaw, 'read items');
         // A picture that arrived since the plan is never overwritten.
-        if (row && !row.thumbnail && asStrings(row.images).every(x => x.trim() === '')) {
-          const i = await supabase
-            .from('items')
-            .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
-            .eq('id', w.itemId)
-            .is('thumbnail', null)
-            .select('id');
-          if (i.error) throw new Error(`write items: ${describeDbError(i.error)}`);
-          item = Array.isArray(i.data) ? i.data.length : 0;
+        if (row) {
+          const rawThumb = readOwnPropStrict(row, 'thumbnail');
+          const curImages = readSafeStrings(readOwnPropStrict(row, 'images'), 'read items');
+          if (!rawThumb && curImages.every(x => x.trim() === '')) {
+            const iRaw = await supabase
+              .from('items')
+              .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
+              .eq('id', w.itemId)
+              .is('thumbnail', null)
+              .select('id');
+            const iRows = readLogoPostgrestArray(iRaw, 'write items');
+            if (iRows.length > 1) {
+              throw new Error(
+                `write items: PostgREST updated ${iRows.length} rows for single item ${w.itemId}`
+              );
+            }
+            if (iRows.length === 1) {
+              assertExpectedUpdateId(iRows[0]!, w.itemId, 'write items');
+            }
+            item = iRows.length;
+          }
         }
       }
       return { master, item };
@@ -1350,30 +1718,43 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
     async restoreLogo(w) {
       const prev = w.previous.master;
       // Only the logo comes off: whatever else changed on the row since the apply stays.
-      const cur = await supabase
+      const curRaw = await supabase
         .from('master_products')
         .select('metadata, updated_at, thumbnail, item_id')
         .eq('id', w.masterId)
         .maybeSingle();
-      if (cur.error) throw new Error(`read master_products: ${describeDbError(cur.error)}`);
-      const row = cur.data as {
-        metadata?: Record<string, unknown> | null;
-        updated_at?: string;
-        thumbnail?: string | null;
-        item_id?: string | null;
-      } | null;
-      if (!row || row.thumbnail !== w.logoUrl || typeof row.updated_at !== 'string') {
+      const row = readLogoPostgrestMaybeSingle(curRaw, 'read master_products');
+      if (!row) {
+        return { master: 0, item: 0 };
+      }
+      const curThumbnail = readOwnPropStrict(row, 'thumbnail');
+      const curUpdatedAt = readOwnPropStrict(row, 'updated_at');
+      const curItemId = readOwnPropStrict(row, 'item_id');
+      if (curThumbnail !== w.logoUrl || typeof curUpdatedAt !== 'string') {
         return { master: 0, item: 0 };
       }
       // Only a master whose `metadata.image_source` records THIS logo write is reverted: a thumbnail
       // that merely equals the URL (a hand-set picture, a doctored snapshot) is left alone.
-      const source = asRecord(asRecord(row.metadata).image_source);
-      if (source.kind !== 'official_logo' || source.url !== w.logoUrl) {
+      const curMetadata = readSafePlainRecord(
+        readOwnPropStrict(row, 'metadata'),
+        'read master_products'
+      );
+      const source = readSafePlainRecord(
+        readOwnPropStrict(curMetadata, 'image_source'),
+        'read master_products'
+      );
+      if (
+        readOwnPropStrict(source, 'kind') !== 'official_logo' ||
+        readOwnPropStrict(source, 'url') !== w.logoUrl
+      ) {
         return { master: 0, item: 0 };
       }
-      const metadata: Record<string, unknown> = { ...(row.metadata ?? {}) };
-      if ('image_source' in prev.metadata) metadata.image_source = prev.metadata.image_source;
-      else delete metadata.image_source;
+      const metadata: Record<string, unknown> = { ...curMetadata };
+      if (Object.hasOwn(prev.metadata, 'image_source')) {
+        metadata.image_source = prev.metadata.image_source;
+      } else {
+        delete metadata.image_source;
+      }
       let masterUpdate = supabase
         .from('master_products')
         .update({
@@ -1383,26 +1764,42 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
           updated_at: new Date().toISOString(),
         })
         .eq('id', w.masterId)
-        .eq('updated_at', row.updated_at)
+        .eq('updated_at', curUpdatedAt)
         .eq('thumbnail', w.logoUrl);
       // The Item is put back below only while it is the one this read saw: a master re-linked in
       // between is not touched.
-      if (typeof row.item_id === 'string') masterUpdate = masterUpdate.eq('item_id', row.item_id);
-      const m = await masterUpdate.select('id');
-      if (m.error) throw new Error(`restore master_products: ${describeDbError(m.error)}`);
-      const master = Array.isArray(m.data) ? m.data.length : 0;
+      if (typeof curItemId === 'string') masterUpdate = masterUpdate.eq('item_id', curItemId);
+      const mRaw = await masterUpdate.select('id');
+      const mRows = readLogoPostgrestArray(mRaw, 'restore master_products');
+      if (mRows.length > 1) {
+        throw new Error(
+          `restore master_products: PostgREST updated ${mRows.length} rows for single master ${w.masterId}`
+        );
+      }
+      if (mRows.length === 1) {
+        assertExpectedUpdateId(mRows[0]!, w.masterId, 'restore master_products');
+      }
+      const master = mRows.length;
       let item = 0;
       // The Item is put back only while it still belongs to the master: a snapshot (or a row)
       // naming another master's Item never reaches it.
-      if (master === 1 && w.itemId && w.previous.item && row.item_id === w.itemId) {
-        const i = await supabase
+      if (master === 1 && w.itemId && w.previous.item && curItemId === w.itemId) {
+        const iRaw = await supabase
           .from('items')
           .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
           .eq('id', w.itemId)
           .eq('thumbnail', w.logoUrl)
           .select('id');
-        if (i.error) throw new Error(`restore items: ${describeDbError(i.error)}`);
-        item = Array.isArray(i.data) ? i.data.length : 0;
+        const iRows = readLogoPostgrestArray(iRaw, 'restore items');
+        if (iRows.length > 1) {
+          throw new Error(
+            `restore items: PostgREST updated ${iRows.length} rows for single item ${w.itemId}`
+          );
+        }
+        if (iRows.length === 1) {
+          assertExpectedUpdateId(iRows[0]!, w.itemId, 'restore items');
+        }
+        item = iRows.length;
       }
       return { master, item };
     },
