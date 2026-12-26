@@ -11,7 +11,10 @@ import {
   safeExternalHttpUrl,
   sanitizeInlineText,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import { REVIEW_IMAGES_MAX } from '@/lib/review-constants';
 import type { PlacePhotoItem } from '@/lib/place-photo-urls';
 import { Badge } from '@/components/ui/badge';
@@ -57,6 +60,22 @@ export interface PlaceClaimState {
 
 export const MAX_PLACE_PHOTO_SERVER_ERROR_LENGTH = 240;
 export const MAX_PLACE_CLAIM_DNS_TXT_LENGTH = 512;
+export const MAX_PLACE_PHOTO_JSON_BYTES = 524_288;
+export const MAX_PLACE_PHOTOS = 200;
+
+const MAX_PLACE_PHOTO_CONTENT_TYPE_LENGTH = 512;
+const ABORTED_PLACE_PHOTO_READ = Symbol('aborted_place_photo_read');
+const PLACE_PHOTO_TEXT_ENCODER = new TextEncoder();
+
+function noopPlacePhoto(): void {}
+
+function hasOwnProtoKey(value: object): boolean {
+  try {
+    return Object.hasOwn(value, '__proto__');
+  } catch {
+    return true;
+  }
+}
 
 const VALID_CLAIM_STATUSES: ReadonlySet<string> = new Set([
   'pending',
@@ -70,7 +89,11 @@ export type PlacePhotoFetchResponseLike = Pick<
   'ok' | 'status' | 'json'
 > & {
   readonly headers?: Pick<Headers, 'get'> | null;
-  readonly body?: { cancel?: () => unknown } | null;
+  readonly body?: {
+    readonly cancel?: () => unknown;
+    readonly getReader?: () => ReadableStreamDefaultReader<Uint8Array>;
+  } | null;
+  readonly text?: () => Promise<string>;
 };
 
 function hasNonJsonContentType(res: PlacePhotoFetchResponseLike): boolean {
@@ -78,18 +101,128 @@ function hasNonJsonContentType(res: PlacePhotoFetchResponseLike): boolean {
   try {
     contentType = res.headers?.get?.('content-type');
   } catch {
-    contentType = null;
+    return true;
   }
-  if (typeof contentType !== 'string' || contentType.trim() === '') {
+  if (contentType === null || contentType === undefined) {
     return false;
   }
-  return !/(?:application|text)\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType);
+  if (typeof contentType !== 'string') {
+    return true;
+  }
+  const trimmed = contentType.trim();
+  if (trimmed === '') {
+    return false;
+  }
+  if (
+    trimmed.length > MAX_PLACE_PHOTO_CONTENT_TYPE_LENGTH ||
+    trimmed.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(trimmed) ||
+    HAS_LONE_SURROGATE_RE.test(trimmed)
+  ) {
+    return true;
+  }
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !/^(?:application|text)\/(?:[a-z0-9.+-]+\+)?json$/i.test(mediaType);
+}
+
+function hasOversizedContentLength(
+  res: PlacePhotoFetchResponseLike,
+  maxBytes: number
+): boolean {
+  let rawContentLength: string | null | undefined;
+  try {
+    rawContentLength = res.headers?.get?.('content-length');
+  } catch {
+    return true;
+  }
+  if (rawContentLength === null || rawContentLength === undefined) {
+    return false;
+  }
+  if (typeof rawContentLength !== 'string') {
+    return true;
+  }
+  const trimmed = rawContentLength.trim();
+  if (trimmed === '') {
+    return false;
+  }
+  const parts = trimmed.split(',');
+  for (const part of parts) {
+    const value = part.trim();
+    if (!/^\d+$/.test(value)) {
+      return true;
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed > maxBytes) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (signal?.aborted) {
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_PLACE_PHOTO_READ> | null = signal
+    ? new Promise<typeof ABORTED_PLACE_PHOTO_READ>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_PLACE_PHOTO_READ);
+          return;
+        }
+        onAbort = () => {
+          resolve(ABORTED_PLACE_PHOTO_READ);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+
+  try {
+    const workPromise = Promise.resolve(work());
+    if (abortPromise) {
+      workPromise.then(noopPlacePhoto, noopPlacePhoto);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_PLACE_PHOTO_READ || signal?.aborted) {
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (signal?.aborted) {
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
 }
 
 export async function readPlacePhotoJsonRecord(
-  res: PlacePhotoFetchResponseLike
+  res: PlacePhotoFetchResponseLike,
+  signal?: AbortSignal
 ): Promise<Record<string, unknown> | null> {
-  if (res.status === 204 || res.status === 205 || res.status === 304) {
+  if (!res) return null;
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let status: unknown;
+  try {
+    status = res.status;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  if (status === 204 || status === 205 || status === 304) {
     cancelUnreadResponseBody(res);
     return null;
   }
@@ -97,16 +230,102 @@ export async function readPlacePhotoJsonRecord(
     cancelUnreadResponseBody(res);
     return null;
   }
+  if (hasOversizedContentLength(res, MAX_PLACE_PHOTO_JSON_BYTES)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let hasReadableStreamBody = false;
   try {
-    const parsed: unknown = await res.json();
-    if (!isPlainRecord(parsed)) {
-      return null;
-    }
-    return parsed;
+    const body = res.body;
+    hasReadableStreamBody =
+      body != null && typeof body.getReader === 'function';
   } catch {
     cancelUnreadResponseBody(res);
     return null;
   }
+
+  let parsed: unknown;
+  if (hasReadableStreamBody) {
+    const bounded = await readBoundedJsonResponse(
+      res as unknown as Response,
+      MAX_PLACE_PHOTO_JSON_BYTES,
+      signal
+    );
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+    parsed = bounded.value;
+  } else {
+    let textFn: unknown;
+    try {
+      textFn = res.text;
+    } catch {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+
+    if (typeof textFn === 'function') {
+      try {
+        const textResult = await raceWithAbortSignal(
+          () => (textFn as (this: unknown) => Promise<string>).call(res),
+          signal
+        );
+        if (textResult.aborted) {
+          cancelUnreadResponseBody(res);
+          return null;
+        }
+        const rawText = textResult.value;
+        if (
+          typeof rawText !== 'string' ||
+          rawText.length === 0 ||
+          rawText.length > MAX_PLACE_PHOTO_JSON_BYTES ||
+          PLACE_PHOTO_TEXT_ENCODER.encode(rawText).byteLength >
+            MAX_PLACE_PHOTO_JSON_BYTES
+        ) {
+          cancelUnreadResponseBody(res);
+          return null;
+        }
+        parsed = JSON.parse(rawText);
+      } catch {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+    } else {
+      let jsonFn: unknown;
+      try {
+        jsonFn = res.json;
+      } catch {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      if (typeof jsonFn !== 'function') {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      try {
+        const jsonResult = await raceWithAbortSignal(
+          () => (jsonFn as (this: unknown) => Promise<unknown>).call(res),
+          signal
+        );
+        if (jsonResult.aborted) {
+          cancelUnreadResponseBody(res);
+          return null;
+        }
+        parsed = jsonResult.value;
+      } catch {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+    }
+  }
+
+  if (signal?.aborted || !isPlainRecord(parsed) || hasOwnProtoKey(parsed)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  return parsed;
 }
 
 export function extractPlacePhotoServerError(
@@ -123,17 +342,32 @@ export function extractPlacePhotoServerError(
 }
 
 function isValidPlacePhotoRecord(entry: unknown): entry is PlacePhotoItem {
-  if (!isPlainRecord(entry)) return false;
+  if (!isPlainRecord(entry) || hasOwnProtoKey(entry)) return false;
   const id = readSafeOwnProp(entry, 'id');
   return typeof id === 'string' && id.trim().length > 0;
 }
 
-function validatePlacePhotoArray(
+export function validatePlacePhotoArray(
   raw: unknown
 ): readonly PlacePhotoItem[] | null {
   if (!Array.isArray(raw)) return null;
+  try {
+    if (Object.getPrototypeOf(raw) !== Array.prototype) return null;
+    if (Object.hasOwn(raw, '__proto__')) return null;
+  } catch {
+    return null;
+  }
+  const len = raw.length;
+  if (
+    typeof len !== 'number' ||
+    !Number.isSafeInteger(len) ||
+    len < 0 ||
+    len > MAX_PLACE_PHOTOS
+  ) {
+    return null;
+  }
   const items: PlacePhotoItem[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     if (!Object.hasOwn(raw, i)) return null;
     const entry = raw[i];
     if (!isValidPlacePhotoRecord(entry)) return null;
@@ -143,7 +377,7 @@ function validatePlacePhotoArray(
 }
 
 function parsePlaceClaimSummary(raw: unknown): PlaceClaimSummary | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainRecord(raw) || hasOwnProtoKey(raw)) return null;
   const rawId = readSafeOwnProp(raw, 'id');
   const rawMethod = readSafeOwnProp(raw, 'verification_method');
   const rawStatus = readSafeOwnProp(raw, 'status');
@@ -186,9 +420,10 @@ export type PlacePhotosListResponseOutcome =
 
 export async function parsePlacePhotosListResponse(
   res: PlacePhotoFetchResponseLike,
-  genericError: string
+  genericError: string,
+  signal?: AbortSignal
 ): Promise<PlacePhotosListResponseOutcome> {
-  const payload = await readPlacePhotoJsonRecord(res);
+  const payload = await readPlacePhotoJsonRecord(res, signal);
   if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
     return {
       kind: 'error',
@@ -198,7 +433,7 @@ export async function parsePlacePhotosListResponse(
   }
 
   const data = readSafeOwnProp(payload, 'data');
-  if (!isPlainRecord(data)) {
+  if (!isPlainRecord(data) || hasOwnProtoKey(data)) {
     return {
       kind: 'error',
       status: res.status,
@@ -267,14 +502,15 @@ export type PlaceClaimStatusResponseOutcome =
 
 export async function parsePlaceClaimStatusResponse(
   res: PlacePhotoFetchResponseLike,
-  genericError: string
+  genericError: string,
+  signal?: AbortSignal
 ): Promise<PlaceClaimStatusResponseOutcome> {
   if (res.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth_expired' };
   }
 
-  const payload = await readPlacePhotoJsonRecord(res);
+  const payload = await readPlacePhotoJsonRecord(res, signal);
   if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
     return {
       kind: 'error',
@@ -284,7 +520,7 @@ export async function parsePlaceClaimStatusResponse(
   }
 
   const data = readSafeOwnProp(payload, 'data');
-  if (!isPlainRecord(data)) {
+  if (!isPlainRecord(data) || hasOwnProtoKey(data)) {
     return {
       kind: 'error',
       status: res.status,
@@ -335,14 +571,15 @@ export async function parsePlaceClaimSubmitResponse(
   messages: {
     readonly signInRequired: string;
     readonly genericError: string;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<PlaceClaimSubmitResponseOutcome> {
   if (res.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth', message: messages.signInRequired };
   }
 
-  const payload = await readPlacePhotoJsonRecord(res);
+  const payload = await readPlacePhotoJsonRecord(res, signal);
   if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
     return {
       kind: 'error',
@@ -351,9 +588,10 @@ export async function parsePlaceClaimSubmitResponse(
   }
 
   const data = readSafeOwnProp(payload, 'data');
-  const rawDnsTxt = isPlainRecord(data)
-    ? readSafeOwnProp(data, 'dns_txt_record')
-    : undefined;
+  const rawDnsTxt =
+    isPlainRecord(data) && !hasOwnProtoKey(data)
+      ? readSafeOwnProp(data, 'dns_txt_record')
+      : undefined;
   const dnsTxtRecord =
     typeof rawDnsTxt === 'string'
       ? sanitizeInlineText(rawDnsTxt, MAX_PLACE_CLAIM_DNS_TXT_LENGTH, true) ||
@@ -377,14 +615,15 @@ export async function parsePlaceClaimVerifyDnsResponse(
     readonly authExpired: string;
     readonly dnsNotVerified: string;
     readonly genericError: string;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<PlacePhotoMutationResponseOutcome> {
   if (res.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth', message: messages.authExpired };
   }
 
-  const payload = await readPlacePhotoJsonRecord(res);
+  const payload = await readPlacePhotoJsonRecord(res, signal);
   if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
     const code = readSafeOwnProp(payload, 'code');
     if (code === 'DNS_TXT_NOT_VERIFIED') {
@@ -404,14 +643,15 @@ export async function parsePlacePhotoUploadResponse(
   messages: {
     readonly signInRequired: string;
     readonly genericError: string;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<PlacePhotoMutationResponseOutcome> {
   if (res.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth', message: messages.signInRequired };
   }
 
-  const payload = await readPlacePhotoJsonRecord(res);
+  const payload = await readPlacePhotoJsonRecord(res, signal);
   if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
     return {
       kind: 'error',
@@ -427,14 +667,15 @@ export async function parsePlacePhotoSetPrimaryResponse(
   messages: {
     readonly signInRequired: string;
     readonly genericError: string;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<PlacePhotoMutationResponseOutcome> {
   if (res.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth', message: messages.signInRequired };
   }
 
-  const payload = await readPlacePhotoJsonRecord(res);
+  const payload = await readPlacePhotoJsonRecord(res, signal);
   if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
     return {
       kind: 'error',
@@ -450,14 +691,15 @@ export async function parsePlacePhotoDeleteResponse(
   messages: {
     readonly signInRequired: string;
     readonly genericError: string;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<PlacePhotoMutationResponseOutcome> {
   if (res.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth', message: messages.signInRequired };
   }
 
-  const payload = await readPlacePhotoJsonRecord(res);
+  const payload = await readPlacePhotoJsonRecord(res, signal);
   if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
     return {
       kind: 'error',
@@ -474,7 +716,8 @@ export async function parsePlacePhotoReportResponse(
     readonly signInRequired: string;
     readonly alreadyReported: string;
     readonly genericError: string;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<PlacePhotoMutationResponseOutcome> {
   if (res.status === 401) {
     cancelUnreadResponseBody(res);
@@ -485,7 +728,7 @@ export async function parsePlacePhotoReportResponse(
     return { kind: 'error', message: messages.alreadyReported };
   }
 
-  const payload = await readPlacePhotoJsonRecord(res);
+  const payload = await readPlacePhotoJsonRecord(res, signal);
   if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
     return {
       kind: 'error',
@@ -523,7 +766,8 @@ export async function executePlacePhotosRefresh(params: {
     }
     const outcome = await parsePlacePhotosListResponse(
       res,
-      params.genericError
+      params.genericError,
+      params.controller.signal
     );
     if (params.isStale() || params.controller.signal.aborted) {
       return { kind: 'stale' };
@@ -588,7 +832,8 @@ export async function executePlaceClaimStatusRefresh(params: {
     }
     const outcome = await parsePlaceClaimStatusResponse(
       res,
-      params.genericError
+      params.genericError,
+      params.controller.signal
     );
     if (params.isStale() || params.controller.signal.aborted) {
       return { kind: 'stale' };
@@ -602,11 +847,330 @@ export async function executePlaceClaimStatusRefresh(params: {
   }
 }
 
+export interface PlacePhotoMutationSlot {
+  inFlight: boolean;
+  seq: number;
+  controller: AbortController | null;
+}
+
+export interface PlacePhotoMutationAttempt {
+  readonly seq: number;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly release: () => void;
+}
+
+export function createPlacePhotoMutationSlot(): PlacePhotoMutationSlot {
+  return {
+    inFlight: false,
+    seq: 0,
+    controller: null,
+  };
+}
+
+export function abortPlacePhotoMutationSlot(
+  slot: PlacePhotoMutationSlot
+): void {
+  slot.seq += 1;
+  slot.inFlight = false;
+  const controller = slot.controller;
+  slot.controller = null;
+  controller?.abort();
+}
+
+export function acquirePlacePhotoMutationSlot(
+  slot: PlacePhotoMutationSlot,
+  isContextStale?: () => boolean
+): PlacePhotoMutationAttempt | null {
+  if (slot.inFlight) return null;
+  if (isContextStale?.()) return null;
+  slot.inFlight = true;
+  const seq = ++slot.seq;
+  const controller = new AbortController();
+  slot.controller = controller;
+  return {
+    seq,
+    controller,
+    isStale: () =>
+      slot.seq !== seq ||
+      controller.signal.aborted ||
+      Boolean(isContextStale?.()),
+    release: () => {
+      if (slot.controller === controller) {
+        slot.controller = null;
+      }
+      if (slot.seq === seq) {
+        slot.inFlight = false;
+      }
+    },
+  };
+}
+
+export type PlaceClaimSubmitResult =
+  PlaceClaimSubmitResponseOutcome | { readonly kind: 'stale' };
+
+export type PlacePhotoMutationResult =
+  PlacePhotoMutationResponseOutcome | { readonly kind: 'stale' };
+
+export async function executePlaceClaimSubmit(params: {
+  readonly placeId: string;
+  readonly verificationMethod: ClaimMethod;
+  readonly businessEmail: string;
+  readonly evidenceNote?: string;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly messages: {
+    readonly signInRequired: string;
+    readonly genericError: string;
+  };
+  readonly fetchFn?: typeof fetch;
+}): Promise<PlaceClaimSubmitResult> {
+  if (params.isStale() || params.controller.signal.aborted) {
+    return { kind: 'stale' };
+  }
+  const url = `/api/v1/rate/places/${encodeURIComponent(params.placeId)}/claim`;
+  const init: RequestInit = {
+    method: 'POST',
+    credentials: 'include',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: params.controller.signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      verification_method: params.verificationMethod,
+      business_email: params.businessEmail.trim(),
+      evidence_note: params.evidenceNote?.trim() || undefined,
+    }),
+  };
+  try {
+    const res = params.fetchFn
+      ? await params.fetchFn(url, init)
+      : await fetch(url, init);
+    if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'stale' };
+    }
+    const outcome = await parsePlaceClaimSubmitResponse(
+      res,
+      params.messages,
+      params.controller.signal
+    );
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return outcome;
+  } catch {
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return { kind: 'error', message: params.messages.genericError };
+  }
+}
+
+export async function executePlaceClaimVerifyDns(params: {
+  readonly placeId: string;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly messages: {
+    readonly authExpired: string;
+    readonly dnsNotVerified: string;
+    readonly genericError: string;
+  };
+  readonly fetchFn?: typeof fetch;
+}): Promise<PlacePhotoMutationResult> {
+  if (params.isStale() || params.controller.signal.aborted) {
+    return { kind: 'stale' };
+  }
+  const url = `/api/v1/rate/places/${encodeURIComponent(params.placeId)}/claim`;
+  const init: RequestInit = {
+    method: 'PATCH',
+    credentials: 'include',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: params.controller.signal,
+  };
+  try {
+    const res = params.fetchFn
+      ? await params.fetchFn(url, init)
+      : await fetch(url, init);
+    if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'stale' };
+    }
+    const outcome = await parsePlaceClaimVerifyDnsResponse(
+      res,
+      params.messages,
+      params.controller.signal
+    );
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return outcome;
+  } catch {
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return { kind: 'error', message: params.messages.genericError };
+  }
+}
+
+export async function executePlacePhotoSetPrimary(params: {
+  readonly placeId: string;
+  readonly photoId: string;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly messages: {
+    readonly signInRequired: string;
+    readonly genericError: string;
+  };
+  readonly fetchFn?: typeof fetch;
+}): Promise<PlacePhotoMutationResult> {
+  if (params.isStale() || params.controller.signal.aborted) {
+    return { kind: 'stale' };
+  }
+  const url = `/api/v1/rate/places/${encodeURIComponent(params.placeId)}/photos/${encodeURIComponent(params.photoId)}`;
+  const init: RequestInit = {
+    method: 'PATCH',
+    credentials: 'include',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: params.controller.signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ is_primary: true }),
+  };
+  try {
+    const res = params.fetchFn
+      ? await params.fetchFn(url, init)
+      : await fetch(url, init);
+    if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'stale' };
+    }
+    const outcome = await parsePlacePhotoSetPrimaryResponse(
+      res,
+      params.messages,
+      params.controller.signal
+    );
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return outcome;
+  } catch {
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return { kind: 'error', message: params.messages.genericError };
+  }
+}
+
+export async function executePlacePhotoDelete(params: {
+  readonly placeId: string;
+  readonly photoId: string;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly messages: {
+    readonly signInRequired: string;
+    readonly genericError: string;
+  };
+  readonly fetchFn?: typeof fetch;
+}): Promise<PlacePhotoMutationResult> {
+  if (params.isStale() || params.controller.signal.aborted) {
+    return { kind: 'stale' };
+  }
+  const url = `/api/v1/rate/places/${encodeURIComponent(params.placeId)}/photos/${encodeURIComponent(params.photoId)}`;
+  const init: RequestInit = {
+    method: 'DELETE',
+    credentials: 'include',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: params.controller.signal,
+  };
+  try {
+    const res = params.fetchFn
+      ? await params.fetchFn(url, init)
+      : await fetch(url, init);
+    if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'stale' };
+    }
+    const outcome = await parsePlacePhotoDeleteResponse(
+      res,
+      params.messages,
+      params.controller.signal
+    );
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return outcome;
+  } catch {
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return { kind: 'error', message: params.messages.genericError };
+  }
+}
+
+export async function executePlacePhotoReport(params: {
+  readonly placeId: string;
+  readonly photoId: string;
+  readonly reason: ReportReason;
+  readonly note?: string;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly messages: {
+    readonly signInRequired: string;
+    readonly alreadyReported: string;
+    readonly genericError: string;
+  };
+  readonly fetchFn?: typeof fetch;
+}): Promise<PlacePhotoMutationResult> {
+  if (params.isStale() || params.controller.signal.aborted) {
+    return { kind: 'stale' };
+  }
+  const url = `/api/v1/rate/places/${encodeURIComponent(params.placeId)}/photos/${encodeURIComponent(params.photoId)}/report`;
+  const init: RequestInit = {
+    method: 'POST',
+    credentials: 'include',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: params.controller.signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      reason: params.reason,
+      note: params.note?.trim() || undefined,
+    }),
+  };
+  try {
+    const res = params.fetchFn
+      ? await params.fetchFn(url, init)
+      : await fetch(url, init);
+    if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'stale' };
+    }
+    const outcome = await parsePlacePhotoReportResponse(
+      res,
+      params.messages,
+      params.controller.signal
+    );
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return outcome;
+  } catch {
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return { kind: 'error', message: params.messages.genericError };
+  }
+}
+
 export interface PlacePhotoUploadBatchResult {
   readonly uploadedCount: number;
   readonly completedAll: boolean;
   readonly shouldRefreshPhotos: boolean;
   readonly remainingFiles: readonly File[];
+  readonly stale?: boolean;
   readonly feedback: {
     readonly kind: 'success' | 'error' | 'auth';
     readonly message: string;
@@ -623,11 +1187,38 @@ export async function executePlacePhotoUploadBatch(params: {
     readonly uploadSuccess: (count: number) => string;
     readonly ownerUploadSuccess: (count: number) => string;
   };
+  readonly signal?: AbortSignal;
+  readonly isStale?: () => boolean;
   readonly fetchFn?: typeof fetch;
 }): Promise<PlacePhotoUploadBatchResult> {
+  const checkStale = () =>
+    Boolean(params.signal?.aborted || params.isStale?.());
   let uploadedCount = 0;
+
+  if (checkStale()) {
+    return {
+      uploadedCount: 0,
+      completedAll: false,
+      shouldRefreshPhotos: false,
+      remainingFiles: params.files,
+      stale: true,
+      feedback: { kind: 'error', message: params.messages.genericError },
+    };
+  }
+
   try {
     for (const file of params.files) {
+      if (checkStale()) {
+        return {
+          uploadedCount,
+          completedAll: false,
+          shouldRefreshPhotos: false,
+          remainingFiles: params.files.slice(uploadedCount),
+          stale: true,
+          feedback: { kind: 'error', message: params.messages.genericError },
+        };
+      }
+
       const formData = new FormData();
       formData.set('file', file);
       formData.set('rights_granted', 'true');
@@ -640,15 +1231,43 @@ export async function executePlacePhotoUploadBatch(params: {
         cache: 'no-store',
         redirect: 'error',
         body: formData,
+        ...(params.signal ? { signal: params.signal } : {}),
       };
       const res = params.fetchFn
         ? await params.fetchFn(url, init)
         : await fetch(url, init);
 
-      const outcome = await parsePlacePhotoUploadResponse(res, {
-        signInRequired: params.messages.signInRequired,
-        genericError: params.messages.genericError,
-      });
+      if (checkStale()) {
+        cancelUnreadResponseBody(res);
+        return {
+          uploadedCount,
+          completedAll: false,
+          shouldRefreshPhotos: false,
+          remainingFiles: params.files.slice(uploadedCount),
+          stale: true,
+          feedback: { kind: 'error', message: params.messages.genericError },
+        };
+      }
+
+      const outcome = await parsePlacePhotoUploadResponse(
+        res,
+        {
+          signInRequired: params.messages.signInRequired,
+          genericError: params.messages.genericError,
+        },
+        params.signal
+      );
+
+      if (checkStale()) {
+        return {
+          uploadedCount,
+          completedAll: false,
+          shouldRefreshPhotos: false,
+          remainingFiles: params.files.slice(uploadedCount),
+          stale: true,
+          feedback: { kind: 'error', message: params.messages.genericError },
+        };
+      }
 
       if (outcome.kind === 'auth') {
         return {
@@ -673,6 +1292,17 @@ export async function executePlacePhotoUploadBatch(params: {
       uploadedCount += 1;
     }
 
+    if (checkStale()) {
+      return {
+        uploadedCount,
+        completedAll: false,
+        shouldRefreshPhotos: false,
+        remainingFiles: params.files.slice(uploadedCount),
+        stale: true,
+        feedback: { kind: 'error', message: params.messages.genericError },
+      };
+    }
+
     return {
       uploadedCount,
       completedAll: true,
@@ -687,6 +1317,16 @@ export async function executePlacePhotoUploadBatch(params: {
       },
     };
   } catch {
+    if (checkStale()) {
+      return {
+        uploadedCount,
+        completedAll: false,
+        shouldRefreshPhotos: false,
+        remainingFiles: params.files.slice(uploadedCount),
+        stale: true,
+        feedback: { kind: 'error', message: params.messages.genericError },
+      };
+    }
     return {
       uploadedCount,
       completedAll: false,
@@ -1089,10 +1729,86 @@ export default function PlacePhotoGallerySection({
   } | null>(null);
 
   const isVerifiedOwner = claimState?.is_verified_owner === true;
+  const mountedRef = useRef(true);
+  const placeEpochRef = useRef(0);
+  const prevPlaceIdRef = useRef(placeId);
+  const reportingPhotoIdRef = useRef<string | null>(null);
+
   const photosRequestSeqRef = useRef(0);
   const photosAbortRef = useRef<AbortController | null>(null);
   const claimRequestSeqRef = useRef(0);
   const claimAbortRef = useRef<AbortController | null>(null);
+
+  const claimSubmitSlotRef = useRef<PlacePhotoMutationSlot>(
+    createPlacePhotoMutationSlot()
+  );
+  const dnsVerifySlotRef = useRef<PlacePhotoMutationSlot>(
+    createPlacePhotoMutationSlot()
+  );
+  const uploadSlotRef = useRef<PlacePhotoMutationSlot>(
+    createPlacePhotoMutationSlot()
+  );
+  const setPrimarySlotRef = useRef<PlacePhotoMutationSlot>(
+    createPlacePhotoMutationSlot()
+  );
+  const deleteSlotRef = useRef<PlacePhotoMutationSlot>(
+    createPlacePhotoMutationSlot()
+  );
+  const reportSlotRef = useRef<PlacePhotoMutationSlot>(
+    createPlacePhotoMutationSlot()
+  );
+
+  const abortAllMutations = useCallback(() => {
+    abortPlacePhotoMutationSlot(claimSubmitSlotRef.current);
+    abortPlacePhotoMutationSlot(dnsVerifySlotRef.current);
+    abortPlacePhotoMutationSlot(uploadSlotRef.current);
+    abortPlacePhotoMutationSlot(setPrimarySlotRef.current);
+    abortPlacePhotoMutationSlot(deleteSlotRef.current);
+    abortPlacePhotoMutationSlot(reportSlotRef.current);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const isPlaceSwitch = prevPlaceIdRef.current !== placeId;
+    prevPlaceIdRef.current = placeId;
+    if (isPlaceSwitch) {
+      reportingPhotoIdRef.current = null;
+      setClaimSubmitting(false);
+      setVerifyingDns(false);
+      setUploading(false);
+      setSettingPrimaryId(null);
+      setDeletingId(null);
+      setReportSubmitting(false);
+      setReportingPhoto(null);
+      setReportFeedback(null);
+      setClaimModalOpen(false);
+      setClaimFeedback(null);
+      setClaimDnsRecord(null);
+      setDnsVerifyFeedback(null);
+      setFeedback(null);
+      setSelectedFiles([]);
+      setRightsGranted(false);
+      setMyPhotos([]);
+      setClaimStatusView((prev) => ({
+        claimState: null,
+        claimAuthExpired: prev.claimAuthExpired,
+      }));
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+
+    return () => {
+      placeEpochRef.current += 1;
+      abortAllMutations();
+    };
+  }, [placeId, abortAllMutations]);
 
   const refreshPhotos = useCallback(async () => {
     photosAbortRef.current?.abort();
@@ -1104,11 +1820,13 @@ export default function PlacePhotoGallerySection({
       const outcome = await executePlacePhotosRefresh({
         placeId,
         controller,
-        isStale: () => reqSeq !== photosRequestSeqRef.current,
+        isStale: () =>
+          !mountedRef.current || reqSeq !== photosRequestSeqRef.current,
         genericError: copy.genericError,
       });
       if (
         outcome.kind !== 'ok' ||
+        !mountedRef.current ||
         reqSeq !== photosRequestSeqRef.current ||
         controller.signal.aborted
       ) {
@@ -1138,11 +1856,13 @@ export default function PlacePhotoGallerySection({
       const outcome = await executePlaceClaimStatusRefresh({
         placeId,
         controller,
-        isStale: () => reqSeq !== claimRequestSeqRef.current,
+        isStale: () =>
+          !mountedRef.current || reqSeq !== claimRequestSeqRef.current,
         genericError: copy.genericError,
       });
       if (
         outcome.kind === 'stale' ||
+        !mountedRef.current ||
         reqSeq !== claimRequestSeqRef.current ||
         controller.signal.aborted
       ) {
@@ -1186,32 +1906,34 @@ export default function PlacePhotoGallerySection({
 
   const handleSubmitClaim = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (claimSubmitting) return;
+    const epoch = placeEpochRef.current;
+    const attempt = acquirePlacePhotoMutationSlot(
+      claimSubmitSlotRef.current,
+      () => !mountedRef.current || placeEpochRef.current !== epoch
+    );
+    if (!attempt) return;
+
     setClaimSubmitting(true);
     setClaimFeedback(null);
     setClaimDnsRecord(null);
 
     try {
-      const res = await fetch(
-        `/api/v1/rate/places/${encodeURIComponent(placeId)}/claim`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          cache: 'no-store',
-          redirect: 'error',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            verification_method: claimMethod,
-            business_email: claimEmail.trim(),
-            evidence_note: claimNote.trim() || undefined,
-          }),
-        }
-      );
-
-      const outcome = await parsePlaceClaimSubmitResponse(res, {
-        signInRequired: copy.claimSignInRequired,
-        genericError: copy.genericError,
+      const outcome = await executePlaceClaimSubmit({
+        placeId,
+        verificationMethod: claimMethod,
+        businessEmail: claimEmail,
+        evidenceNote: claimNote,
+        controller: attempt.controller,
+        isStale: attempt.isStale,
+        messages: {
+          signInRequired: copy.claimSignInRequired,
+          genericError: copy.genericError,
+        },
       });
+
+      if (outcome.kind === 'stale' || attempt.isStale()) {
+        return;
+      }
 
       if (outcome.kind === 'auth') {
         setClaimFeedback({ kind: 'auth', message: outcome.message });
@@ -1229,33 +1951,43 @@ export default function PlacePhotoGallerySection({
       setClaimFeedback({ kind: 'success', message: copy.claimSuccess });
       await refreshClaimStatus();
     } catch {
-      setClaimFeedback({ kind: 'error', message: copy.genericError });
+      if (!attempt.isStale()) {
+        setClaimFeedback({ kind: 'error', message: copy.genericError });
+      }
     } finally {
-      setClaimSubmitting(false);
+      attempt.release();
+      if (!attempt.isStale()) {
+        setClaimSubmitting(false);
+      }
     }
   };
 
   const handleVerifyDnsTxt = async () => {
-    if (verifyingDns) return;
+    const epoch = placeEpochRef.current;
+    const attempt = acquirePlacePhotoMutationSlot(
+      dnsVerifySlotRef.current,
+      () => !mountedRef.current || placeEpochRef.current !== epoch
+    );
+    if (!attempt) return;
+
     setVerifyingDns(true);
     setDnsVerifyFeedback(null);
 
     try {
-      const res = await fetch(
-        `/api/v1/rate/places/${encodeURIComponent(placeId)}/claim`,
-        {
-          method: 'PATCH',
-          credentials: 'include',
-          cache: 'no-store',
-          redirect: 'error',
-        }
-      );
-
-      const outcome = await parsePlaceClaimVerifyDnsResponse(res, {
-        authExpired: copy.claimAuthExpiredNotice,
-        dnsNotVerified: copy.claimDnsNotVerified,
-        genericError: copy.genericError,
+      const outcome = await executePlaceClaimVerifyDns({
+        placeId,
+        controller: attempt.controller,
+        isStale: attempt.isStale,
+        messages: {
+          authExpired: copy.claimAuthExpiredNotice,
+          dnsNotVerified: copy.claimDnsNotVerified,
+          genericError: copy.genericError,
+        },
       });
+
+      if (outcome.kind === 'stale' || attempt.isStale()) {
+        return;
+      }
 
       if (outcome.kind === 'auth') {
         setClaimStatusView((prev) => ({ ...prev, claimAuthExpired: true }));
@@ -1280,9 +2012,14 @@ export default function PlacePhotoGallerySection({
       });
       await refreshClaimStatus();
     } catch {
-      setDnsVerifyFeedback({ kind: 'error', message: copy.genericError });
+      if (!attempt.isStale()) {
+        setDnsVerifyFeedback({ kind: 'error', message: copy.genericError });
+      }
     } finally {
-      setVerifyingDns(false);
+      attempt.release();
+      if (!attempt.isStale()) {
+        setVerifyingDns(false);
+      }
     }
   };
 
@@ -1312,7 +2049,14 @@ export default function PlacePhotoGallerySection({
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
-    if (selectedFiles.length === 0 || !rightsGranted || uploading) return;
+    if (selectedFiles.length === 0 || !rightsGranted) return;
+
+    const epoch = placeEpochRef.current;
+    const attempt = acquirePlacePhotoMutationSlot(
+      uploadSlotRef.current,
+      () => !mountedRef.current || placeEpochRef.current !== epoch
+    );
+    if (!attempt) return;
 
     const effectiveSource: 'review' | 'owner' = isVerifiedOwner
       ? uploadSource
@@ -1332,7 +2076,14 @@ export default function PlacePhotoGallerySection({
           uploadSuccess: copy.uploadSuccess,
           ownerUploadSuccess: copy.ownerUploadSuccess,
         },
+        signal: attempt.controller.signal,
+        isStale: attempt.isStale,
       });
+
+      if (result.stale || attempt.isStale()) {
+        return;
+      }
+
       uploadedCount = result.uploadedCount;
 
       if (result.completedAll) {
@@ -1349,38 +2100,50 @@ export default function PlacePhotoGallerySection({
       }
       setFeedback(result.feedback);
     } catch {
-      setFeedback({ kind: 'error', message: copy.genericError });
+      if (!attempt.isStale()) {
+        setFeedback({ kind: 'error', message: copy.genericError });
+      }
     } finally {
       try {
-        if (uploadedCount > 0) {
-          await refreshPhotos();
+        if (!attempt.isStale()) {
+          if (uploadedCount > 0) {
+            await refreshPhotos();
+          }
         }
       } finally {
-        setUploading(false);
+        attempt.release();
+        if (!attempt.isStale()) {
+          setUploading(false);
+        }
       }
     }
   };
 
   const handleSetPrimaryPhoto = async (photoId: string) => {
-    if (settingPrimaryId || !isVerifiedOwner) return;
+    if (!isVerifiedOwner) return;
+    const epoch = placeEpochRef.current;
+    const attempt = acquirePlacePhotoMutationSlot(
+      setPrimarySlotRef.current,
+      () => !mountedRef.current || placeEpochRef.current !== epoch
+    );
+    if (!attempt) return;
+
     setSettingPrimaryId(photoId);
     setFeedback(null);
     try {
-      const res = await fetch(
-        `/api/v1/rate/places/${encodeURIComponent(placeId)}/photos/${encodeURIComponent(photoId)}`,
-        {
-          method: 'PATCH',
-          credentials: 'include',
-          cache: 'no-store',
-          redirect: 'error',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ is_primary: true }),
-        }
-      );
-      const outcome = await parsePlacePhotoSetPrimaryResponse(res, {
-        signInRequired: copy.signInRequired,
-        genericError: copy.genericError,
+      const outcome = await executePlacePhotoSetPrimary({
+        placeId,
+        photoId,
+        controller: attempt.controller,
+        isStale: attempt.isStale,
+        messages: {
+          signInRequired: copy.signInRequired,
+          genericError: copy.genericError,
+        },
       });
+      if (outcome.kind === 'stale' || attempt.isStale()) {
+        return;
+      }
       if (outcome.kind === 'auth') {
         setFeedback({ kind: 'auth', message: outcome.message });
         return;
@@ -1391,30 +2154,41 @@ export default function PlacePhotoGallerySection({
       }
       await refreshPhotos();
     } catch {
-      setFeedback({ kind: 'error', message: copy.genericError });
+      if (!attempt.isStale()) {
+        setFeedback({ kind: 'error', message: copy.genericError });
+      }
     } finally {
-      setSettingPrimaryId(null);
+      attempt.release();
+      if (!attempt.isStale()) {
+        setSettingPrimaryId(null);
+      }
     }
   };
 
   const handleDeletePhoto = async (photoId: string) => {
-    if (deletingId) return;
+    const epoch = placeEpochRef.current;
+    const attempt = acquirePlacePhotoMutationSlot(
+      deleteSlotRef.current,
+      () => !mountedRef.current || placeEpochRef.current !== epoch
+    );
+    if (!attempt) return;
+
     setDeletingId(photoId);
     setFeedback(null);
     try {
-      const res = await fetch(
-        `/api/v1/rate/places/${encodeURIComponent(placeId)}/photos/${encodeURIComponent(photoId)}`,
-        {
-          method: 'DELETE',
-          credentials: 'include',
-          cache: 'no-store',
-          redirect: 'error',
-        }
-      );
-      const outcome = await parsePlacePhotoDeleteResponse(res, {
-        signInRequired: copy.signInRequired,
-        genericError: copy.genericError,
+      const outcome = await executePlacePhotoDelete({
+        placeId,
+        photoId,
+        controller: attempt.controller,
+        isStale: attempt.isStale,
+        messages: {
+          signInRequired: copy.signInRequired,
+          genericError: copy.genericError,
+        },
       });
+      if (outcome.kind === 'stale' || attempt.isStale()) {
+        return;
+      }
       if (outcome.kind === 'auth') {
         setFeedback({ kind: 'auth', message: outcome.message });
         return;
@@ -1425,13 +2199,29 @@ export default function PlacePhotoGallerySection({
       }
       await refreshPhotos();
     } catch {
-      setFeedback({ kind: 'error', message: copy.genericError });
+      if (!attempt.isStale()) {
+        setFeedback({ kind: 'error', message: copy.genericError });
+      }
     } finally {
-      setDeletingId(null);
+      attempt.release();
+      if (!attempt.isStale()) {
+        setDeletingId(null);
+      }
     }
   };
 
+  const handleCloseReport = () => {
+    abortPlacePhotoMutationSlot(reportSlotRef.current);
+    reportingPhotoIdRef.current = null;
+    setReportSubmitting(false);
+    setReportingPhoto(null);
+    setReportFeedback(null);
+  };
+
   const handleOpenReport = (photo: PlacePhotoItem) => {
+    abortPlacePhotoMutationSlot(reportSlotRef.current);
+    reportingPhotoIdRef.current = photo.id;
+    setReportSubmitting(false);
     setReportingPhoto(photo);
     setReportReason('wrong_place');
     setReportNote('');
@@ -1439,29 +2229,37 @@ export default function PlacePhotoGallerySection({
   };
 
   const handleSubmitReport = async () => {
-    if (!reportingPhoto || reportSubmitting) return;
+    if (!reportingPhoto) return;
+    const targetPhotoId = reportingPhoto.id;
+    const epoch = placeEpochRef.current;
+    const attempt = acquirePlacePhotoMutationSlot(
+      reportSlotRef.current,
+      () =>
+        !mountedRef.current ||
+        placeEpochRef.current !== epoch ||
+        reportingPhotoIdRef.current !== targetPhotoId
+    );
+    if (!attempt) return;
+
     setReportSubmitting(true);
     setReportFeedback(null);
     try {
-      const res = await fetch(
-        `/api/v1/rate/places/${encodeURIComponent(placeId)}/photos/${encodeURIComponent(reportingPhoto.id)}/report`,
-        {
-          method: 'POST',
-          credentials: 'include',
-          cache: 'no-store',
-          redirect: 'error',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            reason: reportReason,
-            note: reportNote.trim() || undefined,
-          }),
-        }
-      );
-      const outcome = await parsePlacePhotoReportResponse(res, {
-        signInRequired: copy.signInRequired,
-        alreadyReported: copy.reportAlreadyReported,
-        genericError: copy.genericError,
+      const outcome = await executePlacePhotoReport({
+        placeId,
+        photoId: targetPhotoId,
+        reason: reportReason,
+        note: reportNote,
+        controller: attempt.controller,
+        isStale: attempt.isStale,
+        messages: {
+          signInRequired: copy.signInRequired,
+          alreadyReported: copy.reportAlreadyReported,
+          genericError: copy.genericError,
+        },
       });
+      if (outcome.kind === 'stale' || attempt.isStale()) {
+        return;
+      }
       if (outcome.kind === 'auth') {
         setReportFeedback({ kind: 'auth', message: outcome.message });
         return;
@@ -1472,9 +2270,14 @@ export default function PlacePhotoGallerySection({
       }
       setReportFeedback({ kind: 'success', message: copy.reportSuccess });
     } catch {
-      setReportFeedback({ kind: 'error', message: copy.genericError });
+      if (!attempt.isStale()) {
+        setReportFeedback({ kind: 'error', message: copy.genericError });
+      }
     } finally {
-      setReportSubmitting(false);
+      attempt.release();
+      if (!attempt.isStale()) {
+        setReportSubmitting(false);
+      }
     }
   };
 
@@ -2002,7 +2805,7 @@ export default function PlacePhotoGallerySection({
       <Dialog
         open={reportingPhoto !== null}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen) setReportingPhoto(null);
+          if (!nextOpen) handleCloseReport();
         }}
         data-testid="place-photo-report-modal"
         className="w-[min(460px,calc(100vw-2rem))]"
@@ -2085,11 +2888,7 @@ export default function PlacePhotoGallerySection({
         </div>
 
         <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => setReportingPhoto(null)}
-          >
+          <Button type="button" variant="ghost" onClick={handleCloseReport}>
             {copy.closeLabel}
           </Button>
           <Button
