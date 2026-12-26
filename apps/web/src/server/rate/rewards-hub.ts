@@ -133,6 +133,95 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   return { ok: false, status: undefined };
 }
 
+function isNonActionableErrorStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status >= 500)
+  );
+}
+
+const MAX_SAFE_ROW_SCAN = 200;
+
+interface SafeRowReader {
+  readonly read: (key: string) => unknown;
+  readonly hadReadFailure: () => boolean;
+}
+
+function createSafeRowReader(row: unknown): SafeRowReader | null {
+  if (!isPlainRecord(row)) {
+    return null;
+  }
+  let failed = false;
+  return {
+    read(key: string): unknown {
+      const prop = safeReadOwnObjectProp(row, key);
+      if (!prop.ok) {
+        failed = true;
+        return undefined;
+      }
+      return prop.present ? prop.value : undefined;
+    },
+    hadReadFailure(): boolean {
+      return failed;
+    },
+  };
+}
+
+interface SafeRowExtraction {
+  readonly ok: boolean;
+  readonly rawCount: number;
+  readonly rows: Record<string, unknown>[];
+}
+
+function extractPlainRows(raw: unknown): SafeRowExtraction {
+  if (!safeIsArray(raw)) {
+    return { ok: false, rawCount: 0, rows: [] };
+  }
+  let length: number;
+  try {
+    const rawLen = raw.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false, rawCount: 0, rows: [] };
+    }
+    length = rawLen;
+  } catch {
+    return { ok: false, rawCount: 0, rows: [] };
+  }
+  if (length === 0) {
+    return { ok: true, rawCount: 0, rows: [] };
+  }
+  const rows: Record<string, unknown>[] = [];
+  const limit = Math.min(length, MAX_SAFE_ROW_SCAN);
+  for (let i = 0; i < limit; i += 1) {
+    const key = String(i);
+    let present: boolean;
+    let entry: unknown;
+    try {
+      present = Object.prototype.hasOwnProperty.call(raw, key);
+      entry = present ? raw[i] : undefined;
+    } catch {
+      continue;
+    }
+    if (!present || !isPlainRecord(entry)) {
+      continue;
+    }
+    rows.push(entry);
+  }
+  return {
+    ok: rows.length > 0,
+    rawCount: length,
+    rows,
+  };
+}
+
 interface NormalizedRewardsQueryResponse {
   readonly data: readonly Record<string, unknown>[] | null;
   readonly error: unknown;
@@ -199,7 +288,7 @@ function normalizeRewardsQueryResponse(
     };
   }
   const status = parsedStatus.status;
-  if (status === 204 || (status !== undefined && status >= 500)) {
+  if (isNonActionableErrorStatus(status)) {
     return {
       data: null,
       error:
@@ -224,9 +313,7 @@ function normalizeRewardsQueryResponse(
           const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
           if (
             !parsedErrStatus.ok ||
-            parsedErrStatus.status === 204 ||
-            (parsedErrStatus.status !== undefined &&
-              parsedErrStatus.status >= 500)
+            isNonActionableErrorStatus(parsedErrStatus.status)
           ) {
             errIsServerStatus = true;
           }
@@ -286,8 +373,7 @@ export function isMissingRelationError(
     const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
     if (
       !parsedErrStatus.ok ||
-      parsedErrStatus.status === 204 ||
-      (parsedErrStatus.status !== undefined && parsedErrStatus.status >= 500)
+      isNonActionableErrorStatus(parsedErrStatus.status)
     ) {
       return false;
     }
@@ -299,8 +385,7 @@ export function isMissingRelationError(
     const parsedResStatus = parseEnvelopeHttpStatus(responseStatus);
     if (
       !parsedResStatus.ok ||
-      parsedResStatus.status === 204 ||
-      (parsedResStatus.status !== undefined && parsedResStatus.status >= 500)
+      isNonActionableErrorStatus(parsedResStatus.status)
     ) {
       return false;
     }
@@ -487,8 +572,8 @@ function normalizeLedgerType(raw: unknown): RewardLedgerEntryType {
   return 'other';
 }
 
-function parseEpochNumber(row: Record<string, unknown>): number {
-  const key = toSafeString(row.epoch_key);
+function parseEpochNumber(epochKey: unknown, epochNumber: unknown): number {
+  const key = toSafeString(epochKey);
   if (key) {
     const match = /(\d+)$/.exec(key);
     if (match?.[1]) {
@@ -498,14 +583,27 @@ function parseEpochNumber(row: Record<string, unknown>): number {
   }
   return Math.max(
     1,
-    Math.floor(
-      toFiniteNumber(row.epoch_number, DEFAULT_REWARD_EPOCH.epochNumber)
-    )
+    Math.floor(toFiniteNumber(epochNumber, DEFAULT_REWARD_EPOCH.epochNumber))
   );
 }
 
-function mapEpochRow(row: Record<string, unknown>): RewardEpochSummary {
-  const rawStatus = toSafeString(row.status, 'open').toLowerCase();
+function mapEpochRow(row: unknown): RewardEpochSummary | null {
+  const reader = createSafeRowReader(row);
+  if (!reader) return null;
+  reader.read('id');
+  reader.read('distributed_rate');
+  const epochKey = reader.read('epoch_key');
+  const epochNumber = reader.read('epoch_number');
+  const capRate = reader.read('cap_rate');
+  const poolRate = reader.read('pool_rate');
+  const rawStatusValue = reader.read('status');
+  const startsAt = reader.read('starts_at');
+  const endsAt = reader.read('ends_at');
+  const fixedCap = reader.read('fixed_cap');
+  if (reader.hadReadFailure()) {
+    return null;
+  }
+  const rawStatus = toSafeString(rawStatusValue, 'open').toLowerCase();
   const status: RewardEpochSummary['status'] =
     rawStatus === 'settling'
       ? 'settling'
@@ -513,39 +611,56 @@ function mapEpochRow(row: Record<string, unknown>): RewardEpochSummary {
         ? 'settled'
         : 'open';
   return {
-    epochNumber: parseEpochNumber(row),
+    epochNumber: parseEpochNumber(epochKey, epochNumber),
     poolRate: Math.max(
       0,
-      toFiniteNumber(
-        row.cap_rate ?? row.pool_rate,
-        DEFAULT_REWARD_EPOCH.poolRate
-      )
+      toFiniteNumber(capRate ?? poolRate, DEFAULT_REWARD_EPOCH.poolRate)
     ),
     status,
-    startsAt: toSafeString(row.starts_at) || null,
-    endsAt: toSafeString(row.ends_at) || null,
-    fixedCap: row.fixed_cap !== false,
+    startsAt: toSafeString(startsAt) || null,
+    endsAt: toSafeString(endsAt) || null,
+    fixedCap: fixedCap !== false,
   };
 }
 
-function mapQuestDefinitionRows(
-  rows: readonly Record<string, unknown>[]
-): RewardQuestItem[] {
+function mapQuestDefinitionRows(rows: readonly unknown[]): RewardQuestItem[] {
+  const extracted = extractPlainRows(rows);
+  if (!extracted.ok || extracted.rawCount === 0) {
+    return [];
+  }
   const out: RewardQuestItem[] = [];
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i]!;
-    const code = toSafeString(row.code ?? row.slug, `quest_${i + 1}`);
-    const id = toSafeString(row.id, code);
+  for (let i = 0; i < extracted.rows.length; i += 1) {
+    const reader = createSafeRowReader(extracted.rows[i]);
+    if (!reader) continue;
+    reader.read('is_active');
+    const rawCode = reader.read('code');
+    const rawSlug = reader.read('slug');
+    const rawId = reader.read('id');
+    const rawTargetCount = reader.read('target_count');
+    const rawTarget = reader.read('target');
+    const rawFrequency = reader.read('frequency');
+    const rawCadence = reader.read('cadence');
+    const rawTitleEn = reader.read('title_en');
+    const rawTitle = reader.read('title');
+    const rawTitleVi = reader.read('title_vi');
+    const rawName = reader.read('name');
+    const rawXpReward = reader.read('xp_reward');
+    const rawRateReward = reader.read('rate_reward');
+    if (reader.hadReadFailure()) {
+      continue;
+    }
+    const code = toSafeString(rawCode ?? rawSlug, `quest_${out.length + 1}`);
+    const id = toSafeString(rawId, code);
     const target = Math.max(
       1,
-      Math.floor(toFiniteNumber(row.target_count ?? row.target, 1))
+      Math.floor(toFiniteNumber(rawTargetCount ?? rawTarget, 1))
     );
     const frequency: QuestFrequency =
       code === 'weekly_extension_checks'
         ? 'extension'
-        : normalizeFrequency(row.frequency ?? row.cadence);
+        : normalizeFrequency(rawFrequency ?? rawCadence);
     const title = toSafeString(
-      row.title_en ?? row.title ?? row.title_vi ?? row.name,
+      rawTitleEn ?? rawTitle ?? rawTitleVi ?? rawName,
       code
     );
     out.push({
@@ -555,8 +670,8 @@ function mapQuestDefinitionRows(
       title,
       progress: 0,
       target,
-      xpReward: Math.max(0, Math.floor(toFiniteNumber(row.xp_reward, 0))),
-      rateReward: Math.max(0, toFiniteNumber(row.rate_reward, 0)),
+      xpReward: Math.max(0, Math.floor(toFiniteNumber(rawXpReward, 0))),
+      rateReward: Math.max(0, toFiniteNumber(rawRateReward, 0)),
       status: 'active',
     });
   }
@@ -574,22 +689,87 @@ function formatResetUtc(raw: unknown): string {
   return `${hh}:${mm}`;
 }
 
+interface SafeProfileRowFields {
+  readonly trust_xp: unknown;
+  readonly rank_tier: unknown;
+  readonly energy_max: unknown;
+  readonly energy_current: unknown;
+  readonly level: unknown;
+  readonly energy_reset_at: unknown;
+}
+
+interface SafeAccountRowFields {
+  readonly trust_xp: unknown;
+  readonly rank_tier: unknown;
+  readonly tier: unknown;
+  readonly energy_max: unknown;
+  readonly energy_current: unknown;
+  readonly balance_rate: unknown;
+  readonly rate_available: unknown;
+  readonly locked_stake_rate: unknown;
+  readonly rate_locked: unknown;
+  readonly level: unknown;
+  readonly next_level_xp: unknown;
+  readonly energy_resets_at: unknown;
+}
+
+function readProfileRowFields(row: unknown): SafeProfileRowFields | null {
+  const reader = createSafeRowReader(row);
+  if (!reader) return null;
+  reader.read('id');
+  const fields: SafeProfileRowFields = {
+    trust_xp: reader.read('trust_xp'),
+    rank_tier: reader.read('rank_tier'),
+    energy_max: reader.read('energy_max'),
+    energy_current: reader.read('energy_current'),
+    level: reader.read('level'),
+    energy_reset_at: reader.read('energy_reset_at'),
+  };
+  return reader.hadReadFailure() ? null : fields;
+}
+
+function readAccountRowFields(row: unknown): SafeAccountRowFields | null {
+  const reader = createSafeRowReader(row);
+  if (!reader) return null;
+  reader.read('profile_id');
+  reader.read('lifetime_earned_rate');
+  reader.read('lifetime_spent_rate');
+  const fields: SafeAccountRowFields = {
+    trust_xp: reader.read('trust_xp'),
+    rank_tier: reader.read('rank_tier'),
+    tier: reader.read('tier'),
+    energy_max: reader.read('energy_max'),
+    energy_current: reader.read('energy_current'),
+    balance_rate: reader.read('balance_rate'),
+    rate_available: reader.read('rate_available'),
+    locked_stake_rate: reader.read('locked_stake_rate'),
+    rate_locked: reader.read('rate_locked'),
+    level: reader.read('level'),
+    next_level_xp: reader.read('next_level_xp'),
+    energy_resets_at: reader.read('energy_resets_at'),
+  };
+  return reader.hadReadFailure() ? null : fields;
+}
+
 function mapAccountRow(
-  profileRow: Record<string, unknown> | null,
-  accountRow: Record<string, unknown> | null
+  profileRow: SafeProfileRowFields | null,
+  accountRow: SafeAccountRowFields | null
 ): RewardAccountSummary {
-  const p = profileRow ?? {};
-  const a = accountRow ?? {};
+  const p = profileRow;
+  const a = accountRow;
   const trustXp = Math.max(
     0,
-    Math.floor(toFiniteNumber(p.trust_xp ?? a.trust_xp, 0))
+    Math.floor(toFiniteNumber(p?.trust_xp ?? a?.trust_xp, 0))
   );
-  const rankTier = normalizeTier(p.rank_tier ?? a.rank_tier ?? a.tier, trustXp);
+  const rankTier = normalizeTier(
+    p?.rank_tier ?? a?.rank_tier ?? a?.tier,
+    trustXp
+  );
   const energyMax = Math.max(
     1,
     Math.floor(
       toFiniteNumber(
-        p.energy_max ?? a.energy_max,
+        p?.energy_max ?? a?.energy_max,
         resolveMaxEnergyForTier(rankTier)
       )
     )
@@ -599,22 +779,22 @@ function mapAccountRow(
     Math.min(
       energyMax,
       Math.floor(
-        toFiniteNumber(p.energy_current ?? a.energy_current, energyMax)
+        toFiniteNumber(p?.energy_current ?? a?.energy_current, energyMax)
       )
     )
   );
   const rateAvailable = Math.max(
     0,
-    toFiniteNumber(a.balance_rate ?? a.rate_available, 0)
+    toFiniteNumber(a?.balance_rate ?? a?.rate_available, 0)
   );
   const rateLocked = Math.max(
     0,
-    toFiniteNumber(a.locked_stake_rate ?? a.rate_locked, 0)
+    toFiniteNumber(a?.locked_stake_rate ?? a?.rate_locked, 0)
   );
   const level = Math.max(
     1,
     Math.floor(
-      toFiniteNumber(p.level ?? a.level, Math.floor(trustXp / 300) + 1)
+      toFiniteNumber(p?.level ?? a?.level, Math.floor(trustXp / 300) + 1)
     )
   );
   return {
@@ -623,11 +803,13 @@ function mapAccountRow(
     trustXp,
     nextLevelXp: Math.max(
       trustXp + 1,
-      Math.floor(toFiniteNumber(a.next_level_xp, resolveNextLevelXp(trustXp)))
+      Math.floor(toFiniteNumber(a?.next_level_xp, resolveNextLevelXp(trustXp)))
     ),
     energyCurrent,
     energyMax,
-    energyResetsAtUtc: formatResetUtc(p.energy_reset_at ?? a.energy_resets_at),
+    energyResetsAtUtc: formatResetUtc(
+      p?.energy_reset_at ?? a?.energy_resets_at
+    ),
     rateAvailable,
     rateLocked,
     rateTotal: Number((rateAvailable + rateLocked).toFixed(2)),
@@ -654,40 +836,72 @@ function defaultLedgerDescription(entryType: RewardLedgerEntryType): string {
 }
 
 function resolveLedgerDescription(
-  row: Record<string, unknown>,
+  reader: SafeRowReader,
   entryType: RewardLedgerEntryType
-): string {
-  const direct = toSafeString(row.description ?? row.memo ?? row.reason);
-  if (direct) return direct;
-  if (
-    row.metadata &&
-    typeof row.metadata === 'object' &&
-    !Array.isArray(row.metadata)
-  ) {
-    const meta = row.metadata as Record<string, unknown>;
-    const fromMeta = toSafeString(meta.description ?? meta.memo ?? meta.reason);
-    if (fromMeta) return fromMeta;
+): { readonly ok: boolean; readonly description: string } {
+  const rawDescription = reader.read('description');
+  const rawMemo = reader.read('memo');
+  const rawReason = reader.read('reason');
+  const rawMetadata = reader.read('metadata');
+  if (reader.hadReadFailure()) {
+    return { ok: false, description: '' };
   }
-  return defaultLedgerDescription(entryType);
+  const direct = toSafeString(rawDescription ?? rawMemo ?? rawReason);
+  if (direct) {
+    return { ok: true, description: direct };
+  }
+  if (rawMetadata !== undefined && rawMetadata !== null) {
+    const metaReader = createSafeRowReader(rawMetadata);
+    if (metaReader) {
+      const metaDesc = metaReader.read('description');
+      const metaMemo = metaReader.read('memo');
+      const metaReason = metaReader.read('reason');
+      if (metaReader.hadReadFailure()) {
+        return { ok: false, description: '' };
+      }
+      const fromMeta = toSafeString(metaDesc ?? metaMemo ?? metaReason);
+      if (fromMeta) {
+        return { ok: true, description: fromMeta };
+      }
+    }
+  }
+  return { ok: true, description: defaultLedgerDescription(entryType) };
 }
 
-function mapLedgerRows(
-  rows: readonly Record<string, unknown>[]
-): RewardLedgerEntry[] {
+function mapLedgerRows(rows: readonly unknown[]): RewardLedgerEntry[] {
+  const extracted = extractPlainRows(rows);
+  if (!extracted.ok || extracted.rawCount === 0) {
+    return [];
+  }
   const out: RewardLedgerEntry[] = [];
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i]!;
-    const entryType = normalizeLedgerType(row.entry_type ?? row.kind);
+  for (let i = 0; i < extracted.rows.length; i += 1) {
+    const reader = createSafeRowReader(extracted.rows[i]);
+    if (!reader) continue;
+    const rawId = reader.read('id');
+    const rawCreatedAt = reader.read('created_at');
+    const rawEntryType = reader.read('entry_type');
+    const rawKind = reader.read('kind');
+    const rawDeltaRate = reader.read('delta_rate');
+    const rawAmount = reader.read('amount');
+    const rawBalanceAfter = reader.read('balance_after');
+    if (reader.hadReadFailure()) {
+      continue;
+    }
+    const entryType = normalizeLedgerType(rawEntryType ?? rawKind);
+    const resolvedDesc = resolveLedgerDescription(reader, entryType);
+    if (!resolvedDesc.ok) {
+      continue;
+    }
     out.push({
-      id: toSafeString(row.id, `ledger-${i}`),
-      createdAt: toSafeString(row.created_at, new Date(0).toISOString()),
-      description: resolveLedgerDescription(row, entryType),
+      id: toSafeString(rawId, `ledger-${out.length}`),
+      createdAt: toSafeString(rawCreatedAt, new Date(0).toISOString()),
+      description: resolvedDesc.description,
       entryType,
-      deltaRate: toFiniteNumber(row.delta_rate ?? row.amount, 0),
+      deltaRate: toFiniteNumber(rawDeltaRate ?? rawAmount, 0),
       balanceAfter:
-        row.balance_after === null || row.balance_after === undefined
+        rawBalanceAfter === null || rawBalanceAfter === undefined
           ? null
-          : toFiniteNumber(row.balance_after, 0),
+          : toFiniteNumber(rawBalanceAfter, 0),
     });
   }
   return out;
@@ -762,10 +976,32 @@ export async function getRewardsHubSummary(options?: {
     const epochRes = normalizeRewardsQueryResponse(rawEpochRes);
     const questRes = normalizeRewardsQueryResponse(rawQuestRes);
 
-    if (!epochRes.hasError && Array.isArray(epochRes.data)) {
-      liveSchema = true;
-      if (epochRes.data.length > 0 && epochRes.data[0]) {
-        epoch = mapEpochRow(epochRes.data[0]);
+    if (!epochRes.hasError && safeIsArray(epochRes.data)) {
+      const extracted = extractPlainRows(epochRes.data);
+      if (!extracted.ok) {
+        degraded = true;
+        epochDegraded = true;
+        log.warn('getRewardsHubSummary returned malformed rows', {
+          table: 'reward_epochs',
+        });
+      } else if (extracted.rawCount === 0) {
+        liveSchema = true;
+      } else {
+        let mappedEpoch: RewardEpochSummary | null = null;
+        for (const row of extracted.rows) {
+          mappedEpoch = mapEpochRow(row);
+          if (mappedEpoch) break;
+        }
+        if (mappedEpoch) {
+          liveSchema = true;
+          epoch = mappedEpoch;
+        } else {
+          degraded = true;
+          epochDegraded = true;
+          log.warn('getRewardsHubSummary returned unreadable rows', {
+            table: 'reward_epochs',
+          });
+        }
       }
     } else if (epochRes.hasError) {
       if (
@@ -784,10 +1020,28 @@ export async function getRewardsHubSummary(options?: {
       });
     }
 
-    if (!questRes.hasError && Array.isArray(questRes.data)) {
-      liveSchema = true;
-      if (questRes.data.length > 0) {
-        quests = mapQuestDefinitionRows(questRes.data);
+    if (!questRes.hasError && safeIsArray(questRes.data)) {
+      const extracted = extractPlainRows(questRes.data);
+      if (!extracted.ok) {
+        degraded = true;
+        questsDegraded = true;
+        log.warn('getRewardsHubSummary returned malformed rows', {
+          table: 'quest_definitions',
+        });
+      } else if (extracted.rawCount === 0) {
+        liveSchema = true;
+      } else {
+        const mappedQuests = mapQuestDefinitionRows(extracted.rows);
+        if (mappedQuests.length > 0) {
+          liveSchema = true;
+          quests = mappedQuests;
+        } else {
+          degraded = true;
+          questsDegraded = true;
+          log.warn('getRewardsHubSummary returned unreadable rows', {
+            table: 'quest_definitions',
+          });
+        }
       }
     } else if (questRes.hasError) {
       if (
@@ -823,16 +1077,36 @@ export async function getRewardsHubSummary(options?: {
 
     const bindingRes = normalizeRewardsQueryResponse(rawBindingRes);
 
-    const profileId =
-      !bindingRes.hasError &&
-      Array.isArray(bindingRes.data) &&
-      bindingRes.data.length > 0 &&
-      bindingRes.data[0]
-        ? toSafeString(bindingRes.data[0].profile_id)
-        : '';
-
-    if (!bindingRes.hasError && Array.isArray(bindingRes.data)) {
-      liveSchema = true;
+    let profileId = '';
+    if (!bindingRes.hasError && safeIsArray(bindingRes.data)) {
+      const extracted = extractPlainRows(bindingRes.data);
+      if (!extracted.ok) {
+        degraded = true;
+        questsDegraded = true;
+        log.warn('getRewardsHubSummary returned malformed rows', {
+          table: 'reviewer_profile_bindings',
+        });
+      } else if (extracted.rawCount === 0) {
+        liveSchema = true;
+      } else {
+        for (const row of extracted.rows) {
+          const reader = createSafeRowReader(row);
+          if (!reader) continue;
+          const candidate = toSafeString(reader.read('profile_id'));
+          if (reader.hadReadFailure() || !candidate) continue;
+          profileId = candidate;
+          break;
+        }
+        if (profileId) {
+          liveSchema = true;
+        } else {
+          degraded = true;
+          questsDegraded = true;
+          log.warn('getRewardsHubSummary returned unreadable rows', {
+            table: 'reviewer_profile_bindings',
+          });
+        }
+      }
     } else if (bindingRes.hasError) {
       if (
         bindingRes.isServerStatusFailure ||
@@ -905,6 +1179,7 @@ export async function getRewardsHubSummary(options?: {
         normalizeRewardsQueryResponse(rawProfileQuestsRes);
       const ledgerRes = normalizeRewardsQueryResponse(rawLedgerRes);
 
+      let profileRow: SafeProfileRowFields | null = null;
       if (profileRes.hasError) {
         if (
           profileRes.isServerStatusFailure ||
@@ -913,13 +1188,33 @@ export async function getRewardsHubSummary(options?: {
           degraded = true;
           logDegradedRead('reviewer_profiles', profileRes.error);
         }
-      } else if (!Array.isArray(profileRes.data)) {
+      } else if (!safeIsArray(profileRes.data)) {
         degraded = true;
         log.warn('getRewardsHubSummary returned invalid data', {
           table: 'reviewer_profiles',
         });
+      } else {
+        const extracted = extractPlainRows(profileRes.data);
+        if (!extracted.ok) {
+          degraded = true;
+          log.warn('getRewardsHubSummary returned malformed rows', {
+            table: 'reviewer_profiles',
+          });
+        } else if (extracted.rawCount > 0) {
+          for (const row of extracted.rows) {
+            profileRow = readProfileRowFields(row);
+            if (profileRow) break;
+          }
+          if (!profileRow) {
+            degraded = true;
+            log.warn('getRewardsHubSummary returned unreadable rows', {
+              table: 'reviewer_profiles',
+            });
+          }
+        }
       }
 
+      let accountRow: SafeAccountRowFields | null = null;
       if (accountRes.hasError) {
         if (
           accountRes.isServerStatusFailure ||
@@ -928,25 +1223,31 @@ export async function getRewardsHubSummary(options?: {
           degraded = true;
           logDegradedRead('reward_accounts', accountRes.error);
         }
-      } else if (!Array.isArray(accountRes.data)) {
+      } else if (!safeIsArray(accountRes.data)) {
         degraded = true;
         log.warn('getRewardsHubSummary returned invalid data', {
           table: 'reward_accounts',
         });
+      } else {
+        const extracted = extractPlainRows(accountRes.data);
+        if (!extracted.ok) {
+          degraded = true;
+          log.warn('getRewardsHubSummary returned malformed rows', {
+            table: 'reward_accounts',
+          });
+        } else if (extracted.rawCount > 0) {
+          for (const row of extracted.rows) {
+            accountRow = readAccountRowFields(row);
+            if (accountRow) break;
+          }
+          if (!accountRow) {
+            degraded = true;
+            log.warn('getRewardsHubSummary returned unreadable rows', {
+              table: 'reward_accounts',
+            });
+          }
+        }
       }
-
-      const profileRow =
-        !profileRes.hasError &&
-        Array.isArray(profileRes.data) &&
-        profileRes.data.length > 0
-          ? (profileRes.data[0] ?? null)
-          : null;
-      const accountRow =
-        !accountRes.hasError &&
-        Array.isArray(accountRes.data) &&
-        accountRes.data.length > 0
-          ? (accountRes.data[0] ?? null)
-          : null;
 
       if (profileRow || accountRow) {
         liveSchema = true;
@@ -965,52 +1266,105 @@ export async function getRewardsHubSummary(options?: {
           questsDegraded = true;
           logDegradedRead('profile_quests', profileQuestsRes.error);
         }
-      } else if (!Array.isArray(profileQuestsRes.data)) {
+      } else if (!safeIsArray(profileQuestsRes.data)) {
         degraded = true;
         questsDegraded = true;
         log.warn('getRewardsHubSummary returned invalid data', {
           table: 'profile_quests',
         });
-      } else if (profileQuestsRes.data.length > 0) {
-        liveSchema = true;
-        const byQuestKey = new Map<string, Record<string, unknown>>();
-        for (const row of profileQuestsRes.data) {
-          const qCode = toSafeString(row.quest_code);
-          if (!qCode) continue;
-          const existing = byQuestKey.get(qCode);
-          if (!existing) {
-            byQuestKey.set(qCode, row);
-            continue;
+      } else {
+        const extracted = extractPlainRows(profileQuestsRes.data);
+        if (!extracted.ok) {
+          degraded = true;
+          questsDegraded = true;
+          log.warn('getRewardsHubSummary returned malformed rows', {
+            table: 'profile_quests',
+          });
+        } else if (extracted.rawCount > 0) {
+          const byQuestKey = new Map<
+            string,
+            {
+              readonly periodKey: string;
+              readonly progress: number;
+              readonly completedAt: unknown;
+              readonly status: unknown;
+            }
+          >();
+          for (const row of extracted.rows) {
+            const reader = createSafeRowReader(row);
+            if (!reader) continue;
+            const rawQuestCode = reader.read('quest_code');
+            const rawPeriodKey = reader.read('period_key');
+            const rawProgress = reader.read('progress');
+            const rawCompletedAt = reader.read('completed_at');
+            const rawStatus = reader.read('status');
+            if (reader.hadReadFailure()) continue;
+            const qCode = toSafeString(rawQuestCode);
+            if (!qCode) continue;
+            const parsedEntry = {
+              periodKey: toSafeString(rawPeriodKey),
+              progress: toFiniteNumber(rawProgress, 0),
+              completedAt: rawCompletedAt,
+              status: rawStatus,
+            };
+            const existing = byQuestKey.get(qCode);
+            if (!existing || parsedEntry.periodKey > existing.periodKey) {
+              byQuestKey.set(qCode, parsedEntry);
+            }
           }
-          const nextPeriod = toSafeString(row.period_key);
-          const prevPeriod = toSafeString(existing.period_key);
-          if (nextPeriod > prevPeriod) {
-            byQuestKey.set(qCode, row);
+          if (byQuestKey.size > 0) {
+            liveSchema = true;
+            quests = quests.map((quest) => {
+              const match =
+                byQuestKey.get(quest.code) ?? byQuestKey.get(quest.id);
+              if (!match) return quest;
+              const target = Math.max(1, quest.target);
+              const progress = Math.max(
+                0,
+                Math.min(target, Math.floor(match.progress))
+              );
+              const status = match.completedAt
+                ? 'completed'
+                : normalizeQuestStatus(match.status, progress, target);
+              return {
+                ...quest,
+                progress,
+                target,
+                status,
+              };
+            });
+          } else {
+            degraded = true;
+            questsDegraded = true;
+            log.warn('getRewardsHubSummary returned unreadable rows', {
+              table: 'profile_quests',
+            });
           }
         }
-        quests = quests.map((quest) => {
-          const match = byQuestKey.get(quest.code) ?? byQuestKey.get(quest.id);
-          if (!match) return quest;
-          const target = Math.max(1, quest.target);
-          const progress = Math.max(
-            0,
-            Math.min(target, Math.floor(toFiniteNumber(match.progress, 0)))
-          );
-          const status = match.completed_at
-            ? 'completed'
-            : normalizeQuestStatus(match.status, progress, target);
-          return {
-            ...quest,
-            progress,
-            target,
-            status,
-          };
-        });
       }
 
-      if (!ledgerRes.hasError && Array.isArray(ledgerRes.data)) {
-        liveSchema = true;
-        ledger = mapLedgerRows(ledgerRes.data);
+      if (!ledgerRes.hasError && safeIsArray(ledgerRes.data)) {
+        const extracted = extractPlainRows(ledgerRes.data);
+        if (!extracted.ok) {
+          degraded = true;
+          log.warn('getRewardsHubSummary returned malformed rows', {
+            table: 'reward_ledger',
+          });
+        } else if (extracted.rawCount === 0) {
+          liveSchema = true;
+          ledger = [];
+        } else {
+          const mappedLedger = mapLedgerRows(extracted.rows);
+          if (mappedLedger.length > 0) {
+            liveSchema = true;
+            ledger = mappedLedger;
+          } else {
+            degraded = true;
+            log.warn('getRewardsHubSummary returned unreadable rows', {
+              table: 'reward_ledger',
+            });
+          }
+        }
       } else if (ledgerRes.hasError) {
         if (
           ledgerRes.isServerStatusFailure ||
