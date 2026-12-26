@@ -611,13 +611,16 @@ async function testPrototypePollutionGuards(): Promise<void> {
     },
     makeValidPointRow('array-proto-polluted'),
     async () => {
-      // 1. Empty response object `{}` ignores polluted Object.prototype.data/error.
+      // 1. Empty response object `{}` fails closed and ignores polluted Object.prototype.data/error.
       const emptyRespClient = makeStubClient(async () => ({}));
-      assert.deepEqual(
-        await getMasterProductPoints(MASTER_ID, 'smartphones', null, {
-          client: emptyRespClient,
-        }),
-        { rows: [], reviewCount: 0 }
+      await assert.rejects(
+        () =>
+          getMasterProductPoints(MASTER_ID, 'smartphones', null, {
+            client: emptyRespClient,
+          }),
+        (err: unknown) =>
+          err instanceof RateDataUnavailableError &&
+          !err.message.includes('polluted')
       );
 
       // 2. Non-plain deps (array / inherited) & empty `{}` deps ignore polluted Object.prototype.client.
