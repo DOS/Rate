@@ -801,17 +801,20 @@ async function testResolveListingItemContext(): Promise<void> {
     );
   }
 
-  // Plain envelopes with non-array data return null cleanly
+  // Plain envelopes with non-array data fail closed with RateDataUnavailableError (#5296)
   for (const badDataResponse of [
     { data: { item_id: ITEM_ID }, error: null },
     { data: 'not-array', error: null },
   ]) {
-    const res = await resolveListingItemContext(['p-1'], 'shopee', {
-      client: makeStubClient(async () => badDataResponse),
-      getItemById: async () => item,
-      getItemVariants: async () => [v128],
-    });
-    assert.equal(res, null);
+    await assert.rejects(
+      () =>
+        resolveListingItemContext(['p-1'], 'shopee', {
+          client: makeStubClient(async () => badDataResponse),
+          getItemById: async () => item,
+          getItemVariants: async () => [v128],
+        }),
+      (err: unknown) => err instanceof RateDataUnavailableError
+    );
   }
 }
 
@@ -908,23 +911,26 @@ async function testListApiItems(): Promise<void> {
   assert.deepEqual(unknownCatRows, []);
   assert.equal(probeCalled, 1);
 
-  // Malformed category data (array / non-plain / missing id) treats category as missing
-  const malformedCatRows = await listApiItems(
-    'smartphones',
-    { limit: 10, offset: 0 },
-    {
-      client: makeStubClient(async () => ({
-        data: [{ id: CAT_ID }], // array from maybeSingle is malformed
-        error: null,
-      })),
-      listItems: async () => {
-        probeCalled += 1;
-        return [];
-      },
-    }
+  // Malformed category data (array from maybeSingle) fails closed with RateDataUnavailableError (#5296)
+  await assert.rejects(
+    () =>
+      listApiItems(
+        'smartphones',
+        { limit: 10, offset: 0 },
+        {
+          client: makeStubClient(async () => ({
+            data: [{ id: CAT_ID }], // array from maybeSingle is malformed
+            error: null,
+          })),
+          listItems: async () => {
+            probeCalled += 1;
+            return [];
+          },
+        }
+      ),
+    (err: unknown) => err instanceof RateDataUnavailableError
   );
-  assert.deepEqual(malformedCatRows, []);
-  assert.equal(probeCalled, 2);
+  assert.equal(probeCalled, 1);
 
   // Missing Item tables on unknown category returns null via ItemModelUnavailableError
   const missingTablesRes = await listApiItems(
