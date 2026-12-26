@@ -227,10 +227,13 @@ export async function POST(request: Request) {
   const key = ingestKey();
   if (!key || !hasNetworkHashSalt()) return unavailableResponse(safeReq);
   const clientIp = safeExtractClientIp(safeReq);
-  if (!registerLimiter.allow(clientIp)) {
+  const rateLimit = registerLimiter.check(clientIp);
+  if (!rateLimit.allowed) {
     return rateLimitExceededResponse(
       'Too many requests; try again in a minute.',
-      observationHeaders(safeReq)
+      observationHeaders(safeReq),
+      rateLimit.resetSeconds,
+      { limit: rateLimit.limit, resetSeconds: rateLimit.resetSeconds }
     );
   }
   try {
@@ -238,18 +241,17 @@ export async function POST(request: Request) {
       p_ingest_key: key,
       p_network_hash: networkHashFor(clientIp),
     });
-    const rpcError = isPlainRecord(rpcResult)
-      ? safeGetOwn(rpcResult, 'error')
-      : undefined;
-    if (rpcError) {
+    if (!isPlainRecord(rpcResult)) {
+      return rpcFailureResponse(safeReq, {});
+    }
+    const rpcError = safeGetOwn(rpcResult, 'error');
+    if (rpcError !== undefined && rpcError !== null) {
       return rpcFailureResponse(
         safeReq,
         isPlainRecord(rpcError) ? rpcError : {}
       );
     }
-    const rawData = isPlainRecord(rpcResult)
-      ? safeGetOwn(rpcResult, 'data')
-      : undefined;
+    const rawData = safeGetOwn(rpcResult, 'data');
     const cleanData =
       typeof rawData === 'string' ? sanitizeLoneSurrogates(rawData) : rawData;
     const submitterId = parseSubmitterId(cleanData);
@@ -280,10 +282,14 @@ export async function DELETE(request: Request) {
   if (!safeReq) return notJsonResponse(null);
   if (isWebPageOrigin(safeReq)) return webPageRefusedResponse(safeReq);
   if (!isJsonRequest(safeReq)) return notJsonResponse(safeReq);
-  if (!deleteLimiter.allow(safeExtractClientIp(safeReq))) {
+  const clientIp = safeExtractClientIp(safeReq);
+  const rateLimit = deleteLimiter.check(clientIp);
+  if (!rateLimit.allowed) {
     return rateLimitExceededResponse(
       'Too many requests; try again in a minute.',
-      observationHeaders(safeReq)
+      observationHeaders(safeReq),
+      rateLimit.resetSeconds,
+      { limit: rateLimit.limit, resetSeconds: rateLimit.resetSeconds }
     );
   }
   const body = await readBoundedJsonBody(safeReq, 1024);
@@ -309,14 +315,28 @@ export async function DELETE(request: Request) {
     const rpcResult = await callObservationRpc('delete_extension_submitter', {
       p_submitter_id: submitterId,
     });
-    const rpcError = isPlainRecord(rpcResult)
-      ? safeGetOwn(rpcResult, 'error')
-      : undefined;
-    if (rpcError) {
+    if (!isPlainRecord(rpcResult)) {
+      return rpcFailureResponse(safeReq, {});
+    }
+    const rpcError = safeGetOwn(rpcResult, 'error');
+    if (rpcError !== undefined && rpcError !== null) {
       return rpcFailureResponse(
         safeReq,
         isPlainRecord(rpcError) ? rpcError : {}
       );
+    }
+    const rawData = safeGetOwn(rpcResult, 'data');
+    if (
+      typeof rawData !== 'number' ||
+      !Number.isInteger(rawData) ||
+      Object.is(rawData, -0) ||
+      rawData < 0
+    ) {
+      return observationResponse(safeReq, 502, {
+        ok: false,
+        code: 'PERSIST_FAILED',
+        error: 'Could not delete the submitter.',
+      });
     }
     return observationResponse(safeReq, 200, { ok: true });
   } catch (err) {

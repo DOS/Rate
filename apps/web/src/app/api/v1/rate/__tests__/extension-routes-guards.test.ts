@@ -32,7 +32,7 @@ let rpcResponder: (
     return { status: 200, json: SUBMITTER_ID };
   }
   if (rpcName === 'delete_extension_submitter') {
-    return { status: 200, json: null };
+    return { status: 200, json: 0 };
   }
   if (rpcName === 'submit_extension_observation') {
     return { status: 200, json: { status: 'quarantined' } };
