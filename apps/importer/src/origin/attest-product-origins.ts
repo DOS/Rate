@@ -3860,10 +3860,16 @@ async function readRelayerJsonBounded(
       rawText = new TextDecoder('utf-8', { fatal: false }).decode(combined);
     }
   } else if (typeof response.text === 'function') {
+    let bodyReleased = false;
+    const releaseOnce = (): void => {
+      if (bodyReleased) return;
+      bodyReleased = true;
+      cancelRelayerResponseBody(response);
+    };
     let onAbort: (() => void) | null = null;
     const abortPromise = new Promise<never>((_, reject) => {
       onAbort = () => {
-        cancelRelayerResponseBody(response);
+        releaseOnce();
         reject(createRelayerAbortError(signal));
       };
       if (signal.aborted) {
@@ -3877,22 +3883,44 @@ async function readRelayerJsonBounded(
       const textPromise = Promise.resolve(response.text());
       void textPromise.catch(() => {});
       rawText = await Promise.race([textPromise, abortPromise]);
+      if (signal.aborted) {
+        throw createRelayerAbortError(signal);
+      }
+      if (typeof rawText !== 'string') {
+        throw new SyntaxError(
+          `DOS Chain relayer returned invalid JSON on ${action}: response text() must return a string`
+        );
+      }
+      if (utf8Encoder.encode(rawText).byteLength > maxBytes) {
+        throw new Error(
+          `DOS Chain relayer response exceeds maximum allowed size (${maxBytes} bytes) on ${action}`
+        );
+      }
+    } catch (err) {
+      if (
+        signal.aborted &&
+        !(err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))
+      ) {
+        throw createRelayerAbortError(signal);
+      }
+      throw err;
     } finally {
       if (onAbort) {
         signal.removeEventListener('abort', onAbort);
       }
-    }
-    if (typeof rawText !== 'string' || utf8Encoder.encode(rawText).byteLength > maxBytes) {
-      cancelRelayerResponseBody(response);
-      throw new Error(
-        `DOS Chain relayer response exceeds maximum allowed size (${maxBytes} bytes) on ${action}`
-      );
+      releaseOnce();
     }
   } else if (typeof response.json === 'function') {
+    let bodyReleased = false;
+    const releaseOnce = (): void => {
+      if (bodyReleased) return;
+      bodyReleased = true;
+      cancelRelayerResponseBody(response);
+    };
     let onAbort: (() => void) | null = null;
     const abortPromise = new Promise<never>((_, reject) => {
       onAbort = () => {
-        cancelRelayerResponseBody(response);
+        releaseOnce();
         reject(createRelayerAbortError(signal));
       };
       if (signal.aborted) {
@@ -3907,20 +3935,22 @@ async function readRelayerJsonBounded(
       void jsonPromise.catch(() => {});
       const parsed = await Promise.race([jsonPromise, abortPromise]);
       if (signal.aborted) {
-        cancelRelayerResponseBody(response);
         throw createRelayerAbortError(signal);
       }
       let serialized: string | undefined;
       try {
         serialized = JSON.stringify(parsed);
       } catch (err) {
-        cancelRelayerResponseBody(response);
-        throw new Error(
+        throw new SyntaxError(
           `DOS Chain relayer returned invalid JSON on ${action}: ${err instanceof Error ? err.message : String(err)}`
         );
       }
-      if (typeof serialized === 'string' && Buffer.byteLength(serialized, 'utf8') > maxBytes) {
-        cancelRelayerResponseBody(response);
+      if (typeof serialized !== 'string') {
+        throw new SyntaxError(
+          `DOS Chain relayer returned invalid JSON on ${action}: JSON payload could not be serialized`
+        );
+      }
+      if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
         throw new Error(
           `DOS Chain relayer response exceeds maximum allowed size (${maxBytes} bytes) on ${action}`
         );
@@ -3931,7 +3961,6 @@ async function readRelayerJsonBounded(
         signal.aborted &&
         !(err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))
       ) {
-        cancelRelayerResponseBody(response);
         throw createRelayerAbortError(signal);
       }
       throw err;
@@ -3939,6 +3968,7 @@ async function readRelayerJsonBounded(
       if (onAbort) {
         signal.removeEventListener('abort', onAbort);
       }
+      releaseOnce();
     }
   } else {
     cancelRelayerResponseBody(response);
