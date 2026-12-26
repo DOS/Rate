@@ -421,8 +421,13 @@ export async function runServiceWorkerAbortWave121Tests(): Promise<void> {
     }
 
     // 5. RATE_SUBMIT_BAIT_REPORT: stalled post-header stream on HTTP 200 aborts promptly when
-    //    the 8s timeout fires, releases lock non-blockingly, and returns { ok: false, status: 0 }.
+    //    the 8s fallback timeout fires, releases lock non-blockingly, and returns { ok: false, status: 0 }.
     {
+      Object.defineProperty(AbortSignal, 'timeout', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
       const scheduledDelays: number[] = [];
       let clearedTimers = 0;
       g.setTimeout = ((
@@ -474,12 +479,24 @@ export async function runServiceWorkerAbortWave121Tests(): Promise<void> {
       } finally {
         g.setTimeout = prevSetTimeout;
         g.clearTimeout = prevClearTimeout;
+        if (origAbortSignalTimeoutDescriptor) {
+          Object.defineProperty(
+            AbortSignal,
+            'timeout',
+            origAbortSignalTimeoutDescriptor
+          );
+        }
       }
     }
 
     // 6. RATE_SUBMIT_SOCIAL_LINK: stalled post-header stream on HTTP 200 aborts promptly when
-    //    the 8s timeout fires, releases lock non-blockingly, and returns { ok: false, status: 0 }.
+    //    the 8s fallback timeout fires, releases lock non-blockingly, and returns { ok: false, status: 0 }.
     {
+      Object.defineProperty(AbortSignal, 'timeout', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
       const scheduledDelays: number[] = [];
       let clearedTimers = 0;
       g.setTimeout = ((
@@ -530,6 +547,13 @@ export async function runServiceWorkerAbortWave121Tests(): Promise<void> {
       } finally {
         g.setTimeout = prevSetTimeout;
         g.clearTimeout = prevClearTimeout;
+        if (origAbortSignalTimeoutDescriptor) {
+          Object.defineProperty(
+            AbortSignal,
+            'timeout',
+            origAbortSignalTimeoutDescriptor
+          );
+        }
       }
     }
 
