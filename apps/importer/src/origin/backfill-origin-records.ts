@@ -2140,15 +2140,31 @@ interface SupabaseExistingIdentifierRow {
   readonly normalized_value?: unknown;
 }
 
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+function readOwnPropStrict(obj: object, key: string): unknown {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
 function redactSupabaseErrorMessage(error: unknown): string {
   let raw = '';
-  if (typeof error === 'string') {
-    raw = error;
-  } else if (error instanceof Error) {
-    raw = error.message;
-  } else if (typeof error === 'object' && error !== null && 'message' in error) {
-    const msg = (error as { message?: unknown }).message;
-    if (typeof msg === 'string') raw = msg;
+  try {
+    if (typeof error === 'string') {
+      raw = error;
+    } else if (error instanceof Error) {
+      raw = error.message;
+    } else if (typeof error === 'object' && error !== null) {
+      const msg = readOwnPropStrict(error, 'message');
+      if (typeof msg === 'string') raw = msg;
+    }
+  } catch {
+    return 'unknown Supabase error';
   }
   if (!raw.trim()) {
     return 'unknown Supabase error';
@@ -2165,9 +2181,9 @@ function redactSupabaseErrorMessage(error: unknown): string {
 
 function isUniqueViolationError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const code = (error as { code?: unknown }).code;
+  const code = readOwnPropStrict(error, 'code');
   if (code === '23505') return true;
-  const msg = (error as { message?: unknown }).message;
+  const msg = readOwnPropStrict(error, 'message');
   if (
     typeof msg === 'string' &&
     /23505|duplicate key value violates unique constraint/i.test(msg)
@@ -2179,9 +2195,9 @@ function isUniqueViolationError(error: unknown): boolean {
 
 function getMissingRelationErrorCode(error: unknown): 'PGRST205' | '42P01' | null {
   if (!error || typeof error !== 'object') return null;
-  const code = (error as { code?: unknown }).code;
+  const code = readOwnPropStrict(error, 'code');
   if (code === 'PGRST205' || code === '42P01') return code;
-  const msg = (error as { message?: unknown }).message;
+  const msg = readOwnPropStrict(error, 'message');
   if (typeof msg === 'string') {
     if (/\bPGRST205\b/i.test(msg) || /could not find the table .* in the schema cache/i.test(msg)) {
       return 'PGRST205';
@@ -2191,6 +2207,145 @@ function getMissingRelationErrorCode(error: unknown): 'PGRST205' | '42P01' | nul
     }
   }
   return null;
+}
+
+function validatePostgrestStatus(raw: object): string | null {
+  const rawStatus = readOwnPropStrict(raw, 'status');
+  if (rawStatus === undefined) {
+    return null;
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return 'PostgREST response status getter threw';
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isFinite(rawStatus) ||
+    !Number.isInteger(rawStatus)
+  ) {
+    const statusDesc =
+      typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return redactSupabaseErrorMessage(`PostgREST returned invalid HTTP status (${statusDesc})`);
+  }
+  const status = Object.is(rawStatus, -0) ? 0 : rawStatus;
+  if (status === 0 || status === 204 || status < 200 || status >= 300) {
+    return redactSupabaseErrorMessage(`PostgREST returned HTTP status ${status}`);
+  }
+  return null;
+}
+
+type PostgrestArrayResponseResult<T> =
+  | { readonly ok: true; readonly rows: readonly T[] }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly redactedMessage: string;
+      readonly isProtocolError: boolean;
+    };
+
+function validatePostgrestArrayResponse<T>(raw: unknown): PostgrestArrayResponseResult<T> {
+  if (typeof raw !== 'object' || raw === null) {
+    const rawDesc = raw === null ? 'null' : typeof raw;
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: `PostgREST returned malformed response (${rawDesc})`,
+      isProtocolError: true,
+    };
+  }
+  let rawIsArray = false;
+  try {
+    rawIsArray = Array.isArray(raw);
+  } catch {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST response validation threw',
+      isProtocolError: true,
+    };
+  }
+  if (rawIsArray) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST returned malformed response (array)',
+      isProtocolError: true,
+    };
+  }
+
+  const rawError = readOwnPropStrict(raw, 'error');
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST response error getter threw',
+      isProtocolError: true,
+    };
+  }
+  if (rawError !== undefined && rawError !== null) {
+    return {
+      ok: false,
+      error: rawError,
+      redactedMessage: redactSupabaseErrorMessage(rawError),
+      isProtocolError: false,
+    };
+  }
+
+  const statusError = validatePostgrestStatus(raw);
+  if (statusError !== null) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: statusError,
+      isProtocolError: true,
+    };
+  }
+
+  const rawData = readOwnPropStrict(raw, 'data');
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST response data getter threw',
+      isProtocolError: true,
+    };
+  }
+  let dataIsArray = false;
+  try {
+    dataIsArray = Array.isArray(rawData);
+  } catch {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST response data validation threw',
+      isProtocolError: true,
+    };
+  }
+  if (!dataIsArray) {
+    const dataDesc = rawData === null ? 'null' : typeof rawData;
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: `PostgREST returned non-array data (${dataDesc})`,
+      isProtocolError: true,
+    };
+  }
+
+  return {
+    ok: true,
+    rows: rawData as readonly T[],
+  };
+}
+
+function unwrapPostgrestArrayResponse<T>(raw: unknown, failurePrefix: string): readonly T[] {
+  const parsed = validatePostgrestArrayResponse<T>(raw);
+  if (!parsed.ok) {
+    throw new Error(`${failurePrefix}: ${parsed.redactedMessage}`);
+  }
+  return parsed.rows;
 }
 
 function isObjectWithFunction(value: unknown, method: string): boolean {
@@ -2209,13 +2364,10 @@ async function resolveValidItemIds(
   const valid = new Set<string>();
   for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
     const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
-    const { data, error } = await rateClient.from('items').select('id').in('id', idChunk);
-    if (error) {
-      throw new Error(
-        `Failed to validate item_id references in rate.items: ${redactSupabaseErrorMessage(error)}`
-      );
-    }
-    const rows = Array.isArray(data) ? (data as ReadonlyArray<{ readonly id?: unknown }>) : [];
+    const rows = unwrapPostgrestArrayResponse<{ readonly id?: unknown }>(
+      await rateClient.from('items').select('id').in('id', idChunk),
+      'Failed to validate item_id references in rate.items'
+    );
     for (const row of rows) {
       const normalized = normalizeOptionalUuid(row.id);
       if (normalized) valid.add(normalized);
@@ -2234,18 +2386,13 @@ async function resolveValidMasterProductIds(
   const selectCols = options.physicalOnly ? 'id, entity_type' : 'id';
   for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
     const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
-    const { data, error } = await rateClient
-      .from('master_products')
-      .select(selectCols)
-      .in('id', idChunk);
-    if (error) {
-      throw new Error(
-        `Failed to validate master_product_id references in rate.master_products: ${redactSupabaseErrorMessage(error)}`
-      );
-    }
-    const rows = Array.isArray(data)
-      ? (data as ReadonlyArray<{ readonly id?: unknown; readonly entity_type?: unknown }>)
-      : [];
+    const rows = unwrapPostgrestArrayResponse<{
+      readonly id?: unknown;
+      readonly entity_type?: unknown;
+    }>(
+      await rateClient.from('master_products').select(selectCols).in('id', idChunk),
+      'Failed to validate master_product_id references in rate.master_products'
+    );
     for (const row of rows) {
       if (options.physicalOnly && isNonPhysicalEntityType(row.entity_type)) {
         continue;
@@ -2303,13 +2450,10 @@ async function resolveExistingGtinOwners(
       if (lastIdentifierId !== null) {
         query = query.gt('id', lastIdentifierId);
       }
-      const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
-      if (error) {
-        throw new Error(
-          `Failed to pre-check existing GTINs in rate.product_identifiers: ${redactSupabaseErrorMessage(error)}`
-        );
-      }
-      const existingRows = Array.isArray(data) ? (data as SupabaseExistingIdentifierRow[]) : [];
+      const existingRows = unwrapPostgrestArrayResponse<SupabaseExistingIdentifierRow>(
+        await query.order('id').limit(DB_FETCH_PAGE_SIZE),
+        'Failed to pre-check existing GTINs in rate.product_identifiers'
+      );
       for (const existing of existingRows) {
         const existingMasterId = normalizeOptionalUuid(existing.master_product_id);
         const existingType =
@@ -2382,13 +2526,10 @@ export function createSupabaseOriginBackfillRepository(
         if (lastSiblingId !== null) {
           query = query.gt('id', lastSiblingId);
         }
-        const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
-        if (error) {
-          throw new Error(
-            `Failed to read sibling rate.products for origin backfill: ${redactSupabaseErrorMessage(error)}`
-          );
-        }
-        const page = Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
+        const page = unwrapPostgrestArrayResponse<SupabaseProductRow>(
+          await query.order('id').limit(DB_FETCH_PAGE_SIZE),
+          'Failed to read sibling rate.products for origin backfill'
+        );
         if (page.length === 0) break;
         hydrated.push(...page);
         const tailId = normalizeOptionalUuid(page[page.length - 1]?.id);
@@ -2487,13 +2628,10 @@ export function createSupabaseOriginBackfillRepository(
         if (lastProductId !== null) {
           query = query.gt('id', lastProductId);
         }
-        const { data, error } = await query.order('id').limit(pageSize);
-        if (error) {
-          throw new Error(
-            `Failed to read rate.products for origin backfill: ${redactSupabaseErrorMessage(error)}`
-          );
-        }
-        const page = Array.isArray(data) ? (data as SupabaseProductRow[]) : [];
+        const page = unwrapPostgrestArrayResponse<SupabaseProductRow>(
+          await query.order('id').limit(pageSize),
+          'Failed to read rate.products for origin backfill'
+        );
         if (page.length === 0) {
           productsExhausted = true;
           break;
@@ -2532,16 +2670,13 @@ export function createSupabaseOriginBackfillRepository(
       const neededList = [...masterIdsNeeded].sort();
       for (let i = 0; i < neededList.length; i += DB_MASTER_IN_CHUNK_SIZE) {
         const idChunk = neededList.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
-        const { data, error } = await rateClient
-          .from('master_products')
-          .select('id, item_id, name, description, specifications, entity_type')
-          .in('id', idChunk);
-        if (error) {
-          throw new Error(
-            `Failed to read rate.master_products for origin backfill: ${redactSupabaseErrorMessage(error)}`
-          );
-        }
-        const rows = Array.isArray(data) ? (data as SupabaseMasterProductRow[]) : [];
+        const rows = unwrapPostgrestArrayResponse<SupabaseMasterProductRow>(
+          await rateClient
+            .from('master_products')
+            .select('id, item_id, name, description, specifications, entity_type')
+            .in('id', idChunk),
+          'Failed to read rate.master_products for origin backfill'
+        );
         for (const master of rows) {
           const masterId = normalizeOptionalUuid(master.id);
           if (masterId) masterById.set(masterId, master);
@@ -2619,13 +2754,10 @@ export function createSupabaseOriginBackfillRepository(
           if (lastMasterId !== null) {
             query = query.gt('id', lastMasterId);
           }
-          const { data, error } = await query.order('id').limit(pageSize);
-          if (error) {
-            throw new Error(
-              `Failed to page rate.master_products for origin backfill: ${redactSupabaseErrorMessage(error)}`
-            );
-          }
-          const page = Array.isArray(data) ? (data as SupabaseMasterProductRow[]) : [];
+          const page = unwrapPostgrestArrayResponse<SupabaseMasterProductRow>(
+            await query.order('id').limit(pageSize),
+            'Failed to page rate.master_products for origin backfill'
+          );
           if (page.length === 0) {
             mastersExhausted = true;
             break;
@@ -2801,19 +2933,17 @@ export function createSupabaseOriginBackfillRepository(
         );
       }
 
-      const { data, error } = await rateClient
-        .from('product_identifiers')
-        .upsert([...sanitizedRows], {
-          onConflict: PRODUCT_IDENTIFIERS_CONFLICT_TARGET,
-          ignoreDuplicates: true,
-        })
-        .select('id');
-      if (error) {
-        throw new Error(
-          `Failed to upsert rate.product_identifiers chunk (${rows.length} row(s)): ${redactSupabaseErrorMessage(error)}`
-        );
-      }
-      const inserted = Array.isArray(data) ? data.length : 0;
+      const insertedRows = unwrapPostgrestArrayResponse<unknown>(
+        await rateClient
+          .from('product_identifiers')
+          .upsert([...sanitizedRows], {
+            onConflict: PRODUCT_IDENTIFIERS_CONFLICT_TARGET,
+            ignoreDuplicates: true,
+          })
+          .select('id'),
+        `Failed to upsert rate.product_identifiers chunk (${rows.length} row(s))`
+      );
+      const inserted = insertedRows.length;
       return {
         attempted: rows.length,
         inserted,
@@ -2886,13 +3016,10 @@ export function createSupabaseOriginBackfillRepository(
           if (lastCertId !== null) {
             query = query.gt('id', lastCertId);
           }
-          const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
-          if (error) {
-            throw new Error(
-              `Failed to pre-check rate.product_certifications: ${redactSupabaseErrorMessage(error)}`
-            );
-          }
-          const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
+          const existingRows = unwrapPostgrestArrayResponse<SupabaseExistingCertRow>(
+            await query.order('id').limit(DB_FETCH_PAGE_SIZE),
+            'Failed to pre-check rate.product_certifications'
+          );
           for (const existing of existingRows) {
             for (const key of certificationKeysFromExistingRow(existing)) {
               existingKeys.add(key);
@@ -2928,13 +3055,10 @@ export function createSupabaseOriginBackfillRepository(
           if (lastCertId !== null) {
             query = query.gt('id', lastCertId);
           }
-          const { data, error } = await query.order('id').limit(DB_FETCH_PAGE_SIZE);
-          if (error) {
-            throw new Error(
-              `Failed to pre-check item-anchored rate.product_certifications: ${redactSupabaseErrorMessage(error)}`
-            );
-          }
-          const existingRows = Array.isArray(data) ? (data as SupabaseExistingCertRow[]) : [];
+          const existingRows = unwrapPostgrestArrayResponse<SupabaseExistingCertRow>(
+            await query.order('id').limit(DB_FETCH_PAGE_SIZE),
+            'Failed to pre-check item-anchored rate.product_certifications'
+          );
           for (const existing of existingRows) {
             for (const key of certificationKeysFromExistingRow(existing)) {
               existingKeys.add(key);
@@ -2981,12 +3105,14 @@ export function createSupabaseOriginBackfillRepository(
       }
 
       // 4. Bulk insert missing rows; fall back to row-by-row inserts on 23505 concurrent race.
-      const { data, error } = await rateClient
-        .from('product_certifications')
-        .insert([...missingRows])
-        .select('id');
-      if (!error) {
-        const inserted = Array.isArray(data) ? data.length : 0;
+      const bulkRes = validatePostgrestArrayResponse<unknown>(
+        await rateClient
+          .from('product_certifications')
+          .insert([...missingRows])
+          .select('id')
+      );
+      if (bulkRes.ok) {
+        const inserted = bulkRes.rows.length;
         return {
           attempted: rows.length,
           inserted,
@@ -2995,27 +3121,26 @@ export function createSupabaseOriginBackfillRepository(
         };
       }
 
-      if (!isUniqueViolationError(error)) {
+      if (bulkRes.isProtocolError || !isUniqueViolationError(bulkRes.error)) {
         throw new Error(
-          `Failed to insert rate.product_certifications chunk (${rows.length} row(s)): ${redactSupabaseErrorMessage(error)}`
+          `Failed to insert rate.product_certifications chunk (${rows.length} row(s)): ${bulkRes.redactedMessage}`
         );
       }
 
       let inserted = 0;
       for (const row of missingRows) {
-        const { data: rowData, error: rowError } = await rateClient
-          .from('product_certifications')
-          .insert([row])
-          .select('id');
-        if (!rowError) {
-          inserted += Array.isArray(rowData) ? rowData.length : 0;
+        const rowRes = validatePostgrestArrayResponse<unknown>(
+          await rateClient.from('product_certifications').insert([row]).select('id')
+        );
+        if (rowRes.ok) {
+          inserted += rowRes.rows.length;
           continue;
         }
-        if (isUniqueViolationError(rowError)) {
+        if (!rowRes.isProtocolError && isUniqueViolationError(rowRes.error)) {
           continue;
         }
         throw new Error(
-          `Failed to insert rate.product_certifications row during 23505 fallback: ${redactSupabaseErrorMessage(rowError)}`
+          `Failed to insert rate.product_certifications row during 23505 fallback: ${rowRes.redactedMessage}`
         );
       }
 
@@ -3052,26 +3177,30 @@ export function createSupabaseOriginBackfillRepository(
         };
       }
 
-      const { data, error } = await rateClient
-        .from('product_origin_profiles')
-        .upsert([...sanitizedRows], {
-          onConflict: PRODUCT_ORIGIN_PROFILES_CONFLICT_TARGET,
-          ignoreDuplicates: true,
-        })
-        .select('master_product_id');
-      if (error) {
-        const missingCode = getMissingRelationErrorCode(error);
-        if (missingCode !== null) {
-          throw new Error(
-            `Table rate.product_origin_profiles is unavailable (${missingCode}): deploy migration DOS/DOS.Me#3059 (rate_product_origin_profiles) before running --apply`
-          );
+      const upsertRes = validatePostgrestArrayResponse<unknown>(
+        await rateClient
+          .from('product_origin_profiles')
+          .upsert([...sanitizedRows], {
+            onConflict: PRODUCT_ORIGIN_PROFILES_CONFLICT_TARGET,
+            ignoreDuplicates: true,
+          })
+          .select('master_product_id')
+      );
+      if (!upsertRes.ok) {
+        if (!upsertRes.isProtocolError) {
+          const missingCode = getMissingRelationErrorCode(upsertRes.error);
+          if (missingCode !== null) {
+            throw new Error(
+              `Table rate.product_origin_profiles is unavailable (${missingCode}): deploy migration DOS/DOS.Me#3059 (rate_product_origin_profiles) before running --apply`
+            );
+          }
         }
         throw new Error(
-          `Failed to upsert rate.product_origin_profiles chunk (${rows.length} row(s)): ${redactSupabaseErrorMessage(error)}`
+          `Failed to upsert rate.product_origin_profiles chunk (${rows.length} row(s)): ${upsertRes.redactedMessage}`
         );
       }
 
-      const inserted = Array.isArray(data) ? data.length : 0;
+      const inserted = upsertRes.rows.length;
       return {
         attempted: rows.length,
         inserted,
