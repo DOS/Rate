@@ -13,7 +13,20 @@ import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { formatPlaceBrandLabel } from '@/lib/place-display';
 import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  setOwnProperty,
+} from '@/lib/client-guards';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1092,13 +1105,403 @@ export interface CategoryFetchCallbacks {
   readonly onError: (cat: CanonicalCategorySlug) => void;
 }
 
-function isAbortError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    'name' in err &&
-    (err as { name?: unknown }).name === 'AbortError'
+export const MAX_LEADERBOARD_CATEGORY_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_LEADERBOARD_CONTENT_TYPE_LEN = 512;
+const MAX_LEADERBOARD_ROWS = 5_000;
+const MAX_LEADERBOARD_FILTERED_COUNTS = 5_000;
+const MAX_LEADERBOARD_COUNT_KEY_LEN = 256;
+const LEADERBOARD_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const LEADERBOARD_STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ABORTED_LEADERBOARD_RACE = Symbol('aborted_leaderboard_race');
+
+function noopLeaderboard(): void {}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function hasUnsafeOwnKey(record: Record<string, unknown>): boolean {
+  try {
+    if (
+      Object.hasOwn(record, '__proto__') ||
+      Object.hasOwn(record, 'constructor') ||
+      Object.hasOwn(record, 'prototype')
+    ) {
+      return true;
+    }
+    const keys = Object.keys(record);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (
+        typeof key === 'string' &&
+        UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+      ) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  try {
+    return (err as { name?: unknown }).name === 'AbortError';
+  } catch {
+    return false;
+  }
+}
+
+function isControllerAborted(controller: AbortController): boolean {
+  try {
+    return Boolean(controller.signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function isSignalAborted(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+async function raceLeaderboardWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | null | undefined
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  promise.then(noopLeaderboard, noopLeaderboard);
+  if (isSignalAborted(signal)) {
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof ABORTED_LEADERBOARD_RACE>(
+    (resolve) => {
+      onAbort = () => resolve(ABORTED_LEADERBOARD_RACE);
+      try {
+        signal.addEventListener('abort', onAbort, { once: true });
+      } catch {
+        resolve(ABORTED_LEADERBOARD_RACE);
+      }
+    }
   );
+  try {
+    const raced = await Promise.race([promise, abortPromise]);
+    if (raced === ABORTED_LEADERBOARD_RACE) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore listener teardown failures on custom signals.
+      }
+    }
+  }
+}
+
+function readSafeLeaderboardResponseHeader(
+  headers: unknown,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { ok: false };
+    }
+    const val = (headers as { get: (headerName: string) => unknown }).get(name);
+    if (val === null || val === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof val === 'string' ? { ok: true, value: val } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function hasInvalidLeaderboardJsonContentType(headers: unknown): boolean {
+  const header = readSafeLeaderboardResponseHeader(headers, 'content-type');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_LEADERBOARD_CONTENT_TYPE_LEN ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return false;
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !LEADERBOARD_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function hasInvalidOrOversizedLeaderboardContentLength(
+  headers: unknown,
+  maxBytes: number
+): boolean {
+  const header = readSafeLeaderboardResponseHeader(headers, 'content-length');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  if (
+    HAS_CONTROL_CHAR_RE.test(header.value) ||
+    HAS_LONE_SURROGATE_RE.test(header.value)
+  ) {
+    return true;
+  }
+  const trimmed = header.value.trim();
+  if (trimmed === '') return false;
+  if (!LEADERBOARD_STRICT_CONTENT_LENGTH_RE.test(trimmed)) return true;
+  const declared = Number(trimmed);
+  return !Number.isSafeInteger(declared) || declared > maxBytes;
+}
+
+type BoundedLeaderboardJsonReadResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean };
+
+async function readBoundedLeaderboardJson(
+  res: Response,
+  resHeaders: unknown,
+  resBody: unknown,
+  resText: unknown,
+  resJson: unknown,
+  signal: AbortSignal,
+  isMinimalLegacyMock: boolean
+): Promise<BoundedLeaderboardJsonReadResult> {
+  if (isSignalAborted(signal)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: true };
+  }
+  if (hasInvalidLeaderboardJsonContentType(resHeaders)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+  if (
+    hasInvalidOrOversizedLeaderboardContentLength(
+      resHeaders,
+      MAX_LEADERBOARD_CATEGORY_RESPONSE_BYTES
+    )
+  ) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+
+  if (resBody != null) {
+    let hasGetReader = false;
+    try {
+      hasGetReader =
+        typeof (resBody as { getReader?: unknown }).getReader === 'function';
+    } catch {
+      cancelUnreadResponseBody(res);
+      return { ok: false, aborted: isSignalAborted(signal) };
+    }
+    if (!hasGetReader) {
+      cancelUnreadResponseBody(res);
+      return { ok: false, aborted: false };
+    }
+    const bounded = await readBoundedJsonResponse(
+      res,
+      MAX_LEADERBOARD_CATEGORY_RESPONSE_BYTES,
+      signal
+    );
+    if (!bounded.ok) {
+      if (bounded.reason !== 'invalid_json') {
+        cancelUnreadResponseBody(res);
+      }
+      return {
+        ok: false,
+        aborted: bounded.aborted || isSignalAborted(signal),
+      };
+    }
+    return { ok: true, value: bounded.value };
+  }
+
+  if (typeof resText === 'function') {
+    const textFn = resText as () => Promise<string>;
+    try {
+      const textPromise = Promise.resolve().then(() => textFn.call(res));
+      const racedText = await raceLeaderboardWithSignal(textPromise, signal);
+      if (racedText.aborted || isSignalAborted(signal)) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: true };
+      }
+      const rawText = racedText.value;
+      if (
+        typeof rawText !== 'string' ||
+        rawText.length === 0 ||
+        rawText.length > MAX_LEADERBOARD_CATEGORY_RESPONSE_BYTES ||
+        utf8ByteLength(rawText) > MAX_LEADERBOARD_CATEGORY_RESPONSE_BYTES
+      ) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: false };
+      }
+      return { ok: true, value: JSON.parse(rawText) as unknown };
+    } catch (err) {
+      cancelUnreadResponseBody(res);
+      return {
+        ok: false,
+        aborted: isSignalAborted(signal) || isAbortError(err),
+      };
+    }
+  }
+
+  if (isMinimalLegacyMock && typeof resJson === 'function') {
+    const jsonFn = resJson as () => Promise<unknown>;
+    try {
+      const jsonPromise = Promise.resolve().then(() => jsonFn.call(res));
+      const racedJson = await raceLeaderboardWithSignal(jsonPromise, signal);
+      if (racedJson.aborted || isSignalAborted(signal)) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: true };
+      }
+      const parsed = racedJson.value;
+      const serialized = JSON.stringify(parsed);
+      if (
+        typeof serialized !== 'string' ||
+        serialized.length === 0 ||
+        serialized.length > MAX_LEADERBOARD_CATEGORY_RESPONSE_BYTES ||
+        utf8ByteLength(serialized) > MAX_LEADERBOARD_CATEGORY_RESPONSE_BYTES
+      ) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: false };
+      }
+      return { ok: true, value: parsed };
+    } catch (err) {
+      cancelUnreadResponseBody(res);
+      return {
+        ok: false,
+        aborted: isSignalAborted(signal) || isAbortError(err),
+      };
+    }
+  }
+
+  cancelUnreadResponseBody(res);
+  return { ok: false, aborted: false };
+}
+
+export function validateLeaderboardCategoryPayload(
+  raw: unknown,
+  expectedCategory?: CanonicalCategorySlug
+): LeaderboardCategoryPayload | null {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) {
+    return null;
+  }
+
+  try {
+    if (Object.hasOwn(raw, 'ok') && raw.ok !== true) {
+      return null;
+    }
+
+    if (Object.hasOwn(raw, 'category') && raw.category !== undefined) {
+      if (
+        typeof raw.category !== 'string' ||
+        raw.category.length === 0 ||
+        HAS_CONTROL_CHAR_RE.test(raw.category) ||
+        HAS_LONE_SURROGATE_RE.test(raw.category)
+      ) {
+        return null;
+      }
+      if (expectedCategory && raw.category !== expectedCategory) {
+        return null;
+      }
+    }
+
+    if (!Object.hasOwn(raw, 'rows')) {
+      return null;
+    }
+    const rawRows = raw.rows;
+    if (!safeIsArray(rawRows)) {
+      return null;
+    }
+    const rowLen = rawRows.length;
+    if (
+      typeof rowLen !== 'number' ||
+      !Number.isSafeInteger(rowLen) ||
+      rowLen < 0 ||
+      rowLen > MAX_LEADERBOARD_ROWS
+    ) {
+      return null;
+    }
+    const rows: ItemCatalogRow[] = [];
+    for (let i = 0; i < rowLen; i += 1) {
+      if (!Object.hasOwn(rawRows, i)) {
+        return null;
+      }
+      const entry = rawRows[i];
+      if (!isPlainRecord(entry) || hasUnsafeOwnKey(entry)) {
+        return null;
+      }
+      appendItem(rows, entry as unknown as ItemCatalogRow);
+    }
+
+    if (
+      Object.hasOwn(raw, 'filteredReviewCounts') &&
+      raw.filteredReviewCounts !== undefined
+    ) {
+      const rawCounts = raw.filteredReviewCounts;
+      if (!isPlainRecord(rawCounts) || hasUnsafeOwnKey(rawCounts)) {
+        return null;
+      }
+      const countKeys = Object.keys(rawCounts);
+      if (countKeys.length > MAX_LEADERBOARD_FILTERED_COUNTS) {
+        return null;
+      }
+      const safeCounts: FilteredReviewCountsByMaster = {};
+      for (let i = 0; i < countKeys.length; i += 1) {
+        const key = countKeys[i];
+        if (
+          typeof key !== 'string' ||
+          key.length === 0 ||
+          key.length > MAX_LEADERBOARD_COUNT_KEY_LEN ||
+          UNSAFE_OBJECT_KEYS.has(key.toLowerCase()) ||
+          HAS_CONTROL_CHAR_RE.test(key) ||
+          HAS_LONE_SURROGATE_RE.test(key)
+        ) {
+          return null;
+        }
+        if (!Object.hasOwn(rawCounts, key)) {
+          continue;
+        }
+        const countValue = rawCounts[key];
+        if (
+          typeof countValue !== 'number' ||
+          !Number.isSafeInteger(countValue) ||
+          countValue < 0
+        ) {
+          return null;
+        }
+        setOwnProperty(safeCounts, key, normalizeZero(countValue));
+      }
+      return { rows, filteredReviewCounts: safeCounts };
+    }
+
+    return { rows };
+  } catch {
+    return null;
+  }
 }
 
 /** Aborts all active category fetch controllers and clears tracking maps. */
@@ -1106,16 +1509,23 @@ export function abortCategoryControllers(
   controllers: Map<string, AbortController>,
   inFlight: Set<string>
 ): void {
-  for (const controller of controllers.values()) {
-    controller.abort();
+  try {
+    for (const controller of controllers.values()) {
+      try {
+        controller?.abort();
+      } catch {
+        // Ignore throwing abort() calls so remaining controllers and tracking maps still clear.
+      }
+    }
+  } finally {
+    controllers.clear();
+    inFlight.clear();
   }
-  controllers.clear();
-  inFlight.clear();
 }
 
 /**
  * Fetches one leaderboard category with redirect error mode, abort tracking,
- * unread non-OK body cancellation, and stale-locale guards.
+ * unread non-OK body cancellation, bounded JSON decoding, and stale-locale guards.
  */
 export function startLeaderboardCategoryFetch(
   cat: CanonicalCategorySlug,
@@ -1125,14 +1535,25 @@ export function startLeaderboardCategoryFetch(
   callbacks: CategoryFetchCallbacks
 ): Promise<void> {
   const requestKey = `${locale}:${cat}`;
+  const previousController = controllers.get(requestKey);
+  if (previousController) {
+    try {
+      previousController.abort();
+    } catch {
+      // Ignore throwing abort() on superseded controller.
+    }
+  }
   const controller = new AbortController();
   inFlight.add(requestKey);
   controllers.set(requestKey, controller);
   callbacks.onLoading(cat);
 
+  const isOwner = () => controllers.get(requestKey) === controller;
+
   const isCurrentRequest = () =>
+    isOwner() &&
     callbacks.isMounted() &&
-    !controller.signal.aborted &&
+    !isControllerAborted(controller) &&
     callbacks.isLocaleCurrent(locale);
 
   const cleanupTracking = () => {
@@ -1142,34 +1563,152 @@ export function startLeaderboardCategoryFetch(
     }
   };
 
-  return fetch(
-    `/api/leaderboard-rows?category=${encodeURIComponent(cat)}&locale=${encodeURIComponent(locale)}`,
-    { redirect: 'error', signal: controller.signal }
-  )
-    .then((res) => {
+  let fetchPromise: Promise<Response>;
+  try {
+    fetchPromise = Promise.resolve(
+      fetch(
+        `/api/leaderboard-rows?category=${encodeURIComponent(cat)}&locale=${encodeURIComponent(locale)}`,
+        { redirect: 'error', signal: controller.signal }
+      )
+    );
+  } catch (syncErr) {
+    fetchPromise = Promise.reject(syncErr);
+  }
+
+  return fetchPromise
+    .then(async (res) => {
       if (!isCurrentRequest()) {
         cancelUnreadResponseBody(res);
+        if (
+          isOwner() &&
+          callbacks.isMounted() &&
+          callbacks.isLocaleCurrent(locale)
+        ) {
+          cleanupTracking();
+          callbacks.onClearLoading(cat);
+        }
         return null;
       }
-      if (!res.ok) {
-        cancelUnreadResponseBody(res);
-        throw new Error(`leaderboard rows ${res.status}`);
+
+      if (res === null || res === undefined || typeof res !== 'object') {
+        throw new Error('Malformed leaderboard response');
       }
-      return res.json() as Promise<LeaderboardCategoryPayload>;
+
+      let resOk: unknown;
+      let resStatus: unknown;
+      let resType: unknown;
+      let resRedirected: unknown;
+      let resHeaders: unknown;
+      let resBody: unknown;
+      let resText: unknown;
+      let resJson: unknown;
+      try {
+        resOk = (res as { ok?: unknown }).ok;
+        resStatus = (res as { status?: unknown }).status;
+        resType = (res as { type?: unknown }).type;
+        resRedirected = (res as { redirected?: unknown }).redirected;
+        resHeaders = (res as { headers?: unknown }).headers;
+        resBody = (res as { body?: unknown }).body;
+        resText = (res as { text?: unknown }).text;
+        resJson = (res as { json?: unknown }).json;
+      } catch {
+        cancelUnreadResponseBody(res);
+        throw new Error('Malformed leaderboard response');
+      }
+
+      if (
+        resType !== undefined &&
+        (typeof resType !== 'string' ||
+          (resType !== 'basic' && resType !== 'cors' && resType !== 'default'))
+      ) {
+        cancelUnreadResponseBody(res);
+        throw new Error('Invalid leaderboard response type');
+      }
+      if (resRedirected !== undefined && resRedirected !== false) {
+        cancelUnreadResponseBody(res);
+        throw new Error('Unexpected leaderboard redirect response');
+      }
+
+      const isMinimalLegacyMock =
+        resStatus === undefined &&
+        resHeaders === undefined &&
+        resBody === undefined &&
+        resText === undefined &&
+        typeof resJson === 'function';
+
+      const validStatus =
+        isMinimalLegacyMock ||
+        (typeof resStatus === 'number' &&
+          Number.isInteger(resStatus) &&
+          resStatus >= 200 &&
+          resStatus < 300 &&
+          resStatus !== 204 &&
+          resStatus !== 205);
+
+      if (resOk !== true || !validStatus) {
+        cancelUnreadResponseBody(res);
+        const statusLabel =
+          typeof resStatus === 'number' ? String(resStatus) : 'invalid';
+        throw new Error(`leaderboard rows ${statusLabel}`);
+      }
+
+      const readResult = await readBoundedLeaderboardJson(
+        res,
+        resHeaders,
+        resBody,
+        resText,
+        resJson,
+        controller.signal,
+        isMinimalLegacyMock
+      );
+      if (!readResult.ok) {
+        if (readResult.aborted) {
+          const abortErr = new Error('The operation was aborted');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
+        throw new Error('Invalid leaderboard response body');
+      }
+
+      if (!isCurrentRequest()) {
+        if (
+          isOwner() &&
+          callbacks.isMounted() &&
+          callbacks.isLocaleCurrent(locale)
+        ) {
+          cleanupTracking();
+          callbacks.onClearLoading(cat);
+        }
+        return null;
+      }
+
+      const validated = validateLeaderboardCategoryPayload(
+        readResult.value,
+        cat
+      );
+      if (!validated) {
+        throw new Error('Malformed leaderboard payload');
+      }
+      return validated;
     })
     .then((payload) => {
       if (!payload || !isCurrentRequest()) return;
+      cleanupTracking();
       callbacks.onLoaded(cat, payload);
     })
     .catch((err) => {
+      const owned = isOwner();
       cleanupTracking();
+      if (!owned) {
+        return;
+      }
       if (
         !callbacks.isMounted() ||
-        controller.signal.aborted ||
+        isControllerAborted(controller) ||
         isAbortError(err) ||
         !callbacks.isLocaleCurrent(locale)
       ) {
-        if (callbacks.isMounted()) {
+        if (callbacks.isMounted() && callbacks.isLocaleCurrent(locale)) {
           callbacks.onClearLoading(cat);
         }
         return;

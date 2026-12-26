@@ -53,7 +53,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { FLAGSHIP_DEVICES_TO_SEED } from '../flagship-seed-data.js';
-import { resolveBackfillSupabaseTarget } from '../paging.js';
+import { PAGE_ROWS, resolveBackfillSupabaseTarget } from '../paging.js';
 import { cleanPlaceDisplayName, stripSellerClaim } from '../display-name-cleanup.js';
 import { createImporterLogger } from '../logger.js';
 import { onlyHint } from '../only-filter.js';
@@ -64,10 +64,13 @@ const logger = createImporterLogger('SetNamesFromSeedsJob');
 const MAX_KEYS = 20;
 const MAX_NAME_LENGTH = 200;
 const IN_CHUNK = 50;
+const POSTGREST_PAGE_SIZE = PAGE_ROWS;
+const MAX_CHUNK_PAGES = 50;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CLI_ARG_LENGTH = 65_536;
 const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 
 const MODEL_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*$/;
 
@@ -89,8 +92,32 @@ function isUnsafeObjectKey(key: unknown): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnStrict(obj: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) return false;
   try {
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
@@ -99,8 +126,18 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   }
 }
 
+function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    Reflect.ownKeys(value);
+    return !Object.prototype.hasOwnProperty.call(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
@@ -129,22 +166,46 @@ function readEnvString(env: unknown, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
-  if (!Array.isArray(value)) return [];
-  let rawLength = 0;
+function readStrictStringArray(value: unknown, label: string): string[] {
+  if (!safeIsArray(value)) {
+    throw new Error(`${label} must be an array`);
+  }
+  let rawLength: unknown;
   try {
     rawLength = value.length;
   } catch {
-    return [];
+    throw new Error(`${label} length could not be read`);
   }
-  const limit = Number.isInteger(rawLength) && rawLength > 0 ? Math.min(rawLength, maxItems) : 0;
-  const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0) ||
+    rawLength > MAX_DENSE_ARRAY_ITEMS
+  ) {
+    throw new Error(`${label} exceeds allowed length bounds`);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    let hasIndex: boolean;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) out.push(value[i] as T);
+      hasIndex = Object.prototype.hasOwnProperty.call(value, i);
     } catch {
-      // Skip elements whose index getter throws.
+      throw new Error(`${label} could not be read at index ${i}`);
     }
+    if (!hasIndex) {
+      throw new Error(`${label} must not contain sparse holes`);
+    }
+    let item: unknown;
+    try {
+      item = value[i];
+    } catch {
+      throw new Error(`${label} could not be read at index ${i}`);
+    }
+    if (typeof item !== 'string' || /\p{Cc}/u.test(item)) {
+      throw new Error(`${label} must contain valid strings`);
+    }
+    out.push(item);
   }
   return out;
 }
@@ -156,7 +217,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -185,38 +246,237 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
-async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) return await value;
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
+  if (safeInstanceOfPromise(value)) {
+    return { raw: await value };
+  }
+  if (typeof value === 'object' && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return { raw: MALFORMED_ENVELOPE };
+    }
+  }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
   >(value, 'then');
-  if (!thenFn) return value;
-  return await new Promise<unknown>((resolve, reject) => {
+  if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        if (Object.prototype.hasOwnProperty.call(value, 'then')) {
+          const desc = Object.getOwnPropertyDescriptor(value, 'then');
+          if (desc && ('get' in desc || 'set' in desc)) {
+            return { raw: MALFORMED_ENVELOPE };
+          }
+        }
+      } catch {
+        return { raw: MALFORMED_ENVELOPE };
+      }
+    }
+    return { raw: value };
+  }
+  const resolved = await new Promise<unknown>((resolve, reject) => {
     thenFn(resolve, reject);
   });
+  return { raw: resolved };
+}
+
+function cleanErrorText(s: string): string {
+  return s
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim()
+    .slice(0, 500);
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
-  if (rawError === undefined || rawError === null || rawError === false) return null;
-  if (rawError === OWN_PROP_THREW) return 'unknown error';
-  const clean = (s: string): string =>
-    s
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500) || 'unknown error';
-  if (typeof rawError === 'string') return clean(rawError);
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) return 'unknown error';
-  const msg = ownProp(rawError, 'message');
-  return typeof msg === 'string' ? clean(msg) : 'unknown error';
+  if (rawError === undefined || rawError === null) return null;
+  if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
+  if (typeof rawError === 'string') return cleanErrorText(rawError) || 'unknown error';
+  if (typeof rawError === 'boolean') return `unexpected error value (${String(rawError)})`;
+  if (typeof rawError === 'number') {
+    return `unexpected error value (${Object.is(rawError, -0) ? '-0' : String(rawError)})`;
+  }
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
+    return `unexpected error value (${typeof rawError})`;
+  }
+  const msg = readOwnPropStrict(rawError, 'message');
+  if (msg === OWN_PROP_THREW) return 'PostgREST error message getter threw';
+  if (typeof msg === 'string') {
+    const cleaned = cleanErrorText(msg);
+    if (cleaned) return cleaned;
+  }
+  const details = readOwnPropStrict(rawError, 'details');
+  if (details === OWN_PROP_THREW) return 'PostgREST error details getter threw';
+  if (typeof details === 'string') {
+    const cleaned = cleanErrorText(details);
+    if (cleaned) return cleaned;
+  }
+  const code = readOwnPropStrict(rawError, 'code');
+  if (code === OWN_PROP_THREW) return 'PostgREST error code getter threw';
+  if (typeof code === 'string') {
+    const cleaned = cleanErrorText(code);
+    if (cleaned) return cleaned;
+  }
+  return 'unknown error';
+}
+
+type PostgrestStatusValidation =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePostgrestStatus(envelope: Record<string, unknown>): PostgrestStatusValidation {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) {
+    return { ok: true, status: undefined };
+  }
+  const rawStatus = readOwnPropStrict(envelope, 'status');
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
+    const described = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (rawStatus < 200 || rawStatus >= 300 || rawStatus === 204 || rawStatus === 205) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${rawStatus}` };
+  }
+  return { ok: true, status: rawStatus };
 }
 
 function readSupabaseResponse(raw: unknown): { data: unknown; errorMessage: string | null } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return { data: null, errorMessage: null };
+  if (!isPlainEnvelope(raw)) {
+    return { data: null, errorMessage: 'PostgREST returned a malformed response envelope' };
   }
-  const errorMessage = readSupabaseErrorMessage(readOwnPropStrict(raw, 'error'));
-  const data = ownProp(raw, 'data');
-  return { data: data === undefined ? null : data, errorMessage };
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return { data: null, errorMessage: 'PostgREST returned an unreadable response envelope' };
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    return { data: null, errorMessage };
+  }
+
+  const statusResult = validatePostgrestStatus(raw);
+  if (!statusResult.ok) {
+    return { data: null, errorMessage: statusResult.problem };
+  }
+
+  if (!hasData && !hasError) {
+    return { data: null, errorMessage: 'PostgREST returned an empty response envelope' };
+  }
+
+  const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (rawData === OWN_PROP_THREW) {
+    return { data: null, errorMessage: 'PostgREST response data getter threw' };
+  }
+  if (!hasData || rawData === undefined) {
+    return { data: null, errorMessage: 'PostgREST returned a response without data' };
+  }
+
+  return { data: rawData, errorMessage: null };
+}
+
+function readStrictResponseRows(
+  data: unknown,
+  label: string,
+  maxPageRows?: number
+): Record<string, unknown>[] {
+  if (!safeIsArray(data)) {
+    const desc = data === null ? 'null' : typeof data;
+    throw new Error(`Failed to read ${label}: PostgREST returned non-array data (${desc})`);
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = data.length;
+  } catch {
+    throw new Error(`Failed to read ${label}: PostgREST returned unreadable array data`);
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    throw new Error(`Failed to read ${label}: PostgREST returned unreadable array data`);
+  }
+  if (maxPageRows !== undefined && rawLength > maxPageRows) {
+    throw new Error(
+      `Failed to read ${label}: PostgREST returned oversized page (${rawLength} rows, max ${maxPageRows})`
+    );
+  }
+  if (rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    throw new Error(
+      `Failed to read ${label}: PostgREST returned array exceeding maximum length ${MAX_DENSE_ARRAY_ITEMS}`
+    );
+  }
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    let hasIndex: boolean;
+    try {
+      hasIndex = Object.prototype.hasOwnProperty.call(data, i);
+    } catch {
+      throw new Error(`Failed to read ${label}: PostgREST returned unreadable row at index ${i}`);
+    }
+    if (!hasIndex) {
+      throw new Error(`Failed to read ${label}: PostgREST returned sparse hole at index ${i}`);
+    }
+    let row: unknown;
+    try {
+      row = data[i];
+    } catch {
+      throw new Error(`Failed to read ${label}: PostgREST returned unreadable row at index ${i}`);
+    }
+    if (!isPlainEnvelope(row)) {
+      throw new Error(`Failed to read ${label}: PostgREST returned non-plain row at index ${i}`);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function readPagedRowKey(
+  row: Record<string, unknown>,
+  label: string,
+  rowIndex: number
+): { readonly key: string; readonly hasExplicitId: boolean } {
+  const rawId = readOwnPropStrict(row, 'id');
+  if (rawId === OWN_PROP_THREW) {
+    throw new Error(`Failed to read ${label}: PostgREST returned row with unreadable id`);
+  }
+  if (typeof rawId === 'string' && rawId.length > 0) {
+    return { key: `id:${rawId}`, hasExplicitId: true };
+  }
+  if (typeof rawId === 'number' && Number.isFinite(rawId)) {
+    return { key: `id:${Object.is(rawId, -0) ? '0' : String(rawId)}`, hasExplicitId: true };
+  }
+  const rawModelKey = readOwnPropStrict(row, 'model_key');
+  if (rawModelKey === OWN_PROP_THREW) {
+    throw new Error(`Failed to read ${label}: PostgREST returned row with unreadable model_key`);
+  }
+  if (typeof rawModelKey === 'string' && rawModelKey.length > 0) {
+    return { key: `model_key:${rawModelKey}`, hasExplicitId: true };
+  }
+  try {
+    return { key: `row:${JSON.stringify(row)}`, hasExplicitId: false };
+  } catch {
+    throw new Error(
+      `Failed to read ${label}: PostgREST returned unreadable row at index ${rowIndex}`
+    );
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -438,7 +698,7 @@ export async function cleanedNamesByKey(
     supabase,
     'master_products (names to clean)',
     'master_products',
-    'model_key, name, entity_type',
+    'id, model_key, name, entity_type',
     'model_key',
     [...new Set(keys)]
   );
@@ -477,14 +737,102 @@ async function readChunked(
   const out: Record<string, unknown>[] = [];
   for (let i = 0; i < values.length; i += IN_CHUNK) {
     const chunk = values.slice(i, i + IN_CHUNK);
-    const q1 = callClientMethod(supabase, 'from', table);
-    const q2 = callClientMethod(q1, 'select', select);
-    const q3 = callClientMethod(q2, 'in', column, chunk);
-    const raw = await awaitQueryResult(q3);
-    const { data, errorMessage } = readSupabaseResponse(raw);
-    if (errorMessage !== null) throw new Error(`Failed to read ${label}: ${errorMessage}`);
-    for (const row of denseArrayElements<unknown>(data)) {
-      if (isPlainRecord(row)) out.push(row);
+    const buildInQuery = (): unknown => {
+      const q1 = callClientMethod(supabase, 'from', table);
+      const q2 = callClientMethod(q1, 'select', select);
+      return callClientMethod(q2, 'in', column, chunk);
+    };
+    const initialInQuery = buildInQuery();
+    const initialOrderFn = resolveObjectMethod<
+      (col: string, opts: { readonly ascending: boolean }) => unknown
+    >(initialInQuery, 'order');
+    const initialRangeFn = resolveObjectMethod<(from: number, to: number) => unknown>(
+      initialInQuery,
+      'range'
+    );
+
+    if (initialOrderFn === null || initialRangeFn === null) {
+      const { raw } = await awaitQueryResult(initialInQuery);
+      const { data, errorMessage } = readSupabaseResponse(raw);
+      if (errorMessage !== null) throw new Error(`Failed to read ${label}: ${errorMessage}`);
+      const rows = readStrictResponseRows(data, label);
+      if (rows.length >= POSTGREST_PAGE_SIZE) {
+        throw new Error(
+          `Failed to read ${label}: unpaged response reached the ${POSTGREST_PAGE_SIZE}-row PostgREST limit without pagination`
+        );
+      }
+      for (const row of rows) {
+        if (out.length >= MAX_DENSE_ARRAY_ITEMS) {
+          throw new Error(
+            `Failed to read ${label}: total rows exceeded maximum limit ${MAX_DENSE_ARRAY_ITEMS}`
+          );
+        }
+        out.push(row);
+      }
+      continue;
+    }
+
+    const seenRowKeys = new Set<string>();
+    let prevPageSignature: string | null = null;
+    for (let pageIndex = 0; ; pageIndex += 1) {
+      if (pageIndex >= MAX_CHUNK_PAGES) {
+        throw new Error(
+          `Failed to read ${label}: exceeded maximum pagination limit (${MAX_CHUNK_PAGES} pages)`
+        );
+      }
+      const from = pageIndex * POSTGREST_PAGE_SIZE;
+      const to = from + POSTGREST_PAGE_SIZE - 1;
+      const ordered =
+        pageIndex === 0
+          ? initialOrderFn('id', { ascending: true })
+          : callClientMethod(buildInQuery(), 'order', 'id', { ascending: true });
+      const paged = callClientMethod(ordered, 'range', from, to);
+      const { raw } = await awaitQueryResult(paged);
+      const { data, errorMessage } = readSupabaseResponse(raw);
+      if (errorMessage !== null) throw new Error(`Failed to read ${label}: ${errorMessage}`);
+      const page = readStrictResponseRows(data, label, POSTGREST_PAGE_SIZE);
+      if (page.length === 0) break;
+
+      const pageIds = new Set<string>();
+      const pageKeyParts: string[] = [];
+      let newInPage = 0;
+      for (let rowIndex = 0; rowIndex < page.length; rowIndex += 1) {
+        const row = page[rowIndex]!;
+        const { key, hasExplicitId } = readPagedRowKey(row, label, rowIndex);
+        if (hasExplicitId) {
+          if (pageIds.has(key)) {
+            throw new Error(
+              `Failed to read ${label}: PostgREST returned duplicate row id on page ${pageIndex}`
+            );
+          }
+          pageIds.add(key);
+        }
+        pageKeyParts.push(key);
+        if (!seenRowKeys.has(key)) {
+          seenRowKeys.add(key);
+          newInPage += 1;
+          if (out.length >= MAX_DENSE_ARRAY_ITEMS) {
+            throw new Error(
+              `Failed to read ${label}: total rows exceeded maximum limit ${MAX_DENSE_ARRAY_ITEMS}`
+            );
+          }
+          out.push(row);
+        }
+      }
+
+      const pageSignature = JSON.stringify(pageKeyParts);
+      if (prevPageSignature !== null && pageSignature === prevPageSignature) {
+        throw new Error(
+          `Failed to read ${label}: PostgREST returned a duplicate page (page ${pageIndex})`
+        );
+      }
+      if (page.length === POSTGREST_PAGE_SIZE && newInPage === 0) {
+        throw new Error(
+          `Failed to read ${label}: PostgREST pagination stalled on a repeated page (page ${pageIndex})`
+        );
+      }
+      prevPageSignature = pageSignature;
+      if (page.length < POSTGREST_PAGE_SIZE) break;
     }
   }
   return out;
@@ -496,17 +844,34 @@ export async function planNames(
   args: SetNamesArgs,
   seedNames: ReadonlyMap<string, string> = seedNamesByKey()
 ): Promise<NamePlan> {
+  if (!isPlainEnvelope(args)) {
+    throw new Error('planNames requires a plain args object');
+  }
+  const rawKeys = readOwnPropStrict(args, 'keys');
+  if (rawKeys === OWN_PROP_THREW) {
+    throw new Error('planNames received unreadable args.keys');
+  }
+  const keys = readStrictStringArray(rawKeys, 'args.keys');
+  const rawCleanNames = readOwnPropStrict(args, 'cleanNames');
+  if (
+    rawCleanNames === OWN_PROP_THREW ||
+    (rawCleanNames !== undefined && typeof rawCleanNames !== 'boolean')
+  ) {
+    throw new Error('planNames requires args.cleanNames to be a boolean');
+  }
+  const cleanNames = rawCleanNames === true;
+
   const writes: NameWrite[] = [];
   const skipped: NameSkip[] = [];
   const notes: string[] = [];
 
   const known: string[] = [];
-  for (const key of new Set(args.keys)) {
+  for (const key of new Set(keys)) {
     if (seedNames.has(key)) known.push(key);
     else
       skipped.push({
         key,
-        reason: args.cleanNames
+        reason: cleanNames
           ? 'not a place or product master, or no usable cleaned name'
           : 'not a seed model key: no name to take',
       });
@@ -851,47 +1216,197 @@ async function updateRows(
   table: string,
   values: Record<string, unknown>,
   conditions: ReadonlyArray<readonly [string, string]>,
-  returning: string
+  returning: string,
+  expectedId: string
 ): Promise<number> {
   let q: unknown = callClientMethod(callClientMethod(supabase, 'from', table), 'update', values);
   for (const [column, value] of conditions) q = callClientMethod(q, 'eq', column, value);
   q = callClientMethod(q, 'select', returning);
-  const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
+  const { raw } = await awaitQueryResult(q);
+  const { data, errorMessage } = readSupabaseResponse(raw);
   if (errorMessage !== null) throw new Error(errorMessage);
-  return denseArrayElements<unknown>(data).length;
+  if (!safeIsArray(data)) {
+    const desc = data === null ? 'null' : typeof data;
+    throw new Error(`PostgREST returned non-array update data (${desc})`);
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = data.length;
+  } catch {
+    throw new Error('PostgREST returned unreadable update response');
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    throw new Error('PostgREST returned unreadable update response');
+  }
+  if (rawLength === 0) return 0;
+  if (rawLength > 1) {
+    throw new Error(`PostgREST update returned ${rawLength} rows, expected at most 1`);
+  }
+  let hasZero: boolean;
+  try {
+    hasZero = Object.prototype.hasOwnProperty.call(data, 0);
+  } catch {
+    throw new Error('PostgREST returned unreadable update row');
+  }
+  if (!hasZero) {
+    throw new Error('PostgREST returned sparse update response');
+  }
+  let updatedRow: unknown;
+  try {
+    updatedRow = data[0];
+  } catch {
+    throw new Error('PostgREST returned unreadable update row');
+  }
+  if (!isPlainEnvelope(updatedRow)) {
+    throw new Error('PostgREST returned malformed update row');
+  }
+  const returnedId = readOwnPropStrict(updatedRow, 'id');
+  if (returnedId === OWN_PROP_THREW) {
+    throw new Error('PostgREST update row id getter threw');
+  }
+  if (returnedId !== expectedId) {
+    const returnedDesc =
+      typeof returnedId === 'string'
+        ? JSON.stringify(returnedId)
+        : returnedId === null
+          ? 'null'
+          : typeof returnedId === 'number'
+            ? String(returnedId)
+            : typeof returnedId;
+    throw new Error(
+      `PostgREST update returned mismatched row id ${returnedDesc}, expected ${JSON.stringify(expectedId)}`
+    );
+  }
+  return 1;
 }
 
 export async function setNamesFromSeedsWith(
   supabase: RateSupabaseClient,
   args: SetNamesArgs,
-  writeSnapshot: SnapshotWriter = createFileSnapshotWriter(args.snapshotDir),
+  writeSnapshot?: SnapshotWriter,
   seedNames: ReadonlyMap<string, string> = seedNamesByKey(),
   readSnapshotFile: (file: string) => Promise<string> = file => readFile(file, 'utf8')
 ): Promise<SetNamesResult> {
-  if (!isPlainRecord(args)) throw new Error('setNamesFromSeedsWith requires a plain args object');
-  if (typeof args.apply !== 'boolean') throw new Error('setNamesFromSeedsWith requires args.apply');
-  if (typeof writeSnapshot !== 'function')
+  if (!isPlainEnvelope(args)) {
+    throw new Error('setNamesFromSeedsWith requires a plain args object');
+  }
+  const rawApply = readOwnPropStrict(args, 'apply');
+  if (rawApply === OWN_PROP_THREW || typeof rawApply !== 'boolean') {
+    throw new Error('setNamesFromSeedsWith requires args.apply');
+  }
+  const apply = rawApply;
+
+  const rawRevert = readOwnPropStrict(args, 'revert');
+  if (rawRevert === OWN_PROP_THREW) {
+    throw new Error('setNamesFromSeedsWith received unreadable args.revert');
+  }
+  if (
+    rawRevert !== undefined &&
+    (typeof rawRevert !== 'string' || rawRevert.trim() === '' || /\p{Cc}/u.test(rawRevert))
+  ) {
+    throw new Error('setNamesFromSeedsWith requires args.revert to be a non-empty string');
+  }
+  const revert = rawRevert;
+
+  const rawCleanNames = readOwnPropStrict(args, 'cleanNames');
+  if (
+    rawCleanNames === OWN_PROP_THREW ||
+    (rawCleanNames !== undefined && typeof rawCleanNames !== 'boolean')
+  ) {
+    throw new Error('setNamesFromSeedsWith requires args.cleanNames to be a boolean');
+  }
+  const cleanNames = rawCleanNames === true;
+
+  const rawStrictKeys = readOwnPropStrict(args, 'strictKeys');
+  if (
+    rawStrictKeys === OWN_PROP_THREW ||
+    (rawStrictKeys !== undefined && typeof rawStrictKeys !== 'boolean')
+  ) {
+    throw new Error('setNamesFromSeedsWith requires args.strictKeys to be a boolean');
+  }
+  const strictKeys = rawStrictKeys === true;
+
+  const rawExpect = readOwnPropStrict(args, 'expect');
+  if (rawExpect === OWN_PROP_THREW) {
+    throw new Error('setNamesFromSeedsWith received unreadable args.expect');
+  }
+  if (
+    rawExpect !== undefined &&
+    (typeof rawExpect !== 'number' ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0 ||
+      Object.is(rawExpect, -0))
+  ) {
+    throw new Error('setNamesFromSeedsWith requires args.expect to be a non-negative safe integer');
+  }
+  const expect = rawExpect;
+
+  const rawSnapshotDir = readOwnPropStrict(args, 'snapshotDir');
+  if (rawSnapshotDir === OWN_PROP_THREW) {
+    throw new Error('setNamesFromSeedsWith received unreadable args.snapshotDir');
+  }
+  if (
+    rawSnapshotDir !== undefined &&
+    (typeof rawSnapshotDir !== 'string' ||
+      rawSnapshotDir.trim() === '' ||
+      /\p{Cc}/u.test(rawSnapshotDir))
+  ) {
+    throw new Error('setNamesFromSeedsWith requires args.snapshotDir to be a non-empty string');
+  }
+  const snapshotDir = rawSnapshotDir;
+
+  const rawKeys = readOwnPropStrict(args, 'keys');
+  if (rawKeys === OWN_PROP_THREW) {
+    throw new Error('setNamesFromSeedsWith received unreadable args.keys');
+  }
+  const keys =
+    revert !== undefined && rawKeys === undefined
+      ? []
+      : readStrictStringArray(rawKeys, 'args.keys');
+
+  const resolvedWriteSnapshot: SnapshotWriter =
+    writeSnapshot === undefined ? createFileSnapshotWriter(snapshotDir) : writeSnapshot;
+  if (typeof resolvedWriteSnapshot !== 'function') {
     throw new Error('setNamesFromSeedsWith requires a snapshot writer');
+  }
+  if (typeof readSnapshotFile !== 'function') {
+    throw new Error('setNamesFromSeedsWith requires a snapshot reader');
+  }
+
+  const safeArgs: SetNamesArgs = {
+    keys,
+    ...(revert !== undefined ? { revert } : {}),
+    apply,
+    ...(expect !== undefined ? { expect } : {}),
+    ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+    ...(cleanNames ? { cleanNames: true } : {}),
+    ...(strictKeys ? { strictKeys: true } : {}),
+  };
 
   let plan: NamePlan;
-  if (args.revert !== undefined) {
+  if (revert !== undefined) {
     let text: string;
     try {
-      text = await readSnapshotFile(path.resolve(args.revert));
+      text = await readSnapshotFile(path.resolve(revert));
     } catch (err) {
       throw new Error(
-        `Cannot read the snapshot ${args.revert}: ${err instanceof Error ? err.message : String(err)}`
+        `Cannot read the snapshot ${revert}: ${err instanceof Error ? err.message : String(err)}`
       );
     }
     plan = await planRevert(supabase, parseNameSnapshot(text));
   } else {
     plan = await planNames(
       supabase,
-      args,
-      args.cleanNames ? await cleanedNamesByKey(supabase, args.keys) : seedNames
+      safeArgs,
+      cleanNames ? await cleanedNamesByKey(supabase, keys) : seedNames
     );
   }
-  if (args.strictKeys === true && args.revert === undefined) {
+  if (strictKeys && revert === undefined) {
     const unknown = plan.skipped
       .filter(
         s =>
@@ -912,27 +1427,27 @@ export async function setNamesFromSeedsWith(
     );
   }
   for (const note of plan.notes) logger.info('names.note', note);
-  if (args.revert === undefined) {
+  if (revert === undefined) {
     const pin = onlyHint([...new Set(plan.writes.map(w => w.key))]);
     if (pin !== null) logger.info('names.only', `To pin this plan: ${pin}`);
   }
   for (const s of plan.skipped) {
     logger.info('names.skip', `${s.key}: skipped, ${s.reason}`, { key: s.key });
   }
-  const matches = args.expect === undefined ? undefined : plan.writes.length === args.expect;
+  const matches = expect === undefined ? undefined : plan.writes.length === expect;
   logger.info(
     'names.summary',
-    `Plan [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}${args.revert === undefined ? '' : ', REVERT'}]: ${plan.writes.length} row(s) renamed${args.revert === undefined ? ` for ${args.keys.length} key(s)` : ''}, ${plan.skipped.length} skipped${args.expect === undefined ? '' : `, expected ${args.expect}${matches ? '' : ' (MISMATCH)'}`}`,
-    { rows: plan.writes.length, skipped: plan.skipped.length, expect: args.expect }
+    `Plan [mode=${apply ? 'APPLY' : 'DRY-RUN'}${revert === undefined ? '' : ', REVERT'}]: ${plan.writes.length} row(s) renamed${revert === undefined ? ` for ${keys.length} key(s)` : ''}, ${plan.skipped.length} skipped${expect === undefined ? '' : `, expected ${expect}${matches ? '' : ' (MISMATCH)'}`}`,
+    { rows: plan.writes.length, skipped: plan.skipped.length, expect }
   );
   if (matches === false) {
     throw new Error(
-      `--expect ${String(args.expect)} does not match the plan (${plan.writes.length} row(s)): nothing written`
+      `--expect ${String(expect)} does not match the plan (${plan.writes.length} row(s)): nothing written`
     );
   }
-  if (!args.apply || plan.writes.length === 0) return { plan, written: 0, snapshotPath: null };
+  if (!apply || plan.writes.length === 0) return { plan, written: 0, snapshotPath: null };
 
-  const snapshotPath = await writeSnapshot(buildNameSnapshot(plan));
+  const snapshotPath = await resolvedWriteSnapshot(buildNameSnapshot(plan));
   logger.info('names.snapshot', `Snapshot written: ${snapshotPath}`);
 
   let written = 0;
@@ -948,7 +1463,8 @@ export async function setNamesFromSeedsWith(
           ['id', w.id],
           ['name', w.from],
         ],
-        'id'
+        'id',
+        w.id
       );
     } catch (err) {
       throw new Error(
