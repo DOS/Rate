@@ -336,13 +336,23 @@ function validateSupabasePageStatus(raw: object): string | null {
 }
 
 function readSupabasePageResponse(raw: unknown): {
-  data: unknown;
+  data: unknown[] | null;
   errorMessage: string | null;
 } {
   if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorMessage: null };
+    return {
+      data: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
   }
-  const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
+  const rawError = readOwnPropStrict(raw, 'error');
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorMessage: 'PostgREST response error getter threw',
+    };
+  }
+  const errorMessage = readSupabaseErrorMessage(rawError);
   if (errorMessage !== null) {
     return { data: null, errorMessage };
   }
@@ -350,9 +360,22 @@ function readSupabasePageResponse(raw: unknown): {
   if (statusError !== null) {
     return { data: null, errorMessage: statusError };
   }
-  const data = ownProp(raw, 'data');
+  const rawData = readOwnPropStrict(raw, 'data');
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+  if (!safeIsArray(rawData)) {
+    const dataDesc = rawData === null ? 'null' : typeof rawData;
+    return {
+      data: null,
+      errorMessage: `PostgREST returned non-array data (${dataDesc})`,
+    };
+  }
   return {
-    data: data === undefined ? null : data,
+    data: rawData,
     errorMessage: null,
   };
 }

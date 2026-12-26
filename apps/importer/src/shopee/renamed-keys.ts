@@ -20,10 +20,92 @@ const MAX_KEYS = 2_000;
 /** Keys the `in (...)` list can carry unquoted: no comma, parenthesis, quote or whitespace. */
 const SIMPLE_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,299}(?::[a-z0-9][a-z0-9._-]{0,299}){0,2}$/;
 
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj)) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
 function ownString(row: unknown, key: string): string | null {
-  if (typeof row !== 'object' || row === null || !Object.hasOwn(row, key)) return null;
-  const value = (row as Record<string, unknown>)[key];
+  const value = readOwnPropStrict(row, key);
   return typeof value === 'string' && value !== '' ? value : null;
+}
+
+type MasterPageEnvelope =
+  | { readonly kind: 'ok'; readonly data: unknown[]; readonly exactCount: number | null }
+  | { readonly kind: 'eof' }
+  | { readonly kind: 'invalid' };
+
+function readMasterPageEnvelope(raw: unknown, from: number): MasterPageEnvelope {
+  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
+    return { kind: 'invalid' };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  if (rawError === OWN_PROP_THREW) {
+    return { kind: 'invalid' };
+  }
+  const rawStatus = readOwnPropStrict(raw, 'status');
+  if (rawStatus === OWN_PROP_THREW) {
+    return { kind: 'invalid' };
+  }
+  if (rawError) {
+    if (
+      from > 0 &&
+      ownString(rawError, 'code') === 'PGRST103' &&
+      (rawStatus === undefined || rawStatus === 416)
+    ) {
+      return { kind: 'eof' };
+    }
+    return { kind: 'invalid' };
+  }
+  if (rawStatus !== undefined) {
+    if (
+      typeof rawStatus !== 'number' ||
+      !Number.isFinite(rawStatus) ||
+      !Number.isInteger(rawStatus)
+    ) {
+      return { kind: 'invalid' };
+    }
+    const status = Object.is(rawStatus, -0) ? 0 : rawStatus;
+    if (status === 0 || status === 204 || status < 200 || status >= 300) {
+      return { kind: 'invalid' };
+    }
+  }
+  const rawData = readOwnPropStrict(raw, 'data');
+  if (rawData === OWN_PROP_THREW || !safeIsArray(rawData)) {
+    return { kind: 'invalid' };
+  }
+  const rawCount = readOwnPropStrict(raw, 'count');
+  if (rawCount === OWN_PROP_THREW) {
+    return { kind: 'invalid' };
+  }
+  const exactCount =
+    typeof rawCount === 'number' &&
+    Number.isFinite(rawCount) &&
+    Number.isInteger(rawCount) &&
+    rawCount >= 0
+      ? Object.is(rawCount, -0)
+        ? 0
+        : rawCount
+      : null;
+  return { kind: 'ok', data: rawData, exactCount };
 }
 
 interface PagedMasterQueryBuilder {
@@ -56,22 +138,11 @@ async function readMasterChunkPages(buildQuery: () => unknown): Promise<unknown[
           .order('id', { ascending: true })
           .range(from, from + PAGE_SIZE - 1)
       : baseQuery;
-    const res = (await (pagedQuery as PromiseLike<{
-      data?: unknown;
-      error?: unknown;
-      count?: unknown;
-    }>)) as { data?: unknown; error?: unknown; count?: unknown } | null;
-    if (!res || typeof res !== 'object') return null;
-    const resError = Object.hasOwn(res, 'error') ? res.error : null;
-    if (resError) {
-      if (ownString(resError, 'code') === 'PGRST103' && from > 0) return rows;
-      return null;
-    }
-    const rawData = Object.hasOwn(res, 'data') ? res.data : null;
-    const rawCount = Object.hasOwn(res, 'count') ? res.count : null;
-    const exactCount =
-      typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0 ? rawCount : null;
-    const page = Array.isArray(rawData) ? (rawData as unknown[]) : [];
+    const res = await (pagedQuery as PromiseLike<unknown>);
+    const envelope = readMasterPageEnvelope(res, from);
+    if (envelope.kind === 'invalid') return null;
+    if (envelope.kind === 'eof') return rows;
+    const { data: page, exactCount } = envelope;
     if (page.length === 0) return rows;
     if (++pages > MAX_PAGES) return null;
     for (const row of page) {
