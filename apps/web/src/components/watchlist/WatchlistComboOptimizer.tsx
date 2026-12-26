@@ -15,6 +15,13 @@ import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import { readBoundedJsonResponse } from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsArray,
+} from '@/lib/client-guards';
 import ContentText from '@/components/elementary/ContentText';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -464,7 +471,753 @@ function displayPlatformLabel(platform: string): string {
 export type ComboFetchErrorKey =
   'comboRateLimitError' | 'comboInvalidRequestError' | 'comboFetchError';
 
+export const MAX_COMBO_CART_RESPONSE_BYTES = 512 * 1024;
+
+const MAX_COMBO_CONTENT_TYPE_LENGTH = 512;
+const COMBO_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ABORTED_COMBO_RACE = Symbol('aborted_combo_race');
+const MAX_COMBO_PAYLOAD_ITEMS = 50;
+const MAX_COMBO_PAYLOAD_STORE_GROUPS = 50;
+const MAX_COMBO_PAYLOAD_ALLOCATIONS = 100;
+const MAX_COMBO_PAYLOAD_BADGES = 100;
+
+function noopCombo(): void {}
+
+function isSignalAborted(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function isComboAbortError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') {
+    return false;
+  }
+  try {
+    return (err as { name?: unknown }).name === 'AbortError';
+  } catch {
+    return false;
+  }
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+async function raceComboPromiseWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | null | undefined
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  promise.then(noopCombo, noopCombo);
+  if (isSignalAborted(signal)) {
+    // Keep `promise` first so an already-settled response can still be cancelled synchronously.
+    const raced = await Promise.race([
+      promise,
+      Promise.resolve(ABORTED_COMBO_RACE),
+    ]);
+    if (raced === ABORTED_COMBO_RACE) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof ABORTED_COMBO_RACE>((resolve) => {
+    onAbort = () => resolve(ABORTED_COMBO_RACE);
+    try {
+      signal.addEventListener('abort', onAbort, { once: true });
+    } catch {
+      resolve(ABORTED_COMBO_RACE);
+    }
+  });
+  try {
+    const raced = await Promise.race([promise, abortPromise]);
+    if (raced === ABORTED_COMBO_RACE) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore listener teardown failures on custom signals.
+      }
+    }
+  }
+}
+
+function readComboHeaderSafe(
+  res: unknown,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    const headers = (res as { headers?: unknown }).headers;
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { ok: false };
+    }
+    const raw = (headers as { get: (headerName: string) => unknown }).get(name);
+    if (raw === null || raw === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof raw === 'string' ? { ok: true, value: raw } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isComboJsonContentType(res: unknown): boolean {
+  const header = readComboHeaderSafe(res, 'content-type');
+  if (!header.ok || header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_COMBO_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return COMBO_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function isComboBoundedContentLength(res: unknown, maxBytes: number): boolean {
+  const header = readComboHeaderSafe(res, 'content-length');
+  if (!header.ok) return false;
+  if (header.value === null) return true;
+  const trimmed = header.value.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+function hasUnsafeOwnKey(obj: Record<string, unknown>): boolean {
+  try {
+    return (
+      Object.hasOwn(obj, '__proto__') ||
+      Object.hasOwn(obj, 'constructor') ||
+      Object.hasOwn(obj, 'prototype')
+    );
+  } catch {
+    return true;
+  }
+}
+
+function readOwnDataProp(
+  obj: Record<string, unknown>,
+  key: string
+): {
+  readonly present: boolean;
+  readonly valid: boolean;
+  readonly value: unknown;
+} {
+  try {
+    if (!Object.hasOwn(obj, key)) {
+      return { present: false, valid: true, value: undefined };
+    }
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc || !('value' in desc)) {
+      return { present: true, valid: false, value: undefined };
+    }
+    return { present: true, valid: true, value: desc.value };
+  } catch {
+    return { present: false, valid: false, value: undefined };
+  }
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isNullableFiniteNumber(value: unknown): value is number | null {
+  return value === null || isFiniteNumber(value);
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === 'string';
+}
+
+function readDenseArray(
+  raw: unknown,
+  maxLength: number
+): readonly unknown[] | null {
+  if (!safeIsArray(raw)) return null;
+  let len: number;
+  try {
+    len = raw.length;
+  } catch {
+    return null;
+  }
+  if (!Number.isSafeInteger(len) || len < 0 || len > maxLength) {
+    return null;
+  }
+  const out: unknown[] = [];
+  for (let i = 0; i < len; i += 1) {
+    try {
+      if (!Object.hasOwn(raw, i)) return null;
+      const desc = Object.getOwnPropertyDescriptor(raw, i);
+      if (!desc || !('value' in desc)) return null;
+      out.push(desc.value);
+    } catch {
+      return null;
+    }
+  }
+  return out;
+}
+
+function isStringArray(raw: unknown, maxLength: number): raw is string[] {
+  const arr = readDenseArray(raw, maxLength);
+  if (!arr) return false;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (typeof arr[i] !== 'string') return false;
+  }
+  return true;
+}
+
+function isValidComboAllocation(raw: unknown): boolean {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) return false;
+  const itemSlug = readOwnDataProp(raw, 'itemSlug');
+  const itemName = readOwnDataProp(raw, 'itemName');
+  const offerId = readOwnDataProp(raw, 'offerId');
+  const offerTitle = readOwnDataProp(raw, 'offerTitle');
+  const offerUrl = readOwnDataProp(raw, 'offerUrl');
+  const platform = readOwnDataProp(raw, 'platform');
+  const storeKey = readOwnDataProp(raw, 'storeKey');
+  const merchantId = readOwnDataProp(raw, 'merchantId');
+  const merchantName = readOwnDataProp(raw, 'merchantName');
+  const isOfficial = readOwnDataProp(raw, 'isOfficial');
+  const riskScore = readOwnDataProp(raw, 'riskScore');
+  const trustScore = readOwnDataProp(raw, 'trustScore');
+  const priceVnd = readOwnDataProp(raw, 'priceVnd');
+  const displayName = readOwnDataProp(raw, 'display_name');
+
+  if (
+    !itemSlug.present ||
+    !itemSlug.valid ||
+    typeof itemSlug.value !== 'string' ||
+    !itemName.present ||
+    !itemName.valid ||
+    typeof itemName.value !== 'string' ||
+    !offerId.present ||
+    !offerId.valid ||
+    typeof offerId.value !== 'string' ||
+    !offerTitle.present ||
+    !offerTitle.valid ||
+    typeof offerTitle.value !== 'string' ||
+    !offerUrl.present ||
+    !offerUrl.valid ||
+    typeof offerUrl.value !== 'string' ||
+    !platform.present ||
+    !platform.valid ||
+    typeof platform.value !== 'string' ||
+    !storeKey.present ||
+    !storeKey.valid ||
+    typeof storeKey.value !== 'string' ||
+    !merchantId.present ||
+    !merchantId.valid ||
+    !isNullableString(merchantId.value) ||
+    !merchantName.present ||
+    !merchantName.valid ||
+    typeof merchantName.value !== 'string' ||
+    !isOfficial.present ||
+    !isOfficial.valid ||
+    typeof isOfficial.value !== 'boolean' ||
+    !riskScore.present ||
+    !riskScore.valid ||
+    !isNullableFiniteNumber(riskScore.value) ||
+    !trustScore.present ||
+    !trustScore.valid ||
+    !isNullableFiniteNumber(trustScore.value) ||
+    !priceVnd.present ||
+    !priceVnd.valid ||
+    !isFiniteNumber(priceVnd.value)
+  ) {
+    return false;
+  }
+
+  if (
+    displayName.present &&
+    (!displayName.valid ||
+      (displayName.value !== undefined &&
+        typeof displayName.value !== 'string'))
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+function isValidComboStoreGroup(raw: unknown): boolean {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) return false;
+  const storeKey = readOwnDataProp(raw, 'storeKey');
+  const merchantId = readOwnDataProp(raw, 'merchantId');
+  const merchantName = readOwnDataProp(raw, 'merchantName');
+  const platform = readOwnDataProp(raw, 'platform');
+  const isOfficial = readOwnDataProp(raw, 'isOfficial');
+  const riskScore = readOwnDataProp(raw, 'riskScore');
+  const trustScore = readOwnDataProp(raw, 'trustScore');
+  const itemCount = readOwnDataProp(raw, 'itemCount');
+  const itemsSubtotalVnd = readOwnDataProp(raw, 'itemsSubtotalVnd');
+  const shippingVnd = readOwnDataProp(raw, 'shippingVnd');
+  const storeTotalVnd = readOwnDataProp(raw, 'storeTotalVnd');
+  const items = readOwnDataProp(raw, 'items');
+  const trustBadge = readOwnDataProp(raw, 'trustBadge');
+
+  if (
+    !storeKey.present ||
+    !storeKey.valid ||
+    typeof storeKey.value !== 'string' ||
+    !merchantId.present ||
+    !merchantId.valid ||
+    !isNullableString(merchantId.value) ||
+    !merchantName.present ||
+    !merchantName.valid ||
+    typeof merchantName.value !== 'string' ||
+    !platform.present ||
+    !platform.valid ||
+    typeof platform.value !== 'string' ||
+    !isOfficial.present ||
+    !isOfficial.valid ||
+    typeof isOfficial.value !== 'boolean' ||
+    !riskScore.present ||
+    !riskScore.valid ||
+    !isNullableFiniteNumber(riskScore.value) ||
+    !trustScore.present ||
+    !trustScore.valid ||
+    !isNullableFiniteNumber(trustScore.value) ||
+    !itemCount.present ||
+    !itemCount.valid ||
+    !isFiniteNumber(itemCount.value) ||
+    !itemsSubtotalVnd.present ||
+    !itemsSubtotalVnd.valid ||
+    !isFiniteNumber(itemsSubtotalVnd.value) ||
+    !shippingVnd.present ||
+    !shippingVnd.valid ||
+    !isFiniteNumber(shippingVnd.value) ||
+    !storeTotalVnd.present ||
+    !storeTotalVnd.valid ||
+    !isFiniteNumber(storeTotalVnd.value) ||
+    !items.present ||
+    !items.valid ||
+    !trustBadge.present ||
+    !trustBadge.valid
+  ) {
+    return false;
+  }
+
+  const groupItems = readDenseArray(items.value, MAX_COMBO_PAYLOAD_ITEMS);
+  if (!groupItems) return false;
+  for (let i = 0; i < groupItems.length; i += 1) {
+    if (!isValidComboAllocation(groupItems[i])) return false;
+  }
+
+  if (!isPlainRecord(trustBadge.value) || hasUnsafeOwnKey(trustBadge.value)) {
+    return false;
+  }
+  const verifiedSafe = readOwnDataProp(trustBadge.value, 'verifiedSafe');
+  if (
+    !verifiedSafe.present ||
+    !verifiedSafe.valid ||
+    typeof verifiedSafe.value !== 'boolean'
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+function isValidComboPlan(
+  raw: unknown,
+  expectedKind: 'single_store' | 'multi_store'
+): boolean {
+  if (raw === null) return true;
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) return false;
+
+  const kind = readOwnDataProp(raw, 'kind');
+  const distinctStoreCount = readOwnDataProp(raw, 'distinctStoreCount');
+  const itemsSubtotalVnd = readOwnDataProp(raw, 'itemsSubtotalVnd');
+  const shippingVnd = readOwnDataProp(raw, 'shippingVnd');
+  const totalVnd = readOwnDataProp(raw, 'totalVnd');
+  const allOfficial = readOwnDataProp(raw, 'allOfficial');
+  const avgTrustScore = readOwnDataProp(raw, 'avgTrustScore');
+  const allocations = readOwnDataProp(raw, 'allocations');
+  const storeGroups = readOwnDataProp(raw, 'storeGroups');
+
+  if (
+    !kind.present ||
+    !kind.valid ||
+    kind.value !== expectedKind ||
+    !distinctStoreCount.present ||
+    !distinctStoreCount.valid ||
+    !isFiniteNumber(distinctStoreCount.value) ||
+    !itemsSubtotalVnd.present ||
+    !itemsSubtotalVnd.valid ||
+    !isFiniteNumber(itemsSubtotalVnd.value) ||
+    !shippingVnd.present ||
+    !shippingVnd.valid ||
+    !isFiniteNumber(shippingVnd.value) ||
+    !totalVnd.present ||
+    !totalVnd.valid ||
+    !isFiniteNumber(totalVnd.value) ||
+    !allOfficial.present ||
+    !allOfficial.valid ||
+    typeof allOfficial.value !== 'boolean' ||
+    !avgTrustScore.present ||
+    !avgTrustScore.valid ||
+    !isNullableFiniteNumber(avgTrustScore.value) ||
+    !allocations.present ||
+    !allocations.valid ||
+    !storeGroups.present ||
+    !storeGroups.valid
+  ) {
+    return false;
+  }
+
+  const allocList = readDenseArray(
+    allocations.value,
+    MAX_COMBO_PAYLOAD_ALLOCATIONS
+  );
+  if (!allocList) return false;
+  for (let i = 0; i < allocList.length; i += 1) {
+    if (!isValidComboAllocation(allocList[i])) return false;
+  }
+
+  const groupList = readDenseArray(
+    storeGroups.value,
+    MAX_COMBO_PAYLOAD_STORE_GROUPS
+  );
+  if (!groupList) return false;
+  for (let i = 0; i < groupList.length; i += 1) {
+    if (!isValidComboStoreGroup(groupList[i])) return false;
+  }
+
+  return true;
+}
+
+function isValidComboItemSummary(raw: unknown): boolean {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) return false;
+
+  const requestedSlug = readOwnDataProp(raw, 'requestedSlug');
+  const resolvedSlug = readOwnDataProp(raw, 'resolvedSlug');
+  const itemSlug = readOwnDataProp(raw, 'itemSlug');
+  const masterProductId = readOwnDataProp(raw, 'masterProductId');
+  const name = readOwnDataProp(raw, 'name');
+  const displayName = readOwnDataProp(raw, 'display_name');
+  const displayNames = readOwnDataProp(raw, 'displayNames');
+  const brand = readOwnDataProp(raw, 'brand');
+  const categorySlug = readOwnDataProp(raw, 'categorySlug');
+  const productHref = readOwnDataProp(raw, 'productHref');
+  const sizeRequired = readOwnDataProp(raw, 'sizeRequired');
+  const retiredVariant = readOwnDataProp(raw, 'retiredVariant');
+  const found = readOwnDataProp(raw, 'found');
+  const offerCount = readOwnDataProp(raw, 'offerCount');
+
+  if (
+    !requestedSlug.present ||
+    !requestedSlug.valid ||
+    typeof requestedSlug.value !== 'string' ||
+    !resolvedSlug.present ||
+    !resolvedSlug.valid ||
+    !isNullableString(resolvedSlug.value) ||
+    !itemSlug.present ||
+    !itemSlug.valid ||
+    !isNullableString(itemSlug.value) ||
+    !masterProductId.present ||
+    !masterProductId.valid ||
+    !isNullableString(masterProductId.value) ||
+    !name.present ||
+    !name.valid ||
+    typeof name.value !== 'string' ||
+    !brand.present ||
+    !brand.valid ||
+    !isNullableString(brand.value) ||
+    !categorySlug.present ||
+    !categorySlug.valid ||
+    !isNullableString(categorySlug.value) ||
+    !productHref.present ||
+    !productHref.valid ||
+    !isNullableString(productHref.value) ||
+    !sizeRequired.present ||
+    !sizeRequired.valid ||
+    typeof sizeRequired.value !== 'boolean' ||
+    !retiredVariant.present ||
+    !retiredVariant.valid ||
+    typeof retiredVariant.value !== 'boolean' ||
+    !found.present ||
+    !found.valid ||
+    typeof found.value !== 'boolean' ||
+    !offerCount.present ||
+    !offerCount.valid ||
+    !isFiniteNumber(offerCount.value)
+  ) {
+    return false;
+  }
+
+  if (
+    displayName.present &&
+    (!displayName.valid ||
+      (displayName.value !== undefined &&
+        typeof displayName.value !== 'string'))
+  ) {
+    return false;
+  }
+
+  if (displayNames.present && displayNames.value !== undefined) {
+    if (
+      !displayNames.valid ||
+      !isPlainRecord(displayNames.value) ||
+      hasUnsafeOwnKey(displayNames.value)
+    ) {
+      return false;
+    }
+    for (const locKey of ['vi', 'en'] as const) {
+      const locProp = readOwnDataProp(displayNames.value, locKey);
+      if (
+        locProp.present &&
+        (!locProp.valid ||
+          (locProp.value !== undefined && typeof locProp.value !== 'string'))
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function isValidComboDiagnostics(raw: unknown): boolean {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) return false;
+
+  const itemCount = readOwnDataProp(raw, 'itemCount');
+  const maxStores = readOwnDataProp(raw, 'maxStores');
+  const minTrust = readOwnDataProp(raw, 'minTrust');
+  const officialOnly = readOwnDataProp(raw, 'officialOnly');
+  const shippingVndPerOrder = readOwnDataProp(raw, 'shippingVndPerOrder');
+  const searchNodesVisited = readOwnDataProp(raw, 'searchNodesVisited');
+  const maxSearchNodes = readOwnDataProp(raw, 'maxSearchNodes');
+  const nodeCapReached = readOwnDataProp(raw, 'nodeCapReached');
+  const candidateCapPerItem = readOwnDataProp(raw, 'candidateCapPerItem');
+  const candidateTrimmed = readOwnDataProp(raw, 'candidateTrimmed');
+  const searchComplete = readOwnDataProp(raw, 'searchComplete');
+  const itemDiagnostics = readOwnDataProp(raw, 'itemDiagnostics');
+
+  if (
+    !itemCount.present ||
+    !itemCount.valid ||
+    !isFiniteNumber(itemCount.value) ||
+    !maxStores.present ||
+    !maxStores.valid ||
+    !isFiniteNumber(maxStores.value) ||
+    !minTrust.present ||
+    !minTrust.valid ||
+    !isFiniteNumber(minTrust.value) ||
+    !officialOnly.present ||
+    !officialOnly.valid ||
+    typeof officialOnly.value !== 'boolean' ||
+    !shippingVndPerOrder.present ||
+    !shippingVndPerOrder.valid ||
+    !isFiniteNumber(shippingVndPerOrder.value) ||
+    !searchNodesVisited.present ||
+    !searchNodesVisited.valid ||
+    !isFiniteNumber(searchNodesVisited.value) ||
+    !maxSearchNodes.present ||
+    !maxSearchNodes.valid ||
+    !isFiniteNumber(maxSearchNodes.value) ||
+    !nodeCapReached.present ||
+    !nodeCapReached.valid ||
+    typeof nodeCapReached.value !== 'boolean' ||
+    !candidateCapPerItem.present ||
+    !candidateCapPerItem.valid ||
+    !isFiniteNumber(candidateCapPerItem.value) ||
+    !candidateTrimmed.present ||
+    !candidateTrimmed.valid ||
+    typeof candidateTrimmed.value !== 'boolean' ||
+    !searchComplete.present ||
+    !searchComplete.valid ||
+    typeof searchComplete.value !== 'boolean' ||
+    !itemDiagnostics.present ||
+    !itemDiagnostics.valid
+  ) {
+    return false;
+  }
+
+  const diagItems = readDenseArray(
+    itemDiagnostics.value,
+    MAX_COMBO_PAYLOAD_ITEMS
+  );
+  if (!diagItems) return false;
+  for (let i = 0; i < diagItems.length; i += 1) {
+    const entry = diagItems[i];
+    if (!isPlainRecord(entry) || hasUnsafeOwnKey(entry)) return false;
+  }
+
+  return true;
+}
+
+export function parseComboCartApiPayload(
+  raw: unknown
+): ComboCartApiPayload | null {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) {
+    return null;
+  }
+
+  const query = readOwnDataProp(raw, 'query');
+  const items = readOwnDataProp(raw, 'items');
+  const missingSlugs = readOwnDataProp(raw, 'missingSlugs');
+  const singleStoreBest = readOwnDataProp(raw, 'singleStoreBest');
+  const multiStoreOptimal = readOwnDataProp(raw, 'multiStoreOptimal');
+  const savingsVsSingleStoreVnd = readOwnDataProp(
+    raw,
+    'savingsVsSingleStoreVnd'
+  );
+  const savingsVsSingleStorePct = readOwnDataProp(
+    raw,
+    'savingsVsSingleStorePct'
+  );
+  const cheapestPerItemSubtotalVnd = readOwnDataProp(
+    raw,
+    'cheapestPerItemSubtotalVnd'
+  );
+  const uncoveredSlugs = readOwnDataProp(raw, 'uncoveredSlugs');
+  const merchantBadges = readOwnDataProp(raw, 'merchantBadges');
+  const diagnostics = readOwnDataProp(raw, 'diagnostics');
+
+  if (
+    !query.present ||
+    !query.valid ||
+    !isPlainRecord(query.value) ||
+    hasUnsafeOwnKey(query.value) ||
+    !items.present ||
+    !items.valid ||
+    !missingSlugs.present ||
+    !missingSlugs.valid ||
+    !singleStoreBest.present ||
+    !singleStoreBest.valid ||
+    !multiStoreOptimal.present ||
+    !multiStoreOptimal.valid ||
+    !savingsVsSingleStoreVnd.present ||
+    !savingsVsSingleStoreVnd.valid ||
+    !isFiniteNumber(savingsVsSingleStoreVnd.value) ||
+    !savingsVsSingleStorePct.present ||
+    !savingsVsSingleStorePct.valid ||
+    !isFiniteNumber(savingsVsSingleStorePct.value) ||
+    !cheapestPerItemSubtotalVnd.present ||
+    !cheapestPerItemSubtotalVnd.valid ||
+    !isNullableFiniteNumber(cheapestPerItemSubtotalVnd.value) ||
+    !uncoveredSlugs.present ||
+    !uncoveredSlugs.valid ||
+    !merchantBadges.present ||
+    !merchantBadges.valid ||
+    !diagnostics.present ||
+    !diagnostics.valid
+  ) {
+    return null;
+  }
+
+  const queryItems = readOwnDataProp(query.value, 'items');
+  const queryOfficialOnly = readOwnDataProp(query.value, 'officialOnly');
+  const queryMinTrust = readOwnDataProp(query.value, 'minTrust');
+  const queryMaxStores = readOwnDataProp(query.value, 'maxStores');
+  const queryShippingVnd = readOwnDataProp(query.value, 'shippingVnd');
+
+  if (
+    !queryItems.present ||
+    !queryItems.valid ||
+    !isStringArray(queryItems.value, MAX_COMBO_PAYLOAD_ITEMS) ||
+    !queryOfficialOnly.present ||
+    !queryOfficialOnly.valid ||
+    typeof queryOfficialOnly.value !== 'boolean' ||
+    !queryMinTrust.present ||
+    !queryMinTrust.valid ||
+    !isFiniteNumber(queryMinTrust.value) ||
+    !queryMaxStores.present ||
+    !queryMaxStores.valid ||
+    !isFiniteNumber(queryMaxStores.value) ||
+    !queryShippingVnd.present ||
+    !queryShippingVnd.valid ||
+    !isFiniteNumber(queryShippingVnd.value)
+  ) {
+    return null;
+  }
+
+  const itemList = readDenseArray(items.value, MAX_COMBO_PAYLOAD_ITEMS);
+  if (!itemList) return null;
+  for (let i = 0; i < itemList.length; i += 1) {
+    if (!isValidComboItemSummary(itemList[i])) return null;
+  }
+
+  if (
+    !isStringArray(missingSlugs.value, MAX_COMBO_PAYLOAD_ITEMS) ||
+    !isStringArray(uncoveredSlugs.value, MAX_COMBO_PAYLOAD_ITEMS)
+  ) {
+    return null;
+  }
+
+  const badgeList = readDenseArray(
+    merchantBadges.value,
+    MAX_COMBO_PAYLOAD_BADGES
+  );
+  if (!badgeList) return null;
+  for (let i = 0; i < badgeList.length; i += 1) {
+    const badge = badgeList[i];
+    if (!isPlainRecord(badge) || hasUnsafeOwnKey(badge)) return null;
+  }
+
+  if (
+    !isValidComboPlan(singleStoreBest.value, 'single_store') ||
+    !isValidComboPlan(multiStoreOptimal.value, 'multi_store') ||
+    !isValidComboDiagnostics(diagnostics.value)
+  ) {
+    return null;
+  }
+
+  return raw as unknown as ComboCartApiPayload;
+}
+
+export function parseComboCartApiEnvelope(
+  raw: unknown
+): ComboCartApiPayload | null {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) {
+    return null;
+  }
+  const okProp = readOwnDataProp(raw, 'ok');
+  const dataProp = readOwnDataProp(raw, 'data');
+  if (
+    !okProp.present ||
+    !okProp.valid ||
+    okProp.value !== true ||
+    !dataProp.present ||
+    !dataProp.valid
+  ) {
+    return null;
+  }
+  return parseComboCartApiPayload(dataProp.value);
+}
+
 export function resolveComboHttpErrorKey(status: number): ComboFetchErrorKey {
+  if (typeof status !== 'number' || !Number.isInteger(status)) {
+    return 'comboFetchError';
+  }
   if (status === 429) return 'comboRateLimitError';
   if (status === 400) return 'comboInvalidRequestError';
   return 'comboFetchError';
@@ -480,51 +1233,272 @@ export async function fetchComboCartPlan(
   | { kind: 'http_error'; errorKey: ComboFetchErrorKey }
   | { kind: 'ok'; data: ComboCartApiPayload }
 > {
-  const res = await fetch(requestUrl, {
-    signal,
-    redirect: 'error',
-  });
-  if (signal.aborted) {
+  if (isSignalAborted(signal)) {
+    return { kind: 'aborted' };
+  }
+
+  const fetchPromise = Promise.resolve(
+    fetch(requestUrl, {
+      signal,
+      redirect: 'error',
+    })
+  );
+  const racedFetch = await raceComboPromiseWithSignal(fetchPromise, signal);
+  if (racedFetch.aborted) {
+    fetchPromise.then((lateRes) => {
+      cancelUnreadResponseBody(lateRes);
+    }, noopCombo);
+    return { kind: 'aborted' };
+  }
+
+  const res = racedFetch.value as Response | null | undefined;
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return { kind: 'http_error', errorKey: 'comboFetchError' };
+  }
+
+  if (isSignalAborted(signal)) {
     cancelUnreadResponseBody(res);
     return { kind: 'aborted' };
   }
-  if (!res.ok) {
+
+  let resType: unknown;
+  let resOk: unknown;
+  let resStatus: unknown;
+  try {
+    resType = (res as { type?: unknown }).type;
+    resOk = (res as { ok?: unknown }).ok;
+    resStatus = (res as { status?: unknown }).status;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { kind: 'http_error', errorKey: 'comboFetchError' };
+  }
+
+  if (resType !== undefined) {
+    if (typeof resType !== 'string') {
+      cancelUnreadResponseBody(res);
+      return { kind: 'http_error', errorKey: 'comboFetchError' };
+    }
+    const normalizedType = resType.trim().toLowerCase();
+    if (
+      normalizedType !== 'basic' &&
+      normalizedType !== 'cors' &&
+      normalizedType !== 'default'
+    ) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'http_error', errorKey: 'comboFetchError' };
+    }
+  }
+
+  if (
+    typeof resOk !== 'boolean' ||
+    typeof resStatus !== 'number' ||
+    !Number.isInteger(resStatus) ||
+    resStatus < 100 ||
+    resStatus > 599
+  ) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'http_error', errorKey: 'comboFetchError' };
+  }
+
+  if (!resOk || resStatus < 200 || resStatus >= 300) {
     cancelUnreadResponseBody(res);
     return {
       kind: 'http_error',
-      errorKey: resolveComboHttpErrorKey(res.status),
+      errorKey: resolveComboHttpErrorKey(resStatus),
     };
   }
-  const json = (await res.json().catch(() => null)) as {
-    ok?: boolean;
-    data?: ComboCartApiPayload;
-  } | null;
-  if (signal.aborted) {
+
+  if (resStatus === 204 || resStatus === 205) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'http_error', errorKey: 'comboFetchError' };
+  }
+
+  if (
+    !isComboJsonContentType(res) ||
+    !isComboBoundedContentLength(res, MAX_COMBO_CART_RESPONSE_BYTES)
+  ) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'http_error', errorKey: 'comboFetchError' };
+  }
+
+  if (isSignalAborted(signal)) {
+    cancelUnreadResponseBody(res);
     return { kind: 'aborted' };
   }
-  if (!json?.ok || !json.data) {
-    return {
-      kind: 'http_error',
-      errorKey: resolveComboHttpErrorKey(res.status),
-    };
+
+  let hasReadableBody = false;
+  try {
+    const body = (res as { body?: { getReader?: unknown } | null }).body;
+    hasReadableBody = typeof body?.getReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { kind: 'http_error', errorKey: 'comboFetchError' };
   }
-  return { kind: 'ok', data: json.data };
+
+  let rawJson: unknown = null;
+  if (hasReadableBody) {
+    const bounded = await readBoundedJsonResponse(
+      res,
+      MAX_COMBO_CART_RESPONSE_BYTES,
+      signal
+    );
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(res);
+      if (bounded.aborted || isSignalAborted(signal)) {
+        return { kind: 'aborted' };
+      }
+      return { kind: 'http_error', errorKey: 'comboFetchError' };
+    }
+    rawJson = bounded.value;
+  } else {
+    let textFn: (() => Promise<string>) | null = null;
+    let jsonFn: (() => Promise<unknown>) | null = null;
+    try {
+      const candidateText = (res as { text?: unknown }).text;
+      const candidateJson = (res as { json?: unknown }).json;
+      textFn =
+        typeof candidateText === 'function'
+          ? (candidateText as () => Promise<string>)
+          : null;
+      jsonFn =
+        typeof candidateJson === 'function'
+          ? (candidateJson as () => Promise<unknown>)
+          : null;
+    } catch {
+      cancelUnreadResponseBody(res);
+      return { kind: 'http_error', errorKey: 'comboFetchError' };
+    }
+
+    if (textFn) {
+      try {
+        const textPromise = Promise.resolve().then(() => textFn.call(res));
+        const racedText = await raceComboPromiseWithSignal(textPromise, signal);
+        if (racedText.aborted || isSignalAborted(signal)) {
+          cancelUnreadResponseBody(res);
+          return { kind: 'aborted' };
+        }
+        const rawText = racedText.value;
+        if (
+          typeof rawText !== 'string' ||
+          rawText.length > MAX_COMBO_CART_RESPONSE_BYTES ||
+          utf8ByteLength(rawText) > MAX_COMBO_CART_RESPONSE_BYTES ||
+          rawText.trim().length === 0
+        ) {
+          cancelUnreadResponseBody(res);
+          return { kind: 'http_error', errorKey: 'comboFetchError' };
+        }
+        rawJson = JSON.parse(rawText) as unknown;
+      } catch (err) {
+        cancelUnreadResponseBody(res);
+        if (isSignalAborted(signal) || isComboAbortError(err)) {
+          return { kind: 'aborted' };
+        }
+        return { kind: 'http_error', errorKey: 'comboFetchError' };
+      }
+    } else if (jsonFn) {
+      try {
+        const jsonPromise = Promise.resolve().then(() => jsonFn.call(res));
+        const racedJson = await raceComboPromiseWithSignal(jsonPromise, signal);
+        if (racedJson.aborted || isSignalAborted(signal)) {
+          cancelUnreadResponseBody(res);
+          return { kind: 'aborted' };
+        }
+        rawJson = racedJson.value;
+      } catch (err) {
+        cancelUnreadResponseBody(res);
+        if (isSignalAborted(signal) || isComboAbortError(err)) {
+          return { kind: 'aborted' };
+        }
+        return { kind: 'http_error', errorKey: 'comboFetchError' };
+      }
+    } else {
+      cancelUnreadResponseBody(res);
+      return { kind: 'http_error', errorKey: 'comboFetchError' };
+    }
+  }
+
+  if (isSignalAborted(signal)) {
+    return { kind: 'aborted' };
+  }
+
+  const parsedPayload = parseComboCartApiEnvelope(rawJson);
+  if (!parsedPayload) {
+    return { kind: 'http_error', errorKey: 'comboFetchError' };
+  }
+
+  return { kind: 'ok', data: parsedPayload };
 }
 
 export function resolveComboCatchErrorKey(
   err: unknown,
   aborted = false
 ): 'comboFetchError' | null {
-  if (
-    aborted ||
-    (typeof err === 'object' &&
-      err !== null &&
-      'name' in err &&
-      (err as { name?: unknown }).name === 'AbortError')
-  ) {
+  if (aborted || isComboAbortError(err)) {
     return null;
   }
   return 'comboFetchError';
+}
+
+export interface StartComboCartPlanFetchParams {
+  readonly requestUrl: string;
+  readonly generation: number;
+  readonly requestGenerationRef: { current: number };
+  readonly mountedRef: { current: boolean };
+  readonly signal: AbortSignal;
+  readonly setLoading: (loading: boolean) => void;
+  readonly setFetchError: (error: string | null) => void;
+  readonly setResult: (data: ComboCartApiPayload) => void;
+  readonly translate: (key: ComboFetchErrorKey) => string;
+  readonly fetchPlan?: typeof fetchComboCartPlan;
+}
+
+export function startComboCartPlanFetch({
+  requestUrl,
+  generation,
+  requestGenerationRef,
+  mountedRef,
+  signal,
+  setLoading,
+  setFetchError,
+  setResult,
+  translate,
+  fetchPlan = fetchComboCartPlan,
+}: StartComboCartPlanFetchParams): Promise<void> {
+  const isStale = (): boolean =>
+    !mountedRef.current ||
+    requestGenerationRef.current !== generation ||
+    isSignalAborted(signal);
+
+  if (isStale()) {
+    return Promise.resolve();
+  }
+
+  setLoading(true);
+  setFetchError(null);
+
+  return Promise.resolve()
+    .then(() => fetchPlan(requestUrl, signal))
+    .then((outcome) => {
+      if (isStale() || outcome.kind === 'aborted') return;
+      if (outcome.kind === 'http_error') {
+        setFetchError(translate(outcome.errorKey));
+        return;
+      }
+      setResult(outcome.data);
+      setFetchError(null);
+    })
+    .catch((err: unknown) => {
+      if (isStale()) return;
+      const errKey = resolveComboCatchErrorKey(err, isSignalAborted(signal));
+      if (errKey) {
+        setFetchError(translate(errKey));
+      }
+    })
+    .finally(() => {
+      if (!isStale()) {
+        setLoading(false);
+      }
+    });
 }
 
 export type ComboUrlSyncDecision = 'skip_initial' | 'apply';
@@ -882,10 +1856,18 @@ export default function WatchlistComboOptimizer({
   );
   const lastSyncedApiUrlRef = useRef<string | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const requestGenerationRef = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      mountedRef.current = false;
+      requestGenerationRef.current += 1;
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -982,6 +1964,9 @@ export default function WatchlistComboOptimizer({
 
   // Fetch optimized plans from GET /api/v1/rate/combo-cart with AbortController
   useEffect(() => {
+    const generation = requestGenerationRef.current + 1;
+    requestGenerationRef.current = generation;
+
     if (selectedSlugs.length < COMBO_CART_MIN_ITEMS) {
       setLoading(false);
       setFetchError(null);
@@ -1013,38 +1998,29 @@ export default function WatchlistComboOptimizer({
     const controller = new AbortController();
 
     const timer = setTimeout(() => {
-      if (controller.signal.aborted) return;
-      setLoading(true);
-      setFetchError(null);
-      void fetchComboCartPlan(requestUrl, controller.signal)
-        .then((outcome) => {
-          if (outcome.kind === 'aborted' || controller.signal.aborted) return;
-          if (outcome.kind === 'http_error') {
-            setFetchError(t(outcome.errorKey));
-            return;
-          }
-          setResult(outcome.data);
-          setFetchError(null);
-        })
-        .catch((err: unknown) => {
-          const errKey = resolveComboCatchErrorKey(
-            err,
-            controller.signal.aborted
-          );
-          if (errKey) {
-            setFetchError(t(errKey));
-          }
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) {
-            setLoading(false);
-          }
-        });
+      void startComboCartPlanFetch({
+        requestUrl,
+        generation,
+        requestGenerationRef,
+        mountedRef,
+        signal: controller.signal,
+        setLoading,
+        setFetchError,
+        setResult,
+        translate: (key) => t(key),
+      });
     }, 120);
 
     return () => {
       clearTimeout(timer);
-      controller.abort();
+      if (requestGenerationRef.current === generation) {
+        requestGenerationRef.current += 1;
+      }
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors from custom or already-finalized controllers.
+      }
     };
   }, [
     locale,
@@ -1185,12 +2161,14 @@ export default function WatchlistComboOptimizer({
     const shareUrl = `${now.origin}${now.pathname}${qs ? `?${qs}` : ''}`;
     try {
       await navigator.clipboard.writeText(shareUrl);
+      if (!mountedRef.current) return;
       setCopiedShareLink(true);
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = setTimeout(
-        () => setCopiedShareLink(false),
-        2200
-      );
+      copiedTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedShareLink(false);
+        }
+      }, 2200);
     } catch {
       // Clipboard write unavailable
     }
