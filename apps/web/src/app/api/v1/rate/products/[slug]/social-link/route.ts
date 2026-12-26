@@ -854,6 +854,23 @@ export async function POST(
       { expectData: 'object' }
     );
     if (!insertEnvelope.ok) {
+      const code = readOwnErrorCode(insertEnvelope.error);
+      // PostgREST maps Postgres SQLSTATE 54000 (program_limit_exceeded) to HTTP 500.
+      // Preserve 429 for own SQLSTATE 54000 on HTTP 500, HTTP 400, or omitted status
+      // (non-outage), while keeping proxy/gateway 502/503/504/0 and thrown outages as 503.
+      const isAllowedQuotaStatus =
+        insertEnvelope.status === 500 ||
+        insertEnvelope.status === 400 ||
+        (insertEnvelope.status === null && !insertEnvelope.outage);
+      if (code === '54000' && isAllowedQuotaStatus) {
+        return ensurePrivateNoStore(
+          rateLimitExceededResponse(
+            'Daily submission limit reached (10 per 24h)',
+            headers,
+            3600
+          )
+        );
+      }
       if (insertEnvelope.outage) {
         log.warn('social_link_insert_outage', {
           masterId,
@@ -864,7 +881,6 @@ export async function POST(
         });
         return serviceUnavailableResponse(headers);
       }
-      const code = readOwnErrorCode(insertEnvelope.error);
       if (code === '23505') {
         return NextResponse.json(
           {
@@ -873,15 +889,6 @@ export async function POST(
             code: 'DUPLICATE_LINK',
           },
           { status: 409, headers }
-        );
-      }
-      if (code === '54000') {
-        return ensurePrivateNoStore(
-          rateLimitExceededResponse(
-            'Daily submission limit reached (10 per 24h)',
-            headers,
-            3600
-          )
         );
       }
       if (code === '42501') {
