@@ -1232,9 +1232,9 @@ async function main() {
     itemRelationsArrayErrorMode = false;
 
     rpcArrayPayloadMode = true;
-    assert.deepEqual(
-      await getCachedItemRelations(ARRAY_PAYLOAD_ITEM_ID),
-      EMPTY_ITEM_RELATIONS
+    await assert.rejects(
+      () => getCachedItemRelations(ARRAY_PAYLOAD_ITEM_ID),
+      (err: unknown) => err instanceof RateDataUnavailableError
     );
     rpcArrayPayloadMode = false;
 
