@@ -43,6 +43,8 @@ const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CLI_ARG_LENGTH = 4096;
 const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
+const objectHasOwn = Object.hasOwn;
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]{0,199}$/;
 const STATUS_PATTERN = /^[a-z_]{3,20}$/;
@@ -63,29 +65,74 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
-function isUnsafeObjectKey(key: unknown): boolean {
-  if (typeof key !== 'string') return true;
-  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+const toWellFormedUtf16 = (value: string): string =>
+  typeof (value as string & { toWellFormed?: () => string }).toWellFormed === 'function'
+    ? (value as string & { toWellFormed(): string }).toWellFormed()
+    : value;
+
+function sliceUtf16WellFormed(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  let end = maxUnits;
+  if (end > 0) {
+    const prev = value.charCodeAt(end - 1);
+    const next = value.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return toWellFormedUtf16(value.slice(0, end));
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+function safeIsArray(value: unknown): value is unknown[] {
   try {
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
+    return Array.isArray(value);
   } catch {
     return false;
   }
 }
 
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return objectHasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    return !objectHasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
+  return isPlainRecord(value);
+}
+
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj) || isUnsafeObjectKey(key)) {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    return objectHasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
   } catch {
     return OWN_PROP_THREW;
   }
@@ -108,24 +155,26 @@ function readEnvString(env: unknown, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
-  if (!Array.isArray(value)) return [];
-  let rawLength = 0;
+function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  let keys: string[];
   try {
-    rawLength = value.length;
+    keys = Object.getOwnPropertyNames(row);
   } catch {
-    return [];
+    return null;
   }
-  const limit = Number.isInteger(rawLength) && rawLength > 0 ? Math.min(rawLength, maxItems) : 0;
-  const out: T[] = [];
-  for (let i = 0; i < limit; i += 1) {
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (key === '__proto__') return null;
+    let value: unknown;
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) out.push(value[i] as T);
+      value = row[key];
     } catch {
-      // Skip elements whose index getter throws.
+      return null;
     }
+    copy[key] = value;
   }
-  return out;
+  return copy;
 }
 
 function resolveObjectMethod<T extends (...args: never[]) => unknown>(
@@ -135,7 +184,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   if (
     typeof obj !== 'object' ||
     obj === null ||
-    Array.isArray(obj) ||
+    safeIsArray(obj) ||
     isUnsafeObjectKey(methodName)
   ) {
     return null;
@@ -143,7 +192,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   try {
     let cur: object | null = obj;
     while (cur && cur !== Object.prototype) {
-      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+      if (objectHasOwn(cur, methodName)) {
         const desc = Object.getOwnPropertyDescriptor(cur, methodName);
         if (desc && 'value' in desc && typeof desc.value === 'function') {
           return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
@@ -164,38 +213,248 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
-async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) return await value;
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
+  if (safeInstanceOfPromise(value)) {
+    return { raw: await value };
+  }
+  if (typeof value === 'object' && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return { raw: MALFORMED_ENVELOPE };
+    }
+  }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
   >(value, 'then');
-  if (!thenFn) return value;
-  return await new Promise<unknown>((resolve, reject) => {
+  if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        if (objectHasOwn(value, 'then')) {
+          const desc = Object.getOwnPropertyDescriptor(value, 'then');
+          if (desc && ('get' in desc || 'set' in desc)) {
+            return { raw: MALFORMED_ENVELOPE };
+          }
+        }
+      } catch {
+        return { raw: MALFORMED_ENVELOPE };
+      }
+    }
+    return { raw: value };
+  }
+  const resolved = await new Promise<unknown>((resolve, reject) => {
     thenFn(resolve, reject);
   });
+  return { raw: resolved };
+}
+
+function sanitizeErrorText(value: unknown, maxUnits = 500): string {
+  if (typeof value !== 'string') return '';
+  return sliceUtf16WellFormed(value.replace(/\p{Cc}+/gu, ' ').trim(), maxUnits).trimEnd();
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
-  if (rawError === undefined || rawError === null || rawError === false) return null;
-  if (rawError === OWN_PROP_THREW) return 'unknown error';
-  const clean = (s: string): string =>
-    s
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500) || 'unknown error';
-  if (typeof rawError === 'string') return clean(rawError);
-  if (typeof rawError !== 'object' || Array.isArray(rawError)) return 'unknown error';
-  const msg = ownProp(rawError, 'message');
-  return typeof msg === 'string' ? clean(msg) : 'unknown error';
+  if (rawError === undefined || rawError === null) return null;
+  if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
+  if (typeof rawError === 'string') {
+    return sanitizeErrorText(rawError) || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
+    return 'unknown error';
+  }
+  const message = sanitizeErrorText(ownProp(rawError, 'message'));
+  const rawCode = ownProp(rawError, 'code');
+  const code =
+    typeof rawCode === 'string'
+      ? sanitizeErrorText(rawCode, 100)
+      : typeof rawCode === 'number' && Number.isFinite(rawCode)
+        ? String(Object.is(rawCode, -0) ? 0 : rawCode)
+        : '';
+  const details = sanitizeErrorText(ownProp(rawError, 'details'));
+  const hint = sanitizeErrorText(ownProp(rawError, 'hint'));
+
+  const parts = [
+    message,
+    code ? `code ${code}` : '',
+    details ? `details: ${details}` : '',
+    hint ? `hint: ${hint}` : '',
+  ].filter(Boolean);
+  if (parts.length > 0) {
+    return sliceUtf16WellFormed(parts.join('; '), 500).trimEnd() || 'unknown error';
+  }
+  return 'unknown error';
 }
 
-function readSupabaseResponse(raw: unknown): { data: unknown; errorMessage: string | null } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return { data: null, errorMessage: null };
+type PostgrestStatusValidation =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePostgrestStatus(envelope: Record<string, unknown>): PostgrestStatusValidation {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
   }
-  const errorMessage = readSupabaseErrorMessage(readOwnPropStrict(raw, 'error'));
-  const data = ownProp(raw, 'data');
-  return { data: data === undefined ? null : data, errorMessage };
+  if (!hasStatus) {
+    return { ok: true, status: undefined };
+  }
+  const rawStatus = readOwnPropStrict(envelope, 'status');
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
+    const described = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (rawStatus < 200 || rawStatus >= 300 || rawStatus === 204 || rawStatus === 205) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${rawStatus}` };
+  }
+  return { ok: true, status: rawStatus };
+}
+
+type SupabaseArrayResponse =
+  | { readonly rows: Record<string, unknown>[]; readonly errorMessage: null }
+  | { readonly rows: null; readonly errorMessage: string };
+
+function readSupabaseResponse(raw: unknown): SupabaseArrayResponse {
+  if (!isPlainEnvelope(raw)) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
+  }
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an unreadable response envelope',
+    };
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    return { rows: null, errorMessage };
+  }
+
+  const statusResult = validatePostgrestStatus(raw);
+  if (!statusResult.ok) {
+    return { rows: null, errorMessage: statusResult.problem };
+  }
+
+  if (!hasData && !hasError) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+
+  if (rawError === undefined && rawData === undefined) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  if (!hasData || rawData === undefined) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned a response without data',
+    };
+  }
+
+  if (!safeIsArray(rawData)) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned non-array data',
+    };
+  }
+
+  let rawLength: unknown;
+  try {
+    rawLength = rawData.length;
+  } catch {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned unreadable array data',
+    };
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned unreadable array data',
+    };
+  }
+  if (rawLength > MAX_DENSE_ARRAY_ITEMS) {
+    return {
+      rows: null,
+      errorMessage: `PostgREST returned array data exceeding maximum length (${MAX_DENSE_ARRAY_ITEMS})`,
+    };
+  }
+
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    const indexKey = String(i);
+    const hasIndex = hasOwnStrict(rawData, indexKey);
+    if (hasIndex === OWN_PROP_THREW) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    if (!hasIndex) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned a sparse array at index ${i}`,
+      };
+    }
+    let item: unknown;
+    try {
+      item = rawData[i];
+    } catch {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    if (!isPlainRecord(item)) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned a malformed row at index ${i}`,
+      };
+    }
+    const safeRow = snapshotPlainRow(item);
+    if (safeRow === null) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    rows.push(safeRow);
+  }
+
+  return { rows, errorMessage: null };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -214,7 +473,7 @@ export interface SetStatusArgs {
 }
 
 export function parseSetStatusArgs(argv: readonly string[]): SetStatusArgs {
-  if (!Array.isArray(argv)) throw new Error('CLI arguments must be an array.');
+  if (!safeIsArray(argv)) throw new Error('CLI arguments must be an array.');
   let rawLength = 0;
   try {
     rawLength = argv.length;
@@ -392,11 +651,11 @@ async function readChunked(
     const q1 = callClientMethod(supabase, 'from', table);
     const q2 = callClientMethod(q1, 'select', select);
     const q3 = callClientMethod(q2, 'in', column, chunk);
-    const raw = await awaitQueryResult(q3);
-    const { data, errorMessage } = readSupabaseResponse(raw);
+    const { raw } = await awaitQueryResult(q3);
+    const { rows, errorMessage } = readSupabaseResponse(raw);
     if (errorMessage !== null) throw new Error(`Failed to read ${label}: ${errorMessage}`);
-    for (const row of denseArrayElements<unknown>(data)) {
-      if (isPlainRecord(row)) out.push(row);
+    for (const row of rows) {
+      out.push(row);
     }
   }
   return out;
@@ -664,9 +923,10 @@ async function updateRows(
   let q: unknown = callClientMethod(callClientMethod(supabase, 'from', table), 'update', values);
   for (const [column, value] of conditions) q = callClientMethod(q, 'eq', column, value);
   q = callClientMethod(q, 'select', returning);
-  const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
+  const { raw } = await awaitQueryResult(q);
+  const { rows, errorMessage } = readSupabaseResponse(raw);
   if (errorMessage !== null) throw new Error(errorMessage);
-  return denseArrayElements<unknown>(data).length;
+  return rows.length;
 }
 
 export async function setMasterStatusWith(
@@ -805,9 +1065,7 @@ async function createRateSupabaseClientFromEnv(
 }
 
 const entryArg =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Object.prototype.hasOwnProperty.call(process.argv, 1)
+  typeof process !== 'undefined' && safeIsArray(process.argv) && objectHasOwn(process.argv, 1)
     ? process.argv[1]
     : undefined;
 const isDirectExecution =
@@ -819,8 +1077,7 @@ if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
   void (async () => {
-    const rawArgv =
-      typeof process !== 'undefined' && Array.isArray(process.argv) ? process.argv : [];
+    const rawArgv = typeof process !== 'undefined' && safeIsArray(process.argv) ? process.argv : [];
     const args = parseSetStatusArgs(rawArgv.slice(2));
     await setMasterStatusWith(await createRateSupabaseClientFromEnv(process.env), args);
   })().catch((err: unknown) => {
