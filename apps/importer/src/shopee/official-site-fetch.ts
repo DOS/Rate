@@ -16,9 +16,128 @@ import { createPinnedLookup, resolveProbeTarget, type HostLookup } from './image
 export const MAX_REDIRECTS = 4;
 export const MAX_PAGE_BYTES = 600_000;
 export const MAX_IMAGE_BYTES = 1_500_000;
+export const MAX_COOKIES_PER_ORIGIN = 20;
+export const MAX_COOKIE_HEADER_BYTES = 4096;
+const MAX_COOKIE_NAME_CHARS = 64;
+const MAX_COOKIE_VALUE_CHARS = 512;
+const MAX_SET_COOKIES_PER_HOP = 64;
+const MAX_SET_COOKIE_ATTRS = 32;
+// eslint-disable-next-line no-control-regex
+const COOKIE_CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const DECODE_CHUNK_SIZE = 16 * 1024;
 const DECODE_MAX_OUTPUT_HEADROOM = 64 * 1024;
 const USER_AGENT = 'Mozilla/5.0 (compatible; RateLogoBot/1.0; +https://rate.vn)';
+
+interface CookieEntry {
+  readonly value: string;
+  readonly secure: boolean;
+}
+
+function serializeCookieHeader(
+  forOrigin: ReadonlyMap<string, CookieEntry> | undefined,
+  isHttps: boolean
+): string {
+  if (!forOrigin || forOrigin.size === 0) return '';
+  const parts: string[] = [];
+  let totalBytes = 0;
+  for (const [name, entry] of forOrigin) {
+    if (entry.secure && !isHttps) continue;
+    const pair = `${name}=${entry.value}`;
+    const pairBytes = Buffer.byteLength(pair, 'utf8');
+    const sepBytes = parts.length > 0 ? 2 : 0;
+    if (totalBytes + sepBytes + pairBytes > MAX_COOKIE_HEADER_BYTES) {
+      break;
+    }
+    parts.push(pair);
+    totalBytes += sepBytes + pairBytes;
+  }
+  return parts.join('; ');
+}
+
+function applySetCookieHeaders(
+  jar: Map<string, Map<string, CookieEntry>>,
+  url: URL,
+  setCookies: readonly string[]
+): void {
+  const origin = url.origin;
+  if (!origin || origin === 'null') return;
+  const isHttps = url.protocol === 'https:';
+  for (const line of setCookies.slice(0, MAX_SET_COOKIES_PER_HOP)) {
+    if (typeof line !== 'string' || line.length === 0) continue;
+    const segments = line.split(';');
+    const first = segments[0] ?? '';
+    const eqIdx = first.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = first.slice(0, eqIdx).trim();
+    const value = first.slice(eqIdx + 1).trim();
+    if (
+      name.length < 1 ||
+      name.length > MAX_COOKIE_NAME_CHARS ||
+      /[\s=;]/.test(name) ||
+      COOKIE_CONTROL_CHAR_RE.test(name)
+    ) {
+      continue;
+    }
+
+    let hasSecureAttr = false;
+    let maxAge: number | null = null;
+    let expiresAtMs: number | null = null;
+    const attrEnd = Math.min(segments.length, MAX_SET_COOKIE_ATTRS + 1);
+    for (let i = 1; i < attrEnd; i += 1) {
+      const trimmed = segments[i]!.trim();
+      if (!trimmed) continue;
+      const attrEq = trimmed.indexOf('=');
+      const attrName = (attrEq === -1 ? trimmed : trimmed.slice(0, attrEq)).trim().toLowerCase();
+      const attrVal = attrEq === -1 ? '' : trimmed.slice(attrEq + 1).trim();
+      if (attrName === 'secure') {
+        hasSecureAttr = true;
+      } else if (attrName === 'max-age') {
+        if (/^-?\d+$/.test(attrVal)) {
+          const parsed = Number(attrVal);
+          if (!Number.isNaN(parsed)) maxAge = parsed;
+        }
+      } else if (attrName === 'expires') {
+        const parsedMs = Date.parse(attrVal);
+        if (Number.isFinite(parsedMs)) expiresAtMs = parsedMs;
+      }
+    }
+
+    const expired =
+      maxAge !== null ? maxAge <= 0 : expiresAtMs !== null && expiresAtMs <= Date.now();
+    if (expired) {
+      const existing = jar.get(origin);
+      if (existing) {
+        existing.delete(name);
+        if (existing.size === 0) jar.delete(origin);
+      }
+      continue;
+    }
+
+    // Never store or transmit a Secure cookie over an insecure HTTP hop.
+    if (!isHttps && hasSecureAttr) {
+      const existing = jar.get(origin);
+      if (existing) {
+        existing.delete(name);
+        if (existing.size === 0) jar.delete(origin);
+      }
+      continue;
+    }
+
+    if (value.length > MAX_COOKIE_VALUE_CHARS || COOKIE_CONTROL_CHAR_RE.test(value)) {
+      continue;
+    }
+
+    let forOrigin = jar.get(origin);
+    if (forOrigin && !forOrigin.has(name) && forOrigin.size >= MAX_COOKIES_PER_ORIGIN) {
+      continue;
+    }
+    if (!forOrigin) {
+      forOrigin = new Map<string, CookieEntry>();
+      jar.set(origin, forOrigin);
+    }
+    forOrigin.set(name, { value, secure: isHttps || hasSecureAttr });
+  }
+}
 
 export interface FetchedBody {
   readonly url: string;
@@ -78,7 +197,11 @@ function readOnce(
         const status = res.statusCode ?? 0;
         const location = typeof res.headers.location === 'string' ? res.headers.location : null;
         const rawCookies = res.headers['set-cookie'];
-        const setCookies = Array.isArray(rawCookies) ? rawCookies : [];
+        const setCookies = Array.isArray(rawCookies)
+          ? rawCookies.filter((c): c is string => typeof c === 'string')
+          : typeof rawCookies === 'string'
+            ? [rawCookies]
+            : [];
         const contentType = String(res.headers['content-type'] ?? '')
           .split(';')[0]!
           .trim()
@@ -188,29 +311,24 @@ export async function fetchBody(
 ): Promise<FetchedBody | null> {
   let current = rawUrl;
   // Some sites answer the first request with a redirect to the same URL that sets a cookie
-  // (a bot check by cookie). The cookies of one fetch go back to the host that set them, nowhere else.
-  const jar = new Map<string, Map<string, string>>();
+  // (a bot check by cookie). The cookies of one fetch stay isolated by origin and never downgrade
+  // from HTTPS to HTTP.
+  const jar = new Map<string, Map<string, CookieEntry>>();
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const target = await resolveProbeTarget(current, options.lookup);
     if (target.kind !== 'public') return null;
     let result;
-    const host = new URL(current).hostname;
-    const cookie = [...(jar.get(host) ?? new Map<string, string>()).entries()]
-      .map(([k, v]) => `${k}=${v}`)
-      .join('; ');
+    const currentUrl = new URL(current);
+    const cookie = serializeCookieHeader(
+      jar.get(currentUrl.origin),
+      currentUrl.protocol === 'https:'
+    );
     try {
-      result = await readOnce(new URL(current), target.addresses, options, cookie);
+      result = await readOnce(currentUrl, target.addresses, options, cookie);
     } catch {
       return null;
     }
-    for (const line of result.setCookies.slice(0, 20)) {
-      const pair = /^\s*([^=;\s]{1,64})=([^;]{0,512})/.exec(line);
-      if (pair) {
-        const forHost = jar.get(host) ?? new Map<string, string>();
-        forHost.set(pair[1]!, pair[2]!);
-        jar.set(host, forHost);
-      }
-    }
+    applySetCookieHeaders(jar, currentUrl, result.setCookies);
     if (result.status >= 300 && result.status < 400) {
       if (!result.location) return null;
       try {

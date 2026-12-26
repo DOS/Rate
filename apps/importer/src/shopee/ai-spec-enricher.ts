@@ -1096,12 +1096,17 @@ export class ResponseSizeLimitError extends Error {
   }
 }
 
+const releasedResponseBodies = new WeakSet<object>();
+
 /** Releases an unread HTTP response body stream so keep-alive sockets do not leak. */
 export function releaseResponseBody(
   res: { body?: { cancel?: () => unknown } | null } | null | undefined
 ): void {
   try {
-    const result = res?.body?.cancel?.();
+    if (!res || typeof res !== 'object') return;
+    if (releasedResponseBodies.has(res)) return;
+    releasedResponseBodies.add(res);
+    const result = res.body?.cancel?.();
     if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
       void Promise.resolve(result).catch(() => {});
     }
@@ -1304,11 +1309,17 @@ export async function readResponseTextBounded(
   }
 
   if (typeof response.text === 'function') {
+    let bodyReleased = false;
+    const releaseOnce = (): void => {
+      if (bodyReleased) return;
+      bodyReleased = true;
+      releaseResponseBody(response);
+    };
     let onAbort: (() => void) | null = null;
     const abortPromise = signal
       ? new Promise<never>((_, reject) => {
           onAbort = () => {
-            releaseResponseBody(response);
+            releaseOnce();
             reject(createAbortError(signal));
           };
           if (signal.aborted) {
@@ -1327,23 +1338,32 @@ export async function readResponseTextBounded(
         ? await Promise.race([textPromise, abortPromise])
         : await textPromise;
       if (signal?.aborted) {
-        releaseResponseBody(response);
         throw createAbortError(signal);
       }
-      if (typeof text !== 'string') return '';
+      if (typeof text !== 'string') {
+        throw new TypeError('HTTP response text() must return a string.');
+      }
       const bytes = new TextEncoder().encode(text);
       if (bytes.byteLength > maxBytes) {
-        releaseResponseBody(response);
         if (truncateOnLimit) {
           return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, maxBytes));
         }
         throw new ResponseSizeLimitError(maxBytes);
       }
       return text;
+    } catch (err) {
+      if (
+        signal?.aborted &&
+        !(err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))
+      ) {
+        throw createAbortError(signal);
+      }
+      throw err;
     } finally {
       if (signal && onAbort) {
         signal.removeEventListener('abort', onAbort);
       }
+      releaseOnce();
     }
   }
 
@@ -1383,11 +1403,17 @@ export async function readResponseJsonBounded(
         }
       }
     }
+    let bodyReleased = false;
+    const releaseOnce = (): void => {
+      if (bodyReleased) return;
+      bodyReleased = true;
+      releaseResponseBody(response);
+    };
     let onAbort: (() => void) | null = null;
     const abortPromise = signal
       ? new Promise<never>((_, reject) => {
           onAbort = () => {
-            releaseResponseBody(response);
+            releaseOnce();
             reject(createAbortError(signal));
           };
           if (signal.aborted) {
@@ -1405,18 +1431,18 @@ export async function readResponseJsonBounded(
         ? await Promise.race([jsonPromise, abortPromise])
         : await jsonPromise;
       if (signal?.aborted) {
-        releaseResponseBody(response);
         throw createAbortError(signal);
       }
       let serialized: string | undefined;
       try {
         serialized = JSON.stringify(parsed);
       } catch {
-        releaseResponseBody(response);
         throw new SyntaxError('HTTP response JSON payload could not be serialized.');
       }
-      if (typeof serialized === 'string' && Buffer.byteLength(serialized, 'utf8') > maxBytes) {
-        releaseResponseBody(response);
+      if (typeof serialized !== 'string') {
+        throw new SyntaxError('HTTP response JSON payload could not be serialized.');
+      }
+      if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
         throw new ResponseSizeLimitError(maxBytes);
       }
       return parsed;
@@ -1425,7 +1451,6 @@ export async function readResponseJsonBounded(
         signal?.aborted &&
         !(err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))
       ) {
-        releaseResponseBody(response);
         throw createAbortError(signal);
       }
       throw err;
@@ -1433,6 +1458,7 @@ export async function readResponseJsonBounded(
       if (signal && onAbort) {
         signal.removeEventListener('abort', onAbort);
       }
+      releaseOnce();
     }
   }
 
