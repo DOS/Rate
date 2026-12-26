@@ -1106,6 +1106,9 @@
   "baitReportAuthCta": {
     "message": "Đăng nhập Rate để gửi báo cáo"
   },
+  "baitReportCrossSiteCta": {
+    "message": "Báo cáo này cần gửi trực tiếp trên web Rate"
+  },
   "baitReportEligibilityErr": {
     "message": "Cần tài khoản đã xác thực từ 7 ngày trở lên."
   },
@@ -1153,6 +1156,12 @@
   },
   "socialLinkSignInCta": {
     "message": "Đăng nhập"
+  },
+  "socialLinkCrossSiteFallback": {
+    "message": "Trình duyệt chặn gửi trực tiếp từ tiện ích. Vui lòng gửi link đánh giá trên web Rate."
+  },
+  "socialLinkOpenWebCta": {
+    "message": "Mở trên Rate"
   },
   "socialLinkNetworkError": {
     "message": "Không thể kết nối tới Rate. Vui lòng thử lại."
