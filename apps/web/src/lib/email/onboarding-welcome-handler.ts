@@ -287,7 +287,12 @@ async function readRequestedLocale(
     return { ok: true, locale: fallback };
   }
 
-  const reader = request.body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = request.body.getReader();
+  } catch {
+    return { ok: true, locale: fallback };
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   let timedOut = false;
@@ -296,27 +301,36 @@ async function readRequestedLocale(
     (resolve) => {
       timerId = setTimeout(() => {
         timedOut = true;
-        cancelStreamReaderBestEffort(reader);
         resolve({ done: true, value: undefined });
+        cancelStreamReaderBestEffort(reader);
       }, BODY_READ_TIMEOUT_MS);
     }
   );
 
   try {
     for (;;) {
-      const { done, value } = await Promise.race([
-        reader.read(),
-        timeoutPromise,
-      ]);
+      const readPromise = Promise.resolve(reader.read());
+      void readPromise.catch(() => {});
+      const step: unknown = await Promise.race([readPromise, timeoutPromise]);
       if (timedOut) {
         return { ok: true, locale: fallback };
       }
-      if (done) break;
+      if (step === null || typeof step !== 'object' || Array.isArray(step)) {
+        cancelStreamReaderBestEffort(reader);
+        return { ok: true, locale: fallback };
+      }
+      const { done, value } = step as { done?: unknown; value?: unknown };
+      if (done === true) break;
       if (!(value instanceof Uint8Array)) {
         cancelStreamReaderBestEffort(reader);
         return { ok: true, locale: fallback };
       }
-      size += value.byteLength;
+      const chunkLen = value.byteLength;
+      if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
+        cancelStreamReaderBestEffort(reader);
+        return { ok: true, locale: fallback };
+      }
+      size += chunkLen;
       if (size > MAX_WELCOME_BODY_BYTES) {
         cancelStreamReaderBestEffort(reader);
         return { ok: false, tooLarge: true };
@@ -324,7 +338,9 @@ async function readRequestedLocale(
       chunks.push(value);
     }
   } catch {
-    cancelStreamReaderBestEffort(reader);
+    if (!timedOut) {
+      cancelStreamReaderBestEffort(reader);
+    }
     return { ok: true, locale: fallback };
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);

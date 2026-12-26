@@ -20,6 +20,7 @@ const log = createLogger('csp');
 // A legacy report is a few hundred bytes and a Reporting API batch holds a few dozen: anything
 // larger is not a report.
 const MAX_REPORT_BYTES = 16 * 1024;
+const BODY_READ_TIMEOUT_MS = 5_000;
 // The body types a browser sends a violation report as; any other type is not one, and the
 // endpoint answers before it reads the body. No type at all is read as before.
 const REPORT_CONTENT_TYPES: ReadonlySet<string> = new Set([
@@ -252,10 +253,31 @@ async function readCapped(
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
+  let timedOut = false;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<{ done: true; value: undefined }>(
+    (resolve) => {
+      timerId = setTimeout(() => {
+        timedOut = true;
+        resolve({ done: true, value: undefined });
+        cancelStreamReaderBestEffort(reader);
+      }, BODY_READ_TIMEOUT_MS);
+    }
+  );
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const readPromise = Promise.resolve(reader.read());
+      void readPromise.catch(() => {});
+      const step: unknown = await Promise.race([readPromise, timeoutPromise]);
+      if (timedOut) {
+        return null;
+      }
+      if (step === null || typeof step !== 'object' || safeIsArray(step)) {
+        cancelStreamReaderBestEffort(reader);
+        return null;
+      }
+      const { done, value } = step as { done?: unknown; value?: unknown };
+      if (done === true) break;
       if (!(value instanceof Uint8Array)) {
         cancelStreamReaderBestEffort(reader);
         return null;
@@ -273,9 +295,12 @@ async function readCapped(
       appendItem(chunks, value);
     }
   } catch {
-    cancelStreamReaderBestEffort(reader);
+    if (!timedOut) {
+      cancelStreamReaderBestEffort(reader);
+    }
     return null;
   } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
     releaseStreamReaderLockBestEffort(reader);
   }
   const all = new Uint8Array(size);

@@ -651,7 +651,12 @@ async function readBoundedRawBody(
     return { kind: 'ok', bytes: new Uint8Array(0) };
   }
 
-  const reader = request.body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = request.body.getReader();
+  } catch {
+    return { kind: 'malformed' };
+  }
   const chunks: Uint8Array[] = [];
   let size = 0;
   let timedOut = false;
@@ -660,27 +665,36 @@ async function readBoundedRawBody(
     (resolve) => {
       timerId = setTimeout(() => {
         timedOut = true;
-        cancelStreamReaderBestEffort(reader);
         resolve({ done: true, value: undefined });
+        cancelStreamReaderBestEffort(reader);
       }, BODY_READ_TIMEOUT_MS);
     }
   );
 
   try {
     for (;;) {
-      const { done, value } = await Promise.race([
-        reader.read(),
-        timeoutPromise,
-      ]);
+      const readPromise = Promise.resolve(reader.read());
+      void readPromise.catch(() => {});
+      const step: unknown = await Promise.race([readPromise, timeoutPromise]);
       if (timedOut) {
         return { kind: 'malformed' };
       }
-      if (done) break;
+      if (step === null || typeof step !== 'object' || Array.isArray(step)) {
+        cancelStreamReaderBestEffort(reader);
+        return { kind: 'malformed' };
+      }
+      const { done, value } = step as { done?: unknown; value?: unknown };
+      if (done === true) break;
       if (!(value instanceof Uint8Array)) {
         cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
       }
-      size += value.byteLength;
+      const chunkLen = value.byteLength;
+      if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
+        cancelStreamReaderBestEffort(reader);
+        return { kind: 'malformed' };
+      }
+      size += chunkLen;
       if (size > maxBytes) {
         cancelStreamReaderBestEffort(reader);
         return { kind: 'too_large' };
@@ -688,7 +702,9 @@ async function readBoundedRawBody(
       chunks.push(value);
     }
   } catch {
-    cancelStreamReaderBestEffort(reader);
+    if (!timedOut) {
+      cancelStreamReaderBestEffort(reader);
+    }
     return { kind: 'malformed' };
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);

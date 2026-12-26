@@ -19,6 +19,7 @@ import {
 
 const log = createLogger('api.requests.watch');
 const MAX_WATCH_BODY_BYTES = 2_048;
+const BODY_READ_TIMEOUT_MS = 5_000;
 
 const NO_STORE_HEADERS: Record<string, string> = Object.freeze({
   ...PUBLIC_API_CORS_HEADERS,
@@ -54,15 +55,18 @@ async function resolveRequestIdParam(
   }
 }
 
+type BoundedOptionalBodyResult =
+  { kind: 'ok'; text: string } | { kind: 'too_large' } | { kind: 'invalid' };
+
 async function readBoundedOptionalBodyText(
   request: Request,
   maxBytes: number
-): Promise<{ tooLarge: true } | { tooLarge: false; text: string }> {
+): Promise<BoundedOptionalBodyResult> {
   const rawContentLength = request.headers.get('content-length');
   if (rawContentLength !== null && rawContentLength.trim() !== '') {
     const declared = Number(rawContentLength);
     if (Number.isFinite(declared) && declared > maxBytes) {
-      return { tooLarge: true };
+      return { kind: 'too_large' };
     }
   }
 
@@ -70,27 +74,59 @@ async function readBoundedOptionalBodyText(
     const reader = request.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
+    let timedOut = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<{ done: true; value: undefined }>(
+      (resolve) => {
+        timerId = setTimeout(() => {
+          timedOut = true;
+          resolve({ done: true, value: undefined });
+          cancelStreamReaderBestEffort(reader);
+        }, BODY_READ_TIMEOUT_MS);
+      }
+    );
     try {
       for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value instanceof Uint8Array) {
-          size += value.byteLength;
-          if (size > maxBytes) {
-            cancelStreamReaderBestEffort(reader);
-            return { tooLarge: true };
-          }
-          chunks.push(value);
+        const readPromise = Promise.resolve(reader.read());
+        void readPromise.catch(() => {});
+        const step: unknown = await Promise.race([readPromise, timeoutPromise]);
+        if (timedOut) {
+          return { kind: 'invalid' };
         }
+        if (step === null || typeof step !== 'object' || Array.isArray(step)) {
+          cancelStreamReaderBestEffort(reader);
+          return { kind: 'invalid' };
+        }
+        const { done, value } = step as { done?: unknown; value?: unknown };
+        if (done === true) break;
+        if (!(value instanceof Uint8Array)) {
+          cancelStreamReaderBestEffort(reader);
+          return { kind: 'invalid' };
+        }
+        const chunkLen = value.byteLength;
+        if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
+          cancelStreamReaderBestEffort(reader);
+          return { kind: 'invalid' };
+        }
+        size += chunkLen;
+        if (size > maxBytes) {
+          cancelStreamReaderBestEffort(reader);
+          return { kind: 'too_large' };
+        }
+        chunks.push(value);
       }
     } catch (error) {
+      if (timedOut) {
+        return { kind: 'invalid' };
+      }
       cancelStreamReaderBestEffort(reader);
       throw error;
     } finally {
+      if (timerId !== undefined) clearTimeout(timerId);
       releaseStreamReaderLockBestEffort(reader);
     }
     if (size === 0) {
-      return { tooLarge: false, text: '' };
+      return { kind: 'ok', text: '' };
     }
     const bytes = new Uint8Array(size);
     let offset = 0;
@@ -98,14 +134,37 @@ async function readBoundedOptionalBodyText(
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return { tooLarge: false, text: new TextDecoder().decode(bytes) };
+    return { kind: 'ok', text: new TextDecoder().decode(bytes) };
   }
 
-  const text = await request.text();
-  if (new TextEncoder().encode(text).byteLength > maxBytes) {
-    return { tooLarge: true };
+  let timedOut = false;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<null>((resolve) => {
+    timerId = setTimeout(() => {
+      timedOut = true;
+      resolve(null);
+    }, BODY_READ_TIMEOUT_MS);
+  });
+  let text: unknown;
+  try {
+    const textPromise = Promise.resolve(request.text());
+    void textPromise.catch(() => {});
+    text = await Promise.race([textPromise, timeoutPromise]);
+  } catch (error) {
+    if (timedOut) {
+      return { kind: 'invalid' };
+    }
+    throw error;
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
   }
-  return { tooLarge: false, text };
+  if (timedOut || typeof text !== 'string') {
+    return { kind: 'invalid' };
+  }
+  if (new TextEncoder().encode(text).byteLength > maxBytes) {
+    return { kind: 'too_large' };
+  }
+  return { kind: 'ok', text };
 }
 
 export function OPTIONS() {
@@ -160,8 +219,13 @@ export async function POST(
       request,
       MAX_WATCH_BODY_BYTES
     );
-    if (rawBody.tooLarge) {
+    if (rawBody.kind === 'too_large') {
       return ensurePrivateNoStore(payloadTooLargeResponse(NO_STORE_HEADERS));
+    }
+    if (rawBody.kind === 'invalid') {
+      return ensurePrivateNoStore(
+        jsonApiError(400, 'Invalid request body.', undefined, NO_STORE_HEADERS)
+      );
     }
     const trimmedBody = rawBody.text.trim();
     if (trimmedBody.length > 0) {
