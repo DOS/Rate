@@ -476,6 +476,7 @@ async function main() {
     return {
       ok: true,
       status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
       json: async () => ({
         ok: true,
         data: { businesses: matched, total: matched.length },

@@ -2,7 +2,23 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import type { PublicBusinessProfile } from '@/lib/business-directory';
+import {
+  isBusinessType,
+  isBusinessVerificationStatus,
+  type BusinessType,
+  type BusinessVerificationStatus,
+  type PublicBusinessProfile,
+} from '@/lib/business-directory';
+import {
+  appendItem,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -55,55 +71,675 @@ export function buildBusinessDirectoryApiUrl(
   return `/api/v1/rate/businesses?${params.toString()}`;
 }
 
+const MAX_CONTENT_TYPE_LENGTH = 512;
+const MAX_BUSINESS_DIRECTORY_RESULTS = 500;
+const MAX_BUSINESS_ROLES = 16;
+const MAX_ADDITIONAL_DOMAINS = 32;
+const JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const INVALID_JSON_READ = Symbol('invalid_json_read');
+
+function noop(): void {}
+
+type StrictOwnPropResult =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function readStrictOwnProp(
+  obj: Record<string, unknown>,
+  key: string
+): StrictOwnPropResult {
+  if (!isPlainRecord(obj)) {
+    return { ok: false };
+  }
+  try {
+    if (!Object.hasOwn(obj, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: obj[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+export function isBusinessDirectoryJsonContentType(
+  response: Pick<Response, 'headers'> | null | undefined
+): boolean {
+  let raw: string | null | undefined;
+  try {
+    raw = response?.headers?.get?.('content-type');
+  } catch {
+    return false;
+  }
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function readRequiredNonEmptyOwnString(
+  obj: Record<string, unknown>,
+  key: string
+): string | null {
+  const prop = readStrictOwnProp(obj, key);
+  if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+    return null;
+  }
+  if (
+    HAS_CONTROL_CHAR_RE.test(prop.value) ||
+    HAS_LONE_SURROGATE_RE.test(prop.value)
+  ) {
+    return null;
+  }
+  const trimmed = prop.value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readOptionalNullableOwnString(
+  obj: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  const prop = readStrictOwnProp(obj, key);
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || typeof prop.value !== 'string') {
+    return { ok: true, value: null };
+  }
+  return { ok: true, value: prop.value };
+}
+
+function readOptionalOwnString(
+  obj: Record<string, unknown>,
+  key: string,
+  fallback: string
+): { readonly ok: true; readonly value: string } | { readonly ok: false } {
+  const prop = readStrictOwnProp(obj, key);
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || typeof prop.value !== 'string') {
+    return { ok: true, value: fallback };
+  }
+  return { ok: true, value: prop.value };
+}
+
+function readOptionalOwnBusinessRoles(
+  obj: Record<string, unknown>
+):
+  | { readonly ok: true; readonly value: readonly BusinessType[] }
+  | { readonly ok: false } {
+  const prop = readStrictOwnProp(obj, 'business_roles');
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || !safeIsArray(prop.value)) {
+    return { ok: true, value: [] };
+  }
+  const rawRoles = prop.value;
+  let len: number;
+  try {
+    const rawLen = rawRoles.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false };
+    }
+    len = Math.min(rawLen, MAX_BUSINESS_ROLES);
+  } catch {
+    return { ok: false };
+  }
+  const roles: BusinessType[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(rawRoles, String(i))) {
+        continue;
+      }
+      entry = rawRoles[i];
+    } catch {
+      return { ok: false };
+    }
+    if (isBusinessType(entry)) {
+      appendItem(roles, entry);
+    }
+  }
+  return { ok: true, value: roles };
+}
+
+function readOptionalOwnAdditionalDomains(
+  obj: Record<string, unknown>
+):
+  | { readonly ok: true; readonly value: readonly string[] }
+  | { readonly ok: false } {
+  const prop = readStrictOwnProp(obj, 'additional_domains');
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || !safeIsArray(prop.value)) {
+    return { ok: true, value: [] };
+  }
+  const rawDomains = prop.value;
+  let len: number;
+  try {
+    const rawLen = rawDomains.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false };
+    }
+    len = Math.min(rawLen, MAX_ADDITIONAL_DOMAINS);
+  } catch {
+    return { ok: false };
+  }
+  const domains: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(rawDomains, String(i))) {
+        continue;
+      }
+      entry = rawDomains[i];
+    } catch {
+      return { ok: false };
+    }
+    if (typeof entry === 'string') {
+      appendItem(domains, entry);
+    }
+  }
+  return { ok: true, value: domains };
+}
+
+const MAX_BUSINESS_NAME_LENGTH = 512;
+
+function readRequiredBusinessName(obj: Record<string, unknown>): string | null {
+  const prop = readStrictOwnProp(obj, 'name');
+  if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+    return null;
+  }
+  const cleaned = sanitizeInlineText(
+    prop.value,
+    MAX_BUSINESS_NAME_LENGTH,
+    true
+  );
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function parsePublicBusinessProfileEntry(
+  raw: unknown
+): PublicBusinessProfile | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+
+  const id = readRequiredNonEmptyOwnString(raw, 'id');
+  const slug = readRequiredNonEmptyOwnString(raw, 'slug');
+  const name = readRequiredBusinessName(raw);
+  if (!id || !slug || !name) {
+    return null;
+  }
+
+  const legalName = readOptionalNullableOwnString(raw, 'legal_name');
+  const primaryTypeProp = readStrictOwnProp(raw, 'primary_type');
+  const businessRoles = readOptionalOwnBusinessRoles(raw);
+  const countryCode = readOptionalOwnString(raw, 'country_code', 'VN');
+  const websiteUrl = readOptionalNullableOwnString(raw, 'website_url');
+  const primaryDomain = readOptionalNullableOwnString(raw, 'primary_domain');
+  const additionalDomains = readOptionalOwnAdditionalDomains(raw);
+  const logoUrl = readOptionalNullableOwnString(raw, 'logo_url');
+  const description = readOptionalNullableOwnString(raw, 'description');
+  const verificationStatusProp = readStrictOwnProp(raw, 'verification_status');
+  const domainVerifiedAt = readOptionalNullableOwnString(
+    raw,
+    'domain_verified_at'
+  );
+  const verifiedAt = readOptionalNullableOwnString(raw, 'verified_at');
+  const approvedListingCountProp = readStrictOwnProp(
+    raw,
+    'approved_listing_count'
+  );
+  const createdAt = readOptionalOwnString(raw, 'created_at', '');
+  const updatedAt = readOptionalOwnString(raw, 'updated_at', '');
+
+  if (
+    !legalName.ok ||
+    !primaryTypeProp.ok ||
+    !businessRoles.ok ||
+    !countryCode.ok ||
+    !websiteUrl.ok ||
+    !primaryDomain.ok ||
+    !additionalDomains.ok ||
+    !logoUrl.ok ||
+    !description.ok ||
+    !verificationStatusProp.ok ||
+    !domainVerifiedAt.ok ||
+    !verifiedAt.ok ||
+    !approvedListingCountProp.ok ||
+    !createdAt.ok ||
+    !updatedAt.ok
+  ) {
+    return null;
+  }
+
+  const primaryType: BusinessType =
+    primaryTypeProp.present && isBusinessType(primaryTypeProp.value)
+      ? primaryTypeProp.value
+      : 'other';
+
+  const verificationStatus: BusinessVerificationStatus =
+    verificationStatusProp.present &&
+    isBusinessVerificationStatus(verificationStatusProp.value)
+      ? verificationStatusProp.value
+      : 'pending';
+
+  const approvedListingCount =
+    approvedListingCountProp.present &&
+    typeof approvedListingCountProp.value === 'number' &&
+    Number.isSafeInteger(approvedListingCountProp.value) &&
+    approvedListingCountProp.value >= 0
+      ? normalizeZero(approvedListingCountProp.value)
+      : 0;
+
+  return {
+    id,
+    slug,
+    name,
+    legal_name: legalName.value,
+    primary_type: primaryType,
+    business_roles: businessRoles.value,
+    country_code: countryCode.value,
+    website_url: websiteUrl.value,
+    primary_domain: primaryDomain.value,
+    additional_domains: additionalDomains.value,
+    logo_url: logoUrl.value,
+    description: description.value,
+    verification_status: verificationStatus,
+    domain_verified_at: domainVerifiedAt.value,
+    verified_at: verifiedAt.value,
+    approved_listing_count: approvedListingCount,
+    created_at: createdAt.value,
+    updated_at: updatedAt.value,
+  };
+}
+
+export interface ParsedBusinessDirectoryEnvelope {
+  readonly businesses: readonly PublicBusinessProfile[];
+  readonly total: number;
+}
+
+export function parseBusinessDirectoryEnvelope(
+  raw: unknown
+): ParsedBusinessDirectoryEnvelope | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+
+  const okProp = readStrictOwnProp(raw, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
+    return null;
+  }
+
+  const dataProp = readStrictOwnProp(raw, 'data');
+  if (!dataProp.ok || !dataProp.present || !isPlainRecord(dataProp.value)) {
+    return null;
+  }
+  const data = dataProp.value;
+
+  const businessesProp = readStrictOwnProp(data, 'businesses');
+  if (
+    !businessesProp.ok ||
+    !businessesProp.present ||
+    !safeIsArray(businessesProp.value)
+  ) {
+    return null;
+  }
+  const rawBusinesses = businessesProp.value;
+
+  let length: number;
+  try {
+    const rawLen = rawBusinesses.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > MAX_BUSINESS_DIRECTORY_RESULTS
+    ) {
+      return null;
+    }
+    length = rawLen;
+  } catch {
+    return null;
+  }
+
+  const businesses: PublicBusinessProfile[] = [];
+  for (let i = 0; i < length; i += 1) {
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(rawBusinesses, String(i))) {
+        return null;
+      }
+      entry = rawBusinesses[i];
+    } catch {
+      return null;
+    }
+    const parsedEntry = parsePublicBusinessProfileEntry(entry);
+    if (!parsedEntry) {
+      return null;
+    }
+    appendItem(businesses, parsedEntry);
+  }
+
+  const totalProp = readStrictOwnProp(data, 'total');
+  if (!totalProp.ok) {
+    return null;
+  }
+
+  let total: number;
+  if (!totalProp.present) {
+    total = businesses.length;
+  } else {
+    if (
+      typeof totalProp.value !== 'number' ||
+      !Number.isSafeInteger(totalProp.value) ||
+      totalProp.value < businesses.length
+    ) {
+      return null;
+    }
+    total = normalizeZero(totalProp.value);
+  }
+
+  return { businesses, total };
+}
+
+async function readJsonPayloadOrCancel(
+  response: Response,
+  signal: AbortSignal | undefined
+): Promise<unknown> {
+  let bodyCancelled = false;
+  const cancelOnce = (): void => {
+    if (bodyCancelled) return;
+    bodyCancelled = true;
+    cancelUnreadResponseBody(response);
+  };
+
+  if (isSignalAborted(signal)) {
+    cancelOnce();
+    return ABORTED_JSON_READ;
+  }
+
+  let jsonFn: unknown;
+  try {
+    jsonFn = response.json;
+  } catch {
+    cancelOnce();
+    return INVALID_JSON_READ;
+  }
+  if (typeof jsonFn !== 'function') {
+    cancelOnce();
+    return INVALID_JSON_READ;
+  }
+
+  let onAbort: (() => void) | null = null;
+  let listenerAttached = false;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (isSignalAborted(signal)) {
+          cancelOnce();
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          cancelOnce();
+          resolve(ABORTED_JSON_READ);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+          listenerAttached = true;
+        } catch {
+          cancelOnce();
+          resolve(ABORTED_JSON_READ);
+        }
+      })
+    : null;
+
+  try {
+    const jsonPromise = Promise.resolve().then(() =>
+      (jsonFn as (this: Response) => Promise<unknown>).call(response)
+    );
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+      return await Promise.race([jsonPromise, abortPromise]);
+    }
+    return await jsonPromise;
+  } catch {
+    cancelOnce();
+    return isSignalAborted(signal) ? ABORTED_JSON_READ : INVALID_JSON_READ;
+  } finally {
+    if (signal && onAbort && listenerAttached) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  }
+}
+
 export type BusinessDirectoryFetchResult =
   | {
       readonly ok: true;
       readonly businesses: readonly PublicBusinessProfile[];
       readonly total: number;
     }
-  | { readonly ok: false };
+  | { readonly ok: false; readonly aborted?: boolean };
 
 export async function requestBusinessDirectory(
   query: string,
   group: RoleFilterGroupKey,
   limit = 36,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fetchImpl?: typeof fetch
 ): Promise<BusinessDirectoryFetchResult> {
+  if (isSignalAborted(signal)) {
+    return { ok: false, aborted: true };
+  }
+
   const url = buildBusinessDirectoryApiUrl(query, group, limit);
-  const response = await fetch(url, {
-    method: 'GET',
-    cache: 'no-store',
-    redirect: 'error',
-    ...(signal ? { signal } : {}),
-  });
-  if (!response.ok) {
+  const activeFetch = fetchImpl ?? fetch;
+
+  let response: Response;
+  try {
+    response = await activeFetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'error',
+      ...(signal ? { signal } : {}),
+    });
+  } catch {
+    if (isSignalAborted(signal)) {
+      return { ok: false, aborted: true };
+    }
     return { ok: false };
   }
-  const json = (await response.json()) as {
-    ok?: boolean;
-    data?: {
-      businesses?: PublicBusinessProfile[];
-      total?: number;
-    };
-  };
+
+  if (isSignalAborted(signal)) {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: true };
+  }
+
   if (
-    !json ||
-    typeof json !== 'object' ||
-    !json.ok ||
-    !json.data ||
-    typeof json.data !== 'object'
+    !response ||
+    (typeof response !== 'object' && typeof response !== 'function')
   ) {
     return { ok: false };
   }
-  const rows = Array.isArray(json.data.businesses) ? json.data.businesses : [];
+
+  let isOk = false;
+  let statusCode = 0;
+  try {
+    isOk = Boolean(response.ok);
+    statusCode = typeof response.status === 'number' ? response.status : 0;
+  } catch {
+    cancelUnreadResponseBody(response);
+    return { ok: false };
+  }
+
+  if (
+    !isOk ||
+    !Number.isInteger(statusCode) ||
+    statusCode < 200 ||
+    statusCode >= 300 ||
+    statusCode === 204 ||
+    statusCode === 205 ||
+    !isBusinessDirectoryJsonContentType(response)
+  ) {
+    cancelUnreadResponseBody(response);
+    return { ok: false };
+  }
+
+  const rawJson = await readJsonPayloadOrCancel(response, signal);
+  if (rawJson === ABORTED_JSON_READ) {
+    return { ok: false, aborted: true };
+  }
+  if (isSignalAborted(signal)) {
+    cancelUnreadResponseBody(response);
+    return { ok: false, aborted: true };
+  }
+  if (rawJson === INVALID_JSON_READ) {
+    return { ok: false };
+  }
+
+  const parsed = parseBusinessDirectoryEnvelope(rawJson);
+  if (isSignalAborted(signal)) {
+    return { ok: false, aborted: true };
+  }
+  if (!parsed) {
+    return { ok: false };
+  }
+
   return {
     ok: true,
-    businesses: rows,
-    total:
-      typeof json.data.total === 'number' && Number.isFinite(json.data.total)
-        ? json.data.total
-        : rows.length,
+    businesses: parsed.businesses,
+    total: parsed.total,
   };
+}
+
+export interface BusinessDirectoryFetchControllerState {
+  requestSeq: number;
+  abortController: AbortController | null;
+  pendingLiveSync: boolean;
+}
+
+export interface RunBusinessDirectoryFetchParams {
+  readonly query: string;
+  readonly group: RoleFilterGroupKey;
+  readonly limit?: number;
+  readonly errorLabel: string;
+  readonly state: BusinessDirectoryFetchControllerState;
+  readonly setLoading: (loading: boolean) => void;
+  readonly setErrorMessage: (message: string | null) => void;
+  readonly setBusinesses: (
+    businesses: readonly PublicBusinessProfile[]
+  ) => void;
+  readonly setTotal: (total: number) => void;
+  readonly requestImpl?: typeof requestBusinessDirectory;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export async function runBusinessDirectoryFetch(
+  params: RunBusinessDirectoryFetchParams
+): Promise<void> {
+  const {
+    query,
+    group,
+    limit = 36,
+    errorLabel,
+    state,
+    setLoading,
+    setErrorMessage,
+    setBusinesses,
+    setTotal,
+    requestImpl = requestBusinessDirectory,
+    fetchImpl,
+  } = params;
+
+  const requestSeq = ++state.requestSeq;
+  state.abortController?.abort();
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  state.abortController = controller;
+
+  setLoading(true);
+  setErrorMessage(null);
+  try {
+    const result = await requestImpl(
+      query,
+      group,
+      limit,
+      controller?.signal,
+      fetchImpl
+    );
+    if (
+      requestSeq !== state.requestSeq ||
+      isSignalAborted(controller?.signal)
+    ) {
+      return;
+    }
+    if (!result.ok) {
+      if (result.aborted) {
+        return;
+      }
+      state.pendingLiveSync = false;
+      setErrorMessage(errorLabel);
+      return;
+    }
+    state.pendingLiveSync = false;
+    setBusinesses(result.businesses);
+    setTotal(result.total);
+  } catch {
+    if (
+      requestSeq !== state.requestSeq ||
+      isSignalAborted(controller?.signal)
+    ) {
+      return;
+    }
+    state.pendingLiveSync = false;
+    setErrorMessage(errorLabel);
+  } finally {
+    if (state.abortController === controller) {
+      state.abortController = null;
+    }
+    if (
+      requestSeq === state.requestSeq &&
+      !isSignalAborted(controller?.signal)
+    ) {
+      setLoading(false);
+    }
+  }
 }
 
 interface DirectoryCopy {
@@ -242,10 +878,12 @@ export default function BusinessDirectoryView({
   const [total, setTotal] = useState(initialTotal);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const requestSeqRef = useRef(0);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const fetchStateRef = useRef<BusinessDirectoryFetchControllerState>({
+    requestSeq: 0,
+    abortController: null,
+    pendingLiveSync: false,
+  });
   const committedStateRef = useRef<BusinessDirectoryUrlState>(initialUrlState);
-  const pendingLiveSyncRef = useRef(false);
   const prevInitialPropsRef = useRef({
     q: initialUrlState.q,
     role: initialUrlState.role,
@@ -264,53 +902,27 @@ export default function BusinessDirectoryView({
 
   const fetchBusinesses = useCallback(
     async (nextQuery: string, nextGroup: RoleFilterGroupKey) => {
-      const requestSeq = ++requestSeqRef.current;
-      abortControllerRef.current?.abort();
-      const controller =
-        typeof AbortController !== 'undefined' ? new AbortController() : null;
-      abortControllerRef.current = controller;
-
-      setLoading(true);
-      setErrorMessage(null);
-      try {
-        const result = await requestBusinessDirectory(
-          nextQuery,
-          nextGroup,
-          36,
-          controller?.signal
-        );
-        if (requestSeq !== requestSeqRef.current) return;
-        pendingLiveSyncRef.current = false;
-        if (!result.ok) {
-          setErrorMessage(copy.errorLabel);
-          return;
-        }
-        setBusinesses(result.businesses);
-        setTotal(result.total);
-      } catch {
-        if (
-          controller?.signal.aborted ||
-          requestSeq !== requestSeqRef.current
-        ) {
-          return;
-        }
-        pendingLiveSyncRef.current = false;
-        setErrorMessage(copy.errorLabel);
-      } finally {
-        if (requestSeq === requestSeqRef.current) {
-          setLoading(false);
-        }
-      }
+      await runBusinessDirectoryFetch({
+        query: nextQuery,
+        group: nextGroup,
+        errorLabel: copy.errorLabel,
+        state: fetchStateRef.current,
+        setLoading,
+        setErrorMessage,
+        setBusinesses,
+        setTotal,
+      });
     },
     [copy.errorLabel]
   );
 
   // Clean up any in-flight request on unmount and invalidate stale callbacks.
   useEffect(() => {
+    const fetchState = fetchStateRef.current;
     return () => {
-      requestSeqRef.current += 1;
-      abortControllerRef.current?.abort();
-      abortControllerRef.current = null;
+      fetchState.requestSeq += 1;
+      fetchState.abortController?.abort();
+      fetchState.abortController = null;
     };
   }, []);
 
@@ -331,10 +943,10 @@ export default function BusinessDirectoryView({
       businesses: initialBusinesses,
       total: initialTotal,
     };
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-    requestSeqRef.current += 1;
-    pendingLiveSyncRef.current = false;
+    fetchStateRef.current.requestSeq += 1;
+    fetchStateRef.current.abortController?.abort();
+    fetchStateRef.current.abortController = null;
+    fetchStateRef.current.pendingLiveSync = false;
     const nextState: BusinessDirectoryUrlState = {
       q: initialUrlState.q,
       role: initialUrlState.role,
@@ -370,9 +982,9 @@ export default function BusinessDirectoryView({
       if (
         liveState.q !== current.q ||
         liveState.role !== current.role ||
-        pendingLiveSyncRef.current
+        fetchStateRef.current.pendingLiveSync
       ) {
-        pendingLiveSyncRef.current = true;
+        fetchStateRef.current.pendingLiveSync = true;
         committedStateRef.current = liveState;
         setQuery(liveState.q);
         setActiveGroup(liveState.role);
