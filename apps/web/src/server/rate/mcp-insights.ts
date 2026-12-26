@@ -90,6 +90,8 @@ import {
 } from './cache-tags';
 import type { MasterProductPointsData } from './product-points';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   isPlainRecord,
   safeIsArray,
   setSafeOwnProperty,
@@ -2348,16 +2350,17 @@ export async function queryMasterProductPriceHistoryWindow(
         throw rawError;
       }
       const errStatusState = readOwnHttpStatusState(rawError);
-      const is5xxOrInvalid =
-        !errStatusState.ok ||
-        (status !== undefined && status >= 500) ||
-        (errStatusState.status !== undefined && errStatusState.status >= 500);
+      const canTreatAsPgrst103EndOfRange =
+        Boolean(options?.allowPgrst103) &&
+        errStatusState.ok &&
+        isAllowedPgrst103HttpStatus(status) &&
+        isAllowedPgrst103HttpStatus(errStatusState.status);
       const errCodeProp = safeReadOwnEnvelopeProp(rawError, 'code');
       const errCode =
         errCodeProp.ok && typeof errCodeProp.value === 'string'
           ? errCodeProp.value.trim().toUpperCase()
           : '';
-      if (options?.allowPgrst103 && !is5xxOrInvalid && errCode === 'PGRST103') {
+      if (canTreatAsPgrst103EndOfRange && errCode === 'PGRST103') {
         return { data: [], count: null, endOfRange: true };
       }
       const errMsgProp = safeReadOwnEnvelopeProp(rawError, 'message');
@@ -2377,17 +2380,7 @@ export async function queryMasterProductPriceHistoryWindow(
       });
     }
 
-    if (status !== undefined && status >= 500) {
-      throw new RateDataUnavailableError(label, {
-        message: `HTTP ${status}`,
-      });
-    }
-    if (status === 204) {
-      throw new RateDataUnavailableError(label, {
-        message: 'HTTP 204',
-      });
-    }
-    if (status !== undefined && status >= 400) {
+    if (isErrorlessEnvelopeHttpFailureStatus(status)) {
       throw new RateDataUnavailableError(label, {
         message: `HTTP ${status}`,
       });
@@ -2458,7 +2451,8 @@ export async function queryMasterProductPriceHistoryWindow(
           peekRes,
           'mcp price history window peek'
         );
-        const peekRows = denseArrayElements<RawPriceHistoryWindowRow>(peekData);
+        const peekRows =
+          denseArrayElements<unknown>(peekData).filter(isPlainRecord);
         if (peekRows.length > 0) {
           windowTruncated = true;
           break;
@@ -2499,7 +2493,7 @@ export async function queryMasterProductPriceHistoryWindow(
               );
             if (
               !overflowEnded &&
-              denseArrayElements<RawPriceHistoryWindowRow>(overflowData)
+              denseArrayElements<unknown>(overflowData).filter(isPlainRecord)
                 .length > 0
             ) {
               windowTruncated = true;
@@ -3764,6 +3758,35 @@ function isErrorInstance(value: unknown): value is Error {
   }
 }
 
+function isErrorlessEnvelopeHttpFailureStatus(
+  status: number | undefined
+): status is number {
+  return (
+    status !== undefined &&
+    (status < 200 || status === 204 || status === 205 || status >= 300)
+  );
+}
+
+function isNonActionableErrorHttpStatus(
+  status: number | undefined
+): status is number {
+  return (
+    status !== undefined &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 401 ||
+      status === 403 ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
+function isAllowedPgrst103HttpStatus(status: number | undefined): boolean {
+  return status === undefined || status === 416 || status === 400;
+}
+
 function safeReadOwnEnvelopeProp(
   record: unknown,
   key: string
@@ -3773,33 +3796,22 @@ function safeReadOwnEnvelopeProp(
   if (isUnsafeObjectKey(key)) {
     return { ok: false };
   }
-  if (isPlainRecord(record)) {
-    try {
-      const present = Object.hasOwn(record, key);
-      return {
-        ok: true,
-        present,
-        value: present ? record[key] : undefined,
-      };
-    } catch {
-      return { ok: false };
-    }
+  if (
+    record === null ||
+    (typeof record !== 'object' && typeof record !== 'function')
+  ) {
+    return { ok: true, present: false, value: undefined };
   }
-  if (isErrorInstance(record)) {
-    try {
-      const present = Object.hasOwn(record, key);
-      return {
-        ok: true,
-        present,
-        value: present
-          ? (record as unknown as Record<string, unknown>)[key]
-          : undefined,
-      };
-    } catch {
-      return { ok: false };
-    }
+  try {
+    const present = Object.hasOwn(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (record as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
   }
-  return { ok: true, present: false, value: undefined };
 }
 
 function parseEnvelopeHttpStatus(raw: unknown): {
@@ -3810,18 +3822,27 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: undefined };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: undefined };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
     }
     return { ok: false, status: undefined };
   }
@@ -3838,16 +3859,72 @@ function readOwnHttpStatusState(record: unknown): {
   if (!prop.ok) {
     return { ok: false, present: true, raw: undefined, status: undefined };
   }
-  if (!prop.present) {
-    return { ok: true, present: false, raw: undefined, status: undefined };
+  if (prop.present) {
+    const parsed = parseEnvelopeHttpStatus(prop.value);
+    return {
+      ok: parsed.ok,
+      present: true,
+      raw: prop.value,
+      status: parsed.status,
+    };
   }
-  const parsed = parseEnvelopeHttpStatus(prop.value);
-  return {
-    ok: parsed.ok,
-    present: true,
-    raw: prop.value,
-    status: parsed.status,
-  };
+  if (
+    record !== null &&
+    (typeof record === 'object' || typeof record === 'function')
+  ) {
+    try {
+      let proto: object | null = Object.getPrototypeOf(record);
+      let depth = 0;
+      while (
+        depth < 8 &&
+        proto !== null &&
+        proto !== Object.prototype &&
+        proto !== Error.prototype &&
+        proto !== Array.prototype &&
+        proto !== Function.prototype
+      ) {
+        if (Object.hasOwn(proto, 'status')) {
+          const desc = Object.getOwnPropertyDescriptor(proto, 'status');
+          if (!desc) {
+            return {
+              ok: false,
+              present: true,
+              raw: undefined,
+              status: undefined,
+            };
+          }
+          const rawVal =
+            'value' in desc
+              ? desc.value
+              : typeof desc.get === 'function'
+                ? desc.get.call(record)
+                : undefined;
+          const parsed = parseEnvelopeHttpStatus(rawVal);
+          return {
+            ok: parsed.ok,
+            present: true,
+            raw: rawVal,
+            status: parsed.status,
+          };
+        }
+        proto = Object.getPrototypeOf(proto);
+        depth += 1;
+      }
+      if (
+        depth >= 8 &&
+        proto !== null &&
+        proto !== Object.prototype &&
+        proto !== Error.prototype &&
+        proto !== Array.prototype &&
+        proto !== Function.prototype
+      ) {
+        return { ok: false, present: true, raw: undefined, status: undefined };
+      }
+    } catch {
+      return { ok: false, present: true, raw: undefined, status: undefined };
+    }
+  }
+  return { ok: true, present: false, raw: undefined, status: undefined };
 }
 
 export function isMissingHighlightReviewSchemaError(
@@ -3856,14 +3933,21 @@ export function isMissingHighlightReviewSchemaError(
 ): boolean {
   if (isRateDataUnavailableError(error)) return false;
   if (!isPlainRecord(error)) return false;
+  try {
+    if (Object.prototype.hasOwnProperty.call(error, '__proto__')) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
   const errStatusState = readOwnHttpStatusState(error);
   const resStatusState = parseEnvelopeHttpStatus(responseStatus);
   if (!errStatusState.ok || !resStatusState.ok) {
     return false;
   }
   if (
-    (errStatusState.status !== undefined && errStatusState.status >= 500) ||
-    (resStatusState.status !== undefined && resStatusState.status >= 500)
+    isNonActionableErrorHttpStatus(errStatusState.status) ||
+    isNonActionableErrorHttpStatus(resStatusState.status)
   ) {
     return false;
   }
@@ -3944,25 +4028,40 @@ export function normalizeHighlightPagedDbResponse(
     }
     const errCodeProp = safeReadOwnEnvelopeProp(rawError, 'code');
     const rawCode = errCodeProp.ok ? errCodeProp.value : undefined;
+    const normalizedRawCode =
+      typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
     const errStatusState = readOwnHttpStatusState(rawError);
-    const effective5xx =
-      responseStatus !== undefined && responseStatus >= 500
-        ? responseStatus
-        : errStatusState.status !== undefined && errStatusState.status >= 500
-          ? errStatusState.status
-          : undefined;
-    // Never forward PGRST103 on HTTP 5xx, status 0, or invalid HTTP status,
+    const nonActionableStatus = isNonActionableErrorHttpStatus(responseStatus)
+      ? responseStatus
+      : isNonActionableErrorHttpStatus(errStatusState.status)
+        ? errStatusState.status
+        : undefined;
+    const nonPgrst103Status =
+      normalizedRawCode === 'PGRST103'
+        ? !isAllowedPgrst103HttpStatus(responseStatus)
+          ? responseStatus
+          : !isAllowedPgrst103HttpStatus(errStatusState.status)
+            ? errStatusState.status
+            : undefined
+        : undefined;
+    // Never forward PGRST103 on non-416/400 statuses (1xx, 2xx, 3xx, 401, 403,
+    // 404, 429, 5xx), status 0, invalid HTTP status, or RateDataUnavailableError,
     // which would otherwise short-circuit fetchAllRows pagination on from > 0
     // as a clean end-of-range.
     const safeCode = !errStatusState.ok
       ? errStatusState.raw === 0
         ? 'HTTP_0'
         : 'INVALID_HTTP_STATUS'
-      : effective5xx !== undefined
-        ? `HTTP_${Math.trunc(effective5xx)}`
-        : typeof rawCode === 'string'
-          ? rawCode
-          : undefined;
+      : nonActionableStatus !== undefined
+        ? `HTTP_${Math.trunc(nonActionableStatus)}`
+        : nonPgrst103Status !== undefined
+          ? `HTTP_${Math.trunc(nonPgrst103Status)}`
+          : isRateDataUnavailableError(rawError) &&
+              normalizedRawCode === 'PGRST103'
+            ? 'RATE_DATA_UNAVAILABLE'
+            : typeof rawCode === 'string'
+              ? rawCode
+              : undefined;
     return {
       data: null,
       error: {
@@ -3975,27 +4074,7 @@ export function normalizeHighlightPagedDbResponse(
       count: null,
     };
   }
-  if (responseStatus !== undefined && responseStatus >= 500) {
-    return {
-      data: null,
-      error: {
-        message: `mcp highlight reviews query failed with HTTP ${responseStatus}`,
-        code: `HTTP_${Math.trunc(responseStatus)}`,
-      },
-      count: null,
-    };
-  }
-  if (responseStatus === 204) {
-    return {
-      data: null,
-      error: {
-        message: 'mcp highlight reviews query failed with HTTP 204',
-        code: 'HTTP_204',
-      },
-      count: null,
-    };
-  }
-  if (responseStatus !== undefined && responseStatus >= 400) {
+  if (isErrorlessEnvelopeHttpFailureStatus(responseStatus)) {
     return {
       data: null,
       error: {
@@ -4286,17 +4365,7 @@ export async function queryMasterProductReviewHighlights(
           }
         );
       }
-    } else if (masterStatus !== undefined && masterStatus >= 500) {
-      throw new RateDataUnavailableError(
-        'mcp highlight reviews master item lookup',
-        { message: `HTTP ${masterStatus}` }
-      );
-    } else if (masterStatus === 204) {
-      throw new RateDataUnavailableError(
-        'mcp highlight reviews master item lookup',
-        { message: 'HTTP 204' }
-      );
-    } else if (masterStatus !== undefined && masterStatus >= 400) {
+    } else if (isErrorlessEnvelopeHttpFailureStatus(masterStatus)) {
       throw new RateDataUnavailableError(
         'mcp highlight reviews master item lookup',
         { message: `HTTP ${masterStatus}` }
