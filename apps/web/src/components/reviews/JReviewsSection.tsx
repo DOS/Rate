@@ -23,6 +23,7 @@ import { Select } from '@/components/ui/select';
 import { trimOuterChars } from '@/lib/string-trim';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { contentLang } from '@/lib/content-lang';
+import { isPlainRecord, readSafeOwnProp } from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
 import {
@@ -602,6 +603,14 @@ const JREVIEWS_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
 export { cancelUnreadResponseBody };
 
+export interface ReviewFetchResponseLike {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly headers?: { get?: (name: string) => string | null } | null;
+  readonly body?: { cancel?: () => unknown } | null;
+  json: () => Promise<unknown>;
+}
+
 export interface ReviewVoteSuccessPayload {
   readonly ok: true;
   readonly upvotes: number;
@@ -610,30 +619,174 @@ export interface ReviewVoteSuccessPayload {
   readonly helpfulnessWeight: number;
 }
 
-export function isValidReviewVoteSuccessPayload(
-  payload: unknown
-): payload is ReviewVoteSuccessPayload {
+export type ReviewListFetchResult =
+  | {
+      readonly kind: 'ok';
+      readonly reviews: ReviewItem[];
+      readonly nextCursor: string | null;
+      readonly totalCount: number | null;
+    }
+  | { readonly kind: 'rate_limit' }
+  | { readonly kind: 'aborted' }
+  | { readonly kind: 'error' };
+
+export type ReviewMutationKind = 'create' | 'edit' | 'delete';
+
+export type ReviewMutationFetchResult =
+  | { readonly kind: 'ok'; readonly review: ReviewItem | null }
+  | { readonly kind: 'auth' }
+  | { readonly kind: 'aborted' }
+  | { readonly kind: 'error'; readonly code: string | null };
+
+export type ReviewVoteNoticeKey =
+  'voteNotEligibleNotice' | 'voteRateLimitNotice' | 'voteFailedNotice';
+
+export type ReviewVoteFetchResult =
+  | { readonly kind: 'ok'; readonly payload: ReviewVoteSuccessPayload }
+  | { readonly kind: 'auth' }
+  | { readonly kind: 'aborted' }
+  | { readonly kind: 'error'; readonly noticeKey: ReviewVoteNoticeKey };
+
+const MAX_JSON_CONTENT_TYPE_LENGTH = 512;
+const JSON_SUFFIX_MIME_RE =
+  /^[a-z0-9][a-z0-9!#$&^_.-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
+const ABORTED_JSON_READ = Symbol('aborted_json_read');
+
+function noop(): void {}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+/**
+ * Returns true when `res` declares a JSON `content-type` (`application/json`
+ * or a valid `<type>/<subtype>+json` media type, case-insensitive, ignoring
+ * parameters). Fails closed on missing or throwing `headers`.
+ */
+export function isJsonResponseContentType(
+  res: Pick<ReviewFetchResponseLike, 'headers'> | null | undefined
+): boolean {
+  let raw: string | null | undefined;
+  try {
+    raw = res?.headers?.get?.('content-type');
+  } catch {
+    return false;
+  }
+  if (typeof raw !== 'string' || raw.length > MAX_JSON_CONTENT_TYPE_LENGTH) {
+    return false;
+  }
+  const mime = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return mime === 'application/json' || JSON_SUFFIX_MIME_RE.test(mime);
+}
+
+async function readJsonPayloadOrCancel(
+  res: ReviewFetchResponseLike,
+  signal?: AbortSignal
+): Promise<unknown | typeof ABORTED_JSON_READ | null> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return ABORTED_JSON_READ;
+  }
+  if (typeof res?.json !== 'function') {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          cancelUnreadResponseBody(res);
+          resolve(ABORTED_JSON_READ);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+
+  try {
+    const jsonPromise = Promise.resolve().then(() => res.json());
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+      return await Promise.race([jsonPromise, abortPromise]);
+    }
+    return await jsonPromise;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+function isValidReviewEnvelopeRecord(raw: unknown): raw is ReviewItem {
+  if (!isPlainRecord(raw)) return false;
+  const id = readSafeOwnProp(raw, 'id');
   if (
-    !payload ||
-    typeof payload !== 'object' ||
-    Array.isArray(payload) ||
-    (payload as { ok?: unknown }).ok !== true
+    typeof id !== 'string' ||
+    id.trim().length === 0 ||
+    !isSafeRecordKey(id)
   ) {
     return false;
   }
-  const rec = payload as Record<string, unknown>;
+  const ratingStar = readSafeOwnProp(raw, 'rating_star');
+  if (
+    ratingStar !== undefined &&
+    (typeof ratingStar !== 'number' ||
+      !Number.isFinite(ratingStar) ||
+      ratingStar < 0 ||
+      ratingStar > 5)
+  ) {
+    return false;
+  }
+  const weight = readSafeOwnProp(raw, 'helpfulness_weight');
+  if (
+    weight !== undefined &&
+    (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0)
+  ) {
+    return false;
+  }
+  const comment = readSafeOwnProp(raw, 'comment');
+  if (comment !== undefined && typeof comment !== 'string') {
+    return false;
+  }
+  const authorName = readSafeOwnProp(raw, 'author_name');
+  if (authorName !== undefined && typeof authorName !== 'string') {
+    return false;
+  }
+  return true;
+}
+
+export function isValidReviewVoteSuccessPayload(
+  payload: unknown
+): payload is ReviewVoteSuccessPayload {
+  if (!isPlainRecord(payload) || readSafeOwnProp(payload, 'ok') !== true) {
+    return false;
+  }
+  const helpfulnessWeight = readSafeOwnProp(payload, 'helpfulnessWeight');
+  const upvotes = readSafeOwnProp(payload, 'upvotes');
+  const downvotes = readSafeOwnProp(payload, 'downvotes');
+  const reports = readSafeOwnProp(payload, 'reports');
   return (
-    typeof rec.helpfulnessWeight === 'number' &&
-    Number.isFinite(rec.helpfulnessWeight) &&
-    typeof rec.upvotes === 'number' &&
-    Number.isFinite(rec.upvotes) &&
-    rec.upvotes >= 0 &&
-    typeof rec.downvotes === 'number' &&
-    Number.isFinite(rec.downvotes) &&
-    rec.downvotes >= 0 &&
-    typeof rec.reports === 'number' &&
-    Number.isFinite(rec.reports) &&
-    rec.reports >= 0
+    typeof helpfulnessWeight === 'number' &&
+    Number.isFinite(helpfulnessWeight) &&
+    typeof upvotes === 'number' &&
+    Number.isFinite(upvotes) &&
+    upvotes >= 0 &&
+    typeof downvotes === 'number' &&
+    Number.isFinite(downvotes) &&
+    downvotes >= 0 &&
+    typeof reports === 'number' &&
+    Number.isFinite(reports) &&
+    reports >= 0
   );
 }
 
@@ -761,14 +914,399 @@ export function scrubVoteFromPersistedMap(
   return deleteOwnRecordKey(currentPersisted, reviewId);
 }
 
-export async function readJsonOrCancelBody<T = unknown>(
-  res: Response
+export interface ReviewStorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+}
+
+export function persistReconciledReviewVote(
+  storage: ReviewStorageLike | null | undefined,
+  reviewId: string,
+  restoredChoice: VoteChoice | null
+): void {
+  if (!storage || !isSafeRecordKey(reviewId)) return;
+  try {
+    const reconciled = scrubVoteFromPersistedMap(
+      storage.getItem(STORAGE_KEY),
+      reviewId,
+      restoredChoice
+    );
+    storage.setItem(STORAGE_KEY, JSON.stringify(reconciled));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function reconcileStoredLocalReviewsCache(
+  storage: ReviewStorageLike | null | undefined,
+  cacheKey: string,
+  action:
+    | { readonly kind: 'upsert'; readonly review: ReviewItem }
+    | { readonly kind: 'edit'; readonly review: ReviewItem }
+    | { readonly kind: 'delete'; readonly reviewId: string }
+): void {
+  if (!storage || !cacheKey) return;
+  try {
+    const existingLocal = parseStoredLocalReviews(storage.getItem(cacheKey));
+    let nextLocal: ReviewItem[];
+    if (action.kind === 'upsert') {
+      nextLocal = [
+        action.review,
+        ...existingLocal.filter((item) => item.id !== action.review.id),
+      ].slice(0, 20);
+    } else if (action.kind === 'edit') {
+      nextLocal = existingLocal.map((item) =>
+        item.id === action.review.id
+          ? mergeEditedReview(item, action.review)
+          : item
+      );
+    } else {
+      nextLocal = existingLocal.filter((item) => item.id !== action.reviewId);
+    }
+    storage.setItem(cacheKey, JSON.stringify(nextLocal));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function getBrowserLocalStorage(): ReviewStorageLike | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function settleReviewVoteResponse({
+  res,
+  reviewId,
+  nextAction,
+  optimisticChoice,
+  accountPrevVote,
+  storage,
+  isMounted,
+  guestSimulatedIds,
+  onSuccess,
+  onAuth,
+  onRollback,
+}: {
+  readonly res: ReviewFetchResponseLike;
+  readonly reviewId: string;
+  readonly nextAction: VoteChoice | 'clear';
+  readonly optimisticChoice: VoteChoice | null;
+  readonly accountPrevVote: VoteChoice | null;
+  readonly storage: ReviewStorageLike | null | undefined;
+  readonly isMounted: () => boolean;
+  readonly guestSimulatedIds: Set<string>;
+  readonly onSuccess: (payload: ReviewVoteSuccessPayload) => void;
+  readonly onAuth: () => void;
+  readonly onRollback: (noticeKey: ReviewVoteNoticeKey) => void;
+}): Promise<ReviewVoteFetchResult> {
+  const parsed = await parseReviewVoteFetchResponse(res);
+  if (parsed.kind === 'ok') {
+    guestSimulatedIds.delete(reviewId);
+    persistReconciledReviewVote(storage, reviewId, optimisticChoice);
+    if (isMounted()) {
+      onSuccess(parsed.payload);
+    }
+  } else if (parsed.kind === 'auth') {
+    if (nextAction === 'clear') {
+      guestSimulatedIds.delete(reviewId);
+    } else {
+      guestSimulatedIds.add(reviewId);
+    }
+    persistReconciledReviewVote(storage, reviewId, null);
+    if (isMounted()) {
+      onAuth();
+    }
+  } else if (parsed.kind === 'error') {
+    guestSimulatedIds.delete(reviewId);
+    persistReconciledReviewVote(storage, reviewId, accountPrevVote);
+    if (isMounted()) {
+      onRollback(parsed.noticeKey);
+    }
+  }
+  return parsed;
+}
+
+export async function settleReviewMutationResponse({
+  res,
+  mode,
+  reviewId,
+  cacheKey,
+  storage,
+  isMounted,
+  onAuth,
+  onError,
+  onSuccess,
+}: {
+  readonly res: ReviewFetchResponseLike;
+  readonly mode: ReviewMutationKind;
+  readonly reviewId?: string;
+  readonly cacheKey: string;
+  readonly storage: ReviewStorageLike | null | undefined;
+  readonly isMounted: () => boolean;
+  readonly onAuth: () => void;
+  readonly onError: (code: string | null) => void;
+  readonly onSuccess: (review: ReviewItem | null) => void;
+}): Promise<ReviewMutationFetchResult> {
+  const parsed = await parseReviewMutationFetchResponse(res, { mode });
+  if (parsed.kind === 'auth') {
+    if (isMounted()) {
+      onAuth();
+    }
+    return parsed;
+  }
+  if (parsed.kind !== 'ok') {
+    if (isMounted()) {
+      onError(parsed.kind === 'error' ? parsed.code : null);
+    }
+    return parsed;
+  }
+  if (mode === 'create' && parsed.review) {
+    reconcileStoredLocalReviewsCache(storage, cacheKey, {
+      kind: 'upsert',
+      review: parsed.review,
+    });
+  } else if (mode === 'edit' && parsed.review) {
+    reconcileStoredLocalReviewsCache(storage, cacheKey, {
+      kind: 'edit',
+      review: parsed.review,
+    });
+  } else if (mode === 'delete' && reviewId) {
+    reconcileStoredLocalReviewsCache(storage, cacheKey, {
+      kind: 'delete',
+      reviewId,
+    });
+  }
+  if (isMounted()) {
+    onSuccess(parsed.review);
+  }
+  return parsed;
+}
+
+export async function readJsonOrCancelBody<T = Record<string, unknown>>(
+  res: ReviewFetchResponseLike,
+  signal?: AbortSignal
 ): Promise<T | null> {
-  if (!res.ok) {
+  if (
+    signal?.aborted ||
+    !res ||
+    !res.ok ||
+    res.status === 204 ||
+    res.status === 205 ||
+    !isJsonResponseContentType(res)
+  ) {
     cancelUnreadResponseBody(res);
     return null;
   }
-  return (await res.json().catch(() => null)) as T | null;
+  const payload = await readJsonPayloadOrCancel(res, signal);
+  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+    return null;
+  }
+  if (!isPlainRecord(payload)) {
+    return null;
+  }
+  return payload as T;
+}
+
+/**
+ * Strictly validates a `GET /api/v1/rate/reviews` page response for star-slice
+ * filtering and pagination. Rejects 204/205, non-JSON, non-plain envelopes,
+ * `ok !== true`, non-array `data`, and invalid/sparse review entries while
+ * cancelling unread bodies.
+ */
+export async function parseReviewListFetchResponse(
+  res: ReviewFetchResponseLike,
+  signal?: AbortSignal
+): Promise<ReviewListFetchResult> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'aborted' };
+  }
+  if (res.status === 429) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'rate_limit' };
+  }
+  if (
+    !res.ok ||
+    res.status === 204 ||
+    res.status === 205 ||
+    !isJsonResponseContentType(res)
+  ) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error' };
+  }
+  const payload = await readJsonPayloadOrCancel(res, signal);
+  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+    return { kind: 'aborted' };
+  }
+  if (!isPlainRecord(payload) || readSafeOwnProp(payload, 'ok') !== true) {
+    return { kind: 'error' };
+  }
+  const rawData = readSafeOwnProp(payload, 'data');
+  if (!Array.isArray(rawData)) {
+    return { kind: 'error' };
+  }
+  const reviews: ReviewItem[] = [];
+  for (let i = 0; i < rawData.length; i += 1) {
+    if (!Object.hasOwn(rawData, i)) {
+      return { kind: 'error' };
+    }
+    const item = rawData[i];
+    if (!isValidReviewEnvelopeRecord(item)) {
+      return { kind: 'error' };
+    }
+    reviews.push(item);
+  }
+  const rawNextCursor = readSafeOwnProp(payload, 'nextCursor');
+  const nextCursor =
+    typeof rawNextCursor === 'string' && rawNextCursor ? rawNextCursor : null;
+  const rawTotalCount = readSafeOwnProp(payload, 'totalCount');
+  const totalCount =
+    typeof rawTotalCount === 'number' &&
+    Number.isFinite(rawTotalCount) &&
+    rawTotalCount >= 0
+      ? rawTotalCount
+      : null;
+  return {
+    kind: 'ok',
+    reviews,
+    nextCursor,
+    totalCount,
+  };
+}
+
+/**
+ * Strictly validates `POST /api/v1/rate/reviews`, `PATCH /api/v1/rate/reviews/[id]`,
+ * and `DELETE /api/v1/rate/reviews/[id]` responses. Handles 401 by cancelling
+ * unread bodies, parses error `code` only from JSON plain records on `!res.ok`,
+ * maps HTTP 429 to `RATE_LIMIT_EXCEEDED`, and fails closed on 204/205, non-JSON,
+ * `ok !== true`, or missing/invalid `review` on create/edit.
+ */
+export async function parseReviewMutationFetchResponse(
+  res: ReviewFetchResponseLike,
+  options: {
+    readonly mode: ReviewMutationKind;
+    readonly signal?: AbortSignal;
+  }
+): Promise<ReviewMutationFetchResult> {
+  const signal = options.signal;
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'aborted' };
+  }
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth' };
+  }
+  if (res.status === 204 || res.status === 205) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', code: null };
+  }
+  if (!res.ok) {
+    const fallbackCode = res.status === 429 ? 'RATE_LIMIT_EXCEEDED' : null;
+    if (!isJsonResponseContentType(res)) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'error', code: fallbackCode };
+    }
+    const payload = await readJsonPayloadOrCancel(res, signal);
+    if (payload === ABORTED_JSON_READ || signal?.aborted) {
+      return { kind: 'aborted' };
+    }
+    if (!isPlainRecord(payload)) {
+      return { kind: 'error', code: fallbackCode };
+    }
+    const rawCode = readSafeOwnProp(payload, 'code');
+    const code =
+      typeof rawCode === 'string' && rawCode.trim() ? rawCode.trim() : null;
+    return { kind: 'error', code: code ?? fallbackCode };
+  }
+  if (!isJsonResponseContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', code: null };
+  }
+  const payload = await readJsonPayloadOrCancel(res, signal);
+  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+    return { kind: 'aborted' };
+  }
+  if (!isPlainRecord(payload)) {
+    return { kind: 'error', code: null };
+  }
+  const rawCode = readSafeOwnProp(payload, 'code');
+  const code =
+    typeof rawCode === 'string' && rawCode.trim() ? rawCode.trim() : null;
+  if (readSafeOwnProp(payload, 'ok') !== true) {
+    return { kind: 'error', code };
+  }
+  if (options.mode === 'delete') {
+    return { kind: 'ok', review: null };
+  }
+  const rawReview = readSafeOwnProp(payload, 'review');
+  if (!isValidReviewEnvelopeRecord(rawReview)) {
+    return { kind: 'error', code };
+  }
+  return { kind: 'ok', review: rawReview };
+}
+
+/**
+ * Strictly validates `POST /api/reviews/[id]/vote` responses. Rejects 204/205
+ * and non-JSON on `res.ok`, cancels unread bodies on 401 or non-JSON errors,
+ * and maps `VOTER_NOT_ELIGIBLE` / HTTP 429 cleanly without throwing.
+ */
+export async function parseReviewVoteFetchResponse(
+  res: ReviewFetchResponseLike,
+  signal?: AbortSignal
+): Promise<ReviewVoteFetchResult> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'aborted' };
+  }
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth' };
+  }
+  if (res.status === 204 || res.status === 205) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', noticeKey: 'voteFailedNotice' };
+  }
+  if (res.ok) {
+    if (!isJsonResponseContentType(res)) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'error', noticeKey: 'voteFailedNotice' };
+    }
+    const payload = await readJsonPayloadOrCancel(res, signal);
+    if (payload === ABORTED_JSON_READ || signal?.aborted) {
+      return { kind: 'aborted' };
+    }
+    if (!isValidReviewVoteSuccessPayload(payload)) {
+      return { kind: 'error', noticeKey: 'voteFailedNotice' };
+    }
+    return { kind: 'ok', payload };
+  }
+  if (!isJsonResponseContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return {
+      kind: 'error',
+      noticeKey:
+        res.status === 429 ? 'voteRateLimitNotice' : 'voteFailedNotice',
+    };
+  }
+  const payload = await readJsonPayloadOrCancel(res, signal);
+  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+    return { kind: 'aborted' };
+  }
+  const rawCode = isPlainRecord(payload)
+    ? readSafeOwnProp(payload, 'code')
+    : undefined;
+  const code = typeof rawCode === 'string' ? rawCode.trim() : '';
+  if (code === 'VOTER_NOT_ELIGIBLE') {
+    return { kind: 'error', noticeKey: 'voteNotEligibleNotice' };
+  }
+  if (code === 'RATE_LIMIT_EXCEEDED' || res.status === 429) {
+    return { kind: 'error', noticeKey: 'voteRateLimitNotice' };
+  }
+  return { kind: 'error', noticeKey: 'voteFailedNotice' };
 }
 
 export async function loadMyReviewHints({
@@ -821,34 +1359,33 @@ export async function loadMyReviewHints({
         return;
       }
       const [valuesPayload, myIdsPayload] = await Promise.all([
-        readJsonOrCancelBody<{
-          values?: Array<{ id?: unknown; score?: unknown; gaps?: unknown }>;
-        }>(valuesRes),
-        readJsonOrCancelBody<{ ok?: boolean; ids?: unknown[] }>(myIdsRes),
+        readJsonOrCancelBody<Record<string, unknown>>(valuesRes, signal),
+        readJsonOrCancelBody<Record<string, unknown>>(myIdsRes, signal),
       ]);
       if (signal.aborted) {
         return;
       }
-      for (const row of Array.isArray(valuesPayload?.values)
-        ? valuesPayload.values
-        : []) {
-        const value = parseMyReviewValue(row?.score, { gaps: row?.gaps });
-        if (isReviewId(row?.id) && value) {
-          nextValues[row.id.toLowerCase()] = value;
+      const rawValues = readSafeOwnProp(valuesPayload, 'values');
+      for (const row of Array.isArray(rawValues) ? rawValues : []) {
+        if (!isPlainRecord(row)) continue;
+        const rowId = readSafeOwnProp(row, 'id');
+        const value = parseMyReviewValue(readSafeOwnProp(row, 'score'), {
+          gaps: readSafeOwnProp(row, 'gaps'),
+        });
+        if (isReviewId(rowId) && value) {
+          nextValues[rowId.toLowerCase()] = value;
         }
       }
-      if (myIdsPayload?.ok && Array.isArray(myIdsPayload.ids)) {
+      const myIdsOk = readSafeOwnProp(myIdsPayload, 'ok');
+      const myIdsList = readSafeOwnProp(myIdsPayload, 'ids');
+      if (myIdsOk === true && Array.isArray(myIdsList)) {
         nextOwnedIds = new Set(
-          myIdsPayload.ids.filter(isReviewId).map((id) => id.toLowerCase())
+          myIdsList.filter(isReviewId).map((id) => id.toLowerCase())
         );
       }
     }
   } catch (err) {
-    if (
-      signal.aborted ||
-      (err instanceof DOMException && err.name === 'AbortError') ||
-      (err instanceof Error && err.name === 'AbortError')
-    ) {
+    if (signal.aborted || isAbortError(err)) {
       return;
     }
     // The hint is optional; the page works without it.
@@ -1184,8 +1721,12 @@ export default function JReviewsSection({
   >({});
   const [starFilterLoading, setStarFilterLoading] = useState(false);
   const [starFilterError, setStarFilterError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const starFetchControllerRef = useRef<AbortController | null>(null);
   const loadMoreControllerRef = useRef<AbortController | null>(null);
+  const submittingReviewRef = useRef(false);
+  const savingV1EditRef = useRef(false);
+  const inFlightDeleteIdsRef = useRef<Set<string>>(new Set());
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [userVotes, setUserVotes] = useState<Record<string, VoteChoice>>({});
@@ -1385,13 +1926,16 @@ export default function JReviewsSection({
     }
   }, [masterProductId, productSlug, productName]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       starFetchControllerRef.current?.abort();
+      starFetchControllerRef.current = null;
       loadMoreControllerRef.current?.abort();
-    },
-    []
-  );
+      loadMoreControllerRef.current = null;
+    };
+  }, []);
 
   const effectiveStarCounts = useMemo(() => {
     if (starCountsProp) {
@@ -1937,7 +2481,7 @@ export default function JReviewsSection({
   }
 
   async function fetchStarSlice(star: ReviewStarTier) {
-    if (!masterProductId && !productSlug) return;
+    if (!mountedRef.current || (!masterProductId && !productSlug)) return;
     starFetchControllerRef.current?.abort();
     const controller = new AbortController();
     starFetchControllerRef.current = controller;
@@ -1957,53 +2501,49 @@ export default function JReviewsSection({
         signal: controller.signal,
         redirect: 'error',
       });
-      if (controller.signal.aborted) {
+      if (!mountedRef.current || controller.signal.aborted) {
         cancelUnreadResponseBody(res);
         return;
       }
-      if (res.status === 429) {
-        cancelUnreadResponseBody(res);
+      const parsed = await parseReviewListFetchResponse(res, controller.signal);
+      if (
+        parsed.kind === 'aborted' ||
+        !mountedRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      if (parsed.kind === 'rate_limit') {
         setStarFilterError(t('loadMoreReviewsRateLimit'));
         return;
       }
-      if (!res.ok) {
-        cancelUnreadResponseBody(res);
+      if (parsed.kind !== 'ok') {
         setStarFilterError(t('starFilterLoadError'));
         return;
       }
-      const payload = (await res.json()) as {
-        ok?: boolean;
-        data?: ReviewItem[];
-        nextCursor?: string | null;
-        totalCount?: number;
-      };
-      if (controller.signal.aborted) return;
-      if (!payload?.ok || !Array.isArray(payload.data)) {
-        setStarFilterError(t('starFilterLoadError'));
-        return;
-      }
-      const nextCursorVal =
-        typeof payload.nextCursor === 'string' && payload.nextCursor
-          ? payload.nextCursor
-          : null;
       // Star slices request `hideFake=true`, while `payload.totalCount` is
       // counted pre-`hideFake`, so keep `totalCount: null` to avoid showing a
       // raw total that contradicts the rating-eligible histogram bar (#4708).
       setStarSlices((prev) => ({
         ...prev,
         [star]: {
-          reviews: payload.data ?? [],
-          nextCursor: nextCursorVal,
+          reviews: parsed.reviews,
+          nextCursor: parsed.nextCursor,
           totalCount: null,
           loaded: true,
         },
       }));
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      if (controller.signal.aborted) return;
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       setStarFilterError(t('starFilterLoadError'));
     } finally {
-      if (starFetchControllerRef.current === controller) {
+      if (mountedRef.current && starFetchControllerRef.current === controller) {
         setStarFilterLoading(false);
       }
     }
@@ -2045,6 +2585,7 @@ export default function JReviewsSection({
     reportReason?: ReviewReportReason
   ): Promise<void> {
     if (
+      !mountedRef.current ||
       !isSafeRecordKey(reviewId) ||
       inFlightVoteIdsRef.current.has(reviewId) ||
       getOwnRecordValue(pendingIds, reviewId)
@@ -2108,8 +2649,8 @@ export default function JReviewsSection({
     const reviewBefore =
       allReviews.find((r) => r.id === reviewId) ??
       activeSourceReviews.find((r) => r.id === reviewId);
-    const rollBack = (notice: string) => {
-      guestSimulatedVotesRef.current.delete(reviewId);
+    const rollBackMountedUi = (notice: string) => {
+      if (!mountedRef.current) return;
       if (reviewBefore) {
         updateReviewAcrossLists(reviewId, (current) =>
           rollbackOptimisticReviewVote(
@@ -2160,12 +2701,16 @@ export default function JReviewsSection({
           )
         ),
       });
-      if (res.ok) {
-        const payload: unknown = await res.json().catch(() => null);
-        if (!isValidReviewVoteSuccessPayload(payload)) {
-          rollBack(t('voteFailedNotice'));
-        } else {
-          guestSimulatedVotesRef.current.delete(reviewId);
+      await settleReviewVoteResponse({
+        res,
+        reviewId,
+        nextAction,
+        optimisticChoice,
+        accountPrevVote,
+        storage: getBrowserLocalStorage(),
+        isMounted: () => mountedRef.current,
+        guestSimulatedIds: guestSimulatedVotesRef.current,
+        onSuccess: (payload) => {
           setAuthNotice(null);
           updateReviewAcrossLists(reviewId, (r) => ({
             ...r,
@@ -2174,45 +2719,28 @@ export default function JReviewsSection({
             report_count: payload.reports,
             helpfulness_weight: payload.helpfulnessWeight,
           }));
-        }
-      } else if (res.status === 401) {
-        cancelUnreadResponseBody(res);
-        // Signed out: keep the vote as an in-memory browser simulation, but do
-        // not persist it into localStorage as an authenticated vote (#4176).
-        if (nextAction === 'clear') {
-          guestSimulatedVotesRef.current.delete(reviewId);
-        } else {
-          guestSimulatedVotesRef.current.add(reviewId);
-        }
-        try {
-          const scrubbed = scrubVoteFromPersistedMap(
-            window.localStorage.getItem(STORAGE_KEY),
-            reviewId,
-            null
-          );
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(scrubbed));
-        } catch {
-          // Ignore storage errors
-        }
-        setAuthNotice(t('authVoteNotice'));
-      } else {
-        const payload = (await res.json().catch(() => null)) as {
-          code?: string;
-        } | null;
-        rollBack(
-          payload?.code === 'VOTER_NOT_ELIGIBLE'
-            ? t('voteNotEligibleNotice')
-            : payload?.code === 'RATE_LIMIT_EXCEEDED' || res.status === 429
-              ? t('voteRateLimitNotice')
-              : t('voteFailedNotice')
-        );
-      }
+        },
+        onAuth: () => {
+          setAuthNotice(t('authVoteNotice'));
+        },
+        onRollback: (noticeKey) => {
+          rollBackMountedUi(t(noticeKey));
+        },
+      });
     } catch (err) {
+      guestSimulatedVotesRef.current.delete(reviewId);
+      persistReconciledReviewVote(
+        getBrowserLocalStorage(),
+        reviewId,
+        accountPrevVote
+      );
       console.error('Failed to sync review vote:', err);
-      rollBack(t('voteFailedNotice'));
+      rollBackMountedUi(t('voteFailedNotice'));
     } finally {
       inFlightVoteIdsRef.current.delete(reviewId);
-      setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
+      if (mountedRef.current) {
+        setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
+      }
     }
   }
 
@@ -2220,7 +2748,12 @@ export default function JReviewsSection({
     const cursorToFetch = activeNextCursor;
     const targetFilter = starFilter;
     const navEpoch = pageNavigationEpochRef.current;
-    if (!cursorToFetch || loadingMore || (!masterProductId && !productSlug)) {
+    if (
+      !mountedRef.current ||
+      !cursorToFetch ||
+      loadingMore ||
+      (!masterProductId && !productSlug)
+    ) {
       return;
     }
     loadMoreControllerRef.current?.abort();
@@ -2245,46 +2778,31 @@ export default function JReviewsSection({
         signal: controller.signal,
         redirect: 'error',
       });
-      if (controller.signal.aborted) {
+      if (!mountedRef.current || controller.signal.aborted) {
         cancelUnreadResponseBody(res);
         return;
       }
-      if (res.status === 429) {
-        cancelUnreadResponseBody(res);
+      const parsed = await parseReviewListFetchResponse(res, controller.signal);
+      if (
+        parsed.kind === 'aborted' ||
+        !mountedRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      if (parsed.kind === 'rate_limit') {
         setLoadMoreError(t('loadMoreReviewsRateLimit'));
         return;
       }
-      if (!res.ok) {
-        cancelUnreadResponseBody(res);
+      if (parsed.kind !== 'ok') {
         setLoadMoreError(t('loadMoreReviewsError'));
         return;
       }
-      const payload = (await res.json()) as {
-        ok?: boolean;
-        data?: ReviewItem[];
-        nextCursor?: string | null;
-        totalCount?: number;
-      };
-      if (controller.signal.aborted) return;
-      if (!payload?.ok || !Array.isArray(payload.data)) {
-        setLoadMoreError(t('loadMoreReviewsError'));
-        return;
-      }
-      const nextCursorVal =
-        typeof payload.nextCursor === 'string' && payload.nextCursor
-          ? payload.nextCursor
-          : null;
-      const nextTotalVal =
-        typeof payload.totalCount === 'number' &&
-        Number.isFinite(payload.totalCount) &&
-        payload.totalCount >= 0
-          ? payload.totalCount
-          : null;
       if (targetFilter === 'all') {
-        setAllReviews((prev) => mergeLoadedReviews(prev, payload.data ?? []));
-        setAllNextCursor(nextCursorVal);
-        if (nextTotalVal !== null) {
-          setAllKnownTotalCount(nextTotalVal);
+        setAllReviews((prev) => mergeLoadedReviews(prev, parsed.reviews));
+        setAllNextCursor(parsed.nextCursor);
+        if (parsed.totalCount !== null) {
+          setAllKnownTotalCount(parsed.totalCount);
         }
       } else {
         setStarSlices((prev) => {
@@ -2294,9 +2812,9 @@ export default function JReviewsSection({
             [targetFilter]: {
               reviews: mergeLoadedReviews(
                 existing?.reviews ?? [],
-                payload.data ?? []
+                parsed.reviews
               ),
-              nextCursor: nextCursorVal,
+              nextCursor: parsed.nextCursor,
               totalCount: null,
               loaded: true,
             },
@@ -2307,16 +2825,21 @@ export default function JReviewsSection({
         pageNavigationEpochRef.current === navEpoch &&
         typeof advanceToPage === 'number' &&
         advanceToPage > 1 &&
-        (payload.data?.length ?? 0) > 0
+        parsed.reviews.length > 0
       ) {
         setCurrentPage(advanceToPage);
       }
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      if (controller.signal.aborted) return;
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        isAbortError(err)
+      ) {
+        return;
+      }
       setLoadMoreError(t('loadMoreReviewsError'));
     } finally {
-      if (loadMoreControllerRef.current === controller) {
+      if (mountedRef.current && loadMoreControllerRef.current === controller) {
         setLoadingMore(false);
       }
     }
@@ -2324,6 +2847,7 @@ export default function JReviewsSection({
 
   async function handleSubmitCommunityReview(e: React.FormEvent) {
     e.preventDefault();
+    if (!mountedRef.current || submittingReviewRef.current) return;
     setSubmitError(null);
     setSubmitSuccess(null);
 
@@ -2338,15 +2862,18 @@ export default function JReviewsSection({
       return;
     }
 
+    submittingReviewRef.current = true;
     setSubmittingReview(true);
+    const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
     try {
       const avgStar = Math.round(
         Object.values(criteriaScores).reduce((a, b) => a + b, 0) /
           Object.values(criteriaScores).length
       );
+      const headers = await jsonWriteHeaders();
       const res = await fetch('/api/v1/rate/reviews', {
         method: 'POST',
-        headers: await jsonWriteHeaders(),
+        headers,
         redirect: 'error',
         body: JSON.stringify({
           masterProductId,
@@ -2357,24 +2884,36 @@ export default function JReviewsSection({
           criteriaRatings: criteriaScores,
         }),
       });
-
-      if (res.status === 401) {
-        cancelUnreadResponseBody(res);
-        setSubmitError(t('errLoginRequired'));
-        return;
-      }
-      const payload = await res.json();
-      if (!res.ok || !payload?.ok || !payload?.review) {
-        setSubmitError(t(submitErrorKey(payload?.code)));
-        return;
-      }
-
-      setComment('');
-      handleReviewStored(payload.review as ReviewItem);
+      await settleReviewMutationResponse({
+        res,
+        mode: 'create',
+        cacheKey,
+        storage: getBrowserLocalStorage(),
+        isMounted: () => mountedRef.current,
+        onAuth: () => {
+          setSubmitError(t('errLoginRequired'));
+        },
+        onError: (code) => {
+          setSubmitError(t(submitErrorKey(code)));
+        },
+        onSuccess: (review) => {
+          if (!review) {
+            setSubmitError(t(submitErrorKey(null)));
+            return;
+          }
+          setComment('');
+          handleReviewStored(review);
+        },
+      });
     } catch {
-      setSubmitError(t('errNetworkFailed'));
+      if (mountedRef.current) {
+        setSubmitError(t('errNetworkFailed'));
+      }
     } finally {
-      setSubmittingReview(false);
+      submittingReviewRef.current = false;
+      if (mountedRef.current) {
+        setSubmittingReview(false);
+      }
     }
   }
 
@@ -2484,13 +3023,16 @@ export default function JReviewsSection({
 
   async function handleLegacyV1EditSubmit(e: React.FormEvent, rev: ReviewItem) {
     e.preventDefault();
+    if (!mountedRef.current || savingV1EditRef.current) return;
     setEditV1Error(null);
     const cleanComment = editV1Comment.trim();
     if (cleanComment.length < 15) {
       setEditV1Error(t('errCommentTooShort'));
       return;
     }
+    savingV1EditRef.current = true;
     setSavingV1Edit(true);
+    const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
     try {
       const trimmedVariation = editV1Variation.trim();
       const preservedCriteria: Record<string, number> = {};
@@ -2509,9 +3051,10 @@ export default function JReviewsSection({
           }
         }
       }
+      const headers = await jsonWriteHeaders();
       const res = await fetch(`/api/v1/rate/reviews/${rev.id}`, {
         method: 'PATCH',
-        headers: await jsonWriteHeaders(),
+        headers,
         redirect: 'error',
         body: JSON.stringify({
           ...(masterProductId ? { masterProductId } : {}),
@@ -2527,81 +3070,104 @@ export default function JReviewsSection({
               : {}),
         }),
       });
-      if (res.status === 401) {
-        cancelUnreadResponseBody(res);
-        setEditV1Error(t('errLoginRequired'));
-        return;
-      }
-      const payload = await res.json().catch(() => null);
-      if (!res.ok || !payload?.ok || !payload?.review) {
-        setEditV1Error(t(submitErrorKey(payload?.code, 'errEditFailed')));
-        return;
-      }
-      handleReviewEdited(payload.review as ReviewItem);
+      await settleReviewMutationResponse({
+        res,
+        mode: 'edit',
+        cacheKey,
+        storage: getBrowserLocalStorage(),
+        isMounted: () => mountedRef.current,
+        onAuth: () => {
+          setEditV1Error(t('errLoginRequired'));
+        },
+        onError: (code) => {
+          setEditV1Error(t(submitErrorKey(code, 'errEditFailed')));
+        },
+        onSuccess: (review) => {
+          if (!review) {
+            setEditV1Error(t(submitErrorKey(null, 'errEditFailed')));
+            return;
+          }
+          handleReviewEdited(review);
+        },
+      });
     } catch {
-      setEditV1Error(t('errNetworkFailed'));
+      if (mountedRef.current) {
+        setEditV1Error(t('errNetworkFailed'));
+      }
     } finally {
-      setSavingV1Edit(false);
+      savingV1EditRef.current = false;
+      if (mountedRef.current) {
+        setSavingV1Edit(false);
+      }
     }
   }
 
   async function handleConfirmDelete(reviewId: string) {
-    if (getOwnRecordValue(deletingIds, reviewId)) return;
-    setDeletingIds((prev) =>
-      isSafeRecordKey(reviewId) ? { ...prev, [reviewId]: true } : prev
-    );
+    if (
+      !mountedRef.current ||
+      !isSafeRecordKey(reviewId) ||
+      inFlightDeleteIdsRef.current.has(reviewId) ||
+      getOwnRecordValue(deletingIds, reviewId)
+    ) {
+      return;
+    }
+    inFlightDeleteIdsRef.current.add(reviewId);
+    setDeletingIds((prev) => ({ ...prev, [reviewId]: true }));
     setMutationError(null);
+    const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
     try {
+      const headers = await jsonWriteHeaders();
       const res = await fetch(`/api/v1/rate/reviews/${reviewId}`, {
         method: 'DELETE',
-        headers: await jsonWriteHeaders(),
+        headers,
         redirect: 'error',
       });
-      if (res.status === 401) {
-        cancelUnreadResponseBody(res);
-        setMutationError(t('errLoginRequired'));
-        return;
-      }
-      const payload = await res.json().catch(() => null);
-      if (!res.ok || !payload?.ok) {
-        setMutationError(t(submitErrorKey(payload?.code, 'errDeleteFailed')));
-        return;
-      }
-      removeReviewAcrossLists(reviewId);
-      setAllKnownTotalCount((prev) =>
-        prev !== null ? Math.max(0, prev - 1) : null
-      );
-      const idLower = reviewId.toLowerCase();
-      setMyReviewIds((prev) => {
-        if (!prev.has(idLower)) return prev;
-        const next = new Set(prev);
-        next.delete(idLower);
-        return next;
+      await settleReviewMutationResponse({
+        res,
+        mode: 'delete',
+        reviewId,
+        cacheKey,
+        storage: getBrowserLocalStorage(),
+        isMounted: () => mountedRef.current,
+        onAuth: () => {
+          setMutationError(t('errLoginRequired'));
+        },
+        onError: (code) => {
+          setMutationError(t(submitErrorKey(code, 'errDeleteFailed')));
+        },
+        onSuccess: () => {
+          removeReviewAcrossLists(reviewId);
+          setAllKnownTotalCount((prev) =>
+            prev !== null ? Math.max(0, prev - 1) : null
+          );
+          const idLower = reviewId.toLowerCase();
+          setMyReviewIds((prev) => {
+            if (!prev.has(idLower)) return prev;
+            const next = new Set(prev);
+            next.delete(idLower);
+            return next;
+          });
+          setSessionOwnedReviewIds((prev) => {
+            if (!prev.has(idLower)) return prev;
+            const next = new Set(prev);
+            next.delete(idLower);
+            return next;
+          });
+          setMyValues((prev) => deleteOwnRecordKey(prev, idLower));
+          setConfirmDeleteReviewId(null);
+          if (editingReviewId === reviewId) setEditingReviewId(null);
+          setSubmitSuccess(t('deleteSuccessNotice'));
+        },
       });
-      setSessionOwnedReviewIds((prev) => {
-        if (!prev.has(idLower)) return prev;
-        const next = new Set(prev);
-        next.delete(idLower);
-        return next;
-      });
-      setMyValues((prev) => deleteOwnRecordKey(prev, idLower));
-      try {
-        const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
-        const existingLocal = parseStoredLocalReviews(
-          window.localStorage.getItem(cacheKey)
-        );
-        const nextLocal = existingLocal.filter((item) => item.id !== reviewId);
-        window.localStorage.setItem(cacheKey, JSON.stringify(nextLocal));
-      } catch {
-        // Ignore storage errors
-      }
-      setConfirmDeleteReviewId(null);
-      if (editingReviewId === reviewId) setEditingReviewId(null);
-      setSubmitSuccess(t('deleteSuccessNotice'));
     } catch {
-      setMutationError(t('errNetworkFailed'));
+      if (mountedRef.current) {
+        setMutationError(t('errNetworkFailed'));
+      }
     } finally {
-      setDeletingIds((prev) => deleteOwnRecordKey(prev, reviewId));
+      inFlightDeleteIdsRef.current.delete(reviewId);
+      if (mountedRef.current) {
+        setDeletingIds((prev) => deleteOwnRecordKey(prev, reviewId));
+      }
     }
   }
 

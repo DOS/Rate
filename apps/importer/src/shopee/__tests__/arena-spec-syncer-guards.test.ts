@@ -927,17 +927,18 @@ test('syncArenaSpecsToItem guards prototype pollution, throwing getters, toJSON 
       );
       assert.equal(mismatchRes.status, 'model_mismatch');
 
-      // Non-plain item row or unsafe item.id results in item_missing.
+      // Non-plain item row fails closed instead of silently reporting item_missing.
       const badItemClient = new MockClassSupabaseClient(() => ({
         data: new Date(),
         error: null,
       }));
-      const badItemRes = await syncArenaSpecsToItem(
-        badItemClient as unknown as RateSupabaseClient,
-        spec,
-        { key: 'xiaomi:18-pro-max' }
+      await assert.rejects(
+        () =>
+          syncArenaSpecsToItem(badItemClient as unknown as RateSupabaseClient, spec, {
+            key: 'xiaomi:18-pro-max',
+          }),
+        /Failed to look up Item xiaomi:18-pro-max: PostgREST returned a malformed response envelope/
       );
-      assert.equal(badItemRes.status, 'item_missing');
 
       // Class-based Supabase client with null-prototype item/variant rows, sparse variant holes,
       // throwing getters, and > 50_000 sparse variants without truncation.

@@ -33,6 +33,7 @@ import {
   reviewsRateLimitKey,
 } from '@/server/rate/reviews-read-limits';
 import { createLogger, serializeError } from '@/lib/logger';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   REVIEW_FORM_VERSION,
   isReviewFormV2Enabled,
@@ -83,6 +84,40 @@ const MAX_BODY_DEPTH = 8;
 const MAX_BODY_KEYS = 200;
 const MAX_BODY_ARRAY_ITEMS = 500;
 const MAX_QUERY_PARAMS = 64;
+
+type SafeOwnPropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function safeReadOwnProp(obj: object, key: string): SafeOwnPropRead {
+  if (UNSAFE_KEYS.has(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.hasOwn(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeIsAccessiblePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
@@ -267,6 +302,17 @@ function withPostHeaders(response: NextResponse): NextResponse {
     }
   }
   return response;
+}
+
+function reviewServiceUnavailableResponse(): NextResponse {
+  return NextResponse.json(
+    {
+      ok: false,
+      error: 'Dịch vụ đánh giá tạm thời không khả dụng, vui lòng thử lại sau.',
+      code: 'SERVICE_UNAVAILABLE',
+    },
+    { status: 503, headers: REVIEWS_POST_HEADERS }
+  );
 }
 
 export async function OPTIONS() {
@@ -483,10 +529,21 @@ export async function POST(request: NextRequest) {
     // Even when the global v2 flag is off, listing-less, place, and
     // organization items submit through v2 so they persist via `reviews.item_id`
     // instead of hitting v1's NO_LINKED_LISTING error (#2082).
-    if (
-      isReviewFormV2Enabled() ||
-      (await shouldRouteToListinglessV2(auth.rateClient, rawBody))
-    ) {
+    if (isReviewFormV2Enabled()) {
+      return withPostHeaders(
+        await submitReviewV2(auth.rateClient, auth.userId, rawBody)
+      );
+    }
+
+    const listinglessV2Decision = await shouldRouteToListinglessV2(
+      auth.rateClient,
+      rawBody
+    );
+    if (listinglessV2Decision === 'unavailable') {
+      log.error('listingless v2 review routing lookup unavailable');
+      return reviewServiceUnavailableResponse();
+    }
+    if (listinglessV2Decision === 'v2') {
       return withPostHeaders(
         await submitReviewV2(auth.rateClient, auth.userId, rawBody)
       );
@@ -679,26 +736,95 @@ export async function POST(request: NextRequest) {
   }
 }
 
+type ListinglessV2RouteDecision = 'v2' | 'v1' | 'unavailable';
+
+type MasterProductMaybeSingleEnvelopeResult =
+  | { readonly ok: true; readonly data: Record<string, unknown> | null }
+  | { readonly ok: false };
+
+function validateMasterProductMaybeSingleEnvelope(
+  raw: unknown
+): MasterProductMaybeSingleEnvelopeResult {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { ok: false };
+  }
+  const dataProp = safeReadOwnProp(raw, 'data');
+  const errorProp = safeReadOwnProp(raw, 'error');
+  const statusProp = safeReadOwnProp(raw, 'status');
+  if (!dataProp.ok || !errorProp.ok || !statusProp.ok) {
+    return { ok: false };
+  }
+  if (!dataProp.present || !errorProp.present) {
+    return { ok: false };
+  }
+
+  if (dataProp.value === null) {
+    if (errorProp.value !== null) {
+      return { ok: false };
+    }
+    if (statusProp.present && statusProp.value !== undefined) {
+      const status = statusProp.value;
+      if (
+        typeof status !== 'number' ||
+        !Number.isInteger(status) ||
+        Object.is(status, -0) ||
+        status === 204 ||
+        status < 200 ||
+        status >= 300
+      ) {
+        return { ok: false };
+      }
+    }
+    return { ok: true, data: null };
+  }
+
+  const recordEnvelope = validatePostgrestRecordEnvelope(raw);
+  if (!recordEnvelope.ok) {
+    return { ok: false };
+  }
+  return { ok: true, data: recordEnvelope.data };
+}
+
 async function shouldRouteToListinglessV2(
   rateClient: AuthenticatedRateRequest['rateClient'],
   rawBody: unknown
-): Promise<boolean> {
+): Promise<ListinglessV2RouteDecision> {
   if (!isPlainRecord(rawBody)) {
-    return false;
+    return 'v1';
   }
-  if (safeGetOwn(rawBody, 'formVersion') !== REVIEW_FORM_VERSION) return false;
+  if (safeGetOwn(rawBody, 'formVersion') !== REVIEW_FORM_VERSION) {
+    return 'v1';
+  }
   const masterId = sanitizeRelationUuid(safeGetOwn(rawBody, 'masterProductId'));
-  if (!masterId) return false;
+  if (!masterId) {
+    return 'v1';
+  }
 
   try {
-    const { published, category } =
+    const categoryResult =
       await getCachedPublishedMasterProductCategory(masterId);
-    if (!published) return false;
+    if (!safeIsAccessiblePlainRecord(categoryResult)) {
+      return 'unavailable';
+    }
+    const publishedProp = safeReadOwnProp(categoryResult, 'published');
+    const categoryProp = safeReadOwnProp(categoryResult, 'category');
     if (
+      !publishedProp.ok ||
+      !categoryProp.ok ||
+      typeof publishedProp.value !== 'boolean'
+    ) {
+      return 'unavailable';
+    }
+    if (!publishedProp.value) {
+      return 'v1';
+    }
+    const category = categoryProp.value;
+    if (
+      typeof category === 'string' &&
       category &&
       (isPlaceCategorySlug(category) || isOrganizationCategorySlug(category))
     ) {
-      return true;
+      return 'v2';
     }
 
     const masterRes = await rateClient
@@ -706,15 +832,28 @@ async function shouldRouteToListinglessV2(
       .select('entity_type, min_price, merchant_count')
       .eq('id', masterId)
       .maybeSingle();
-    const masterEnvelope = validatePostgrestRecordEnvelope(masterRes);
-    if (!masterEnvelope.ok) return false;
-    const masterRow = masterEnvelope.data;
-    const entityType = safeGetOwn(masterRow, 'entity_type');
-    if (entityType === 'organization' || entityType === 'place') {
-      return true;
+    const masterEnvelope = validateMasterProductMaybeSingleEnvelope(masterRes);
+    if (!masterEnvelope.ok) {
+      return 'unavailable';
     }
-    const minPrice = safeGetOwn(masterRow, 'min_price');
-    const merchantCount = safeGetOwn(masterRow, 'merchant_count');
+    const masterRow = masterEnvelope.data;
+    if (!masterRow) {
+      return 'v1';
+    }
+
+    const entityTypeProp = safeReadOwnProp(masterRow, 'entity_type');
+    const minPriceProp = safeReadOwnProp(masterRow, 'min_price');
+    const merchantCountProp = safeReadOwnProp(masterRow, 'merchant_count');
+    if (!entityTypeProp.ok || !minPriceProp.ok || !merchantCountProp.ok) {
+      return 'unavailable';
+    }
+
+    const entityType = entityTypeProp.value;
+    if (entityType === 'organization' || entityType === 'place') {
+      return 'v2';
+    }
+    const minPrice = minPriceProp.value;
+    const merchantCount = merchantCountProp.value;
     const hasNoPrice =
       minPrice == null ||
       typeof minPrice !== 'number' ||
@@ -731,14 +870,22 @@ async function shouldRouteToListinglessV2(
         .select('id', { count: 'exact', head: true })
         .eq('cluster_id', masterId);
       const productsEnvelope = validatePostgrestCountEnvelope(productsRes);
-      if (productsEnvelope.ok && productsEnvelope.count === 0) {
-        return true;
+      if (!productsEnvelope.ok) {
+        return 'unavailable';
+      }
+      if (productsEnvelope.count === 0) {
+        return 'v2';
       }
     }
-  } catch {
-    return false;
+    return 'v1';
+  } catch (err) {
+    log.error('shouldRouteToListinglessV2 lookup failed', {
+      masterId,
+      isRateDataUnavailable: isRateDataUnavailableError(err),
+      error: serializeError(err),
+    });
+    return 'unavailable';
   }
-  return false;
 }
 
 /**
@@ -764,8 +911,35 @@ async function submitReviewV2(
   }
   const body = parsed.data;
 
-  const { published, category: categorySlug } =
-    await getCachedPublishedMasterProductCategory(body.masterProductId);
+  let published: boolean;
+  let categorySlug: string | null;
+  try {
+    const categoryLookup = await getCachedPublishedMasterProductCategory(
+      body.masterProductId
+    );
+    if (!safeIsAccessiblePlainRecord(categoryLookup)) {
+      throw new Error('Malformed master product category lookup result');
+    }
+    const publishedProp = safeReadOwnProp(categoryLookup, 'published');
+    const categoryProp = safeReadOwnProp(categoryLookup, 'category');
+    if (
+      !publishedProp.ok ||
+      !categoryProp.ok ||
+      typeof publishedProp.value !== 'boolean'
+    ) {
+      throw new Error('Invalid master product category lookup fields');
+    }
+    published = publishedProp.value;
+    categorySlug =
+      typeof categoryProp.value === 'string' ? categoryProp.value : null;
+  } catch (err) {
+    log.error('submitReviewV2 category lookup unavailable', {
+      masterProductId: body.masterProductId,
+      isRateDataUnavailable: isRateDataUnavailableError(err),
+      error: serializeError(err),
+    });
+    return reviewServiceUnavailableResponse();
+  }
   if (!published) {
     return NextResponse.json(
       { ok: false, error: 'Product not found', code: 'NOT_FOUND' },

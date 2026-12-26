@@ -75,20 +75,27 @@ function makeMockResponse({
   ok,
   status,
   jsonData,
+  contentType = 'application/json',
   cancelRejects = false,
   hasBody = true,
 }: {
   ok: boolean;
   status: number;
   jsonData?: unknown;
+  contentType?: string | null;
   cancelRejects?: boolean;
   hasBody?: boolean;
 }) {
   let cancelCalls = 0;
   let jsonCalls = 0;
+  const headers = new Headers();
+  if (contentType !== null) {
+    headers.set('content-type', contentType);
+  }
   const response = {
     ok,
     status,
+    headers,
     body: hasBody
       ? {
           cancel() {
@@ -166,35 +173,43 @@ describe('reviews fetch hardening source guards', () => {
   test('unread non-OK responses cancel response body streams in both components', () => {
     assert.match(
       jreviewsSrc,
-      /if \(res\.status === 429\) \{\s*cancelUnreadResponseBody\(res\);\s*setStarFilterError/
+      /export async function readJsonOrCancelBody[\s\S]*?cancelUnreadResponseBody\(res\);/
     );
     assert.match(
       jreviewsSrc,
-      /if \(!res\.ok\) \{\s*cancelUnreadResponseBody\(res\);\s*setStarFilterError/
+      /export async function parseReviewListFetchResponse[\s\S]*?cancelUnreadResponseBody\(res\);/
     );
     assert.match(
       jreviewsSrc,
-      /else if \(res\.status === 401\) \{\s*cancelUnreadResponseBody\(res\);/
+      /export async function parseReviewMutationFetchResponse[\s\S]*?cancelUnreadResponseBody\(res\);/
     );
     assert.match(
       jreviewsSrc,
-      /if \(res\.status === 429\) \{\s*cancelUnreadResponseBody\(res\);\s*setLoadMoreError/
+      /export async function parseReviewVoteFetchResponse[\s\S]*?cancelUnreadResponseBody\(res\);/
     );
     assert.match(
       jreviewsSrc,
-      /if \(!res\.ok\) \{\s*cancelUnreadResponseBody\(res\);\s*setLoadMoreError/
+      /async function fetchStarSlice[\s\S]*?parseReviewListFetchResponse\(res,\s*controller\.signal\)/
     );
     assert.match(
       jreviewsSrc,
-      /if \(res\.status === 401\) \{\s*cancelUnreadResponseBody\(res\);\s*setSubmitError/
+      /async function handleLoadMoreReviews[\s\S]*?parseReviewListFetchResponse\(res,\s*controller\.signal\)/
     );
     assert.match(
       jreviewsSrc,
-      /if \(res\.status === 401\) \{\s*cancelUnreadResponseBody\(res\);\s*setEditV1Error/
+      /async function handleVote[\s\S]*?settleReviewVoteResponse\(\{/
     );
     assert.match(
       jreviewsSrc,
-      /if \(res\.status === 401\) \{\s*cancelUnreadResponseBody\(res\);\s*setMutationError/
+      /async function handleSubmitCommunityReview[\s\S]*?settleReviewMutationResponse\(\{[\s\S]*?mode:\s*'create',/
+    );
+    assert.match(
+      jreviewsSrc,
+      /async function handleLegacyV1EditSubmit[\s\S]*?settleReviewMutationResponse\(\{[\s\S]*?mode:\s*'edit',/
+    );
+    assert.match(
+      jreviewsSrc,
+      /async function handleConfirmDelete[\s\S]*?settleReviewMutationResponse\(\{[\s\S]*?mode:\s*'delete',/
     );
     assert.match(
       reviewFormV2Src,
