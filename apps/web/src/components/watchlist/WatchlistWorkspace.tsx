@@ -15,6 +15,12 @@ import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  readSafeOwnProp,
+} from '@/lib/client-guards';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import type { MasterProduct } from '@repo/shared-data';
 import {
@@ -450,22 +456,27 @@ export function resolveWatchlistUnsubscribeResponseStatus(
   httpStatus: number,
   body: unknown
 ): WatchlistUnsubscribeBannerStatus {
-  const rec =
-    body && typeof body === 'object' && !Array.isArray(body)
-      ? (body as Record<string, unknown>)
-      : null;
+  if (
+    typeof httpStatus !== 'number' ||
+    !Number.isFinite(httpStatus) ||
+    isWatchlistNoContentStatus(httpStatus)
+  ) {
+    return 'error';
+  }
+  const rec = isPlainRecord(body) ? body : null;
   if (
     httpStatus >= 200 &&
     httpStatus < 300 &&
-    rec?.ok === true &&
-    rec?.unsubscribed === true
+    readSafeOwnProp(rec, 'ok') === true &&
+    readSafeOwnProp(rec, 'unsubscribed') === true
   ) {
     return 'confirmed';
   }
+  const code = readSafeOwnProp(rec, 'code');
   if (
     httpStatus === 503 ||
-    rec?.code === 'UNSUBSCRIBE_BACKEND_UNCONFIGURED' ||
-    rec?.code === 'SECRET_UNCONFIGURED'
+    code === 'UNSUBSCRIBE_BACKEND_UNCONFIGURED' ||
+    code === 'SECRET_UNCONFIGURED'
   ) {
     return 'unconfigured';
   }
@@ -1970,6 +1981,182 @@ export function formatWatchlistPortfolioAverageRating(
 
 export { cancelUnreadResponseBody };
 
+const MAX_WATCHLIST_CONTENT_TYPE_LENGTH = 512;
+const WATCHLIST_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const ABORTED_WATCHLIST_JSON_READ = Symbol('aborted_watchlist_json_read');
+
+function noopWatchlist(): void {}
+
+export type WatchlistFetchResponseLike = {
+  readonly ok?: boolean;
+  readonly status?: number;
+  readonly headers?: { readonly get?: (name: string) => string | null } | null;
+  readonly body?: { readonly cancel?: () => unknown } | null;
+  readonly json?: () => Promise<unknown>;
+};
+
+export function isWatchlistNoContentStatus(status: unknown): boolean {
+  return status === 204 || status === 205;
+}
+
+export function isWatchlistJsonContentType(
+  res: Pick<WatchlistFetchResponseLike, 'headers'> | null | undefined
+): boolean {
+  let raw: string | null | undefined;
+  try {
+    const headers = res?.headers;
+    if (!headers || typeof headers.get !== 'function') return false;
+    raw = headers.get('content-type');
+  } catch {
+    return false;
+  }
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_WATCHLIST_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return WATCHLIST_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+export async function readWatchlistJsonRecord(
+  res: WatchlistFetchResponseLike | null | undefined,
+  signal?: AbortSignal
+): Promise<Record<string, unknown> | null> {
+  if (!res) return null;
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  let status: unknown;
+  try {
+    status = res.status;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (isWatchlistNoContentStatus(status)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (!isWatchlistJsonContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  let jsonFn: unknown;
+  try {
+    jsonFn = res.json;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (typeof jsonFn !== 'function') {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_WATCHLIST_JSON_READ> | null =
+    signal
+      ? new Promise<typeof ABORTED_WATCHLIST_JSON_READ>((resolve) => {
+          if (signal.aborted) {
+            resolve(ABORTED_WATCHLIST_JSON_READ);
+            return;
+          }
+          onAbort = () => {
+            cancelUnreadResponseBody(res);
+            resolve(ABORTED_WATCHLIST_JSON_READ);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        })
+      : null;
+
+  let parsed: unknown;
+  try {
+    const jsonPromise = Promise.resolve().then(() =>
+      (jsonFn as (this: unknown) => Promise<unknown>).call(res)
+    );
+    if (abortPromise) {
+      jsonPromise.then(noopWatchlist, noopWatchlist);
+      parsed = await Promise.race([jsonPromise, abortPromise]);
+    } else {
+      parsed = await jsonPromise;
+    }
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  if (parsed === ABORTED_WATCHLIST_JSON_READ || signal?.aborted) {
+    return null;
+  }
+  return isPlainRecord(parsed) ? parsed : null;
+}
+
+export interface WatchlistCloudSyncItemResult {
+  readonly slug: string;
+  readonly sizeRequired: boolean;
+  readonly unauthorized: boolean;
+  readonly saved: boolean;
+  readonly error: string | null;
+}
+
+export async function parseWatchlistCloudSyncResponse(
+  slug: string,
+  res: WatchlistFetchResponseLike,
+  sizeRequiredMessage: string
+): Promise<WatchlistCloudSyncItemResult> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return {
+      slug,
+      sizeRequired: false,
+      unauthorized: true,
+      saved: false,
+      error: null,
+    };
+  }
+  if (isWatchlistNoContentStatus(res.status)) {
+    cancelUnreadResponseBody(res);
+    return {
+      slug,
+      sizeRequired: false,
+      unauthorized: false,
+      saved: false,
+      error: null,
+    };
+  }
+  const payload = await readWatchlistJsonRecord(res);
+  const sizeRequired =
+    typeof res.status === 'number' && isSizeRequiredAnswer(res.status, payload);
+  const rawError = readSafeOwnProp(payload, 'error');
+  return {
+    slug,
+    sizeRequired,
+    unauthorized: false,
+    saved:
+      res.ok === true &&
+      !isWatchlistNoContentStatus(res.status) &&
+      readSafeOwnProp(payload, 'ok') === true &&
+      readSafeOwnProp(payload, 'persistedInCloud') === true,
+    error: sizeRequired
+      ? sizeRequiredMessage
+      : typeof rawError === 'string'
+        ? rawError
+        : null,
+  };
+}
+
 export function isAbortError(err: unknown): boolean {
   return (
     (err instanceof Error && err.name === 'AbortError') ||
@@ -2000,15 +2187,23 @@ export function startWatchlistLiveDealsRefresh({
     }
   )
     .then((res) => {
-      if (cancelled || controller.signal.aborted || !res.ok) {
+      if (
+        cancelled ||
+        controller.signal.aborted ||
+        !res.ok ||
+        isWatchlistNoContentStatus(res.status)
+      ) {
         cancelUnreadResponseBody(res);
         return null;
       }
-      return res.json();
+      return readWatchlistJsonRecord(res, controller.signal);
     })
     .then((json) => {
-      if (!cancelled && !controller.signal.aborted && json?.ok && json.items) {
-        onDeals(json.items as Record<string, LiveWatchlistDeal>);
+      if (cancelled || controller.signal.aborted || !json) return;
+      if (readSafeOwnProp(json, 'ok') !== true) return;
+      const items = readSafeOwnProp(json, 'items');
+      if (isPlainRecord(items)) {
+        onDeals(items as Record<string, LiveWatchlistDeal>);
       }
     })
     .catch((err: unknown) => {
@@ -2054,18 +2249,22 @@ export function startSizePickerLoad({
     }
   )
     .then((res) => {
-      if (!isCurrent() || !res.ok) {
+      if (!isCurrent() || !res.ok || isWatchlistNoContentStatus(res.status)) {
         cancelUnreadResponseBody(res);
         return null;
       }
-      return res.json();
+      return readWatchlistJsonRecord(res, controller.signal);
     })
     .then((json) => {
       if (!isCurrent()) return;
-      const choices = watchlistSizeChoices(
-        json?.ok ? json.data?.variants : null,
-        formatStorage
-      );
+      const data =
+        json && readSafeOwnProp(json, 'ok') === true
+          ? readSafeOwnProp(json, 'data')
+          : null;
+      const variants = isPlainRecord(data)
+        ? readSafeOwnProp(data, 'variants')
+        : null;
+      const choices = watchlistSizeChoices(variants, formatStorage);
       if (choices.length > 0) onChoices(choices);
       else onFail();
     })
@@ -2078,6 +2277,235 @@ export function startSizePickerLoad({
         abortRef.current = null;
       }
     });
+}
+
+export async function runWatchlistUnsubscribeSubmit({
+  banner,
+  submittingRef,
+  isMountedRef,
+  setBanner,
+  clearQueryParam,
+}: {
+  banner: WatchlistUnsubscribeBannerState | null;
+  submittingRef: { current: boolean };
+  isMountedRef: { current: boolean };
+  setBanner: (next: WatchlistUnsubscribeBannerState) => void;
+  clearQueryParam: () => void;
+}): Promise<void> {
+  if (!isMountedRef.current || submittingRef.current) return;
+  if (!banner?.token || banner.status === 'submitting') return;
+  const token = banner.token;
+  submittingRef.current = true;
+  setBanner({ token, status: 'submitting' });
+  try {
+    const res = await fetch('/api/v1/rate/watchlist/unsubscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+      redirect: 'error',
+    });
+    const payload = await readWatchlistJsonRecord(res);
+    const nextStatus = resolveWatchlistUnsubscribeResponseStatus(
+      res.status,
+      payload
+    );
+    if (!isMountedRef.current) return;
+    if (nextStatus === 'confirmed') {
+      clearQueryParam();
+    }
+    setBanner({ token, status: nextStatus });
+  } catch {
+    if (isMountedRef.current) {
+      setBanner({ token, status: 'error' });
+    }
+  } finally {
+    submittingRef.current = false;
+  }
+}
+
+export async function runWatchlistChooseSizeCloudSync({
+  slug,
+  targetPrice,
+  locale,
+  getHeaders,
+}: {
+  slug: string;
+  targetPrice: number;
+  locale: string;
+  getHeaders: () => Promise<Record<string, string> | null>;
+}): Promise<void> {
+  try {
+    const headers = await getHeaders();
+    if (!headers) return;
+    const res = await fetch('/api/v1/rate/watchlist', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug,
+        targetPrice,
+        locale: locale || 'vi',
+      }),
+      redirect: 'error',
+    });
+    cancelUnreadResponseBody(res);
+  } catch {
+    // Local watchlist already updated
+  }
+}
+
+export async function runWatchlistTargetUpdateCloudSync({
+  slug,
+  targetPrice,
+  locale,
+  isMountedRef,
+  getHeaders,
+  openSizePicker,
+}: {
+  slug: string;
+  targetPrice: number;
+  locale: string;
+  isMountedRef: { current: boolean };
+  getHeaders: () => Promise<Record<string, string> | null>;
+  openSizePicker: (slug: string) => void;
+}): Promise<void> {
+  try {
+    const headers = await getHeaders();
+    if (!headers) return;
+    const res = await fetch('/api/v1/rate/watchlist', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        slug,
+        targetPrice,
+        locale: locale || 'vi',
+      }),
+      redirect: 'error',
+    });
+    if (res.status === 422) {
+      const payload = await readWatchlistJsonRecord(res);
+      if (isMountedRef.current && isSizeRequiredAnswer(res.status, payload)) {
+        openSizePicker(slug);
+      }
+    } else {
+      cancelUnreadResponseBody(res);
+    }
+  } catch {
+    // Local watchlist already updated
+  }
+}
+
+export async function runWatchlistCloudAlertsSync({
+  items,
+  productBySlug,
+  locale,
+  syncingRef,
+  isMountedRef,
+  getHeaders,
+  setCloudSyncStatus,
+  setIsSyncingCloud,
+  openSizePicker,
+  messages,
+}: {
+  items: readonly WatchlistItem[];
+  productBySlug: ReadonlyMap<string, MasterProduct>;
+  locale: string;
+  syncingRef: { current: boolean };
+  isMountedRef: { current: boolean };
+  getHeaders: () => Promise<Record<string, string>>;
+  setCloudSyncStatus: (status: WatchlistCloudSyncStatus | null) => void;
+  setIsSyncingCloud: (syncing: boolean) => void;
+  openSizePicker: (slug: string) => void;
+  messages: {
+    readonly sizeRequiredTitle: string;
+    readonly cloudLoginRequired: string;
+    readonly cloudSavedAll: (saved: number) => string;
+    readonly cloudSavedPartial: (
+      saved: number,
+      total: number,
+      errorSuffix: string
+    ) => string;
+    readonly cloudSaveError: string;
+  };
+}): Promise<void> {
+  if (!isMountedRef.current || syncingRef.current || items.length === 0) {
+    return;
+  }
+  syncingRef.current = true;
+  setCloudSyncStatus(null);
+  setIsSyncingCloud(true);
+  try {
+    const headers = await getHeaders();
+    if (!isMountedRef.current) return;
+    const results = await Promise.all(
+      items.map(async (item) => {
+        const itemCurrency = resolveWatchlistItemCurrency(
+          item,
+          productBySlug.get(item.slug)
+        );
+        const res = await fetch('/api/v1/rate/watchlist', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            slug: item.slug,
+            targetPrice: resolveBoundedWatchlistTargetInput(
+              item.targetPrice,
+              item.priceWhenAdded,
+              itemCurrency
+            ),
+            locale: locale || 'vi',
+          }),
+          redirect: 'error',
+        });
+        return parseWatchlistCloudSyncResponse(
+          item.slug,
+          res,
+          messages.sizeRequiredTitle
+        );
+      })
+    );
+    if (!isMountedRef.current) return;
+    if (results.every((r) => r.unauthorized)) {
+      setCloudSyncStatus({
+        ok: false,
+        message: messages.cloudLoginRequired,
+        needsLogin: true,
+      });
+      return;
+    }
+    const firstSizeRequiredSlug = results.find((r) => r.sizeRequired)?.slug;
+    if (firstSizeRequiredSlug) {
+      openSizePicker(firstSizeRequiredSlug);
+    }
+    const saved = results.filter((r) => r.saved).length;
+    const firstError = results.find((r) => !r.saved && r.error)?.error;
+    setCloudSyncStatus(
+      saved === items.length
+        ? {
+            ok: true,
+            message: messages.cloudSavedAll(saved),
+          }
+        : {
+            ok: false,
+            message: messages.cloudSavedPartial(
+              saved,
+              items.length,
+              firstError ? ` (${firstError})` : ''
+            ),
+          }
+    );
+  } catch {
+    if (isMountedRef.current) {
+      setCloudSyncStatus({
+        ok: false,
+        message: messages.cloudSaveError,
+      });
+    }
+  } finally {
+    syncingRef.current = false;
+    if (isMountedRef.current) {
+      setIsSyncingCloud(false);
+    }
+  }
 }
 
 const SAFE_WATCHLIST_CALLBACK_PATH_RE = /^\/(?:(?:vi|en|cs)\/)?watchlist\/?$/;
@@ -2179,6 +2607,21 @@ export default function WatchlistWorkspace({
   const prevUnsubStatusRef = useRef<WatchlistUnsubscribeBannerStatus | null>(
     initialUnsubscribeState?.status ?? null
   );
+  const isMountedRef = useRef<boolean>(true);
+  const unsubSubmittingRef = useRef<boolean>(false);
+  const syncingCloudRef = useRef<boolean>(false);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+    };
+  }, []);
   const prioritizeComboOptimizer = (initialComboSlugs?.length ?? 0) >= 2;
   const [comboOptimizerMounted, setComboOptimizerMounted] = useState<boolean>(
     prioritizeComboOptimizer
@@ -2290,7 +2733,11 @@ export default function WatchlistWorkspace({
     return startWatchlistLiveDealsRefresh({
       slugs,
       locale,
-      onDeals: setLiveDeals,
+      onDeals: (deals) => {
+        if (isMountedRef.current) {
+          setLiveDeals(deals);
+        }
+      },
     });
   }, [items, locale]);
 
@@ -2370,20 +2817,35 @@ export default function WatchlistWorkspace({
       }
     )
       .then((res) => {
-        if (cancelled || controller.signal.aborted || !res.ok) {
+        if (
+          cancelled ||
+          controller.signal.aborted ||
+          !isMountedRef.current ||
+          !res.ok ||
+          isWatchlistNoContentStatus(res.status)
+        ) {
           cancelUnreadResponseBody(res);
           return null;
         }
-        return res.json();
+        return readWatchlistJsonRecord(res, controller.signal);
       })
       .then((json) => {
-        if (cancelled || controller.signal.aborted) return;
-        const product = json?.ok
-          ? (json.data?.product as
-              (MasterProduct & { display_name?: string }) | null)
+        if (cancelled || controller.signal.aborted || !isMountedRef.current) {
+          return;
+        }
+        const data =
+          json && readSafeOwnProp(json, 'ok') === true
+            ? readSafeOwnProp(json, 'data')
+            : null;
+        const rawProduct = isPlainRecord(data)
+          ? readSafeOwnProp(data, 'product')
+          : null;
+        const product = isPlainRecord(rawProduct)
+          ? (rawProduct as unknown as MasterProduct & { display_name?: string })
           : null;
         if (
-          product?.slug &&
+          product &&
+          typeof product.slug === 'string' &&
           product.slug.toLowerCase() === slug.toLowerCase() &&
           !isWatchlistOrganizationEntity(product) &&
           !getWatchlist().some(
@@ -2407,7 +2869,7 @@ export default function WatchlistWorkspace({
                   categorySlug,
                 });
           addProductToLocalWatchlist(formattedProduct, customTarget);
-          if (customTarget !== null) {
+          if (customTarget !== null && isMountedRef.current) {
             setEditingSlug(product.slug);
             setEditTarget(customTarget);
           }
@@ -2417,7 +2879,9 @@ export default function WatchlistWorkspace({
         // An unknown, unreachable, or aborted product read adds nothing.
       })
       .finally(() => {
-        if (!cancelled && !controller.signal.aborted) dropParams();
+        if (!cancelled && !controller.signal.aborted && isMountedRef.current) {
+          dropParams();
+        }
       });
     return () => {
       cancelled = true;
@@ -2474,28 +2938,13 @@ export default function WatchlistWorkspace({
   };
 
   const handleConfirmUnsubscribe = async () => {
-    if (!unsubBanner?.token || unsubBanner.status === 'submitting') return;
-    const token = unsubBanner.token;
-    setUnsubBanner({ token, status: 'submitting' });
-    try {
-      const res = await fetch('/api/v1/rate/watchlist/unsubscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-        redirect: 'error',
-      });
-      const payload: unknown = await res.json().catch(() => null);
-      const nextStatus = resolveWatchlistUnsubscribeResponseStatus(
-        res.status,
-        payload
-      );
-      if (nextStatus === 'confirmed') {
-        clearUnsubscribeQueryParam();
-      }
-      setUnsubBanner({ token, status: nextStatus });
-    } catch {
-      setUnsubBanner({ token, status: 'error' });
-    }
+    await runWatchlistUnsubscribeSubmit({
+      banner: unsubBanner,
+      submittingRef: unsubSubmittingRef,
+      isMountedRef,
+      setBanner: setUnsubBanner,
+      clearQueryParam: clearUnsubscribeQueryParam,
+    });
   };
 
   // An entry naming a whole Item needs a size: alerts stay per size
@@ -2517,8 +2966,10 @@ export default function WatchlistWorkspace({
   }, []);
 
   const openSizePicker = (slug: string) => {
+    if (!isMountedRef.current) return;
     setSizePickerFailed(null);
     const fail = () => {
+      if (!isMountedRef.current) return;
       setSizePickerFailed(slug);
       setSizePicker((open) => (open?.slug === slug ? null : open));
     };
@@ -2527,7 +2978,10 @@ export default function WatchlistWorkspace({
       locale,
       abortRef: sizePickerAbortRef,
       formatStorage: formatStorageLabel,
-      onChoices: (choices) => setSizePicker({ slug, choices }),
+      onChoices: (choices) => {
+        if (!isMountedRef.current) return;
+        setSizePicker({ slug, choices });
+      },
       onFail: fail,
     });
   };
@@ -2536,6 +2990,7 @@ export default function WatchlistWorkspace({
     item: WatchlistItem,
     choice: WatchlistSizeChoice
   ) => {
+    if (!isMountedRef.current) return;
     setSizePicker(null);
     // A size already watched keeps its own entry and target.
     const already = getWatchlist().find((x) => x.slug === choice.slug);
@@ -2558,26 +3013,17 @@ export default function WatchlistWorkspace({
       targetPrice,
     });
     // The cloud alert moves to the chosen size too, when signed in.
-    const headers = await authorizedJsonHeaders();
-    if (!headers) return;
-    try {
-      const res = await fetch('/api/v1/rate/watchlist', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          slug: choice.slug,
-          targetPrice,
-          locale: locale || 'vi',
-        }),
-        redirect: 'error',
-      });
-      cancelUnreadResponseBody(res);
-    } catch {
-      // Local watchlist already updated
-    }
+    // Local storage is already updated, so keep dispatching after unmount.
+    await runWatchlistChooseSizeCloudSync({
+      slug: choice.slug,
+      targetPrice,
+      locale: locale || 'vi',
+      getHeaders: authorizedJsonHeaders,
+    });
   };
 
   const handleUpdateTarget = async (item: WatchlistItem) => {
+    if (!isMountedRef.current) return;
     const itemCurrency = resolveWatchlistItemCurrency(
       item,
       productBySlug.get(item.slug)
@@ -2595,30 +3041,15 @@ export default function WatchlistWorkspace({
     setEditingSlug(null);
     editBtnRefs.current.get(item.slug)?.focus();
     // Cloud alerts need a signed-in account; signed-out users keep the local watchlist.
-    const headers = await authorizedJsonHeaders();
-    if (!headers) return;
-    try {
-      const res = await fetch('/api/v1/rate/watchlist', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          slug: item.slug,
-          targetPrice: cleanTarget,
-          locale: locale || 'vi',
-        }),
-        redirect: 'error',
-      });
-      if (res.status === 422) {
-        const payload = await res.json().catch(() => null);
-        if (isSizeRequiredAnswer(res.status, payload)) {
-          openSizePicker(item.slug);
-        }
-      } else {
-        cancelUnreadResponseBody(res);
-      }
-    } catch {
-      // Local watchlist already updated
-    }
+    // Local storage is already updated, so keep dispatching after unmount and only guard UI updates.
+    await runWatchlistTargetUpdateCloudSync({
+      slug: item.slug,
+      targetPrice: cleanTarget,
+      locale: locale || 'vi',
+      isMountedRef,
+      getHeaders: authorizedJsonHeaders,
+      openSizePicker,
+    });
   };
 
   const syncableItems = items.filter(
@@ -2631,91 +3062,25 @@ export default function WatchlistWorkspace({
 
   const handleSyncAllCloudAlerts = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (syncableItems.length === 0) return;
-    setCloudSyncStatus(null);
-    const headers = await jsonWriteHeaders();
-    setIsSyncingCloud(true);
-    try {
-      const results = await Promise.all(
-        syncableItems.map(async (item) => {
-          const itemCurrency = resolveWatchlistItemCurrency(
-            item,
-            productBySlug.get(item.slug)
-          );
-          const res = await fetch('/api/v1/rate/watchlist', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              slug: item.slug,
-              targetPrice: resolveBoundedWatchlistTargetInput(
-                item.targetPrice,
-                item.priceWhenAdded,
-                itemCurrency
-              ),
-              locale: locale || 'vi',
-            }),
-            redirect: 'error',
-          });
-          const payload = (await res.json().catch(() => null)) as {
-            ok?: boolean;
-            persistedInCloud?: boolean;
-            error?: string;
-            code?: string;
-          } | null;
-          const sizeRequired = isSizeRequiredAnswer(res.status, payload);
-          return {
-            slug: item.slug,
-            sizeRequired,
-            unauthorized: res.status === 401,
-            saved:
-              res.ok &&
-              payload?.ok === true &&
-              payload.persistedInCloud === true,
-            error: sizeRequired
-              ? t('sizeRequiredTitle')
-              : typeof payload?.error === 'string'
-                ? payload.error
-                : null,
-          };
-        })
-      );
-      if (results.every((r) => r.unauthorized)) {
-        setCloudSyncStatus({
-          ok: false,
-          message: t('cloudLoginRequired'),
-          needsLogin: true,
-        });
-        return;
-      }
-      const firstSizeRequiredSlug = results.find((r) => r.sizeRequired)?.slug;
-      if (firstSizeRequiredSlug) {
-        openSizePicker(firstSizeRequiredSlug);
-      }
-      const saved = results.filter((r) => r.saved).length;
-      const firstError = results.find((r) => !r.saved && r.error)?.error;
-      setCloudSyncStatus(
-        saved === syncableItems.length
-          ? {
-              ok: true,
-              message: t('cloudSavedAll', { saved }),
-            }
-          : {
-              ok: false,
-              message: t('cloudSavedPartial', {
-                saved,
-                total: syncableItems.length,
-                errorSuffix: firstError ? ` (${firstError})` : '',
-              }),
-            }
-      );
-    } catch {
-      setCloudSyncStatus({
-        ok: false,
-        message: t('cloudSaveError'),
-      });
-    } finally {
-      setIsSyncingCloud(false);
-    }
+    await runWatchlistCloudAlertsSync({
+      items: syncableItems,
+      productBySlug,
+      locale,
+      syncingRef: syncingCloudRef,
+      isMountedRef,
+      getHeaders: jsonWriteHeaders,
+      setCloudSyncStatus,
+      setIsSyncingCloud,
+      openSizePicker,
+      messages: {
+        sizeRequiredTitle: t('sizeRequiredTitle'),
+        cloudLoginRequired: t('cloudLoginRequired'),
+        cloudSavedAll: (saved) => t('cloudSavedAll', { saved }),
+        cloudSavedPartial: (saved, total, errorSuffix) =>
+          t('cloudSavedPartial', { saved, total, errorSuffix }),
+        cloudSaveError: t('cloudSaveError'),
+      },
+    });
   };
 
   const reachedCount = items.filter((item) => {
@@ -2754,7 +3119,13 @@ export default function WatchlistWorkspace({
   );
 
   const handleCopyPortfolioMarkdown = async () => {
-    if (typeof window === 'undefined' || items.length === 0) return;
+    if (
+      typeof window === 'undefined' ||
+      !isMountedRef.current ||
+      items.length === 0
+    ) {
+      return;
+    }
     try {
       const md = buildWatchlistPortfolioMarkdown({
         items,
@@ -2767,8 +3138,17 @@ export default function WatchlistWorkspace({
         locale,
       });
       await navigator.clipboard.writeText(md);
+      if (!isMountedRef.current) return;
       setCopiedPortfolioMd(true);
-      setTimeout(() => setCopiedPortfolioMd(false), 2200);
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+      }
+      copyResetTimerRef.current = setTimeout(() => {
+        copyResetTimerRef.current = null;
+        if (isMountedRef.current) {
+          setCopiedPortfolioMd(false);
+        }
+      }, 2200);
     } catch {
       // Ignore clipboard permission errors
     }
