@@ -535,7 +535,7 @@ function parsePagedReadResult<T>(
       parsed.rawStatus
     );
     const defaultMsg =
-      effective.ok && effective.status >= 500
+      effective.ok && effective.status !== null && effective.status >= 500
         ? `HTTP ${effective.status}`
         : 'unknown error';
     const normalizedMessage =
@@ -555,7 +555,10 @@ function parsePagedReadResult<T>(
     if (normalizedCode) {
       setSafeOwnProperty(normalizedError, 'code', normalizedCode);
     }
-    if (!effective.ok || effective.status >= 500) {
+    if (
+      !effective.ok ||
+      (effective.status !== null && effective.status >= 500)
+    ) {
       return failPagedRead(safeLabel, from, shouldLogFailure, normalizedError);
     }
     // With a count, PostgREST answers 416 rather than an empty page once the
@@ -571,7 +574,7 @@ function parsePagedReadResult<T>(
     return failPagedRead(safeLabel, from, shouldLogFailure, normalizedError);
   }
 
-  if (parsed.status >= 500) {
+  if (isErrorlessHttpFailureStatus(parsed.status)) {
     return failPagedRead(safeLabel, from, shouldLogFailure, {
       message: `HTTP ${parsed.status}`,
     });
@@ -911,7 +914,7 @@ export async function getCategoryDirectoryFacets(
     if (
       facetParsed.ok &&
       !facetParsed.error &&
-      facetParsed.status < 500 &&
+      !isErrorlessHttpFailureStatus(facetParsed.status) &&
       safeIsArray(facetParsed.data)
     ) {
       const brands = aggregateBrandFacets(
@@ -1200,7 +1203,7 @@ export async function getMasterProducts(
             : undefined;
         return { ok: false, failure: { message, code } };
       }
-      if (parsed.status >= 500) {
+      if (isErrorlessHttpFailureStatus(parsed.status)) {
         return { ok: false, failure: { message: `HTTP ${parsed.status}` } };
       }
       if (!safeIsArray(parsed.data)) {
@@ -2718,15 +2721,6 @@ const BAIT_SUMMARY_MISSING_RPC_CODES = new Set([
   '404',
 ]);
 
-function safeReadErrorField(error: unknown, key: string): unknown {
-  if (!error || typeof error !== 'object') return undefined;
-  try {
-    return (error as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
-}
-
 function safeStringifyError(err: unknown): string {
   try {
     if (err instanceof Error && typeof err.message === 'string') {
@@ -2742,29 +2736,32 @@ function isMissingBaitSummaryRpcError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const errStatus = safeReadErrorField(error, 'status');
-  const errNum =
-    typeof errStatus === 'number' && Number.isFinite(errStatus) ? errStatus : 0;
-  const resNum =
-    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-      ? responseStatus
-      : 0;
-  if (errNum >= 500 || resNum >= 500) {
+  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (isRateDataUnavailableErrorLocal(error)) return false;
+  const nameProp = tryReadOwnErrorProp(error, 'name');
+  if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
     return false;
   }
-  const effectiveStatus = errNum > 0 ? errNum : resNum;
-  const codeField = safeReadErrorField(error, 'code');
+  const effective = resolveEffectiveErrorStatus(error, responseStatus);
+  if (!effective.ok || (effective.status !== null && effective.status >= 500)) {
+    return false;
+  }
+  const codeProp = tryReadOwnErrorProp(error, 'code');
+  if (!codeProp.ok) return false;
   const rawCode =
-    typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
   if (rawCode.length > 0) {
     return BAIT_SUMMARY_MISSING_RPC_CODES.has(rawCode);
   }
-  if (effectiveStatus === 404) {
+  if (effective.status === 404) {
     return true;
   }
-  const msgField = safeReadErrorField(error, 'message');
-  const message = typeof msgField === 'string' ? msgField.toLowerCase() : '';
+  const msgProp = tryReadOwnErrorProp(error, 'message');
+  if (!msgProp.ok) return false;
+  const message =
+    typeof msgProp.value === 'string' ? msgProp.value.toLowerCase() : '';
   return (
     message.includes('could not find the function') ||
     message.includes('could not find the table') ||
@@ -2797,31 +2794,25 @@ export async function fetchMerchantBaitReportSummaries(
     const supabase = getRateClient();
     for (let i = 0; i < uniqueIds.length; i += BAIT_SUMMARY_CHUNK_SIZE) {
       const chunk = uniqueIds.slice(i, i + BAIT_SUMMARY_CHUNK_SIZE);
-      const rpcRes = (await supabase.rpc(
+      const rawRpcRes: unknown = await supabase.rpc(
         'get_merchant_bait_report_summary' as never,
         { p_merchant_ids: chunk } as never
-      )) as
-        | { data: unknown; error: unknown; status?: number | null }
-        | null
-        | undefined;
-      if (!rpcRes || typeof rpcRes !== 'object' || safeIsArray(rpcRes)) {
+      );
+      const parsed = parseRateQueryEnvelope(rawRpcRes);
+      if (!parsed.ok) {
         if (failClosed) {
           throw new RateDataUnavailableError('merchant bait report summary', {
-            message: 'Malformed RPC response envelope',
+            message: parsed.reason,
           });
         }
         continue;
       }
-      const responseStatus =
-        typeof rpcRes.status === 'number' && Number.isFinite(rpcRes.status)
-          ? rpcRes.status
-          : 0;
-      if (rpcRes.error || responseStatus >= 500) {
+      if (parsed.error || isErrorlessHttpFailureStatus(parsed.status)) {
         if (
-          rpcRes.error &&
-          isMissingBaitSummaryRpcError(rpcRes.error, rpcRes.status)
+          parsed.error &&
+          isMissingBaitSummaryRpcError(parsed.error, parsed.rawStatus)
         ) {
-          if (isPermissionDeniedErrorCode(rpcRes.error)) {
+          if (isPermissionDeniedErrorCode(parsed.error)) {
             log.warn(
               'merchant bait report summary RPC permission denied (42501)',
               { merchantCount: uniqueIds.length }
@@ -2830,29 +2821,30 @@ export async function fetchMerchantBaitReportSummaries(
           break;
         }
         if (failClosed) {
-          const codeField = safeReadErrorField(rpcRes.error, 'code');
-          const msgField = safeReadErrorField(rpcRes.error, 'message');
+          const codeProp = tryReadOwnErrorProp(parsed.error, 'code');
+          const msgProp = tryReadOwnErrorProp(parsed.error, 'message');
           const errCode =
-            typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
+            codeProp.ok && typeof codeProp.value === 'string'
+              ? codeProp.value.trim().toUpperCase()
+              : '';
           throw new RateDataUnavailableError(
             'merchant bait report summary',
-            typeof msgField === 'string'
+            msgProp.ok && typeof msgProp.value === 'string'
               ? {
-                  message: msgField,
+                  message: msgProp.value,
                   ...(errCode ? { code: errCode } : {}),
                 }
               : {
-                  message:
-                    responseStatus >= 500
-                      ? `HTTP ${responseStatus}`
-                      : 'RPC failed',
+                  message: isErrorlessHttpFailureStatus(parsed.status)
+                    ? `HTTP ${parsed.status}`
+                    : 'RPC failed',
                   ...(errCode ? { code: errCode } : {}),
                 }
           );
         }
         continue;
       }
-      if (!safeIsArray(rpcRes.data)) {
+      if (!safeIsArray(parsed.data)) {
         if (failClosed) {
           throw new RateDataUnavailableError('merchant bait report summary', {
             message: 'Unexpected non-array RPC response',
@@ -2860,10 +2852,10 @@ export async function fetchMerchantBaitReportSummaries(
         }
         continue;
       }
-      for (let j = 0; j < rpcRes.data.length; j += 1) {
-        const parsed = parseCommunityBaitSummaryRow(rpcRes.data[j]);
-        if (parsed) {
-          result.set(parsed.merchantId, parsed);
+      for (let j = 0; j < parsed.data.length; j += 1) {
+        const parsedRow = parseCommunityBaitSummaryRow(parsed.data[j]);
+        if (parsedRow) {
+          result.set(parsedRow.merchantId, parsedRow);
         }
       }
     }
@@ -2914,17 +2906,39 @@ function tryReadOwnErrorProp(
   }
 }
 
-function resolveHttpStatus(raw: unknown): number {
+type ParsedHttpStatus =
+  | { readonly ok: true; readonly status: number | null }
+  | { readonly ok: false; readonly status: null };
+
+function resolveHttpStatus(raw: unknown): ParsedHttpStatus {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : 0;
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (Number.isInteger(raw) && raw >= 100 && raw <= 599) {
+      return { ok: true, status: raw };
+    }
+    return { ok: false, status: null };
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (/^\d{3}$/.test(trimmed)) {
-      return Number(trimmed);
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed <= 599) {
+        return { ok: true, status: parsed };
+      }
     }
+    return { ok: false, status: null };
   }
-  return 0;
+  return { ok: false, status: null };
+}
+
+function isErrorlessHttpFailureStatus(status: number | null): status is number {
+  // postgrest-js maps an empty-body HTTP 404 to { status: 204, error: null, data: null }.
+  return status !== null && (status === 0 || status === 204 || status >= 400);
 }
 
 function isRateDataUnavailableErrorLocal(
@@ -2942,14 +2956,26 @@ function isRateDataUnavailableErrorLocal(
 function resolveEffectiveErrorStatus(
   error: unknown,
   responseStatus?: unknown
-): { ok: true; status: number } | { ok: false } {
+):
+  | { readonly ok: true; readonly status: number | null }
+  | { readonly ok: false } {
   const statusProp = tryReadOwnErrorProp(error, 'status');
   if (!statusProp.ok) return { ok: false };
-  const errNum = resolveHttpStatus(statusProp.value);
-  const resNum = resolveHttpStatus(responseStatus);
-  if (errNum >= 500) return { ok: true, status: errNum };
-  if (resNum >= 500) return { ok: true, status: resNum };
-  return { ok: true, status: errNum > 0 ? errNum : resNum };
+  const errParsed = resolveHttpStatus(statusProp.value);
+  const resParsed = resolveHttpStatus(responseStatus);
+  if (!errParsed.ok || !resParsed.ok) {
+    return { ok: false };
+  }
+  if (errParsed.status === 0 || resParsed.status === 0) {
+    return { ok: false };
+  }
+  if (errParsed.status !== null && errParsed.status >= 500) {
+    return { ok: true, status: errParsed.status };
+  }
+  if (resParsed.status !== null && resParsed.status >= 500) {
+    return { ok: true, status: resParsed.status };
+  }
+  return { ok: true, status: errParsed.status ?? resParsed.status };
 }
 
 type ParsedRateQueryEnvelope =
@@ -2959,7 +2985,7 @@ type ParsedRateQueryEnvelope =
       readonly data: unknown;
       readonly error: unknown;
       readonly count: unknown;
-      readonly status: number;
+      readonly status: number | null;
       readonly rawStatus: unknown;
     };
 
@@ -2986,12 +3012,16 @@ function parseRateQueryEnvelope(raw: unknown): ParsedRateQueryEnvelope {
   if (!hasKnownField) {
     return { ok: false, reason: 'Empty query response envelope' };
   }
+  const parsedStatus = resolveHttpStatus(statusProp.value);
+  if (!parsedStatus.ok) {
+    return { ok: false, reason: 'Invalid query response HTTP status' };
+  }
   return {
     ok: true,
     data: dataProp.value,
     error: errorProp.value,
     count: countProp.value,
-    status: resolveHttpStatus(statusProp.value),
+    status: parsedStatus.status,
     rawStatus: statusProp.value,
   };
 }
@@ -3047,7 +3077,7 @@ function assertRateQueryOk(
         : (parsed.error as { message?: string } | null);
     return failRateQuery(what, cause, onError);
   }
-  if (parsed.status >= 500) {
+  if (isErrorlessHttpFailureStatus(parsed.status)) {
     return failRateQuery(what, { message: `HTTP ${parsed.status}` }, onError);
   }
   if (mode === 'head') {
@@ -3126,7 +3156,7 @@ export function isMissingProductSocialRpcError(
     return false;
   }
   const effective = resolveEffectiveErrorStatus(error, responseStatus);
-  if (!effective.ok || effective.status >= 500) {
+  if (!effective.ok || (effective.status !== null && effective.status >= 500)) {
     return false;
   }
   const codeProp = tryReadOwnErrorProp(error, 'code');
@@ -3194,7 +3224,10 @@ export async function fetchProductSocialSummaryResult(
       }
       return { summary: null, degraded: true };
     }
-    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+    if (
+      isErrorlessHttpFailureStatus(parsed.status) ||
+      !safeIsArray(parsed.data)
+    ) {
       return { summary: null, degraded: true };
     }
     if (parsed.data.length === 0) {
@@ -3497,7 +3530,7 @@ export function isItemDirectReviewMissingSchemaError(
     return false;
   }
   const effective = resolveEffectiveErrorStatus(error, responseStatus);
-  if (!effective.ok || effective.status >= 500) {
+  if (!effective.ok || (effective.status !== null && effective.status >= 500)) {
     return false;
   }
   const codeProp = tryReadOwnErrorProp(error, 'code');
@@ -3554,7 +3587,7 @@ async function getItemIdForMaster(
       parsed.error as { message?: string } | null
     );
   }
-  if (parsed.status >= 500) {
+  if (isErrorlessHttpFailureStatus(parsed.status)) {
     throw new RateDataUnavailableError(label, {
       message: `HTTP ${parsed.status}`,
     });
@@ -3877,12 +3910,14 @@ async function readReviewChunkBatch(
         chunkParsed.error as { message?: string } | null
       );
     }
-    if (chunkParsed.status >= 500 || !safeIsArray(chunkParsed.data)) {
+    if (
+      isErrorlessHttpFailureStatus(chunkParsed.status) ||
+      !safeIsArray(chunkParsed.data)
+    ) {
       throw new RateDataUnavailableError(label, {
-        message:
-          chunkParsed.status >= 500
-            ? `HTTP ${chunkParsed.status}`
-            : 'Unexpected non-array reviews payload',
+        message: isErrorlessHttpFailureStatus(chunkParsed.status)
+          ? `HTTP ${chunkParsed.status}`
+          : 'Unexpected non-array reviews payload',
       });
     }
     const chunkRows = chunkParsed.data as unknown as RawReviewRow[];
@@ -3941,12 +3976,14 @@ async function readReviewChunkBatch(
           itemParsed.error as { message?: string } | null
         );
       }
-    } else if (itemParsed.status >= 500 || !safeIsArray(itemParsed.data)) {
+    } else if (
+      isErrorlessHttpFailureStatus(itemParsed.status) ||
+      !safeIsArray(itemParsed.data)
+    ) {
       throw new RateDataUnavailableError(label, {
-        message:
-          itemParsed.status >= 500
-            ? `HTTP ${itemParsed.status}`
-            : 'Unexpected non-array item reviews payload',
+        message: isErrorlessHttpFailureStatus(itemParsed.status)
+          ? `HTTP ${itemParsed.status}`
+          : 'Unexpected non-array item reviews payload',
       });
     } else {
       const itemRows = itemParsed.data as unknown as RawReviewRow[];
@@ -4005,7 +4042,7 @@ async function countMasterProductReviews(
         countParsed.error as { message?: string } | null
       );
     }
-    if (countParsed.status >= 500) {
+    if (isErrorlessHttpFailureStatus(countParsed.status)) {
       throw new RateDataUnavailableError(label, {
         message: `HTTP ${countParsed.status}`,
       });
@@ -4046,7 +4083,7 @@ async function countMasterProductReviews(
           itemCountParsed.error as { message?: string } | null
         );
       }
-    } else if (itemCountParsed.status >= 500) {
+    } else if (isErrorlessHttpFailureStatus(itemCountParsed.status)) {
       throw new RateDataUnavailableError(label, {
         message: `HTTP ${itemCountParsed.status}`,
       });
@@ -4117,13 +4154,25 @@ export async function getMasterProductReviewStarCounts(
               return { data: [], error: null, count: 0 };
             }
             const cause = safeItemModelErrorCause(parsed.error);
-            if (parsed.status < 500 && cause.code === 'PGRST103') {
+            const effective = resolveEffectiveErrorStatus(
+              parsed.error,
+              parsed.rawStatus
+            );
+            if (
+              effective.ok &&
+              (effective.status === null || effective.status < 500) &&
+              !isRateDataUnavailableErrorLocal(parsed.error) &&
+              cause.code === 'PGRST103'
+            ) {
               return {
                 data: null,
                 error: {
                   code: 'PGRST103',
                   message: cause.message ?? 'Requested range not satisfiable',
                 },
+                ...(effective.status !== null
+                  ? { status: effective.status }
+                  : {}),
                 count: null,
               };
             }
@@ -4132,12 +4181,14 @@ export async function getMasterProductReviewStarCounts(
               parsed.error as { message?: string } | null
             );
           }
-          if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+          if (
+            isErrorlessHttpFailureStatus(parsed.status) ||
+            !safeIsArray(parsed.data)
+          ) {
             throw new RateDataUnavailableError(label, {
-              message:
-                parsed.status >= 500
-                  ? `HTTP ${parsed.status}`
-                  : 'Unexpected non-array review star counts payload',
+              message: isErrorlessHttpFailureStatus(parsed.status)
+                ? `HTTP ${parsed.status}`
+                : 'Unexpected non-array review star counts payload',
             });
           }
           return rawRes as {
@@ -8709,7 +8760,7 @@ function isMissingItemModelSchemaError(
     return false;
   }
   const effective = resolveEffectiveErrorStatus(error, responseStatus);
-  if (!effective.ok || effective.status >= 500) {
+  if (!effective.ok || (effective.status !== null && effective.status >= 500)) {
     return false;
   }
   const codeProp = tryReadOwnErrorProp(error, 'code');
@@ -8756,23 +8807,35 @@ function throwIfItemSchemaMissing<
         );
       }
       const cause = safeItemModelErrorCause(parsed.error);
-      if (parsed.status < 500 && cause.code === 'PGRST103') {
+      const effective = resolveEffectiveErrorStatus(
+        parsed.error,
+        parsed.rawStatus
+      );
+      if (
+        effective.ok &&
+        (effective.status === null || effective.status < 500) &&
+        !isRateDataUnavailableErrorLocal(parsed.error) &&
+        cause.code === 'PGRST103'
+      ) {
         return {
           data: null,
           error: {
             code: 'PGRST103',
             message: cause.message ?? 'Requested range not satisfiable',
           },
+          ...(effective.status !== null ? { status: effective.status } : {}),
         } as unknown as R;
       }
       throw itemReadError(what, parsed.error, parsed.rawStatus);
     }
-    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+    if (
+      isErrorlessHttpFailureStatus(parsed.status) ||
+      !safeIsArray(parsed.data)
+    ) {
       throw new RateDataUnavailableError(what, {
-        message:
-          parsed.status >= 500
-            ? `HTTP ${parsed.status}`
-            : 'Unexpected non-array query response',
+        message: isErrorlessHttpFailureStatus(parsed.status)
+          ? `HTTP ${parsed.status}`
+          : 'Unexpected non-array query response',
       });
     }
     return result;
@@ -8930,9 +8993,14 @@ async function readItem(
     });
     throw itemReadError('item', parsed.error, parsed.rawStatus);
   }
-  if (parsed.status >= 500) {
+  if (isErrorlessHttpFailureStatus(parsed.status)) {
     throw new RateDataUnavailableError('item', {
       message: `HTTP ${parsed.status}`,
+    });
+  }
+  if (parsed.data !== null && !isPlainOrDelegatedRecord(parsed.data)) {
+    throw new RateDataUnavailableError('item', {
+      message: 'Unexpected non-record item payload',
     });
   }
   return mapItemRow(parsed.data);
@@ -8975,12 +9043,14 @@ export async function getItemByPreviousSlug(
     });
     throw itemReadError('item', parsed.error, parsed.rawStatus);
   }
-  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+  if (
+    isErrorlessHttpFailureStatus(parsed.status) ||
+    !safeIsArray(parsed.data)
+  ) {
     throw new RateDataUnavailableError('item', {
-      message:
-        parsed.status >= 500
-          ? `HTTP ${parsed.status}`
-          : 'Unexpected non-array item lookup payload',
+      message: isErrorlessHttpFailureStatus(parsed.status)
+        ? `HTTP ${parsed.status}`
+        : 'Unexpected non-array item lookup payload',
     });
   }
   const item = mapItemRow((parsed.data as unknown[])[0]);
@@ -9200,9 +9270,14 @@ async function resolveCurrentCatalogSlug(
     });
     throw itemReadError('variant', parsed.error, parsed.rawStatus);
   }
-  if (parsed.status >= 500) {
+  if (isErrorlessHttpFailureStatus(parsed.status)) {
     throw new RateDataUnavailableError('variant', {
       message: `HTTP ${parsed.status}`,
+    });
+  }
+  if (parsed.data !== null && !isPlainOrDelegatedRecord(parsed.data)) {
+    throw new RateDataUnavailableError('variant', {
+      message: 'Unexpected non-record variant payload',
     });
   }
   const data = parsed.data;
@@ -9414,14 +9489,21 @@ export async function countPublishedItems(): Promise<number> {
   if (parsed.error) {
     throw itemReadError('item count', parsed.error, parsed.rawStatus);
   }
-  if (parsed.status >= 500) {
+  if (isErrorlessHttpFailureStatus(parsed.status)) {
     throw new RateDataUnavailableError('item count', {
       message: `HTTP ${parsed.status}`,
     });
   }
-  return typeof parsed.count === 'number' && parsed.count > 0
-    ? parsed.count
-    : 0;
+  if (
+    typeof parsed.count !== 'number' ||
+    !Number.isSafeInteger(parsed.count) ||
+    parsed.count < 0
+  ) {
+    throw new RateDataUnavailableError('item count', {
+      message: 'Unexpected non-integer item count payload',
+    });
+  }
+  return parsed.count === 0 ? 0 : parsed.count;
 }
 
 /**
@@ -9570,12 +9652,14 @@ export async function listItems(params: ItemListParams): Promise<RateItem[]> {
     });
     throw itemReadError('items', parsed.error, parsed.rawStatus);
   }
-  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+  if (
+    isErrorlessHttpFailureStatus(parsed.status) ||
+    !safeIsArray(parsed.data)
+  ) {
     throw new RateDataUnavailableError('items', {
-      message:
-        parsed.status >= 500
-          ? `HTTP ${parsed.status}`
-          : 'Unexpected non-array items list payload',
+      message: isErrorlessHttpFailureStatus(parsed.status)
+        ? `HTTP ${parsed.status}`
+        : 'Unexpected non-array items list payload',
     });
   }
   return denseArrayValues<unknown>(parsed.data)
@@ -9962,6 +10046,17 @@ function sanitizeExpertCitationUuid(raw: unknown): string {
     : '';
 }
 
+function isMissingExpertCitationsSchemaErrorForRateApi(
+  error: unknown,
+  responseStatus?: unknown
+): boolean {
+  const effective = resolveEffectiveErrorStatus(error, responseStatus);
+  if (!effective.ok || (effective.status !== null && effective.status >= 500)) {
+    return false;
+  }
+  return isExpertCitationsMissingSchemaError(error, responseStatus);
+}
+
 /**
  * Reads published external expert review citations for an Item or Master
  * Product (`rate.expert_citations` joined to `rate.expert_sources`) using
@@ -10009,7 +10104,12 @@ export async function getMasterProductExpertCitations(params: {
   }
 
   if (parsed.error) {
-    if (isExpertCitationsMissingSchemaError(parsed.error, parsed.rawStatus)) {
+    if (
+      isMissingExpertCitationsSchemaErrorForRateApi(
+        parsed.error,
+        parsed.rawStatus
+      )
+    ) {
       return [];
     }
     const cause = safeItemModelErrorCause(parsed.error);
@@ -10024,12 +10124,14 @@ export async function getMasterProductExpertCitations(params: {
       parsed.error as { message?: string } | null
     );
   }
-  if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+  if (
+    isErrorlessHttpFailureStatus(parsed.status) ||
+    !safeIsArray(parsed.data)
+  ) {
     throw new RateDataUnavailableError('expert citations', {
-      message:
-        parsed.status >= 500
-          ? `HTTP ${parsed.status}`
-          : 'Unexpected non-array expert citations payload',
+      message: isErrorlessHttpFailureStatus(parsed.status)
+        ? `HTTP ${parsed.status}`
+        : 'Unexpected non-array expert citations payload',
     });
   }
 
@@ -10203,7 +10305,7 @@ export async function resolveExpertScoreOriginsBatch(params: {
 
             if (parsed.error) {
               if (
-                isExpertCitationsMissingSchemaError(
+                isMissingExpertCitationsSchemaErrorForRateApi(
                   parsed.error,
                   parsed.rawStatus
                 )
@@ -10221,12 +10323,14 @@ export async function resolveExpertScoreOriginsBatch(params: {
                 parsed.error as { message?: string } | null
               );
             }
-            if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+            if (
+              isErrorlessHttpFailureStatus(parsed.status) ||
+              !safeIsArray(parsed.data)
+            ) {
               throw new RateDataUnavailableError('expert citation provenance', {
-                message:
-                  parsed.status >= 500
-                    ? `HTTP ${parsed.status}`
-                    : 'Unexpected non-array expert citation provenance payload',
+                message: isErrorlessHttpFailureStatus(parsed.status)
+                  ? `HTTP ${parsed.status}`
+                  : 'Unexpected non-array expert citation provenance payload',
               });
             }
 
@@ -10529,7 +10633,7 @@ export function isMissingPlacePhotosSchemaError(
     return false;
   }
   const effective = resolveEffectiveErrorStatus(error, responseStatus);
-  if (!effective.ok || effective.status >= 500) {
+  if (!effective.ok || (effective.status !== null && effective.status >= 500)) {
     return false;
   }
   const codeProp = tryReadOwnErrorProp(error, 'code');
@@ -10602,7 +10706,10 @@ export async function getPlacePhotosSummaryResult(
       return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
     }
 
-    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+    if (
+      isErrorlessHttpFailureStatus(parsed.status) ||
+      !safeIsArray(parsed.data)
+    ) {
       return { summary: EMPTY_PLACE_PHOTOS_SUMMARY, degraded: true };
     }
 
