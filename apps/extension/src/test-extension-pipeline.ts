@@ -16653,6 +16653,7 @@ async function runTests() {
               apiBaseUrl: DEFAULT_API_BASE_URL,
               crowdContributeOptIn: false,
               crowdConsentVersion: 0,
+              uiLocale: 'en',
             }),
           },
           onChanged: {
@@ -17365,6 +17366,7 @@ async function runTests() {
         crowdContributeOptIn: false,
         crowdConsentVersion: 0,
         checkoutGuardEnabled: true,
+        uiLocale: 'en',
         [PINNED_ALERTS_STORAGE_KEY]: [
           {
             slug: 'iphone-16-pro-256gb',
@@ -18160,6 +18162,7 @@ async function runTests() {
                 apiBaseUrl: DEFAULT_API_BASE_URL,
                 crowdContributeOptIn: false,
                 crowdConsentVersion: 0,
+                uiLocale: 'en',
               }),
             },
             onChanged: {
