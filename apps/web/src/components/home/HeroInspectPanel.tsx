@@ -9,6 +9,9 @@ import {
 import { discountVerdictCopy } from '@/lib/discount-verdict-copy';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
   forEachOwnArrayEntry,
   isPlainRecord,
   normalizeZero,
@@ -63,7 +66,6 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import {
-  JSON_CONTENT_TYPE_RE,
   MAX_HERO_INSPECT_INPUT_LENGTH,
   MAX_HERO_QUERY_LENGTH,
   formatHeroInspectorPriceVnd,
@@ -710,8 +712,150 @@ export function resolveHeroInspectDiscountAnalysis(
   return analysis;
 }
 
+export const HERO_URL_LOOKUP_TIMEOUT_MS = 15_000;
+const MAX_HERO_URL_LOOKUP_TIMEOUT_MS = 60_000;
+const MAX_HERO_LOOKUP_CONTENT_TYPE_LEN = 512;
+const STRICT_HERO_LOOKUP_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const ABORTED_HERO_LOOKUP_FETCH = Symbol('aborted_hero_lookup_fetch');
+
+function noopHeroLookup(): void {}
+
+class HeroLookupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HeroLookupError';
+  }
+}
+
+function resolveHeroLookupTimeoutMs(timeoutMs: unknown): number {
+  if (
+    typeof timeoutMs === 'number' &&
+    Number.isFinite(timeoutMs) &&
+    timeoutMs > 0
+  ) {
+    return Math.max(
+      1,
+      Math.min(Math.floor(timeoutMs), MAX_HERO_URL_LOOKUP_TIMEOUT_MS)
+    );
+  }
+  return HERO_URL_LOOKUP_TIMEOUT_MS;
+}
+
+function isStrictHeroLookupJsonContentType(resp: Response): boolean {
+  const raw = readSafeResponseHeader(resp, 'content-type');
+  if (raw === null) return false;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_HERO_LOOKUP_CONTENT_TYPE_LEN ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.trim().split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return STRICT_HERO_LOOKUP_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function hasUnsafeHeroLookupOwnKey(record: Record<string, unknown>): boolean {
+  try {
+    if (
+      Object.hasOwn(record, '__proto__') ||
+      Object.hasOwn(record, 'constructor') ||
+      Object.hasOwn(record, 'prototype')
+    ) {
+      return true;
+    }
+    const keys = Object.keys(record);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (
+        typeof key === 'string' &&
+        UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+      ) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+async function raceHeroLookupFetchWithSignal(
+  fetchPromise: Promise<Response>,
+  signal: AbortSignal
+): Promise<
+  | { readonly aborted: true }
+  | { readonly aborted: false; readonly response: Response }
+> {
+  let settledAsAborted = false;
+  let resolvedResp: Response | undefined;
+  let hasResolvedResp = false;
+  let cancelledResp = false;
+  const cancelOnce = (resp: Response | undefined): void => {
+    if (cancelledResp || resp === undefined) return;
+    cancelledResp = true;
+    cancelUnreadResponseBody(resp);
+  };
+
+  fetchPromise.then((lateResp) => {
+    resolvedResp = lateResp;
+    hasResolvedResp = true;
+    if (settledAsAborted || signal.aborted) {
+      cancelOnce(lateResp);
+    }
+  }, noopHeroLookup);
+
+  if (signal.aborted) {
+    settledAsAborted = true;
+    if (hasResolvedResp) cancelOnce(resolvedResp);
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof ABORTED_HERO_LOOKUP_FETCH>(
+    (resolve) => {
+      if (signal.aborted) {
+        resolve(ABORTED_HERO_LOOKUP_FETCH);
+        return;
+      }
+      onAbort = () => {
+        settledAsAborted = true;
+        if (hasResolvedResp) cancelOnce(resolvedResp);
+        resolve(ABORTED_HERO_LOOKUP_FETCH);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  );
+
+  try {
+    const raced = await Promise.race([fetchPromise, abortPromise]);
+    if (raced === ABORTED_HERO_LOOKUP_FETCH || signal.aborted) {
+      settledAsAborted = true;
+      if (raced !== ABORTED_HERO_LOOKUP_FETCH) {
+        cancelOnce(raced);
+      } else if (hasResolvedResp) {
+        cancelOnce(resolvedResp);
+      }
+      return { aborted: true };
+    }
+    return { aborted: false, response: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore abort listener cleanup failures.
+      }
+    }
+  }
+}
+
 export interface HeroUrlLookupCallbacks {
   readonly isMounted?: () => boolean;
+  readonly timeoutMs?: number;
   readonly onStart: () => void;
   readonly onSuccess: (data: UrlInspectionResult) => void;
   readonly onError: (message: string) => void;
@@ -720,24 +864,41 @@ export interface HeroUrlLookupCallbacks {
   readonly fallbackConnectionMessage: string;
 }
 
-function isHeroAbortError(err: unknown): boolean {
-  try {
-    return (
-      typeof err === 'object' &&
-      err !== null &&
-      'name' in err &&
-      (err as { name?: unknown }).name === 'AbortError'
-    );
-  } catch {
-    return false;
-  }
+export interface HeroUrlClearCallbacks {
+  readonly onClearQuery: () => void;
+  readonly onClearResult: () => void;
+  readonly onClearError: () => void;
+  readonly onClearLoading: () => void;
 }
 
 /**
- * Fetches URL lookup results for the hero inspector with redirect error mode,
- * abort tracking, bounded JSON reading, JSON error extraction on non-OK
- * responses, unread non-JSON/oversized/aborted stream cancellation, and
- * stale-request guards.
+ * Aborts any in-flight URL lookup, clears the abort ref, and resets inspect
+ * panel UI state so a settling response cannot repopulate cleared UI.
+ */
+export function clearHeroUrlInspectionState(
+  lookupAbortRef: { current: AbortController | null },
+  callbacks: HeroUrlClearCallbacks
+): void {
+  const active = lookupAbortRef.current;
+  lookupAbortRef.current = null;
+  if (active) {
+    try {
+      active.abort();
+    } catch {
+      // Ignore abort failures on already-settled controllers.
+    }
+  }
+  callbacks.onClearQuery();
+  callbacks.onClearResult();
+  callbacks.onClearError();
+  callbacks.onClearLoading();
+}
+
+/**
+ * Fetches URL lookup results for the hero inspector with no-store cache,
+ * same-origin credentials, redirect error mode, bounded timeout and abort
+ * tracking, strict status and JSON Content-Type validation, signal-aware
+ * bounded JSON reading, unread body cancellation, and stale-request guards.
  */
 export async function startHeroUrlLookupFetch(
   rawInput: string,
@@ -750,75 +911,211 @@ export async function startHeroUrlLookupFetch(
     MAX_HERO_INSPECT_INPUT_LENGTH
   );
   if (!cleaned) return;
-  try {
-    lookupAbortRef.current?.abort();
-  } catch {
-    // Ignore abort failures on already-settled controllers.
-  }
-  const controller = new AbortController();
-  lookupAbortRef.current = controller;
 
-  const isCurrent = () =>
+  const controller = new AbortController();
+  const prevController = lookupAbortRef.current;
+  lookupAbortRef.current = controller;
+  if (prevController) {
+    try {
+      prevController.abort();
+    } catch {
+      // Ignore abort failures on already-settled controllers.
+    }
+  }
+
+  const isStillOwner = (): boolean =>
     (callbacks.isMounted ? callbacks.isMounted() : true) &&
-    !controller.signal.aborted &&
     lookupAbortRef.current === controller;
+
+  const isCurrent = (): boolean => isStillOwner() && !controller.signal.aborted;
 
   callbacks.onStart();
 
+  if (!isCurrent()) {
+    if (lookupAbortRef.current === controller) {
+      lookupAbortRef.current = null;
+      if (!callbacks.isMounted || callbacks.isMounted()) {
+        callbacks.onClearLoading();
+      }
+    }
+    return;
+  }
+
+  let timedOut = false;
+  const timeoutMs = resolveHeroLookupTimeoutMs(callbacks.timeoutMs);
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    try {
+      controller.abort();
+    } catch {
+      // Ignore abort failures on already-settled controllers.
+    }
+  }, timeoutMs);
+
   try {
-    const resp = await fetch(
-      `/api/v1/rate/lookup?q=${encodeURIComponent(cleaned)}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
-      { redirect: 'error', signal: controller.signal }
+    const fetchResult = await raceHeroLookupFetchWithSignal(
+      Promise.resolve(
+        fetch(
+          `/api/v1/rate/lookup?q=${encodeURIComponent(cleaned)}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
+          {
+            cache: 'no-store',
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+            redirect: 'error',
+            signal: controller.signal,
+          }
+        )
+      ),
+      controller.signal
     );
-    if (!isCurrent()) {
-      cancelUnreadResponseBody(resp);
+    if (fetchResult.aborted) {
+      if (!isStillOwner()) {
+        return;
+      }
+      if (timedOut) {
+        throw new Error('Hero URL lookup timed out');
+      }
       return;
     }
-    if (!resp.ok) {
-      const contentType = readSafeResponseHeader(resp, 'content-type') ?? '';
-      if (JSON_CONTENT_TYPE_RE.test(contentType)) {
-        const errPayload = await readBoundedHeroJson(resp);
-        if (!isCurrent()) {
+
+    const resp = fetchResult.response;
+    if (!isCurrent()) {
+      cancelUnreadResponseBody(resp);
+      if (isStillOwner() && timedOut) {
+        throw new Error('Hero URL lookup timed out');
+      }
+      return;
+    }
+
+    if (resp === null || typeof resp !== 'object') {
+      throw new HeroLookupError(callbacks.fallbackLookupFailedMessage);
+    }
+
+    let isOk: unknown;
+    let status: unknown;
+    let respType: unknown;
+    let respRedirected: unknown;
+    try {
+      isOk = resp.ok;
+      status = resp.status;
+      respType = resp.type;
+      respRedirected = resp.redirected;
+    } catch {
+      cancelUnreadResponseBody(resp);
+      throw new HeroLookupError(callbacks.fallbackLookupFailedMessage);
+    }
+
+    if (
+      typeof isOk !== 'boolean' ||
+      respRedirected === true ||
+      respType === 'opaque' ||
+      respType === 'opaqueredirect' ||
+      typeof status !== 'number' ||
+      !Number.isInteger(status) ||
+      status < 200 ||
+      status > 599 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400)
+    ) {
+      cancelUnreadResponseBody(resp);
+      throw new HeroLookupError(callbacks.fallbackLookupFailedMessage);
+    }
+
+    if (!isOk) {
+      if (
+        status >= 400 &&
+        status <= 599 &&
+        isStrictHeroLookupJsonContentType(resp)
+      ) {
+        const errPayload = await readBoundedHeroJson(
+          resp,
+          undefined,
+          controller.signal
+        );
+        if (!isStillOwner()) {
           return;
         }
-        const errText = isPlainRecord(errPayload)
-          ? sanitizeInlineText(readSafeOwnProp(errPayload, 'error'), 300, true)
-          : '';
-        throw new Error(errText || callbacks.fallbackLookupFailedMessage);
+        if (timedOut) {
+          throw new Error('Hero URL lookup timed out');
+        }
+        if (controller.signal.aborted) {
+          return;
+        }
+        const errText =
+          isPlainRecord(errPayload) && !hasUnsafeHeroLookupOwnKey(errPayload)
+            ? sanitizeInlineText(
+                readSafeOwnProp(errPayload, 'error'),
+                300,
+                true
+              )
+            : '';
+        throw new HeroLookupError(
+          errText || callbacks.fallbackLookupFailedMessage
+        );
       }
       cancelUnreadResponseBody(resp);
-      throw new Error(callbacks.fallbackLookupFailedMessage);
+      throw new HeroLookupError(callbacks.fallbackLookupFailedMessage);
     }
-    const json = await readBoundedHeroJson(resp);
-    if (!isCurrent()) {
+
+    if (status < 200 || status >= 300) {
+      cancelUnreadResponseBody(resp);
+      throw new HeroLookupError(callbacks.fallbackLookupFailedMessage);
+    }
+
+    if (!isStrictHeroLookupJsonContentType(resp)) {
+      cancelUnreadResponseBody(resp);
+      throw new HeroLookupError(callbacks.fallbackLookupFailedMessage);
+    }
+
+    const json = await readBoundedHeroJson(resp, undefined, controller.signal);
+    if (!isStillOwner()) {
       return;
     }
-    if (!isPlainRecord(json) || readSafeOwnProp(json, 'ok') !== true) {
-      const errText = isPlainRecord(json)
-        ? sanitizeInlineText(readSafeOwnProp(json, 'error'), 300, true)
-        : '';
-      throw new Error(errText || callbacks.fallbackLookupFailedMessage);
+    if (timedOut) {
+      throw new Error('Hero URL lookup timed out');
+    }
+    if (controller.signal.aborted) {
+      return;
+    }
+    if (
+      !isPlainRecord(json) ||
+      hasUnsafeHeroLookupOwnKey(json) ||
+      readSafeOwnProp(json, 'ok') !== true
+    ) {
+      const errText =
+        isPlainRecord(json) && !hasUnsafeHeroLookupOwnKey(json)
+          ? sanitizeInlineText(readSafeOwnProp(json, 'error'), 300, true)
+          : '';
+      throw new HeroLookupError(
+        errText || callbacks.fallbackLookupFailedMessage
+      );
     }
     const sanitizedData = sanitizeHeroInspectResult(
       readSafeOwnProp(json, 'data')
     );
     if (!sanitizedData) {
-      throw new Error(callbacks.fallbackLookupFailedMessage);
+      throw new HeroLookupError(callbacks.fallbackLookupFailedMessage);
     }
     callbacks.onSuccess(sanitizedData);
   } catch (err) {
-    if (
-      (callbacks.isMounted && !callbacks.isMounted()) ||
-      controller.signal.aborted ||
-      isHeroAbortError(err) ||
-      lookupAbortRef.current !== controller
-    ) {
+    if (!isStillOwner()) {
       return;
     }
-    callbacks.onError(
-      err instanceof Error ? err.message : callbacks.fallbackConnectionMessage
-    );
+    if (controller.signal.aborted && !timedOut) {
+      return;
+    }
+    if (timedOut) {
+      callbacks.onError(callbacks.fallbackConnectionMessage);
+      return;
+    }
+    if (err instanceof HeroLookupError) {
+      callbacks.onError(err.message);
+      return;
+    }
+    callbacks.onError(callbacks.fallbackConnectionMessage);
   } finally {
+    clearTimeout(timeoutId);
     if (lookupAbortRef.current === controller) {
       lookupAbortRef.current = null;
       if (!callbacks.isMounted || callbacks.isMounted()) {
@@ -917,9 +1214,10 @@ export default function HeroInspectPanel({
       mountedRef.current = false;
       try {
         lookupAbortRef.current?.abort();
-        lookupAbortRef.current = null;
       } catch {
         // Ignore lookup abort failures on unmount.
+      } finally {
+        lookupAbortRef.current = null;
       }
     };
   }, []);
@@ -1018,9 +1316,12 @@ export default function HeroInspectPanel({
                 size="icon"
                 className="h-[44px] w-[44px] sm:h-9 sm:w-9"
                 onClick={() => {
-                  updateInspectQuery('');
-                  updateInspectResult(null);
-                  setInspectError(null);
+                  clearHeroUrlInspectionState(lookupAbortRef, {
+                    onClearQuery: () => updateInspectQuery(''),
+                    onClearResult: () => updateInspectResult(null),
+                    onClearError: () => setInspectError(null),
+                    onClearLoading: () => setIsInspecting(false),
+                  });
                 }}
                 aria-label={t('clearUrlAria')}
               >
