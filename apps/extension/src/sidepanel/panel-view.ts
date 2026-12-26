@@ -2307,6 +2307,9 @@ export function renderNotFoundHtml(
             ? { label: t('notFoundStockOutOfStock'), color: '#f87171' }
             : null;
 
+    // Price or rating is the threshold: they are what the missing Rate record
+    // would have shown. Variant and stock only qualify them, so a signal with
+    // nothing else keeps the plain card (DOS/Rate#4949).
     if (price !== null || starText !== null) {
       const boxes: string[] = [];
       if (price !== null) {
