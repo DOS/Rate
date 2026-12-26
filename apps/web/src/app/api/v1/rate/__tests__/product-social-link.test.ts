@@ -12,7 +12,10 @@ test('OPTIONS social-link enforces strict CORS allowlist and private no-store', 
   );
   const okRes = await OPTIONS(okReq);
   assert.equal(okRes.status, 204);
-  assert.equal(okRes.headers.get('access-control-allow-origin'), 'https://rate.vn');
+  assert.equal(
+    okRes.headers.get('access-control-allow-origin'),
+    'https://rate.vn'
+  );
   assert.equal(okRes.headers.get('access-control-allow-credentials'), 'true');
   assert.equal(okRes.headers.get('cache-control'), 'private, no-store');
 
@@ -29,23 +32,49 @@ test('GET and POST social-link reject evil origins, missing extension header, in
     `https://rate.vn/api/v1/rate/products/${VALID_ID}/social-link`,
     {
       method: 'POST',
-      headers: { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      headers: {
+        Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      },
     }
   );
-  const extRes = await POST(extNoVer, { params: Promise.resolve({ slug: VALID_ID }) });
+  const extRes = await POST(extNoVer, {
+    params: Promise.resolve({ slug: VALID_ID }),
+  });
   assert.equal(extRes.status, 403);
 
   const badIdReq = new NextRequest(
     'https://rate.vn/api/v1/rate/products/not-a-uuid/social-link',
     { method: 'GET', headers: { Origin: 'https://rate.vn' } }
   );
-  const badIdRes = await GET(badIdReq, { params: Promise.resolve({ slug: 'not-a-uuid' }) });
+  const badIdRes = await GET(badIdReq, {
+    params: Promise.resolve({ slug: 'not-a-uuid' }),
+  });
   assert.equal(badIdRes.status, 400);
 
-  const unauthReq = new NextRequest(
-    `https://rate.vn/api/v1/rate/products/${VALID_ID}/social-link`,
-    { method: 'GET', headers: { Origin: 'https://rate.vn' } }
-  );
-  const unauthRes = await GET(unauthReq, { params: Promise.resolve({ slug: VALID_ID }) });
-  assert.equal(unauthRes.status, 401);
+  const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  process.env.NEXT_PUBLIC_SUPABASE_URL =
+    prevUrl || 'https://example.supabase.co';
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevAnon || 'test-anon-key';
+  try {
+    const unauthReq = new NextRequest(
+      `https://rate.vn/api/v1/rate/products/${VALID_ID}/social-link`,
+      { method: 'GET', headers: { Origin: 'https://rate.vn' } }
+    );
+    const unauthRes = await GET(unauthReq, {
+      params: Promise.resolve({ slug: VALID_ID }),
+    });
+    assert.equal(unauthRes.status, 401);
+  } finally {
+    if (prevUrl === undefined) {
+      delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    } else {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+    }
+    if (prevAnon === undefined) {
+      delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    } else {
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = prevAnon;
+    }
+  }
 });
