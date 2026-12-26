@@ -64,10 +64,7 @@ import {
   computeVersusWeightedResult,
   versusCategoryCriteriaHeadToHead,
 } from '@/lib/versus-score';
-import {
-  executeComboCartOptimization,
-  type ComboCartApiPlan,
-} from '@/server/rate/combo-cart';
+import { executeComboCartOptimization } from '@/server/rate/combo-cart';
 import { formatPlaceLocationDisplay } from '@/lib/place-details';
 import {
   hasDrawableOgName,
@@ -84,6 +81,7 @@ import {
   type VersusTruthCardData,
 } from '@/lib/og-truth-card';
 import {
+  HAS_CONTROL_CHAR_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -178,6 +176,46 @@ function collectDenseArrayItems<T>(value: unknown, maxItems?: number): T[] {
     }
   }
   return out;
+}
+
+type OgOwnPropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function isSafeOgPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.hasOwn(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function tryReadOgOwnProp(record: unknown, key: string): OgOwnPropRead {
+  if (!isSafeOgPlainRecord(record) || UNSAFE_KEYS.has(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.hasOwn(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isMalformedOrTrueDegradedFlag(prop: OgOwnPropRead): boolean {
+  if (!prop.ok) return true;
+  if (!prop.present || prop.value === undefined) return false;
+  if (typeof prop.value !== 'boolean') return true;
+  return prop.value;
 }
 
 function readOwnProperty(record: unknown, key: string): unknown {
@@ -819,10 +857,21 @@ async function lazyPlaceLocationLabel(
     return { label: undefined, degraded: false };
   }
   try {
-    const detail = await getCachedMasterPlaceDetail(product.id);
+    const detail: unknown = await getCachedMasterPlaceDetail(product.id);
+    if (detail === null || detail === undefined) {
+      return { label: undefined, degraded: false };
+    }
+    if (!isSafeOgPlainRecord(detail)) {
+      return { label: undefined, degraded: true };
+    }
+    const districtProp = tryReadOgOwnProp(detail, 'district_code');
+    const provinceProp = tryReadOgOwnProp(detail, 'province_code');
+    if (!districtProp.ok || !provinceProp.ok) {
+      return { label: undefined, degraded: true };
+    }
     const formatted = formatPlaceLocationDisplay(
-      detail?.district_code,
-      detail?.province_code,
+      typeof districtProp.value === 'string' ? districtProp.value : undefined,
+      typeof provinceProp.value === 'string' ? provinceProp.value : undefined,
       locale
     );
     return {
@@ -842,38 +891,137 @@ async function defaultResolveDealsTruthCardWithStatus(
 ): Promise<DealsTruthCardResolution> {
   const cleanLocale =
     typeof locale === 'string' ? sanitizeLoneSurrogates(locale) : locale;
-  const radarResult = await getCrossPlatformDealRadarWithStatus({
+  const radarResult: unknown = await getCrossPlatformDealRadarWithStatus({
     categorySlug: 'all',
     limit: 50,
   });
-  const radar = isPlainRecord(radarResult)
-    ? (readOwnProperty(radarResult, 'radar') as typeof radarResult.radar)
-    : radarResult.radar;
-  const degraded =
-    !isPlainRecord(radarResult) ||
-    readOwnProperty(radarResult, 'degraded') === true ||
-    readOwnProperty(radarResult, 'categoryMapDegraded') === true ||
-    readOwnProperty(radarResult, 'itemLinksDegraded') === true;
+  if (!isSafeOgPlainRecord(radarResult)) {
+    return {
+      card: {
+        type: 'deals',
+        genuineDealCount: 0,
+        fakeSaleTrapCount: 0,
+        totalOffersAnalyzed: 0,
+        totalClustersAnalyzed: 0,
+        topDeals: [],
+      },
+      degraded: true,
+    };
+  }
 
-  const genuineDeals = collectDenseArrayItems<
-    (typeof radar.genuineDeals)[number]
-  >(radar.genuineDeals);
-  const fakeSaleTraps = collectDenseArrayItems<
-    (typeof radar.fakeSaleTraps)[number]
-  >(radar.fakeSaleTraps);
+  const radarProp = tryReadOgOwnProp(radarResult, 'radar');
+  const degradedProp = tryReadOgOwnProp(radarResult, 'degraded');
+  const categoryMapDegradedProp = tryReadOgOwnProp(
+    radarResult,
+    'categoryMapDegraded'
+  );
+  const itemLinksDegradedProp = tryReadOgOwnProp(
+    radarResult,
+    'itemLinksDegraded'
+  );
+
+  let degraded =
+    isMalformedOrTrueDegradedFlag(degradedProp) ||
+    isMalformedOrTrueDegradedFlag(categoryMapDegradedProp) ||
+    isMalformedOrTrueDegradedFlag(itemLinksDegradedProp) ||
+    !radarProp.ok ||
+    !radarProp.present ||
+    !isSafeOgPlainRecord(radarProp.value);
+
+  if (
+    !radarProp.ok ||
+    !radarProp.present ||
+    !isSafeOgPlainRecord(radarProp.value)
+  ) {
+    return {
+      card: {
+        type: 'deals',
+        genuineDealCount: 0,
+        fakeSaleTrapCount: 0,
+        totalOffersAnalyzed: 0,
+        totalClustersAnalyzed: 0,
+        topDeals: [],
+      },
+      degraded: true,
+    };
+  }
+
+  const radar = radarProp.value;
+  const genuineDealsProp = tryReadOgOwnProp(radar, 'genuineDeals');
+  const fakeSaleTrapsProp = tryReadOgOwnProp(radar, 'fakeSaleTraps');
+  const totalOffersProp = tryReadOgOwnProp(radar, 'totalOffersAnalyzed');
+  const totalClustersProp = tryReadOgOwnProp(radar, 'totalClustersAnalyzed');
+
+  if (
+    !genuineDealsProp.ok ||
+    !genuineDealsProp.present ||
+    !safeIsArray(genuineDealsProp.value) ||
+    !fakeSaleTrapsProp.ok ||
+    !fakeSaleTrapsProp.present ||
+    !safeIsArray(fakeSaleTrapsProp.value) ||
+    !totalOffersProp.ok ||
+    !totalClustersProp.ok
+  ) {
+    degraded = true;
+  }
+
+  const genuineDeals =
+    genuineDealsProp.ok && safeIsArray(genuineDealsProp.value)
+      ? collectDenseArrayItems<unknown>(genuineDealsProp.value)
+      : [];
+  const fakeSaleTraps =
+    fakeSaleTrapsProp.ok && safeIsArray(fakeSaleTrapsProp.value)
+      ? collectDenseArrayItems<unknown>(fakeSaleTrapsProp.value)
+      : [];
   const topDeals: Array<DealsTruthCardData['topDeals'][number]> = [];
   for (let i = 0; i < genuineDeals.length && topDeals.length < 4; i += 1) {
     const deal = genuineDeals[i];
-    if (!deal) continue;
-    const categorySlug = sanitizeLoneSurrogates(deal.categorySlug);
+    if (!isSafeOgPlainRecord(deal)) {
+      degraded = true;
+      continue;
+    }
+    const categorySlugProp = tryReadOgOwnProp(deal, 'categorySlug');
+    const currencyProp = tryReadOgOwnProp(deal, 'currency');
+    const priceCurrentProp = tryReadOgOwnProp(deal, 'priceCurrent');
+    const savingsPctProp = tryReadOgOwnProp(deal, 'savingsVsMedianPct');
+    const marketOfferCountProp = tryReadOgOwnProp(deal, 'marketOfferCount');
+    if (
+      !categorySlugProp.ok ||
+      typeof categorySlugProp.value !== 'string' ||
+      !currencyProp.ok ||
+      !priceCurrentProp.ok ||
+      !savingsPctProp.ok ||
+      !marketOfferCountProp.ok
+    ) {
+      degraded = true;
+      continue;
+    }
+    const categorySlug = sanitizeLoneSurrogates(categorySlugProp.value);
+    let dealName = '';
+    try {
+      dealName = sanitizeLoneSurrogates(
+        localizedDealProductName(
+          deal as Parameters<typeof localizedDealProductName>[0],
+          cleanLocale
+        )
+      );
+    } catch {
+      degraded = true;
+      continue;
+    }
+    const rawCurrency = currencyProp.present ? currencyProp.value : undefined;
+    const currency =
+      rawCurrency === 'VND' || rawCurrency === 'PCT'
+        ? rawCurrency
+        : resolveListingPriceCurrency({ categorySlug });
     appendItem(topDeals, {
-      name: sanitizeLoneSurrogates(localizedDealProductName(deal, cleanLocale)),
+      name: dealName,
       categorySlug,
       categoryPath: `/${categorySlug}`,
-      currency: deal.currency ?? resolveListingPriceCurrency({ categorySlug }),
-      minPriceVnd: safeFiniteNumber(deal.priceCurrent, 0),
-      savingsPct: safeFiniteNumber(deal.savingsVsMedianPct, 0),
-      offerCount: safeNonNegativeInt(deal.marketOfferCount),
+      currency,
+      minPriceVnd: safeFiniteNumber(priceCurrentProp.value, 0),
+      savingsPct: safeFiniteNumber(savingsPctProp.value, 0),
+      offerCount: safeNonNegativeInt(marketOfferCountProp.value),
     });
   }
 
@@ -882,52 +1030,109 @@ async function defaultResolveDealsTruthCardWithStatus(
       type: 'deals',
       genuineDealCount: genuineDeals.length,
       fakeSaleTrapCount: fakeSaleTraps.length,
-      totalOffersAnalyzed: safeNonNegativeInt(radar.totalOffersAnalyzed),
-      totalClustersAnalyzed: safeNonNegativeInt(radar.totalClustersAnalyzed),
+      totalOffersAnalyzed: safeNonNegativeInt(
+        totalOffersProp.ok ? totalOffersProp.value : 0
+      ),
+      totalClustersAnalyzed: safeNonNegativeInt(
+        totalClustersProp.ok ? totalClustersProp.value : 0
+      ),
       topDeals,
     },
     degraded,
   };
 }
 
-function toComboPlanSummary(
-  plan: ComboCartApiPlan | null
-): ComboTruthCardPlanSummary | null {
-  if (!plan || !isPlainRecord(plan)) return null;
-  const groups = collectDenseArrayItems<
-    ComboCartApiPlan['storeGroups'][number]
-  >(readOwnProperty(plan, 'storeGroups'));
+function toComboPlanSummary(plan: unknown): {
+  readonly summary: ComboTruthCardPlanSummary | null;
+  readonly malformed: boolean;
+} {
+  if (plan === null || plan === undefined) {
+    return { summary: null, malformed: false };
+  }
+  if (!isSafeOgPlainRecord(plan)) {
+    return { summary: null, malformed: true };
+  }
+  const groupsProp = tryReadOgOwnProp(plan, 'storeGroups');
+  const distinctStoreCountProp = tryReadOgOwnProp(plan, 'distinctStoreCount');
+  const itemsSubtotalProp = tryReadOgOwnProp(plan, 'itemsSubtotalVnd');
+  const shippingProp = tryReadOgOwnProp(plan, 'shippingVnd');
+  const totalProp = tryReadOgOwnProp(plan, 'totalVnd');
+  const allOfficialProp = tryReadOgOwnProp(plan, 'allOfficial');
+  const avgTrustScoreProp = tryReadOgOwnProp(plan, 'avgTrustScore');
+  if (
+    !groupsProp.ok ||
+    !distinctStoreCountProp.ok ||
+    !itemsSubtotalProp.ok ||
+    !shippingProp.ok ||
+    !totalProp.ok ||
+    !allOfficialProp.ok ||
+    !avgTrustScoreProp.ok
+  ) {
+    return { summary: null, malformed: true };
+  }
+  let malformed = groupsProp.present && !safeIsArray(groupsProp.value);
+  const groups = safeIsArray(groupsProp.value)
+    ? collectDenseArrayItems<unknown>(groupsProp.value)
+    : [];
   let verifiedSafeStoreCount = 0;
   const storeNames: string[] = [];
   for (let i = 0; i < groups.length; i += 1) {
     const g = groups[i];
-    if (!g || !isPlainRecord(g)) continue;
-    const trustBadge = readOwnProperty(g, 'trustBadge');
-    if (readOwnProperty(trustBadge, 'verifiedSafe') === true) {
-      verifiedSafeStoreCount += 1;
+    if (!isSafeOgPlainRecord(g)) {
+      malformed = true;
+      continue;
     }
-    const merchantName = readOwnProperty(g, 'merchantName');
-    if (typeof merchantName === 'string' && merchantName.length > 0) {
-      const cleanName = sanitizeLoneSurrogates(merchantName);
+    const trustBadgeProp = tryReadOgOwnProp(g, 'trustBadge');
+    if (!trustBadgeProp.ok) {
+      malformed = true;
+      continue;
+    }
+    if (
+      trustBadgeProp.present &&
+      trustBadgeProp.value !== null &&
+      trustBadgeProp.value !== undefined
+    ) {
+      if (!isSafeOgPlainRecord(trustBadgeProp.value)) {
+        malformed = true;
+      } else {
+        const verifiedSafeProp = tryReadOgOwnProp(
+          trustBadgeProp.value,
+          'verifiedSafe'
+        );
+        if (!verifiedSafeProp.ok) {
+          malformed = true;
+        } else if (verifiedSafeProp.value === true) {
+          verifiedSafeStoreCount += 1;
+        }
+      }
+    }
+    const merchantNameProp = tryReadOgOwnProp(g, 'merchantName');
+    if (!merchantNameProp.ok) {
+      malformed = true;
+      continue;
+    }
+    if (
+      typeof merchantNameProp.value === 'string' &&
+      merchantNameProp.value.length > 0
+    ) {
+      const cleanName = sanitizeLoneSurrogates(merchantNameProp.value);
       if (cleanName.length > 0) {
         appendItem(storeNames, cleanName);
       }
     }
   }
   return {
-    distinctStoreCount: safeNonNegativeInt(
-      readOwnProperty(plan, 'distinctStoreCount')
-    ),
-    itemsSubtotalVnd: safeFiniteNumber(
-      readOwnProperty(plan, 'itemsSubtotalVnd'),
-      0
-    ),
-    shippingVnd: safeFiniteNumber(readOwnProperty(plan, 'shippingVnd'), 0),
-    totalVnd: safeFiniteNumber(readOwnProperty(plan, 'totalVnd'), 0),
-    allOfficial: readOwnProperty(plan, 'allOfficial') === true,
-    avgTrustScore: safeFiniteNumber(readOwnProperty(plan, 'avgTrustScore'), 0),
-    verifiedSafeStoreCount,
-    storeNames,
+    summary: {
+      distinctStoreCount: safeNonNegativeInt(distinctStoreCountProp.value),
+      itemsSubtotalVnd: safeFiniteNumber(itemsSubtotalProp.value, 0),
+      shippingVnd: safeFiniteNumber(shippingProp.value, 0),
+      totalVnd: safeFiniteNumber(totalProp.value, 0),
+      allOfficial: allOfficialProp.value === true,
+      avgTrustScore: safeFiniteNumber(avgTrustScoreProp.value, 0),
+      verifiedSafeStoreCount,
+      storeNames,
+    },
+    malformed,
   };
 }
 
@@ -935,7 +1140,7 @@ async function defaultResolveComboTruthCardWithStatus(
   query: Extract<ParsedOgTruthCardQuery, { type: 'combo' }>
 ): Promise<ComboTruthCardResolution> {
   const queryItems = collectDenseArrayItems<string>(query.items);
-  const res = await executeComboCartOptimization({
+  const res: unknown = await executeComboCartOptimization({
     items: queryItems,
     officialOnly: query.officialOnly,
     minTrust: query.minTrust,
@@ -943,47 +1148,142 @@ async function defaultResolveComboTruthCardWithStatus(
     shippingVnd: query.shippingVnd,
     locale: toFormatLocale(query.locale),
   });
-  const degraded = readOwnProperty(res, 'degraded') === true;
-  if (!isPlainRecord(res) || !res.ok || readOwnProperty(res, 'ok') !== true) {
+  if (!isSafeOgPlainRecord(res)) {
+    return { card: null, degraded: true };
+  }
+  const degradedProp = tryReadOgOwnProp(res, 'degraded');
+  const okProp = tryReadOgOwnProp(res, 'ok');
+  if (!degradedProp.ok || !okProp.ok || !okProp.present) {
+    return { card: null, degraded: true };
+  }
+  let degraded = isMalformedOrTrueDegradedFlag(degradedProp);
+  if (typeof okProp.value !== 'boolean') {
+    return { card: null, degraded: true };
+  }
+  if (okProp.value !== true) {
+    const codeProp = tryReadOgOwnProp(res, 'code');
+    if (!codeProp.ok || codeProp.value !== 'INVALID_QUERY') {
+      degraded = true;
+    }
     return { card: null, degraded };
   }
-  const allItems = collectDenseArrayItems<(typeof res.data.items)[number]>(
-    res.data.items
-  );
+
+  const dataProp = tryReadOgOwnProp(res, 'data');
+  if (
+    !dataProp.ok ||
+    !dataProp.present ||
+    !isSafeOgPlainRecord(dataProp.value)
+  ) {
+    return { card: null, degraded: true };
+  }
+  const data = dataProp.value;
+  const itemsProp = tryReadOgOwnProp(data, 'items');
+  const missingSlugsProp = tryReadOgOwnProp(data, 'missingSlugs');
+  const dataQueryProp = tryReadOgOwnProp(data, 'query');
+  const singleStoreBestProp = tryReadOgOwnProp(data, 'singleStoreBest');
+  const multiStoreOptimalProp = tryReadOgOwnProp(data, 'multiStoreOptimal');
+  const savingsVndProp = tryReadOgOwnProp(data, 'savingsVsSingleStoreVnd');
+  const savingsPctProp = tryReadOgOwnProp(data, 'savingsVsSingleStorePct');
+  if (
+    !itemsProp.ok ||
+    !itemsProp.present ||
+    !safeIsArray(itemsProp.value) ||
+    !missingSlugsProp.ok ||
+    !missingSlugsProp.present ||
+    !safeIsArray(missingSlugsProp.value) ||
+    !dataQueryProp.ok ||
+    !dataQueryProp.present ||
+    !isSafeOgPlainRecord(dataQueryProp.value) ||
+    !singleStoreBestProp.ok ||
+    !multiStoreOptimalProp.ok ||
+    !savingsVndProp.ok ||
+    !savingsPctProp.ok
+  ) {
+    return { card: null, degraded: true };
+  }
+
+  const dataQuery = dataQueryProp.value;
+  const officialOnlyProp = tryReadOgOwnProp(dataQuery, 'officialOnly');
+  const minTrustProp = tryReadOgOwnProp(dataQuery, 'minTrust');
+  const maxStoresProp = tryReadOgOwnProp(dataQuery, 'maxStores');
+  const shippingVndProp = tryReadOgOwnProp(dataQuery, 'shippingVnd');
+  if (
+    !officialOnlyProp.ok ||
+    !minTrustProp.ok ||
+    !maxStoresProp.ok ||
+    !shippingVndProp.ok
+  ) {
+    return { card: null, degraded: true };
+  }
+
+  const allItems = collectDenseArrayItems<unknown>(itemsProp.value);
   const foundItems: Array<{ slug: string; name: string }> = [];
   for (let i = 0; i < allItems.length; i += 1) {
     const item = allItems[i];
-    if (item && item.found) {
+    if (!isSafeOgPlainRecord(item)) {
+      degraded = true;
+      continue;
+    }
+    const foundProp = tryReadOgOwnProp(item, 'found');
+    if (!foundProp.ok) {
+      degraded = true;
+      continue;
+    }
+    if (foundProp.value === true) {
+      const requestedSlugProp = tryReadOgOwnProp(item, 'requestedSlug');
+      const displayNameProp = tryReadOgOwnProp(item, 'display_name');
+      const nameProp = tryReadOgOwnProp(item, 'name');
+      if (
+        !requestedSlugProp.ok ||
+        typeof requestedSlugProp.value !== 'string' ||
+        !displayNameProp.ok ||
+        !nameProp.ok
+      ) {
+        degraded = true;
+        continue;
+      }
+      const rawName =
+        typeof displayNameProp.value === 'string' &&
+        displayNameProp.value.length > 0
+          ? displayNameProp.value
+          : typeof nameProp.value === 'string'
+            ? nameProp.value
+            : '';
+      if (!rawName) {
+        degraded = true;
+        continue;
+      }
       appendItem(foundItems, {
-        slug: sanitizeLoneSurrogates(item.requestedSlug),
-        name: sanitizeLoneSurrogates(item.display_name || item.name),
+        slug: sanitizeLoneSurrogates(requestedSlugProp.value),
+        name: sanitizeLoneSurrogates(rawName),
       });
     }
   }
-  const missingSlugs = collectDenseArrayItems<string>(res.data.missingSlugs);
+  const missingSlugs = collectDenseArrayItems<string>(missingSlugsProp.value);
   if (foundItems.length < 2 || missingSlugs.length > 0) {
     return { card: null, degraded };
   }
+
+  const singleBest = toComboPlanSummary(singleStoreBestProp.value);
+  const multiOpt = toComboPlanSummary(multiStoreOptimalProp.value);
+  if (singleBest.malformed || multiOpt.malformed) {
+    degraded = true;
+  }
+
   return {
     card: {
       type: 'combo',
       items: foundItems,
       query: {
-        officialOnly: res.data.query.officialOnly,
-        minTrust: safeFiniteNumber(res.data.query.minTrust, 0),
-        maxStores: safeNonNegativeInt(res.data.query.maxStores),
-        shippingVnd: safeFiniteNumber(res.data.query.shippingVnd, 0),
+        officialOnly: officialOnlyProp.value === true,
+        minTrust: safeFiniteNumber(minTrustProp.value, 0),
+        maxStores: safeNonNegativeInt(maxStoresProp.value),
+        shippingVnd: safeFiniteNumber(shippingVndProp.value, 0),
       },
-      singleStoreBest: toComboPlanSummary(res.data.singleStoreBest),
-      multiStoreOptimal: toComboPlanSummary(res.data.multiStoreOptimal),
-      savingsVsSingleStoreVnd: safeFiniteNumber(
-        res.data.savingsVsSingleStoreVnd,
-        0
-      ),
-      savingsVsSingleStorePct: safeFiniteNumber(
-        res.data.savingsVsSingleStorePct,
-        0
-      ),
+      singleStoreBest: singleBest.summary,
+      multiStoreOptimal: multiOpt.summary,
+      savingsVsSingleStoreVnd: safeFiniteNumber(savingsVndProp.value, 0),
+      savingsVsSingleStorePct: safeFiniteNumber(savingsPctProp.value, 0),
       snapshotTimestampIso: new Date().toISOString(),
     },
     degraded,
@@ -999,17 +1299,44 @@ export async function defaultResolveComboTruthCard(
 
 const BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT = 100;
 
-function parseOgQueryHttpStatus(raw: unknown): number {
+type ParsedOgHttpStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false };
+
+function parseOgQueryHttpStatus(raw: unknown): ParsedOgHttpStatus {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : 0;
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
+      return { ok: false };
+    }
+    return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      return Number(trimmed);
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false };
     }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
+    }
+    return { ok: false };
   }
-  return 0;
+  return { ok: false };
+}
+
+function isAcceptableOgCountHttpStatus(status: number | undefined): boolean {
+  return status === undefined || status === 200 || status === 206;
 }
 
 async function countApprovedBusinessListingsExact(
@@ -1026,31 +1353,51 @@ async function countApprovedBusinessListingsExact(
       .select('id', { count: 'exact', head: true })
       .eq('business_id', businessId)
       .eq('status', 'approved');
-    if (!rawRes || typeof rawRes !== 'object' || safeIsArray(rawRes)) {
+    if (!isSafeOgPlainRecord(rawRes)) {
       return null;
     }
-    const hasCount = Object.hasOwn(rawRes, 'count');
-    const hasError = Object.hasOwn(rawRes, 'error');
-    const hasData = Object.hasOwn(rawRes, 'data');
-    if (!hasCount && !hasError && !hasData) {
+    const countProp = tryReadOgOwnProp(rawRes, 'count');
+    const errorProp = tryReadOgOwnProp(rawRes, 'error');
+    const dataProp = tryReadOgOwnProp(rawRes, 'data');
+    const statusProp = tryReadOgOwnProp(rawRes, 'status');
+    if (!countProp.ok || !errorProp.ok || !dataProp.ok || !statusProp.ok) {
       return null;
     }
-    const rec = rawRes as Record<string, unknown>;
-    const error = hasError ? rec.error : undefined;
-    if (error) {
+    if (!countProp.present && !errorProp.present && !dataProp.present) {
       return null;
     }
-    const rawStatus = Object.hasOwn(rawRes, 'status') ? rec.status : undefined;
-    if (parseOgQueryHttpStatus(rawStatus) >= 500) {
+    const rawError = errorProp.present ? errorProp.value : undefined;
+    if (rawError !== null && rawError !== undefined) {
       return null;
     }
-    const count = hasCount ? rec.count : undefined;
+    const parsedStatus = parseOgQueryHttpStatus(
+      statusProp.present ? statusProp.value : undefined
+    );
+    if (
+      !parsedStatus.ok ||
+      !isAcceptableOgCountHttpStatus(parsedStatus.status)
+    ) {
+      return null;
+    }
+    if (
+      dataProp.present &&
+      dataProp.value !== null &&
+      dataProp.value !== undefined &&
+      !safeIsArray(dataProp.value)
+    ) {
+      return null;
+    }
+    if (!countProp.present) {
+      return null;
+    }
+    const count = countProp.value;
     if (
       typeof count === 'number' &&
+      !Object.is(count, -0) &&
       Number.isSafeInteger(count) &&
       count >= 0
     ) {
-      return normalizeZero(count);
+      return count;
     }
   } catch {
     // Fall back to capped indicator when exact count cannot be queried.
@@ -1070,19 +1417,96 @@ async function defaultResolveBusinessTruthCard(
     return { status: 'not_found' };
   }
 
-  const detailResult = await getPublicBusinessDetailResult(cleanSlug);
-  if (detailResult.status === 'degraded') {
+  const detailResult: unknown = await getPublicBusinessDetailResult(cleanSlug);
+  if (!isSafeOgPlainRecord(detailResult)) {
+    return { status: 'degraded' };
+  }
+  const detailStatusProp = tryReadOgOwnProp(detailResult, 'status');
+  if (!detailStatusProp.ok || !detailStatusProp.present) {
+    return { status: 'degraded' };
+  }
+  if (detailStatusProp.value === 'degraded') {
     return { status: 'degraded' };
   }
   if (
-    detailResult.status !== 'ok' ||
-    detailResult.detail.business.verification_status !== 'verified'
+    detailStatusProp.value === 'not_found' ||
+    detailStatusProp.value === 'invalid_slug'
   ) {
     return { status: 'not_found' };
   }
+  if (detailStatusProp.value !== 'ok') {
+    return { status: 'degraded' };
+  }
 
-  const { business, listings } = detailResult.detail;
-  const canonicalSlug = sanitizeLoneSurrogates(business.slug)
+  const detailProp = tryReadOgOwnProp(detailResult, 'detail');
+  if (
+    !detailProp.ok ||
+    !detailProp.present ||
+    !isSafeOgPlainRecord(detailProp.value)
+  ) {
+    return { status: 'degraded' };
+  }
+  const businessProp = tryReadOgOwnProp(detailProp.value, 'business');
+  const listingsProp = tryReadOgOwnProp(detailProp.value, 'listings');
+  if (
+    !businessProp.ok ||
+    !businessProp.present ||
+    !isSafeOgPlainRecord(businessProp.value) ||
+    !listingsProp.ok ||
+    !listingsProp.present ||
+    !safeIsArray(listingsProp.value)
+  ) {
+    return { status: 'degraded' };
+  }
+
+  const business = businessProp.value;
+  const listings = listingsProp.value;
+
+  const verificationStatusProp = tryReadOgOwnProp(
+    business,
+    'verification_status'
+  );
+  if (
+    !verificationStatusProp.ok ||
+    typeof verificationStatusProp.value !== 'string'
+  ) {
+    return { status: 'degraded' };
+  }
+  if (verificationStatusProp.value !== 'verified') {
+    return { status: 'not_found' };
+  }
+
+  const businessIdProp = tryReadOgOwnProp(business, 'id');
+  const businessSlugProp = tryReadOgOwnProp(business, 'slug');
+  const businessNameProp = tryReadOgOwnProp(business, 'name');
+  const businessLegalNameProp = tryReadOgOwnProp(business, 'legal_name');
+  const primaryTypeProp = tryReadOgOwnProp(business, 'primary_type');
+  const approvedCountProp = tryReadOgOwnProp(
+    business,
+    'approved_listing_count'
+  );
+  const primaryDomainProp = tryReadOgOwnProp(business, 'primary_domain');
+  const countryCodeProp = tryReadOgOwnProp(business, 'country_code');
+  const domainVerifiedAtProp = tryReadOgOwnProp(business, 'domain_verified_at');
+  if (
+    !businessIdProp.ok ||
+    typeof businessIdProp.value !== 'string' ||
+    !businessSlugProp.ok ||
+    typeof businessSlugProp.value !== 'string' ||
+    !businessNameProp.ok ||
+    typeof businessNameProp.value !== 'string' ||
+    !businessLegalNameProp.ok ||
+    !primaryTypeProp.ok ||
+    typeof primaryTypeProp.value !== 'string' ||
+    !approvedCountProp.ok ||
+    !primaryDomainProp.ok ||
+    !countryCodeProp.ok ||
+    !domainVerifiedAtProp.ok
+  ) {
+    return { status: 'degraded' };
+  }
+
+  const canonicalSlug = sanitizeLoneSurrogates(businessSlugProp.value)
     .trim()
     .toLowerCase();
   if (
@@ -1092,36 +1516,93 @@ async function defaultResolveBusinessTruthCard(
     return { status: 'not_found' };
   }
 
+  const listingsLen = safeArrayLength(listings);
   const baseApprovedCount = Math.max(
-    safeNonNegativeInt(business.approved_listing_count),
-    safeArrayLength(listings)
+    safeNonNegativeInt(approvedCountProp.value),
+    listingsLen
   );
   const mayHitDetailPageCap =
-    safeArrayLength(listings) >= BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT &&
+    listingsLen >= BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT &&
     baseApprovedCount <= BUSINESS_DETAIL_LISTINGS_PAGE_LIMIT;
 
   const [orgRatingResult, exactApprovedCount] = await Promise.all([
-    getPublicBusinessOrganizationRatingResult(business).catch(() => ({
+    getPublicBusinessOrganizationRatingResult({
+      id: businessIdProp.value,
+      slug: businessSlugProp.value,
+      name: businessNameProp.value,
+      legal_name:
+        typeof businessLegalNameProp.value === 'string'
+          ? businessLegalNameProp.value
+          : null,
+    }).catch((): unknown => ({
       rating: null,
       degraded: true,
     })),
     mayHitDetailPageCap
-      ? countApprovedBusinessListingsExact(business.id)
+      ? countApprovedBusinessListingsExact(businessIdProp.value)
       : Promise.resolve(null),
   ]);
 
-  const organizationRating = orgRatingResult.rating;
-  const rawRatingValue = organizationRating?.ratingValue;
-  const rawReviewCount = organizationRating?.reviewCount;
-  const hasValidRating =
+  let orgRatingDegraded = false;
+  let hasNonNullRating = false;
+  let rawRatingValue: unknown = undefined;
+  let rawReviewCount: unknown = undefined;
+  if (!isSafeOgPlainRecord(orgRatingResult)) {
+    orgRatingDegraded = true;
+  } else {
+    const ratingProp = tryReadOgOwnProp(orgRatingResult, 'rating');
+    const orgDegradedProp = tryReadOgOwnProp(orgRatingResult, 'degraded');
+    if (
+      !ratingProp.ok ||
+      !ratingProp.present ||
+      isMalformedOrTrueDegradedFlag(orgDegradedProp)
+    ) {
+      orgRatingDegraded = true;
+    }
+    if (ratingProp.ok && ratingProp.present && ratingProp.value !== null) {
+      hasNonNullRating = true;
+      if (!isSafeOgPlainRecord(ratingProp.value)) {
+        orgRatingDegraded = true;
+      } else {
+        const ratingValueProp = tryReadOgOwnProp(
+          ratingProp.value,
+          'ratingValue'
+        );
+        const reviewCountProp = tryReadOgOwnProp(
+          ratingProp.value,
+          'reviewCount'
+        );
+        if (!ratingValueProp.ok || !reviewCountProp.ok) {
+          orgRatingDegraded = true;
+        } else {
+          rawRatingValue = ratingValueProp.value;
+          rawReviewCount = reviewCountProp.value;
+        }
+      }
+    }
+  }
+
+  const validRatingValue =
     typeof rawRatingValue === 'number' &&
+    !Object.is(rawRatingValue, -0) &&
     Number.isFinite(rawRatingValue) &&
     rawRatingValue >= 1 &&
-    rawRatingValue <= 5 &&
+    rawRatingValue <= 5
+      ? normalizeZero(rawRatingValue)
+      : null;
+  const validReviewCount =
     typeof rawReviewCount === 'number' &&
+    !Object.is(rawReviewCount, -0) &&
     Number.isSafeInteger(rawReviewCount) &&
-    rawReviewCount > 0;
+    rawReviewCount > 0
+      ? normalizeZero(rawReviewCount)
+      : null;
+  const hasValidRating = validRatingValue !== null && validReviewCount !== null;
+  if (hasNonNullRating && !hasValidRating) {
+    orgRatingDegraded = true;
+  }
 
+  const detailDegradedProp = tryReadOgOwnProp(detailResult, 'degraded');
   const approvedListingCount =
     exactApprovedCount !== null
       ? Math.max(baseApprovedCount, exactApprovedCount)
@@ -1129,66 +1610,106 @@ async function defaultResolveBusinessTruthCard(
   const approvedListingCountCapped =
     mayHitDetailPageCap && exactApprovedCount === null;
   const degraded =
-    readOwnProperty(detailResult, 'degraded') === true ||
-    readOwnProperty(orgRatingResult, 'degraded') === true ||
+    isMalformedOrTrueDegradedFlag(detailDegradedProp) ||
+    orgRatingDegraded ||
     approvedListingCountCapped;
 
   const safeDomain =
-    typeof business.primary_domain === 'string'
-      ? normalizeBusinessDomain(sanitizeLoneSurrogates(business.primary_domain))
+    typeof primaryDomainProp.value === 'string'
+      ? normalizeBusinessDomain(sanitizeLoneSurrogates(primaryDomainProp.value))
       : null;
 
   const rawCountry =
-    typeof business.country_code === 'string'
-      ? sanitizeLoneSurrogates(business.country_code).trim().toUpperCase()
+    typeof countryCodeProp.value === 'string'
+      ? sanitizeLoneSurrogates(countryCodeProp.value).trim().toUpperCase()
       : '';
   const safeCountryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : 'VN';
 
   const isDomainVerified =
-    typeof business.domain_verified_at === 'string' &&
-    business.domain_verified_at.trim().length > 0 &&
-    Number.isFinite(Date.parse(business.domain_verified_at.trim()));
+    typeof domainVerifiedAtProp.value === 'string' &&
+    domainVerifiedAtProp.value.trim().length > 0 &&
+    Number.isFinite(Date.parse(domainVerifiedAtProp.value.trim()));
 
   return {
     status: 'ok',
     card: {
       type: 'business',
       slug: canonicalSlug,
-      name: sanitizeLoneSurrogates(business.name),
+      name: sanitizeLoneSurrogates(businessNameProp.value),
       primaryDomain: safeDomain,
-      primaryType: business.primary_type,
+      primaryType:
+        primaryTypeProp.value as BusinessTruthCardData['primaryType'],
       countryCode: safeCountryCode,
       isDomainVerified,
       approvedListingCount,
       approvedListingCountCapped,
-      ratingValue5: hasValidRating ? normalizeZero(rawRatingValue) : null,
-      reviewCount: hasValidRating ? normalizeZero(rawReviewCount) : 0,
+      ratingValue5: hasValidRating ? validRatingValue : null,
+      reviewCount: hasValidRating ? validReviewCount : 0,
     },
     ...(degraded ? { degraded: true } : {}),
   };
 }
 
+function isMatchingOgCardRecord<T extends OgTruthCardData>(
+  value: unknown,
+  expectedType: T['type']
+): value is T {
+  if (!isSafeOgPlainRecord(value)) return false;
+  const typeProp = tryReadOgOwnProp(value, 'type');
+  return typeProp.ok && typeProp.present && typeProp.value === expectedType;
+}
+
 function unwrapTruthCardResolution<T extends OgTruthCardData>(
-  res: T | { readonly card: T | null; readonly degraded?: boolean } | null
+  res: unknown,
+  expectedType: T['type']
 ): { readonly card: T | null; readonly degraded: boolean } {
-  if (isPlainRecord(res)) {
-    let hasCard = false;
-    try {
-      hasCard = Object.hasOwn(res, 'card');
-    } catch {
-      hasCard = false;
-    }
-    if (hasCard) {
-      return {
-        card: (readOwnProperty(res, 'card') as T | null) ?? null,
-        degraded: readOwnProperty(res, 'degraded') === true,
-      };
-    }
+  if (res === null || res === undefined) {
+    return { card: null, degraded: false };
   }
+  if (!isSafeOgPlainRecord(res)) {
+    return { card: null, degraded: true };
+  }
+  const cardProp = tryReadOgOwnProp(res, 'card');
+  if (!cardProp.ok) {
+    return { card: null, degraded: true };
+  }
+  if (cardProp.present) {
+    const degradedProp = tryReadOgOwnProp(res, 'degraded');
+    const degraded = isMalformedOrTrueDegradedFlag(degradedProp);
+    if (cardProp.value === null || cardProp.value === undefined) {
+      return { card: null, degraded };
+    }
+    if (!isMatchingOgCardRecord<T>(cardProp.value, expectedType)) {
+      return { card: null, degraded: true };
+    }
+    return {
+      card: cardProp.value,
+      degraded,
+    };
+  }
+  if (!isMatchingOgCardRecord<T>(res, expectedType)) {
+    return { card: null, degraded: true };
+  }
+  const degradedProp = tryReadOgOwnProp(res, 'degraded');
   return {
-    card: (res as T | null) ?? null,
-    degraded: false,
+    card: res,
+    degraded: isMalformedOrTrueDegradedFlag(degradedProp),
   };
+}
+
+function resolveOgResolverFn<T extends (...args: never[]) => unknown>(
+  safeResolvers: Record<string, unknown>,
+  key: string,
+  fallback: T
+): T | null {
+  const prop = tryReadOgOwnProp(safeResolvers, key);
+  if (!prop.ok) {
+    return null;
+  }
+  if (!prop.present || prop.value === undefined) {
+    return fallback;
+  }
+  return typeof prop.value === 'function' ? (prop.value as T) : null;
 }
 
 const DEFAULT_RESOLVERS: OgTruthCardResolvers = {
@@ -1210,13 +1731,14 @@ export async function handleOgTruthCardRequest(
   request: NextRequest,
   resolvers: OgTruthCardResolvers = DEFAULT_RESOLVERS
 ): Promise<Response> {
-  const safeResolvers = isPlainRecord(resolvers)
+  const safeResolvers: Record<string, unknown> = isSafeOgPlainRecord(resolvers)
     ? resolvers
-    : DEFAULT_RESOLVERS;
-  const customLimiter = readOwnProperty(safeResolvers, 'rateLimiter');
-  const limiter = safeIsRateLimiter(customLimiter)
-    ? customLimiter
-    : ogTruthCardRateLimiter;
+    : (DEFAULT_RESOLVERS as unknown as Record<string, unknown>);
+  const customLimiterProp = tryReadOgOwnProp(safeResolvers, 'rateLimiter');
+  const limiter =
+    customLimiterProp.ok && safeIsRateLimiter(customLimiterProp.value)
+      ? customLimiterProp.value
+      : ogTruthCardRateLimiter;
   const clientKey = sanitizeLoneSurrogates(
     extractClientRateLimitKey(request.headers)
   );
@@ -1257,98 +1779,184 @@ export async function handleOgTruthCardRequest(
     let cardData: OgTruthCardData | null = null;
     let cardCacheControl: string | undefined;
     if (parsed.type === 'product') {
-      const resolveProduct =
-        (readOwnProperty(
-          safeResolvers,
-          'resolveProduct'
-        ) as OgTruthCardResolvers['resolveProduct']) ??
-        defaultResolveProductTruthCardWithStatus;
-      const resolvedProduct = unwrapTruthCardResolution(
-        await resolveProduct(parsed.slug, parsed.variant, parsed.locale)
+      const resolveProduct = resolveOgResolverFn(
+        safeResolvers,
+        'resolveProduct',
+        defaultResolveProductTruthCardWithStatus
+      );
+      if (!resolveProduct) {
+        return jsonApiError(
+          500,
+          'Failed to generate OG truth card.',
+          undefined,
+          {
+            'Cache-Control': 'no-store',
+            'X-Robots-Tag': 'noindex, nofollow',
+          }
+        );
+      }
+      const resolvedProduct = unwrapTruthCardResolution<ProductTruthCardData>(
+        await resolveProduct(parsed.slug, parsed.variant, parsed.locale),
+        'product'
       );
       cardData = resolvedProduct.card;
       if (resolvedProduct.degraded) {
         cardCacheControl = 'no-store';
       }
     } else if (parsed.type === 'versus') {
-      const resolveVersus =
-        (readOwnProperty(
-          safeResolvers,
-          'resolveVersus'
-        ) as OgTruthCardResolvers['resolveVersus']) ??
-        defaultResolveVersusTruthCardWithStatus;
-      const resolvedVersus = unwrapTruthCardResolution(
-        await resolveVersus(parsed.pair, parsed.locale)
+      const resolveVersus = resolveOgResolverFn(
+        safeResolvers,
+        'resolveVersus',
+        defaultResolveVersusTruthCardWithStatus
+      );
+      if (!resolveVersus) {
+        return jsonApiError(
+          500,
+          'Failed to generate OG truth card.',
+          undefined,
+          {
+            'Cache-Control': 'no-store',
+            'X-Robots-Tag': 'noindex, nofollow',
+          }
+        );
+      }
+      const resolvedVersus = unwrapTruthCardResolution<VersusTruthCardData>(
+        await resolveVersus(parsed.pair, parsed.locale),
+        'versus'
       );
       cardData = resolvedVersus.card;
       if (resolvedVersus.degraded) {
         cardCacheControl = 'no-store';
       }
     } else if (parsed.type === 'combo') {
-      const resolveCombo =
-        (readOwnProperty(
-          safeResolvers,
-          'resolveCombo'
-        ) as OgTruthCardResolvers['resolveCombo']) ??
-        defaultResolveComboTruthCardWithStatus;
-      const resolvedCombo = unwrapTruthCardResolution(
-        await resolveCombo(parsed)
+      const resolveCombo = resolveOgResolverFn(
+        safeResolvers,
+        'resolveCombo',
+        defaultResolveComboTruthCardWithStatus
+      );
+      if (!resolveCombo) {
+        return jsonApiError(
+          500,
+          'Failed to generate OG truth card.',
+          undefined,
+          {
+            'Cache-Control': 'no-store',
+            'X-Robots-Tag': 'noindex, nofollow',
+          }
+        );
+      }
+      const resolvedCombo = unwrapTruthCardResolution<ComboTruthCardData>(
+        await resolveCombo(parsed),
+        'combo'
       );
       cardData = resolvedCombo.card;
       if (resolvedCombo.degraded) {
         cardCacheControl = 'no-store';
       }
     } else if (parsed.type === 'business') {
-      const resolveBusiness =
-        (readOwnProperty(
-          safeResolvers,
-          'resolveBusiness'
-        ) as OgTruthCardResolvers['resolveBusiness']) ??
-        defaultResolveBusinessTruthCard;
-      const businessRes = await resolveBusiness(parsed.slug, parsed.locale);
-      if (
-        isPlainRecord(businessRes) &&
-        readOwnProperty(businessRes, 'status') !== undefined
-      ) {
-        const status = readOwnProperty(businessRes, 'status');
-        if (status === 'degraded') {
-          return jsonApiError(
-            503,
-            'Business directory is temporarily unavailable.',
-            undefined,
-            {
-              'Cache-Control': 'no-store',
-              'X-Robots-Tag': 'noindex, nofollow',
+      const resolveBusiness = resolveOgResolverFn(
+        safeResolvers,
+        'resolveBusiness',
+        defaultResolveBusinessTruthCard
+      );
+      if (!resolveBusiness) {
+        return jsonApiError(
+          500,
+          'Failed to generate OG truth card.',
+          undefined,
+          {
+            'Cache-Control': 'no-store',
+            'X-Robots-Tag': 'noindex, nofollow',
+          }
+        );
+      }
+      const businessRes: unknown = await resolveBusiness(
+        parsed.slug,
+        parsed.locale
+      );
+      if (businessRes === null || businessRes === undefined) {
+        cardData = null;
+      } else if (!isSafeOgPlainRecord(businessRes)) {
+        cardData = null;
+        cardCacheControl = 'no-store';
+      } else {
+        const statusProp = tryReadOgOwnProp(businessRes, 'status');
+        if (!statusProp.ok) {
+          cardData = null;
+          cardCacheControl = 'no-store';
+        } else if (statusProp.present && statusProp.value !== undefined) {
+          if (statusProp.value === 'degraded') {
+            return jsonApiError(
+              503,
+              'Business directory is temporarily unavailable.',
+              undefined,
+              {
+                'Cache-Control': 'no-store',
+                'X-Robots-Tag': 'noindex, nofollow',
+              }
+            );
+          }
+          if (statusProp.value === 'not_found') {
+            cardData = null;
+          } else if (statusProp.value === 'ok') {
+            const cardProp = tryReadOgOwnProp(businessRes, 'card');
+            const degradedProp = tryReadOgOwnProp(businessRes, 'degraded');
+            if (
+              !cardProp.ok ||
+              !cardProp.present ||
+              !isMatchingOgCardRecord<BusinessTruthCardData>(
+                cardProp.value,
+                'business'
+              )
+            ) {
+              cardData = null;
+              cardCacheControl = 'no-store';
+            } else {
+              cardData = cardProp.value;
+              if (isMalformedOrTrueDegradedFlag(degradedProp)) {
+                cardCacheControl = 'no-store';
+              }
             }
-          );
-        }
-        if (status === 'ok') {
-          cardData =
-            (readOwnProperty(
-              businessRes,
-              'card'
-            ) as BusinessTruthCardData | null) ?? null;
-          if (readOwnProperty(businessRes, 'degraded') === true) {
+          } else {
+            cardData = null;
+            cardCacheControl = 'no-store';
+          }
+        } else if (
+          isMatchingOgCardRecord<BusinessTruthCardData>(businessRes, 'business')
+        ) {
+          cardData = businessRes;
+          const degradedProp = tryReadOgOwnProp(businessRes, 'degraded');
+          if (isMalformedOrTrueDegradedFlag(degradedProp)) {
             cardCacheControl = 'no-store';
           }
         } else {
           cardData = null;
+          cardCacheControl = 'no-store';
         }
-      } else {
-        cardData = businessRes as BusinessTruthCardData | null;
       }
     } else {
-      const resolveDeals =
-        (readOwnProperty(
-          safeResolvers,
-          'resolveDeals'
-        ) as OgTruthCardResolvers['resolveDeals']) ??
-        defaultResolveDealsTruthCardWithStatus;
-      const resolvedDeals = unwrapTruthCardResolution(
-        await resolveDeals(parsed.locale)
+      const resolveDeals = resolveOgResolverFn(
+        safeResolvers,
+        'resolveDeals',
+        defaultResolveDealsTruthCardWithStatus
+      );
+      if (!resolveDeals) {
+        return jsonApiError(
+          500,
+          'Failed to generate OG truth card.',
+          undefined,
+          {
+            'Cache-Control': 'no-store',
+            'X-Robots-Tag': 'noindex, nofollow',
+          }
+        );
+      }
+      const resolvedDeals = unwrapTruthCardResolution<DealsTruthCardData>(
+        await resolveDeals(parsed.locale),
+        'deals'
       );
       cardData = resolvedDeals.card;
-      if (resolvedDeals.degraded) {
+      if (resolvedDeals.degraded || !cardData) {
         cardCacheControl = 'no-store';
       }
     }
