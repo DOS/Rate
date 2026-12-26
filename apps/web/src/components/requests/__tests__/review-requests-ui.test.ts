@@ -735,6 +735,8 @@ async function runAbortRaceTests() {
     // Resolve B first (the newest request)
     resolveB({
       ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
       body: { cancel: () => Promise.resolve() },
       json: async () => ({
         ok: true,
@@ -893,6 +895,8 @@ async function runAbortRaceTests() {
     const fakeFetch = (async () =>
       ({
         ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
         body: { cancel: () => Promise.resolve() },
         json: () =>
           new Promise((resolve) => {
@@ -950,6 +954,7 @@ async function runAbortRaceTests() {
       ({
         ok: true,
         status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
         body: { cancel: () => Promise.resolve() },
         json: () =>
           new Promise((_resolve, reject) => {
@@ -1001,6 +1006,7 @@ async function runAbortRaceTests() {
       ({
         ok: true,
         status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
         body: { cancel: () => Promise.resolve() },
         json: () =>
           new Promise((resolve) => {

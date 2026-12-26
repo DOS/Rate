@@ -734,6 +734,125 @@ function validateUpdatedReviewEnvelope(
   };
 }
 
+type RevalidationReadEnvelopeResult =
+  | { readonly ok: true; readonly data: unknown }
+  | { readonly ok: false; readonly missingSchema: boolean };
+
+type VoteRateClient =
+  Awaited<ReturnType<typeof authenticateRateRequest>> extends infer A
+    ? A extends { ok: true; rateClient: infer C }
+      ? C
+      : never
+    : never;
+
+function validateRevalidationReadEnvelope(
+  raw: unknown
+): RevalidationReadEnvelopeResult {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { ok: false, missingSchema: false };
+  }
+  const dataProp = readOwnPropStrict(raw, 'data');
+  const errorProp = readOwnPropStrict(raw, 'error');
+  const statusProp = readOwnPropStrict(raw, 'status');
+  if (!dataProp.ok || !errorProp.ok || !statusProp.ok) {
+    return { ok: false, missingSchema: false };
+  }
+  if (!errorProp.present) {
+    return { ok: false, missingSchema: false };
+  }
+  const parsedStatus = parsePostgrestHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return { ok: false, missingSchema: false };
+  }
+  const status = parsedStatus.status;
+  const rawError = errorProp.value;
+  const hasError = rawError !== null && rawError !== undefined;
+
+  if (isAnyOutageStatus(status)) {
+    return { ok: false, missingSchema: false };
+  }
+  if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
+    return { ok: false, missingSchema: false };
+  }
+
+  if (hasError) {
+    const inspected = inspectPostgrestError(rawError);
+    if (!inspected.readable) {
+      return { ok: false, missingSchema: false };
+    }
+    if (status !== null && status >= 200 && status < 300) {
+      return { ok: false, missingSchema: false };
+    }
+    if (status === null && inspected.errorStatus !== null) {
+      if (
+        isAnyOutageStatus(inspected.errorStatus) ||
+        inspected.errorStatus < 400
+      ) {
+        return { ok: false, missingSchema: false };
+      }
+    }
+    if (isTransientPgErrorCode(inspected.error.code)) {
+      return { ok: false, missingSchema: false };
+    }
+    return {
+      ok: false,
+      missingSchema: isItemRelationsMissingSchemaError(inspected.error),
+    };
+  }
+
+  if (rawError === undefined || !dataProp.present) {
+    return { ok: false, missingSchema: false };
+  }
+  if (
+    status !== null &&
+    (status < 200 || status >= 300 || status === 204 || status === 205)
+  ) {
+    return { ok: false, missingSchema: false };
+  }
+  if (dataProp.value === undefined) {
+    return { ok: false, missingSchema: false };
+  }
+  return { ok: true, data: dataProp.value };
+}
+
+async function readRevalidationQuery(
+  run: () => PromiseLike<unknown>
+): Promise<RevalidationReadEnvelopeResult> {
+  try {
+    const raw = await run();
+    return validateRevalidationReadEnvelope(raw);
+  } catch {
+    return { ok: false, missingSchema: false };
+  }
+}
+
+async function revalidateCommittedVoteTags(
+  rateClient: VoteRateClient,
+  reviewId: string,
+  voterId: string
+): Promise<void> {
+  if (!voteRevalidationLimiter.allow(voterId)) {
+    return;
+  }
+  let tags: string[] = [];
+  try {
+    tags = await reviewProductTags(rateClient, reviewId);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < tags.length; i += 1) {
+    const tag = tags[i];
+    if (typeof tag !== 'string') continue;
+    try {
+      revalidateTag(tag, 'max');
+    } catch {
+      // Ignore outside Next.js static generation runtime
+    }
+  }
+}
+
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -1262,6 +1381,19 @@ export async function POST(
       }
     }
 
+    // This product's reviews and page only, not the whole catalogue
+    // (DOS/Rate#1306); global review lists and stats catch up on their own
+    // interval. Run at most once per request once the vote write has committed,
+    // even if the subsequent read fails or returns not_found.
+    let revalidationExecuted = false;
+    const flushCommittedVoteCaches = async (): Promise<void> => {
+      if (!votesChanged || revalidationExecuted) {
+        return;
+      }
+      revalidationExecuted = true;
+      await revalidateCommittedVoteTags(rateClient, reviewId, voterId);
+    };
+
     let rawUpdatedReviewResult: unknown;
     try {
       rawUpdatedReviewResult = await rateClient
@@ -1276,6 +1408,7 @@ export async function POST(
         null,
         null
       );
+      await flushCommittedVoteCaches();
       return serviceUnavailableResponse();
     }
 
@@ -1289,31 +1422,18 @@ export async function POST(
         updatedReviewCheck.status,
         updatedReviewCheck.error
       );
+      await flushCommittedVoteCaches();
       return serviceUnavailableResponse();
     }
     if (updatedReviewCheck.kind === 'not_found') {
+      await flushCommittedVoteCaches();
       return NextResponse.json(
         { ok: false, error: 'Review not found after vote update' },
         { status: 404, headers: REVIEW_VOTE_CORS_HEADERS }
       );
     }
 
-    // This product's reviews and page only, not the whole catalogue
-    // (DOS/Rate#1306); global review lists and stats catch up on their own
-    // interval.
-    const revalidate =
-      votesChanged && voteRevalidationLimiter.allow(voterId)
-        ? await reviewProductTags(rateClient, reviewId)
-        : [];
-    for (let i = 0; i < revalidate.length; i += 1) {
-      const tag = revalidate[i];
-      if (typeof tag !== 'string') continue;
-      try {
-        revalidateTag(tag, 'max');
-      } catch {
-        // Ignore outside Next.js static generation runtime
-      }
-    }
+    await flushCommittedVoteCaches();
 
     return NextResponse.json(
       {
@@ -1349,78 +1469,87 @@ export async function POST(
  * own interval.
  */
 async function reviewProductTags(
-  rateClient: Awaited<
-    ReturnType<typeof authenticateRateRequest>
-  > extends infer A
-    ? A extends { ok: true; rateClient: infer C }
-      ? C
-      : never
-    : never,
+  rateClient: VoteRateClient,
   reviewId: string
 ): Promise<string[]> {
   try {
     let productId: string | null = null;
     let itemId: string | null = null;
-    const { data: reviewWithItemRaw, error: reviewWithItemErr } =
-      await rateClient
+    const reviewWithItem = await readRevalidationQuery(() =>
+      rateClient
         .from('reviews')
         .select('product_id, item_id')
         .eq('id', reviewId)
-        .maybeSingle();
+        .maybeSingle()
+    );
 
-    if (
-      reviewWithItemErr &&
-      isItemRelationsMissingSchemaError(reviewWithItemErr)
-    ) {
-      const { data: reviewFallback } = await rateClient
-        .from('reviews')
-        .select('product_id')
-        .eq('id', reviewId)
-        .maybeSingle();
-      productId = isPlainRecord(reviewFallback)
-        ? safeNonEmptyString(safeGetOwn(reviewFallback, 'product_id'))
-        : null;
-    } else if (isPlainRecord(reviewWithItemRaw) && !reviewWithItemErr) {
-      productId = safeNonEmptyString(
-        safeGetOwn(reviewWithItemRaw, 'product_id')
+    if (!reviewWithItem.ok && reviewWithItem.missingSchema) {
+      const reviewFallback = await readRevalidationQuery(() =>
+        rateClient
+          .from('reviews')
+          .select('product_id')
+          .eq('id', reviewId)
+          .maybeSingle()
       );
-      itemId = safeNonEmptyString(safeGetOwn(reviewWithItemRaw, 'item_id'));
+      productId =
+        reviewFallback.ok && safeIsAccessiblePlainRecord(reviewFallback.data)
+          ? safeNonEmptyString(safeGetOwn(reviewFallback.data, 'product_id'))
+          : null;
+    } else if (
+      reviewWithItem.ok &&
+      safeIsAccessiblePlainRecord(reviewWithItem.data)
+    ) {
+      productId = safeNonEmptyString(
+        safeGetOwn(reviewWithItem.data, 'product_id')
+      );
+      itemId = safeNonEmptyString(safeGetOwn(reviewWithItem.data, 'item_id'));
     }
 
     const tags = new Set<string>();
     let resolvedItemId = itemId;
 
     if (productId) {
-      const { data: listing } = await rateClient
-        .from('products')
-        .select('cluster_id')
-        .eq('id', productId)
-        .maybeSingle();
-      const clusterId = isPlainRecord(listing)
-        ? safeNonEmptyString(safeGetOwn(listing, 'cluster_id'))
-        : null;
+      const listing = await readRevalidationQuery(() =>
+        rateClient
+          .from('products')
+          .select('cluster_id')
+          .eq('id', productId)
+          .maybeSingle()
+      );
+      const clusterId =
+        listing.ok && safeIsAccessiblePlainRecord(listing.data)
+          ? safeNonEmptyString(safeGetOwn(listing.data, 'cluster_id'))
+          : null;
       if (clusterId) {
         tags.add(masterReviewsCacheTag(clusterId));
-        const { data: master, error: masterErr } = await rateClient
-          .from('master_products')
-          .select('slug, item_id')
-          .eq('id', clusterId)
-          .maybeSingle();
-        if (masterErr && isItemRelationsMissingSchemaError(masterErr)) {
-          const { data: masterFallback } = await rateClient
+        const master = await readRevalidationQuery(() =>
+          rateClient
             .from('master_products')
-            .select('slug')
+            .select('slug, item_id')
             .eq('id', clusterId)
-            .maybeSingle();
-          const fallbackSlug = isPlainRecord(masterFallback)
-            ? safeNonEmptyString(safeGetOwn(masterFallback, 'slug'))
-            : null;
+            .maybeSingle()
+        );
+        if (!master.ok && master.missingSchema) {
+          const masterFallback = await readRevalidationQuery(() =>
+            rateClient
+              .from('master_products')
+              .select('slug')
+              .eq('id', clusterId)
+              .maybeSingle()
+          );
+          const fallbackSlug =
+            masterFallback.ok &&
+            safeIsAccessiblePlainRecord(masterFallback.data)
+              ? safeNonEmptyString(safeGetOwn(masterFallback.data, 'slug'))
+              : null;
           if (fallbackSlug) tags.add(productCacheTag(fallbackSlug));
-        } else if (isPlainRecord(master)) {
-          const masterSlug = safeNonEmptyString(safeGetOwn(master, 'slug'));
+        } else if (master.ok && safeIsAccessiblePlainRecord(master.data)) {
+          const masterSlug = safeNonEmptyString(
+            safeGetOwn(master.data, 'slug')
+          );
           if (masterSlug) tags.add(productCacheTag(masterSlug));
           const masterItemId = safeNonEmptyString(
-            safeGetOwn(master, 'item_id')
+            safeGetOwn(master.data, 'item_id')
           );
           if (!resolvedItemId && masterItemId) {
             resolvedItemId = masterItemId;
@@ -1437,40 +1566,43 @@ async function reviewProductTags(
               col: string,
               val: string
             ) => {
-              maybeSingle: () => PromiseLike<{
-                data: { slug?: string | null } | null;
-                error: { code?: string } | null;
-              }>;
-              limit: (n: number) => PromiseLike<{
-                data: Array<{
-                  id?: string | null;
-                  slug?: string | null;
-                }> | null;
-                error: { code?: string } | null;
-              }>;
+              maybeSingle: () => PromiseLike<unknown>;
+              limit: (n: number) => PromiseLike<unknown>;
             };
           };
         };
       };
-      const [{ data: itemRow }, { data: linkedMasters }] = await Promise.all([
-        untypedClient
-          .from('items')
-          .select('slug')
-          .eq('id', resolvedItemId)
-          .maybeSingle(),
-        untypedClient
-          .from('master_products')
-          .select('id, slug')
-          .eq('item_id', resolvedItemId)
-          .limit(50),
+      const [itemSettled, linkedMastersSettled] = await Promise.allSettled([
+        readRevalidationQuery(() =>
+          untypedClient
+            .from('items')
+            .select('slug')
+            .eq('id', resolvedItemId)
+            .maybeSingle()
+        ),
+        readRevalidationQuery(() =>
+          untypedClient
+            .from('master_products')
+            .select('id, slug')
+            .eq('item_id', resolvedItemId)
+            .limit(50)
+        ),
       ]);
-      const itemSlug = isPlainRecord(itemRow)
-        ? safeNonEmptyString(safeGetOwn(itemRow, 'slug'))
-        : null;
+      const itemSlug =
+        itemSettled.status === 'fulfilled' &&
+        itemSettled.value.ok &&
+        safeIsAccessiblePlainRecord(itemSettled.value.data)
+          ? safeNonEmptyString(safeGetOwn(itemSettled.value.data, 'slug'))
+          : null;
       if (itemSlug) {
         tags.add(productCacheTag(itemSlug));
       }
-      if (safeIsArray(linkedMasters)) {
+      if (
+        linkedMastersSettled.status === 'fulfilled' &&
+        linkedMastersSettled.value.ok &&
+        safeIsAccessibleArray(linkedMastersSettled.value.data)
+      ) {
+        const linkedMasters = linkedMastersSettled.value.data;
         const len = safeArrayLength(linkedMasters);
         if (len > 0) {
           let ownKeys: string[] = [];
@@ -1496,7 +1628,7 @@ async function reviewProductTags(
             } catch {
               continue;
             }
-            if (!isPlainRecord(entry)) continue;
+            if (!safeIsAccessiblePlainRecord(entry)) continue;
             const mId = safeNonEmptyString(safeGetOwn(entry, 'id'));
             if (mId) tags.add(masterReviewsCacheTag(mId));
             const mSlug = safeNonEmptyString(safeGetOwn(entry, 'slug'));
