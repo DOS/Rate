@@ -539,8 +539,9 @@ function parseEnvelopeHttpStatus(raw: unknown): {
  * Self-contained PostgREST envelope validator for business queries.
  * Rejects non-object envelopes, unreadable/throwing getters, revoked proxies,
  * invalid or non-finite HTTP statuses, transport-failure `status: 0` (even
- * when `error` is null), HTTP >= 500 (even when `error` is null), non-null
- * `error`, and unexpected `data` shapes.
+ * when `error` is null), HTTP >= 500 (even when `error` is null), HTTP 204
+ * empty-body responses on read/returning queries (`expectArray !== null`),
+ * non-null `error`, and unexpected `data` shapes.
  *
  * @internal Exported for unit tests.
  */
@@ -645,6 +646,18 @@ export function validateBusinessPostgrestEnvelope(
       ok: false,
       error: new Error('PostgREST transport failure (HTTP 0).'),
       status: 0,
+    };
+  }
+
+  // Reject HTTP 204 on read/returning queries (`expectArray !== null`) because
+  // gateway empty-body 204 outages must not masquerade as empty arrays or null
+  // not-found/not-member results, while keeping 204 valid for minimal writes
+  // and rollback deletes (`expectArray: null`).
+  if (status === 204 && options.expectArray !== null) {
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 204.'),
+      status: 204,
     };
   }
 
@@ -1180,6 +1193,7 @@ async function fetchAllOwnerBusinessMembers(
 ): Promise<{
   readonly rows: Record<string, unknown>[];
   readonly error: unknown | null;
+  readonly status: number | null;
   readonly truncated: boolean;
 }> {
   const rows: Record<string, unknown>[] = [];
@@ -1205,7 +1219,12 @@ async function fetchAllOwnerBusinessMembers(
     );
 
     if (!membersEnvelope.ok) {
-      return { rows, error: membersEnvelope.error, truncated: false };
+      return {
+        rows,
+        error: membersEnvelope.error,
+        status: membersEnvelope.status,
+        truncated: false,
+      };
     }
     const data = membersEnvelope.data;
 
@@ -1222,10 +1241,10 @@ async function fetchAllOwnerBusinessMembers(
     }
 
     if (data.length < BUSINESS_MEMBERS_PAGE_SIZE) {
-      return { rows, error: null, truncated: false };
+      return { rows, error: null, status: null, truncated: false };
     }
     if (pagesFetched >= BUSINESS_MEMBERS_MAX_PAGES) {
-      return { rows, error: null, truncated: true };
+      return { rows, error: null, status: null, truncated: true };
     }
     if (
       !pageLastBusinessId ||
@@ -1237,13 +1256,14 @@ async function fetchAllOwnerBusinessMembers(
         error: new Error(
           'Business memberships keyset pagination failed to advance cursor.'
         ),
+        status: null,
         truncated: false,
       };
     }
     lastBusinessId = pageLastBusinessId;
   }
 
-  return { rows, error: null, truncated: true };
+  return { rows, error: null, status: null, truncated: true };
 }
 
 async function fetchOwnerBusinessesByIds(
@@ -1252,6 +1272,7 @@ async function fetchOwnerBusinessesByIds(
 ): Promise<{
   readonly rows: Record<string, unknown>[];
   readonly error: unknown | null;
+  readonly status: number | null;
 }> {
   const uniqueBusinessIds = Array.from(new Set(businessIds));
   const chunks = chunkArray(uniqueBusinessIds);
@@ -1270,7 +1291,11 @@ async function fetchOwnerBusinessesByIds(
     );
 
     if (!businessesEnvelope.ok) {
-      return { rows, error: businessesEnvelope.error };
+      return {
+        rows,
+        error: businessesEnvelope.error,
+        status: businessesEnvelope.status,
+      };
     }
 
     for (const row of businessesEnvelope.data) {
@@ -1296,7 +1321,7 @@ async function fetchOwnerBusinessesByIds(
     });
   }
 
-  return { rows, error: null };
+  return { rows, error: null, status: null };
 }
 
 async function fetchAllOwnerWorkspaceListings(
@@ -1305,6 +1330,7 @@ async function fetchAllOwnerWorkspaceListings(
 ): Promise<{
   readonly rows: Record<string, unknown>[];
   readonly error: unknown | null;
+  readonly status: number | null;
   readonly truncated: boolean;
 }> {
   const uniqueBusinessIds = Array.from(new Set(businessIds));
@@ -1315,7 +1341,7 @@ async function fetchAllOwnerWorkspaceListings(
 
   for (const businessIdChunk of chunks) {
     if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
-      return { rows, error: null, truncated: true };
+      return { rows, error: null, status: null, truncated: true };
     }
 
     let lastId: string | null = null;
@@ -1337,7 +1363,12 @@ async function fetchAllOwnerWorkspaceListings(
       );
 
       if (!listingsEnvelope.ok) {
-        return { rows, error: listingsEnvelope.error, truncated: false };
+        return {
+          rows,
+          error: listingsEnvelope.error,
+          status: listingsEnvelope.status,
+          truncated: false,
+        };
       }
       const data = listingsEnvelope.data;
 
@@ -1359,7 +1390,7 @@ async function fetchAllOwnerWorkspaceListings(
         break;
       }
       if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
-        return { rows, error: null, truncated: true };
+        return { rows, error: null, status: null, truncated: true };
       }
       if (
         !pageLastId ||
@@ -1370,6 +1401,7 @@ async function fetchAllOwnerWorkspaceListings(
           error: new Error(
             'Business listings keyset pagination failed to advance cursor.'
           ),
+          status: null,
           truncated: false,
         };
       }
@@ -1385,7 +1417,7 @@ async function fetchAllOwnerWorkspaceListings(
     });
   }
 
-  return { rows, error: null, truncated: false };
+  return { rows, error: null, status: null, truncated: false };
 }
 
 async function loadPublicBusinessesUncached(
@@ -2214,6 +2246,7 @@ function emptyListingCounts(): OwnerBusinessListingCounts {
 
 function postgrestFailureStatus(status: number | null): 500 | 503 {
   return status === 0 ||
+    status === 204 ||
     status === 429 ||
     status === 502 ||
     status === 503 ||
@@ -2314,7 +2347,7 @@ export async function getOwnerBusinessWorkspace(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(membersResult.status),
         code: 'WORKSPACE_QUERY_FAILED',
         error: 'Failed to load business memberships.',
       };
@@ -2368,7 +2401,7 @@ export async function getOwnerBusinessWorkspace(
         }
         return {
           ok: false,
-          status: 500,
+          status: postgrestFailureStatus(businessesResult.status),
           code: 'BUSINESS_QUERY_FAILED',
           error: 'Failed to load businesses.',
         };
@@ -2385,7 +2418,7 @@ export async function getOwnerBusinessWorkspace(
         }
         return {
           ok: false,
-          status: 500,
+          status: postgrestFailureStatus(listingsPageResult.status),
           code: 'BUSINESS_LISTINGS_QUERY_FAILED',
           error: 'Failed to load business listings.',
         };
