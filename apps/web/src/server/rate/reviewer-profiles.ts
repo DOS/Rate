@@ -352,6 +352,7 @@ export async function listPublicReviewerSitemapRows(
 
       const envelope = validateReviewerPostgrestEnvelope(rawRes, {
         expectData: 'array',
+        allowSparseRows: true,
       });
       if (!envelope.ok) {
         if (
@@ -375,7 +376,7 @@ export async function listPublicReviewerSitemapRows(
         try {
           if (!Object.prototype.hasOwnProperty.call(data, idx)) continue;
           const raw = data[idx];
-          if (!isPlainRecord(raw)) continue;
+          if (!isSafePlainRecord(raw)) continue;
           const rawSlug = ownProp(raw, 'slug');
           if (!isValidReviewerSlug(rawSlug) || seenSlugs.has(rawSlug)) {
             continue;
@@ -408,7 +409,10 @@ export async function listPublicReviewerSitemapRows(
     if (isRateDataUnavailableError(err)) {
       throw err;
     }
-    if (!isMissingSchemaTableError(err) && failClosed) {
+    if (
+      (hasErrorOutageStatus(err) || !isMissingSchemaTableError(err)) &&
+      failClosed
+    ) {
       throw toRuntimeRateDataUnavailableError(
         'reviewer profiles sitemap rows',
         err
@@ -455,6 +459,7 @@ export async function listPublicReviewerSitemapRows(
 
       const envelope = validateReviewerPostgrestEnvelope(rawRes, {
         expectData: 'array',
+        allowSparseRows: true,
       });
       if (!envelope.ok) {
         if (
@@ -478,7 +483,7 @@ export async function listPublicReviewerSitemapRows(
         try {
           if (!Object.prototype.hasOwnProperty.call(data, idx)) continue;
           const raw = data[idx];
-          if (!isPlainRecord(raw)) continue;
+          if (!isSafePlainRecord(raw)) continue;
           const rawSlug = ownProp(raw, 'slug');
           if (!isValidReviewerSlug(rawSlug) || seenSlugs.has(rawSlug)) {
             continue;
@@ -502,7 +507,10 @@ export async function listPublicReviewerSitemapRows(
     if (isRateDataUnavailableError(err)) {
       throw err;
     }
-    if (!isMissingSchemaTableError(err) && failClosed) {
+    if (
+      (hasErrorOutageStatus(err) || !isMissingSchemaTableError(err)) &&
+      failClosed
+    ) {
       throw toRuntimeRateDataUnavailableError(
         'expert sources sitemap rows',
         err
@@ -594,64 +602,149 @@ export function identityLevelKey(level: number): ReviewerIdentityLevelKey {
   return 'unverified';
 }
 
-function safeReadErrorProp(error: unknown, key: string): unknown {
-  if (!error || typeof error !== 'object') return undefined;
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
   try {
-    return (error as Record<string, unknown>)[key];
+    return !Object.hasOwn(value, '__proto__');
   } catch {
-    return undefined;
+    return false;
   }
 }
 
-function resolveCombinedStatus(
-  errorStatus: unknown,
-  responseStatus: unknown
-): number {
-  const errNum =
-    typeof errorStatus === 'number' && Number.isFinite(errorStatus)
-      ? errorStatus
-      : 0;
-  const resNum =
-    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-      ? responseStatus
-      : 0;
-  if (errNum >= 500) return errNum;
-  if (resNum >= 500) return resNum;
-  if (errNum === 429 || resNum === 429) return 429;
-  if (errNum === 204 || resNum === 204) return 204;
-  if (errNum >= 300 && errNum < 400) return errNum;
-  if (resNum >= 300 && resNum < 400) return resNum;
-  return errNum > 0 ? errNum : resNum;
+function isReadableErrorObject(
+  error: unknown
+): error is Record<string, unknown> {
+  if (!error || typeof error !== 'object') return false;
+  const arrCheck = safeCheckEnvelopeArray(error);
+  if (!arrCheck.ok || arrCheck.isArray) {
+    return false;
+  }
+  try {
+    Object.getPrototypeOf(error);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeReadErrorPropResult(
+  error: unknown,
+  key: string
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (!isReadableErrorObject(error)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: (error as Record<string, unknown>)[key],
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseErrorHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined || raw === null) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (Object.is(raw, -0)) {
+      return { ok: false, status: null };
+    }
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '0') {
+      return { ok: true, status: 0 };
+    }
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+function isOutageHttpStatus(raw: unknown): boolean {
+  const parsed = parseErrorHttpStatus(raw);
+  if (!parsed.ok) {
+    return true;
+  }
+  if (parsed.status === null) {
+    return false;
+  }
+  return (
+    parsed.status === 0 ||
+    parsed.status < 200 ||
+    parsed.status === 204 ||
+    parsed.status === 205 ||
+    (parsed.status >= 300 && parsed.status < 400) ||
+    parsed.status === 429 ||
+    parsed.status >= 500
+  );
+}
+
+function hasErrorOutageStatus(error: unknown): boolean {
+  if (error === null || error === undefined) {
+    return false;
+  }
+  if (!isReadableErrorObject(error)) {
+    return true;
+  }
+  const statusProp = safeReadErrorPropResult(error, 'status');
+  if (!statusProp.ok) {
+    return true;
+  }
+  return isOutageHttpStatus(statusProp.value);
 }
 
 export function isMissingReviewerSchemaError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const status = resolveCombinedStatus(
-    safeReadErrorProp(error, 'status'),
-    responseStatus
-  );
+  if (!isReadableErrorObject(error)) return false;
+  const errStatusProp = safeReadErrorPropResult(error, 'status');
+  if (!errStatusProp.ok) return false;
   if (
-    status >= 500 ||
-    status === 429 ||
-    status === 204 ||
-    (status >= 300 && status < 400)
+    isOutageHttpStatus(errStatusProp.value) ||
+    isOutageHttpStatus(responseStatus)
   ) {
     return false;
   }
-  const rawCode = safeReadErrorProp(error, 'code');
-  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  const parsedErrStatus = parseErrorHttpStatus(errStatusProp.value);
+  const parsedResStatus = parseErrorHttpStatus(responseStatus);
+  const status = parsedErrStatus.status ?? parsedResStatus.status ?? 0;
+
+  const codeProp = safeReadErrorPropResult(error, 'code');
+  if (!codeProp.ok) return false;
+  const code =
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
   if (code.length > 0) {
     return EXPERT_CITATIONS_MISSING_SCHEMA_CODES.has(code);
   }
   if (status === 404) {
     return true;
   }
-  const rawMessage = safeReadErrorProp(error, 'message');
+  const msgProp = safeReadErrorPropResult(error, 'message');
+  if (!msgProp.ok) return false;
   const message =
-    typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
+    typeof msgProp.value === 'string' ? msgProp.value.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
     ((message.includes('relation') ||
@@ -688,6 +781,50 @@ function safeCheckEnvelopeArray(
   }
 }
 
+function validatePlainRecordArray(
+  raw: unknown
+):
+  | { readonly ok: true; readonly rows: Record<string, unknown>[] }
+  | { readonly ok: false } {
+  const arrCheck = safeCheckEnvelopeArray(raw);
+  if (!arrCheck.ok || !arrCheck.isArray) {
+    return { ok: false };
+  }
+  const arr = raw as readonly unknown[];
+  let length: number;
+  try {
+    const rawLen = arr.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false };
+    }
+    length = rawLen;
+  } catch {
+    return { ok: false };
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const key = String(i);
+    let present: boolean;
+    let entry: unknown;
+    try {
+      present = Object.hasOwn(arr, key);
+      entry = present ? arr[i] : undefined;
+    } catch {
+      return { ok: false };
+    }
+    if (!present || !isSafePlainRecord(entry)) {
+      return { ok: false };
+    }
+    rows.push(entry);
+  }
+  return { ok: true, rows };
+}
+
 function safeReadOwnEnvelopeProp(
   obj: object,
   key: string
@@ -695,7 +832,7 @@ function safeReadOwnEnvelopeProp(
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
   try {
-    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
       present,
@@ -725,28 +862,33 @@ function parseReviewerEnvelopeHttpStatus(raw: unknown): {
   return { ok: true, status: raw };
 }
 
+function isPoisonedNonOutageEnvelopeError(error: unknown): boolean {
+  return (
+    !isReadableErrorObject(error) ||
+    isMissingReviewerSchemaError(error) ||
+    isNonOutageExpertClaimProbeError(error)
+  );
+}
+
 function isOutageEnvelopeFailure(
   envelope: ReviewerPostgrestEnvelopeFailure
 ): boolean {
   return (
     envelope.malformed ||
     envelope.errorLessNon2xx ||
-    envelope.status === 0 ||
-    envelope.status === 204 ||
-    envelope.status === 429 ||
-    (envelope.status !== null &&
-      (envelope.status < 200 ||
-        envelope.status >= 500 ||
-        (envelope.status >= 300 && envelope.status < 400)))
+    (envelope.status !== null && isOutageHttpStatus(envelope.status)) ||
+    hasErrorOutageStatus(envelope.error)
   );
 }
 
 /**
  * Self-contained PostgREST envelope validator for reviewer-profile queries and
  * expert-claim mutations. Preserves compatibility when `status` is `undefined`
- * in unit-test mocks, rejects non-object/array/unreadable envelopes, invalid
- * statuses (`-0`, non-integer, non-finite, non-number, `< 100`, `>= 600`),
- * transport-failure `status: 0`, HTTP `204`, `429`, `< 200`, `>= 300`
+ * in unit-test mocks, rejects non-plain envelopes and rows (including `Date`,
+ * `Map`, `RegExp`, custom class instances, own `__proto__`, sparse arrays,
+ * revoked proxies, and throwing getters), invalid statuses (`-0`, non-integer,
+ * non-finite, non-number, `< 100`, `>= 600`), transport-failure `status: 0`,
+ * HTTP `1xx` (`< 200`), `204`, `205`, `3xx` (`300-399`), `429`, `>= 500`
  * (including error-less `4xx`/`5xx`), non-null `error`, invalid `count`, and
  * mismatched `data` shapes.
  *
@@ -754,7 +896,7 @@ function isOutageEnvelopeFailure(
  */
 export function validateReviewerPostgrestEnvelope(
   raw: unknown,
-  options: { readonly expectData: 'array' }
+  options: { readonly expectData: 'array'; readonly allowSparseRows?: boolean }
 ): ReviewerPostgrestEnvelopeValidation<unknown[]>;
 export function validateReviewerPostgrestEnvelope(
   raw: unknown,
@@ -762,19 +904,11 @@ export function validateReviewerPostgrestEnvelope(
 ): ReviewerPostgrestEnvelopeValidation<Record<string, unknown>>;
 export function validateReviewerPostgrestEnvelope(
   raw: unknown,
-  options: { readonly expectData: 'array' | 'object' }
+  options:
+    | { readonly expectData: 'array'; readonly allowSparseRows?: boolean }
+    | { readonly expectData: 'object' }
 ): ReviewerPostgrestEnvelopeValidation<unknown[] | Record<string, unknown>> {
-  if (!raw || typeof raw !== 'object') {
-    return {
-      ok: false,
-      error: new Error('Malformed PostgREST response envelope.'),
-      status: null,
-      malformed: true,
-      errorLessNon2xx: false,
-    };
-  }
-  const rawArrayCheck = safeCheckEnvelopeArray(raw);
-  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
@@ -823,44 +957,31 @@ export function validateReviewerPostgrestEnvelope(
 
   const status = parsedStatus.status;
   const rawError = errorProp.present ? errorProp.value : null;
+  const hasError = rawError !== null && rawError !== undefined;
 
   if (status !== null && status >= 500) {
     return {
       ok: false,
       error:
-        rawError !== null &&
-        rawError !== undefined &&
-        !isMissingReviewerSchemaError(rawError) &&
-        !isNonOutageExpertClaimProbeError(rawError)
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
           ? rawError
           : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       malformed: false,
-      errorLessNon2xx: rawError === null || rawError === undefined,
+      errorLessNon2xx: !hasError,
     };
   }
 
   if (status === 0) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isMissingReviewerSchemaError(rawError) &&
-      !isNonOutageExpertClaimProbeError(rawError)
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status: 0,
-        malformed: false,
-        errorLessNon2xx: false,
-      };
-    }
     return {
       ok: false,
-      error: new Error('PostgREST transport failure (HTTP 0).'),
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST transport failure (HTTP 0).'),
       status: 0,
       malformed: false,
-      errorLessNon2xx: rawError === null || rawError === undefined,
+      errorLessNon2xx: !hasError,
     };
   }
 
@@ -870,59 +991,61 @@ export function validateReviewerPostgrestEnvelope(
       error: new Error('PostgREST upstream returned HTTP 204.'),
       status: 204,
       malformed: false,
-      errorLessNon2xx: rawError === null || rawError === undefined,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status === 205) {
+    return {
+      ok: false,
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 205.'),
+      status: 205,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
   if (status === 429) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isMissingReviewerSchemaError(rawError) &&
-      !isNonOutageExpertClaimProbeError(rawError)
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status: 429,
-        malformed: false,
-        errorLessNon2xx: false,
-      };
-    }
     return {
       ok: false,
-      error: new Error('PostgREST upstream returned HTTP 429.'),
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 429.'),
       status: 429,
       malformed: false,
-      errorLessNon2xx: rawError === null || rawError === undefined,
+      errorLessNon2xx: !hasError,
     };
   }
 
   if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isMissingReviewerSchemaError(rawError) &&
-      !isNonOutageExpertClaimProbeError(rawError)
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status,
-        malformed: false,
-        errorLessNon2xx: false,
-      };
-    }
     return {
       ok: false,
-      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       malformed: false,
-      errorLessNon2xx: rawError === null || rawError === undefined,
+      errorLessNon2xx: !hasError,
     };
   }
 
-  if (rawError !== null && rawError !== undefined) {
+  if (hasError) {
+    if (!isReadableErrorObject(rawError)) {
+      return {
+        ok: false,
+        error: new Error(
+          'Malformed error object in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
     return {
       ok: false,
       error: rawError,
@@ -976,8 +1099,51 @@ export function validateReviewerPostgrestEnvelope(
   }
 
   if (options.expectData === 'array') {
-    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+    if (options.allowSparseRows === true) {
+      const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+      if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+        return {
+          ok: false,
+          error: new Error(
+            'Expected array data in PostgREST response envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+      let lenOk = false;
+      try {
+        const rawLen = (dataProp.value as readonly unknown[]).length;
+        lenOk =
+          typeof rawLen === 'number' &&
+          !Object.is(rawLen, -0) &&
+          Number.isSafeInteger(rawLen) &&
+          rawLen >= 0;
+      } catch {
+        lenOk = false;
+      }
+      if (!lenOk) {
+        return {
+          ok: false,
+          error: new Error(
+            'Expected array data in PostgREST response envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+      return {
+        ok: true,
+        data: dataProp.value as unknown[],
+        count,
+        status,
+      };
+    }
+
+    const validatedRows = validatePlainRecordArray(dataProp.value);
+    if (!validatedRows.ok) {
       return {
         ok: false,
         error: new Error('Expected array data in PostgREST response envelope.'),
@@ -988,23 +1154,13 @@ export function validateReviewerPostgrestEnvelope(
     }
     return {
       ok: true,
-      data: dataProp.value as unknown[],
+      data: validatedRows.rows,
       count,
       status,
     };
   }
 
-  if (!dataProp.value || typeof dataProp.value !== 'object') {
-    return {
-      ok: false,
-      error: new Error('Expected object data in PostgREST response envelope.'),
-      status,
-      malformed: true,
-      errorLessNon2xx: false,
-    };
-  }
-  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-  if (!singleDataArrayCheck.ok || singleDataArrayCheck.isArray) {
+  if (!isSafePlainRecord(dataProp.value)) {
     return {
       ok: false,
       error: new Error('Expected object data in PostgREST response envelope.'),
@@ -1016,7 +1172,7 @@ export function validateReviewerPostgrestEnvelope(
 
   return {
     ok: true,
-    data: dataProp.value as Record<string, unknown>,
+    data: dataProp.value,
     count,
     status,
   };
@@ -1091,12 +1247,99 @@ export function checkExpertClaimRateLimit(
   };
 }
 
-function isAnonymousAuthUser(user: unknown): boolean {
-  if (typeof user !== 'object' || user === null) return false;
-  if (!Object.prototype.hasOwnProperty.call(user, 'is_anonymous')) {
+function safeIsResponse(value: unknown): value is Response {
+  if (!value || typeof value !== 'object') return false;
+  try {
+    return value instanceof Response;
+  } catch {
     return false;
   }
-  return (user as { is_anonymous?: unknown }).is_anonymous === true;
+}
+
+function buildSanitizedAuthFailureHeaders(
+  headers?: Record<string, string>
+): Record<string, string> {
+  const safeHeaders: Record<string, string> = {};
+  if (isSafePlainRecord(headers)) {
+    try {
+      for (const [key, value] of Object.entries(headers)) {
+        const lower = key.toLowerCase();
+        if (
+          lower === '__proto__' ||
+          lower === 'constructor' ||
+          lower === 'prototype' ||
+          lower === 'cache-control'
+        ) {
+          continue;
+        }
+        if (typeof value === 'string') {
+          safeHeaders[key] = value;
+        }
+      }
+    } catch {
+      // Ignore throwing header entries and preserve private no-store fallback.
+    }
+  }
+  safeHeaders['Cache-Control'] = 'private, no-store';
+  return safeHeaders;
+}
+
+function buildAuthInternalErrorRejection(
+  headers?: Record<string, string>
+): RejectedRateRequest {
+  return {
+    ok: false,
+    response: NextResponse.json(
+      {
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        error: 'Internal server error',
+      },
+      {
+        status: 500,
+        headers: buildSanitizedAuthFailureHeaders(headers),
+      }
+    ),
+  };
+}
+
+function buildAuthUnavailableRejection(
+  headers?: Record<string, string>
+): RejectedRateRequest {
+  return {
+    ok: false,
+    response: NextResponse.json(
+      {
+        ok: false,
+        code: 'SERVICE_UNAVAILABLE',
+        error:
+          'Expert claim service is temporarily unavailable. Please try again shortly.',
+      },
+      {
+        status: 503,
+        headers: buildSanitizedAuthFailureHeaders(headers),
+      }
+    ),
+  };
+}
+
+function isAnonymousAuthUser(
+  user: unknown
+): { readonly ok: true; readonly anonymous: boolean } | { readonly ok: false } {
+  if (!isSafePlainRecord(user)) {
+    return { ok: false };
+  }
+  const prop = safeReadOwnEnvelopeProp(user, 'is_anonymous');
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || prop.value === undefined || prop.value === null) {
+    return { ok: true, anonymous: false };
+  }
+  if (typeof prop.value !== 'boolean') {
+    return { ok: false };
+  }
+  return { ok: true, anonymous: prop.value };
 }
 
 export async function authenticateReviewerClaimUser(
@@ -1104,13 +1347,90 @@ export async function authenticateReviewerClaimUser(
   action: string,
   headers?: Record<string, string>
 ): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
-  const auth = reviewerProfilesTestOverrides?.authenticate
-    ? await reviewerProfilesTestOverrides.authenticate(request, action, headers)
-    : await authenticateRateRequest(request, action, headers);
-  if (!auth.ok) {
-    return auth;
+  let rawAuth: unknown;
+  try {
+    rawAuth = reviewerProfilesTestOverrides?.authenticate
+      ? await reviewerProfilesTestOverrides.authenticate(
+          request,
+          action,
+          headers
+        )
+      : await authenticateRateRequest(request, action, headers);
+  } catch (err) {
+    if (isRateDataUnavailableError(err)) {
+      log.warn('authenticateReviewerClaimUser auth provider unavailable');
+      return buildAuthUnavailableRejection(headers);
+    }
+    log.warn('authenticateReviewerClaimUser auth provider threw');
+    return buildAuthInternalErrorRejection(headers);
   }
-  if (isAnonymousAuthUser(auth.user)) {
+
+  if (!isSafePlainRecord(rawAuth)) {
+    log.warn('authenticateReviewerClaimUser malformed auth envelope', {
+      malformed: true,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
+
+  const okProp = safeReadOwnEnvelopeProp(rawAuth, 'ok');
+  if (!okProp.ok || !okProp.present || typeof okProp.value !== 'boolean') {
+    log.warn('authenticateReviewerClaimUser unreadable auth ok field', {
+      malformed: true,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
+
+  if (!okProp.value) {
+    const responseProp = safeReadOwnEnvelopeProp(rawAuth, 'response');
+    if (
+      !responseProp.ok ||
+      !responseProp.present ||
+      !safeIsResponse(responseProp.value)
+    ) {
+      log.warn('authenticateReviewerClaimUser malformed rejection response', {
+        malformed: true,
+      });
+      return buildAuthInternalErrorRejection(headers);
+    }
+    return {
+      ok: false,
+      response: responseProp.value as NextResponse,
+    };
+  }
+
+  const userIdProp = safeReadOwnEnvelopeProp(rawAuth, 'userId');
+  const emailProp = safeReadOwnEnvelopeProp(rawAuth, 'email');
+  const userProp = safeReadOwnEnvelopeProp(rawAuth, 'user');
+  const rateClientProp = safeReadOwnEnvelopeProp(rawAuth, 'rateClient');
+  if (
+    !userIdProp.ok ||
+    !userIdProp.present ||
+    typeof userIdProp.value !== 'string' ||
+    !userIdProp.value.trim() ||
+    !emailProp.ok ||
+    (emailProp.present &&
+      emailProp.value !== null &&
+      emailProp.value !== undefined &&
+      typeof emailProp.value !== 'string') ||
+    !userProp.ok ||
+    !userProp.present ||
+    !rateClientProp.ok
+  ) {
+    log.warn('authenticateReviewerClaimUser malformed authenticated payload', {
+      malformed: true,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
+
+  const anonCheck = isAnonymousAuthUser(userProp.value);
+  if (!anonCheck.ok) {
+    log.warn('authenticateReviewerClaimUser malformed auth user object', {
+      malformed: true,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
+
+  if (anonCheck.anonymous) {
     return {
       ok: false,
       response: NextResponse.json(
@@ -1121,15 +1441,19 @@ export async function authenticateReviewerClaimUser(
         },
         {
           status: 403,
-          headers: {
-            ...headers,
-            'Cache-Control': 'private, no-store',
-          },
+          headers: buildSanitizedAuthFailureHeaders(headers),
         }
       ),
     };
   }
-  return auth;
+
+  return {
+    ok: true,
+    userId: userIdProp.value,
+    email: typeof emailProp.value === 'string' ? emailProp.value : null,
+    user: userProp.value as unknown as AuthenticatedRateRequest['user'],
+    rateClient: rateClientProp.value as AuthenticatedRateRequest['rateClient'],
+  };
 }
 
 const EXPERT_CLAIM_CONTRACT_COLUMNS =
@@ -1171,36 +1495,42 @@ function isNonOutageExpertClaimProbeError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const status = resolveCombinedStatus(
-    safeReadErrorProp(error, 'status'),
-    responseStatus
-  );
+  if (!isReadableErrorObject(error)) return false;
+  const errStatusProp = safeReadErrorPropResult(error, 'status');
+  if (!errStatusProp.ok) return false;
   if (
-    status >= 500 ||
-    status === 429 ||
-    status === 204 ||
-    (status >= 300 && status < 400)
+    isOutageHttpStatus(errStatusProp.value) ||
+    isOutageHttpStatus(responseStatus)
   ) {
     return false;
   }
+  const parsedErrStatus = parseErrorHttpStatus(errStatusProp.value);
+  const parsedResStatus = parseErrorHttpStatus(responseStatus);
+  const status = parsedErrStatus.status ?? parsedResStatus.status ?? 0;
+
+  const codeProp = safeReadErrorPropResult(error, 'code');
+  if (!codeProp.ok) return false;
+
   // Revoked, rotated, or invalid admin credentials (HTTP 401/403) are
   // deterministic auth failures, never transient DB outages, even when
   // PostgREST returns a JWT code (e.g. PGRST301) or code-less gateway body.
   if (status === 401 || status === 403) {
     return true;
   }
-  const codeField = safeReadErrorProp(error, 'code');
   const rawCode =
-    typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
+    typeof codeProp.value === 'string'
+      ? codeProp.value.trim().toUpperCase()
+      : '';
   if (rawCode.length > 0) {
     return NON_OUTAGE_EXPERT_CLAIM_PROBE_CODES.has(rawCode);
   }
   if (status === 404) {
     return true;
   }
-  const msgField = safeReadErrorProp(error, 'message');
-  const message = typeof msgField === 'string' ? msgField.toLowerCase() : '';
+  const msgProp = safeReadErrorPropResult(error, 'message');
+  if (!msgProp.ok) return false;
+  const message =
+    typeof msgProp.value === 'string' ? msgProp.value.toLowerCase() : '';
   return (
     message.includes('could not find the table') ||
     ((message.includes('relation') ||
@@ -2068,52 +2398,52 @@ const TRANSIENT_EXPERT_CLAIM_INSERT_CODES: ReadonlySet<string> = new Set([
 
 function isNonOutagePermissionDenied(
   errCode: string,
-  errStatus: number
+  rawStatus: unknown
 ): boolean {
-  return (
-    errCode === '42501' &&
-    errStatus < 500 &&
-    errStatus !== 429 &&
-    errStatus !== 204 &&
-    !(errStatus >= 300 && errStatus < 400)
-  );
+  return errCode === '42501' && !isOutageHttpStatus(rawStatus);
 }
 
 function isExpertClaimInsertOutageFailure(
   envelope: ReviewerPostgrestEnvelopeFailure,
   errCode: string,
-  errStatus: number
+  errStatus: number | null,
+  errStatusInvalid: boolean
 ): boolean {
   if (
     envelope.malformed ||
     envelope.errorLessNon2xx ||
-    envelope.status === 0 ||
-    envelope.status === 204 ||
-    envelope.status === 429
+    errStatusInvalid ||
+    !isReadableErrorObject(envelope.error)
   ) {
     return true;
   }
   if (envelope.status !== null) {
     if (
+      envelope.status === 0 ||
       envelope.status < 200 ||
+      envelope.status === 204 ||
+      envelope.status === 205 ||
       (envelope.status >= 300 && envelope.status < 400) ||
+      envelope.status === 429 ||
       envelope.status >= 501
     ) {
       return true;
     }
-    if (envelope.status === 500) {
-      return !errCode || TRANSIENT_EXPERT_CLAIM_INSERT_CODES.has(errCode);
+  }
+  if (errStatus !== null) {
+    if (
+      errStatus === 0 ||
+      errStatus < 200 ||
+      errStatus === 204 ||
+      errStatus === 205 ||
+      (errStatus >= 300 && errStatus < 400) ||
+      errStatus === 429 ||
+      errStatus >= 501
+    ) {
+      return true;
     }
   }
-  if (
-    errStatus === 429 ||
-    errStatus === 204 ||
-    errStatus >= 501 ||
-    (errStatus >= 300 && errStatus < 400)
-  ) {
-    return true;
-  }
-  if (errStatus === 500) {
+  if (envelope.status === 500 || errStatus === 500) {
     return !errCode || TRANSIENT_EXPERT_CLAIM_INSERT_CODES.has(errCode);
   }
   return TRANSIENT_EXPERT_CLAIM_INSERT_CODES.has(errCode);
@@ -2332,20 +2662,30 @@ export async function initiateExpertClaim(
     });
 
     if (!insertEnvelope.ok) {
-      const codeField = safeReadErrorProp(insertEnvelope.error, 'code');
+      const codeProp = safeReadErrorPropResult(insertEnvelope.error, 'code');
       const errCode =
-        typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
-      const errStatus = resolveCombinedStatus(
-        safeReadErrorProp(insertEnvelope.error, 'status'),
-        insertEnvelope.status
+        codeProp.ok && typeof codeProp.value === 'string'
+          ? codeProp.value.trim().toUpperCase()
+          : '';
+      const errStatusProp = safeReadErrorPropResult(
+        insertEnvelope.error,
+        'status'
       );
+      const parsedErrStatus = errStatusProp.ok
+        ? parseErrorHttpStatus(errStatusProp.value)
+        : { ok: false, status: null };
+      const errStatusInvalid = !errStatusProp.ok || !parsedErrStatus.ok;
       if (
         !isOutageEnvelopeFailure(insertEnvelope) &&
         (isMissingReviewerSchemaError(
           insertEnvelope.error,
           insertEnvelope.status
         ) ||
-          isNonOutagePermissionDenied(errCode, errStatus))
+          (!errStatusInvalid &&
+            isNonOutagePermissionDenied(
+              errCode,
+              parsedErrStatus.status ?? insertEnvelope.status
+            )))
       ) {
         expertClaimCapabilityCache = {
           enabled: false,
@@ -2359,7 +2699,12 @@ export async function initiateExpertClaim(
         };
       }
       if (
-        isExpertClaimInsertOutageFailure(insertEnvelope, errCode, errStatus)
+        isExpertClaimInsertOutageFailure(
+          insertEnvelope,
+          errCode,
+          parsedErrStatus.status,
+          errStatusInvalid
+        )
       ) {
         log.warn('expert claim insert temporarily unavailable', {
           slug,
@@ -2439,16 +2784,18 @@ export async function initiateExpertClaim(
       },
     };
   } catch (err) {
-    const codeField = safeReadErrorProp(err, 'code');
+    const codeProp = safeReadErrorPropResult(err, 'code');
     const errCode =
-      typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
-    const errStatus = resolveCombinedStatus(
-      safeReadErrorProp(err, 'status'),
-      undefined
-    );
+      codeProp.ok && typeof codeProp.value === 'string'
+        ? codeProp.value.trim().toUpperCase()
+        : '';
+    const statusProp = safeReadErrorPropResult(err, 'status');
+    const errStatusInvalidOrOutage =
+      !statusProp.ok || isOutageHttpStatus(statusProp.value);
     if (
-      isMissingReviewerSchemaError(err) ||
-      isNonOutagePermissionDenied(errCode, errStatus)
+      !errStatusInvalidOrOutage &&
+      (isMissingReviewerSchemaError(err) ||
+        isNonOutagePermissionDenied(errCode, statusProp.value))
     ) {
       return {
         ok: false,
