@@ -8,8 +8,14 @@
  * for a send in flight, and two product pages never register two ids.
  */
 import type { ExtensionObservationV1 } from '@repo/shared-data/rules';
+import {
+  readBoundedJsonResponse,
+  releaseResponseBody,
+} from '../bounded-json.js';
 import { parseRetryAfterSeconds } from '../rate-limit.js';
 import { sliceCodePoints, stripLoneSurrogates } from '../surrogate-safe.js';
+
+export { readBoundedJsonResponse, releaseResponseBody };
 
 export interface ObservationStorage {
   get(key: string): Promise<Record<string, unknown>>;
@@ -53,173 +59,6 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/** Cancels an unread Response stream so aborted/non-OK fetches do not leak sockets. */
-export function releaseResponseBody(
-  res: { body?: { cancel?: () => unknown } | null } | null | undefined
-): void {
-  try {
-    const result = res?.body?.cancel?.();
-    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-      void Promise.resolve(result).catch(() => {});
-    }
-  } catch {
-    // Ignore stream cleanup failures on unread responses.
-  }
-}
-
-/**
- * Reads and parses a JSON Response up to `maxBytes`, cancelling and releasing
- * the response body whenever the payload is malformed, oversized, or unreadable.
- */
-export async function readBoundedJsonResponse(
-  res: Response,
-  maxBytes: number
-): Promise<unknown> {
-  if (!res || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-    releaseResponseBody(res);
-    return null;
-  }
-  try {
-    const rawContentLength = res.headers?.get?.('content-length');
-    if (typeof rawContentLength === 'string') {
-      const trimmedLen = rawContentLength.trim();
-      if (/^\d+$/.test(trimmedLen)) {
-        const declaredBytes = Number(trimmedLen);
-        if (!Number.isSafeInteger(declaredBytes) || declaredBytes > maxBytes) {
-          releaseResponseBody(res);
-          return null;
-        }
-      }
-    }
-  } catch {
-    // Ignore throwing headers getters; fall through to bounded body read.
-  }
-
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  try {
-    const body = res.body as
-      | { getReader?: () => ReadableStreamDefaultReader<Uint8Array> }
-      | null
-      | undefined;
-    if (body && typeof body.getReader === 'function') {
-      reader = body.getReader();
-    }
-  } catch {
-    releaseResponseBody(res);
-    return null;
-  }
-
-  if (reader) {
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      while (true) {
-        const step = await reader.read();
-        if (step.done) break;
-        const rawChunk: unknown = step.value;
-        let bytes: Uint8Array;
-        if (rawChunk instanceof Uint8Array) {
-          bytes = rawChunk;
-        } else if (ArrayBuffer.isView(rawChunk)) {
-          bytes = new Uint8Array(
-            rawChunk.buffer,
-            rawChunk.byteOffset,
-            rawChunk.byteLength
-          );
-        } else {
-          try {
-            await reader.cancel();
-          } catch {
-            // Ignore reader cancel errors.
-          }
-          try {
-            reader.releaseLock();
-          } catch {
-            // Ignore lock release errors.
-          }
-          releaseResponseBody(res);
-          return null;
-        }
-        totalBytes += bytes.byteLength;
-        if (totalBytes > maxBytes) {
-          try {
-            await reader.cancel();
-          } catch {
-            // Ignore reader cancel errors.
-          }
-          try {
-            reader.releaseLock();
-          } catch {
-            // Ignore lock release errors.
-          }
-          releaseResponseBody(res);
-          return null;
-        }
-        if (bytes.byteLength > 0) {
-          chunks.push(bytes);
-        }
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignore lock release errors after EOF.
-      }
-      const merged = new Uint8Array(totalBytes);
-      let offset = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      const text = new TextDecoder('utf-8').decode(merged);
-      if (!text.trim()) {
-        releaseResponseBody(res);
-        return null;
-      }
-      return JSON.parse(text) as unknown;
-    } catch {
-      try {
-        await reader.cancel();
-      } catch {
-        // Ignore reader cancel errors.
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignore lock release errors.
-      }
-      releaseResponseBody(res);
-      return null;
-    }
-  }
-
-  try {
-    if (typeof res.text === 'function') {
-      const text = await res.text();
-      if (typeof text !== 'string' || !text.trim()) {
-        releaseResponseBody(res);
-        return null;
-      }
-      if (
-        text.length > maxBytes ||
-        new TextEncoder().encode(text).byteLength > maxBytes
-      ) {
-        releaseResponseBody(res);
-        return null;
-      }
-      return JSON.parse(text) as unknown;
-    }
-    if (typeof res.json === 'function') {
-      return (await res.json()) as unknown;
-    }
-  } catch {
-    releaseResponseBody(res);
-    return null;
-  }
-
-  releaseResponseBody(res);
-  return null;
-}
 
 interface SubmitterRecord {
   id: string;
@@ -491,11 +330,15 @@ export class ObservationClient {
     return (holds[origin] ?? 0) > nowMs;
   }
 
-  private async code(res: Response): Promise<string | null> {
+  private async code(
+    res: Response,
+    signal?: AbortSignal
+  ): Promise<string | null> {
     try {
       const body: unknown = await readBoundedJsonResponse(
         res,
-        MAX_OBSERVATION_RESPONSE_BYTES
+        MAX_OBSERVATION_RESPONSE_BYTES,
+        signal ? { signal } : undefined
       );
       if (!isPlainRecord(body)) return null;
       const code = ownProp(body, 'code');
@@ -629,11 +472,12 @@ export class ObservationClient {
   private async register(apiBaseUrl: string): Promise<string | null> {
     const submitterPath = sanitizeRequestPath(this.deps.submitterPath);
     if (!submitterPath) return null;
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
     const res = await this.deps.fetch(`${apiBaseUrl}${submitterPath}`, {
       method: 'POST',
       headers: this.headers(false),
       redirect: 'error',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal,
     });
     try {
       if (!res.ok) {
@@ -655,7 +499,8 @@ export class ObservationClient {
       }
       const body: unknown = await readBoundedJsonResponse(
         res,
-        MAX_OBSERVATION_RESPONSE_BYTES
+        MAX_OBSERVATION_RESPONSE_BYTES,
+        { signal }
       );
       if (!isPlainRecord(body)) return null;
       const id = ownProp(body, 'submitterId');
@@ -693,16 +538,17 @@ export class ObservationClient {
         }
         const observationPath = sanitizeRequestPath(this.deps.observationPath);
         if (!observationPath) return;
+        const signal = AbortSignal.timeout(TIMEOUT_MS);
         const res = await this.deps.fetch(`${apiBaseUrl}${observationPath}`, {
           method: 'POST',
           headers: this.headers(true),
           redirect: 'error',
-          signal: AbortSignal.timeout(TIMEOUT_MS),
+          signal,
           body: JSON.stringify({ submitterId: id, observation }),
         });
         if (res.status === 404) {
           try {
-            const code = await this.code(res);
+            const code = await this.code(res, signal);
             if (code === 'UNKNOWN_SUBMITTER') {
               // Deleted or purged on the server: get a new id next time.
               await this.deps.storage.remove(SUBMITTER_KEY);
