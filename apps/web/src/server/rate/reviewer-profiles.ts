@@ -5,6 +5,7 @@ import {
   isRateDataUnavailableError,
   toRuntimeRateDataUnavailableError,
 } from '@/lib/isr-guards';
+import { createLogger, serializeError } from '@/lib/logger';
 import {
   RateDataUnavailableError,
   getCategorySlugMap,
@@ -79,6 +80,8 @@ export interface ReviewerSitemapRowInput {
   readonly slug: string;
   readonly created_at: string | null;
 }
+
+const log = createLogger('server.reviewer-profiles');
 
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 
@@ -340,42 +343,30 @@ export async function listPublicReviewerSitemapRows(
           };
         };
       };
-      const { data, error, status } = await query
+      const rawRes = await query
         .select(REVIEWER_PROFILE_SITEMAP_SELECT)
         .eq('is_public', true)
         .order('created_at', { ascending: false })
         .order('slug', { ascending: true })
         .range(profileOffset, profileOffset + pageLimit - 1);
 
-      if (typeof status === 'number' && status >= 500) {
-        if (!failClosed) {
+      const envelope = validateReviewerPostgrestEnvelope(rawRes, {
+        expectData: 'array',
+      });
+      if (!envelope.ok) {
+        if (
+          !failClosed ||
+          (!isOutageEnvelopeFailure(envelope) &&
+            isMissingSchemaTableError(envelope.error))
+        ) {
           break;
         }
         throw toRuntimeRateDataUnavailableError(
           'reviewer profiles sitemap rows',
-          error ?? { status, message: `HTTP ${status}` }
+          envelope.error
         );
       }
-
-      if (error) {
-        if (isMissingSchemaTableError(error) || !failClosed) {
-          break;
-        }
-        throw toRuntimeRateDataUnavailableError(
-          'reviewer profiles sitemap rows',
-          error
-        );
-      }
-
-      if (!Array.isArray(data)) {
-        if (!failClosed) {
-          break;
-        }
-        throw toRuntimeRateDataUnavailableError(
-          'reviewer profiles sitemap rows',
-          { message: 'malformed non-array response' }
-        );
-      }
+      const data = envelope.data;
 
       const indices = denseArrayIndices(data);
       for (let i = 0; i < indices.length; i += 1) {
@@ -456,40 +447,29 @@ export async function listPublicReviewerSitemapRows(
           };
         };
       };
-      const { data, error, status } = await query
+      const rawRes = await query
         .select(EXPERT_SOURCE_SITEMAP_SELECT)
         .eq('is_active', true)
         .order('slug', { ascending: true })
         .range(sourceOffset, sourceOffset + pageLimit - 1);
 
-      if (typeof status === 'number' && status >= 500) {
-        if (!failClosed) {
+      const envelope = validateReviewerPostgrestEnvelope(rawRes, {
+        expectData: 'array',
+      });
+      if (!envelope.ok) {
+        if (
+          !failClosed ||
+          (!isOutageEnvelopeFailure(envelope) &&
+            isMissingSchemaTableError(envelope.error))
+        ) {
           break;
         }
         throw toRuntimeRateDataUnavailableError(
           'expert sources sitemap rows',
-          error ?? { status, message: `HTTP ${status}` }
+          envelope.error
         );
       }
-
-      if (error) {
-        if (isMissingSchemaTableError(error) || !failClosed) {
-          break;
-        }
-        throw toRuntimeRateDataUnavailableError(
-          'expert sources sitemap rows',
-          error
-        );
-      }
-
-      if (!Array.isArray(data)) {
-        if (!failClosed) {
-          break;
-        }
-        throw toRuntimeRateDataUnavailableError('expert sources sitemap rows', {
-          message: 'malformed non-array response',
-        });
-      }
+      const data = envelope.data;
 
       const indices = denseArrayIndices(data);
       for (let i = 0; i < indices.length; i += 1) {
@@ -637,6 +617,10 @@ function resolveCombinedStatus(
       : 0;
   if (errNum >= 500) return errNum;
   if (resNum >= 500) return resNum;
+  if (errNum === 429 || resNum === 429) return 429;
+  if (errNum === 204 || resNum === 204) return 204;
+  if (errNum >= 300 && errNum < 400) return errNum;
+  if (resNum >= 300 && resNum < 400) return resNum;
   return errNum > 0 ? errNum : resNum;
 }
 
@@ -649,7 +633,12 @@ export function isMissingReviewerSchemaError(
     safeReadErrorProp(error, 'status'),
     responseStatus
   );
-  if (status >= 500) {
+  if (
+    status >= 500 ||
+    status === 429 ||
+    status === 204 ||
+    (status >= 300 && status < 400)
+  ) {
     return false;
   }
   const rawCode = safeReadErrorProp(error, 'code');
@@ -670,6 +659,367 @@ export function isMissingReviewerSchemaError(
       message.includes('column')) &&
       message.includes('does not exist'))
   );
+}
+
+export type ReviewerPostgrestEnvelopeFailure = {
+  readonly ok: false;
+  readonly error: unknown;
+  readonly status: number | null;
+  readonly malformed: boolean;
+  readonly errorLessNon2xx: boolean;
+};
+
+export type ReviewerPostgrestEnvelopeValidation<TData> =
+  | {
+      readonly ok: true;
+      readonly data: TData;
+      readonly count: number | null;
+      readonly status: number | null;
+    }
+  | ReviewerPostgrestEnvelopeFailure;
+
+function safeCheckEnvelopeArray(
+  value: unknown
+): { readonly ok: true; readonly isArray: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, isArray: Array.isArray(value) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  obj: object,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseReviewerEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw !== 'number' || Object.is(raw, -0)) {
+    return { ok: false, status: null };
+  }
+  if (raw === 0) {
+    return { ok: true, status: 0 };
+  }
+  if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    return { ok: false, status: null };
+  }
+  return { ok: true, status: raw };
+}
+
+function isOutageEnvelopeFailure(
+  envelope: ReviewerPostgrestEnvelopeFailure
+): boolean {
+  return (
+    envelope.malformed ||
+    envelope.errorLessNon2xx ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429 ||
+    (envelope.status !== null &&
+      (envelope.status < 200 ||
+        envelope.status >= 500 ||
+        (envelope.status >= 300 && envelope.status < 400)))
+  );
+}
+
+/**
+ * Self-contained PostgREST envelope validator for reviewer-profile queries and
+ * expert-claim mutations. Preserves compatibility when `status` is `undefined`
+ * in unit-test mocks, rejects non-object/array/unreadable envelopes, invalid
+ * statuses (`-0`, non-integer, non-finite, non-number, `< 100`, `>= 600`),
+ * transport-failure `status: 0`, HTTP `204`, `429`, `< 200`, `>= 300`
+ * (including error-less `4xx`/`5xx`), non-null `error`, invalid `count`, and
+ * mismatched `data` shapes.
+ *
+ * @internal Exported for unit tests.
+ */
+export function validateReviewerPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectData: 'array' }
+): ReviewerPostgrestEnvelopeValidation<unknown[]>;
+export function validateReviewerPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectData: 'object' }
+): ReviewerPostgrestEnvelopeValidation<Record<string, unknown>>;
+export function validateReviewerPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectData: 'array' | 'object' }
+): ReviewerPostgrestEnvelopeValidation<unknown[] | Record<string, unknown>> {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+  const rawArrayCheck = safeCheckEnvelopeArray(raw);
+  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  const countProp = safeReadOwnEnvelopeProp(raw, 'count');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !countProp.ok) {
+    return {
+      ok: false,
+      error: new Error('Unreadable PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      error: new Error('Empty PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const parsedStatus = parseReviewerEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid PostgREST HTTP status.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+
+  if (status !== null && status >= 500) {
+    return {
+      ok: false,
+      error:
+        rawError !== null &&
+        rawError !== undefined &&
+        !isMissingReviewerSchemaError(rawError) &&
+        !isNonOutageExpertClaimProbeError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: rawError === null || rawError === undefined,
+    };
+  }
+
+  if (status === 0) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isMissingReviewerSchemaError(rawError) &&
+      !isNonOutageExpertClaimProbeError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 0,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST transport failure (HTTP 0).'),
+      status: 0,
+      malformed: false,
+      errorLessNon2xx: rawError === null || rawError === undefined,
+    };
+  }
+
+  if (status === 204) {
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 204.'),
+      status: 204,
+      malformed: false,
+      errorLessNon2xx: rawError === null || rawError === undefined,
+    };
+  }
+
+  if (status === 429) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isMissingReviewerSchemaError(rawError) &&
+      !isNonOutageExpertClaimProbeError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 429,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 429.'),
+      status: 429,
+      malformed: false,
+      errorLessNon2xx: rawError === null || rawError === undefined,
+    };
+  }
+
+  if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isMissingReviewerSchemaError(rawError) &&
+      !isNonOutageExpertClaimProbeError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: rawError === null || rawError === undefined,
+    };
+  }
+
+  if (rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      error: rawError,
+      status,
+      malformed: false,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (status !== null && (status < 200 || status >= 300)) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  let count: number | null = null;
+  if (
+    countProp.present &&
+    countProp.value !== null &&
+    countProp.value !== undefined
+  ) {
+    if (
+      typeof countProp.value !== 'number' ||
+      Object.is(countProp.value, -0) ||
+      !Number.isSafeInteger(countProp.value) ||
+      countProp.value < 0
+    ) {
+      return {
+        ok: false,
+        error: new Error('Invalid count in PostgREST response envelope.'),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    count = countProp.value;
+  }
+
+  if (!dataProp.present) {
+    return {
+      ok: false,
+      error: new Error('Missing data field in PostgREST response envelope.'),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (options.expectData === 'array') {
+    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+      return {
+        ok: false,
+        error: new Error('Expected array data in PostgREST response envelope.'),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: true,
+      data: dataProp.value as unknown[],
+      count,
+      status,
+    };
+  }
+
+  if (!dataProp.value || typeof dataProp.value !== 'object') {
+    return {
+      ok: false,
+      error: new Error('Expected object data in PostgREST response envelope.'),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+  if (!singleDataArrayCheck.ok || singleDataArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error('Expected object data in PostgREST response envelope.'),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  return {
+    ok: true,
+    data: dataProp.value as Record<string, unknown>,
+    count,
+    status,
+  };
 }
 
 interface QueryResult<T> {
@@ -826,7 +1176,12 @@ function isNonOutageExpertClaimProbeError(
     safeReadErrorProp(error, 'status'),
     responseStatus
   );
-  if (status >= 500) {
+  if (
+    status >= 500 ||
+    status === 429 ||
+    status === 204 ||
+    (status >= 300 && status < 400)
+  ) {
     return false;
   }
   // Revoked, rotated, or invalid admin credentials (HTTP 401/403) are
@@ -923,17 +1278,11 @@ export async function getExpertClaimAvailabilityResult(deps?: {
         }>;
       };
     };
-    const res = await query.select(EXPERT_CLAIM_CONTRACT_COLUMNS).limit(1);
-    if (
-      res &&
-      !res.error &&
-      !(
-        typeof res.status === 'number' &&
-        Number.isFinite(res.status) &&
-        res.status >= 500
-      ) &&
-      Array.isArray(res.data)
-    ) {
+    const rawRes = await query.select(EXPERT_CLAIM_CONTRACT_COLUMNS).limit(1);
+    const envelope = validateReviewerPostgrestEnvelope(rawRes, {
+      expectData: 'array',
+    });
+    if (envelope.ok) {
       if (canUseCache) {
         expertClaimCapabilityCache = {
           enabled: true,
@@ -942,7 +1291,10 @@ export async function getExpertClaimAvailabilityResult(deps?: {
       }
       return { enabled: true, degraded: false };
     }
-    if (res?.error && isNonOutageExpertClaimProbeError(res.error, res.status)) {
+    if (
+      !isOutageEnvelopeFailure(envelope) &&
+      isNonOutageExpertClaimProbeError(envelope.error, envelope.status)
+    ) {
       if (canUseCache) {
         expertClaimCapabilityCache = {
           enabled: false,
@@ -1024,22 +1376,29 @@ async function fetchPublicProfileRow(
         };
       };
     };
-    const { data, error, status } = await query
+    const rawRes = await query
       .select(REVIEWER_PROFILE_PUBLIC_SELECT)
       .eq('slug', slug)
       .eq('is_public', true)
       .limit(1);
 
-    if (error || (typeof status === 'number' && status >= 500)) {
-      if (error && isMissingReviewerSchemaError(error, status)) {
+    const envelope = validateReviewerPostgrestEnvelope(rawRes, {
+      expectData: 'array',
+    });
+    if (!envelope.ok) {
+      if (
+        !isOutageEnvelopeFailure(envelope) &&
+        isMissingReviewerSchemaError(envelope.error, envelope.status)
+      ) {
         return { row: null, missingSchema: true };
       }
-      throw new RateDataUnavailableError(
+      throw toRuntimeRateDataUnavailableError(
         'Reviewer profile lookup unavailable during ISR render',
-        error ?? { message: `HTTP ${status}` }
+        envelope.error
       );
     }
-    if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
+    const data = envelope.data;
+    if (data.length === 0 || !isPlainRecord(data[0])) {
       return { row: null, missingSchema: false };
     }
     return { row: data[0], missingSchema: false };
@@ -1077,21 +1436,28 @@ async function fetchExpertSourceBySlug(
         };
       };
     };
-    const { data, error, status } = await query
+    const rawRes = await query
       .select(EXPERT_SOURCE_PUBLIC_SELECT)
       .eq('slug', slug)
       .eq('is_active', true)
       .limit(1);
-    if (error || (typeof status === 'number' && status >= 500)) {
-      if (error && isMissingReviewerSchemaError(error, status)) {
+    const envelope = validateReviewerPostgrestEnvelope(rawRes, {
+      expectData: 'array',
+    });
+    if (!envelope.ok) {
+      if (
+        !isOutageEnvelopeFailure(envelope) &&
+        isMissingReviewerSchemaError(envelope.error, envelope.status)
+      ) {
         return null;
       }
-      throw new RateDataUnavailableError(
+      throw toRuntimeRateDataUnavailableError(
         'Expert source lookup unavailable during ISR render',
-        error ?? { message: `HTTP ${status}` }
+        envelope.error
       );
     }
-    if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
+    const data = envelope.data;
+    if (data.length === 0 || !isPlainRecord(data[0])) {
       return null;
     }
     return data[0];
@@ -1124,20 +1490,27 @@ async function fetchExpertSourceById(
         };
       };
     };
-    const { data, error, status } = await query
+    const rawRes = await query
       .select(EXPERT_SOURCE_PUBLIC_SELECT)
       .eq('id', sourceId)
       .limit(1);
-    if (error || (typeof status === 'number' && status >= 500)) {
-      if (error && isMissingReviewerSchemaError(error, status)) {
+    const envelope = validateReviewerPostgrestEnvelope(rawRes, {
+      expectData: 'array',
+    });
+    if (!envelope.ok) {
+      if (
+        !isOutageEnvelopeFailure(envelope) &&
+        isMissingReviewerSchemaError(envelope.error, envelope.status)
+      ) {
         return null;
       }
-      throw new RateDataUnavailableError(
+      throw toRuntimeRateDataUnavailableError(
         'Expert source by-id lookup unavailable during ISR render',
-        error ?? { message: `HTTP ${status}` }
+        envelope.error
       );
     }
-    if (!Array.isArray(data) || data.length === 0 || !isPlainRecord(data[0])) {
+    const data = envelope.data;
+    if (data.length === 0 || !isPlainRecord(data[0])) {
       return null;
     }
     return data[0];
@@ -1191,7 +1564,7 @@ async function fetchExpertCitationsForSource(
         };
       };
     };
-    const { data, error, count, status } = await query
+    const rawRes = await query
       .select(
         'id, source_url, normalized_score_5, tested_variant_note, published_at, master_products(name, slug, category_id), items(name, slug, category_id)',
         { count: 'exact' }
@@ -1201,18 +1574,23 @@ async function fetchExpertCitationsForSource(
       .order('published_at', { ascending: false })
       .limit(12);
 
-    if (error || (typeof status === 'number' && status >= 500)) {
-      if (error && isMissingReviewerSchemaError(error, status)) {
+    const envelope = validateReviewerPostgrestEnvelope(rawRes, {
+      expectData: 'array',
+    });
+    if (!envelope.ok) {
+      if (
+        !isOutageEnvelopeFailure(envelope) &&
+        isMissingReviewerSchemaError(envelope.error, envelope.status)
+      ) {
         return { items: [], totalCount: 0 };
       }
-      throw new RateDataUnavailableError(
+      throw toRuntimeRateDataUnavailableError(
         'Expert citations lookup unavailable during ISR render',
-        error ?? { message: `HTTP ${status}` }
+        envelope.error
       );
     }
-    if (!Array.isArray(data)) {
-      return { items: [], totalCount: 0 };
-    }
+    const data = envelope.data;
+    const count = envelope.count;
 
     let categorySlugMap: ReadonlyMap<string, string> =
       categorySlugMapOverride ?? new Map();
@@ -1331,7 +1709,7 @@ async function fetchProfileAchievements(
       };
     };
 
-    const [unlockedRes, defsRes] = await Promise.all([
+    const [rawUnlockedRes, rawDefsRes] = await Promise.all([
       unlockedQuery
         .select('achievement_code, unlocked_at')
         .eq('profile_id', profileId)
@@ -1342,58 +1720,56 @@ async function fetchProfileAchievements(
         .limit(50),
     ]);
 
-    const unlockedFailed =
-      Boolean(unlockedRes.error) ||
-      (typeof unlockedRes.status === 'number' && unlockedRes.status >= 500);
-    const defsFailed =
-      Boolean(defsRes.error) ||
-      (typeof defsRes.status === 'number' && defsRes.status >= 500);
+    const unlockedEnvelope = validateReviewerPostgrestEnvelope(rawUnlockedRes, {
+      expectData: 'array',
+    });
+    const defsEnvelope = validateReviewerPostgrestEnvelope(rawDefsRes, {
+      expectData: 'array',
+    });
 
-    if (unlockedFailed || defsFailed) {
+    if (!unlockedEnvelope.ok || !defsEnvelope.ok) {
       const unlockedMissingSchema =
-        unlockedRes.error !== null &&
-        unlockedRes.error !== undefined &&
-        isMissingReviewerSchemaError(unlockedRes.error, unlockedRes.status);
+        !unlockedEnvelope.ok &&
+        !isOutageEnvelopeFailure(unlockedEnvelope) &&
+        isMissingReviewerSchemaError(
+          unlockedEnvelope.error,
+          unlockedEnvelope.status
+        );
       const defsMissingSchema =
-        defsRes.error !== null &&
-        defsRes.error !== undefined &&
-        isMissingReviewerSchemaError(defsRes.error, defsRes.status);
+        !defsEnvelope.ok &&
+        !isOutageEnvelopeFailure(defsEnvelope) &&
+        isMissingReviewerSchemaError(defsEnvelope.error, defsEnvelope.status);
 
-      if (unlockedFailed && !unlockedMissingSchema) {
-        throw new RateDataUnavailableError(
+      if (!unlockedEnvelope.ok && !unlockedMissingSchema) {
+        throw toRuntimeRateDataUnavailableError(
           'Reviewer achievements lookup unavailable during ISR render',
-          unlockedRes.error ?? { message: `HTTP ${unlockedRes.status}` }
+          unlockedEnvelope.error
         );
       }
-      if (defsFailed && !defsMissingSchema) {
-        throw new RateDataUnavailableError(
+      if (!defsEnvelope.ok && !defsMissingSchema) {
+        throw toRuntimeRateDataUnavailableError(
           'Reviewer achievements lookup unavailable during ISR render',
-          defsRes.error ?? { message: `HTTP ${defsRes.status}` }
+          defsEnvelope.error
         );
       }
-      return [];
-    }
-    if (!Array.isArray(defsRes.data)) {
       return [];
     }
 
     const unlockedMap = new Map<string, string | null>();
-    if (Array.isArray(unlockedRes.data)) {
-      for (let i = 0; i < unlockedRes.data.length; i += 1) {
-        const u = unlockedRes.data[i];
-        if (!isPlainRecord(u)) continue;
-        const code = sanitizeText(ownProp(u, 'achievement_code'), 64);
-        if (!code) continue;
-        unlockedMap.set(
-          code,
-          sanitizeText(ownProp(u, 'unlocked_at'), 40) || null
-        );
-      }
+    for (let i = 0; i < unlockedEnvelope.data.length; i += 1) {
+      const u = unlockedEnvelope.data[i];
+      if (!isPlainRecord(u)) continue;
+      const code = sanitizeText(ownProp(u, 'achievement_code'), 64);
+      if (!code) continue;
+      unlockedMap.set(
+        code,
+        sanitizeText(ownProp(u, 'unlocked_at'), 40) || null
+      );
     }
 
     const items: ReviewerAchievementItem[] = [];
-    for (let i = 0; i < defsRes.data.length; i += 1) {
-      const def = defsRes.data[i];
+    for (let i = 0; i < defsEnvelope.data.length; i += 1) {
+      const def = defsEnvelope.data[i];
       if (!isPlainRecord(def)) continue;
       const code = sanitizeText(ownProp(def, 'code'), 64);
       const title =
@@ -1674,6 +2050,75 @@ function domainMatchesSource(candidate: string, sourceDomain: string): boolean {
   );
 }
 
+const TRANSIENT_EXPERT_CLAIM_INSERT_CODES: ReadonlySet<string> = new Set([
+  'PGRST000',
+  'PGRST001',
+  'PGRST002',
+  'PGRST003',
+  '57014',
+  '57P01',
+  '57P02',
+  '57P03',
+  '08000',
+  '08003',
+  '08006',
+  '53300',
+  '53400',
+]);
+
+function isNonOutagePermissionDenied(
+  errCode: string,
+  errStatus: number
+): boolean {
+  return (
+    errCode === '42501' &&
+    errStatus < 500 &&
+    errStatus !== 429 &&
+    errStatus !== 204 &&
+    !(errStatus >= 300 && errStatus < 400)
+  );
+}
+
+function isExpertClaimInsertOutageFailure(
+  envelope: ReviewerPostgrestEnvelopeFailure,
+  errCode: string,
+  errStatus: number
+): boolean {
+  if (
+    envelope.malformed ||
+    envelope.errorLessNon2xx ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429
+  ) {
+    return true;
+  }
+  if (envelope.status !== null) {
+    if (
+      envelope.status < 200 ||
+      (envelope.status >= 300 && envelope.status < 400) ||
+      envelope.status >= 501
+    ) {
+      return true;
+    }
+    if (envelope.status === 500) {
+      return !errCode || TRANSIENT_EXPERT_CLAIM_INSERT_CODES.has(errCode);
+    }
+  }
+  if (
+    errStatus === 429 ||
+    errStatus === 204 ||
+    errStatus >= 501 ||
+    (errStatus >= 300 && errStatus < 400)
+  ) {
+    return true;
+  }
+  if (errStatus === 500) {
+    return !errCode || TRANSIENT_EXPERT_CLAIM_INSERT_CODES.has(errCode);
+  }
+  return TRANSIENT_EXPERT_CLAIM_INSERT_CODES.has(errCode);
+}
+
 export async function initiateExpertClaim(
   caller: Pick<AuthenticatedRateRequest, 'userId'> & {
     readonly rateClient?: unknown;
@@ -1741,10 +2186,28 @@ export async function initiateExpertClaim(
     };
   }
 
-  const profile = await getPublicReviewerProfile(
-    slug,
-    deps && 'publicClient' in deps ? { client: deps.publicClient } : undefined
-  );
+  let profile: PublicReviewerProfile | null;
+  try {
+    profile = await getPublicReviewerProfile(
+      slug,
+      deps && 'publicClient' in deps ? { client: deps.publicClient } : undefined
+    );
+  } catch (err) {
+    if (isRateDataUnavailableError(err)) {
+      log.warn('expert claim profile lookup temporarily unavailable', {
+        slug,
+        error: serializeError(err),
+      });
+      return {
+        ok: false,
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        error:
+          'Expert claim service is temporarily unavailable. Please try again shortly.',
+      };
+    }
+    throw err;
+  }
   if (!profile) {
     return {
       ok: false,
@@ -1851,7 +2314,7 @@ export async function initiateExpertClaim(
       };
     };
 
-    const { data, error, status } = await insertQuery
+    const rawInsertRes = await insertQuery
       .insert({
         claimant_user_id: caller.userId,
         profile_slug: slug,
@@ -1864,18 +2327,25 @@ export async function initiateExpertClaim(
       .select('id, created_at')
       .single();
 
-    if (error || (typeof status === 'number' && status >= 500)) {
-      const codeField = safeReadErrorProp(error, 'code');
+    const insertEnvelope = validateReviewerPostgrestEnvelope(rawInsertRes, {
+      expectData: 'object',
+    });
+
+    if (!insertEnvelope.ok) {
+      const codeField = safeReadErrorProp(insertEnvelope.error, 'code');
       const errCode =
         typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
       const errStatus = resolveCombinedStatus(
-        safeReadErrorProp(error, 'status'),
-        status
+        safeReadErrorProp(insertEnvelope.error, 'status'),
+        insertEnvelope.status
       );
       if (
-        error &&
-        (isMissingReviewerSchemaError(error, status) ||
-          (errCode === '42501' && errStatus < 500))
+        !isOutageEnvelopeFailure(insertEnvelope) &&
+        (isMissingReviewerSchemaError(
+          insertEnvelope.error,
+          insertEnvelope.status
+        ) ||
+          isNonOutagePermissionDenied(errCode, errStatus))
       ) {
         expertClaimCapabilityCache = {
           enabled: false,
@@ -1888,6 +2358,29 @@ export async function initiateExpertClaim(
           error: 'Expert claim service is rolling out and will be live shortly',
         };
       }
+      if (
+        isExpertClaimInsertOutageFailure(insertEnvelope, errCode, errStatus)
+      ) {
+        log.warn('expert claim insert temporarily unavailable', {
+          slug,
+          status: insertEnvelope.status,
+          malformed: insertEnvelope.malformed,
+          error: serializeError(insertEnvelope.error),
+        });
+        return {
+          ok: false,
+          status: 503,
+          code: 'SERVICE_UNAVAILABLE',
+          error:
+            'Expert claim service is temporarily unavailable. Please try again shortly.',
+        };
+      }
+      log.warn('expert claim insert failed', {
+        slug,
+        status: insertEnvelope.status,
+        code: errCode || undefined,
+        error: serializeError(insertEnvelope.error),
+      });
       return {
         ok: false,
         status: 500,
@@ -1896,9 +2389,40 @@ export async function initiateExpertClaim(
       };
     }
 
-    const claimId = sanitizeText(ownProp(data, 'id'), 80) || `claim-${slug}`;
+    const idProp = safeReadOwnEnvelopeProp(insertEnvelope.data, 'id');
+    const createdAtProp = safeReadOwnEnvelopeProp(
+      insertEnvelope.data,
+      'created_at'
+    );
+    if (!idProp.ok || !createdAtProp.ok) {
+      log.warn('expert claim insert returned unreadable row properties', {
+        slug,
+        status: insertEnvelope.status,
+      });
+      return {
+        ok: false,
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        error:
+          'Expert claim service is temporarily unavailable. Please try again shortly.',
+      };
+    }
+    const claimId = sanitizeText(idProp.value, 80);
+    if (!claimId) {
+      log.warn('expert claim insert returned row without valid id', {
+        slug,
+        status: insertEnvelope.status,
+      });
+      return {
+        ok: false,
+        status: 503,
+        code: 'SERVICE_UNAVAILABLE',
+        error:
+          'Expert claim service is temporarily unavailable. Please try again shortly.',
+      };
+    }
     const createdAt =
-      sanitizeText(ownProp(data, 'created_at'), 40) || new Date().toISOString();
+      sanitizeText(createdAtProp.value, 40) || new Date().toISOString();
 
     return {
       ok: true,
@@ -1915,7 +2439,17 @@ export async function initiateExpertClaim(
       },
     };
   } catch (err) {
-    if (isMissingReviewerSchemaError(err)) {
+    const codeField = safeReadErrorProp(err, 'code');
+    const errCode =
+      typeof codeField === 'string' ? codeField.trim().toUpperCase() : '';
+    const errStatus = resolveCombinedStatus(
+      safeReadErrorProp(err, 'status'),
+      undefined
+    );
+    if (
+      isMissingReviewerSchemaError(err) ||
+      isNonOutagePermissionDenied(errCode, errStatus)
+    ) {
       return {
         ok: false,
         status: 503,
@@ -1923,11 +2457,16 @@ export async function initiateExpertClaim(
         error: 'Expert claim service is rolling out and will be live shortly',
       };
     }
+    log.warn('expert claim insert threw unexpectedly', {
+      slug,
+      error: serializeError(err),
+    });
     return {
       ok: false,
       status: 503,
-      code: 'CLAIM_SCHEMA_PENDING',
-      error: 'Expert claim service is rolling out and will be live shortly',
+      code: 'SERVICE_UNAVAILABLE',
+      error:
+        'Expert claim service is temporarily unavailable. Please try again shortly.',
     };
   }
 }
