@@ -277,7 +277,10 @@ import {
   detectPlatformFromInput,
   evaluateInspectListingVerdict,
 } from './extension';
-import { resolveWatchlistSlug } from './item-compare';
+import {
+  resolveWatchlistSlug,
+  resolveWatchlistSlugResult,
+} from './item-compare';
 import {
   getCachedCatalogSlugResolution,
   getCachedCategorySlugById,
@@ -2681,6 +2684,11 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'object',
         description:
           'Solver search bounds, completeness flags, and per-item offer counts.',
+      },
+      degraded: {
+        type: 'boolean',
+        description:
+          'True when Item slug/compare-pin resolution or auxiliary item category-slug reads failed transiently; results may be incomplete. Omitted on clean reads.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Optimize Multi-Store Combo Cart'),
@@ -5451,6 +5459,7 @@ export interface McpDataReaders {
     rawToken: string
   ) => Promise<McpResolvedCompareTarget>;
   resolveWatchlistSlug?: ComboCartDataReaders['resolveWatchlistSlug'];
+  resolveWatchlistSlugResult?: ComboCartDataReaders['resolveWatchlistSlugResult'];
   getMasterProductOffersBatch?: ComboCartDataReaders['getMasterProductOffersBatch'];
   getCachedMerchantProfileById?: ComboCartDataReaders['getCachedMerchantProfileById'];
   getCachedCategorySlugById?: ComboCartDataReaders['getCachedCategorySlugById'];
@@ -5969,6 +5978,7 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getCrossPlatformDealRadar,
   resolveCompareTokenTarget: defaultResolveCompareTokenTarget,
   resolveWatchlistSlug,
+  resolveWatchlistSlugResult,
   getMasterProductOffersBatch,
   getCachedMerchantProfileById,
   getCachedCategorySlugById,
@@ -9519,9 +9529,23 @@ async function executeOptimizeComboCart(
   const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = safeNowIso(readers);
   const dedupedInputItems = deduplicateComboSlugs(rawArgs.items);
+  const hasCustomWatchlistSlug =
+    typeof readers.resolveWatchlistSlug === 'function' &&
+    readers.resolveWatchlistSlug !== DEFAULT_MCP_READERS.resolveWatchlistSlug;
+  const hasCustomCompareTokenTarget =
+    typeof readers.resolveCompareTokenTarget === 'function' &&
+    readers.resolveCompareTokenTarget !==
+      DEFAULT_MCP_READERS.resolveCompareTokenTarget;
   const comboReaders: ComboCartDataReaders = {
-    resolveWatchlistSlug: readers.resolveWatchlistSlug,
-    resolveCompareTokenTarget: readers.resolveCompareTokenTarget,
+    ...(typeof readers.resolveWatchlistSlugResult === 'function'
+      ? { resolveWatchlistSlugResult: readers.resolveWatchlistSlugResult }
+      : {}),
+    ...(hasCustomWatchlistSlug
+      ? { resolveWatchlistSlug: readers.resolveWatchlistSlug }
+      : {}),
+    ...(hasCustomCompareTokenTarget
+      ? { resolveCompareTokenTarget: readers.resolveCompareTokenTarget }
+      : {}),
     getCachedMasterProductBySlug: readers.getCachedMasterProductBySlug,
     getMasterProductOffersBatch:
       readers.getMasterProductOffersBatch ??
@@ -9717,6 +9741,7 @@ async function executeOptimizeComboCart(
   return buildToolCallResult({
     ok: true,
     tool: 'optimize_combo_cart',
+    ...(result.degraded ? { degraded: true } : {}),
     query: {
       items: data.query.items,
       official_only: data.query.officialOnly,
@@ -13289,6 +13314,7 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'getCrossPlatformDealRadar',
     'resolveCompareTokenTarget',
     'resolveWatchlistSlug',
+    'resolveWatchlistSlugResult',
     'getMasterProductOffersBatch',
     'getCachedMerchantProfileById',
     'getCachedCategorySlugById',
@@ -13337,6 +13363,12 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     );
     if (typeof customResolveWatchlist !== 'function') {
       setOwnProperty(readers, 'resolveWatchlistSlug', async () => null);
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'resolveWatchlistSlugResult') !==
+      'function'
+    ) {
+      setOwnProperty(readers, 'resolveWatchlistSlugResult', undefined);
     }
     const customBatchOffers = safeGetOwn(
       customReaders,

@@ -742,11 +742,19 @@ async function testGetCachedCategorySlugById() {
         );
       }
 
-      // Empty plain `{}` envelope ignores polluted Object.prototype.data or error.
-      const emptyPlainOut = await getCachedCategorySlugById({
-        client: makeStubClient(() => ({})),
-      });
-      assert.equal(emptyPlainOut.size, 0);
+      // Empty plain `{}` envelope fails closed with RateDataUnavailableError
+      // instead of reading polluted Object.prototype.data / error or caching
+      // an empty category map (DOS/Rate#5038).
+      await assert.rejects(
+        () =>
+          getCachedCategorySlugById({
+            client: makeStubClient(() => ({})),
+          }),
+        (err: unknown) =>
+          err instanceof RateDataUnavailableError &&
+          /Empty database response envelope/i.test(err.message) &&
+          !/polluted/i.test(err.message)
+      );
 
       // Sparse data array, unsafe prototype keys, and missing own fields are filtered safely.
       const sparseRows = new Array<unknown>(5);

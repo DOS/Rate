@@ -4,6 +4,7 @@ import {
   isPlainRecord,
   readSafeOwnProp,
   safeIsArray,
+  safeIsError,
 } from '@/lib/client-guards';
 import { getRateClient, RateDataUnavailableError } from '@/lib/rate-api';
 import { sanitizeSellerReply } from '@/lib/review-display';
@@ -289,7 +290,7 @@ interface RateMerchantReadClient {
 }
 
 function toUnavailableCause(err: unknown): { message?: string } | null {
-  if (err instanceof Error) return err;
+  if (safeIsError(err)) return err;
   if (isPlainRecord(err)) {
     const rawMsg = readSafeOwnProp(err, 'message');
     if (typeof rawMsg === 'string') return { message: rawMsg };
@@ -298,6 +299,60 @@ function toUnavailableCause(err: unknown): { message?: string } | null {
   }
   if (typeof err === 'string') return { message: err };
   return null;
+}
+
+function isRateDataUnavailableInstance(
+  err: unknown
+): err is RateDataUnavailableError {
+  try {
+    return err instanceof RateDataUnavailableError;
+  } catch {
+    return false;
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  try {
+    const present = Object.hasOwn(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | undefined;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: undefined };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: undefined };
+  }
+  return { ok: false, status: undefined };
 }
 
 function parsePostgrestArrayEnvelope<T>(
@@ -314,21 +369,51 @@ function parsePostgrestArrayEnvelope<T>(
       }),
     };
   }
-  const rawError = readSafeOwnProp(raw, 'error');
-  if (rawError !== null && rawError !== undefined && rawError !== false) {
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
     return {
       ok: false,
-      error:
-        rawError instanceof RateDataUnavailableError
-          ? rawError
-          : new RateDataUnavailableError(subject, toUnavailableCause(rawError)),
+      error: new RateDataUnavailableError(subject, {
+        message: 'Unreadable database response envelope',
+      }),
     };
   }
-  const rawStatus = readSafeOwnProp(raw, 'status');
-  const status =
-    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-      ? rawStatus
-      : undefined;
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      error: new RateDataUnavailableError(subject, {
+        message: 'Empty database response envelope',
+      }),
+    };
+  }
+
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  const hasExplicitError = rawError !== null && rawError !== undefined;
+
+  if (hasExplicitError) {
+    return {
+      ok: false,
+      error: isRateDataUnavailableInstance(rawError)
+        ? rawError
+        : new RateDataUnavailableError(subject, toUnavailableCause(rawError)),
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new RateDataUnavailableError(subject, {
+        message:
+          rawStatus === 0 ? 'HTTP 0' : 'Invalid database response HTTP status',
+      }),
+    };
+  }
+
+  const status = parsedStatus.status;
   if (status !== undefined && status >= 500) {
     return {
       ok: false,
@@ -337,8 +422,23 @@ function parsePostgrestArrayEnvelope<T>(
       }),
     };
   }
-  const rawData = readSafeOwnProp(raw, 'data');
-  if (!safeIsArray(rawData)) {
+  if (status === 204) {
+    return {
+      ok: false,
+      error: new RateDataUnavailableError(subject, {
+        message: 'HTTP 204',
+      }),
+    };
+  }
+  if (status !== undefined && status >= 400) {
+    return {
+      ok: false,
+      error: new RateDataUnavailableError(subject, {
+        message: `HTTP ${status}`,
+      }),
+    };
+  }
+  if (!dataProp.present || !safeIsArray(dataProp.value)) {
     return {
       ok: false,
       error: new RateDataUnavailableError(subject, {
@@ -346,7 +446,7 @@ function parsePostgrestArrayEnvelope<T>(
       }),
     };
   }
-  return { ok: true, rows: rawData as readonly T[] };
+  return { ok: true, rows: dataProp.value as readonly T[] };
 }
 
 export async function readLinkedVerifiedBusinessWithClient(

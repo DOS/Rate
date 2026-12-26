@@ -90,6 +90,7 @@ import { FAKE_MARKUP_THRESHOLD_PCT } from '@/server/rate/deals';
 import {
   resolveCompareTargetsResult,
   resolveWatchlistSlugResult,
+  type WatchlistSlugResult,
 } from '@/server/rate/item-compare';
 import { getCachedCategorySlugById } from '@/server/rate/item-route';
 import {
@@ -729,6 +730,7 @@ interface WatchlistSlugTarget {
 
 export interface ComboCartDataReaders {
   resolveWatchlistSlug?: (slug: string) => Promise<WatchlistSlugTarget | null>;
+  resolveWatchlistSlugResult?: (slug: string) => Promise<WatchlistSlugResult>;
   resolveCompareTokenTarget?: (
     rawToken: string
   ) => Promise<{ variantSlug: string | null; itemId: string | null } | null>;
@@ -1951,6 +1953,30 @@ export async function executeComboCartOptimization(
     locale,
   } = normalized.value;
 
+  const injectedResolveWatchlistSlugResult = resolveObjectMethod<
+    NonNullable<ComboCartDataReaders['resolveWatchlistSlugResult']>
+  >(readers, 'resolveWatchlistSlugResult');
+  const isDefaultResolveWatchlistSlugResult = (() => {
+    if (!readers || typeof readers !== 'object' || safeIsArray(readers)) {
+      return false;
+    }
+    try {
+      const desc = Object.getOwnPropertyDescriptor(
+        readers,
+        'resolveWatchlistSlugResult'
+      );
+      return (
+        Boolean(desc) &&
+        'value' in desc! &&
+        desc!.value === resolveWatchlistSlugResult
+      );
+    } catch {
+      return false;
+    }
+  })();
+  const isCustomResolveWatchlistSlugResult =
+    injectedResolveWatchlistSlugResult !== null &&
+    !isDefaultResolveWatchlistSlugResult;
   const injectedResolveWatchlistSlug = resolveObjectMethod<
     NonNullable<ComboCartDataReaders['resolveWatchlistSlug']>
   >(readers, 'resolveWatchlistSlug');
@@ -1961,6 +1987,41 @@ export async function executeComboCartOptimization(
   const resolveWatchlistSlugFn = async (
     slug: string
   ): Promise<WatchlistSlugTarget | null> => {
+    if (injectedResolveWatchlistSlugResult) {
+      try {
+        const rawResult: unknown =
+          await injectedResolveWatchlistSlugResult(slug);
+        if (!isPlainRecord(rawResult)) {
+          itemResolutionDegraded = true;
+          return null;
+        }
+        const degradedProp = tryReadOwnProp(rawResult, 'degraded');
+        const targetProp = tryReadOwnProp(rawResult, 'target');
+        if (
+          !degradedProp.ok ||
+          !targetProp.ok ||
+          typeof degradedProp.value !== 'boolean'
+        ) {
+          itemResolutionDegraded = true;
+          return null;
+        }
+        if (degradedProp.value) {
+          itemResolutionDegraded = true;
+        }
+        return normalizeWatchlistSlugTarget(targetProp.value);
+      } catch (err) {
+        let isMissingSchema = false;
+        try {
+          isMissingSchema = err instanceof ItemModelUnavailableError;
+        } catch {
+          isMissingSchema = false;
+        }
+        if (!isMissingSchema) {
+          itemResolutionDegraded = true;
+        }
+        return null;
+      }
+    }
     if (injectedResolveWatchlistSlug) {
       try {
         return normalizeWatchlistSlugTarget(
@@ -1997,7 +2058,9 @@ export async function executeComboCartOptimization(
   };
   const resolveComparePinFn =
     injectedResolveCompareTokenTarget ??
-    (injectedResolveWatchlistSlug ? null : defaultResolveComparePinFn);
+    (injectedResolveWatchlistSlug || isCustomResolveWatchlistSlugResult
+      ? null
+      : defaultResolveComparePinFn);
   const resolvePinnedWatchlistTarget = async (
     pinnedToken: string
   ): Promise<WatchlistSlugTarget | null> => {

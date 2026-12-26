@@ -62,6 +62,10 @@ describe('Wave 121: static hygiene across target files (DOS/Rate#5015)', () => {
       join(webSrcRoot, 'server/rate/api-handler.ts'),
       'utf8'
     );
+    const fetchResponseSrc = readFileSync(
+      join(webSrcRoot, 'lib/fetch-response.ts'),
+      'utf8'
+    );
     const accesstradeSrc = readFileSync(
       join(webSrcRoot, 'server/rate/accesstrade-coupons.ts'),
       'utf8'
@@ -98,10 +102,11 @@ describe('Wave 121: static hygiene across target files (DOS/Rate#5015)', () => {
       false,
       'indexnow.ts must not await synchronous cancelUnreadResponseBody'
     );
-    assert.match(accesstradeSrc, /\bcancelStreamReaderBestEffort\(/);
-    assert.match(accesstradeSrc, /\breleaseStreamReaderLockBestEffort\(/);
-    assert.match(googlePlacesSrc, /\bcancelStreamReaderBestEffort\(/);
-    assert.match(googlePlacesSrc, /\breleaseStreamReaderLockBestEffort\(/);
+    assert.match(fetchResponseSrc, /\bcancelStreamReaderBestEffort\(/);
+    assert.match(fetchResponseSrc, /\breleaseStreamReaderLockBestEffort\(/);
+    assert.match(fetchResponseSrc, /\bcancelUnreadResponseBody\(/);
+    assert.match(accesstradeSrc, /\breadBoundedJsonResponse\(/);
+    assert.match(googlePlacesSrc, /\breadBoundedJsonResponse\(/);
     assert.match(googlePlacesSrc, /\bcancelUnreadResponseBody\(response\)/);
     assert.match(merchantV5Src, /\bRateDataUnavailableError\b/);
   });

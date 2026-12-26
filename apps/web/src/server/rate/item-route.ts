@@ -288,6 +288,53 @@ function readPositiveFiniteNumber(value: unknown): number | null {
   return value;
 }
 
+function safeReadOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isUnsafeObjectKey(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | undefined;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: undefined };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: undefined };
+  }
+  return { ok: false, status: undefined };
+}
+
 function readDbResponse(raw: unknown): {
   data: unknown;
   error: unknown;
@@ -302,23 +349,110 @@ function readDbResponse(raw: unknown): {
       hasError: true,
     };
   }
-  const rawError = ownProp(raw, 'error');
-  const rawStatus = ownProp(raw, 'status');
-  const status =
-    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-      ? rawStatus
-      : undefined;
-  const isErrorless5xx = !rawError && status !== undefined && status >= 500;
-  const hasError = Boolean(rawError) || isErrorless5xx;
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      data: null,
+      error: { message: 'Unreadable database response envelope' },
+      status: undefined,
+      hasError: true,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      data: null,
+      error: { message: 'Empty database response envelope' },
+      status: undefined,
+      hasError: true,
+    };
+  }
+
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  const hasExplicitError = rawError !== null && rawError !== undefined;
+
+  if (rawStatus === 0) {
+    return {
+      data: null,
+      error: {
+        status: 0,
+        message: hasExplicitError
+          ? readErrorDetails(rawError).message
+          : 'HTTP 0',
+      },
+      status: 0,
+      hasError: true,
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      data: null,
+      error: { message: 'Invalid database response HTTP status' },
+      status: undefined,
+      hasError: true,
+    };
+  }
+
+  const status = parsedStatus.status;
+  if (status !== undefined && status >= 500) {
+    return {
+      data: null,
+      error: {
+        status,
+        message: hasExplicitError
+          ? readErrorDetails(rawError).message
+          : `HTTP ${status}`,
+      },
+      status,
+      hasError: true,
+    };
+  }
+
+  if (hasExplicitError) {
+    return {
+      data: dataProp.present ? dataProp.value : null,
+      error: rawError,
+      status,
+      hasError: true,
+    };
+  }
+
+  if (status === 204) {
+    return {
+      data: null,
+      error: { status: 204, message: 'HTTP 204' },
+      status: 204,
+      hasError: true,
+    };
+  }
+
+  if (status !== undefined && status >= 400) {
+    return {
+      data: null,
+      error: { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+    };
+  }
+
+  if (!dataProp.present) {
+    return {
+      data: null,
+      error: { message: 'Malformed database response envelope' },
+      status,
+      hasError: true,
+    };
+  }
+
   return {
-    data: ownProp(raw, 'data'),
-    error: rawError
-      ? rawError
-      : isErrorless5xx
-        ? { status, message: `HTTP ${status}` }
-        : null,
+    data: dataProp.value,
+    error: null,
     status,
-    hasError,
+    hasError: false,
   };
 }
 
@@ -656,6 +790,11 @@ async function fetchCategorySlugPairs(
   if (hasError) {
     throw new RateDataUnavailableError('categories', readErrorDetails(error));
   }
+  if (!safeIsArray(data)) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Malformed categories response data',
+    });
+  }
   const pairs: Array<[string, string]> = [];
   for (const row of denseArrayElements(data)) {
     const pair = normalizeCategoryRow(row);
@@ -700,7 +839,12 @@ async function fetchCategorySlugByIdUncached(
   if (hasError) {
     throw new RateDataUnavailableError('categories', readErrorDetails(error));
   }
-  if (!isPlainRecord(data)) return undefined;
+  if (data === null) return undefined;
+  if (!isPlainRecord(data)) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Malformed categories lookup response data',
+    });
+  }
   const slug = readNonEmptyString(ownProp(data, 'slug'));
   if (!slug || isUnsafeObjectKey(slug)) return undefined;
   return slug;
