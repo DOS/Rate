@@ -227,6 +227,61 @@ function emptyNullProtoRecord(): Record<string, number> {
   return Object.create(null) as Record<string, number>;
 }
 
+function safeReadOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (UNSAFE_KEYS.has(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.hasOwn(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | undefined;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: undefined };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: undefined };
+  }
+  return { ok: false, status: undefined };
+}
+
+function coerceStatusCode(raw: unknown): number {
+  const parsed = parseEnvelopeHttpStatus(raw);
+  if (parsed.ok && parsed.status !== undefined) {
+    return parsed.status;
+  }
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+}
+
 function readDbResponse(
   raw: unknown,
   errorSubject: string
@@ -244,22 +299,120 @@ function readDbResponse(
       message: 'Malformed database response envelope',
     });
   }
-  const rawError = ownProp(raw, 'error');
-  const rawStatus = ownProp(raw, 'status');
-  const status =
-    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-      ? rawStatus
-      : undefined;
-  const hasError = Boolean(rawError) || (status !== undefined && status >= 500);
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    log.error('unreadable database response envelope', {
+      subject: errorSubject,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Unreadable database response envelope',
+    });
+  }
+  if (!dataProp.present && !errorProp.present) {
+    log.error('empty database response envelope', {
+      subject: errorSubject,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Empty database response envelope',
+    });
+  }
+
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  const hasExplicitError = rawError !== null && rawError !== undefined;
+
+  if (rawStatus === 0 && hasExplicitError) {
+    const { code, message } = readErrorDetails(rawError);
+    log.error('database transport error response', {
+      subject: errorSubject,
+      code,
+      status: 0,
+      message,
+    });
+    throw new RateDataUnavailableError(
+      errorSubject,
+      message !== undefined
+        ? { message }
+        : { message: 'Invalid database response HTTP status' }
+    );
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    log.error('invalid database response HTTP status', {
+      subject: errorSubject,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Invalid database response HTTP status',
+    });
+  }
+
+  const status = parsedStatus.status;
+  if (status !== undefined && status >= 500) {
+    const { code, message } = hasExplicitError
+      ? readErrorDetails(rawError)
+      : { code: undefined, message: undefined };
+    log.error('database upstream 5xx response', {
+      subject: errorSubject,
+      code,
+      status,
+      message,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: message ?? `HTTP ${status}`,
+    });
+  }
+
+  // postgrest-js converts an empty-body HTTP 404 into { data: null, error: null, status: 204 }.
+  if (status === 204) {
+    log.error('database upstream 204 empty response', {
+      subject: errorSubject,
+      status,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'HTTP 204',
+    });
+  }
+
+  if (!hasExplicitError && status !== undefined && status >= 400) {
+    log.error('database upstream error-less 4xx response', {
+      subject: errorSubject,
+      status,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: `HTTP ${status}`,
+    });
+  }
+
+  if (!hasExplicitError && !dataProp.present) {
+    log.error('malformed database response envelope', {
+      subject: errorSubject,
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Malformed database response envelope',
+    });
+  }
+
+  const rawData = dataProp.present ? dataProp.value : undefined;
+  // postgrest-js leaves data=null on an empty-body HTTP 200; reject null/undefined
+  // payloads so empty-body gateway responses never poison the 30m Data Cache.
+  if (!hasExplicitError && (rawData === null || rawData === undefined)) {
+    log.error('empty database response payload', {
+      subject: errorSubject,
+      ...(status !== undefined ? { status } : {}),
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Empty database response payload',
+    });
+  }
+
   return {
-    data: ownProp(raw, 'data'),
-    error: rawError
-      ? rawError
-      : status !== undefined && status >= 500
-        ? { status, message: `HTTP ${status}` }
-        : null,
+    data: rawData,
+    error: hasExplicitError ? rawError : null,
     status,
-    hasError,
+    hasError: hasExplicitError,
   };
 }
 
@@ -333,14 +486,8 @@ function resolveEffectiveStatus(
   errorStatus: unknown,
   responseStatus: unknown
 ): number {
-  const errNum =
-    typeof errorStatus === 'number' && Number.isFinite(errorStatus)
-      ? errorStatus
-      : 0;
-  const resNum =
-    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-      ? responseStatus
-      : 0;
+  const errNum = coerceStatusCode(errorStatus);
+  const resNum = coerceStatusCode(responseStatus);
   if (errNum >= 500) return errNum;
   if (resNum >= 500) return resNum;
   return errNum > 0 ? errNum : resNum;
@@ -370,9 +517,6 @@ function isMissingBankRpcOrSchemaError(
       return true;
     }
     return MISSING_BANK_RPC_OR_SCHEMA_CODES.has(normalizedCode);
-  }
-  if (effectiveStatus === 404) {
-    return true;
   }
   if (typeof message === 'string' && MISSING_SCHEMA_MESSAGE_RE.test(message)) {
     return true;
