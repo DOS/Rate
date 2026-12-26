@@ -22,7 +22,7 @@
 
 import { cache } from 'react';
 import { createLogger, serializeError } from './logger';
-import { safeIsArray } from './client-guards';
+import { isPlainRecord, safeIsArray } from './client-guards';
 import { isRateDataUnavailableError } from './isr-guards';
 import {
   RATE_CACHE_TAGS,
@@ -635,30 +635,53 @@ function tryReadOwnProp(
   }
 }
 
-function parseHttpStatus(raw: unknown): number {
+type ParsedHttpStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false };
+
+function parseHttpStatus(raw: unknown): ParsedHttpStatus {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : 0;
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false };
+    }
+    return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (/^\d{3}$/.test(trimmed)) {
-      return Number(trimmed);
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
     }
+    return { ok: false };
   }
-  return 0;
+  return { ok: false };
+}
+
+function isErrorlessFailureStatus(status: number | undefined): boolean {
+  return status !== undefined && (status >= 400 || status === 204);
 }
 
 function resolveEffectiveErrorStatus(
   error: unknown,
   responseStatus?: unknown
-): { ok: true; status: number } | { ok: false } {
+): { ok: true; status: number | undefined } | { ok: false } {
   const statusProp = tryReadOwnProp(error, 'status');
   if (!statusProp.ok) return { ok: false };
-  const errNum = parseHttpStatus(statusProp.value);
-  const resNum = parseHttpStatus(responseStatus);
-  if (errNum >= 500) return { ok: true, status: errNum };
-  if (resNum >= 500) return { ok: true, status: resNum };
-  return { ok: true, status: errNum > 0 ? errNum : resNum };
+  const errParsed = parseHttpStatus(statusProp.value);
+  const resParsed = parseHttpStatus(responseStatus);
+  if (!errParsed.ok || !resParsed.ok) return { ok: false };
+  if (errParsed.status !== undefined && errParsed.status >= 500) {
+    return { ok: true, status: errParsed.status };
+  }
+  if (resParsed.status !== undefined && resParsed.status >= 500) {
+    return { ok: true, status: resParsed.status };
+  }
+  return { ok: true, status: errParsed.status ?? resParsed.status };
 }
 
 type ParsedQueryEnvelope =
@@ -667,12 +690,12 @@ type ParsedQueryEnvelope =
       readonly ok: true;
       readonly data: unknown;
       readonly error: unknown;
-      readonly status: number;
+      readonly status: number | undefined;
       readonly rawStatus: unknown;
     };
 
 function parseQueryEnvelope(raw: unknown): ParsedQueryEnvelope {
-  if (!raw || typeof raw !== 'object' || safeIsArray(raw)) {
+  if (!isPlainRecord(raw)) {
     return { ok: false, reason: 'Malformed query response envelope' };
   }
   const statusProp = tryReadOwnProp(raw, 'status');
@@ -681,20 +704,40 @@ function parseQueryEnvelope(raw: unknown): ParsedQueryEnvelope {
   if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
     return { ok: false, reason: 'Unreadable query response envelope' };
   }
-  let hasDataOrError = false;
+  let hasData = false;
+  let hasError = false;
   try {
-    hasDataOrError = Object.hasOwn(raw, 'data') || Object.hasOwn(raw, 'error');
+    hasData = Object.hasOwn(raw, 'data');
+    hasError = Object.hasOwn(raw, 'error');
   } catch {
     return { ok: false, reason: 'Unreadable query response envelope' };
   }
-  if (!hasDataOrError) {
+  if (!hasData && !hasError) {
     return { ok: false, reason: 'Empty query response envelope' };
+  }
+  const parsedStatus = parseHttpStatus(statusProp.value);
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      reason:
+        statusProp.value === 0
+          ? 'HTTP 0'
+          : 'Invalid query response HTTP status',
+    };
+  }
+  const hasExplicitError =
+    errorProp.value !== null && errorProp.value !== undefined;
+  if (hasExplicitError && !errorProp.value) {
+    return { ok: false, reason: 'Malformed query error payload' };
+  }
+  if (!hasExplicitError && !hasData) {
+    return { ok: false, reason: 'Malformed query response envelope' };
   }
   return {
     ok: true,
     data: dataProp.value,
-    error: errorProp.value,
-    status: parseHttpStatus(statusProp.value),
+    error: hasExplicitError ? errorProp.value : null,
+    status: parsedStatus.status,
     rawStatus: statusProp.value,
   };
 }
@@ -719,7 +762,10 @@ export function isOriginSchemaMissingError(
     return false;
   }
   const effective = resolveEffectiveErrorStatus(error, responseStatus);
-  if (!effective.ok || effective.status >= 500) {
+  if (
+    !effective.ok ||
+    (effective.status !== undefined && effective.status >= 500)
+  ) {
     return false;
   }
   const codeProp = tryReadOwnProp(error, 'code');
@@ -1261,7 +1307,7 @@ async function fetchLatestProductAttestation(
       return { value: null, cacheable: schemaMissing };
     }
 
-    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+    if (isErrorlessFailureStatus(parsed.status) || !safeIsArray(parsed.data)) {
       log.warn('product_attestations query degraded without error payload', {
         masterProductId,
         chainId: targetChainId,
@@ -1604,7 +1650,7 @@ async function fetchStandaloneOriginProfile(
       return { value: null, cacheable: schemaMissing };
     }
 
-    if (parsed.status >= 500 || !safeIsArray(parsed.data)) {
+    if (isErrorlessFailureStatus(parsed.status) || !safeIsArray(parsed.data)) {
       log.error(
         'product_origin_profiles query degraded without error payload',
         {
@@ -1722,12 +1768,12 @@ async function fetchProductOriginProfileWithCacheability(
       : idParsed.error && !idMissing
         ? idParsed.error
         : !idParsed.error &&
-            (idParsed.status >= 500 || !safeIsArray(idParsed.data))
+            (isErrorlessFailureStatus(idParsed.status) ||
+              !safeIsArray(idParsed.data))
           ? {
-              message:
-                idParsed.status >= 500
-                  ? `HTTP ${idParsed.status}`
-                  : 'Unexpected non-array product_identifiers payload',
+              message: isErrorlessFailureStatus(idParsed.status)
+                ? `HTTP ${idParsed.status}`
+                : 'Unexpected non-array product_identifiers payload',
             }
           : null;
     const certUnexpectedError = !certParsed.ok
@@ -1735,12 +1781,12 @@ async function fetchProductOriginProfileWithCacheability(
       : certParsed.error && !certMissing
         ? certParsed.error
         : !certParsed.error &&
-            (certParsed.status >= 500 || !safeIsArray(certParsed.data))
+            (isErrorlessFailureStatus(certParsed.status) ||
+              !safeIsArray(certParsed.data))
           ? {
-              message:
-                certParsed.status >= 500
-                  ? `HTTP ${certParsed.status}`
-                  : 'Unexpected non-array product_certifications payload',
+              message: isErrorlessFailureStatus(certParsed.status)
+                ? `HTTP ${certParsed.status}`
+                : 'Unexpected non-array product_certifications payload',
             }
           : null;
 
@@ -2081,20 +2127,33 @@ export async function lookupMasterProductByGtin(
         };
       }
       alreadyClassifiedAsOutage = true;
-      if (idParsed.status >= 500) {
+      const effectiveIdStatus = resolveEffectiveErrorStatus(
+        idParsed.error,
+        idParsed.rawStatus
+      );
+      if (
+        !effectiveIdStatus.ok ||
+        (effectiveIdStatus.status !== undefined &&
+          effectiveIdStatus.status >= 500)
+      ) {
         throw new RateDataUnavailableError('product_identifiers', {
-          message: `HTTP ${idParsed.status}`,
+          message:
+            effectiveIdStatus.ok && effectiveIdStatus.status !== undefined
+              ? `HTTP ${effectiveIdStatus.status}`
+              : 'Invalid query response HTTP status',
         });
       }
       throw idParsed.error;
     }
-    if (idParsed.status >= 500 || !safeIsArray(idParsed.data)) {
+    if (
+      isErrorlessFailureStatus(idParsed.status) ||
+      !safeIsArray(idParsed.data)
+    ) {
       alreadyClassifiedAsOutage = true;
       throw new RateDataUnavailableError('product_identifiers', {
-        message:
-          idParsed.status >= 500
-            ? `HTTP ${idParsed.status}`
-            : 'Unexpected non-array product_identifiers payload',
+        message: isErrorlessFailureStatus(idParsed.status)
+          ? `HTTP ${idParsed.status}`
+          : 'Unexpected non-array product_identifiers payload',
       });
     }
 
@@ -2146,20 +2205,33 @@ export async function lookupMasterProductByGtin(
     }
     if (mpParsed.error) {
       alreadyClassifiedAsOutage = true;
-      if (mpParsed.status >= 500) {
+      const effectiveMpStatus = resolveEffectiveErrorStatus(
+        mpParsed.error,
+        mpParsed.rawStatus
+      );
+      if (
+        !effectiveMpStatus.ok ||
+        (effectiveMpStatus.status !== undefined &&
+          effectiveMpStatus.status >= 500)
+      ) {
         throw new RateDataUnavailableError('master_products', {
-          message: `HTTP ${mpParsed.status}`,
+          message:
+            effectiveMpStatus.ok && effectiveMpStatus.status !== undefined
+              ? `HTTP ${effectiveMpStatus.status}`
+              : 'Invalid query response HTTP status',
         });
       }
       throw mpParsed.error;
     }
-    if (mpParsed.status >= 500 || !safeIsArray(mpParsed.data)) {
+    if (
+      isErrorlessFailureStatus(mpParsed.status) ||
+      !safeIsArray(mpParsed.data)
+    ) {
       alreadyClassifiedAsOutage = true;
       throw new RateDataUnavailableError('master_products', {
-        message:
-          mpParsed.status >= 500
-            ? `HTTP ${mpParsed.status}`
-            : 'Unexpected non-array master_products payload',
+        message: isErrorlessFailureStatus(mpParsed.status)
+          ? `HTTP ${mpParsed.status}`
+          : 'Unexpected non-array master_products payload',
       });
     }
 
@@ -2251,7 +2323,10 @@ export async function lookupMasterProductByGtin(
           );
           return { value: [], cacheable: certsSchemaMissing };
         }
-        if (certParsed.status >= 500 || !safeIsArray(certParsed.data)) {
+        if (
+          isErrorlessFailureStatus(certParsed.status) ||
+          !safeIsArray(certParsed.data)
+        ) {
           log.warn(
             'lookupMasterProductByGtin certifications degraded without error payload',
             {
@@ -2336,7 +2411,10 @@ export async function lookupMasterProductByGtin(
           );
           return { value: [matchedIdentifier], cacheable: schemaMissing };
         }
-        if (siblingParsed.status >= 500 || !safeIsArray(siblingParsed.data)) {
+        if (
+          isErrorlessFailureStatus(siblingParsed.status) ||
+          !safeIsArray(siblingParsed.data)
+        ) {
           log.warn(
             'lookupMasterProductByGtin sibling identifiers degraded without error payload',
             {
