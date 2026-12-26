@@ -75,6 +75,67 @@ function safeObjectKeys(target: object): string[] {
   }
 }
 
+type StrictOwnPropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function readOwnPropStrict(obj: object, key: string): StrictOwnPropRead {
+  if (isUnsafeObjectKey(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeIsAccessiblePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parsePostgrestHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return { ok: false, status: null };
+  }
+  if (Object.is(raw, -0)) {
+    return { ok: false, status: null };
+  }
+  if (raw === 0) {
+    return { ok: true, status: 0 };
+  }
+  if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    return { ok: false, status: null };
+  }
+  return { ok: true, status: raw };
+}
+
+function isOutageStatus(status: number | null): boolean {
+  if (status === null) return false;
+  return status === 0 || status === 429 || (status >= 500 && status < 600);
+}
+
 function ownProp(record: Record<string, unknown>, key: string): unknown {
   if (isUnsafeObjectKey(key)) return undefined;
   try {
@@ -228,15 +289,79 @@ function readDbResponse(raw: unknown): {
   error: unknown;
   hasError: boolean;
 } {
-  if (!isPlainRecord(raw)) {
-    return { data: null, error: null, hasError: false };
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { data: null, error: null, hasError: true };
   }
-  const rawError = ownProp(raw, 'error');
-  const hasError = Boolean(rawError);
+  const dataProp = readOwnPropStrict(raw, 'data');
+  const errorProp = readOwnPropStrict(raw, 'error');
+  const statusProp = readOwnPropStrict(raw, 'status');
+  if (!dataProp.ok || !errorProp.ok || !statusProp.ok) {
+    return { data: null, error: null, hasError: true };
+  }
+  if (!errorProp.present) {
+    return { data: null, error: null, hasError: true };
+  }
+  const parsedStatus = parsePostgrestHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return { data: null, error: null, hasError: true };
+  }
+  const status = parsedStatus.status;
+  const rawError = errorProp.value;
+  const hasError = rawError !== null && rawError !== undefined;
+
+  if (isOutageStatus(status)) {
+    return { data: null, error: null, hasError: true };
+  }
+  if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
+    return { data: null, error: null, hasError: true };
+  }
+
+  if (hasError) {
+    if (!safeIsAccessiblePlainRecord(rawError)) {
+      return { data: null, error: null, hasError: true };
+    }
+    if (status !== null && status >= 200 && status < 300) {
+      return { data: null, error: null, hasError: true };
+    }
+    const errStatusProp = readOwnPropStrict(rawError, 'status');
+    if (!errStatusProp.ok) {
+      return { data: null, error: null, hasError: true };
+    }
+    if (
+      status === null &&
+      errStatusProp.present &&
+      errStatusProp.value !== undefined
+    ) {
+      const parsedErrStatus = parsePostgrestHttpStatus(errStatusProp.value);
+      if (
+        !parsedErrStatus.ok ||
+        isOutageStatus(parsedErrStatus.status) ||
+        (parsedErrStatus.status !== null && parsedErrStatus.status < 400)
+      ) {
+        return { data: null, error: null, hasError: true };
+      }
+    }
+    return { data: null, error: rawError, hasError: true };
+  }
+
+  if (rawError === undefined || !dataProp.present) {
+    return { data: null, error: null, hasError: true };
+  }
+  if (
+    status !== null &&
+    (status < 200 || status >= 300 || status === 204 || status === 205)
+  ) {
+    return { data: null, error: null, hasError: true };
+  }
+  if (dataProp.value === undefined) {
+    return { data: null, error: null, hasError: true };
+  }
   return {
-    data: ownProp(raw, 'data'),
-    error: hasError ? rawError : null,
-    hasError,
+    data: dataProp.value,
+    error: null,
+    hasError: false,
   };
 }
 
@@ -244,11 +369,16 @@ function readErrorDetails(error: unknown): {
   code: string | undefined;
   message: string | undefined;
 } {
-  if (!isPlainRecord(error)) {
+  if (!safeIsAccessiblePlainRecord(error)) {
     return { code: undefined, message: undefined };
   }
-  const rawCode = ownProp(error, 'code');
-  const rawMessage = ownProp(error, 'message');
+  const codeProp = readOwnPropStrict(error, 'code');
+  const messageProp = readOwnPropStrict(error, 'message');
+  if (!codeProp.ok || !messageProp.ok) {
+    return { code: undefined, message: undefined };
+  }
+  const rawCode = codeProp.value;
+  const rawMessage = messageProp.value;
   const cleanCode = typeof rawCode === 'string' ? rawCode.trim() : '';
   return {
     code: cleanCode && !isUnsafeObjectKey(cleanCode) ? cleanCode : undefined,
@@ -326,7 +456,13 @@ async function queryList(
 ): Promise<{ data: unknown; error: unknown; hasError: boolean } | null> {
   const eqQuery = buildEqQuery(client, table, selectCols, eqCol, eqVal);
   if (!eqQuery) return null;
-  const rawResp = await resolveQueryResult(eqQuery);
+  const limitFn = resolveObjectMethod<(count: number) => unknown>(
+    eqQuery,
+    'limit'
+  );
+  const targetQuery = limitFn ? limitFn(MAX_SIBLING_MASTERS) : eqQuery;
+  if (!targetQuery) return null;
+  const rawResp = await resolveQueryResult(targetQuery);
   return readDbResponse(rawResp);
 }
 
@@ -446,8 +582,8 @@ export async function masterReviewCacheTags(
     return sanitizeTagList([...tags]);
   }
 
-  try {
-    if (cleanMasterId) {
+  if (cleanMasterId) {
+    try {
       const masterResp = await queryMaybeSingle(
         resolvedClient,
         'master_products',
@@ -468,12 +604,12 @@ export async function masterReviewCacheTags(
             if (
               fallbackResp &&
               !fallbackResp.hasError &&
-              isPlainRecord(fallbackResp.data)
+              safeIsAccessiblePlainRecord(fallbackResp.data)
             ) {
               addProductTag(tags, ownProp(fallbackResp.data, 'slug'));
             }
           }
-        } else if (isPlainRecord(masterResp.data)) {
+        } else if (safeIsAccessiblePlainRecord(masterResp.data)) {
           addProductTag(tags, ownProp(masterResp.data, 'slug'));
           if (!resolvedItemId) {
             const candidateItemId = sanitizeRelationUuid(
@@ -485,9 +621,13 @@ export async function masterReviewCacheTags(
           }
         }
       }
+    } catch {
+      // Keep any resolved tags; continue to item/sibling lookups when itemId is known.
     }
+  }
 
-    if (resolvedItemId) {
+  if (resolvedItemId) {
+    try {
       const itemResp = await queryMaybeSingle(
         resolvedClient,
         'items',
@@ -495,10 +635,18 @@ export async function masterReviewCacheTags(
         'id',
         resolvedItemId
       );
-      if (itemResp && !itemResp.hasError && isPlainRecord(itemResp.data)) {
+      if (
+        itemResp &&
+        !itemResp.hasError &&
+        safeIsAccessiblePlainRecord(itemResp.data)
+      ) {
         addProductTag(tags, ownProp(itemResp.data, 'slug'));
       }
+    } catch {
+      // Keep already-collected tags; continue to sibling lookup.
+    }
 
+    try {
       const siblingResp = await queryList(
         resolvedClient,
         'master_products',
@@ -511,14 +659,14 @@ export async function masterReviewCacheTags(
           siblingResp.data,
           MAX_SIBLING_MASTERS
         )) {
-          if (!isPlainRecord(row)) continue;
+          if (!safeIsAccessiblePlainRecord(row)) continue;
           addMasterReviewsTag(tags, ownProp(row, 'id'));
           addProductTag(tags, ownProp(row, 'slug'));
         }
       }
+    } catch {
+      // Keep already-collected tags; the product page revalidates on its own.
     }
-  } catch {
-    // Keep any resolved tags; the product page revalidates on its own.
   }
   return sanitizeTagList([...tags]);
 }
