@@ -9,11 +9,13 @@ import {
   authenticatePlacePhotoUser,
   buildPlacePhotosResponseHeaders,
   getPlacePhotosAdminClient,
-  isSchemaUnavailableError,
+  isSchemaUnavailablePlacePhotoFailure,
   isValidUuid,
-  isVerifiedPlaceOwner,
+  placePhotoPostgrestFailureStatus,
   toPlacePhotoApiItem,
+  validatePlacePhotoPostgrestEnvelope,
   verifyPlacePhotoAdminSecret,
+  verifyVerifiedPlaceOwner,
 } from '@/server/rate/place-photos';
 
 const log = createLogger('api.places.photos.item');
@@ -128,12 +130,18 @@ export async function PATCH(
       );
     }
 
-    const isOwner = await isVerifiedPlaceOwner(
+    const ownerCheck = await verifyVerifiedPlaceOwner(
       adminClient,
       placeId,
       auth.userId
     );
-    if (!isOwner) {
+    if (!ownerCheck.ok) {
+      return NextResponse.json(
+        { ok: false, error: ownerCheck.error, code: ownerCheck.code },
+        { status: ownerCheck.status, headers }
+      );
+    }
+    if (!ownerCheck.isOwner) {
       return NextResponse.json(
         {
           ok: false,
@@ -170,16 +178,19 @@ export async function PATCH(
     }
     const setPrimary = rawIsPrimary === true;
 
-    const { data: existing, error: fetchError } = await adminClient
-      .schema('rate')
-      .from('place_photos')
-      .select('id, place_id, status, is_primary')
-      .eq('id', cleanPhotoId)
-      .eq('place_id', placeId)
-      .maybeSingle();
+    const fetchEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('place_photos')
+        .select('id, place_id, status, is_primary')
+        .eq('id', cleanPhotoId)
+        .eq('place_id', placeId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (fetchError) {
-      if (isSchemaUnavailableError(fetchError)) {
+    if (!fetchEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(fetchEnvelope)) {
         return NextResponse.json(
           {
             ok: false,
@@ -189,17 +200,22 @@ export async function PATCH(
           { status: 503, headers }
         );
       }
+      const failureStatus = placePhotoPostgrestFailureStatus(fetchEnvelope);
       log.error('failed to fetch place photo for PATCH', {
         placeId,
         photoId: cleanPhotoId,
-        error: serializeError(fetchError),
+        ...(fetchEnvelope.status !== null
+          ? { status: fetchEnvelope.status }
+          : {}),
+        error: serializeError(fetchEnvelope.error),
       });
       return NextResponse.json(
         { ok: false, error: 'Failed to load photo', code: 'QUERY_FAILED' },
-        { status: 500, headers }
+        { status: failureStatus, headers }
       );
     }
 
+    const existing = fetchEnvelope.data;
     if (!existing) {
       return NextResponse.json(
         { ok: false, error: 'Photo not found', code: 'NOT_FOUND' },
@@ -219,55 +235,94 @@ export async function PATCH(
     }
 
     if (setPrimary) {
-      const { error: clearError } = await adminClient
-        .schema('rate')
-        .from('place_photos')
-        .update({ is_primary: false, updated_at: new Date().toISOString() })
-        .eq('place_id', placeId)
-        .eq('is_primary', true);
+      const clearEnvelope = validatePlacePhotoPostgrestEnvelope(
+        await adminClient
+          .schema('rate')
+          .from('place_photos')
+          .update({ is_primary: false, updated_at: new Date().toISOString() })
+          .eq('place_id', placeId)
+          .eq('is_primary', true),
+        { expectArray: null }
+      );
 
-      if (clearError) {
+      if (!clearEnvelope.ok) {
+        if (isSchemaUnavailablePlacePhotoFailure(clearEnvelope)) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: 'Place photos schema is not available yet',
+              code: 'schema_unavailable',
+            },
+            { status: 503, headers }
+          );
+        }
+        const failureStatus = placePhotoPostgrestFailureStatus(clearEnvelope);
         log.error('failed to clear existing primary place photo', {
           placeId,
-          error: serializeError(clearError),
+          ...(clearEnvelope.status !== null
+            ? { status: clearEnvelope.status }
+            : {}),
+          error: serializeError(clearEnvelope.error),
         });
         return NextResponse.json(
           {
             ok: false,
             error: 'Could not update primary photo',
-            code: 'UPDATE_FAILED',
+            code: failureStatus === 503 ? 'QUERY_FAILED' : 'UPDATE_FAILED',
           },
-          { status: 500, headers }
+          { status: failureStatus, headers }
         );
       }
     }
 
-    const { data: updated, error: updateError } = await adminClient
-      .schema('rate')
-      .from('place_photos')
-      .update({ is_primary: setPrimary, updated_at: new Date().toISOString() })
-      .eq('id', cleanPhotoId)
-      .eq('place_id', placeId)
-      .select(
-        'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, created_at'
-      )
-      .single();
+    const updateEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('place_photos')
+        .update({
+          is_primary: setPrimary,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', cleanPhotoId)
+        .eq('place_id', placeId)
+        .select(
+          'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, created_at'
+        )
+        .single(),
+      { expectArray: false }
+    );
 
-    if (updateError) {
+    if (!updateEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(updateEnvelope)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Place photos schema is not available yet',
+            code: 'schema_unavailable',
+          },
+          { status: 503, headers }
+        );
+      }
+      const failureStatus = placePhotoPostgrestFailureStatus(updateEnvelope);
       log.error('failed to set primary place photo', {
         placeId,
         photoId: cleanPhotoId,
-        error: serializeError(updateError),
+        ...(updateEnvelope.status !== null
+          ? { status: updateEnvelope.status }
+          : {}),
+        error: serializeError(updateEnvelope.error),
       });
       return NextResponse.json(
         {
           ok: false,
           error: 'Could not update primary photo',
-          code: 'UPDATE_FAILED',
+          code: failureStatus === 503 ? 'QUERY_FAILED' : 'UPDATE_FAILED',
         },
-        { status: 500, headers }
+        { status: failureStatus, headers }
       );
     }
+
+    const updated = updateEnvelope.data;
 
     const photoItem =
       updated && typeof updated === 'object'
@@ -366,16 +421,19 @@ export async function DELETE(
       );
     }
 
-    const { data: existing, error: fetchError } = await adminClient
-      .schema('rate')
-      .from('place_photos')
-      .select('id, place_id, uploader_id, storage_path, thumb_storage_path')
-      .eq('id', cleanPhotoId)
-      .eq('place_id', placeId)
-      .maybeSingle();
+    const fetchEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('place_photos')
+        .select('id, place_id, uploader_id, storage_path, thumb_storage_path')
+        .eq('id', cleanPhotoId)
+        .eq('place_id', placeId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (fetchError) {
-      if (isSchemaUnavailableError(fetchError)) {
+    if (!fetchEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(fetchEnvelope)) {
         return NextResponse.json(
           {
             ok: false,
@@ -385,17 +443,22 @@ export async function DELETE(
           { status: 503, headers }
         );
       }
+      const failureStatus = placePhotoPostgrestFailureStatus(fetchEnvelope);
       log.error('failed to fetch place photo for DELETE', {
         placeId,
         photoId: cleanPhotoId,
-        error: serializeError(fetchError),
+        ...(fetchEnvelope.status !== null
+          ? { status: fetchEnvelope.status }
+          : {}),
+        error: serializeError(fetchEnvelope.error),
       });
       return NextResponse.json(
         { ok: false, error: 'Failed to load photo', code: 'QUERY_FAILED' },
-        { status: 500, headers }
+        { status: failureStatus, headers }
       );
     }
 
+    const existing = fetchEnvelope.data;
     if (!existing) {
       return NextResponse.json(
         { ok: false, error: 'Photo not found', code: 'NOT_FOUND' },
@@ -414,22 +477,43 @@ export async function DELETE(
       );
     }
 
-    const { error: deleteError } = await adminClient
-      .schema('rate')
-      .from('place_photos')
-      .delete()
-      .eq('id', cleanPhotoId)
-      .eq('place_id', placeId);
+    const deleteEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('place_photos')
+        .delete()
+        .eq('id', cleanPhotoId)
+        .eq('place_id', placeId),
+      { expectArray: null }
+    );
 
-    if (deleteError) {
+    if (!deleteEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(deleteEnvelope)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Place photos schema is not available yet',
+            code: 'schema_unavailable',
+          },
+          { status: 503, headers }
+        );
+      }
+      const failureStatus = placePhotoPostgrestFailureStatus(deleteEnvelope);
       log.error('failed to delete place photo row', {
         placeId,
         photoId: cleanPhotoId,
-        error: serializeError(deleteError),
+        ...(deleteEnvelope.status !== null
+          ? { status: deleteEnvelope.status }
+          : {}),
+        error: serializeError(deleteEnvelope.error),
       });
       return NextResponse.json(
-        { ok: false, error: 'Could not delete photo', code: 'DELETE_FAILED' },
-        { status: 500, headers }
+        {
+          ok: false,
+          error: 'Could not delete photo',
+          code: failureStatus === 503 ? 'QUERY_FAILED' : 'DELETE_FAILED',
+        },
+        { status: failureStatus, headers }
       );
     }
 

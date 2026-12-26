@@ -11,9 +11,12 @@ import {
   buildPlacePhotosResponseHeaders,
   getPlacePhotosAdminClient,
   isSchemaUnavailableError,
+  isSchemaUnavailablePlacePhotoFailure,
   isValidUuid,
+  placePhotoPostgrestFailureStatus,
   sanitizePlacePhotoText,
   toPlacePhotoApiItem,
+  validatePlacePhotoPostgrestEnvelope,
   verifyPlacePhotoAdminSecret,
   type PlacePhotoApiItem,
 } from '@/server/rate/place-photos';
@@ -123,16 +126,22 @@ async function handleGet(request: NextRequest) {
       query = query.or('status.eq.pending,report_count.gt.0');
     }
 
-    const { data, error } = await query;
-    if (error) {
-      if (isSchemaUnavailableError(error)) {
+    const queueEnvelope = validatePlacePhotoPostgrestEnvelope(await query, {
+      expectArray: true,
+    });
+    if (!queueEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(queueEnvelope)) {
         return NextResponse.json(
           { ok: true, data: { photos: [] } },
           { status: 200, headers }
         );
       }
+      const failureStatus = placePhotoPostgrestFailureStatus(queueEnvelope);
       log.error('failed to query moderation queue for place photos', {
-        error: serializeError(error),
+        ...(queueEnvelope.status !== null
+          ? { status: queueEnvelope.status }
+          : {}),
+        error: serializeError(queueEnvelope.error),
       });
       return NextResponse.json(
         {
@@ -140,12 +149,12 @@ async function handleGet(request: NextRequest) {
           error: 'Could not load moderation queue',
           code: 'QUERY_FAILED',
         },
-        { status: 500, headers }
+        { status: failureStatus, headers }
       );
     }
 
     const rawPhotos: PlacePhotoApiItem[] = [];
-    for (const raw of Array.isArray(data) ? data : []) {
+    for (const raw of queueEnvelope.data) {
       if (!raw || typeof raw !== 'object') continue;
       const item = toPlacePhotoApiItem(raw as Record<string, unknown>, {
         includeModeration: true,
@@ -280,15 +289,18 @@ async function handlePatch(request: NextRequest) {
     );
   }
 
-  const { data: existing, error: fetchError } = await adminClient
-    .schema('rate')
-    .from('place_photos')
-    .select('id, place_id, storage_path, thumb_storage_path')
-    .eq('id', photoId)
-    .maybeSingle();
+  const fetchEnvelope = validatePlacePhotoPostgrestEnvelope(
+    await adminClient
+      .schema('rate')
+      .from('place_photos')
+      .select('id, place_id, storage_path, thumb_storage_path')
+      .eq('id', photoId)
+      .maybeSingle(),
+    { expectArray: false }
+  );
 
-  if (fetchError) {
-    if (isSchemaUnavailableError(fetchError)) {
+  if (!fetchEnvelope.ok) {
+    if (isSchemaUnavailablePlacePhotoFailure(fetchEnvelope)) {
       return NextResponse.json(
         {
           ok: false,
@@ -298,16 +310,21 @@ async function handlePatch(request: NextRequest) {
         { status: 503, headers }
       );
     }
+    const failureStatus = placePhotoPostgrestFailureStatus(fetchEnvelope);
     log.error('failed to fetch place photo for moderation', {
       photoId,
-      error: serializeError(fetchError),
+      ...(fetchEnvelope.status !== null
+        ? { status: fetchEnvelope.status }
+        : {}),
+      error: serializeError(fetchEnvelope.error),
     });
     return NextResponse.json(
       { ok: false, error: 'Failed to load photo', code: 'QUERY_FAILED' },
-      { status: 500, headers }
+      { status: failureStatus, headers }
     );
   }
 
+  const existing = fetchEnvelope.data;
   if (!existing) {
     return NextResponse.json(
       { ok: false, error: 'Photo not found', code: 'NOT_FOUND' },
@@ -316,20 +333,41 @@ async function handlePatch(request: NextRequest) {
   }
 
   if (action === 'delete') {
-    const { error: deleteError } = await adminClient
-      .schema('rate')
-      .from('place_photos')
-      .delete()
-      .eq('id', photoId);
+    const deleteEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('place_photos')
+        .delete()
+        .eq('id', photoId),
+      { expectArray: null }
+    );
 
-    if (deleteError) {
+    if (!deleteEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(deleteEnvelope)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Place photos schema is not available yet',
+            code: 'schema_unavailable',
+          },
+          { status: 503, headers }
+        );
+      }
+      const failureStatus = placePhotoPostgrestFailureStatus(deleteEnvelope);
       log.error('admin failed to delete place photo', {
         photoId,
-        error: serializeError(deleteError),
+        ...(deleteEnvelope.status !== null
+          ? { status: deleteEnvelope.status }
+          : {}),
+        error: serializeError(deleteEnvelope.error),
       });
       return NextResponse.json(
-        { ok: false, error: 'Could not delete photo', code: 'DELETE_FAILED' },
-        { status: 500, headers }
+        {
+          ok: false,
+          error: 'Could not delete photo',
+          code: failureStatus === 503 ? 'QUERY_FAILED' : 'DELETE_FAILED',
+        },
+        { status: failureStatus, headers }
       );
     }
 
@@ -369,25 +407,62 @@ async function handlePatch(request: NextRequest) {
           updated_at: nowIso,
         };
 
-  const { data: updated, error: updateError } = await adminClient
-    .schema('rate')
-    .from('place_photos')
-    .update(updateFields)
-    .eq('id', photoId)
-    .select(
-      'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, moderation_reason, report_count, created_at'
-    )
-    .single();
+  const updateEnvelope = validatePlacePhotoPostgrestEnvelope(
+    await adminClient
+      .schema('rate')
+      .from('place_photos')
+      .update(updateFields)
+      .eq('id', photoId)
+      .select(
+        'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, moderation_reason, report_count, created_at'
+      )
+      .single(),
+    { expectArray: false }
+  );
 
-  if (updateError) {
+  if (!updateEnvelope.ok) {
+    if (isSchemaUnavailablePlacePhotoFailure(updateEnvelope)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Place photos schema is not available yet',
+          code: 'schema_unavailable',
+        },
+        { status: 503, headers }
+      );
+    }
+    const failureStatus = placePhotoPostgrestFailureStatus(updateEnvelope);
     log.error('admin failed to moderate place photo', {
       photoId,
       action,
-      error: serializeError(updateError),
+      ...(updateEnvelope.status !== null
+        ? { status: updateEnvelope.status }
+        : {}),
+      error: serializeError(updateEnvelope.error),
     });
     return NextResponse.json(
-      { ok: false, error: 'Could not moderate photo', code: 'UPDATE_FAILED' },
-      { status: 500, headers }
+      {
+        ok: false,
+        error: 'Could not moderate photo',
+        code: failureStatus === 503 ? 'QUERY_FAILED' : 'UPDATE_FAILED',
+      },
+      { status: failureStatus, headers }
+    );
+  }
+
+  const photoItem = updateEnvelope.data
+    ? toPlacePhotoApiItem(updateEnvelope.data, {
+        includeModeration: true,
+      })
+    : null;
+  if (!photoItem) {
+    log.error('admin moderation update returned invalid place photo row', {
+      photoId,
+      action,
+    });
+    return NextResponse.json(
+      { ok: false, error: 'Could not moderate photo', code: 'QUERY_FAILED' },
+      { status: 503, headers }
     );
   }
 
@@ -395,9 +470,7 @@ async function handlePatch(request: NextRequest) {
     {
       ok: true,
       data: {
-        photo: toPlacePhotoApiItem(updated as Record<string, unknown>, {
-          includeModeration: true,
-        }),
+        photo: photoItem,
       },
     },
     { status: 200, headers }
