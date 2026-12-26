@@ -645,6 +645,59 @@ function safeReadOwnEnvelopeProp(
   return safeReadOwnObjectProp(record, key);
 }
 
+const MAX_POSTGREST_LIST_ROWS = 50_000;
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isReadableEnvelopeError(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    if (
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set
+    ) {
+      return false;
+    }
+    Object.getPrototypeOf(value);
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isNonActionablePostgrestStatus(status: number | null): boolean {
+  return (
+    status !== null &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
 function parseEnvelopeHttpStatus(raw: unknown): {
   readonly ok: boolean;
   readonly status: number | null;
@@ -653,22 +706,108 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: null };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: null };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: null };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
     }
     return { ok: false, status: null };
   }
   return { ok: false, status: null };
+}
+
+function validateRatePostgrestListRows(
+  rawData: unknown
+):
+  | { readonly ok: true; readonly data: readonly unknown[] }
+  | { readonly ok: false; readonly notArray: boolean } {
+  if (!safeIsArray(rawData)) {
+    return { ok: false, notArray: true };
+  }
+
+  let length: number;
+  let ownKeys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(rawData) !== Array.prototype ||
+      Object.prototype.hasOwnProperty.call(rawData, '__proto__')
+    ) {
+      return { ok: false, notArray: false };
+    }
+    const rawLen = rawData.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > MAX_POSTGREST_LIST_ROWS
+    ) {
+      return { ok: false, notArray: false };
+    }
+    length = rawLen;
+    ownKeys = Object.getOwnPropertyNames(rawData);
+  } catch {
+    return { ok: false, notArray: false };
+  }
+
+  if (length === 0) {
+    return { ok: true, data: [] };
+  }
+
+  // Verify every index 0..length-1 is an own array-index property before
+  // touching elements so sparse arrays (including huge `new Array(1e7)` or
+  // Proxy-backed sparse arrays) fail closed without probing prototype holes.
+  let ownIndexCount = 0;
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i];
+    if (key !== undefined && isArrayIndexKey(key)) {
+      const idx = Number(key);
+      if (idx < length) {
+        ownIndexCount += 1;
+      }
+    }
+  }
+  if (ownIndexCount !== length) {
+    return { ok: false, notArray: false };
+  }
+
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < length; i += 1) {
+    let desc: PropertyDescriptor | undefined;
+    let entry: unknown;
+    try {
+      desc = Object.getOwnPropertyDescriptor(rawData, i);
+      if (!desc || !desc.enumerable) {
+        return { ok: false, notArray: false };
+      }
+      entry = rawData[i];
+    } catch {
+      return { ok: false, notArray: false };
+    }
+    if (!isSafePlainRecord(entry)) {
+      return { ok: false, notArray: false };
+    }
+    appendItem(rows, entry);
+  }
+
+  return { ok: true, data: rows };
 }
 
 export type RatePostgrestListEnvelopeValidation =
@@ -686,18 +825,20 @@ export type RatePostgrestListEnvelopeValidation =
 
 /**
  * Strict PostgREST list response envelope validator for cached loaders in
- * `server/rate/index.ts`. Rejects non-record envelopes, throwing getters,
- * revoked proxies, empty envelopes, invalid HTTP statuses, HTTP 0, HTTP 204
- * (postgrest-js empty-body gateway 404/204), HTTP >= 500 (including error-less
- * 5xx before error-code inspection), non-null `error`, error-less HTTP >= 400,
- * and non-array `data`.
+ * `server/rate/index.ts`. Rejects non-plain envelopes (including own
+ * `__proto__`), throwing getters, revoked or hostile proxies, empty envelopes,
+ * invalid HTTP statuses (including `-0`, control characters, and lone UTF-16
+ * surrogates), HTTP 0, non-actionable statuses (`1xx`, `204`, `205`, `3xx`,
+ * `429`, `>= 500`, including before error-code inspection), non-null `error`,
+ * error-less HTTP `>= 400`, and non-array, sparse, non-plain, or proxy-hostile
+ * `data` payloads.
  *
  * @internal Exported for unit tests.
  */
 export function validateRatePostgrestListEnvelope(
   raw: unknown
 ): RatePostgrestListEnvelopeValidation {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
@@ -729,7 +870,7 @@ export function validateRatePostgrestListEnvelope(
 
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0) {
+  if (Object.is(rawStatus, 0)) {
     return {
       ok: false,
       error:
@@ -753,11 +894,11 @@ export function validateRatePostgrestListEnvelope(
 
   const status = parsedStatus.status;
 
-  // Reject HTTP 204 (postgrest-js empty-body gateway 404/204) and HTTP 5xx
-  // before inspecting error payloads so transient gateway/upstream outages can
-  // never be misclassified as missing-schema or cached as empty, while
+  // Reject non-actionable HTTP statuses (1xx, 204, 205, 3xx, 429, 5xx) before
+  // inspecting error payloads so transient gateway/proxy/rate-limit outages
+  // can never be misclassified as missing-schema or cached as empty, while
   // preserving any original database error cause for diagnostics.
-  if (status === 204 || (status !== null && status >= 500)) {
+  if (isNonActionablePostgrestStatus(status)) {
     return {
       ok: false,
       error:
@@ -771,19 +912,20 @@ export function validateRatePostgrestListEnvelope(
 
   if (rawError !== null && rawError !== undefined) {
     let errIsServerStatus = false;
-    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
+    if (!isReadableEnvelopeError(rawError)) {
+      errIsServerStatus = true;
+    } else {
       const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
       if (!errStatusProp.ok) {
         errIsServerStatus = true;
       } else if (errStatusProp.present) {
-        if (errStatusProp.value === 0) {
+        if (Object.is(errStatusProp.value, 0)) {
           errIsServerStatus = true;
         } else {
           const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
           if (
             !parsedErrStatus.ok ||
-            parsedErrStatus.status === 204 ||
-            (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
+            isNonActionablePostgrestStatus(parsedErrStatus.status)
           ) {
             errIsServerStatus = true;
           }
@@ -808,10 +950,15 @@ export function validateRatePostgrestListEnvelope(
   }
 
   const rawData = dataProp.present ? dataProp.value : undefined;
-  if (!safeIsArray(rawData)) {
+  const validatedRows = validateRatePostgrestListRows(rawData);
+  if (!validatedRows.ok) {
     return {
       ok: false,
-      error: new Error('PostgREST response data is not an array.'),
+      error: new Error(
+        validatedRows.notArray
+          ? 'PostgREST response data is not an array.'
+          : 'Malformed PostgREST response data.'
+      ),
       status,
       isServerStatusFailure: true,
     };
@@ -819,7 +966,7 @@ export function validateRatePostgrestListEnvelope(
 
   return {
     ok: true,
-    data: rawData,
+    data: validatedRows.data,
     status,
   };
 }
@@ -2200,7 +2347,14 @@ export {
   type PlatformCapability,
   type SupportedEcommercePlatform,
 } from './extension';
-import { isPlainRecord, normalizeZero, safeIsArray } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+} from '@/lib/client-guards';
 
 export {
   buildRateOpenApiSpec,
