@@ -206,8 +206,45 @@ describe('EmailPreferencesCard parsers and state helpers (DOS/Rate#4463)', () =>
       marketingUnsubscribedAt: null,
       updatedAt: null,
       onboardingEmail: null,
+      activePriceAlerts: null,
+    });
+
+    for (const invalidAlerts of [
+      null,
+      undefined,
+      -0,
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+      '3',
+      {},
+    ]) {
+      const payload: Record<string, unknown> = {
+        schemaReady: true,
+        preferences: { marketingOptIn: true },
+        onboardingEmail: null,
+      };
+      if (invalidAlerts !== undefined) {
+        payload.activePriceAlerts = invalidAlerts;
+      }
+      const res = parseEmailPreferencesPayload(payload);
+      assert.equal(
+        res?.activePriceAlerts,
+        null,
+        `expected activePriceAlerts: null for ${String(invalidAlerts)}`
+      );
+    }
+
+    const parsedZero = parseEmailPreferencesPayload({
+      schemaReady: true,
+      preferences: { marketingOptIn: true },
+      onboardingEmail: null,
       activePriceAlerts: 0,
     });
+    assert.equal(Object.is(parsedZero?.activePriceAlerts, 0), true);
   });
 
   it('merges PATCH responses without dropping existing onboarding or watchlist summaries', () => {
@@ -285,6 +322,58 @@ describe('EmailPreferencesCard parsers and state helpers (DOS/Rate#4463)', () =>
       false
     );
     assert.equal(mergedNullPatch.marketingOptIn, false);
+
+    // Omitted activePriceAlerts preserves current null, explicit null clears count, explicit valid count updates cleanly
+    const existingNullAlerts: EmailPreferencesData = {
+      ...existing,
+      activePriceAlerts: null,
+    };
+    const preservedNull = mergeEmailPreferencesPatchPayload(
+      existingNullAlerts,
+      {
+        ok: true,
+        persistedVia: 'rpc',
+        preferences: { marketingOptIn: false },
+      },
+      false
+    );
+    assert.equal(preservedNull.activePriceAlerts, null);
+
+    const explicitNullUpdate = mergeEmailPreferencesPatchPayload(
+      existing,
+      {
+        ok: true,
+        persistedVia: 'rpc',
+        preferences: { marketingOptIn: false },
+        activePriceAlerts: null,
+      },
+      false
+    );
+    assert.equal(explicitNullUpdate.activePriceAlerts, null);
+
+    const explicitZeroUpdate = mergeEmailPreferencesPatchPayload(
+      existingNullAlerts,
+      {
+        ok: true,
+        persistedVia: 'rpc',
+        preferences: { marketingOptIn: true },
+        activePriceAlerts: 0,
+      },
+      true
+    );
+    assert.equal(Object.is(explicitZeroUpdate.activePriceAlerts, 0), true);
+
+    const explicitCountUpdate = mergeEmailPreferencesPatchPayload(
+      existingNullAlerts,
+      {
+        ok: true,
+        persistedVia: 'rpc',
+        preferences: { marketingOptIn: true },
+        activePriceAlerts: 7,
+      },
+      true
+    );
+    assert.equal(explicitCountUpdate.activePriceAlerts, 7);
   });
 
   it('detects SCHEMA_NOT_READY 503 error payloads accurately', () => {
@@ -395,6 +484,9 @@ describe('EmailPreferencesCard & EmailUnsubscribeCard SSR rendering (DOS/Rate#44
         readyHtml.includes('href="/watchlist"') ||
           readyHtml.includes('href="/en/watchlist"')
       );
+      assert.ok(
+        readyHtml.includes('data-testid="email-preferences-watchlist-count"')
+      );
       assert.ok(readyHtml.includes('3'));
       assert.ok(readyHtml.includes('no-reply@dos.me'));
       assert.equal(
@@ -413,10 +505,20 @@ describe('EmailPreferencesCard & EmailUnsubscribeCard SSR rendering (DOS/Rate#44
           activePriceAlerts: 0,
         },
       });
+      const expectedZeroAlertsLabel =
+        locale === 'vi'
+          ? 'Chưa có cảnh báo giá nào đang bật'
+          : 'No active price alerts';
       const expectedUnavailableLabel =
         locale === 'vi' ? 'Chưa rõ trạng thái' : 'Status unavailable';
       assert.ok(
         rolloutHtml.includes('data-testid="email-preferences-rollout-banner"')
+      );
+      assert.ok(
+        rolloutHtml.includes(
+          'data-testid="email-preferences-watchlist-count"'
+        ) && rolloutHtml.includes(expectedZeroAlertsLabel),
+        `${locale}: genuine activePriceAlerts: 0 must render zero-count badge`
       );
       assert.ok(
         rolloutHtml.includes(
@@ -440,6 +542,44 @@ describe('EmailPreferencesCard & EmailUnsubscribeCard SSR rendering (DOS/Rate#44
         rolloutHtml.includes('aria-checked="true"'),
         false,
         `${locale}: marketingOptIn: null must not claim subscribed state`
+      );
+
+      // activePriceAlerts: null hides the count badge while keeping watchlist card copy and CTA link visible
+      const nullAlertsHtml = renderView({
+        kind: 'ready',
+        data: {
+          schemaReady: true,
+          marketingOptIn: true,
+          marketingUnsubscribedAt: null,
+          updatedAt: '2026-12-19T08:00:00.000Z',
+          onboardingEmail: null,
+          activePriceAlerts: null,
+        },
+      });
+      const emailPrefsMsgs = fullMsgs.emailPreferences as Record<
+        string,
+        string
+      >;
+      assert.ok(
+        nullAlertsHtml.includes('data-testid="email-preferences-watchlist"')
+      );
+      assert.ok(nullAlertsHtml.includes(emailPrefsMsgs.watchlistTitle!));
+      assert.ok(nullAlertsHtml.includes(emailPrefsMsgs.watchlistDescription!));
+      assert.ok(
+        nullAlertsHtml.includes('href="/watchlist"') ||
+          nullAlertsHtml.includes('href="/en/watchlist"')
+      );
+      assert.equal(
+        nullAlertsHtml.includes(
+          'data-testid="email-preferences-watchlist-count"'
+        ),
+        false,
+        `${locale}: activePriceAlerts: null must omit the count badge`
+      );
+      assert.equal(
+        nullAlertsHtml.includes(expectedZeroAlertsLabel),
+        false,
+        `${locale}: activePriceAlerts: null must not display a false 0 alerts badge`
       );
     }
   });

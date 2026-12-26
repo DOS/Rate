@@ -28,7 +28,7 @@ export interface EmailPreferencesData {
   readonly marketingUnsubscribedAt: string | null;
   readonly updatedAt: string | null;
   readonly onboardingEmail: OnboardingEmailSummary | null;
-  readonly activePriceAlerts: number;
+  readonly activePriceAlerts: number | null;
 }
 
 export type EmailPreferencesViewState =
@@ -146,11 +146,16 @@ function sanitizeLocaleTag(value: unknown): string | null {
   return trimmed;
 }
 
-function sanitizeAlertCount(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
-  const normalized = Object.is(value, -0) ? 0 : Math.trunc(value);
-  if (normalized <= 0) return 0;
-  return Math.min(MAX_ACTIVE_PRICE_ALERTS, normalized);
+function sanitizeAlertCount(value: unknown): number | null {
+  if (
+    typeof value !== 'number' ||
+    Object.is(value, -0) ||
+    !Number.isSafeInteger(value) ||
+    value < 0
+  ) {
+    return null;
+  }
+  return Math.min(MAX_ACTIVE_PRICE_ALERTS, value);
 }
 
 function parseOnboardingEmailSummary(
@@ -269,7 +274,7 @@ export function mergeEmailPreferencesPatchPayload(
     ? parseOnboardingEmailSummary(readOwnProp(raw, 'onboardingEmail'))
     : current.onboardingEmail;
 
-  const activePriceAlerts = Object.hasOwn(raw, 'activePriceAlerts')
+  const activePriceAlerts = hasOwnPropSafe(raw, 'activePriceAlerts')
     ? sanitizeAlertCount(readOwnProp(raw, 'activePriceAlerts'))
     : current.activePriceAlerts;
 
@@ -945,14 +950,17 @@ export function EmailPreferencesCard({
                         <h2 className="text-[15px] font-semibold text-fg-primary">
                           {t('watchlistTitle')}
                         </h2>
-                        <Badge
-                          variant="outline"
-                          className="text-xs font-medium"
-                        >
-                          {t('watchlistActiveCount', {
-                            count: data.activePriceAlerts,
-                          })}
-                        </Badge>
+                        {data.activePriceAlerts !== null ? (
+                          <Badge
+                            data-testid="email-preferences-watchlist-count"
+                            variant="outline"
+                            className="text-xs font-medium"
+                          >
+                            {t('watchlistActiveCount', {
+                              count: data.activePriceAlerts,
+                            })}
+                          </Badge>
+                        ) : null}
                       </div>
                       <p className="text-[13px] leading-relaxed text-fg-secondary">
                         {t('watchlistDescription')}
