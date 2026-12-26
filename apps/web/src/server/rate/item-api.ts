@@ -424,30 +424,56 @@ function normalizeVariantList(rawVariants: unknown): RateItemVariant[] {
   return normalized;
 }
 
-function readOwnHttpStatus(target: unknown): number | undefined {
-  let rawStatus: unknown;
-  if (isPlainRecord(target)) {
-    rawStatus = ownProp(target, 'status');
-  } else {
-    let isErr = false;
-    try {
-      isErr = target instanceof Error;
-    } catch {
-      isErr = false;
+function safeReadOwnObjectProp(
+  target: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (
+    !target ||
+    typeof target !== 'object' ||
+    safeIsArray(target) ||
+    isUnsafeObjectKey(key)
+  ) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(target, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (target as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | undefined;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: undefined };
     }
-    if (isErr) {
-      try {
-        rawStatus = Object.prototype.hasOwnProperty.call(target, 'status')
-          ? (target as unknown as Record<string, unknown>).status
-          : undefined;
-      } catch {
-        rawStatus = undefined;
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
       }
     }
+    return { ok: false, status: undefined };
   }
-  return typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-    ? rawStatus
-    : undefined;
+  return { ok: false, status: undefined };
 }
 
 function readDbResponse(raw: unknown): {
@@ -455,6 +481,7 @@ function readDbResponse(raw: unknown): {
   error: unknown;
   status: number | undefined;
   hasError: boolean;
+  isServerStatusFailure: boolean;
 } {
   if (!isPlainRecord(raw)) {
     return {
@@ -462,21 +489,121 @@ function readDbResponse(raw: unknown): {
       error: { message: 'Malformed database response envelope' },
       status: undefined,
       hasError: true,
+      isServerStatusFailure: true,
     };
   }
-  const rawError = ownProp(raw, 'error');
-  const status = readOwnHttpStatus(raw);
-  const isErrorless5xx = !rawError && status !== undefined && status >= 500;
-  const hasError = Boolean(rawError) || isErrorless5xx;
+  const statusProp = safeReadOwnObjectProp(raw, 'status');
+  const errorProp = safeReadOwnObjectProp(raw, 'error');
+  const dataProp = safeReadOwnObjectProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      data: null,
+      error: { message: 'Unreadable database response envelope' },
+      status: undefined,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      data: null,
+      error: { message: 'Empty database response envelope' },
+      status: undefined,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  if (rawStatus === 0) {
+    return {
+      data: null,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : { status: 0, message: 'PostgREST transport failure (HTTP 0).' },
+      status: 0,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      data: null,
+      error: { message: 'Invalid database HTTP status' },
+      status: undefined,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  const status = parsedStatus.status;
+  if (status === 204 || (status !== undefined && status >= 500)) {
+    return {
+      data: null,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (rawError !== null && rawError !== undefined) {
+    let errIsServerStatus = false;
+    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
+      const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
+      if (!errStatusProp.ok) {
+        errIsServerStatus = true;
+      } else if (errStatusProp.present) {
+        if (errStatusProp.value === 0) {
+          errIsServerStatus = true;
+        } else {
+          const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
+          if (
+            !parsedErrStatus.ok ||
+            parsedErrStatus.status === 204 ||
+            (parsedErrStatus.status !== undefined &&
+              parsedErrStatus.status >= 500)
+          ) {
+            errIsServerStatus = true;
+          }
+        }
+      }
+    }
+    return {
+      data: null,
+      error: rawError,
+      status,
+      hasError: true,
+      isServerStatusFailure: errIsServerStatus,
+    };
+  }
+  if (status !== undefined && status >= 400) {
+    return {
+      data: null,
+      error: { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (!dataProp.present) {
+    return {
+      data: null,
+      error: { message: 'Malformed database response envelope' },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
   return {
-    data: ownProp(raw, 'data'),
-    error: rawError
-      ? rawError
-      : isErrorless5xx
-        ? { status, message: `HTTP ${status}` }
-        : null,
+    data: dataProp.value,
+    error: null,
     status,
-    hasError,
+    hasError: false,
+    isServerStatusFailure: false,
   };
 }
 
@@ -999,18 +1126,13 @@ export async function resolveListingItemContext(
   if (cleanPlatform) {
     query = query.eq('platform', cleanPlatform);
   }
-  const { data, error, status, hasError } = readDbResponse(
-    await query.limit(10)
-  );
+  const { data, error, status, hasError, isServerStatusFailure } =
+    readDbResponse(await query.limit(10));
   if (hasError) {
     const details = readErrorDetails(error);
-    const errStatus = readOwnHttpStatus(error);
-    const is5xx =
-      (errStatus !== undefined && errStatus >= 500) ||
-      (status !== undefined && status >= 500);
     const normalizedCode = details.code?.trim().toUpperCase();
     if (
-      !is5xx &&
+      !isServerStatusFailure &&
       !isRateDataUnavailableError(error) &&
       normalizedCode &&
       MISSING_SCHEMA_CODES.has(normalizedCode)
