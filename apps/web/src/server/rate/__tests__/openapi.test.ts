@@ -3007,12 +3007,12 @@ async function main() {
       },
       '/api/v1/rate/watchlist': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
-        degraded200NoStore: false,
+        degraded200NoStore: true,
         expectedStatuses: ['200', '500'],
       },
       '/api/v1/rate/combo-cart': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
-        degraded200NoStore: false,
+        degraded200NoStore: true,
         expectedStatuses: ['200', '400', '429', '500'],
       },
       '/api/v1/rate/lookup': {
@@ -3029,7 +3029,7 @@ async function main() {
       '/api/v1/rate/origin-lookup': {
         healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=900',
         degraded200NoStore: true,
-        expectedStatuses: ['200', '400', '429', '500'],
+        expectedStatuses: ['200', '400', '429', '500', '503'],
       },
       '/api/v1/rate/inspect': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
