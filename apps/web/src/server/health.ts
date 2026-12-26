@@ -1,6 +1,6 @@
 import { getRateClient } from '@/lib/rate-api';
 import { createLogger } from '@/lib/logger';
-import { isPlainRecord } from '@/lib/client-guards';
+import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
 export { isPlainRecord };
 
 const log = createLogger('health');
@@ -18,8 +18,12 @@ const MAX_ERROR_MESSAGE_LENGTH = 512;
 const MAX_ENV_URL_LENGTH = 2_048;
 const MAX_HEADER_VALUE_LENGTH = 4_096;
 const MAX_PROTOTYPE_CHAIN_DEPTH = 32;
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
+const MAX_CATEGORY_ID_LENGTH = 256;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const HTTP_STATUS_STRING_RE = /^ *[1-5]\d{2} *$/;
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CTRL_OR_REPLACEMENT_RE = /[\p{Cc}\uFFFD]/u;
 const CTRL_OR_REPLACEMENT_GLOBAL_RE = /[\p{Cc}\uFFFD]+/gu;
 const HAS_LONE_SURROGATE_RE =
@@ -28,6 +32,17 @@ const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 export type CheckStatus = 'ok' | 'error';
+
+export type ParsedHealthEnvelopeStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false };
+
+export type HealthEnvelopeValidationResult =
+  { readonly ok: true } | { readonly ok: false; readonly reason: string };
+
+type OwnPropertyReadResult =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false; readonly reason: string };
 
 export interface HealthCheckDeps {
   getClient?: () => unknown;
@@ -329,6 +344,234 @@ function safeLogError(message: string, timedOut: boolean): void {
   }
 }
 
+function isAccessiblePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] === '__proto__') {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function tryReadOwnProperty(
+  record: Record<string, unknown>,
+  key: string
+): OwnPropertyReadResult {
+  if (FORBIDDEN_KEYS.has(key)) {
+    return { ok: false, reason: `forbidden property ${key}` };
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const hasValue = Object.hasOwn(desc, 'value');
+    const hasGetter =
+      Object.hasOwn(desc, 'get') && typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return { ok: false, reason: `unreadable ${key} property` };
+    }
+    return { ok: true, present: true, value: record[key] };
+  } catch (err) {
+    return { ok: false, reason: extractSafeErrorMessage(err) };
+  }
+}
+
+/**
+ * Parses an HTTP `status` field from a PostgREST health-probe envelope.
+ * Accepts omitted/`undefined`, integer HTTP statuses `100..599`, and clean
+ * 3-digit ASCII strings; rejects `0`, `-0`, floats, out-of-range numbers,
+ * control characters, lone UTF-16 surrogates, non-ASCII whitespace, and
+ * non-number/non-string values.
+ */
+export function parseHealthEnvelopeStatus(
+  raw: unknown
+): ParsedHealthEnvelopeStatus {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw > 599
+    ) {
+      return { ok: false };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      CTRL_OR_REPLACEMENT_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw) ||
+      !HTTP_STATUS_STRING_RE.test(raw)
+    ) {
+      return { ok: false };
+    }
+    return { ok: true, status: Number(raw.trim()) };
+  }
+  return { ok: false };
+}
+
+function isHealthyHealthProbeStatus(status: number | undefined): boolean {
+  return status === undefined || status === 200 || status === 206;
+}
+
+function isValidCategoryId(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_CATEGORY_ID_LENGTH
+  ) {
+    return false;
+  }
+  if (
+    CTRL_OR_REPLACEMENT_RE.test(value) ||
+    HAS_LONE_SURROGATE_RE.test(value) ||
+    value.trim() !== value
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validates the `data` array returned by `.from('categories').select('id').limit(1)`:
+ * must be an accessible dense array of length 0 or 1, and when length is 1,
+ * index 0 must be an accessible plain object with a valid non-empty string `id`.
+ */
+export function isValidHealthCategoriesData(value: unknown): boolean {
+  if (!safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const len = value.length;
+    if (
+      typeof len !== 'number' ||
+      Object.is(len, -0) ||
+      (len !== 0 && len !== 1)
+    ) {
+      return false;
+    }
+    const ownKeys = Reflect.ownKeys(value);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i];
+      if (key === '__proto__') {
+        return false;
+      }
+      if (typeof key === 'string' && ARRAY_INDEX_RE.test(key)) {
+        const idx = Number(key);
+        if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) {
+          return false;
+        }
+      }
+    }
+    if (len === 0) {
+      return true;
+    }
+    const elemDesc = Object.getOwnPropertyDescriptor(value, '0');
+    if (elemDesc === undefined) {
+      return false;
+    }
+    const hasElemValue = Object.hasOwn(elemDesc, 'value');
+    const hasElemGetter =
+      Object.hasOwn(elemDesc, 'get') && typeof elemDesc.get === 'function';
+    if (!hasElemValue && !hasElemGetter) {
+      return false;
+    }
+    const row: unknown = value[0];
+    if (!isAccessiblePlainRecord(row)) {
+      return false;
+    }
+    const idProp = tryReadOwnProperty(row, 'id');
+    if (!idProp.ok || !idProp.present) {
+      return false;
+    }
+    return isValidCategoryId(idProp.value);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strictly validates the PostgREST read envelope returned by `probeDatabase`.
+ * Fails closed on non-plain envelopes, revoked proxies, throwing getters on
+ * `status`/`error`/`data`, any non-null own `error` (including falsy values
+ * such as `''`, `0`, `false`, `NaN`, `undefined`), non-200/206 HTTP statuses,
+ * missing or invalid `data` arrays, sparse holes, and malformed category rows.
+ */
+export function validateHealthProbeEnvelope(
+  result: unknown
+): HealthEnvelopeValidationResult {
+  if (!isAccessiblePlainRecord(result)) {
+    return {
+      ok: false,
+      reason: 'database probe returned malformed result',
+    };
+  }
+  const statusProp = tryReadOwnProperty(result, 'status');
+  if (!statusProp.ok) {
+    return { ok: false, reason: statusProp.reason };
+  }
+  const errorProp = tryReadOwnProperty(result, 'error');
+  if (!errorProp.ok) {
+    return { ok: false, reason: errorProp.reason };
+  }
+  const dataProp = tryReadOwnProperty(result, 'data');
+  if (!dataProp.ok) {
+    return { ok: false, reason: dataProp.reason };
+  }
+
+  // Allow omitted own `error` only when own `data` and `status` are valid so
+  // legacy mocks and Object.prototype.error pollution tests remain green;
+  // reject any present own `error` that is not strictly `null` (including
+  // falsy non-null values like '', 0, false, NaN, undefined).
+  if (errorProp.present && errorProp.value !== null) {
+    return {
+      ok: false,
+      reason: extractSafeErrorMessage(errorProp.value),
+    };
+  }
+
+  const parsedStatus: ParsedHealthEnvelopeStatus = statusProp.present
+    ? parseHealthEnvelopeStatus(statusProp.value)
+    : { ok: true, status: undefined };
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      reason: 'database probe returned invalid HTTP status',
+    };
+  }
+  if (!isHealthyHealthProbeStatus(parsedStatus.status)) {
+    return {
+      ok: false,
+      reason: `database probe returned HTTP ${parsedStatus.status}`,
+    };
+  }
+
+  if (!dataProp.present || !isValidHealthCategoriesData(dataProp.value)) {
+    return {
+      ok: false,
+      reason: 'database probe returned invalid categories payload',
+    };
+  }
+
+  return { ok: true };
+}
+
 function normalizeDeps(deps?: HealthCheckDeps): NormalizedHealthCheckDeps {
   const safeDeps = isPlainRecord(deps) ? deps : null;
   const rawGetClient = safeDeps ? ownProp(safeDeps, 'getClient') : undefined;
@@ -393,23 +636,11 @@ async function probeDatabase(
       return 'error';
     }
     const result = await (abortSignalFn(signal) as PromiseLike<unknown>);
-    if (!isPlainRecord(result)) {
-      safeLogError('database probe returned malformed result', signal.aborted);
-      return 'error';
-    }
-    let error: unknown;
-    try {
-      error = Object.prototype.hasOwnProperty.call(result, 'error')
-        ? result.error
-        : undefined;
-    } catch (err) {
-      safeLogError(extractSafeErrorMessage(err), signal.aborted);
-      return 'error';
-    }
-    if (error) {
+    const validation = validateHealthProbeEnvelope(result);
+    if (!validation.ok) {
       // postgrest-js retries a network error until the abort, so keep the
       // cause next to the timeout flag.
-      safeLogError(extractSafeErrorMessage(error), signal.aborted);
+      safeLogError(validation.reason, signal.aborted);
       return 'error';
     }
     return 'ok';
