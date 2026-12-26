@@ -179,10 +179,8 @@ export function isAbortError(err: unknown): boolean {
   return nameProp.value === 'AbortError' || nameProp.value === 'TimeoutError';
 }
 
-export function releaseBoundedResponseBody(response: unknown): void {
+function cancelBoundedResponseBodyStream(response: unknown): void {
   try {
-    const bodyUsedProp = readProtoChainProp(response, 'bodyUsed');
-    if (!bodyUsedProp.threw && bodyUsedProp.found && bodyUsedProp.value === true) return;
     const bodyProp = readProtoChainProp(response, 'body');
     if (bodyProp.threw || !bodyProp.found) return;
     const body = bodyProp.value;
@@ -205,6 +203,16 @@ export function releaseBoundedResponseBody(response: unknown): void {
         );
       }
     }
+  } catch {
+    // Ignore stream cleanup failures on unread or malformed responses.
+  }
+}
+
+export function releaseBoundedResponseBody(response: unknown): void {
+  try {
+    const bodyUsedProp = readProtoChainProp(response, 'bodyUsed');
+    if (!bodyUsedProp.threw && bodyUsedProp.found && bodyUsedProp.value === true) return;
+    cancelBoundedResponseBodyStream(response);
   } catch {
     // Ignore stream cleanup failures on unread or malformed responses.
   }
@@ -341,6 +349,7 @@ export async function readBoundedResponseText(
     }
 
     let cancelPromise: Promise<void> | null = null;
+    let usedReaderCancel = false;
     const cancelReaderOnce = (reason?: unknown): Promise<void> => {
       if (cancelPromise !== null) return cancelPromise;
       if (!cancelFn) {
@@ -348,7 +357,9 @@ export async function readBoundedResponseText(
         return cancelPromise;
       }
       try {
-        cancelPromise = awaitPromiseLike(cancelFn(reason)).then(
+        const cancelResult = cancelFn(reason);
+        usedReaderCancel = true;
+        cancelPromise = awaitPromiseLike(cancelResult).then(
           () => undefined,
           () => undefined
         );
@@ -379,6 +390,8 @@ export async function readBoundedResponseText(
     let totalBytes = 0;
     let exceededLimit = false;
     let truncated = false;
+    let malformedStep = false;
+    let caughtError = false;
 
     try {
       while (true) {
@@ -390,8 +403,13 @@ export async function readBoundedResponseText(
         if (signal?.aborted) {
           throw createAbortError(signal);
         }
-        if (typeof step !== 'object' || step === null) {
-          break;
+        if (typeof step !== 'object' || step === null || isSafeArray(step)) {
+          malformedStep = true;
+          const malformedErr = new BoundedBodyUnavailableError(
+            'HTTP response stream reader returned a malformed step.'
+          );
+          void cancelReaderOnce(malformedErr);
+          throw malformedErr;
         }
         const doneProp = readProtoChainProp(step, 'done');
         if (!doneProp.threw && doneProp.found && doneProp.value === true) {
@@ -428,6 +446,7 @@ export async function readBoundedResponseText(
         void cancelReaderOnce();
       }
     } catch (err) {
+      caughtError = true;
       void cancelReaderOnce(err);
       if (signal?.aborted && !isAbortError(err)) {
         throw createAbortError(signal);
@@ -443,6 +462,9 @@ export async function readBoundedResponseText(
         } catch {
           // Ignore if reader lock was already released.
         }
+      }
+      if ((exceededLimit || truncated || malformedStep || caughtError) && !usedReaderCancel) {
+        cancelBoundedResponseBodyStream(response);
       }
     }
 
