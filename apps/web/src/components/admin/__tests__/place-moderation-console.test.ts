@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import PlaceModerationConsole, {
   ModerationPlaceSummary,
+  ModerationQueueLoadErrorCard,
   canApplyBusinessBatchAction,
   canApplyClaimBatchAction,
   canApplyListingBatchAction,
@@ -24,6 +25,7 @@ import PlaceModerationConsole, {
   parseAdminModerationQueueResponse,
   pruneSelectionIds,
   removeSelectionIds,
+  resolveModerationQueueViewState,
   runBatchModeration,
   selectAllVisibleIds,
   shouldUnlockFromQueueFetchResults,
@@ -31,6 +33,7 @@ import PlaceModerationConsole, {
   tokenizeModerationQuery,
   type AdminPlaceClaim,
   type AdminPlacePhoto,
+  type ModerationQueueScope,
 } from '../PlaceModerationConsole';
 import type {
   AdminBusinessListingRow,
@@ -1491,6 +1494,123 @@ async function main() {
   assert.ok(
     consoleSrc.includes('shouldUnlockFromQueueFetchResults(results)'),
     'unlockWithSecret must evaluate all queue results via shouldUnlockFromQueueFetchResults'
+  );
+
+  // 7. Queue load-error rendering and 0-count badge suppression across all 4 scopes (DOS/Rate#5080).
+  assert.equal(
+    resolveModerationQueueViewState({
+      loading: true,
+      hasLoadError: true,
+      totalCount: 0,
+      filteredCount: 0,
+    }),
+    'loading'
+  );
+  assert.equal(
+    resolveModerationQueueViewState({
+      loading: false,
+      hasLoadError: true,
+      totalCount: 0,
+      filteredCount: 0,
+    }),
+    'load_error',
+    'Load error must take precedence over empty-queue state when totalCount is 0'
+  );
+  assert.equal(
+    resolveModerationQueueViewState({
+      loading: false,
+      hasLoadError: true,
+      totalCount: 4,
+      filteredCount: 4,
+    }),
+    'load_error',
+    'Load error must surface retry card even when stale cached rows exist'
+  );
+  assert.equal(
+    resolveModerationQueueViewState({
+      loading: false,
+      hasLoadError: false,
+      totalCount: 0,
+      filteredCount: 0,
+    }),
+    'empty'
+  );
+  assert.equal(
+    resolveModerationQueueViewState({
+      loading: false,
+      hasLoadError: false,
+      totalCount: 4,
+      filteredCount: 0,
+    }),
+    'search_empty'
+  );
+  assert.equal(
+    resolveModerationQueueViewState({
+      loading: false,
+      hasLoadError: false,
+      totalCount: 4,
+      filteredCount: 2,
+    }),
+    'ready'
+  );
+
+  for (const scope of [
+    'photos',
+    'claims',
+    'businesses',
+    'listings',
+  ] as const satisfies readonly ModerationQueueScope[]) {
+    const errorCardHtml = renderToStaticMarkup(
+      React.createElement(ModerationQueueLoadErrorCard, {
+        scope,
+        title: 'Could not load moderation queue',
+        description: 'Upstream 503 error. Please retry.',
+        retryLabel: 'Retry',
+        onRetry: () => {},
+      })
+    );
+    assert.match(errorCardHtml, /role="alert"/);
+    assert.ok(
+      errorCardHtml.includes(`data-testid="moderation-queue-error-${scope}"`),
+      `ModerationQueueLoadErrorCard must render scope testid for ${scope}`
+    );
+    assert.ok(
+      errorCardHtml.includes(`data-testid="moderation-queue-retry-${scope}"`),
+      `ModerationQueueLoadErrorCard must render retry button testid for ${scope}`
+    );
+    assert.ok(errorCardHtml.includes('Could not load moderation queue'));
+    assert.ok(errorCardHtml.includes('Upstream 503 error. Please retry.'));
+    assert.ok(errorCardHtml.includes('Retry'));
+  }
+
+  // Verify queueLoadErrorByScope.<scope> appears BEFORE <queue>.length === 0 across all 4 queues,
+  // and that 0-count badges are hidden whenever that scope has a load error.
+  for (const [scope, emptyExpr] of [
+    ['photos', 'photos.length === 0'],
+    ['claims', 'claims.length === 0'],
+    ['businesses', 'adminBusinesses.length === 0'],
+    ['listings', 'adminBusinessListings.length === 0'],
+  ] as const) {
+    const errorBranchIdx = consoleSrc.indexOf(
+      `: queueLoadErrorByScope.${scope} ? (`
+    );
+    const emptyBranchIdx = consoleSrc.indexOf(`: ${emptyExpr} ? (`);
+    assert.ok(
+      errorBranchIdx > 0,
+      `PlaceModerationConsole.tsx must render a queueLoadErrorByScope.${scope} branch`
+    );
+    assert.ok(
+      emptyBranchIdx > errorBranchIdx,
+      `queueLoadErrorByScope.${scope} branch must precede ${emptyExpr}`
+    );
+    assert.ok(
+      consoleSrc.includes(`!queueLoadErrorByScope.${scope}`),
+      `PlaceModerationConsole.tsx must hide ${scope} count badge when queueLoadErrorByScope.${scope} is true`
+    );
+  }
+  assert.ok(
+    consoleSrc.includes('!queueLoadErrorByScope[activeScope]'),
+    'PlaceModerationConsole.tsx must hide search count badge when active scope has a load error'
   );
 
   assert.ok(
