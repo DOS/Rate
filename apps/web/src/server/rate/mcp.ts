@@ -43,6 +43,7 @@ import {
 import {
   ItemModelUnavailableError,
   MAX_VALID_VND_PRICE,
+  RateDataUnavailableError,
   getMasterProductCategorySlug,
   getMasterProductHref,
   getRateClient,
@@ -5430,6 +5431,103 @@ const ORIGIN_MASTER_PRODUCT_COLS =
 const ORIGIN_ATTESTATION_COLS =
   'master_product_id, attestation_uid, chain_id, schema_uid, evidence_bundle_hash, tx_hash, verifier_tier, active_cert_count, status, revoked_at, revocation_reason, superseded_by_uid, expires_at, created_at';
 
+type OriginQueryEnvelope = {
+  readonly data: unknown;
+  readonly error: unknown;
+  readonly status: number;
+  readonly rawStatus: unknown;
+};
+
+function readOwnOriginEnvelopeProp(
+  obj: unknown,
+  key: string
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(obj, key)
+        ? (obj as Record<string, unknown>)[key]
+        : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseOriginQueryHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
+function safeOriginErrorMessage(error: unknown, fallback: string): string {
+  const msgProp = readOwnOriginEnvelopeProp(error, 'message');
+  if (msgProp.ok && typeof msgProp.value === 'string' && msgProp.value.trim()) {
+    return msgProp.value;
+  }
+  return fallback;
+}
+
+function parseOriginQueryEnvelope(
+  raw: unknown,
+  label: string
+): OriginQueryEnvelope {
+  if (!raw || typeof raw !== 'object' || safeIsArray(raw)) {
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned malformed response envelope`,
+    });
+  }
+  const statusProp = readOwnOriginEnvelopeProp(raw, 'status');
+  const errorProp = readOwnOriginEnvelopeProp(raw, 'error');
+  const dataProp = readOwnOriginEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned unreadable response envelope`,
+    });
+  }
+  let hasDataOrError = false;
+  try {
+    hasDataOrError = Object.hasOwn(raw, 'data') || Object.hasOwn(raw, 'error');
+  } catch {
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned unreadable response envelope`,
+    });
+  }
+  if (!hasDataOrError) {
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned empty response envelope`,
+    });
+  }
+  return {
+    data: dataProp.value,
+    error: errorProp.value,
+    status: parseOriginQueryHttpStatus(statusProp.value),
+    rawStatus: statusProp.value,
+  };
+}
+
+function throwOriginEnvelopeError(
+  env: OriginQueryEnvelope,
+  label: string
+): never {
+  if (env.status >= 500) {
+    throw new RateDataUnavailableError(label, {
+      message: safeOriginErrorMessage(env.error, `${label} HTTP ${env.status}`),
+    });
+  }
+  throw env.error;
+}
+
 export async function defaultLookupOriginByMpnOrCode(
   rawCode: string,
   options?: { readonly client?: ReturnType<typeof getRateClient> }
@@ -5461,7 +5559,7 @@ export async function defaultLookupOriginByMpnOrCode(
   );
   try {
     const client = options?.client ?? getRateClient();
-    const idRes = await client
+    const idRes: unknown = await client
       .from('product_identifiers')
       .select(ORIGIN_IDENTIFIER_COLS)
       .in('identifier_type', ['brand_mpn', 'sku'])
@@ -5469,11 +5567,28 @@ export async function defaultLookupOriginByMpnOrCode(
       .order('verified_at', { ascending: false, nullsFirst: false })
       .order('created_at', { ascending: true })
       .limit(10);
-    if (idRes.error) {
-      if (isOriginSchemaMissingError(idRes.error)) return null;
-      throw idRes.error;
+    const idEnv = parseOriginQueryEnvelope(idRes, 'product_identifiers');
+    if (idEnv.error) {
+      if (isOriginSchemaMissingError(idEnv.error, idEnv.rawStatus)) {
+        return null;
+      }
+      throwOriginEnvelopeError(idEnv, 'product_identifiers');
     }
-    const rows = denseArrayElements<Record<string, unknown>>(idRes.data, 10);
+    if (idEnv.status >= 500) {
+      throw new RateDataUnavailableError('product_identifiers', {
+        message: `product_identifiers returned HTTP ${idEnv.status}`,
+      });
+    }
+    if (
+      idEnv.data !== null &&
+      idEnv.data !== undefined &&
+      !safeIsArray(idEnv.data)
+    ) {
+      throw new RateDataUnavailableError('product_identifiers', {
+        message: 'product_identifiers returned non-array payload',
+      });
+    }
+    const rows = denseArrayElements<Record<string, unknown>>(idEnv.data, 10);
     if (rows.length === 0) return null;
     const masterIds = Array.from(
       new Set(
@@ -5483,18 +5598,35 @@ export async function defaultLookupOriginByMpnOrCode(
       )
     );
     if (masterIds.length === 0) return null;
-    const mpRes = await client
+    const mpRes: unknown = await client
       .from('master_products')
       .select(ORIGIN_MASTER_PRODUCT_COLS)
       .in('id', masterIds)
       .eq('status', 'published')
       .limit(masterIds.length);
-    if (mpRes.error) {
-      if (isOriginSchemaMissingError(mpRes.error)) return null;
-      throw mpRes.error;
+    const mpEnv = parseOriginQueryEnvelope(mpRes, 'master_products');
+    if (mpEnv.error) {
+      if (isOriginSchemaMissingError(mpEnv.error, mpEnv.rawStatus)) {
+        return null;
+      }
+      throwOriginEnvelopeError(mpEnv, 'master_products');
+    }
+    if (mpEnv.status >= 500) {
+      throw new RateDataUnavailableError('master_products', {
+        message: `master_products returned HTTP ${mpEnv.status}`,
+      });
+    }
+    if (
+      mpEnv.data !== null &&
+      mpEnv.data !== undefined &&
+      !safeIsArray(mpEnv.data)
+    ) {
+      throw new RateDataUnavailableError('master_products', {
+        message: 'master_products returned non-array payload',
+      });
     }
     const byId = new Map<string, MasterProduct>();
-    for (const mp of denseArrayElements<MasterProduct>(mpRes.data, 10)) {
+    for (const mp of denseArrayElements<MasterProduct>(mpEnv.data, 10)) {
       if (isPlainRecord(mp) && typeof mp.id === 'string') {
         byId.set(mp.id, mp);
       }
@@ -5551,47 +5683,85 @@ export async function defaultLookupOriginByMpnOrCode(
   }
 }
 
-async function defaultLookupOriginByAttestationUid(uid: string): Promise<{
+export async function defaultLookupOriginByAttestationUid(
+  uid: string,
+  options?: { readonly client?: ReturnType<typeof getRateClient> }
+): Promise<{
   readonly attestation: ProductAttestationSummary;
   readonly masterProduct: MasterProduct | null;
 } | null> {
   const normalizedUid = parseOriginEvidenceUidParam(uid);
   if (!normalizedUid) return null;
   try {
-    const client = getRateClient();
-    const res = await client
+    const client = options?.client ?? getRateClient();
+    const res: unknown = await client
       .from('product_attestations')
       .select(ORIGIN_ATTESTATION_COLS)
       .eq('attestation_uid', normalizedUid)
       .order('chain_id', { ascending: false })
       .limit(2);
-    if (res.error) {
-      if (isOriginSchemaMissingError(res.error)) return null;
-      return null;
+    const attEnv = parseOriginQueryEnvelope(res, 'product_attestations');
+    if (attEnv.error) {
+      if (isOriginSchemaMissingError(attEnv.error, attEnv.rawStatus)) {
+        return null;
+      }
+      throwOriginEnvelopeError(attEnv, 'product_attestations');
     }
-    const rows = denseArrayElements<Record<string, unknown>>(res.data, 2);
+    if (attEnv.status >= 500) {
+      throw new RateDataUnavailableError('product_attestations', {
+        message: `product_attestations returned HTTP ${attEnv.status}`,
+      });
+    }
+    if (
+      attEnv.data !== null &&
+      attEnv.data !== undefined &&
+      !safeIsArray(attEnv.data)
+    ) {
+      throw new RateDataUnavailableError('product_attestations', {
+        message: 'product_attestations returned non-array payload',
+      });
+    }
+    const rows = denseArrayElements<Record<string, unknown>>(attEnv.data, 2);
     for (const row of rows) {
       const attestation = normalizeProductAttestationSummary(row);
       if (!attestation) continue;
       const mpId = safeStringOrNull(safeGetOwn(row, 'master_product_id'));
       if (!mpId) continue;
-      const mpRes = await client
+      const mpRes: unknown = await client
         .from('master_products')
         .select(ORIGIN_MASTER_PRODUCT_COLS)
         .eq('id', mpId)
         .eq('status', 'published')
         .maybeSingle();
-      if (mpRes.error || !isPlainRecord(mpRes.data)) {
+      const mpEnv = parseOriginQueryEnvelope(mpRes, 'master_products');
+      if (mpEnv.error) {
+        if (isOriginSchemaMissingError(mpEnv.error, mpEnv.rawStatus)) {
+          return null;
+        }
+        throwOriginEnvelopeError(mpEnv, 'master_products');
+      }
+      if (mpEnv.status >= 500) {
+        throw new RateDataUnavailableError('master_products', {
+          message: `master_products returned HTTP ${mpEnv.status}`,
+        });
+      }
+      if (mpEnv.data === null || mpEnv.data === undefined) {
         continue;
+      }
+      if (!isPlainRecord(mpEnv.data)) {
+        throw new RateDataUnavailableError('master_products', {
+          message: 'master_products returned malformed row payload',
+        });
       }
       return {
         attestation,
-        masterProduct: mpRes.data as unknown as MasterProduct,
+        masterProduct: mpEnv.data as unknown as MasterProduct,
       };
     }
     return null;
-  } catch {
-    return null;
+  } catch (error) {
+    if (isOriginSchemaMissingError(error)) return null;
+    throw error;
   }
 }
 
@@ -5715,7 +5885,8 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getProductOriginProfile: (params) => getProductOriginProfile(params),
   lookupOriginByMpnOrCode: (code: string) =>
     defaultLookupOriginByMpnOrCode(code),
-  lookupOriginByAttestationUid: defaultLookupOriginByAttestationUid,
+  lookupOriginByAttestationUid: (uid: string) =>
+    defaultLookupOriginByAttestationUid(uid),
   groupCatalogRowsByItem: (rows) => groupCatalogRowsByItem(rows),
   getItemSlugsFor: (slugs) => getItemSlugsFor(slugs),
   nowIso: () => new Date().toISOString(),
@@ -11821,7 +11992,17 @@ async function executeVerifyProductOrigin(
     const readByUid =
       readers.lookupOriginByAttestationUid ??
       DEFAULT_MCP_READERS.lookupOriginByAttestationUid!;
-    const uidResult = await readByUid(attestationUid).catch(() => null);
+    let uidResult: {
+      readonly attestation: ProductAttestationSummary;
+      readonly masterProduct: MasterProduct | null;
+    } | null = null;
+    try {
+      uidResult = await readByUid(attestationUid);
+    } catch (error) {
+      if (!isOriginSchemaMissingError(error)) {
+        throw error;
+      }
+    }
     if (!uidResult || !uidResult.attestation || !uidResult.masterProduct) {
       return buildToolCallResult({
         ok: true,
