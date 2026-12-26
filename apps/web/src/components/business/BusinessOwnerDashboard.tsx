@@ -58,7 +58,12 @@ export interface BusinessOwnerDashboardProps {
 }
 
 type DashboardTab = 'listings' | 'claims' | 'reviews';
-type ListingStatusFilter = 'all' | BusinessListingStatus;
+export type ListingStatusFilter = 'all' | BusinessListingStatus;
+
+export interface BusinessListingsScope {
+  readonly businessId: string;
+  readonly statusFilter: ListingStatusFilter;
+}
 
 const LISTING_STATUS_FILTERS: readonly ListingStatusFilter[] = [
   'all',
@@ -103,9 +108,170 @@ export type BusinessDashboardAuthState =
   | 'authenticated';
 
 export interface BusinessDashboardNotice {
-  readonly kind: 'success' | 'error' | 'info';
+  readonly kind: 'success' | 'warning' | 'error' | 'info';
   readonly message: string;
   readonly retryAction?: 'workspace' | 'listings';
+  readonly preservedSuccessMessage?: string;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+export function isSameBusinessListingsScope(
+  a: BusinessListingsScope | null,
+  b: BusinessListingsScope | null
+): boolean {
+  if (!a || !b) return false;
+  return a.businessId === b.businessId && a.statusFilter === b.statusFilter;
+}
+
+export function resolveNextSelectedBusinessId(params: {
+  readonly businesses: readonly OwnerBusinessSummary[];
+  readonly currentId: string | null;
+  readonly preferBusinessId?: string | null;
+}): string | null {
+  const { businesses, currentId, preferBusinessId } = params;
+  if (
+    preferBusinessId &&
+    businesses.some((business) => business.id === preferBusinessId)
+  ) {
+    return preferBusinessId;
+  }
+  if (currentId && businesses.some((business) => business.id === currentId)) {
+    return currentId;
+  }
+  return businesses[0]?.id ?? null;
+}
+
+export async function executePostMutationListingsRefresh(params: {
+  readonly getActiveScope: () => BusinessListingsScope | null;
+  readonly fetchListings: (
+    businessId: string,
+    statusFilter: ListingStatusFilter,
+    preservedSuccessMessage?: string | null
+  ) => Promise<void>;
+  readonly preservedSuccessMessage?: string | null;
+}): Promise<BusinessListingsScope | null> {
+  const currentScope = params.getActiveScope();
+  if (!currentScope) {
+    return null;
+  }
+  await params.fetchListings(
+    currentScope.businessId,
+    currentScope.statusFilter,
+    params.preservedSuccessMessage
+  );
+  return currentScope;
+}
+
+export type VisibleBusinessListingsState =
+  | {
+      readonly kind: 'loading';
+      readonly listings: readonly OwnerBusinessListing[];
+      readonly errorMessage: null;
+    }
+  | {
+      readonly kind: 'error';
+      readonly listings: readonly [];
+      readonly errorMessage: string;
+    }
+  | {
+      readonly kind: 'empty';
+      readonly listings: readonly [];
+      readonly errorMessage: null;
+    }
+  | {
+      readonly kind: 'list';
+      readonly listings: readonly OwnerBusinessListing[];
+      readonly errorMessage: string | null;
+    };
+
+export function resolveVisibleBusinessListingsState(params: {
+  readonly activeScope: BusinessListingsScope | null;
+  readonly listings: readonly OwnerBusinessListing[];
+  readonly listingsScope: BusinessListingsScope | null;
+  readonly loadingListings: boolean;
+  readonly listingsError: string | null;
+  readonly listingsErrorScope?: BusinessListingsScope | null;
+}): VisibleBusinessListingsState {
+  const {
+    activeScope,
+    listings,
+    listingsScope,
+    loadingListings,
+    listingsError,
+    listingsErrorScope,
+  } = params;
+
+  if (!activeScope) {
+    return { kind: 'empty', listings: [], errorMessage: null };
+  }
+
+  const scopeMatches = isSameBusinessListingsScope(listingsScope, activeScope);
+  const scopedListings = scopeMatches
+    ? listings.filter(
+        (listing) =>
+          listing.business_id === activeScope.businessId &&
+          (activeScope.statusFilter === 'all' ||
+            listing.status === activeScope.statusFilter)
+      )
+    : [];
+
+  const errorApplies =
+    listingsError !== null &&
+    (listingsErrorScope === undefined ||
+      isSameBusinessListingsScope(listingsErrorScope, activeScope));
+  const activeError = errorApplies ? listingsError : null;
+
+  if (loadingListings) {
+    return {
+      kind: 'loading',
+      listings: scopedListings,
+      errorMessage: null,
+    };
+  }
+
+  if (activeError !== null) {
+    if (scopedListings.length > 0) {
+      return {
+        kind: 'list',
+        listings: scopedListings,
+        errorMessage: activeError,
+      };
+    }
+    return {
+      kind: 'error',
+      listings: [],
+      errorMessage: activeError,
+    };
+  }
+
+  if (!scopeMatches) {
+    return {
+      kind: 'loading',
+      listings: [],
+      errorMessage: null,
+    };
+  }
+
+  if (scopedListings.length === 0) {
+    return {
+      kind: 'empty',
+      listings: [],
+      errorMessage: null,
+    };
+  }
+
+  return {
+    kind: 'list',
+    listings: scopedListings,
+    errorMessage: null,
+  };
 }
 
 export type BusinessWorkspaceResponseOutcome =
@@ -150,16 +316,25 @@ export function resolveBusinessWorkspaceResponse(
   if (!ok || !payload?.ok) {
     return { kind: 'error', status, payload };
   }
+  const data: unknown = payload.data;
+  if (
+    !isPlainRecord(data) ||
+    !Array.isArray(data.businesses) ||
+    (data.legacy_claims !== undefined && !Array.isArray(data.legacy_claims)) ||
+    (data.reviews !== undefined && !Array.isArray(data.reviews))
+  ) {
+    return { kind: 'error', status, payload };
+  }
   return {
     kind: 'authenticated',
-    businesses: Array.isArray(payload.data?.businesses)
-      ? payload.data.businesses
+    businesses: data.businesses as readonly OwnerBusinessSummary[],
+    legacyClaims: Array.isArray(data.legacy_claims)
+      ? (data.legacy_claims as readonly OwnerLegacyClaim[])
       : [],
-    legacyClaims: Array.isArray(payload.data?.legacy_claims)
-      ? payload.data.legacy_claims
+    reviews: Array.isArray(data.reviews)
+      ? (data.reviews as readonly OwnerBusinessReviewItem[])
       : [],
-    reviews: Array.isArray(payload.data?.reviews) ? payload.data.reviews : [],
-    reviewsDegraded: payload.data?.reviews_degraded === true,
+    reviewsDegraded: data.reviews_degraded === true,
   };
 }
 
@@ -526,6 +701,9 @@ interface DashboardCopy {
   readonly linkExistingButton: string;
   readonly loadingListings: string;
   readonly emptyListings: string;
+  readonly listingsLoadErrorTitle: string;
+  readonly listingsLoadErrorDescription: string;
+  readonly refreshAfterSaveFailedSuffix: (detail?: string | null) => string;
   readonly submitForReviewButton: string;
   readonly editDraftButton: string;
   readonly archiveButton: string;
@@ -677,6 +855,13 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     loadingListings: 'Đang tải danh sách mục liên kết...',
     emptyListings:
       'Chưa có mục nào trong bộ lọc này. Bạn có thể tạo mục mới hoặc liên kết mục đã có trên Rate.',
+    listingsLoadErrorTitle: 'Không thể tải danh sách mục liên kết',
+    listingsLoadErrorDescription:
+      'Đã xảy ra lỗi tạm thời khi tải các mục cho bộ lọc hiện tại. Dữ liệu của bạn không bị ảnh hưởng. Vui lòng thử lại.',
+    refreshAfterSaveFailedSuffix: (detail) =>
+      detail
+        ? `Tuy nhiên, không thể làm mới dữ liệu hiển thị (${detail}). Nhấn Thử lại để đồng bộ.`
+        : 'Tuy nhiên, không thể làm mới dữ liệu hiển thị lúc này. Nhấn Thử lại để đồng bộ.',
     submitForReviewButton: 'Gửi duyệt',
     editDraftButton: 'Chỉnh sửa',
     archiveButton: 'Lưu trữ',
@@ -838,6 +1023,13 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     loadingListings: 'Loading business listings...',
     emptyListings:
       'No listings match this status filter. Create a new listing or link an existing catalog item.',
+    listingsLoadErrorTitle: 'Could not load business listings',
+    listingsLoadErrorDescription:
+      'A temporary error occurred while loading listings for this filter. Your data is unaffected. Please try again.',
+    refreshAfterSaveFailedSuffix: (detail) =>
+      detail
+        ? `However, refreshing the view failed (${detail}). Select Try again to sync.`
+        : 'However, refreshing the view failed right now. Select Try again to sync.',
     submitForReviewButton: 'Submit for Review',
     editDraftButton: 'Edit',
     archiveButton: 'Archive',
@@ -1040,6 +1232,153 @@ export function BusinessWorkspaceRecoveryCard({
   );
 }
 
+export function resolveRefreshFailureNotice(params: {
+  readonly prevNotice: BusinessDashboardNotice | null;
+  readonly errorMessage: string;
+  readonly retryAction: 'workspace' | 'listings';
+  readonly locale: string;
+  readonly preservedSuccessMessage?: string | null;
+}): BusinessDashboardNotice {
+  const uiLocale = normalizeBusinessUiLocale(params.locale);
+  const copy = COPY_BY_LOCALE[uiLocale];
+  const explicitSuccess = params.preservedSuccessMessage?.trim() || null;
+  const activeSuccess =
+    explicitSuccess ??
+    (params.prevNotice?.kind === 'success'
+      ? params.prevNotice.message.trim() || null
+      : params.prevNotice?.kind === 'warning'
+        ? params.prevNotice.preservedSuccessMessage?.trim() || null
+        : null);
+
+  if (!activeSuccess) {
+    return {
+      kind: 'error',
+      message: params.errorMessage,
+      retryAction: params.retryAction,
+    };
+  }
+
+  const keepWorkspaceRetry =
+    params.prevNotice?.kind === 'warning' &&
+    params.prevNotice.retryAction === 'workspace' &&
+    params.retryAction === 'listings' &&
+    params.prevNotice.preservedSuccessMessage?.trim() === activeSuccess;
+
+  const trimmedError = params.errorMessage.trim();
+  const detail =
+    trimmedError.length > 0 && trimmedError !== copy.genericError
+      ? trimmedError
+      : null;
+
+  return {
+    kind: 'warning',
+    message: `${activeSuccess} ${copy.refreshAfterSaveFailedSuffix(detail)}`,
+    retryAction: keepWorkspaceRetry ? 'workspace' : params.retryAction,
+    preservedSuccessMessage: activeSuccess,
+  };
+}
+
+export interface BusinessListingsErrorCardProps {
+  readonly locale: string;
+  readonly detailMessage?: string | null;
+  readonly onRetry: () => void;
+}
+
+export function BusinessListingsErrorCard({
+  locale,
+  detailMessage,
+  onRetry,
+}: BusinessListingsErrorCardProps) {
+  const uiLocale = normalizeBusinessUiLocale(locale);
+  const copy = COPY_BY_LOCALE[uiLocale];
+  const description =
+    detailMessage && detailMessage !== copy.genericError
+      ? detailMessage
+      : copy.listingsLoadErrorDescription;
+
+  return (
+    <Card role="alert" data-testid="business-listings-error-card">
+      <CardContent className="flex flex-col items-center gap-[12px] py-[36px] text-center">
+        <BusinessIcon
+          name="exclamationTriangle"
+          aria-hidden="true"
+          size={24}
+          className="text-status-bad-fg"
+        />
+        <h3 className="m-[0px]! text-[16px]! font-bold! text-fg-primary!">
+          {copy.listingsLoadErrorTitle}
+        </h3>
+        <p className="m-[0px]! max-w-[540px] text-[13px]! leading-[1.55]! text-fg-secondary!">
+          {description}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onRetry}
+          data-testid="business-listings-error-retry-btn"
+        >
+          <BusinessIcon name="arrowClockwise" aria-hidden="true" />
+          <span>{copy.retryButton}</span>
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+export interface BusinessStatusNoticeBannerProps {
+  readonly locale: string;
+  readonly notice: BusinessDashboardNotice;
+  readonly onRetry: () => void;
+}
+
+export function BusinessStatusNoticeBanner({
+  locale,
+  notice,
+  onRetry,
+}: BusinessStatusNoticeBannerProps) {
+  const uiLocale = normalizeBusinessUiLocale(locale);
+  const copy = COPY_BY_LOCALE[uiLocale];
+  const isRetryable =
+    (notice.kind === 'error' || notice.kind === 'warning') &&
+    Boolean(notice.retryAction);
+
+  return (
+    <div
+      role={
+        notice.kind === 'error' || notice.kind === 'warning'
+          ? 'alert'
+          : 'status'
+      }
+      data-testid="business-status-notice"
+      data-notice-kind={notice.kind}
+      className={
+        notice.kind === 'error'
+          ? 'mb-[16px] flex flex-wrap items-center justify-between gap-[10px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[14px] py-[10px] text-[13px] font-medium text-status-bad-fg'
+          : notice.kind === 'warning'
+            ? 'mb-[16px] flex flex-wrap items-center justify-between gap-[10px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[14px] py-[10px] text-[13px] font-medium text-status-warn-fg'
+            : notice.kind === 'success'
+              ? 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[14px] py-[10px] text-[13px] font-medium text-status-good-fg'
+              : 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-info-fg/35 bg-status-info-bg px-[14px] py-[10px] text-[13px] font-medium text-status-info-fg'
+      }
+    >
+      <span>{notice.message}</span>
+      {isRetryable && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onRetry}
+          data-testid="business-notice-retry-btn"
+        >
+          <BusinessIcon name="arrowClockwise" aria-hidden="true" />
+          <span>{copy.retryButton}</span>
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export default function BusinessOwnerDashboard({
   locale,
 }: BusinessOwnerDashboardProps) {
@@ -1056,6 +1395,7 @@ export default function BusinessOwnerDashboard({
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const listingsReqSeqRef = useRef(0);
   const listingsAbortRef = useRef<AbortController | null>(null);
+  const activeListingsScopeRef = useRef<BusinessListingsScope | null>(null);
 
   const [authState, setAuthState] =
     useState<BusinessDashboardAuthState>('loading');
@@ -1076,6 +1416,11 @@ export default function BusinessOwnerDashboard({
   const [activeTab, setActiveTab] = useState<DashboardTab>('listings');
 
   const [listings, setListings] = useState<readonly OwnerBusinessListing[]>([]);
+  const [listingsScope, setListingsScope] =
+    useState<BusinessListingsScope | null>(null);
+  const [listingsError, setListingsError] = useState<string | null>(null);
+  const [listingsErrorScope, setListingsErrorScope] =
+    useState<BusinessListingsScope | null>(null);
   const [loadingListings, setLoadingListings] = useState(false);
   const [listingStatusFilter, setListingStatusFilter] =
     useState<ListingStatusFilter>('all');
@@ -1089,6 +1434,9 @@ export default function BusinessOwnerDashboard({
   // Business Create/Edit Dialog state
   const [businessDialogMode, setBusinessDialogMode] = useState<
     'create' | 'edit' | null
+  >(null);
+  const [businessDialogTargetId, setBusinessDialogTargetId] = useState<
+    string | null
   >(null);
   const [bizName, setBizName] = useState('');
   const [bizLegalName, setBizLegalName] = useState('');
@@ -1105,6 +1453,9 @@ export default function BusinessOwnerDashboard({
   // Listing Create/Edit Dialog state
   const [listingDialogMode, setListingDialogMode] = useState<
     'create' | 'edit' | null
+  >(null);
+  const [listingDialogBusinessId, setListingDialogBusinessId] = useState<
+    string | null
   >(null);
   const [editingListingId, setEditingListingId] = useState<string | null>(null);
   const [listingKind, setListingKind] = useState<ListingKind>('product');
@@ -1124,6 +1475,9 @@ export default function BusinessOwnerDashboard({
 
   // Link Existing Item Dialog state
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [linkDialogBusinessId, setLinkDialogBusinessId] = useState<
+    string | null
+  >(null);
   const [linkItemInput, setLinkItemInput] = useState('');
   const [linkRole, setLinkRole] = useState<ListingRelationshipRole>('seller');
   const [linkTitle, setLinkTitle] = useState('');
@@ -1143,12 +1497,38 @@ export default function BusinessOwnerDashboard({
     return reviews.filter((rev) => rev.business_id === selectedBusiness.id);
   }, [reviews, selectedBusiness]);
 
-  const selectedBusinessListings = useMemo(() => {
-    if (!selectedBusiness) return [];
-    return listings.filter(
-      (listing) => listing.business_id === selectedBusiness.id
-    );
-  }, [listings, selectedBusiness]);
+  const activeListingsScope = useMemo<BusinessListingsScope | null>(
+    () =>
+      selectedBusiness
+        ? {
+            businessId: selectedBusiness.id,
+            statusFilter: listingStatusFilter,
+          }
+        : null,
+    [listingStatusFilter, selectedBusiness]
+  );
+
+  const visibleListingsState = useMemo(
+    () =>
+      resolveVisibleBusinessListingsState({
+        activeScope: activeListingsScope,
+        listings,
+        listingsScope,
+        loadingListings,
+        listingsError,
+        listingsErrorScope,
+      }),
+    [
+      activeListingsScope,
+      listings,
+      listingsError,
+      listingsErrorScope,
+      listingsScope,
+      loadingListings,
+    ]
+  );
+
+  const selectedBusinessListings = visibleListingsState.listings;
 
   const updateAuthState = useCallback((next: BusinessDashboardAuthState) => {
     authStateRef.current = next;
@@ -1162,16 +1542,23 @@ export default function BusinessOwnerDashboard({
     listingsAbortRef.current?.abort();
     listingsAbortRef.current = null;
     listingsReqSeqRef.current += 1;
+    activeListingsScopeRef.current = null;
     setBusinesses([]);
     setLegacyClaims([]);
     setReviews([]);
     setListings([]);
+    setListingsScope(null);
+    setListingsError(null);
+    setListingsErrorScope(null);
     setSelectedBusinessId(null);
     setReplyDrafts({});
     setLoadingListings(false);
     setBusinessDialogMode(null);
+    setBusinessDialogTargetId(null);
     setListingDialogMode(null);
+    setListingDialogBusinessId(null);
     setLinkDialogOpen(false);
+    setLinkDialogBusinessId(null);
     setBizDialogError(null);
     setListingDialogError(null);
     setLinkDialogError(null);
@@ -1234,7 +1621,10 @@ export default function BusinessOwnerDashboard({
   );
 
   const fetchWorkspace = useCallback(
-    async (preferBusinessId?: string | null) => {
+    async (
+      preferBusinessId?: string | null,
+      preservedSuccessMessage?: string | null
+    ) => {
       workspaceAbortRef.current?.abort();
       const controller = new AbortController();
       workspaceAbortRef.current = controller;
@@ -1300,7 +1690,15 @@ export default function BusinessOwnerDashboard({
 
         if (transition.nextAuthState === 'authenticated') {
           if (transition.preserveWorkspaceData) {
-            setNotice(transition.notice);
+            setNotice((prev) =>
+              resolveRefreshFailureNotice({
+                prevNotice: prev,
+                errorMessage: transition.notice.message,
+                retryAction: transition.notice.retryAction ?? 'workspace',
+                locale: uiLocale,
+                preservedSuccessMessage,
+              })
+            );
             return;
           }
 
@@ -1310,41 +1708,41 @@ export default function BusinessOwnerDashboard({
           setReviewsDegraded(transition.reviewsDegraded);
           setLoadErrorMessage(null);
           setNotice((prev) =>
-            prev?.kind === 'error' && prev.retryAction !== 'listings'
-              ? null
+            prev &&
+            (prev.kind === 'error' || prev.kind === 'warning') &&
+            prev.retryAction !== 'listings'
+              ? prev.preservedSuccessMessage
+                ? { kind: 'success', message: prev.preservedSuccessMessage }
+                : null
               : prev
           );
           updateAuthState('authenticated');
 
-          setSelectedBusinessId((current) => {
-            if (
-              preferBusinessId &&
-              transition.businesses.some((b) => b.id === preferBusinessId)
-            ) {
-              return preferBusinessId;
-            }
-            if (
-              current &&
-              transition.businesses.some((b) => b.id === current)
-            ) {
-              return current;
-            }
-            return transition.businesses[0]?.id ?? null;
-          });
+          setSelectedBusinessId((current) =>
+            resolveNextSelectedBusinessId({
+              businesses: transition.businesses,
+              currentId: current,
+              preferBusinessId,
+            })
+          );
           return;
         }
 
         if (transition.nextAuthState === 'load_error') {
           setReviewsDegraded(false);
           setLoadErrorMessage(transition.loadErrorMessage);
-          setNotice((prev) => (prev?.kind === 'error' ? null : prev));
+          setNotice((prev) =>
+            prev?.kind === 'error' || prev?.kind === 'warning' ? null : prev
+          );
           updateAuthState('load_error');
           return;
         }
 
         setReviewsDegraded(false);
         setLoadErrorMessage(null);
-        setNotice((prev) => (prev?.kind === 'error' ? null : prev));
+        setNotice((prev) =>
+          prev?.kind === 'error' || prev?.kind === 'warning' ? null : prev
+        );
         updateAuthState(transition.nextAuthState);
       } catch {
         if (workspaceReqSeqRef.current !== seq || controller.signal.aborted) {
@@ -1361,13 +1759,23 @@ export default function BusinessOwnerDashboard({
           transition.nextAuthState === 'authenticated' &&
           transition.preserveWorkspaceData
         ) {
-          setNotice(transition.notice);
+          setNotice((prev) =>
+            resolveRefreshFailureNotice({
+              prevNotice: prev,
+              errorMessage: transition.notice.message,
+              retryAction: transition.notice.retryAction ?? 'workspace',
+              locale: uiLocale,
+              preservedSuccessMessage,
+            })
+          );
           return;
         }
         if (transition.nextAuthState === 'load_error') {
           setReviewsDegraded(false);
           setLoadErrorMessage(transition.loadErrorMessage);
-          setNotice((prev) => (prev?.kind === 'error' ? null : prev));
+          setNotice((prev) =>
+            prev?.kind === 'error' || prev?.kind === 'warning' ? null : prev
+          );
           updateAuthState('load_error');
         }
       } finally {
@@ -1381,17 +1789,24 @@ export default function BusinessOwnerDashboard({
       copy.schemaUnavailableDescription,
       handleSessionExpired,
       mapApiError,
+      uiLocale,
       updateAuthState,
     ]
   );
 
   const fetchListingsForBusiness = useCallback(
-    async (businessId: string, statusFilter: ListingStatusFilter) => {
+    async (
+      businessId: string,
+      statusFilter: ListingStatusFilter,
+      preservedSuccessMessage?: string | null
+    ) => {
       listingsAbortRef.current?.abort();
       const controller = new AbortController();
       listingsAbortRef.current = controller;
       const seq = (listingsReqSeqRef.current += 1);
       setLoadingListings(true);
+      setListingsError(null);
+      setListingsErrorScope(null);
 
       try {
         const outcome = await executeBusinessListingsFetch({
@@ -1409,21 +1824,35 @@ export default function BusinessOwnerDashboard({
           return;
         }
         if (outcome.kind === 'error') {
-          setNotice({
-            kind: 'error',
-            message:
-              outcome.status === 0
-                ? copy.genericError
-                : mapApiError(outcome.status, outcome.payload),
-            retryAction: 'listings',
-          });
+          const errorMessage =
+            outcome.status === 0
+              ? copy.genericError
+              : mapApiError(outcome.status, outcome.payload);
+          setListingsError(errorMessage);
+          setListingsErrorScope({ businessId, statusFilter });
+          setNotice((prev) =>
+            resolveRefreshFailureNotice({
+              prevNotice: prev,
+              errorMessage,
+              retryAction: 'listings',
+              locale: uiLocale,
+              preservedSuccessMessage,
+            })
+          );
           return;
         }
 
         setListings(outcome.listings);
+        setListingsScope({ businessId, statusFilter });
+        setListingsError(null);
+        setListingsErrorScope(null);
         setNotice((prev) =>
-          prev?.kind === 'error' && prev.retryAction === 'listings'
-            ? null
+          prev &&
+          (prev.kind === 'error' || prev.kind === 'warning') &&
+          prev.retryAction === 'listings'
+            ? prev.preservedSuccessMessage
+              ? { kind: 'success', message: prev.preservedSuccessMessage }
+              : null
             : prev
         );
       } finally {
@@ -1435,8 +1864,23 @@ export default function BusinessOwnerDashboard({
         }
       }
     },
-    [copy.genericError, handleSessionExpired, mapApiError]
+    [copy.genericError, handleSessionExpired, mapApiError, uiLocale]
   );
+
+  const refetchActiveListings = useCallback(
+    async (preservedSuccessMessage?: string | null) => {
+      await executePostMutationListingsRefresh({
+        getActiveScope: () => activeListingsScopeRef.current,
+        fetchListings: fetchListingsForBusiness,
+        preservedSuccessMessage,
+      });
+    },
+    [fetchListingsForBusiness]
+  );
+
+  useEffect(() => {
+    activeListingsScopeRef.current = activeListingsScope;
+  }, [activeListingsScope]);
 
   useEffect(() => {
     void fetchWorkspace();
@@ -1450,6 +1894,8 @@ export default function BusinessOwnerDashboard({
       listingsAbortRef.current?.abort();
       listingsAbortRef.current = null;
       listingsReqSeqRef.current += 1;
+      setListingsError(null);
+      setListingsErrorScope(null);
       setLoadingListings(false);
       return;
     }
@@ -1458,6 +1904,9 @@ export default function BusinessOwnerDashboard({
       listingsAbortRef.current = null;
       listingsReqSeqRef.current += 1;
       setListings([]);
+      setListingsScope(null);
+      setListingsError(null);
+      setListingsErrorScope(null);
       setLoadingListings(false);
       return;
     }
@@ -1473,6 +1922,7 @@ export default function BusinessOwnerDashboard({
   ]);
 
   const openCreateBusinessDialog = () => {
+    setBusinessDialogTargetId(null);
     setBizName('');
     setBizLegalName('');
     setBizWebsiteUrl('');
@@ -1488,6 +1938,7 @@ export default function BusinessOwnerDashboard({
 
   const openEditBusinessDialog = () => {
     if (!selectedBusiness) return;
+    setBusinessDialogTargetId(selectedBusiness.id);
     setBizName(selectedBusiness.name);
     setBizLegalName(selectedBusiness.legal_name ?? '');
     setBizWebsiteUrl(
@@ -1551,9 +2002,10 @@ export default function BusinessOwnerDashboard({
         description: bizDescription.trim() || null,
       };
 
-      const isEdit = businessDialogMode === 'edit' && selectedBusiness !== null;
+      const isEdit =
+        businessDialogMode === 'edit' && businessDialogTargetId !== null;
       if (isEdit) {
-        payload.business_id = selectedBusiness.id;
+        payload.business_id = businessDialogTargetId;
       }
 
       const res = await fetch('/api/v1/rate/business', {
@@ -1582,16 +2034,19 @@ export default function BusinessOwnerDashboard({
         return;
       }
 
-      const nextId =
-        outcome.payload.data?.business?.id ?? selectedBusiness?.id ?? null;
+      const createdBusinessId = isEdit
+        ? null
+        : (outcome.payload.data?.business?.id ?? null);
+      const successMessage = isEdit
+        ? copy.businessUpdatedSuccess
+        : copy.businessCreatedSuccess;
       setBusinessDialogMode(null);
+      setBusinessDialogTargetId(null);
       setNotice({
         kind: 'success',
-        message: isEdit
-          ? copy.businessUpdatedSuccess
-          : copy.businessCreatedSuccess,
+        message: successMessage,
       });
-      await fetchWorkspace(nextId);
+      await fetchWorkspace(createdBusinessId, successMessage);
     } catch {
       setBizDialogError(copy.genericError);
     } finally {
@@ -1601,6 +2056,7 @@ export default function BusinessOwnerDashboard({
 
   const openCreateListingDialog = () => {
     if (!selectedBusiness) return;
+    setListingDialogBusinessId(selectedBusiness.id);
     setEditingListingId(null);
     setListingKind(
       selectedBusiness.primary_type === 'place_operator'
@@ -1624,6 +2080,7 @@ export default function BusinessOwnerDashboard({
   };
 
   const openEditListingDialog = (listing: OwnerBusinessListing) => {
+    setListingDialogBusinessId(listing.business_id);
     setEditingListingId(listing.id);
     setListingKind(listing.listing_kind);
     setListingRole(listing.relationship_role);
@@ -1641,7 +2098,9 @@ export default function BusinessOwnerDashboard({
   };
 
   const submitListingModal = async (submitForReview: boolean) => {
-    if (!selectedBusiness || listingSubmitting || !listingDialogMode) return;
+    if (listingSubmitting || !listingDialogMode) return;
+    if (listingDialogMode === 'create' && !listingDialogBusinessId) return;
+    if (listingDialogMode === 'edit' && !editingListingId) return;
     setListingSubmitting(true);
     setListingDialogError(null);
 
@@ -1660,7 +2119,7 @@ export default function BusinessOwnerDashboard({
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            business_id: selectedBusiness.id,
+            business_id: listingDialogBusinessId,
             listing_kind: listingKind,
             relationship_role: listingRole,
             title: listingTitle.trim(),
@@ -1688,15 +2147,15 @@ export default function BusinessOwnerDashboard({
         }
 
         setListingDialogMode(null);
+        setListingDialogBusinessId(null);
         setNotice({ kind: 'success', message: copy.listingCreatedSuccess });
         await Promise.all([
-          fetchWorkspace(selectedBusiness.id),
-          fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter),
+          fetchWorkspace(null, copy.listingCreatedSuccess),
+          refetchActiveListings(copy.listingCreatedSuccess),
         ]);
         return;
       }
 
-      if (!editingListingId) return;
       const res = await fetch('/api/v1/rate/business/listings', {
         method: 'PATCH',
         cache: 'no-store',
@@ -1733,8 +2192,9 @@ export default function BusinessOwnerDashboard({
       }
 
       setListingDialogMode(null);
+      setListingDialogBusinessId(null);
       setNotice({ kind: 'success', message: copy.listingUpdatedSuccess });
-      await fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter);
+      await refetchActiveListings(copy.listingUpdatedSuccess);
     } catch {
       setListingDialogError(copy.genericError);
     } finally {
@@ -1744,6 +2204,7 @@ export default function BusinessOwnerDashboard({
 
   const openLinkItemDialog = (prefillItemId?: string) => {
     if (!selectedBusiness) return;
+    setLinkDialogBusinessId(selectedBusiness.id);
     setLinkItemInput(prefillItemId ?? '');
     setLinkRole(
       defaultRelationshipRoleForBusinessType(selectedBusiness.primary_type)
@@ -1757,14 +2218,14 @@ export default function BusinessOwnerDashboard({
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
-    if (!selectedBusiness || linkSubmitting) return;
+    if (!linkDialogBusinessId || linkSubmitting) return;
     setLinkSubmitting(true);
     setLinkDialogError(null);
 
     try {
       const cleaned = linkItemInput.trim();
       const body: Record<string, unknown> = {
-        business_id: selectedBusiness.id,
+        business_id: linkDialogBusinessId,
         relationship_role: linkRole,
         submit_for_review: true,
       };
@@ -1798,10 +2259,11 @@ export default function BusinessOwnerDashboard({
       }
 
       setLinkDialogOpen(false);
+      setLinkDialogBusinessId(null);
       setNotice({ kind: 'success', message: copy.listingCreatedSuccess });
       await Promise.all([
-        fetchWorkspace(selectedBusiness.id),
-        fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter),
+        fetchWorkspace(null, copy.listingCreatedSuccess),
+        refetchActiveListings(copy.listingCreatedSuccess),
       ]);
     } catch {
       setLinkDialogError(copy.genericError);
@@ -1845,16 +2307,17 @@ export default function BusinessOwnerDashboard({
         return;
       }
 
+      const successMessage =
+        action === 'submit'
+          ? copy.listingSubmittedSuccess
+          : copy.listingArchivedSuccess;
       setNotice({
         kind: 'success',
-        message:
-          action === 'submit'
-            ? copy.listingSubmittedSuccess
-            : copy.listingArchivedSuccess,
+        message: successMessage,
       });
       await Promise.all([
-        fetchWorkspace(selectedBusiness.id),
-        fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter),
+        fetchWorkspace(null, successMessage),
+        refetchActiveListings(successMessage),
       ]);
     } catch {
       setNotice({ kind: 'error', message: copy.genericError });
@@ -1905,7 +2368,7 @@ export default function BusinessOwnerDashboard({
       }
 
       setNotice({ kind: 'success', message: copy.replySavedSuccess });
-      await fetchWorkspace(selectedBusiness.id);
+      await fetchWorkspace(null, copy.replySavedSuccess);
     } catch {
       setNotice({ kind: 'error', message: copy.genericError });
     } finally {
@@ -1968,7 +2431,10 @@ export default function BusinessOwnerDashboard({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+              onClick={() => {
+                setNotice(null);
+                void fetchWorkspace(null);
+              }}
               data-testid="business-refresh-btn"
             >
               <BusinessIcon name="arrowClockwise" aria-hidden="true" />
@@ -1989,40 +2455,17 @@ export default function BusinessOwnerDashboard({
       </header>
 
       {notice && (
-        <div
-          role={notice.kind === 'error' ? 'alert' : 'status'}
-          data-testid="business-status-notice"
-          className={
-            notice.kind === 'error'
-              ? 'mb-[16px] flex flex-wrap items-center justify-between gap-[10px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[14px] py-[10px] text-[13px] font-medium text-status-bad-fg'
-              : notice.kind === 'success'
-                ? 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[14px] py-[10px] text-[13px] font-medium text-status-good-fg'
-                : 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-info-fg/35 bg-status-info-bg px-[14px] py-[10px] text-[13px] font-medium text-status-info-fg'
-          }
-        >
-          <span>{notice.message}</span>
-          {notice.kind === 'error' && notice.retryAction && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                if (notice.retryAction === 'listings' && selectedBusiness) {
-                  void fetchListingsForBusiness(
-                    selectedBusiness.id,
-                    listingStatusFilter
-                  );
-                } else {
-                  void fetchWorkspace(selectedBusiness?.id ?? null);
-                }
-              }}
-              data-testid="business-notice-retry-btn"
-            >
-              <BusinessIcon name="arrowClockwise" aria-hidden="true" />
-              <span>{copy.retryButton}</span>
-            </Button>
-          )}
-        </div>
+        <BusinessStatusNoticeBanner
+          locale={uiLocale}
+          notice={notice}
+          onRetry={() => {
+            if (notice.retryAction === 'listings') {
+              void refetchActiveListings(notice.preservedSuccessMessage);
+            } else {
+              void fetchWorkspace(null, notice.preservedSuccessMessage);
+            }
+          }}
+        />
       )}
 
       {authState === 'loading' && (
@@ -2037,7 +2480,7 @@ export default function BusinessOwnerDashboard({
         <BusinessWorkspaceRecoveryCard
           locale={uiLocale}
           kind="schema_unavailable"
-          onRetry={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+          onRetry={() => void fetchWorkspace(null)}
         />
       )}
 
@@ -2046,7 +2489,7 @@ export default function BusinessOwnerDashboard({
           locale={uiLocale}
           kind="load_error"
           detailMessage={loadErrorMessage}
-          onRetry={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+          onRetry={() => void fetchWorkspace(null)}
         />
       )}
 
@@ -2069,7 +2512,7 @@ export default function BusinessOwnerDashboard({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+              onClick={() => void fetchWorkspace(null)}
               data-testid="business-listings-truncated-retry-btn"
             >
               <BusinessIcon name="arrowClockwise" aria-hidden="true" />
@@ -2098,7 +2541,7 @@ export default function BusinessOwnerDashboard({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+              onClick={() => void fetchWorkspace(null)}
               data-testid="business-memberships-truncated-retry-btn"
             >
               <BusinessIcon name="arrowClockwise" aria-hidden="true" />
@@ -2205,7 +2648,16 @@ export default function BusinessOwnerDashboard({
                     size="sm"
                     variant={active ? 'primary' : 'outline'}
                     aria-pressed={active}
-                    onClick={() => setSelectedBusinessId(biz.id)}
+                    onClick={() => {
+                      if (biz.id !== selectedBusiness.id) {
+                        activeListingsScopeRef.current = {
+                          businessId: biz.id,
+                          statusFilter: listingStatusFilter,
+                        };
+                        setNotice(null);
+                        setSelectedBusinessId(biz.id);
+                      }
+                    }}
                   >
                     <BusinessIcon name="globe" aria-hidden="true" />
                     <span>{biz.primary_domain ?? biz.name}</span>
@@ -2415,7 +2867,16 @@ export default function BusinessOwnerDashboard({
                       listingStatusFilter === statusKey ? 'primary' : 'outline'
                     }
                     aria-pressed={listingStatusFilter === statusKey}
-                    onClick={() => setListingStatusFilter(statusKey)}
+                    onClick={() => {
+                      if (statusKey !== listingStatusFilter) {
+                        activeListingsScopeRef.current = {
+                          businessId: selectedBusiness.id,
+                          statusFilter: statusKey,
+                        };
+                        setNotice(null);
+                        setListingStatusFilter(statusKey);
+                      }
+                    }}
                   >
                     {statusKey === 'all'
                       ? copy.allStatusesLabel
@@ -2454,13 +2915,24 @@ export default function BusinessOwnerDashboard({
               )}
             </div>
 
-            {loadingListings ? (
+            {visibleListingsState.kind === 'loading' ? (
               <Card>
                 <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
                   {copy.loadingListings}
                 </CardContent>
               </Card>
-            ) : selectedBusinessListings.length === 0 ? (
+            ) : visibleListingsState.kind === 'error' ? (
+              <BusinessListingsErrorCard
+                locale={uiLocale}
+                detailMessage={visibleListingsState.errorMessage}
+                onRetry={() =>
+                  void fetchListingsForBusiness(
+                    selectedBusiness.id,
+                    listingStatusFilter
+                  )
+                }
+              />
+            ) : visibleListingsState.kind === 'empty' ? (
               <Card>
                 <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
                   {copy.emptyListings}
