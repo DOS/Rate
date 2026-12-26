@@ -7714,7 +7714,7 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': rateLimitedResponse(
-              'Business mutation rate limit exceeded.',
+              'Business mutation rate limit exceeded (15 requests per 10 minutes per user across POST and PATCH).',
               60,
               60
             ),
@@ -7796,7 +7796,7 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': rateLimitedResponse(
-              'Business mutation rate limit exceeded.',
+              'Business mutation rate limit exceeded (15 requests per 10 minutes per user across POST and PATCH).',
               60,
               60
             ),

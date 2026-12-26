@@ -1408,6 +1408,56 @@ export async function runBatchModeration<TItem>(options: {
   };
 }
 
+export function isModerationNotConfiguredResponse(
+  status: number,
+  code: unknown
+): boolean {
+  return status === 503 && code === 'MODERATION_NOT_CONFIGURED';
+}
+
+export type AdminBusinessesQueueFetchOutcome<T> =
+  | { readonly kind: 'ok'; readonly items: readonly T[] }
+  | { readonly kind: 'auth_locked'; readonly error: string }
+  | { readonly kind: 'queue_error'; readonly error: string };
+
+export async function parseAdminBusinessesQueueResponse<T>(
+  res: Pick<Response, 'ok' | 'status' | 'json'>,
+  dataKey: 'businesses' | 'listings',
+  messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly genericError: string;
+  }
+): Promise<AdminBusinessesQueueFetchOutcome<T>> {
+  if (res.status === 401) {
+    return { kind: 'auth_locked', error: messages.unauthorizedError };
+  }
+
+  const json = (await res.json().catch(() => null)) as
+    | ({
+        readonly ok?: boolean;
+        readonly data?: Record<string, unknown>;
+      } & ApiErrorPayload)
+    | null;
+
+  if (isModerationNotConfiguredResponse(res.status, json?.code)) {
+    return { kind: 'auth_locked', error: messages.notConfiguredError };
+  }
+
+  if (!res.ok || !json?.ok) {
+    return {
+      kind: 'queue_error',
+      error: json?.error || messages.genericError,
+    };
+  }
+
+  const rawList = json.data?.[dataKey];
+  return {
+    kind: 'ok',
+    items: Array.isArray(rawList) ? (rawList as T[]) : [],
+  };
+}
+
 export interface PlaceModerationConsoleProps {
   readonly locale: string;
 }
@@ -1785,21 +1835,16 @@ export default function PlaceModerationConsole({
           return false;
         }
 
-        if (res.status === 401) {
-          lockWithError(copy.unauthorizedError);
-          return false;
-        }
-        if (res.status === 503) {
-          lockWithError(copy.notConfiguredError);
-          return false;
-        }
-
-        const json = (await res.json().catch(() => null)) as
-          | ({
-              readonly ok?: boolean;
-              readonly data?: { businesses?: unknown };
-            } & ApiErrorPayload)
-          | null;
+        const outcome =
+          await parseAdminBusinessesQueueResponse<AdminBusinessRow>(
+            res,
+            'businesses',
+            {
+              unauthorizedError: copy.unauthorizedError,
+              notConfiguredError: copy.notConfiguredError,
+              genericError: copy.genericError,
+            }
+          );
 
         if (
           sessionGenerationRef.current !== startGen ||
@@ -1808,18 +1853,21 @@ export default function PlaceModerationConsole({
           return false;
         }
 
-        if (!res.ok || !json?.ok) {
+        if (outcome.kind === 'auth_locked') {
+          lockWithError(outcome.error);
+          return false;
+        }
+
+        if (outcome.kind === 'queue_error') {
           setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
           setStatusNotice({
             kind: 'error',
-            message: json?.error || copy.genericError,
+            message: outcome.error,
           });
           return false;
         }
 
-        const list = Array.isArray(json.data?.businesses)
-          ? (json.data.businesses as AdminBusinessRow[])
-          : [];
+        const list = outcome.items;
         setAdminBusinesses(list);
         setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: false }));
         setSelectedIdsByScope((prev) => ({
@@ -1885,21 +1933,16 @@ export default function PlaceModerationConsole({
           return false;
         }
 
-        if (res.status === 401) {
-          lockWithError(copy.unauthorizedError);
-          return false;
-        }
-        if (res.status === 503) {
-          lockWithError(copy.notConfiguredError);
-          return false;
-        }
-
-        const json = (await res.json().catch(() => null)) as
-          | ({
-              readonly ok?: boolean;
-              readonly data?: { listings?: unknown };
-            } & ApiErrorPayload)
-          | null;
+        const outcome =
+          await parseAdminBusinessesQueueResponse<AdminBusinessListingRow>(
+            res,
+            'listings',
+            {
+              unauthorizedError: copy.unauthorizedError,
+              notConfiguredError: copy.notConfiguredError,
+              genericError: copy.genericError,
+            }
+          );
 
         if (
           sessionGenerationRef.current !== startGen ||
@@ -1908,18 +1951,21 @@ export default function PlaceModerationConsole({
           return false;
         }
 
-        if (!res.ok || !json?.ok) {
+        if (outcome.kind === 'auth_locked') {
+          lockWithError(outcome.error);
+          return false;
+        }
+
+        if (outcome.kind === 'queue_error') {
           setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
           setStatusNotice({
             kind: 'error',
-            message: json?.error || copy.genericError,
+            message: outcome.error,
           });
           return false;
         }
 
-        const list = Array.isArray(json.data?.listings)
-          ? (json.data.listings as AdminBusinessListingRow[])
-          : [];
+        const list = outcome.items;
         setAdminBusinessListings(list);
         setQueueLoadErrorByScope((prev) => ({ ...prev, listings: false }));
         setSelectedIdsByScope((prev) => ({
@@ -2111,7 +2157,9 @@ export default function PlaceModerationConsole({
         error: copy.unauthorizedError,
       };
     }
-    if (res.status === 503) {
+
+    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
+    if (isModerationNotConfiguredResponse(res.status, json?.code)) {
       return {
         ok: false,
         authLocked: true,
@@ -2120,8 +2168,6 @@ export default function PlaceModerationConsole({
         error: copy.notConfiguredError,
       };
     }
-
-    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
     if (!res.ok || !json?.ok) {
       const message =
         res.status === 409 && json?.code === 'DOMAIN_ALREADY_VERIFIED'
@@ -2176,7 +2222,9 @@ export default function PlaceModerationConsole({
         error: copy.unauthorizedError,
       };
     }
-    if (res.status === 503) {
+
+    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
+    if (isModerationNotConfiguredResponse(res.status, json?.code)) {
       return {
         ok: false,
         authLocked: true,
@@ -2185,8 +2233,6 @@ export default function PlaceModerationConsole({
         error: copy.notConfiguredError,
       };
     }
-
-    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
     if (!res.ok || !json?.ok) {
       const message =
         res.status === 409 && json?.code === 'EXCLUSIVE_ROLE_CONFLICT'

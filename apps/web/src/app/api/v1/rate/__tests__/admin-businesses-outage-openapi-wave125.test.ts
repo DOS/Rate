@@ -11,8 +11,14 @@
  *   403 ORIGIN_NOT_ALLOWED, 413 PAYLOAD_TOO_LARGE, 429 RATE_LIMIT_EXCEEDED, and 503.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  isModerationNotConfiguredResponse,
+  parseAdminBusinessesQueueResponse,
+} from '@/components/admin/PlaceModerationConsole';
 import {
   resetBusinessesRateLimitersForTests,
   resetBusinessesTestOverrides,
@@ -878,6 +884,172 @@ describe('Wave 125 admin businesses 503 outage propagation & OpenAPI sync (DOS/R
         assert.match(adminGet503.description, /0\/204\/429\/502\/503\/504/);
         assert.equal(EM_EN_DASH_RE.test(adminGet503.description), false);
       }
+    });
+  });
+
+  describe('4. PlaceModerationConsole 503 handling keeps session unlocked on transient outages', () => {
+    const messages = {
+      unauthorizedError: 'Unauthorized moderation token.',
+      notConfiguredError: 'Moderation secret is not configured.',
+      genericError: 'Could not load queue.',
+    };
+
+    it('classifies live 503 ADMIN_BUSINESSES_QUERY_FAILED and ADMIN_LISTINGS_QUERY_FAILED as queue_error instead of auth_locked', async () => {
+      setBusinessesTestOverrides({
+        adminClient: makeMockClient(() => ({
+          data: null,
+          error: { message: 'Service Unavailable' },
+          status: 503,
+        })),
+      });
+
+      const bizRes = await adminBusinessesRoute.GET(
+        adminGetRequest('entity=businesses')
+      );
+      const bizOutcome = await parseAdminBusinessesQueueResponse(
+        bizRes,
+        'businesses',
+        messages
+      );
+      assert.equal(bizOutcome.kind, 'queue_error');
+      assert.equal(bizOutcome.error, 'Failed to list businesses.');
+
+      const listRes = await adminBusinessesRoute.GET(
+        adminGetRequest('entity=listings')
+      );
+      const listOutcome = await parseAdminBusinessesQueueResponse(
+        listRes,
+        'listings',
+        messages
+      );
+      assert.equal(listOutcome.kind, 'queue_error');
+      assert.equal(listOutcome.error, 'Failed to list business listings.');
+
+      // Non-JSON proxy 503 also falls back to queue_error without locking the session
+      const proxy503 = new Response('<html>503 Service Unavailable</html>', {
+        status: 503,
+        headers: { 'Content-Type': 'text/html' },
+      });
+      const proxyOutcome = await parseAdminBusinessesQueueResponse(
+        proxy503,
+        'businesses',
+        messages
+      );
+      assert.equal(proxyOutcome.kind, 'queue_error');
+      assert.equal(proxyOutcome.error, messages.genericError);
+
+      // Genuine 200 schema_unavailable empty list parses as ok
+      setBusinessesTestOverrides({
+        adminClient: makeMockClient(() => ({
+          data: null,
+          error: { code: '42P01', message: 'relation does not exist' },
+          status: 404,
+        })),
+      });
+      const schemaMissingRes = await adminBusinessesRoute.GET(
+        adminGetRequest('entity=businesses')
+      );
+      const schemaMissingOutcome = await parseAdminBusinessesQueueResponse(
+        schemaMissingRes,
+        'businesses',
+        messages
+      );
+      assert.deepEqual(schemaMissingOutcome, { kind: 'ok', items: [] });
+    });
+
+    it('still locks the console on 503 MODERATION_NOT_CONFIGURED and 401 UNAUTHORIZED', async () => {
+      const prevRevalidate = process.env.RATE_REVALIDATE_SECRET;
+      delete process.env.RATE_MODERATION_ADMIN_SECRET;
+      delete process.env.RATE_REVALIDATE_SECRET;
+      try {
+        const unconfiguredRes = await adminBusinessesRoute.GET(
+          adminGetRequest('entity=businesses')
+        );
+        const unconfiguredOutcome = await parseAdminBusinessesQueueResponse(
+          unconfiguredRes,
+          'businesses',
+          messages
+        );
+        assert.deepEqual(unconfiguredOutcome, {
+          kind: 'auth_locked',
+          error: messages.notConfiguredError,
+        });
+      } finally {
+        if (prevRevalidate !== undefined) {
+          process.env.RATE_REVALIDATE_SECRET = prevRevalidate;
+        }
+      }
+
+      process.env.RATE_MODERATION_ADMIN_SECRET = ADMIN_SECRET;
+      const badTokenRes = await adminBusinessesRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/admin/businesses?entity=businesses',
+          {
+            method: 'GET',
+            headers: { Authorization: 'Bearer wrong-token' },
+          }
+        )
+      );
+      const badTokenOutcome = await parseAdminBusinessesQueueResponse(
+        badTokenRes,
+        'businesses',
+        messages
+      );
+      assert.deepEqual(badTokenOutcome, {
+        kind: 'auth_locked',
+        error: messages.unauthorizedError,
+      });
+
+      assert.equal(
+        isModerationNotConfiguredResponse(503, 'MODERATION_NOT_CONFIGURED'),
+        true
+      );
+      assert.equal(
+        isModerationNotConfiguredResponse(503, 'ADMIN_BUSINESSES_QUERY_FAILED'),
+        false
+      );
+      assert.equal(
+        isModerationNotConfiguredResponse(503, 'ADMIN_LISTINGS_QUERY_FAILED'),
+        false
+      );
+      assert.equal(
+        isModerationNotConfiguredResponse(503, 'schema_unavailable'),
+        false
+      );
+      assert.equal(isModerationNotConfiguredResponse(503, undefined), false);
+      assert.equal(
+        isModerationNotConfiguredResponse(200, 'MODERATION_NOT_CONFIGURED'),
+        false
+      );
+
+      // Verify PlaceModerationConsole delegates both GET fetchers and both PATCH handlers
+      // through the MODERATION_NOT_CONFIGURED-aware guards.
+      const consolePath = fileURLToPath(
+        new URL(
+          '../../../../../components/admin/PlaceModerationConsole.tsx',
+          import.meta.url
+        )
+      );
+      const consoleSrc = readFileSync(consolePath, 'utf8');
+      assert.ok(
+        consoleSrc.includes(
+          'parseAdminBusinessesQueueResponse<AdminBusinessRow>'
+        ),
+        'fetchBusinessesQueue must use parseAdminBusinessesQueueResponse'
+      );
+      assert.ok(
+        consoleSrc.includes(
+          'parseAdminBusinessesQueueResponse<AdminBusinessListingRow>'
+        ),
+        'fetchBusinessListingsQueue must use parseAdminBusinessesQueueResponse'
+      );
+      const patchGuardMatches = consoleSrc.match(
+        /isModerationNotConfiguredResponse\(res\.status,\s*json\?\.code\)/g
+      );
+      assert.ok(
+        patchGuardMatches && patchGuardMatches.length >= 3,
+        'PlaceModerationConsole must guard 503 auth locking on MODERATION_NOT_CONFIGURED across GET and PATCH'
+      );
     });
   });
 });
