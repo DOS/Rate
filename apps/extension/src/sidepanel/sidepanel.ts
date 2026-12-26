@@ -19,6 +19,7 @@ import {
   sanitizeVerdictClassSuffix,
 } from '../security-guards.js';
 import {
+  createBoundedTimeoutSignal,
   readBoundedJsonResponse,
   releaseResponseBody,
 } from '../bounded-json.js';
@@ -205,22 +206,6 @@ function safeTimestampMs(): number | null {
   } catch {
     return null;
   }
-}
-
-function safeAbortTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
-  const safeTimeout = safePositiveSafeInt(timeoutMs);
-  if (safeTimeout === null) return undefined;
-  try {
-    if (
-      typeof AbortSignal !== 'undefined' &&
-      typeof AbortSignal.timeout === 'function'
-    ) {
-      return AbortSignal.timeout(safeTimeout);
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
 }
 
 function safeString(
@@ -442,12 +427,12 @@ async function fetchAndRenderDealRadar(
   const generationAtStart = panelLoadGeneration;
   slot.innerHTML = '';
 
+  const { signal, cleanup } = createBoundedTimeoutSignal(8_000);
   try {
     const safeCategory = cleanUrlSegment(categorySlug, 120);
     const catParam = safeCategory
       ? `&category=${encodeSurrogateSafeUriComponent(safeCategory)}`
       : '';
-    const signal = safeAbortTimeoutSignal(8_000);
     const res = await fetch(
       `${safeSettings.apiBaseUrl}/api/v1/rate/deals?limit=4${catParam}`,
       signal ? { redirect: 'error', signal } : { redirect: 'error' }
@@ -662,6 +647,8 @@ async function fetchAndRenderDealRadar(
     `;
   } catch {
     // Non-blocking radar feed
+  } finally {
+    cleanup();
   }
 }
 
@@ -675,8 +662,8 @@ async function fetchAndRenderMerchantTrustDirectory(
   const generationAtStart = panelLoadGeneration;
   slot.innerHTML = '';
 
+  const { signal, cleanup } = createBoundedTimeoutSignal(8_000);
   try {
-    const signal = safeAbortTimeoutSignal(8_000);
     const res = await fetch(
       `${safeSettings.apiBaseUrl}/api/v1/rate/merchants?sort=trust_desc&limit=18`,
       signal ? { redirect: 'error', signal } : { redirect: 'error' }
@@ -700,6 +687,8 @@ async function fetchAndRenderMerchantTrustDirectory(
     bindMerchantLogoErrorFallback(slot);
   } catch {
     // Non-blocking merchant trust directory
+  } finally {
+    cleanup();
   }
 }
 

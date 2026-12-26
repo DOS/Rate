@@ -9,6 +9,7 @@
  */
 import type { ExtensionObservationV1 } from '@repo/shared-data/rules';
 import {
+  createBoundedTimeoutSignal,
   readBoundedJsonResponse,
   releaseResponseBody,
 } from '../bounded-json.js';
@@ -412,6 +413,7 @@ export class ObservationClient {
         continue;
       }
       attempted = true;
+      const { signal, cleanup } = createBoundedTimeoutSignal(TIMEOUT_MS);
       try {
         const res = await this.deps.fetch(
           `${record.apiBaseUrl}${submitterPath}`,
@@ -419,7 +421,7 @@ export class ObservationClient {
             method: 'DELETE',
             headers: this.headers(true),
             redirect: 'error',
-            signal: AbortSignal.timeout(TIMEOUT_MS),
+            ...(signal ? { signal } : {}),
             body: JSON.stringify({ submitterId: record.id }),
           }
         );
@@ -449,6 +451,8 @@ export class ObservationClient {
         }
       } catch {
         left.push(record);
+      } finally {
+        cleanup();
       }
     }
     if (!attempted) return;
@@ -472,41 +476,45 @@ export class ObservationClient {
   private async register(apiBaseUrl: string): Promise<string | null> {
     const submitterPath = sanitizeRequestPath(this.deps.submitterPath);
     if (!submitterPath) return null;
-    const signal = AbortSignal.timeout(TIMEOUT_MS);
-    const res = await this.deps.fetch(`${apiBaseUrl}${submitterPath}`, {
-      method: 'POST',
-      headers: this.headers(false),
-      redirect: 'error',
-      signal,
-    });
+    const { signal, cleanup } = createBoundedTimeoutSignal(TIMEOUT_MS);
     try {
-      if (!res.ok) {
-        if (res.status === 404) {
-          // NOT_ENABLED: the routes are off; ask again in an hour (or Retry-After).
-          const retryAfter = parseRetryAfterSeconds(
-            safeGetHeader(res, 'Retry-After'),
-            this.safeNow(),
-            OBSERVATION_RETRY_AFTER_OPTIONS
-          );
-          await this.hold(
-            apiBaseUrl,
-            retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
-          );
-        } else {
-          await this.holdFor(apiBaseUrl, res);
+      const res = await this.deps.fetch(`${apiBaseUrl}${submitterPath}`, {
+        method: 'POST',
+        headers: this.headers(false),
+        redirect: 'error',
+        ...(signal ? { signal } : {}),
+      });
+      try {
+        if (!res.ok) {
+          if (res.status === 404) {
+            // NOT_ENABLED: the routes are off; ask again in an hour (or Retry-After).
+            const retryAfter = parseRetryAfterSeconds(
+              safeGetHeader(res, 'Retry-After'),
+              this.safeNow(),
+              OBSERVATION_RETRY_AFTER_OPTIONS
+            );
+            await this.hold(
+              apiBaseUrl,
+              retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
+            );
+          } else {
+            await this.holdFor(apiBaseUrl, res);
+          }
+          return null;
         }
-        return null;
+        const body: unknown = await readBoundedJsonResponse(
+          res,
+          MAX_OBSERVATION_RESPONSE_BYTES,
+          signal ? { signal } : undefined
+        );
+        if (!isPlainRecord(body)) return null;
+        const id = ownProp(body, 'submitterId');
+        return typeof id === 'string' && ID_RE.test(id) ? id : null;
+      } finally {
+        releaseResponseBody(res);
       }
-      const body: unknown = await readBoundedJsonResponse(
-        res,
-        MAX_OBSERVATION_RESPONSE_BYTES,
-        { signal }
-      );
-      if (!isPlainRecord(body)) return null;
-      const id = ownProp(body, 'submitterId');
-      return typeof id === 'string' && ID_RE.test(id) ? id : null;
     } finally {
-      releaseResponseBody(res);
+      cleanup();
     }
   }
 
@@ -538,44 +546,48 @@ export class ObservationClient {
         }
         const observationPath = sanitizeRequestPath(this.deps.observationPath);
         if (!observationPath) return;
-        const signal = AbortSignal.timeout(TIMEOUT_MS);
-        const res = await this.deps.fetch(`${apiBaseUrl}${observationPath}`, {
-          method: 'POST',
-          headers: this.headers(true),
-          redirect: 'error',
-          signal,
-          body: JSON.stringify({ submitterId: id, observation }),
-        });
-        if (res.status === 404) {
-          try {
-            const code = await this.code(res, signal);
-            if (code === 'UNKNOWN_SUBMITTER') {
-              // Deleted or purged on the server: get a new id next time.
-              await this.deps.storage.remove(SUBMITTER_KEY);
-            } else if (code === 'NOT_ENABLED') {
-              const retryAfter = parseRetryAfterSeconds(
-                safeGetHeader(res, 'Retry-After'),
-                this.safeNow(),
-                OBSERVATION_RETRY_AFTER_OPTIONS
-              );
-              await this.hold(
-                apiBaseUrl,
-                retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
-              );
-            } else {
-              await this.holdFor(apiBaseUrl, res);
+        const { signal, cleanup } = createBoundedTimeoutSignal(TIMEOUT_MS);
+        try {
+          const res = await this.deps.fetch(`${apiBaseUrl}${observationPath}`, {
+            method: 'POST',
+            headers: this.headers(true),
+            redirect: 'error',
+            ...(signal ? { signal } : {}),
+            body: JSON.stringify({ submitterId: id, observation }),
+          });
+          if (res.status === 404) {
+            try {
+              const code = await this.code(res, signal);
+              if (code === 'UNKNOWN_SUBMITTER') {
+                // Deleted or purged on the server: get a new id next time.
+                await this.deps.storage.remove(SUBMITTER_KEY);
+              } else if (code === 'NOT_ENABLED') {
+                const retryAfter = parseRetryAfterSeconds(
+                  safeGetHeader(res, 'Retry-After'),
+                  this.safeNow(),
+                  OBSERVATION_RETRY_AFTER_OPTIONS
+                );
+                await this.hold(
+                  apiBaseUrl,
+                  retryAfter ?? OBSERVATION_OFF_HOLD_SECONDS
+                );
+              } else {
+                await this.holdFor(apiBaseUrl, res);
+              }
+            } finally {
+              releaseResponseBody(res);
             }
-          } finally {
+          } else if (!res.ok) {
+            try {
+              await this.holdFor(apiBaseUrl, res);
+            } finally {
+              releaseResponseBody(res);
+            }
+          } else {
             releaseResponseBody(res);
           }
-        } else if (!res.ok) {
-          try {
-            await this.holdFor(apiBaseUrl, res);
-          } finally {
-            releaseResponseBody(res);
-          }
-        } else {
-          releaseResponseBody(res);
+        } finally {
+          cleanup();
         }
       } catch {
         // Non-blocking: a lost observation is fine, a lost erasure is queued.
