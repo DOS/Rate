@@ -64,6 +64,7 @@ const MAX_CLI_ARG_LENGTH = 1024;
 const MAX_POINT_BODY_CHARS = 16_384;
 const MAX_TIMESTAMP_CHARS = 128;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -91,6 +92,22 @@ function safeIsArray(value: unknown): value is readonly unknown[] {
   }
 }
 
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnStrict(obj: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
@@ -98,6 +115,18 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   try {
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return !Object.prototype.hasOwnProperty.call(value, '__proto__');
   } catch {
     return false;
   }
@@ -271,30 +300,135 @@ function callResolvedMethod(
   return fn(...args);
 }
 
-async function awaitResolvedResult(value: unknown): Promise<unknown> {
-  try {
-    if (value instanceof Promise) {
-      return await value;
+type ThenResolution =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'fn';
+      readonly fn: (
+        onFulfilled: (v: unknown) => void,
+        onRejected: (err: unknown) => void
+      ) => unknown;
     }
+  | { readonly kind: 'malformed' };
+
+function wrapResolvedRaw(raw: unknown): { readonly raw: unknown } {
+  const box = Object.create(null) as { raw: unknown };
+  box.raw = raw;
+  return box;
+}
+
+function resolveThenHandler(value: unknown): ThenResolution {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return { kind: 'none' };
+  }
+  if (safeIsArray(value)) {
+    return { kind: 'none' };
+  }
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (!desc) {
+          return { kind: 'malformed' };
+        }
+        if ('get' in desc || 'set' in desc) {
+          if (typeof desc.get !== 'function') {
+            return { kind: 'malformed' };
+          }
+          const candidate = desc.get.call(value);
+          if (typeof candidate !== 'function') {
+            return { kind: 'malformed' };
+          }
+          return {
+            kind: 'fn',
+            fn: (candidate as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        if (typeof desc.value === 'function') {
+          return {
+            kind: 'fn',
+            fn: (desc.value as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        return { kind: 'none' };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { kind: 'none' };
   } catch {
-    return value;
+    return { kind: 'malformed' };
   }
-  const thenFn = resolveObjectMethod<
-    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
-  >(value, 'then');
-  if (!thenFn) {
-    return value;
+}
+
+function hasAccessorThenTrap(value: unknown): boolean {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return false;
   }
-  return await new Promise<unknown>((resolve, reject) => {
-    thenFn(resolve, reject);
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (desc && ('get' in desc || 'set' in desc)) {
+          return true;
+        }
+        return false;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+async function awaitResolvedResult(value: unknown): Promise<{ readonly raw: unknown }> {
+  if (safeInstanceOfPromise(value)) {
+    const resolved = await value;
+    return wrapResolvedRaw(hasAccessorThenTrap(resolved) ? MALFORMED_ENVELOPE : resolved);
+  }
+  if ((typeof value === 'object' || typeof value === 'function') && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return wrapResolvedRaw(MALFORMED_ENVELOPE);
+    }
+  }
+  const thenRes = resolveThenHandler(value);
+  if (thenRes.kind === 'malformed') {
+    return wrapResolvedRaw(MALFORMED_ENVELOPE);
+  }
+  if (thenRes.kind === 'none') {
+    return wrapResolvedRaw(value);
+  }
+  const resolved = await new Promise<unknown>((resolve, reject) => {
+    thenRes.fn(resolve, reject);
   });
+  return wrapResolvedRaw(hasAccessorThenTrap(resolved) ? MALFORMED_ENVELOPE : resolved);
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
-  if (!rawError) return null;
+  if (rawError === undefined || rawError === null) return null;
+  if (rawError === OWN_PROP_THREW) return 'unknown error';
   if (typeof rawError === 'string') {
     const cleaned = truncateUtf16Safe(rawError.replace(/\p{Cc}+/gu, ' ').trim(), 500);
     return cleaned || 'unknown error';
+  }
+  if (typeof rawError === 'boolean') {
+    return `unexpected error value (${String(rawError)})`;
+  }
+  if (typeof rawError === 'number') {
+    return `unexpected error value (${Object.is(rawError, -0) ? '-0' : String(rawError)})`;
+  }
+  if (typeof rawError === 'bigint') {
+    return `unexpected error value (${String(rawError)})`;
   }
   if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
@@ -306,34 +440,351 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   } catch {
     return 'unknown error';
   }
-  const msg = ownProp(rawError, 'message');
+  const msg = readOwnPropStrict(rawError, 'message');
+  if (msg === OWN_PROP_THREW) return 'unknown error';
   if (typeof msg === 'string') {
     const cleaned = truncateUtf16Safe(msg.replace(/\p{Cc}+/gu, ' ').trim(), 500);
-    return cleaned || 'unknown error';
+    if (cleaned) return cleaned;
+  }
+  const details = readOwnPropStrict(rawError, 'details');
+  if (details === OWN_PROP_THREW) return 'unknown error';
+  if (typeof details === 'string') {
+    const cleaned = truncateUtf16Safe(details.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    if (cleaned) return cleaned;
+  }
+  const code = readOwnPropStrict(rawError, 'code');
+  if (code === OWN_PROP_THREW) return 'unknown error';
+  if (typeof code === 'string') {
+    const cleaned = truncateUtf16Safe(code.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    if (cleaned) return cleaned;
   }
   return 'unknown error';
 }
 
-function readSupabaseResponse(raw: unknown): {
+type PostgrestStatusValidation =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePostgrestStatus(
+  envelope: Record<string, unknown>,
+  options: { readonly allowNoContent: boolean }
+): PostgrestStatusValidation {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) {
+    return { ok: true, status: undefined };
+  }
+  const rawStatus = readOwnPropStrict(envelope, 'status');
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
+    const described = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  const allowed = options.allowNoContent
+    ? rawStatus === 200 || rawStatus === 204
+    : rawStatus === 200 || rawStatus === 201;
+  if (!allowed) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${rawStatus}` };
+  }
+  return { ok: true, status: rawStatus };
+}
+
+function readSupabaseResponse(
+  raw: unknown,
+  options: { readonly allowNoContent: boolean }
+): {
   data: unknown;
+  hasData: boolean;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorMessage: null };
+  if (!isPlainEnvelope(raw)) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
   }
-  try {
-    if (raw instanceof Date || raw instanceof Map || raw instanceof Set) {
-      return { data: null, errorMessage: null };
-    }
-  } catch {
-    return { data: null, errorMessage: null };
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned an unreadable response envelope',
+    };
   }
-  const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
-  const data = ownProp(raw, 'data');
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST response error getter threw',
+    };
+  }
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    return { data: null, hasData: false, errorMessage };
+  }
+
+  const statusResult = validatePostgrestStatus(raw, options);
+  if (!statusResult.ok) {
+    return { data: null, hasData: false, errorMessage: statusResult.problem };
+  }
+
+  if (!hasData && (!hasError || rawError === undefined)) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+  if (hasData && rawData === undefined) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned an undefined write payload',
+    };
+  }
+  if (statusResult.status === 204 && hasData && rawData !== null) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned HTTP 204 with unexpected payload',
+    };
+  }
+
   return {
-    data: data === undefined ? null : data,
-    errorMessage,
+    data: hasData ? rawData : null,
+    hasData,
+    errorMessage: null,
   };
+}
+
+type InsertedIdRowsValidation =
+  | { readonly ok: true; readonly ids: readonly string[] }
+  | { readonly ok: false; readonly problem: string };
+
+function validateInsertedIdRows(
+  data: unknown,
+  hasData: boolean,
+  expectedCount: number
+): InsertedIdRowsValidation {
+  if (!hasData || !safeIsArray(data)) {
+    const desc = !hasData ? 'missing' : data === null ? 'null' : typeof data;
+    return { ok: false, problem: `PostgREST insert returned non-array data (${desc})` };
+  }
+  let len: unknown;
+  try {
+    len = data.length;
+  } catch {
+    return { ok: false, problem: 'PostgREST insert response data length getter threw' };
+  }
+  if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || Object.is(len, -0)) {
+    return { ok: false, problem: 'PostgREST insert returned array with invalid length' };
+  }
+  if (len !== expectedCount) {
+    return {
+      ok: false,
+      problem: `PostgREST insert returned ${len} rows (expected ${expectedCount})`,
+    };
+  }
+  const ids: string[] = [];
+  const seenLower = new Set<string>();
+  for (let i = 0; i < len; i += 1) {
+    const present = hasOwnStrict(data, String(i));
+    if (present === OWN_PROP_THREW) {
+      return { ok: false, problem: `PostgREST insert returned unreadable row at index ${i}` };
+    }
+    if (!present) {
+      return { ok: false, problem: `PostgREST insert returned sparse row at index ${i}` };
+    }
+    let row: unknown;
+    try {
+      row = data[i];
+    } catch {
+      return { ok: false, problem: `PostgREST insert returned unreadable row at index ${i}` };
+    }
+    if (!isPlainEnvelope(row)) {
+      return { ok: false, problem: `PostgREST insert returned non-plain row at index ${i}` };
+    }
+    const hasId = hasOwnStrict(row, 'id');
+    if (hasId === OWN_PROP_THREW) {
+      return { ok: false, problem: `PostgREST insert returned unreadable id at index ${i}` };
+    }
+    if (!hasId) {
+      return { ok: false, problem: `PostgREST insert returned missing id at index ${i}` };
+    }
+    const rawId = readOwnPropStrict(row, 'id');
+    if (rawId === OWN_PROP_THREW) {
+      return { ok: false, problem: `PostgREST insert id getter threw at index ${i}` };
+    }
+    if (typeof rawId !== 'string' || !UUID_RE.test(rawId)) {
+      return { ok: false, problem: `PostgREST insert returned invalid UUID at index ${i}` };
+    }
+    const lowerId = rawId.toLowerCase();
+    if (seenLower.has(lowerId)) {
+      return { ok: false, problem: `PostgREST insert returned duplicate UUID at index ${i}` };
+    }
+    seenLower.add(lowerId);
+    ids.push(rawId);
+  }
+  return { ok: true, ids };
+}
+
+function validateDeleteResponseData(
+  data: unknown,
+  hasData: boolean,
+  expectedMaxCount: number
+): string | null {
+  if (!hasData || data === null) {
+    return null;
+  }
+  if (!safeIsArray(data)) {
+    return 'PostgREST delete returned unexpected non-array data';
+  }
+  let len: unknown;
+  try {
+    len = data.length;
+  } catch {
+    return 'PostgREST delete response data length getter threw';
+  }
+  if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || Object.is(len, -0)) {
+    return 'PostgREST delete returned array with invalid length';
+  }
+  if (len > expectedMaxCount) {
+    return `PostgREST delete returned ${len} rows (expected at most ${expectedMaxCount})`;
+  }
+  for (let i = 0; i < len; i += 1) {
+    const present = hasOwnStrict(data, String(i));
+    if (present === OWN_PROP_THREW) {
+      return `PostgREST delete returned unreadable row at index ${i}`;
+    }
+    if (!present) {
+      return `PostgREST delete returned sparse row at index ${i}`;
+    }
+    let row: unknown;
+    try {
+      row = data[i];
+    } catch {
+      return `PostgREST delete returned unreadable row at index ${i}`;
+    }
+    if (!isPlainEnvelope(row)) {
+      return `PostgREST delete returned non-plain row at index ${i}`;
+    }
+  }
+  return null;
+}
+
+export interface VerifiedWorkerAuth {
+  readonly session: Record<string, unknown>;
+  readonly user: Record<string, unknown>;
+  readonly role: string;
+}
+
+/**
+ * Validates the `client.auth.signInWithPassword(...)` response envelope as a plain
+ * record before dereferencing `session` / `user` / `role`, failing closed on
+ * malformed envelopes, throwing getters, prototype pollution, bad status, or non-worker roles.
+ */
+export function validateWorkerAuthResponse(raw: unknown): VerifiedWorkerAuth {
+  if (!isPlainEnvelope(raw)) {
+    throw new Error('Sign-in as the rate_worker user failed: malformed auth response envelope');
+  }
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth response envelope');
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth response error getter threw');
+  }
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    throw new Error(`Sign-in as the rate_worker user failed: ${errorMessage}`);
+  }
+  const statusResult = validatePostgrestStatus(raw, { allowNoContent: false });
+  if (!statusResult.ok) {
+    throw new Error(`Sign-in as the rate_worker user failed: ${statusResult.problem}`);
+  }
+  if (!hasData) {
+    throw new Error('Sign-in as the rate_worker user failed: missing auth data');
+  }
+  const authData = readOwnPropStrict(raw, 'data');
+  if (authData === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth response data getter threw');
+  }
+  if (!isPlainEnvelope(authData)) {
+    throw new Error('Sign-in as the rate_worker user failed: malformed auth data');
+  }
+  const hasSession = hasOwnStrict(authData, 'session');
+  if (hasSession === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth session');
+  }
+  const rawSession = hasSession ? readOwnPropStrict(authData, 'session') : undefined;
+  if (rawSession === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth session getter threw');
+  }
+  if (!isPlainEnvelope(rawSession)) {
+    throw new Error('Sign-in as the rate_worker user failed: no session');
+  }
+  const hasUser = hasOwnStrict(authData, 'user');
+  if (hasUser === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth user');
+  }
+  const rawUser = hasUser ? readOwnPropStrict(authData, 'user') : undefined;
+  if (rawUser === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth user getter threw');
+  }
+  if (!isPlainEnvelope(rawUser)) {
+    throw new Error('Sign-in as the rate_worker user failed: missing or malformed auth user');
+  }
+  const hasRole = hasOwnStrict(rawUser, 'role');
+  if (hasRole === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable user role');
+  }
+  const rawRole = hasRole ? readOwnPropStrict(rawUser, 'role') : undefined;
+  if (rawRole === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: user role getter threw');
+  }
+  if (typeof rawRole !== 'string' || /\p{Cc}/u.test(rawRole)) {
+    const displayRole =
+      typeof rawRole === 'string'
+        ? truncateUtf16Safe(rawRole.replace(/\p{Cc}+/gu, ' ').trim(), 64)
+        : '';
+    throw new Error(
+      `The signed-in user has role '${displayRole}', not rate_worker; refusing to run.`
+    );
+  }
+  const role = rawRole.trim();
+  if (role !== 'rate_worker') {
+    throw new Error(
+      `The signed-in user has role '${truncateUtf16Safe(role, 64)}', not rate_worker; refusing to run.`
+    );
+  }
+  return { session: rawSession, user: rawUser, role };
 }
 
 function readCleanString(obj: unknown, key: string): string | null {
@@ -596,10 +1047,14 @@ async function selectIn<T>(
   key = 'id'
 ): Promise<T[]> {
   const rows: T[] = [];
-  for (const part of chunks([...new Set(ids)])) {
+  const uniqueSortedIds = [...new Set(ids)].sort();
+  for (const part of chunks(uniqueSortedIds)) {
     const chunkRows = await fetchByKey<T>(supabase, table, columns, key, query =>
       query.in(column, part)
     );
+    if (!safeIsArray(chunkRows)) {
+      throw new Error(`${table}: fetchByKey returned non-array response.`);
+    }
     for (const row of chunkRows) {
       rows.push(row);
     }
@@ -854,10 +1309,16 @@ export async function runProductPointsAiJob(
       const tableBuilder = callResolvedMethod(supabase, 'from', 'product_points', 'product_points');
       const deleteBuilder = callResolvedMethod(tableBuilder, 'delete', 'product_points');
       const inBuilder = callResolvedMethod(deleteBuilder, 'in', 'product_points', 'id', part);
-      const res = await awaitResolvedResult(inBuilder);
-      const { errorMessage } = readSupabaseResponse(res);
-      if (errorMessage !== null) {
-        throw new Error(`product_points stale delete for ${id}: ${errorMessage}`);
+      const { raw: res } = await awaitResolvedResult(inBuilder);
+      const {
+        data: deleteData,
+        hasData: deleteHasData,
+        errorMessage,
+      } = readSupabaseResponse(res, { allowNoContent: true });
+      const deleteFailure =
+        errorMessage ?? validateDeleteResponseData(deleteData, deleteHasData, part.length);
+      if (deleteFailure !== null) {
+        throw new Error(`product_points stale delete for ${id}: ${deleteFailure}`);
       }
       deleted += part.length;
     }
@@ -1150,24 +1611,23 @@ export async function runProductPointsAiJob(
       const tableBuilder = callResolvedMethod(supabase, 'from', 'product_points', 'product_points');
       const insertBuilder = callResolvedMethod(tableBuilder, 'insert', 'product_points', rows);
       const selectBuilder = callResolvedMethod(insertBuilder, 'select', 'product_points', 'id');
-      const res = await awaitResolvedResult(selectBuilder);
-      const { data: insertedRows, errorMessage } = readSupabaseResponse(res);
+      const { raw: res } = await awaitResolvedResult(selectBuilder);
+      const {
+        data: insertedRows,
+        hasData: insertHasData,
+        errorMessage,
+      } = readSupabaseResponse(res, { allowNoContent: false });
       if (errorMessage !== null) {
         throw new Error(`product_points AI insert for ${id}: ${errorMessage}`);
       }
-      for (const r of denseArrayElements(insertedRows)) {
-        if (!isPlainRecord(r)) continue;
-        const rowId = ownProp(r, 'id');
-        if (typeof rowId === 'string' && UUID_RE.test(rowId)) {
-          insertedSet.add(rowId);
-        }
+      const idValidation = validateInsertedIdRows(insertedRows, insertHasData, rows.length);
+      if (!idValidation.ok) {
+        throw new Error(`product_points AI insert for ${id}: ${idValidation.problem}`);
       }
-      if (insertedSet.size !== rows.length) {
-        throw new Error(
-          `product_points AI insert for ${id}: expected ${rows.length} UUIDs, got ${insertedSet.size}.`
-        );
+      for (const rowId of idValidation.ids) {
+        insertedSet.add(rowId.toLowerCase());
       }
-      inserted += insertedSet.size;
+      inserted += idValidation.ids.length;
     }
     const currentAiRows = await fetchByKey<{ id: string }>(
       supabase,
@@ -1183,16 +1643,22 @@ export async function runProductPointsAiJob(
       if (rowId) currentAiIds.push(rowId);
     }
     const idsToDelete = [...new Set([...oldAiIds, ...currentAiIds])].filter(
-      rowId => !insertedSet.has(rowId)
+      rowId => !insertedSet.has(rowId.toLowerCase())
     );
     for (const part of chunks(idsToDelete)) {
       const tableBuilder = callResolvedMethod(supabase, 'from', 'product_points', 'product_points');
       const deleteBuilder = callResolvedMethod(tableBuilder, 'delete', 'product_points');
       const inBuilder = callResolvedMethod(deleteBuilder, 'in', 'product_points', 'id', part);
-      const res = await awaitResolvedResult(inBuilder);
-      const { errorMessage } = readSupabaseResponse(res);
-      if (errorMessage !== null) {
-        throw new Error(`product_points AI delete for ${id}: ${errorMessage}`);
+      const { raw: res } = await awaitResolvedResult(inBuilder);
+      const {
+        data: deleteData,
+        hasData: deleteHasData,
+        errorMessage,
+      } = readSupabaseResponse(res, { allowNoContent: true });
+      const deleteFailure =
+        errorMessage ?? validateDeleteResponseData(deleteData, deleteHasData, part.length);
+      if (deleteFailure !== null) {
+        throw new Error(`product_points AI delete for ${id}: ${deleteFailure}`);
       }
       deleted += part.length;
     }
@@ -1272,20 +1738,14 @@ if (isDirectExecution) {
     }
     const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
     const client = createClient(url, key, { auth: { persistSession: false } });
-    const { data: auth, error: authError } = await client.auth.signInWithPassword({
-      email,
-      password,
-    });
-    if (authError || !auth.session) {
-      throw new Error(
-        `Sign-in as the rate_worker user failed: ${authError?.message ?? 'no session'}`
-      );
-    }
+    const { raw: authRes } = await awaitResolvedResult(
+      client.auth.signInWithPassword({
+        email,
+        password,
+      })
+    );
     try {
-      const role = (auth.user?.role ?? '').trim();
-      if (role !== 'rate_worker') {
-        throw new Error(`The signed-in user has role '${role}', not rate_worker; refusing to run.`);
-      }
+      validateWorkerAuthResponse(authRes);
 
       logger.info(
         'product_points_ai.target',
