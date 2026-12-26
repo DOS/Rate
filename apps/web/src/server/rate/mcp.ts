@@ -348,10 +348,15 @@ import {
   MCP_SERVER_VERSION,
 } from '@/lib/mcp-registry-constants';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  appendItem,
   isPlainRecord,
   safeIsArray,
+  safeIsError,
   setOwnProperty,
 } from '@/lib/client-guards';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 
 export const CANONICAL_RATE_ORIGIN = MCP_CANONICAL_RATE_ORIGIN;
 export const CANONICAL_MCP_ORIGIN = MCP_CANONICAL_ENDPOINT_URL;
@@ -5550,45 +5555,213 @@ const ORIGIN_ATTESTATION_COLS =
 
 type OriginQueryEnvelope = {
   readonly data: unknown;
+  readonly hasData: boolean;
   readonly error: unknown;
-  readonly status: number;
+  readonly hasError: boolean;
+  readonly status: number | undefined;
   readonly rawStatus: unknown;
+  readonly errorStatus: number | undefined;
+  readonly hasOutageStatus: boolean;
+  readonly outageReason: string | null;
 };
+
+type ParsedOriginHttpStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly reason: string };
+
+function isSafePlainOriginRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isReadableOriginError(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value) && !safeIsError(value)) {
+    return false;
+  }
+  try {
+    if (
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set
+    ) {
+      return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function readOwnOriginEnvelopeProp(
   obj: unknown,
   key: string
-): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
   if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
     return { ok: false };
   }
   try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
     return {
       ok: true,
-      value: Object.hasOwn(obj, key)
-        ? (obj as Record<string, unknown>)[key]
-        : undefined,
+      present: true,
+      value: (obj as Record<string, unknown>)[key],
     };
   } catch {
     return { ok: false };
   }
 }
 
-function parseOriginQueryHttpStatus(raw: unknown): number {
+function safeReadOriginErrorMessageProp(error: Record<string, unknown>): {
+  readonly ok: boolean;
+  readonly value: unknown;
+} {
+  const ownMsg = readOwnOriginEnvelopeProp(error, 'message');
+  if (!ownMsg.ok) {
+    return { ok: false, value: undefined };
+  }
+  if (ownMsg.present) {
+    return { ok: true, value: ownMsg.value };
+  }
+  if (!safeIsError(error)) {
+    return { ok: true, value: undefined };
+  }
+  try {
+    let proto: object | null = Object.getPrototypeOf(error);
+    while (proto && proto !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(proto, 'message')) {
+        const desc = Object.getOwnPropertyDescriptor(proto, 'message');
+        if (!desc) return { ok: true, value: undefined };
+        if ('value' in desc) {
+          return { ok: true, value: desc.value };
+        }
+        if (typeof desc.get === 'function') {
+          return { ok: true, value: desc.get.call(error) };
+        }
+        return { ok: true, value: undefined };
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+    return { ok: true, value: undefined };
+  } catch {
+    return { ok: false, value: undefined };
+  }
+}
+
+function parseOriginQueryHttpStatus(raw: unknown): ParsedOriginHttpStatus {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : 0;
+    if (Object.is(raw, -0)) {
+      return { ok: false, reason: 'HTTP -0' };
+    }
+    if (raw === 0) {
+      return { ok: false, reason: 'HTTP 0' };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, reason: 'invalid HTTP status' };
+    }
+    return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      return Number(trimmed);
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, reason: 'invalid HTTP status' };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
+    }
+    return { ok: false, reason: 'invalid HTTP status' };
+  }
+  return { ok: false, reason: 'invalid HTTP status' };
+}
+
+function isOriginOutageHttpStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
+function isOriginValidErrorlessHttpStatus(status: number | undefined): boolean {
+  return (
+    status === undefined ||
+    (status >= 200 && status < 300 && status !== 204 && status !== 205)
+  );
+}
+
+function isOriginSchemaMissingAllowedStatus(
+  status: number | undefined
+): boolean {
+  return status === undefined || status === 404 || status === 400;
+}
+
+function isStrictOriginSchemaMissingError(
+  error: unknown,
+  envelopeStatus?: number
+): boolean {
+  if (isRateDataUnavailableError(error)) return false;
+  if (!isReadableOriginError(error)) return false;
+  if (!isOriginSchemaMissingAllowedStatus(envelopeStatus)) return false;
+  const errStatusProp = readOwnOriginEnvelopeProp(error, 'status');
+  const errCodeProp = readOwnOriginEnvelopeProp(error, 'code');
+  const errNameProp = readOwnOriginEnvelopeProp(error, 'name');
+  const errMsgProp = safeReadOriginErrorMessageProp(error);
+  if (
+    !errStatusProp.ok ||
+    !errCodeProp.ok ||
+    !errNameProp.ok ||
+    !errMsgProp.ok
+  ) {
+    return false;
+  }
+  if (errStatusProp.present) {
+    const parsedErrStatus = parseOriginQueryHttpStatus(errStatusProp.value);
+    if (
+      !parsedErrStatus.ok ||
+      !isOriginSchemaMissingAllowedStatus(parsedErrStatus.status)
+    ) {
+      return false;
     }
   }
-  return 0;
+  return isOriginSchemaMissingError(error, envelopeStatus);
 }
 
 function safeOriginErrorMessage(error: unknown, fallback: string): string {
-  const msgProp = readOwnOriginEnvelopeProp(error, 'message');
+  if (!isReadableOriginError(error)) {
+    return fallback;
+  }
+  const msgProp = safeReadOriginErrorMessageProp(error);
   if (msgProp.ok && typeof msgProp.value === 'string' && msgProp.value.trim()) {
     return msgProp.value;
   }
@@ -5599,7 +5772,7 @@ function parseOriginQueryEnvelope(
   raw: unknown,
   label: string
 ): OriginQueryEnvelope {
-  if (!raw || typeof raw !== 'object' || safeIsArray(raw)) {
+  if (!isSafePlainOriginRecord(raw)) {
     throw new RateDataUnavailableError(label, {
       message: `${label} returned malformed response envelope`,
     });
@@ -5612,24 +5785,97 @@ function parseOriginQueryEnvelope(
       message: `${label} returned unreadable response envelope`,
     });
   }
-  let hasDataOrError = false;
-  try {
-    hasDataOrError = Object.hasOwn(raw, 'data') || Object.hasOwn(raw, 'error');
-  } catch {
-    throw new RateDataUnavailableError(label, {
-      message: `${label} returned unreadable response envelope`,
-    });
-  }
-  if (!hasDataOrError) {
+  if (!dataProp.present && !errorProp.present) {
     throw new RateDataUnavailableError(label, {
       message: `${label} returned empty response envelope`,
     });
   }
+  const parsedStatus = parseOriginQueryHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned ${parsedStatus.reason}`,
+    });
+  }
+  const rawError = errorProp.present ? errorProp.value : null;
+  const hasExplicitError = rawError !== null && rawError !== undefined;
+  if (hasExplicitError && !rawError) {
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned malformed error payload`,
+    });
+  }
+  if (!hasExplicitError) {
+    if (!isOriginValidErrorlessHttpStatus(parsedStatus.status)) {
+      throw new RateDataUnavailableError(label, {
+        message: `${label} returned HTTP ${parsedStatus.status}`,
+      });
+    }
+    if (!dataProp.present) {
+      throw new RateDataUnavailableError(label, {
+        message: `${label} returned response envelope without data`,
+      });
+    }
+    return {
+      data: dataProp.value,
+      hasData: true,
+      error: null,
+      hasError: false,
+      status: parsedStatus.status,
+      rawStatus: statusProp.present ? statusProp.value : undefined,
+      errorStatus: undefined,
+      hasOutageStatus: false,
+      outageReason: null,
+    };
+  }
+
+  let errorStatus: number | undefined = undefined;
+  let hasOutageStatus = isOriginOutageHttpStatus(parsedStatus.status);
+  let outageReason: string | null = hasOutageStatus
+    ? `${label} HTTP ${parsedStatus.status}`
+    : null;
+
+  if (!isReadableOriginError(rawError)) {
+    hasOutageStatus = true;
+    outageReason = `${label} returned malformed error payload`;
+  } else {
+    const errStatusProp = readOwnOriginEnvelopeProp(rawError, 'status');
+    const errCodeProp = readOwnOriginEnvelopeProp(rawError, 'code');
+    const errNameProp = readOwnOriginEnvelopeProp(rawError, 'name');
+    const errMsgProp = safeReadOriginErrorMessageProp(rawError);
+    if (
+      !errStatusProp.ok ||
+      !errCodeProp.ok ||
+      !errNameProp.ok ||
+      !errMsgProp.ok
+    ) {
+      hasOutageStatus = true;
+      outageReason = `${label} returned unreadable error payload`;
+    } else if (errStatusProp.present) {
+      const parsedErrStatus = parseOriginQueryHttpStatus(errStatusProp.value);
+      if (!parsedErrStatus.ok) {
+        hasOutageStatus = true;
+        outageReason = `${label} error ${parsedErrStatus.reason}`;
+      } else {
+        errorStatus = parsedErrStatus.status;
+        if (isOriginOutageHttpStatus(errorStatus)) {
+          hasOutageStatus = true;
+          outageReason = outageReason ?? `${label} HTTP ${errorStatus}`;
+        }
+      }
+    }
+  }
+
   return {
-    data: dataProp.value,
-    error: errorProp.value,
-    status: parseOriginQueryHttpStatus(statusProp.value),
-    rawStatus: statusProp.value,
+    data: dataProp.present ? dataProp.value : undefined,
+    hasData: dataProp.present,
+    error: rawError,
+    hasError: true,
+    status: parsedStatus.status,
+    rawStatus: statusProp.present ? statusProp.value : undefined,
+    errorStatus,
+    hasOutageStatus,
+    outageReason,
   };
 }
 
@@ -5637,12 +5883,110 @@ function throwOriginEnvelopeError(
   env: OriginQueryEnvelope,
   label: string
 ): never {
-  if (env.status >= 500) {
+  if (
+    env.hasOutageStatus ||
+    !isOriginSchemaMissingAllowedStatus(env.status) ||
+    !isOriginSchemaMissingAllowedStatus(env.errorStatus)
+  ) {
+    const statusLabel = env.status ?? env.errorStatus ?? 'unavailable';
+    const fallback = env.outageReason ?? `${label} HTTP ${statusLabel}`;
     throw new RateDataUnavailableError(label, {
-      message: safeOriginErrorMessage(env.error, `${label} HTTP ${env.status}`),
+      message: safeOriginErrorMessage(env.error, fallback),
     });
   }
   throw env.error;
+}
+
+function readOriginPlainListArray(
+  rawData: unknown,
+  label: string,
+  maxItems: number
+): Record<string, unknown>[] {
+  if (!safeIsArray(rawData)) {
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned non-array payload`,
+    });
+  }
+  let dataLen: number;
+  let ownNames: string[];
+  let keys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(rawData) !== Array.prototype ||
+      Object.prototype.hasOwnProperty.call(rawData, '__proto__')
+    ) {
+      throw new RateDataUnavailableError(label, {
+        message: `${label} returned non-plain array payload`,
+      });
+    }
+    const rawLen: unknown = rawData.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > 0xffffffff
+    ) {
+      throw new RateDataUnavailableError(label, {
+        message: `${label} returned malformed array payload`,
+      });
+    }
+    dataLen = rawLen;
+    ownNames = Object.getOwnPropertyNames(rawData);
+    keys = Object.keys(rawData);
+  } catch (err) {
+    if (isRateDataUnavailableError(err)) throw err;
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned unreadable array payload`,
+    });
+  }
+  if (dataLen === 0) {
+    for (let i = 0; i < ownNames.length; i += 1) {
+      if (ARRAY_INDEX_RE.test(ownNames[i]!)) {
+        throw new RateDataUnavailableError(label, {
+          message: `${label} returned malformed array payload`,
+        });
+      }
+    }
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= dataLen) {
+      throw new RateDataUnavailableError(label, {
+        message: `${label} returned malformed array payload`,
+      });
+    }
+    appendItem(indices, index);
+  }
+  if (indices.length !== dataLen) {
+    throw new RateDataUnavailableError(label, {
+      message: `${label} returned sparse array payload`,
+    });
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, maxItems);
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    let item: unknown;
+    try {
+      item = rawData[indices[i]!];
+    } catch {
+      throw new RateDataUnavailableError(label, {
+        message: `${label} returned unreadable row payload`,
+      });
+    }
+    if (!isSafePlainOriginRecord(item)) {
+      throw new RateDataUnavailableError(label, {
+        message: `${label} returned malformed row payload`,
+      });
+    }
+    appendItem(out, item);
+  }
+  return out;
 }
 
 export async function defaultLookupOriginByMpnOrCode(
@@ -5685,27 +6029,20 @@ export async function defaultLookupOriginByMpnOrCode(
       .order('created_at', { ascending: true })
       .limit(10);
     const idEnv = parseOriginQueryEnvelope(idRes, 'product_identifiers');
-    if (idEnv.error) {
-      if (isOriginSchemaMissingError(idEnv.error, idEnv.rawStatus)) {
+    if (idEnv.hasError) {
+      if (
+        !idEnv.hasOutageStatus &&
+        isStrictOriginSchemaMissingError(idEnv.error, idEnv.status)
+      ) {
         return null;
       }
       throwOriginEnvelopeError(idEnv, 'product_identifiers');
     }
-    if (idEnv.status >= 500) {
-      throw new RateDataUnavailableError('product_identifiers', {
-        message: `product_identifiers returned HTTP ${idEnv.status}`,
-      });
-    }
-    if (
-      idEnv.data !== null &&
-      idEnv.data !== undefined &&
-      !safeIsArray(idEnv.data)
-    ) {
-      throw new RateDataUnavailableError('product_identifiers', {
-        message: 'product_identifiers returned non-array payload',
-      });
-    }
-    const rows = denseArrayElements<Record<string, unknown>>(idEnv.data, 10);
+    const rows = readOriginPlainListArray(
+      idEnv.data,
+      'product_identifiers',
+      10
+    );
     if (rows.length === 0) return null;
     const masterIds = Array.from(
       new Set(
@@ -5722,30 +6059,21 @@ export async function defaultLookupOriginByMpnOrCode(
       .eq('status', 'published')
       .limit(masterIds.length);
     const mpEnv = parseOriginQueryEnvelope(mpRes, 'master_products');
-    if (mpEnv.error) {
-      if (isOriginSchemaMissingError(mpEnv.error, mpEnv.rawStatus)) {
+    if (mpEnv.hasError) {
+      if (
+        !mpEnv.hasOutageStatus &&
+        isStrictOriginSchemaMissingError(mpEnv.error, mpEnv.status)
+      ) {
         return null;
       }
       throwOriginEnvelopeError(mpEnv, 'master_products');
     }
-    if (mpEnv.status >= 500) {
-      throw new RateDataUnavailableError('master_products', {
-        message: `master_products returned HTTP ${mpEnv.status}`,
-      });
-    }
-    if (
-      mpEnv.data !== null &&
-      mpEnv.data !== undefined &&
-      !safeIsArray(mpEnv.data)
-    ) {
-      throw new RateDataUnavailableError('master_products', {
-        message: 'master_products returned non-array payload',
-      });
-    }
+    const mpRows = readOriginPlainListArray(mpEnv.data, 'master_products', 10);
     const byId = new Map<string, MasterProduct>();
-    for (const mp of denseArrayElements<MasterProduct>(mpEnv.data, 10)) {
-      if (isPlainRecord(mp) && typeof mp.id === 'string') {
-        byId.set(mp.id, mp);
+    for (const mp of mpRows) {
+      const mpId = safeStringOrNull(safeGetOwn(mp, 'id'));
+      if (mpId) {
+        byId.set(mpId, mp as unknown as MasterProduct);
       }
     }
     // Fail closed when a non-GTIN code matches multiple distinct published products
@@ -5795,7 +6123,7 @@ export async function defaultLookupOriginByMpnOrCode(
     }
     return null;
   } catch (error) {
-    if (isOriginSchemaMissingError(error)) return null;
+    if (isStrictOriginSchemaMissingError(error)) return null;
     throw error;
   }
 }
@@ -5818,27 +6146,20 @@ export async function defaultLookupOriginByAttestationUid(
       .order('chain_id', { ascending: false })
       .limit(2);
     const attEnv = parseOriginQueryEnvelope(res, 'product_attestations');
-    if (attEnv.error) {
-      if (isOriginSchemaMissingError(attEnv.error, attEnv.rawStatus)) {
+    if (attEnv.hasError) {
+      if (
+        !attEnv.hasOutageStatus &&
+        isStrictOriginSchemaMissingError(attEnv.error, attEnv.status)
+      ) {
         return null;
       }
       throwOriginEnvelopeError(attEnv, 'product_attestations');
     }
-    if (attEnv.status >= 500) {
-      throw new RateDataUnavailableError('product_attestations', {
-        message: `product_attestations returned HTTP ${attEnv.status}`,
-      });
-    }
-    if (
-      attEnv.data !== null &&
-      attEnv.data !== undefined &&
-      !safeIsArray(attEnv.data)
-    ) {
-      throw new RateDataUnavailableError('product_attestations', {
-        message: 'product_attestations returned non-array payload',
-      });
-    }
-    const rows = denseArrayElements<Record<string, unknown>>(attEnv.data, 2);
+    const rows = readOriginPlainListArray(
+      attEnv.data,
+      'product_attestations',
+      2
+    );
     for (const row of rows) {
       const attestation = normalizeProductAttestationSummary(row);
       if (!attestation) continue;
@@ -5851,21 +6172,19 @@ export async function defaultLookupOriginByAttestationUid(
         .eq('status', 'published')
         .maybeSingle();
       const mpEnv = parseOriginQueryEnvelope(mpRes, 'master_products');
-      if (mpEnv.error) {
-        if (isOriginSchemaMissingError(mpEnv.error, mpEnv.rawStatus)) {
+      if (mpEnv.hasError) {
+        if (
+          !mpEnv.hasOutageStatus &&
+          isStrictOriginSchemaMissingError(mpEnv.error, mpEnv.status)
+        ) {
           return null;
         }
         throwOriginEnvelopeError(mpEnv, 'master_products');
       }
-      if (mpEnv.status >= 500) {
-        throw new RateDataUnavailableError('master_products', {
-          message: `master_products returned HTTP ${mpEnv.status}`,
-        });
-      }
-      if (mpEnv.data === null || mpEnv.data === undefined) {
+      if (mpEnv.data === null) {
         continue;
       }
-      if (!isPlainRecord(mpEnv.data)) {
+      if (!isSafePlainOriginRecord(mpEnv.data)) {
         throw new RateDataUnavailableError('master_products', {
           message: 'master_products returned malformed row payload',
         });
@@ -5877,7 +6196,7 @@ export async function defaultLookupOriginByAttestationUid(
     }
     return null;
   } catch (error) {
-    if (isOriginSchemaMissingError(error)) return null;
+    if (isStrictOriginSchemaMissingError(error)) return null;
     throw error;
   }
 }
@@ -12158,7 +12477,7 @@ async function readOriginProfileAllowingMissingSchema(
     }
     return await customReader(params);
   } catch (error) {
-    if (isOriginSchemaMissingError(error)) {
+    if (isStrictOriginSchemaMissingError(error)) {
       return null;
     }
     throw error;
@@ -12205,7 +12524,7 @@ async function executeVerifyProductOrigin(
     try {
       uidResult = await readByUid(attestationUid);
     } catch (error) {
-      if (!isOriginSchemaMissingError(error)) {
+      if (!isStrictOriginSchemaMissingError(error)) {
         throw error;
       }
     }
@@ -12345,7 +12664,7 @@ async function executeVerifyProductOrigin(
     try {
       lookupRes = await readByGtin(validation.normalized);
     } catch (error) {
-      if (!isOriginSchemaMissingError(error)) {
+      if (!isStrictOriginSchemaMissingError(error)) {
         throw error;
       }
     }
@@ -12556,7 +12875,7 @@ async function executeVerifyProductOrigin(
       } catch (error) {
         if (
           !isItemModelUnavailableErrorForMcp(error) &&
-          !isOriginSchemaMissingError(error)
+          !isStrictOriginSchemaMissingError(error)
         ) {
           throw error;
         }
