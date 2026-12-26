@@ -1523,6 +1523,87 @@ function assertExpectedUpdateId(
   }
 }
 
+function readReturnedUpdatedAt(row: Record<string, unknown>, fallback: string): string {
+  const value = readOwnPropStrict(row, 'updated_at');
+  return typeof value === 'string' && value.trim() !== '' ? value : fallback;
+}
+
+type MasterRollbackOutcome = 'rolled_back' | 'cas_miss' | 'error';
+
+async function rollbackItemLogo(
+  supabase: RateSupabaseClient,
+  itemId: string,
+  restorePatch: {
+    readonly images: string[];
+    readonly thumbnail: string | null;
+  },
+  expectedLogoUrl: string
+): Promise<boolean> {
+  try {
+    const rbRaw = await supabase
+      .from('items')
+      .update(restorePatch)
+      .eq('id', itemId)
+      .eq('thumbnail', expectedLogoUrl)
+      .select('id');
+    const rbRows = readLogoPostgrestArray(rbRaw, 'rollback items');
+    if (rbRows.length > 1) {
+      throw new Error(
+        `rollback items: PostgREST updated ${rbRows.length} rows for single item ${itemId}`
+      );
+    }
+    if (rbRows.length === 1) {
+      assertExpectedUpdateId(rbRows[0]!, itemId, 'rollback items');
+    }
+    return true;
+  } catch {
+    // Best-effort rollback: never mask the primary item error and never leak rollback error
+    // internals. Returning false keeps master_products intact so --revert can still converge.
+    return false;
+  }
+}
+
+async function rollbackMasterLogo(
+  supabase: RateSupabaseClient,
+  masterId: string,
+  restorePatch: {
+    readonly images: string[];
+    readonly thumbnail: string | null;
+    readonly metadata: Record<string, unknown>;
+    readonly updated_at: string;
+  },
+  expectedUpdatedAt: string,
+  expectedThumbnail: string | null
+): Promise<MasterRollbackOutcome> {
+  try {
+    let query = supabase
+      .from('master_products')
+      .update(restorePatch)
+      .eq('id', masterId)
+      .eq('updated_at', expectedUpdatedAt);
+    query =
+      expectedThumbnail === null
+        ? query.is('thumbnail', null)
+        : query.eq('thumbnail', expectedThumbnail);
+    const rbRaw = await query.select('id');
+    const rbRows = readLogoPostgrestArray(rbRaw, 'rollback master_products');
+    if (rbRows.length > 1) {
+      throw new Error(
+        `rollback master_products: PostgREST updated ${rbRows.length} rows for single master ${masterId}`
+      );
+    }
+    if (rbRows.length === 1) {
+      assertExpectedUpdateId(rbRows[0]!, masterId, 'rollback master_products');
+      return 'rolled_back';
+    }
+    return 'cas_miss';
+  } catch {
+    // Best-effort compensating rollback: never clobber a concurrent writer, never mask the
+    // primary item error, and never leak rollback error internals.
+    return 'error';
+  }
+}
+
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -1658,59 +1739,120 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
     },
     async writeLogo(w) {
       const metadata = { ...w.previous.master.metadata, image_source: w.imageSource };
+      const nextUpdatedAt = new Date().toISOString();
+      // Select `updated_at` back because rate.master_products has a BEFORE UPDATE trigger
+      // (`trg_rate_master_products_set_updated_at`) that stamps server `now()` with microseconds.
       const mRaw = await supabase
         .from('master_products')
         .update({
           images: [w.logoUrl],
           thumbnail: w.logoUrl,
           metadata,
-          updated_at: new Date().toISOString(),
+          updated_at: nextUpdatedAt,
         })
         .eq('id', w.masterId)
         .eq('updated_at', w.previous.master.updated_at)
         .is('thumbnail', null)
-        .select('id');
+        .select('id, updated_at');
       const mRows = readLogoPostgrestArray(mRaw, 'write master_products');
       if (mRows.length > 1) {
         throw new Error(
           `write master_products: PostgREST updated ${mRows.length} rows for single master ${w.masterId}`
         );
       }
+      let casUpdatedAt = nextUpdatedAt;
       if (mRows.length === 1) {
         assertExpectedUpdateId(mRows[0]!, w.masterId, 'write master_products');
+        casUpdatedAt = readReturnedUpdatedAt(mRows[0]!, nextUpdatedAt);
       }
       const master = mRows.length;
       let item = 0;
       // The Item is only touched when its master was, and only while the Item has no picture.
       if (master === 1 && w.itemId && w.previous.item && !w.previous.item.thumbnail) {
-        const curRaw = await supabase
-          .from('items')
-          .select('images, thumbnail')
-          .eq('id', w.itemId)
-          .maybeSingle();
-        const row = readLogoPostgrestMaybeSingle(curRaw, 'read items');
-        // A picture that arrived since the plan is never overwritten.
-        if (row) {
-          const rawThumb = readOwnPropStrict(row, 'thumbnail');
-          const curImages = readSafeStrings(readOwnPropStrict(row, 'images'), 'read items');
-          if (!rawThumb && curImages.every(x => x.trim() === '')) {
-            const iRaw = await supabase
-              .from('items')
-              .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
-              .eq('id', w.itemId)
-              .is('thumbnail', null)
-              .select('id');
-            const iRows = readLogoPostgrestArray(iRaw, 'write items');
-            if (iRows.length > 1) {
-              throw new Error(
-                `write items: PostgREST updated ${iRows.length} rows for single item ${w.itemId}`
-              );
+        let itemWriteAttempted = false;
+        try {
+          const curRaw = await supabase
+            .from('items')
+            .select('images, thumbnail')
+            .eq('id', w.itemId)
+            .maybeSingle();
+          const row = readLogoPostgrestMaybeSingle(curRaw, 'read items');
+          // A picture that arrived since the plan is never overwritten.
+          if (row) {
+            const rawThumb = readOwnPropStrict(row, 'thumbnail');
+            const curImages = readSafeStrings(readOwnPropStrict(row, 'images'), 'read items');
+            if (!rawThumb && curImages.every(x => x.trim() === '')) {
+              itemWriteAttempted = true;
+              const iRaw = await supabase
+                .from('items')
+                .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
+                .eq('id', w.itemId)
+                .is('thumbnail', null)
+                .select('id');
+              const iRows = readLogoPostgrestArray(iRaw, 'write items');
+              if (iRows.length > 1) {
+                throw new Error(
+                  `write items: PostgREST updated ${iRows.length} rows for single item ${w.itemId}`
+                );
+              }
+              if (iRows.length === 1) {
+                assertExpectedUpdateId(iRows[0]!, w.itemId, 'write items');
+              }
+              item = iRows.length;
             }
-            if (iRows.length === 1) {
-              assertExpectedUpdateId(iRows[0]!, w.itemId, 'write items');
-            }
-            item = iRows.length;
           }
+        } catch (itemErr) {
+          // If the items update was already issued, it may have committed before the error
+          // (lost response / 5xx after commit). Restore the Item first via CAS; only roll back
+          // master_products once the Item is confirmed clean so --revert stays usable if the
+          // Item rollback itself fails.
+          const itemClean =
+            !itemWriteAttempted ||
+            (await rollbackItemLogo(
+              supabase,
+              w.itemId,
+              {
+                images: [...w.previous.item.images],
+                thumbnail: w.previous.item.thumbnail,
+              },
+              w.logoUrl
+            ));
+          if (!itemClean) {
+            try {
+              logger.warn(
+                'logos.item_rollback_unconfirmed',
+                'Compensating items rollback was not confirmed; keeping master_products logo so --revert can converge.',
+                { masterId: w.masterId, itemId: w.itemId, stage: 'write' }
+              );
+            } catch {
+              // Never mask the primary items error.
+            }
+          } else {
+            const outcome = await rollbackMasterLogo(
+              supabase,
+              w.masterId,
+              {
+                images: [...w.previous.master.images],
+                thumbnail: w.previous.master.thumbnail,
+                metadata: { ...w.previous.master.metadata },
+                updated_at: w.previous.master.updated_at,
+              },
+              casUpdatedAt,
+              w.logoUrl
+            );
+            if (outcome !== 'rolled_back') {
+              try {
+                logger.warn(
+                  'logos.master_rollback_unconfirmed',
+                  'Compensating master_products rollback was not confirmed after items failure; inspect row or run --revert.',
+                  { masterId: w.masterId, stage: 'write', outcome }
+                );
+              } catch {
+                // Never mask the primary items error.
+              }
+            }
+          }
+          throw itemErr;
         }
       }
       return { master, item };
@@ -1720,7 +1862,7 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       // Only the logo comes off: whatever else changed on the row since the apply stays.
       const curRaw = await supabase
         .from('master_products')
-        .select('metadata, updated_at, thumbnail, item_id')
+        .select('images, metadata, updated_at, thumbnail, item_id')
         .eq('id', w.masterId)
         .maybeSingle();
       const row = readLogoPostgrestMaybeSingle(curRaw, 'read master_products');
@@ -1749,19 +1891,24 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       ) {
         return { master: 0, item: 0 };
       }
+      const rawImages =
+        hasOwnStrict(row, 'images') === true ? readOwnPropStrict(row, 'images') : undefined;
+      const curImages =
+        rawImages === undefined ? [w.logoUrl] : readSafeStrings(rawImages, 'read master_products');
       const metadata: Record<string, unknown> = { ...curMetadata };
       if (Object.hasOwn(prev.metadata, 'image_source')) {
         metadata.image_source = prev.metadata.image_source;
       } else {
         delete metadata.image_source;
       }
+      const restoreUpdatedAt = new Date().toISOString();
       let masterUpdate = supabase
         .from('master_products')
         .update({
           images: [...prev.images],
           thumbnail: prev.thumbnail,
           metadata,
-          updated_at: new Date().toISOString(),
+          updated_at: restoreUpdatedAt,
         })
         .eq('id', w.masterId)
         .eq('updated_at', curUpdatedAt)
@@ -1769,37 +1916,67 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       // The Item is put back below only while it is the one this read saw: a master re-linked in
       // between is not touched.
       if (typeof curItemId === 'string') masterUpdate = masterUpdate.eq('item_id', curItemId);
-      const mRaw = await masterUpdate.select('id');
+      // Select `updated_at` back because rate.master_products BEFORE UPDATE trigger stamps now().
+      const mRaw = await masterUpdate.select('id, updated_at');
       const mRows = readLogoPostgrestArray(mRaw, 'restore master_products');
       if (mRows.length > 1) {
         throw new Error(
           `restore master_products: PostgREST updated ${mRows.length} rows for single master ${w.masterId}`
         );
       }
+      let casUpdatedAt = restoreUpdatedAt;
       if (mRows.length === 1) {
         assertExpectedUpdateId(mRows[0]!, w.masterId, 'restore master_products');
+        casUpdatedAt = readReturnedUpdatedAt(mRows[0]!, restoreUpdatedAt);
       }
       const master = mRows.length;
       let item = 0;
       // The Item is put back only while it still belongs to the master: a snapshot (or a row)
       // naming another master's Item never reaches it.
       if (master === 1 && w.itemId && w.previous.item && curItemId === w.itemId) {
-        const iRaw = await supabase
-          .from('items')
-          .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
-          .eq('id', w.itemId)
-          .eq('thumbnail', w.logoUrl)
-          .select('id');
-        const iRows = readLogoPostgrestArray(iRaw, 'restore items');
-        if (iRows.length > 1) {
-          throw new Error(
-            `restore items: PostgREST updated ${iRows.length} rows for single item ${w.itemId}`
+        try {
+          const iRaw = await supabase
+            .from('items')
+            .update({ images: [...w.previous.item.images], thumbnail: w.previous.item.thumbnail })
+            .eq('id', w.itemId)
+            .eq('thumbnail', w.logoUrl)
+            .select('id');
+          const iRows = readLogoPostgrestArray(iRaw, 'restore items');
+          if (iRows.length > 1) {
+            throw new Error(
+              `restore items: PostgREST updated ${iRows.length} rows for single item ${w.itemId}`
+            );
+          }
+          if (iRows.length === 1) {
+            assertExpectedUpdateId(iRows[0]!, w.itemId, 'restore items');
+          }
+          item = iRows.length;
+        } catch (itemErr) {
+          const outcome = await rollbackMasterLogo(
+            supabase,
+            w.masterId,
+            {
+              images: [...curImages],
+              thumbnail: curThumbnail,
+              metadata: { ...curMetadata },
+              updated_at: curUpdatedAt,
+            },
+            casUpdatedAt,
+            prev.thumbnail
           );
+          if (outcome !== 'rolled_back') {
+            try {
+              logger.warn(
+                'logos.master_rollback_unconfirmed',
+                'Compensating master_products rollback was not confirmed after items restore failure; inspect row or re-run --revert.',
+                { masterId: w.masterId, stage: 'restore', outcome }
+              );
+            } catch {
+              // Never mask the primary items error.
+            }
+          }
+          throw itemErr;
         }
-        if (iRows.length === 1) {
-          assertExpectedUpdateId(iRows[0]!, w.itemId, 'restore items');
-        }
-        item = iRows.length;
       }
       return { master, item };
     },
