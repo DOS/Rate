@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { detectCategorySlug, ProductNormalizer } from '../product-normalizer.js';
+import { detectCategorySlug, isAccessoryTitle, ProductNormalizer } from '../product-normalizer.js';
 import type { ShopeeProduct } from '../types.js';
 
 function makeProduct(title: string, categorySlug?: string, platform = 'tiktok'): ShopeeProduct {
@@ -48,6 +48,8 @@ test('#4974 portable monitor compatibility variants (Compatible with / Works wit
     'Màn hình di động ARZOPA Z1C 15.6 inch FHD IPS dùng cho Laptop, iPad, Điện thoại, Switch',
     'Màn hình di động ARZOPA Z1C tương thích với iPad Pro',
     'ARZOPA Z1C Portable Monitor 15.6 inch IPS Compatible with MacBook, iPad, iPhone, PS5',
+    'ARZOPA Z1C Portable Monitor 15.6 inch Compatible with Apple iPad',
+    'ARZOPA Z1C Portable Monitor 15.6 inch Compatible with Dell Laptop',
     'ARZOPA Z1C Portable Monitor 15.6 inch Works with iPad, Phone, Laptop',
   ];
   for (const title of titles) {
@@ -73,10 +75,15 @@ test('#4974 negative non-monitor guards stay excluded from monitors', () => {
     'Màn hình cảm ứng dùng cho iPad Air 5',
     'Màn hình tương thích với iPad Pro 11',
     'Màn hình LCD 15.6 inch dùng cho Laptop Dell Inspiron 3511',
+    'ARZOPA Z1C Portable Monitor case compatible with iPad',
   ];
   for (const title of nonMonitors) {
     assert.notEqual(detectCategorySlug(title), 'monitors', title);
   }
+  assert.equal(
+    isAccessoryTitle('ARZOPA Z1C Portable Monitor case compatible with iPad', 'monitors'),
+    true
+  );
 });
 
 test('#4974 UVGREEN air purifiers normalize cleanly to UVGREEN brand and SKU keys', () => {
