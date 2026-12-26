@@ -112,6 +112,16 @@ const MAX_PATH_LENGTH = 4096;
 const MAX_SLUG_LENGTH = 200;
 const DB_IN_CHUNK_SIZE = 100;
 const DB_PAGE_SIZE = 500;
+const MAX_DB_PAGES_PER_SCAN = 200;
+const MAX_POSTGREST_PAGE_ROWS = 100_000;
+const POSTGREST_OWN_PROP_THREW = Symbol('POSTGREST_OWN_PROP_THREW');
+
+class PostgrestProtocolError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PostgrestProtocolError';
+  }
+}
 
 const utf8Encoder = new TextEncoder();
 
@@ -2086,7 +2096,7 @@ export async function runProductOriginAttestations(
               attestationsInserted += 1;
             } catch (insErr) {
               const msg = insErr instanceof Error ? insErr.message : String(insErr);
-              if (!msg.includes('duplicate key')) {
+              if (insErr instanceof PostgrestProtocolError || !msg.includes('duplicate key')) {
                 throw insErr;
               }
             }
@@ -2113,7 +2123,7 @@ export async function runProductOriginAttestations(
                 revocationsEnqueued += 1;
               } catch (enqErr) {
                 const msg = enqErr instanceof Error ? enqErr.message : String(enqErr);
-                if (!msg.includes('duplicate key')) {
+                if (enqErr instanceof PostgrestProtocolError || !msg.includes('duplicate key')) {
                   throw enqErr;
                 }
               }
@@ -2430,7 +2440,7 @@ export async function runProductOriginAttestations(
           revocationsEnqueued += 1;
         } catch (enqueueErr) {
           const msg = enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr);
-          if (!msg.includes('duplicate key')) {
+          if (enqueueErr instanceof PostgrestProtocolError || !msg.includes('duplicate key')) {
             throw enqueueErr;
           }
         }
@@ -2909,6 +2919,398 @@ function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
   return chunks;
 }
 
+type ParsedPostgrestStatus =
+  | { readonly ok: true; readonly status: number | null }
+  | { readonly ok: false; readonly reason: string };
+
+interface InspectedPostgrestEnvelope {
+  readonly obj: Record<string, unknown>;
+  readonly hasOwnData: boolean;
+  readonly rawError: unknown;
+  readonly parsedStatus: ParsedPostgrestStatus;
+}
+
+function safeHasOwnPostgrestProp(
+  obj: object,
+  key: string
+): boolean | typeof POSTGREST_OWN_PROP_THREW {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    return POSTGREST_OWN_PROP_THREW;
+  }
+}
+
+function readPostgrestOwnProp(obj: object, key: string): unknown {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return POSTGREST_OWN_PROP_THREW;
+  }
+}
+
+function isPlainPostgrestObject(
+  value: unknown
+):
+  | { readonly ok: true; readonly obj: Record<string, unknown> }
+  | { readonly ok: false; readonly reason: string } {
+  if (typeof value !== 'object' || value === null) {
+    return {
+      ok: false,
+      reason: `expected plain object, got ${value === null ? 'null' : typeof value}`,
+    };
+  }
+  try {
+    if (Array.isArray(value)) {
+      return { ok: false, reason: 'expected plain object, got array' };
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return { ok: false, reason: 'expected plain object, got non-plain object' };
+    }
+    return { ok: true, obj: value as Record<string, unknown> };
+  } catch {
+    return { ok: false, reason: 'object inspection threw' };
+  }
+}
+
+function extractPostgrestErrorMessage(rawError: unknown): string {
+  if (typeof rawError === 'string') {
+    const trimmed = rawError.trim();
+    return trimmed ? sanitizeAttestationErrorMessage(trimmed) : 'Unknown PostgREST error';
+  }
+  if (typeof rawError === 'object' && rawError !== null) {
+    let isArr = false;
+    try {
+      isArr = Array.isArray(rawError);
+    } catch {
+      return 'Unknown PostgREST error';
+    }
+    if (!isArr) {
+      const msg = readPostgrestOwnProp(rawError, 'message');
+      if (msg === POSTGREST_OWN_PROP_THREW) {
+        return 'PostgREST error message getter threw';
+      }
+      if (typeof msg === 'string' && msg.trim()) {
+        return sanitizeAttestationErrorMessage(msg);
+      }
+      const code = readPostgrestOwnProp(rawError, 'code');
+      if (code === POSTGREST_OWN_PROP_THREW) {
+        return 'PostgREST error code getter threw';
+      }
+      if (typeof code === 'string' && code.trim()) {
+        return sanitizeAttestationErrorMessage(`PostgREST error code ${code}`);
+      }
+      if (rawError instanceof Error) {
+        return sanitizeAttestationErrorMessage(rawError);
+      }
+    }
+  }
+  return 'Unknown PostgREST error';
+}
+
+function parsePostgrestHttpStatus(raw: object): ParsedPostgrestStatus {
+  const hasStatus = safeHasOwnPostgrestProp(raw, 'status');
+  if (hasStatus === POSTGREST_OWN_PROP_THREW) {
+    return { ok: false, reason: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) {
+    return { ok: true, status: null };
+  }
+  const rawStatus = readPostgrestOwnProp(raw, 'status');
+  if (rawStatus === POSTGREST_OWN_PROP_THREW) {
+    return { ok: false, reason: 'PostgREST response status getter threw' };
+  }
+  if (rawStatus === undefined) {
+    return { ok: true, status: null };
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isFinite(rawStatus) ||
+    !Number.isInteger(rawStatus) ||
+    Object.is(rawStatus, -0)
+  ) {
+    const statusDesc =
+      typeof rawStatus === 'number'
+        ? Object.is(rawStatus, -0)
+          ? '-0'
+          : String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, reason: `PostgREST returned invalid HTTP status (${statusDesc})` };
+  }
+  if (rawStatus !== 0 && (rawStatus < 100 || rawStatus > 599)) {
+    return { ok: false, reason: `PostgREST returned invalid HTTP status (${rawStatus})` };
+  }
+  return { ok: true, status: rawStatus };
+}
+
+function inspectPostgrestEnvelope(raw: unknown, context: string): InspectedPostgrestEnvelope {
+  const plain = isPlainPostgrestObject(raw);
+  if (!plain.ok) {
+    throw new PostgrestProtocolError(
+      `${context}: PostgREST returned malformed response envelope (${plain.reason})`
+    );
+  }
+  const hasOwnData = safeHasOwnPostgrestProp(plain.obj, 'data');
+  const hasOwnError = safeHasOwnPostgrestProp(plain.obj, 'error');
+  if (hasOwnData === POSTGREST_OWN_PROP_THREW || hasOwnError === POSTGREST_OWN_PROP_THREW) {
+    throw new PostgrestProtocolError(`${context}: PostgREST response envelope inspection threw`);
+  }
+  if (!hasOwnData && !hasOwnError) {
+    throw new PostgrestProtocolError(
+      `${context}: PostgREST returned malformed response envelope (missing both data and error)`
+    );
+  }
+  const rawError = hasOwnError ? readPostgrestOwnProp(plain.obj, 'error') : undefined;
+  if (rawError === POSTGREST_OWN_PROP_THREW) {
+    throw new PostgrestProtocolError(`${context}: PostgREST response error getter threw`);
+  }
+  const parsedStatus = parsePostgrestHttpStatus(plain.obj);
+  return {
+    obj: plain.obj,
+    hasOwnData,
+    rawError,
+    parsedStatus,
+  };
+}
+
+function isDuplicateKeyPostgrestError(error: unknown, status: number | null | undefined): boolean {
+  if (status !== undefined && status !== null) {
+    if (
+      typeof status !== 'number' ||
+      !Number.isFinite(status) ||
+      !Number.isInteger(status) ||
+      Object.is(status, -0) ||
+      status === 0 ||
+      status === 429 ||
+      status >= 500 ||
+      status < 400 ||
+      status > 599
+    ) {
+      return false;
+    }
+  }
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  try {
+    if (Array.isArray(error)) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  const code = readPostgrestOwnProp(error, 'code');
+  if (code === POSTGREST_OWN_PROP_THREW) {
+    return false;
+  }
+  if (code === '23505') {
+    return true;
+  }
+  const message = readPostgrestOwnProp(error, 'message');
+  if (message === POSTGREST_OWN_PROP_THREW) {
+    return false;
+  }
+  if (typeof message === 'string' && message.toLowerCase().includes('duplicate key')) {
+    return true;
+  }
+  return false;
+}
+
+function formatPostgrestStatusSuffix(status: number | null): string {
+  if (status === null) return '';
+  if (status === 0 || status === 429 || status < 200 || status >= 300) {
+    return ` (HTTP ${status})`;
+  }
+  return '';
+}
+
+function isNonClientErrorStatus(status: number | null): boolean {
+  return status !== null && (status === 0 || status === 429 || status >= 500 || status < 400);
+}
+
+function throwPostgrestErrorResponse(
+  rawError: unknown,
+  status: number | null,
+  context: string
+): never {
+  if (isNonClientErrorStatus(status)) {
+    throw new PostgrestProtocolError(`${context}: PostgREST returned HTTP status ${status}`);
+  }
+  throw new Error(
+    `${context}: ${extractPostgrestErrorMessage(rawError)}${formatPostgrestStatusSuffix(status)}`
+  );
+}
+
+function assertPostgrestArrayResponse<T extends Record<string, unknown>>(
+  raw: unknown,
+  context: string
+): readonly T[] {
+  const { obj, hasOwnData, rawError, parsedStatus } = inspectPostgrestEnvelope(raw, context);
+  if (!parsedStatus.ok) {
+    throw new PostgrestProtocolError(`${context}: ${parsedStatus.reason}`);
+  }
+  if (rawError !== undefined && rawError !== null) {
+    throwPostgrestErrorResponse(rawError, parsedStatus.status, context);
+  }
+  if (
+    parsedStatus.status !== null &&
+    (parsedStatus.status === 0 ||
+      parsedStatus.status === 204 ||
+      parsedStatus.status === 429 ||
+      parsedStatus.status < 200 ||
+      parsedStatus.status >= 300)
+  ) {
+    throw new PostgrestProtocolError(
+      `${context}: PostgREST returned HTTP status ${parsedStatus.status}`
+    );
+  }
+  if (!hasOwnData) {
+    throw new PostgrestProtocolError(`${context}: PostgREST response missing own data property`);
+  }
+  const rawData = readPostgrestOwnProp(obj, 'data');
+  if (rawData === POSTGREST_OWN_PROP_THREW) {
+    throw new PostgrestProtocolError(`${context}: PostgREST response data getter threw`);
+  }
+  let isArray = false;
+  try {
+    isArray = Array.isArray(rawData);
+  } catch {
+    throw new PostgrestProtocolError(`${context}: PostgREST response data validation threw`);
+  }
+  if (!isArray) {
+    const dataDesc = rawData === null ? 'null' : typeof rawData;
+    throw new PostgrestProtocolError(`${context}: PostgREST returned non-array data (${dataDesc})`);
+  }
+  let length = 0;
+  try {
+    length = (rawData as unknown[]).length;
+  } catch {
+    throw new PostgrestProtocolError(`${context}: PostgREST response data validation threw`);
+  }
+  if (!Number.isSafeInteger(length) || length < 0 || length > MAX_POSTGREST_PAGE_ROWS) {
+    throw new PostgrestProtocolError(`${context}: PostgREST returned invalid array length`);
+  }
+  const rows: T[] = [];
+  for (let i = 0; i < length; i += 1) {
+    let hasIndex = false;
+    let element: unknown;
+    try {
+      hasIndex = Object.prototype.hasOwnProperty.call(rawData, i);
+      if (hasIndex) {
+        element = (rawData as unknown[])[i];
+      }
+    } catch {
+      throw new PostgrestProtocolError(`${context}: PostgREST response row getter threw`);
+    }
+    if (!hasIndex) {
+      throw new PostgrestProtocolError(`${context}: PostgREST returned sparse array data`);
+    }
+    const plainRow = isPlainPostgrestObject(element);
+    if (!plainRow.ok) {
+      throw new PostgrestProtocolError(
+        `${context}: PostgREST returned malformed row (${plainRow.reason})`
+      );
+    }
+    rows.push(plainRow.obj as T);
+  }
+  return rows;
+}
+
+function assertPostgrestMaybeSingleResponse(
+  raw: unknown,
+  context: string
+): Record<string, unknown> | null {
+  const { obj, hasOwnData, rawError, parsedStatus } = inspectPostgrestEnvelope(raw, context);
+  if (!parsedStatus.ok) {
+    throw new PostgrestProtocolError(`${context}: ${parsedStatus.reason}`);
+  }
+  if (rawError !== undefined && rawError !== null) {
+    throwPostgrestErrorResponse(rawError, parsedStatus.status, context);
+  }
+  if (
+    parsedStatus.status !== null &&
+    (parsedStatus.status === 0 ||
+      parsedStatus.status === 204 ||
+      parsedStatus.status === 429 ||
+      parsedStatus.status < 200 ||
+      parsedStatus.status >= 300)
+  ) {
+    throw new PostgrestProtocolError(
+      `${context}: PostgREST returned HTTP status ${parsedStatus.status}`
+    );
+  }
+  if (!hasOwnData) {
+    throw new PostgrestProtocolError(`${context}: PostgREST response missing own data property`);
+  }
+  const rawData = readPostgrestOwnProp(obj, 'data');
+  if (rawData === POSTGREST_OWN_PROP_THREW) {
+    throw new PostgrestProtocolError(`${context}: PostgREST response data getter threw`);
+  }
+  if (rawData === null) {
+    return null;
+  }
+  const plainData = isPlainPostgrestObject(rawData);
+  if (!plainData.ok) {
+    throw new PostgrestProtocolError(
+      `${context}: PostgREST returned malformed single-row data (${plainData.reason})`
+    );
+  }
+  return plainData.obj;
+}
+
+function assertPostgrestSingleResponse(raw: unknown, context: string): Record<string, unknown> {
+  const row = assertPostgrestMaybeSingleResponse(raw, context);
+  if (row === null) {
+    throw new PostgrestProtocolError(
+      `${context}: PostgREST returned null data for single-row query`
+    );
+  }
+  return row;
+}
+
+function assertPostgrestMutationResponse(
+  raw: unknown,
+  context: string,
+  options?: { readonly allowDuplicateKey?: boolean }
+): { readonly duplicateKey: boolean } {
+  const { obj, hasOwnData, rawError, parsedStatus } = inspectPostgrestEnvelope(raw, context);
+  if (!parsedStatus.ok) {
+    throw new PostgrestProtocolError(`${context}: ${parsedStatus.reason}`);
+  }
+  const rawData = hasOwnData ? readPostgrestOwnProp(obj, 'data') : undefined;
+  if (rawData === POSTGREST_OWN_PROP_THREW) {
+    throw new PostgrestProtocolError(`${context}: PostgREST response data getter threw`);
+  }
+  if (rawError !== undefined && rawError !== null) {
+    if (options?.allowDuplicateKey && isDuplicateKeyPostgrestError(rawError, parsedStatus.status)) {
+      return { duplicateKey: true };
+    }
+    throwPostgrestErrorResponse(rawError, parsedStatus.status, context);
+  }
+  if (rawError === undefined && rawData === undefined) {
+    throw new PostgrestProtocolError(
+      `${context}: PostgREST returned malformed response envelope (missing both data and error)`
+    );
+  }
+  if (
+    parsedStatus.status !== null &&
+    (parsedStatus.status === 0 ||
+      parsedStatus.status === 429 ||
+      parsedStatus.status < 200 ||
+      parsedStatus.status >= 300)
+  ) {
+    throw new PostgrestProtocolError(
+      `${context}: PostgREST returned HTTP status ${parsedStatus.status}`
+    );
+  }
+  return { duplicateKey: false };
+}
+
 export function createSupabaseOriginAttestationRepository(
   client: SupabaseClient,
   options: { readonly intentStore?: AttestationIntentStore } = {}
@@ -2933,20 +3335,29 @@ export function createSupabaseOriginAttestationRepository(
     async fetchCandidates(options) {
       let categoryId: string | null = null;
       if (options.categorySlug) {
-        const { data: catRow, error: catErr } = await rateDb
-          .from('categories')
-          .select('id,slug')
-          .eq('slug', options.categorySlug)
-          .maybeSingle();
-        if (catErr) {
-          throw new Error(
-            `Failed to resolve category "${options.categorySlug}": ${catErr.message}`
-          );
-        }
-        if (!catRow || typeof catRow.id !== 'string') {
+        const catRow = assertPostgrestMaybeSingleResponse(
+          await rateDb
+            .from('categories')
+            .select('id,slug')
+            .eq('slug', options.categorySlug)
+            .maybeSingle(),
+          `Failed to resolve category "${options.categorySlug}"`
+        );
+        if (!catRow) {
           return [];
         }
-        categoryId = catRow.id;
+        const rawCatId = readPostgrestOwnProp(catRow, 'id');
+        if (rawCatId === POSTGREST_OWN_PROP_THREW) {
+          throw new Error(
+            `Failed to resolve category "${options.categorySlug}": PostgREST response row id getter threw`
+          );
+        }
+        if (typeof rawCatId !== 'string' || !rawCatId.trim()) {
+          throw new Error(
+            `Failed to resolve category "${options.categorySlug}": PostgREST returned row without valid id`
+          );
+        }
+        categoryId = rawCatId;
       }
 
       // Paginate master_products so `--limit` > 1000 never silently truncates at PostgREST's 1000-row cap.
@@ -2960,9 +3371,16 @@ export function createSupabaseOriginAttestationRepository(
       if (options.onlySlugs && options.onlySlugs.length > 0) {
         const uniqueSlugs = Array.from(new Set(options.onlySlugs));
         const mastersById = new Map<string, Record<string, unknown>>();
+        let pagesScanned = 0;
         for (const slugChunk of chunkArray(uniqueSlugs, DB_IN_CHUNK_SIZE)) {
           let chunkOffset = 0;
           while (true) {
+            pagesScanned += 1;
+            if (pagesScanned > MAX_DB_PAGES_PER_SCAN) {
+              throw new Error(
+                `Failed to fetch published master_products (onlySlugs): exceeded max pages (${MAX_DB_PAGES_PER_SCAN})`
+              );
+            }
             let q = rateDb
               .from('master_products')
               .select('id,slug,entity_type,status,category_id,item_id')
@@ -2977,17 +3395,15 @@ export function createSupabaseOriginAttestationRepository(
             }
             q = q.in('slug', slugChunk);
 
-            const { data, error } = await q;
-            if (error) {
-              throw new Error(`Failed to fetch published master_products: ${error.message}`);
-            }
-            const page = data ?? [];
+            const page = assertPostgrestArrayResponse<Record<string, unknown>>(
+              await q,
+              'Failed to fetch published master_products'
+            );
             if (page.length === 0) break;
             for (const row of page) {
-              const record = row as Record<string, unknown>;
-              const id = String(record.id);
+              const id = String(row.id);
               if (!mastersById.has(id)) {
-                mastersById.set(id, record);
+                mastersById.set(id, row);
               }
             }
             chunkOffset += page.length;
@@ -3003,7 +3419,14 @@ export function createSupabaseOriginAttestationRepository(
       } else {
         let remaining = options.limit;
         let offset = 0;
+        let pagesScanned = 0;
         while (remaining > 0) {
+          pagesScanned += 1;
+          if (pagesScanned > MAX_DB_PAGES_PER_SCAN) {
+            throw new Error(
+              `Failed to fetch published master_products: exceeded max pages (${MAX_DB_PAGES_PER_SCAN})`
+            );
+          }
           const pageSize = Math.min(remaining, DB_PAGE_SIZE);
           let q = rateDb
             .from('master_products')
@@ -3018,14 +3441,13 @@ export function createSupabaseOriginAttestationRepository(
             q = q.gt('id', options.afterId);
           }
 
-          const { data, error } = await q;
-          if (error) {
-            throw new Error(`Failed to fetch published master_products: ${error.message}`);
-          }
-          const page = data ?? [];
+          const page = assertPostgrestArrayResponse<Record<string, unknown>>(
+            await q,
+            'Failed to fetch published master_products'
+          );
           if (page.length === 0) break;
           for (const row of page) {
-            masters.push(row as Record<string, unknown>);
+            masters.push(row);
           }
           offset += page.length;
           remaining -= page.length;
@@ -3242,89 +3664,100 @@ export function createSupabaseOriginAttestationRepository(
     },
 
     async insertAttestation(row) {
-      const { data, error } = await rateDb
-        .from('product_attestations')
-        .insert(row)
-        .select('id')
-        .single();
-      if (error || !data) {
-        throw new Error(`Failed to insert product_attestations row: ${error?.message ?? 'no row'}`);
+      const data = assertPostgrestSingleResponse(
+        await rateDb.from('product_attestations').insert(row).select('id').single(),
+        'Failed to insert product_attestations row'
+      );
+      const id = readPostgrestOwnProp(data, 'id');
+      if (id === POSTGREST_OWN_PROP_THREW) {
+        throw new Error(
+          'Failed to insert product_attestations row: PostgREST response id getter threw'
+        );
       }
-      return { id: String(data.id) };
+      if (typeof id !== 'string' || !id.trim()) {
+        throw new Error(
+          'Failed to insert product_attestations row: PostgREST returned missing or invalid id'
+        );
+      }
+      return { id };
     },
 
     async markAttestationSuperseded(params) {
       // Filter `.eq('status', 'active')` so retries or recovery against an already
       // terminal (`superseded` / `regulatory_revoked`) row are idempotent and never
       // trip `trg_product_attestations_guard` on `revoked_at` / terminal status.
-      const { error } = await rateDb
-        .from('product_attestations')
-        .update({
-          status: 'superseded',
-          revocation_reason: 'superseded',
-          revoked_at: params.revokedAt,
-          superseded_by_uid: params.supersededByUid,
-        })
-        .eq('id', params.attestationId)
-        .eq('status', 'active');
-      if (error) {
-        throw new Error(
-          `Failed to mark attestation ${params.attestationId} superseded: ${error.message}`
-        );
-      }
+      assertPostgrestMutationResponse(
+        await rateDb
+          .from('product_attestations')
+          .update({
+            status: 'superseded',
+            revocation_reason: 'superseded',
+            revoked_at: params.revokedAt,
+            superseded_by_uid: params.supersededByUid,
+          })
+          .eq('id', params.attestationId)
+          .eq('status', 'active'),
+        `Failed to mark attestation ${params.attestationId} superseded`
+      );
     },
 
     async markAttestationRegulatoryRevoked(params) {
-      const { error } = await rateDb
-        .from('product_attestations')
-        .update({
-          status: 'regulatory_revoked',
-          revocation_reason: 'regulatory_revoked',
-          revoked_at: params.revokedAt,
-          superseded_by_uid: null,
-        })
-        .eq('id', params.attestationId)
-        .eq('status', 'active');
-      if (error) {
-        throw new Error(
-          `Failed to mark attestation ${params.attestationId} regulatory_revoked: ${error.message}`
-        );
-      }
+      assertPostgrestMutationResponse(
+        await rateDb
+          .from('product_attestations')
+          .update({
+            status: 'regulatory_revoked',
+            revocation_reason: 'regulatory_revoked',
+            revoked_at: params.revokedAt,
+            superseded_by_uid: null,
+          })
+          .eq('id', params.attestationId)
+          .eq('status', 'active'),
+        `Failed to mark attestation ${params.attestationId} regulatory_revoked`
+      );
     },
 
     async enqueueRevocationOutbox(params) {
       // Idempotency check: skip if a pending, processing, or completed job already
       // exists for this attestation (the partial unique index only guards in-flight rows).
-      const { data: existingJob, error: checkErr } = await rateDb
-        .from('product_attestation_revocation_outbox')
-        .select('id')
-        .eq('attestation_id', params.attestationId)
-        .in('status', ['pending', 'processing', 'completed'])
-        .limit(1)
-        .maybeSingle();
-      if (checkErr) {
-        throw new Error(
-          `Failed to check existing revocation outbox for ${params.attestationUid}: ${checkErr.message}`
-        );
-      }
-      if (existingJob) {
+      const existingJob = assertPostgrestMaybeSingleResponse(
+        await rateDb
+          .from('product_attestation_revocation_outbox')
+          .select('id')
+          .eq('attestation_id', params.attestationId)
+          .in('status', ['pending', 'processing', 'completed'])
+          .limit(1)
+          .maybeSingle(),
+        `Failed to check existing revocation outbox for ${params.attestationUid}`
+      );
+      if (existingJob !== null) {
+        const existingId = readPostgrestOwnProp(existingJob, 'id');
+        if (existingId === POSTGREST_OWN_PROP_THREW) {
+          throw new Error(
+            `Failed to check existing revocation outbox for ${params.attestationUid}: PostgREST response row id getter threw`
+          );
+        }
+        if (typeof existingId !== 'string' || !existingId.trim()) {
+          throw new Error(
+            `Failed to check existing revocation outbox for ${params.attestationUid}: PostgREST returned row without valid id`
+          );
+        }
         return;
       }
 
-      const { error } = await rateDb.from('product_attestation_revocation_outbox').insert({
-        attestation_id: params.attestationId,
-        chain_id: params.chainId,
-        schema_uid: params.schemaUid,
-        attestation_uid: params.attestationUid,
-        revocation_reason: params.revocationReason,
-        evidence_hash: params.evidenceHash,
-        status: 'pending',
-      });
-      if (error && !error.message.includes('duplicate key')) {
-        throw new Error(
-          `Failed to enqueue revocation outbox for ${params.attestationUid}: ${error.message}`
-        );
-      }
+      assertPostgrestMutationResponse(
+        await rateDb.from('product_attestation_revocation_outbox').insert({
+          attestation_id: params.attestationId,
+          chain_id: params.chainId,
+          schema_uid: params.schemaUid,
+          attestation_uid: params.attestationUid,
+          revocation_reason: params.revocationReason,
+          evidence_hash: params.evidenceHash,
+          status: 'pending',
+        }),
+        `Failed to enqueue revocation outbox for ${params.attestationUid}`,
+        { allowDuplicateKey: true }
+      );
     },
 
     async planSupersedeReconciliation(params) {
@@ -3436,21 +3869,19 @@ export function createSupabaseOriginAttestationRepository(
           newestByMasterSchema.set(key, { uid, evidenceHash });
           continue;
         }
-        const { error: supErr } = await rateDb
-          .from('product_attestations')
-          .update({
-            status: 'superseded',
-            revocation_reason: 'superseded',
-            revoked_at: params.nowIso,
-            superseded_by_uid: newest.uid,
-          })
-          .eq('id', String(row.id))
-          .eq('status', 'active');
-        if (supErr) {
-          throw new Error(
-            `Reconcile failed marking duplicate active row ${String(row.id)} superseded: ${supErr.message}`
-          );
-        }
+        assertPostgrestMutationResponse(
+          await rateDb
+            .from('product_attestations')
+            .update({
+              status: 'superseded',
+              revocation_reason: 'superseded',
+              revoked_at: params.nowIso,
+              superseded_by_uid: newest.uid,
+            })
+            .eq('id', String(row.id))
+            .eq('status', 'active'),
+          `Reconcile failed marking duplicate active row ${String(row.id)} superseded`
+        );
         duplicateActiveSuperseded += 1;
       }
 
@@ -3494,9 +3925,8 @@ export function createSupabaseOriginAttestationRepository(
           if (!schemaUid || !attestationUid) continue;
           const reason = row.status === 'regulatory_revoked' ? 'regulatory_revoked' : 'superseded';
 
-          const { error: insErr } = await rateDb
-            .from('product_attestation_revocation_outbox')
-            .insert({
+          const { duplicateKey } = assertPostgrestMutationResponse(
+            await rateDb.from('product_attestation_revocation_outbox').insert({
               attestation_id: id,
               chain_id: params.chainId,
               schema_uid: schemaUid,
@@ -3504,13 +3934,11 @@ export function createSupabaseOriginAttestationRepository(
               revocation_reason: reason,
               evidence_hash: reason === 'regulatory_revoked' ? null : evidenceHash,
               status: 'pending',
-            });
-          if (insErr && !insErr.message.includes('duplicate key')) {
-            throw new Error(
-              `Reconcile failed enqueuing outbox for ${attestationUid}: ${insErr.message}`
-            );
-          }
-          if (!insErr) {
+            }),
+            `Reconcile failed enqueuing outbox for ${attestationUid}`,
+            { allowDuplicateKey: true }
+          );
+          if (!duplicateKey) {
             missingOutboxEnqueued += 1;
           }
         }
@@ -3520,34 +3948,42 @@ export function createSupabaseOriginAttestationRepository(
     },
 
     async fetchPendingRevocations(options) {
+      if (options.limit <= 0) {
+        return [];
+      }
       const rows: Array<Record<string, unknown>> = [];
       let remaining = options.limit;
       let offset = 0;
+      let pagesScanned = 0;
       const staleIso = options.staleProcessingBeforeIso ?? options.nowIso;
 
       while (remaining > 0) {
-        const pageSize = Math.min(remaining, DB_PAGE_SIZE);
-        const { data, error } = await rateDb
-          .from('product_attestation_revocation_outbox')
-          .select(
-            'id,attestation_id,chain_id,schema_uid,attestation_uid,revocation_reason,evidence_hash,status,attempt_count,next_attempt_at,last_error'
-          )
-          .eq('chain_id', options.chainId)
-          .or(
-            `and(status.eq.pending,next_attempt_at.lte.${options.nowIso}),and(status.eq.processing,updated_at.lte.${staleIso})`
-          )
-          .order('next_attempt_at', { ascending: true })
-          .order('created_at', { ascending: true })
-          .order('id', { ascending: true })
-          .range(offset, offset + pageSize - 1);
-
-        if (error) {
-          throw new Error(`Failed to fetch pending revocation outbox jobs: ${error.message}`);
+        pagesScanned += 1;
+        if (pagesScanned > MAX_DB_PAGES_PER_SCAN) {
+          throw new Error(
+            `Failed to fetch pending revocation outbox jobs: exceeded max pages (${MAX_DB_PAGES_PER_SCAN})`
+          );
         }
-        const page = data ?? [];
+        const pageSize = Math.min(remaining, DB_PAGE_SIZE);
+        const page = assertPostgrestArrayResponse<Record<string, unknown>>(
+          await rateDb
+            .from('product_attestation_revocation_outbox')
+            .select(
+              'id,attestation_id,chain_id,schema_uid,attestation_uid,revocation_reason,evidence_hash,status,attempt_count,next_attempt_at,last_error'
+            )
+            .eq('chain_id', options.chainId)
+            .or(
+              `and(status.eq.pending,next_attempt_at.lte.${options.nowIso}),and(status.eq.processing,updated_at.lte.${staleIso})`
+            )
+            .order('next_attempt_at', { ascending: true })
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
+            .range(offset, offset + pageSize - 1),
+          'Failed to fetch pending revocation outbox jobs'
+        );
         if (page.length === 0) break;
         for (const row of page) {
-          rows.push(row as Record<string, unknown>);
+          rows.push(row);
         }
         offset += page.length;
         remaining -= page.length;
@@ -3592,46 +4028,56 @@ export function createSupabaseOriginAttestationRepository(
         q = q.lte('updated_at', params.staleProcessingBeforeIso);
       }
 
-      const { data, error } = await q.select('id').maybeSingle();
-      if (error) {
-        throw new Error(`Failed to claim revocation outbox ${params.id}: ${error.message}`);
+      const claimedRow = assertPostgrestMaybeSingleResponse(
+        await q.select('id').maybeSingle(),
+        `Failed to claim revocation outbox ${params.id}`
+      );
+      if (claimedRow === null) {
+        return false;
       }
-      return Boolean(data);
+      const claimedId = readPostgrestOwnProp(claimedRow, 'id');
+      if (claimedId === POSTGREST_OWN_PROP_THREW) {
+        throw new Error(
+          `Failed to claim revocation outbox ${params.id}: PostgREST response row id getter threw`
+        );
+      }
+      if (typeof claimedId !== 'string' || !claimedId.trim()) {
+        throw new Error(
+          `Failed to claim revocation outbox ${params.id}: PostgREST returned row without valid id`
+        );
+      }
+      return true;
     },
 
     async markRevocationCompleted(params) {
-      const { error } = await rateDb
-        .from('product_attestation_revocation_outbox')
-        .update({
-          status: 'completed',
-          revocation_tx_hash: params.revocationTxHash,
-          processed_at: params.processedAt,
-          attempt_count: params.attemptCount,
-          last_error: null,
-        })
-        .eq('id', params.id);
-      if (error) {
-        throw new Error(
-          `Failed to mark revocation outbox ${params.id} completed: ${error.message}`
-        );
-      }
+      assertPostgrestMutationResponse(
+        await rateDb
+          .from('product_attestation_revocation_outbox')
+          .update({
+            status: 'completed',
+            revocation_tx_hash: params.revocationTxHash,
+            processed_at: params.processedAt,
+            attempt_count: params.attemptCount,
+            last_error: null,
+          })
+          .eq('id', params.id),
+        `Failed to mark revocation outbox ${params.id} completed`
+      );
     },
 
     async recordRevocationFailure(params) {
-      const { error } = await rateDb
-        .from('product_attestation_revocation_outbox')
-        .update({
-          status: params.status,
-          attempt_count: params.attemptCount,
-          next_attempt_at: params.nextAttemptAt,
-          last_error: params.lastError,
-        })
-        .eq('id', params.id);
-      if (error) {
-        throw new Error(
-          `Failed to record failure on revocation outbox ${params.id}: ${error.message}`
-        );
-      }
+      assertPostgrestMutationResponse(
+        await rateDb
+          .from('product_attestation_revocation_outbox')
+          .update({
+            status: params.status,
+            attempt_count: params.attemptCount,
+            next_attempt_at: params.nextAttemptAt,
+            last_error: params.lastError,
+          })
+          .eq('id', params.id),
+        `Failed to record failure on revocation outbox ${params.id}`
+      );
     },
   };
 }
