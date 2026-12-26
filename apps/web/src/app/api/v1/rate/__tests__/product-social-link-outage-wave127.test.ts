@@ -820,6 +820,100 @@ describe('social-link auth propagation & PostgREST envelope hardening (DOS/Rate#
       }
     });
 
+    it('keeps HTTP 500 as 503 SERVICE_UNAVAILABLE when code 54000 is prototype-polluted or inherited', async () => {
+      stubAuthAndPostgrestFetch(
+        () => new Response(JSON.stringify([]), { status: 200 })
+      );
+
+      Object.defineProperty(Object.prototype, 'code', {
+        value: '54000',
+        configurable: true,
+        writable: true,
+      });
+      try {
+        stubPostgrestEnvelope({
+          data: null,
+          error: { message: 'internal server error without own code' },
+          status: 500,
+        });
+        const pollutedRes = await POST(
+          makePostReq({ url: VALID_SOCIAL_URL }),
+          routeCtx()
+        );
+        assert.equal(pollutedRes.status, 503);
+        assertPrivateNoStore(pollutedRes, 'HTTP 500 polluted 54000');
+        assert.equal(
+          ((await pollutedRes.json()) as { code: string }).code,
+          'SERVICE_UNAVAILABLE'
+        );
+
+        stubPostgrestEnvelope({
+          data: null,
+          error: null,
+          status: 500,
+        });
+        const errorlessRes = await POST(
+          makePostReq({ url: VALID_SOCIAL_URL }),
+          routeCtx()
+        );
+        assert.equal(errorlessRes.status, 503);
+        assertPrivateNoStore(errorlessRes, 'HTTP 500 errorless polluted 54000');
+        assert.equal(
+          ((await errorlessRes.json()) as { code: string }).code,
+          'SERVICE_UNAVAILABLE'
+        );
+      } finally {
+        delete (Object.prototype as Record<string, unknown>).code;
+      }
+
+      const inheritedError = Object.create({ code: '54000' }) as Record<
+        string,
+        unknown
+      >;
+      inheritedError.message = 'inherited 54000 only';
+      stubPostgrestEnvelope({
+        data: null,
+        error: inheritedError,
+        status: 500,
+      });
+      const inheritedRes = await POST(
+        makePostReq({ url: VALID_SOCIAL_URL }),
+        routeCtx()
+      );
+      assert.equal(inheritedRes.status, 503);
+      assertPrivateNoStore(inheritedRes, 'HTTP 500 inherited 54000');
+      assert.equal(
+        ((await inheritedRes.json()) as { code: string }).code,
+        'SERVICE_UNAVAILABLE'
+      );
+
+      const throwingCodeError: Record<string, unknown> = {
+        message: 'throwing 54000 getter',
+      };
+      Object.defineProperty(throwingCodeError, 'code', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('hostile code getter');
+        },
+      });
+      stubPostgrestEnvelope({
+        data: null,
+        error: throwingCodeError,
+        status: 500,
+      });
+      const throwingRes = await POST(
+        makePostReq({ url: VALID_SOCIAL_URL }),
+        routeCtx()
+      );
+      assert.equal(throwingRes.status, 503);
+      assertPrivateNoStore(throwingRes, 'HTTP 500 throwing code getter');
+      assert.equal(
+        ((await throwingRes.json()) as { code: string }).code,
+        'SERVICE_UNAVAILABLE'
+      );
+    });
+
     it('ignores inherited error.code and survives throwing error.code getter', async () => {
       stubAuthAndPostgrestFetch(
         () => new Response(JSON.stringify([]), { status: 200 })
@@ -964,19 +1058,141 @@ describe('social-link auth propagation & PostgREST envelope hardening (DOS/Rate#
           new Response(
             JSON.stringify({ code: '54000', message: 'daily limit reached' }),
             {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          )
+      );
+      const limit500Res = await POST(
+        makePostReq({ url: VALID_SOCIAL_URL }),
+        routeCtx()
+      );
+      assert.equal(limit500Res.status, 429);
+      assertPrivateNoStore(limit500Res, '54000 rate limit on HTTP 500');
+      assert.equal(limit500Res.headers.get('retry-after'), '3600');
+      assertAllowedCors(
+        limit500Res,
+        ALLOWED_ORIGIN,
+        '54000 rate limit on HTTP 500'
+      );
+
+      // GET and POST retract still treat HTTP 500 with 54000 as 503 outage.
+      const get500With54000 = await GET(makeGetReq(), routeCtx());
+      assert.equal(get500With54000.status, 503);
+      assertPrivateNoStore(get500With54000, 'GET HTTP 500 54000');
+
+      const retract500With54000 = await POST(
+        makePostReq({ action: 'retract', submission_id: SUBMISSION_ID }),
+        routeCtx()
+      );
+      assert.equal(retract500With54000.status, 503);
+      assertPrivateNoStore(retract500With54000, 'POST retract HTTP 500 54000');
+
+      stubAuthAndPostgrestFetch(
+        () =>
+          new Response(
+            JSON.stringify({ code: '54000', message: 'daily limit reached' }),
+            {
               status: 400,
               headers: { 'Content-Type': 'application/json' },
             }
           )
       );
-      const limitRes = await POST(
+      const limit400Res = await POST(
         makePostReq({ url: VALID_SOCIAL_URL }),
         routeCtx()
       );
-      assert.equal(limitRes.status, 429);
-      assertPrivateNoStore(limitRes, '54000 rate limit');
-      assert.equal(limitRes.headers.get('retry-after'), '3600');
-      assertAllowedCors(limitRes, ALLOWED_ORIGIN, '54000 rate limit');
+      assert.equal(limit400Res.status, 429);
+      assertPrivateNoStore(limit400Res, '54000 rate limit on HTTP 400');
+      assert.equal(limit400Res.headers.get('retry-after'), '3600');
+      assertAllowedCors(
+        limit400Res,
+        ALLOWED_ORIGIN,
+        '54000 rate limit on HTTP 400'
+      );
+
+      // Omitted status with own 54000 still maps to 429.
+      stubPostgrestEnvelope({
+        data: null,
+        error: { code: '54000', message: 'daily limit reached' },
+      });
+      const limitOmittedStatusRes = await POST(
+        makePostReq({ url: VALID_SOCIAL_URL }),
+        routeCtx()
+      );
+      assert.equal(limitOmittedStatusRes.status, 429);
+      assertPrivateNoStore(
+        limitOmittedStatusRes,
+        '54000 rate limit on omitted status'
+      );
+      assert.equal(limitOmittedStatusRes.headers.get('retry-after'), '3600');
+      PostgrestBuilderProto.then = ORIGINAL_POSTGREST_THEN;
+
+      // Non-PostgREST proxy/gateway outages (502/503/504/0) and thrown errors stay 503 even with 54000.
+      for (const gatewayStatus of [502, 503, 504] as const) {
+        stubAuthAndPostgrestFetch(
+          () =>
+            new Response(
+              JSON.stringify({ code: '54000', message: 'poisoned gateway' }),
+              {
+                status: gatewayStatus,
+                headers: { 'Content-Type': 'application/json' },
+              }
+            )
+        );
+        const gwRes = await POST(
+          makePostReq({ url: VALID_SOCIAL_URL }),
+          routeCtx()
+        );
+        assert.equal(
+          gwRes.status,
+          503,
+          `HTTP ${gatewayStatus} with code 54000 must return 503`
+        );
+        assertPrivateNoStore(gwRes, `HTTP ${gatewayStatus} poisoned 54000`);
+        assert.equal(
+          ((await gwRes.json()) as { code: string }).code,
+          'SERVICE_UNAVAILABLE'
+        );
+      }
+
+      stubAuthAndPostgrestFetch(
+        () => new Response(JSON.stringify([]), { status: 200 })
+      );
+      stubPostgrestEnvelope({
+        data: null,
+        error: { code: '54000', message: 'transport status 0' },
+        status: 0,
+      });
+      const status0Res = await POST(
+        makePostReq({ url: VALID_SOCIAL_URL }),
+        routeCtx()
+      );
+      assert.equal(status0Res.status, 503);
+      assertPrivateNoStore(status0Res, 'status 0 poisoned 54000');
+      assert.equal(
+        ((await status0Res.json()) as { code: string }).code,
+        'SERVICE_UNAVAILABLE'
+      );
+
+      PostgrestBuilderProto.then = function (_onfulfilled, onrejected) {
+        return Promise.resolve().then(() => {
+          if (onrejected) {
+            onrejected({ code: '54000', message: 'thrown error' });
+          }
+        });
+      };
+      const thrownRes = await POST(
+        makePostReq({ url: VALID_SOCIAL_URL }),
+        routeCtx()
+      );
+      assert.equal(thrownRes.status, 503);
+      assertPrivateNoStore(thrownRes, 'thrown error poisoned 54000');
+      assert.equal(
+        ((await thrownRes.json()) as { code: string }).code,
+        'SERVICE_UNAVAILABLE'
+      );
+      PostgrestBuilderProto.then = ORIGINAL_POSTGREST_THEN;
 
       stubAuthAndPostgrestFetch(
         () =>
