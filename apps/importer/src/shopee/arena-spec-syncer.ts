@@ -146,14 +146,17 @@ function readOwnString(obj: unknown, key: string): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-function readOwnNonEmptyId(obj: unknown, key: string): string | null {
-  const value = ownProp(obj, key);
+function normalizeNonEmptyId(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 512) return null;
   const trimmed = value.trim();
   if (!trimmed || /\p{Cc}/u.test(value) || hasLoneSurrogate(value) || isUnsafeObjectKey(trimmed)) {
     return null;
   }
   return trimmed;
+}
+
+function readOwnNonEmptyId(obj: unknown, key: string): string | null {
+  return normalizeNonEmptyId(ownProp(obj, key));
 }
 
 function ownSafeKeys(obj: unknown): string[] {
@@ -1929,17 +1932,34 @@ export async function syncArenaSpecsToItem(
   const itemRes = await awaitQueryResult(itemsMaybe);
   const { data: item, errorMessage: itemErr } = readSupabaseResponse(itemRes);
   if (itemErr !== null) throw new Error(`Failed to look up Item ${itemKey}: ${itemErr}`);
+  if (item === null) {
+    result.status = 'item_missing';
+    return result;
+  }
   if (item === undefined) {
     throw new Error(
       `Failed to look up Item ${itemKey}: PostgREST returned a malformed response envelope`
     );
   }
-  const itemRow = isPlainRecord(item) ? item : null;
-  const itemId = itemRow ? readOwnNonEmptyId(itemRow, 'id') : null;
-  if (!itemRow || !itemId) {
-    result.status = 'item_missing';
-    return result;
+  if (!isPlainRecord(item)) {
+    const valueDesc = safeIsArray(item) ? 'array' : typeof item;
+    throw new Error(
+      `Failed to look up Item ${itemKey}: PostgREST returned a malformed response envelope (non-plain item data: ${valueDesc})`
+    );
   }
+  const rawItemId = readOwnPropStrict(item, 'id');
+  if (rawItemId === OWN_PROP_THREW) {
+    throw new Error(
+      `Failed to look up Item ${itemKey}: PostgREST returned a malformed response envelope (item.id getter threw)`
+    );
+  }
+  const itemId = normalizeNonEmptyId(rawItemId);
+  if (!itemId) {
+    throw new Error(
+      `Failed to look up Item ${itemKey}: PostgREST returned a malformed response envelope (missing valid item id)`
+    );
+  }
+  const itemRow = item;
   result.status = 'synced';
 
   const rawItemSpecs = ownProp(itemRow, 'specifications');
