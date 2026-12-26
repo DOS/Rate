@@ -84,8 +84,11 @@ import { getItemSlugsFor } from './item-directory';
 import { versusHref } from '../../lib/item-compare';
 import { masterSiblingKeyPrefix } from '../../lib/product-variant-links';
 import {
+  HAS_CONTROL_CHAR_RE,
+  appendItem,
   isPlainRecord,
   safeIsArray,
+  safeIsError,
   setSafeOwnProperty,
 } from '@/lib/client-guards';
 
@@ -155,6 +158,263 @@ function safeGetOwn(record: unknown, key: string): unknown {
 
 function ownProp(record: unknown, key: string): unknown {
   return safeGetOwn(record, key);
+}
+
+function isRateDataUnavailable(
+  error: unknown
+): error is RateDataUnavailableError {
+  try {
+    return error instanceof RateDataUnavailableError;
+  } catch {
+    return false;
+  }
+}
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.hasOwn(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isUnsafeObjectKey(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.hasOwn(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function extractPostgrestErrorDetails(rawError: unknown): {
+  readonly code?: string;
+  readonly message?: string;
+} {
+  if (isSafePlainRecord(rawError)) {
+    const codeProp = safeReadOwnEnvelopeProp(rawError, 'code');
+    const msgProp = safeReadOwnEnvelopeProp(rawError, 'message');
+    const rawCode =
+      codeProp.ok && codeProp.present ? codeProp.value : undefined;
+    const rawMsg = msgProp.ok && msgProp.present ? msgProp.value : undefined;
+    const code =
+      typeof rawCode === 'string' && !HAS_CONTROL_CHAR_RE.test(rawCode)
+        ? sanitizeBoundedString(rawCode, 64)
+        : null;
+    const message = sanitizeBoundedString(rawMsg, 512);
+    return {
+      ...(code ? { code } : {}),
+      ...(message ? { message } : {}),
+    };
+  }
+  if (safeIsError(rawError)) {
+    try {
+      const message = sanitizeBoundedString(rawError.message, 512);
+      return message ? { message } : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof rawError === 'string') {
+    const message = sanitizeBoundedString(rawError, 512);
+    return message ? { message } : {};
+  }
+  return {};
+}
+
+function validatePostgrestEnvelopeStatus(
+  rawStatus: unknown
+):
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly status: number | undefined } {
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    Object.is(rawStatus, -0) ||
+    !Number.isInteger(rawStatus)
+  ) {
+    return { ok: false, status: undefined };
+  }
+  if (rawStatus === 0) {
+    return { ok: false, status: 0 };
+  }
+  if (rawStatus < 100 || rawStatus >= 600) {
+    return { ok: false, status: undefined };
+  }
+  if (
+    rawStatus < 200 ||
+    rawStatus >= 300 ||
+    rawStatus === 204 ||
+    rawStatus === 205
+  ) {
+    return { ok: false, status: rawStatus };
+  }
+  return { ok: true, status: rawStatus };
+}
+
+type PostgrestEnvelopeResult =
+  | {
+      readonly ok: true;
+      readonly data: unknown;
+      readonly status: number | undefined;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | 'malformed_envelope'
+        | 'unreadable_envelope'
+        | 'error_payload'
+        | 'invalid_status'
+        | 'missing_data';
+      readonly error: unknown;
+      readonly status: number | undefined;
+    };
+
+function readPostgrestEnvelope(raw: unknown): PostgrestEnvelopeResult {
+  if (!isSafePlainRecord(raw)) {
+    return {
+      ok: false,
+      reason: 'malformed_envelope',
+      error: { message: 'Malformed database response envelope' },
+      status: undefined,
+    };
+  }
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      ok: false,
+      reason: 'unreadable_envelope',
+      error: { message: 'Unreadable database response envelope' },
+      status: undefined,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      reason: 'malformed_envelope',
+      error: { message: 'Empty database response envelope' },
+      status: undefined,
+    };
+  }
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  const statusCheck = validatePostgrestEnvelopeStatus(rawStatus);
+  if (rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      reason: 'error_payload',
+      error: rawError,
+      status: statusCheck.status,
+    };
+  }
+  if (!statusCheck.ok) {
+    return {
+      ok: false,
+      reason: 'invalid_status',
+      error: {
+        message:
+          statusCheck.status !== undefined
+            ? `PostgREST HTTP ${statusCheck.status}`
+            : 'Invalid database response HTTP status',
+      },
+      status: statusCheck.status,
+    };
+  }
+  if (!dataProp.present) {
+    return {
+      ok: false,
+      reason: 'missing_data',
+      error: { message: 'Missing data property in database response envelope' },
+      status: statusCheck.status,
+    };
+  }
+  return {
+    ok: true,
+    data: dataProp.value,
+    status: statusCheck.status,
+  };
+}
+
+function readPlainPostgrestArray(
+  data: unknown,
+  maxItems = MAX_SAFE_OFFERS
+): { readonly ok: true; readonly items: unknown[] } | { readonly ok: false } {
+  if (!safeIsArray(data)) {
+    return { ok: false };
+  }
+  let dataLen: number;
+  let keys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(data) !== Array.prototype ||
+      Object.hasOwn(data, '__proto__')
+    ) {
+      return { ok: false };
+    }
+    const rawLen: unknown = data.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > 0xffffffff
+    ) {
+      return { ok: false };
+    }
+    dataLen = rawLen;
+    Object.getOwnPropertyNames(data);
+    keys = Object.keys(data);
+  } catch {
+    return { ok: false };
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffffffff) {
+      continue;
+    }
+    if (index >= dataLen) {
+      return { ok: false };
+    }
+    appendItem(indices, index);
+  }
+  indices.sort((a, b) => a - b);
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.min(indices.length, Math.floor(maxItems))
+      : indices.length;
+  const out: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      appendItem(out, data[indices[i]!]);
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, items: out };
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {
@@ -2980,56 +3240,80 @@ export async function lookupExtensionProduct(
     );
     if (fromFn) {
       const orderedCandidates = Array.from(candidateItemIds);
-      const productsTable = fromFn('products');
-      const selectProdFn = resolveObjectMethod<(cols: string) => unknown>(
-        productsTable,
-        'select'
-      );
-      const prodSelected = selectProdFn
-        ? selectProdFn('cluster_id, platform, platform_item_id')
-        : null;
-      const inProdFn = resolveObjectMethod<
-        (col: string, vals: string[]) => unknown
-      >(prodSelected, 'in');
-      const prodIn = inProdFn
-        ? inProdFn('platform_item_id', orderedCandidates)
-        : null;
-      const notProdFn = resolveObjectMethod<
-        (col: string, op: string, val: null) => unknown
-      >(prodIn, 'not');
-      const prodNot = notProdFn ? notProdFn('cluster_id', 'is', null) : null;
-      const eqProdFn = platform
-        ? resolveObjectMethod<(col: string, val: string) => unknown>(
-            prodNot,
-            'eq'
-          )
-        : null;
-      const finalProdQuery =
-        platform && eqProdFn ? eqProdFn('platform', platform) : prodNot;
-      const limitProdFn = resolveObjectMethod<
-        (n: number) => PromiseLike<unknown>
-      >(finalProdQuery, 'limit');
-      const prodRes = limitProdFn ? await limitProdFn(10) : null;
-      const safeProdRes = isPlainRecord(prodRes) ? prodRes : null;
-      const prodErr = safeProdRes ? ownProp(safeProdRes, 'error') : undefined;
-      if (prodErr) {
-        const errRecord = isPlainRecord(prodErr) ? prodErr : null;
-        const errMessage = errRecord
-          ? sanitizeBoundedString(ownProp(errRecord, 'message'), 512)
+      let limitProdFn: ((n: number) => PromiseLike<unknown>) | null = null;
+      let prodRes: unknown;
+      try {
+        const productsTable = fromFn('products');
+        const selectProdFn = resolveObjectMethod<(cols: string) => unknown>(
+          productsTable,
+          'select'
+        );
+        const prodSelected = selectProdFn
+          ? selectProdFn('cluster_id, platform, platform_item_id')
           : null;
-        const errCode = errRecord
-          ? sanitizeBoundedString(ownProp(errRecord, 'code'), 64)
+        const inProdFn = resolveObjectMethod<
+          (col: string, vals: string[]) => unknown
+        >(prodSelected, 'in');
+        const prodIn = inProdFn
+          ? inProdFn('platform_item_id', orderedCandidates)
           : null;
+        const notProdFn = resolveObjectMethod<
+          (col: string, op: string, val: null) => unknown
+        >(prodIn, 'not');
+        const prodNot = notProdFn ? notProdFn('cluster_id', 'is', null) : null;
+        const eqProdFn = platform
+          ? resolveObjectMethod<(col: string, val: string) => unknown>(
+              prodNot,
+              'eq'
+            )
+          : null;
+        const finalProdQuery =
+          platform && eqProdFn ? eqProdFn('platform', platform) : prodNot;
+        limitProdFn = resolveObjectMethod<(n: number) => PromiseLike<unknown>>(
+          finalProdQuery,
+          'limit'
+        );
+        if (limitProdFn) {
+          prodRes = await limitProdFn(10);
+        }
+      } catch (err) {
+        if (isRateDataUnavailable(err)) throw err;
+        const errDetails = extractPostgrestErrorDetails(err);
         log.error('extension_lookup_products_failed', {
           candidateItemIds: orderedCandidates,
-          message: errMessage ?? undefined,
-          code: errCode ?? undefined,
+          message: errDetails.message,
+          code: errDetails.code,
         });
-        throw new RateDataUnavailableError('products', prodErr);
+        throw new RateDataUnavailableError('products', errDetails);
       }
-      const prodRows = safeProdRes
-        ? denseArrayElements(ownProp(safeProdRes, 'data'))
-        : [];
+
+      let prodRows: unknown[] = [];
+      if (limitProdFn) {
+        const prodEnvelope = readPostgrestEnvelope(prodRes);
+        if (!prodEnvelope.ok) {
+          const errDetails = extractPostgrestErrorDetails(prodEnvelope.error);
+          log.error('extension_lookup_products_failed', {
+            candidateItemIds: orderedCandidates,
+            reason: prodEnvelope.reason,
+            status: prodEnvelope.status,
+            message: errDetails.message,
+            code: errDetails.code,
+          });
+          throw new RateDataUnavailableError('products', errDetails);
+        }
+
+        const prodArray = readPlainPostgrestArray(prodEnvelope.data);
+        if (!prodArray.ok) {
+          log.error('extension_lookup_products_malformed_data', {
+            candidateItemIds: orderedCandidates,
+            status: prodEnvelope.status,
+          });
+          throw new RateDataUnavailableError('products', {
+            message: 'Malformed products response data',
+          });
+        }
+        prodRows = prodArray.items;
+      }
       const eligibleProdRows = prodRows
         .map((r) => {
           if (!isPlainRecord(r)) return null;
@@ -3074,50 +3358,64 @@ export async function lookupExtensionProduct(
       if (matchedProd?.cluster_id) {
         // A draft master has no product page (DOS/Rate#769). The listing is
         // then known to be that model, so no catalogue guess either.
-        const mastersTable = fromFn('master_products');
-        const selectMasterFn = resolveObjectMethod<(cols: string) => unknown>(
-          mastersTable,
-          'select'
-        );
-        const masterSelected = selectMasterFn ? selectMasterFn('*') : null;
-        const eqIdFn = resolveObjectMethod<
-          (col: string, val: string) => unknown
-        >(masterSelected, 'eq');
-        const masterById = eqIdFn ? eqIdFn('id', matchedProd.cluster_id) : null;
-        const eqStatusFn = resolveObjectMethod<
-          (col: string, val: string) => unknown
-        >(masterById, 'eq');
-        const masterPublished = eqStatusFn
-          ? eqStatusFn('status', 'published')
-          : null;
-        const maybeSingleFn = resolveObjectMethod<() => PromiseLike<unknown>>(
-          masterPublished,
-          'maybeSingle'
-        );
-        const masterRes = maybeSingleFn ? await maybeSingleFn() : null;
-        const safeMasterRes = isPlainRecord(masterRes) ? masterRes : null;
-        const masterErr = safeMasterRes
-          ? ownProp(safeMasterRes, 'error')
-          : undefined;
-        if (masterErr) {
-          const errRecord = isPlainRecord(masterErr) ? masterErr : null;
-          const errMessage = errRecord
-            ? sanitizeBoundedString(ownProp(errRecord, 'message'), 512)
+        let masterRes: unknown;
+        try {
+          const mastersTable = fromFn('master_products');
+          const selectMasterFn = resolveObjectMethod<(cols: string) => unknown>(
+            mastersTable,
+            'select'
+          );
+          const masterSelected = selectMasterFn ? selectMasterFn('*') : null;
+          const eqIdFn = resolveObjectMethod<
+            (col: string, val: string) => unknown
+          >(masterSelected, 'eq');
+          const masterById = eqIdFn
+            ? eqIdFn('id', matchedProd.cluster_id)
             : null;
-          const errCode = errRecord
-            ? sanitizeBoundedString(ownProp(errRecord, 'code'), 64)
+          const eqStatusFn = resolveObjectMethod<
+            (col: string, val: string) => unknown
+          >(masterById, 'eq');
+          const masterPublished = eqStatusFn
+            ? eqStatusFn('status', 'published')
             : null;
+          const maybeSingleFn = resolveObjectMethod<() => PromiseLike<unknown>>(
+            masterPublished,
+            'maybeSingle'
+          );
+          if (!maybeSingleFn) {
+            throw new RateDataUnavailableError('master_products', {
+              message: 'Malformed master_products query builder',
+            });
+          }
+          masterRes = await maybeSingleFn();
+        } catch (err) {
+          if (isRateDataUnavailable(err)) throw err;
+          const errDetails = extractPostgrestErrorDetails(err);
           log.error('extension_lookup_master_failed', {
             clusterId: matchedProd.cluster_id,
-            message: errMessage ?? undefined,
-            code: errCode ?? undefined,
+            message: errDetails.message,
+            code: errDetails.code,
           });
-          throw new RateDataUnavailableError('master_products', masterErr);
+          throw new RateDataUnavailableError('master_products', errDetails);
         }
-        const masterRow = safeMasterRes
-          ? ownProp(safeMasterRes, 'data')
-          : undefined;
-        if (isPlainRecord(masterRow)) {
+
+        const masterEnvelope = readPostgrestEnvelope(masterRes);
+        if (!masterEnvelope.ok) {
+          const errDetails = extractPostgrestErrorDetails(masterEnvelope.error);
+          log.error('extension_lookup_master_failed', {
+            clusterId: matchedProd.cluster_id,
+            reason: masterEnvelope.reason,
+            status: masterEnvelope.status,
+            message: errDetails.message,
+            code: errDetails.code,
+          });
+          throw new RateDataUnavailableError('master_products', errDetails);
+        }
+
+        const masterRow = masterEnvelope.data;
+        if (masterRow === null) {
+          listingOfUnpublishedModel = true;
+        } else if (isSafePlainRecord(masterRow)) {
           const normalizedRow = normalizeMasterProductRow(
             masterRow as unknown as MasterProduct,
             null,
@@ -3136,7 +3434,13 @@ export async function lookupExtensionProduct(
             listingOfUnpublishedModel = true;
           }
         } else {
-          listingOfUnpublishedModel = true;
+          log.error('extension_lookup_master_malformed_data', {
+            clusterId: matchedProd.cluster_id,
+            status: masterEnvelope.status,
+          });
+          throw new RateDataUnavailableError('master_products', {
+            message: 'Malformed master_products response data',
+          });
         }
       }
     }
@@ -3844,6 +4148,7 @@ export interface CrowdIngestRpcClient {
   ) => PromiseLike<{
     data: unknown;
     error: { message?: string; code?: string } | null;
+    status?: number;
   }>;
 }
 
@@ -4081,83 +4386,129 @@ export async function ingestExtensionCrowdSignal(
   const cleanSelectedVariant =
     sanitizeExtensionField(rawSelectedVariant, 120) || null;
 
+  const queueErrorResult = (): ExtensionCrowdIngestResult => ({
+    accepted: false,
+    quarantinedForWorker: false,
+    jobState: 'queue_error',
+    jobId: null,
+    reason:
+      'Không thể đưa tín hiệu vào hàng đợi xác minh lúc này. Vui lòng thử lại sau.',
+  });
+
   const rpcFn = resolveObjectMethod<CrowdIngestRpcClient['rpc']>(
     rpcClient,
     'rpc'
   );
   if (!rpcFn) {
     log.warn('enqueue_crowd_verify_signal invalid_client');
-    return {
-      accepted: false,
-      quarantinedForWorker: false,
-      jobState: 'queue_error',
-      jobId: null,
-      reason:
-        'Không thể đưa tín hiệu vào hàng đợi xác minh lúc này. Vui lòng thử lại sau.',
-    };
+    return queueErrorResult();
   }
 
-  const rpcResponse = await rpcFn('enqueue_crowd_verify_signal', {
-    p_platform: capability.platform,
-    p_target_url: canonicalUrl,
-    p_platform_item_id: normalizedItemId,
-    p_platform_shop_id: cleanShopId || undefined,
-    p_payload: {
-      source: 'extension_mv3_quarantine',
-      canonical_url: canonicalUrl,
-      observed_title: cleanObservedTitle,
-      selected_variant: cleanSelectedVariant,
-      observed_price: safeObservedPrice,
-      observed_original_price: validOriginalPrice,
-      observed_rating_star: validRatingStar,
-      observed_rating_count: validRatingCount,
-      submitted_at: new Date().toISOString(),
-    },
-  });
-
-  const safeRpcResponse = isPlainRecord(rpcResponse) ? rpcResponse : null;
-  const rawError = safeRpcResponse
-    ? ownProp(safeRpcResponse, 'error')
-    : undefined;
-  if (rawError) {
-    const errRecord = isPlainRecord(rawError) ? rawError : null;
-    const errCode = errRecord ? ownProp(errRecord, 'code') : undefined;
-    const errMessage = errRecord ? ownProp(errRecord, 'message') : undefined;
-    log.warn('enqueue_crowd_verify_signal rejected', {
-      code: typeof errCode === 'string' ? errCode : undefined,
-      message: typeof errMessage === 'string' ? errMessage : undefined,
+  let rpcResponse: unknown;
+  try {
+    rpcResponse = await rpcFn('enqueue_crowd_verify_signal', {
+      p_platform: capability.platform,
+      p_target_url: canonicalUrl,
+      p_platform_item_id: normalizedItemId,
+      p_platform_shop_id: cleanShopId || undefined,
+      p_payload: {
+        source: 'extension_mv3_quarantine',
+        canonical_url: canonicalUrl,
+        observed_title: cleanObservedTitle,
+        selected_variant: cleanSelectedVariant,
+        observed_price: safeObservedPrice,
+        observed_original_price: validOriginalPrice,
+        observed_rating_star: validRatingStar,
+        observed_rating_count: validRatingCount,
+        submitted_at: new Date().toISOString(),
+      },
     });
-    return {
-      accepted: false,
-      quarantinedForWorker: false,
-      jobState: 'queue_error',
-      jobId: null,
-      reason:
-        'Không thể đưa tín hiệu vào hàng đợi xác minh lúc này. Vui lòng thử lại sau.',
-    };
+  } catch (err) {
+    const errDetails = extractPostgrestErrorDetails(err);
+    log.warn('enqueue_crowd_verify_signal rpc_failed', {
+      code: errDetails.code,
+      message: errDetails.message,
+    });
+    return queueErrorResult();
   }
 
-  const rawData = safeRpcResponse
-    ? ownProp(safeRpcResponse, 'data')
-    : undefined;
-  const denseData = safeIsArray(rawData) ? denseArrayElements(rawData) : null;
-  const row = denseData
-    ? denseData.length > 0
-      ? denseData[0]
-      : undefined
-    : rawData;
-  const safeRow = isPlainRecord(row) ? row : null;
-  const rawState = safeRow
-    ? sanitizeBoundedString(ownProp(safeRow, 'state'), 128)
-    : null;
-  const rawJobId = safeRow
-    ? sanitizeBoundedString(ownProp(safeRow, 'job_id'), 128)
-    : null;
+  const rpcEnvelope = readPostgrestEnvelope(rpcResponse);
+  if (!rpcEnvelope.ok) {
+    const errDetails = extractPostgrestErrorDetails(rpcEnvelope.error);
+    log.warn('enqueue_crowd_verify_signal rejected', {
+      reason: rpcEnvelope.reason,
+      status: rpcEnvelope.status,
+      code: errDetails.code,
+      message: errDetails.message,
+    });
+    return queueErrorResult();
+  }
+
+  const rawData = rpcEnvelope.data;
+  let row: unknown;
+  if (safeIsArray(rawData)) {
+    const parsedArray = readPlainPostgrestArray(rawData, 1);
+    if (!parsedArray.ok || parsedArray.items.length === 0) {
+      log.warn('enqueue_crowd_verify_signal invalid_data_array', {
+        status: rpcEnvelope.status,
+      });
+      return queueErrorResult();
+    }
+    row = parsedArray.items[0];
+  } else {
+    row = rawData;
+  }
+
+  if (!isSafePlainRecord(row)) {
+    log.warn('enqueue_crowd_verify_signal invalid_data_row', {
+      status: rpcEnvelope.status,
+    });
+    return queueErrorResult();
+  }
+
+  const stateProp = safeReadOwnEnvelopeProp(row, 'state');
+  const jobIdProp = safeReadOwnEnvelopeProp(row, 'job_id');
+  if (!stateProp.ok || !jobIdProp.ok) {
+    log.warn('enqueue_crowd_verify_signal unreadable_data_row', {
+      status: rpcEnvelope.status,
+    });
+    return queueErrorResult();
+  }
+
+  if (
+    (stateProp.present &&
+      stateProp.value !== null &&
+      stateProp.value !== undefined &&
+      typeof stateProp.value !== 'string') ||
+    (jobIdProp.present &&
+      jobIdProp.value !== null &&
+      jobIdProp.value !== undefined &&
+      typeof jobIdProp.value !== 'string')
+  ) {
+    log.warn('enqueue_crowd_verify_signal malformed_data_fields', {
+      status: rpcEnvelope.status,
+    });
+    return queueErrorResult();
+  }
+
+  const cleanState = stateProp.present
+    ? (sanitizeBoundedString(stateProp.value, 128)?.trim() ?? '')
+    : '';
+  const cleanJobId = jobIdProp.present
+    ? (sanitizeBoundedString(jobIdProp.value, 128)?.trim() ?? '')
+    : '';
+  if (cleanState.length === 0 && cleanJobId.length === 0) {
+    log.warn('enqueue_crowd_verify_signal empty_data_row', {
+      status: rpcEnvelope.status,
+    });
+    return queueErrorResult();
+  }
+
   return {
     accepted: true,
     quarantinedForWorker: true,
-    jobState: rawState && rawState.length > 0 ? rawState : 'enqueued',
-    jobId: rawJobId && rawJobId.length > 0 ? rawJobId : null,
+    jobState: cleanState.length > 0 ? cleanState : 'enqueued',
+    jobId: cleanJobId.length > 0 ? cleanJobId : null,
     reason:
       'Đã cách ly tín hiệu vào hàng đợi rate.crawl_jobs. Dữ liệu chỉ được cập nhật vào lịch sử giá sau khi Worker xác minh độc lập.',
   };
