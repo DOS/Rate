@@ -31,7 +31,10 @@ import type {
   ReviewerRankTier,
   ReviewerXpBreakdown,
 } from '@/lib/reviewer-profiles-shared';
-import { BoundedSlidingWindowRateLimiter } from './api-handler';
+import {
+  BoundedSlidingWindowRateLimiter,
+  type RateLimitCheckResult,
+} from './api-handler';
 import { getPlacePhotosAdminClient } from './place-photos';
 import {
   authenticateRateRequest,
@@ -699,10 +702,13 @@ let expertClaimCapabilityCache: {
   readonly expiresAt: number;
 } | null = null;
 
+export const EXPERT_CLAIM_RATE_LIMIT = 5;
+export const EXPERT_CLAIM_WINDOW_SECONDS = 600;
+
 function createExpertClaimLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
-    maxRequests: 5,
+    windowMs: EXPERT_CLAIM_WINDOW_SECONDS * 1_000,
+    maxRequests: EXPERT_CLAIM_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
@@ -725,13 +731,13 @@ export function resetReviewerProfilesRateLimitersForTests(): void {
   expertClaimRateLimiter = createExpertClaimLimiter();
 }
 
-export function checkExpertClaimRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkExpertClaimRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = expertClaimRateLimiter.check(`expert-claim:${userId}`);
   return {
-    allowed: expertClaimRateLimiter.allow(`expert-claim:${userId}`),
-    retryAfterSeconds: 600,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 

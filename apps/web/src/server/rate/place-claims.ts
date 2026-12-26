@@ -3,7 +3,10 @@ import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { NextResponse, type NextRequest } from 'next/server';
 import { createLogger, serializeError } from '@/lib/logger';
-import { BoundedSlidingWindowRateLimiter } from './api-handler';
+import {
+  BoundedSlidingWindowRateLimiter,
+  type RateLimitCheckResult,
+} from './api-handler';
 import {
   batchLookupPlaceSummaries,
   getPlacePhotosAdminClient,
@@ -148,18 +151,23 @@ export interface PlaceClaimsTestOverrides {
 
 let testOverrides: PlaceClaimsTestOverrides | null = null;
 
+export const PLACE_CLAIM_CREATE_RATE_LIMIT = 10;
+export const PLACE_CLAIM_CREATE_WINDOW_SECONDS = 600;
+export const PLACE_CLAIM_VERIFY_RATE_LIMIT = 15;
+export const PLACE_CLAIM_VERIFY_WINDOW_SECONDS = 600;
+
 function createClaimSubmissionLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
-    maxRequests: 10,
+    windowMs: PLACE_CLAIM_CREATE_WINDOW_SECONDS * 1_000,
+    maxRequests: PLACE_CLAIM_CREATE_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
 
 function createClaimVerifyLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
-    maxRequests: 15,
+    windowMs: PLACE_CLAIM_VERIFY_WINDOW_SECONDS * 1_000,
+    maxRequests: PLACE_CLAIM_VERIFY_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
@@ -167,23 +175,23 @@ function createClaimVerifyLimiter() {
 let claimSubmissionLimiter = createClaimSubmissionLimiter();
 let claimVerifyLimiter = createClaimVerifyLimiter();
 
-export function checkPlaceClaimCreateRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkPlaceClaimCreateRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = claimSubmissionLimiter.check(`place-claim-create:${userId}`);
   return {
-    allowed: claimSubmissionLimiter.allow(`place-claim-create:${userId}`),
-    retryAfterSeconds: 60,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
-export function checkPlaceClaimVerifyRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkPlaceClaimVerifyRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = claimVerifyLimiter.check(`place-claim-verify:${userId}`);
   return {
-    allowed: claimVerifyLimiter.allow(`place-claim-verify:${userId}`),
-    retryAfterSeconds: 60,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 

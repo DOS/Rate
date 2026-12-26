@@ -73,6 +73,7 @@ import type { AggregateRatingJsonLdNode } from '@/lib/seo';
 import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_RATE_LIMIT_HEADERS,
+  type RateLimitCheckResult,
 } from './api-handler';
 import {
   RATE_CACHE_TAGS,
@@ -178,26 +179,33 @@ const log = createLogger('server.rate.businesses');
 
 let testOverrides: BusinessesTestOverrides | null = null;
 
+export const BUSINESS_MUTATION_RATE_LIMIT = 15;
+export const BUSINESS_MUTATION_WINDOW_SECONDS = 600;
+export const BUSINESS_LISTING_MUTATION_RATE_LIMIT = 30;
+export const BUSINESS_LISTING_MUTATION_WINDOW_SECONDS = 600;
+export const BUSINESS_REVIEW_REPLY_RATE_LIMIT = 30;
+export const BUSINESS_REVIEW_REPLY_WINDOW_SECONDS = 600;
+
 function createBusinessMutationLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
-    maxRequests: 15,
+    windowMs: BUSINESS_MUTATION_WINDOW_SECONDS * 1_000,
+    maxRequests: BUSINESS_MUTATION_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
 
 function createListingMutationLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
-    maxRequests: 30,
+    windowMs: BUSINESS_LISTING_MUTATION_WINDOW_SECONDS * 1_000,
+    maxRequests: BUSINESS_LISTING_MUTATION_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
 
 function createReviewReplyLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
-    maxRequests: 30,
+    windowMs: BUSINESS_REVIEW_REPLY_WINDOW_SECONDS * 1_000,
+    maxRequests: BUSINESS_REVIEW_REPLY_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
@@ -222,33 +230,33 @@ export function resetBusinessesRateLimitersForTests(): void {
   reviewReplyLimiter = createReviewReplyLimiter();
 }
 
-export function checkBusinessMutationRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkBusinessMutationRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = businessMutationLimiter.check(`biz-mutate:${userId}`);
   return {
-    allowed: businessMutationLimiter.allow(`biz-mutate:${userId}`),
-    retryAfterSeconds: 60,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
-export function checkBusinessListingMutationRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkBusinessListingMutationRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = listingMutationLimiter.check(`biz-listing-mutate:${userId}`);
   return {
-    allowed: listingMutationLimiter.allow(`biz-listing-mutate:${userId}`),
-    retryAfterSeconds: 60,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
-export function checkBusinessReviewReplyRateLimit(userId: string): {
-  allowed: boolean;
-  retryAfterSeconds: number;
-} {
+export function checkBusinessReviewReplyRateLimit(
+  userId: string
+): RateLimitCheckResult & { retryAfterSeconds: number } {
+  const result = reviewReplyLimiter.check(`biz-review-reply:${userId}`);
   return {
-    allowed: reviewReplyLimiter.allow(`biz-review-reply:${userId}`),
-    retryAfterSeconds: 60,
+    ...result,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
