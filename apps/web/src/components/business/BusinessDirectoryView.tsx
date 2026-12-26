@@ -53,6 +53,7 @@ export interface BusinessDirectoryViewProps {
   readonly initialTotal: number;
   readonly initialQuery?: string;
   readonly initialRoleGroup?: RoleFilterGroupKey;
+  readonly initialDegraded?: boolean;
 }
 
 export function buildBusinessDirectoryApiUrl(
@@ -784,6 +785,7 @@ interface DirectoryCopy {
   readonly resultsSummary: (shown: number, total: number) => string;
   readonly loadingLabel: string;
   readonly errorLabel: string;
+  readonly retryLabel: string;
   readonly emptyTitle: string;
   readonly emptyDescription: string;
   readonly emptyCta: string;
@@ -819,6 +821,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
     loadingLabel: 'Đang tải danh bạ doanh nghiệp...',
     errorLabel:
       'Không thể tải danh sách doanh nghiệp lúc này. Vui lòng thử lại.',
+    retryLabel: 'Thử lại',
     emptyTitle: 'Chưa tìm thấy doanh nghiệp đã xác minh phù hợp',
     emptyDescription:
       'Thử tìm với tên miền khác, bỏ bộ lọc vai trò hoặc đăng ký hồ sơ doanh nghiệp của bạn để xuất hiện trong danh bạ chính thức.',
@@ -860,6 +863,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryCopy> = {
       `Showing ${shown} of ${total} verified businesses`,
     loadingLabel: 'Loading verified businesses...',
     errorLabel: 'Could not load businesses right now. Please try again.',
+    retryLabel: 'Try again',
     emptyTitle: 'No verified businesses match your filter yet',
     emptyDescription:
       'Try another website domain, clear your role filter, or register your business to join the verified directory.',
@@ -881,6 +885,7 @@ export default function BusinessDirectoryView({
   initialTotal,
   initialQuery = '',
   initialRoleGroup = 'all',
+  initialDegraded = false,
 }: BusinessDirectoryViewProps) {
   const lang = normalizeBusinessUiLocale(locale);
   const copy = COPY_BY_LOCALE[lang];
@@ -891,6 +896,7 @@ export default function BusinessDirectoryView({
     q: initialQuery,
     role: initialRoleGroup,
   });
+  const normalizedInitialDegraded = initialDegraded === true;
 
   const [query, setQuery] = useState(initialUrlState.q);
   const [activeGroup, setActiveGroup] = useState<RoleFilterGroupKey>(
@@ -900,7 +906,11 @@ export default function BusinessDirectoryView({
     useState<readonly PublicBusinessProfile[]>(initialBusinesses);
   const [total, setTotal] = useState(initialTotal);
   const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(
+    normalizedInitialDegraded && initialBusinesses.length === 0
+      ? copy.errorLabel
+      : null
+  );
   const fetchStateRef = useRef<BusinessDirectoryFetchControllerState>({
     requestSeq: 0,
     abortController: null,
@@ -912,6 +922,7 @@ export default function BusinessDirectoryView({
     role: initialUrlState.role,
     businesses: initialBusinesses,
     total: initialTotal,
+    degraded: normalizedInitialDegraded,
   });
 
   const syncUrlState = useCallback((nextState: BusinessDirectoryUrlState) => {
@@ -956,7 +967,8 @@ export default function BusinessDirectoryView({
       prev.q === initialUrlState.q &&
       prev.role === initialUrlState.role &&
       prev.businesses === initialBusinesses &&
-      prev.total === initialTotal
+      prev.total === initialTotal &&
+      prev.degraded === normalizedInitialDegraded
     ) {
       return;
     }
@@ -965,6 +977,7 @@ export default function BusinessDirectoryView({
       role: initialUrlState.role,
       businesses: initialBusinesses,
       total: initialTotal,
+      degraded: normalizedInitialDegraded,
     };
     fetchStateRef.current.requestSeq += 1;
     fetchStateRef.current.abortController?.abort();
@@ -980,13 +993,19 @@ export default function BusinessDirectoryView({
     setBusinesses(initialBusinesses);
     setTotal(initialTotal);
     setLoading(false);
-    setErrorMessage(null);
+    setErrorMessage(
+      normalizedInitialDegraded && initialBusinesses.length === 0
+        ? copy.errorLabel
+        : null
+    );
     syncUrlState(nextState);
   }, [
     initialUrlState.q,
     initialUrlState.role,
     initialBusinesses,
     initialTotal,
+    normalizedInitialDegraded,
+    copy.errorLabel,
     syncUrlState,
   ]);
 
@@ -1085,6 +1104,14 @@ export default function BusinessDirectoryView({
     syncUrlState(nextState);
     void fetchBusinesses('', activeGroup);
   };
+
+  const handleRetry = () => {
+    const current = committedStateRef.current;
+    void fetchBusinesses(current.q, current.role);
+  };
+
+  const suppressEmptyOutageState =
+    Boolean(errorMessage) && businesses.length === 0;
 
   return (
     <section
@@ -1221,53 +1248,71 @@ export default function BusinessDirectoryView({
       </Card>
 
       {/* Results header */}
-      <div className="flex flex-wrap items-center justify-between gap-[10px]">
-        <p
-          className="m-[0px] text-[13px] font-medium text-fg-secondary"
-          role="status"
-          aria-live="polite"
-        >
-          {loading
-            ? copy.loadingLabel
-            : copy.resultsSummary(businesses.length, total)}
-        </p>
-      </div>
+      {(loading || !suppressEmptyOutageState) && (
+        <div className="flex flex-wrap items-center justify-between gap-[10px]">
+          <p
+            className="m-[0px] text-[13px] font-medium text-fg-secondary"
+            role="status"
+            aria-live="polite"
+          >
+            {loading
+              ? copy.loadingLabel
+              : copy.resultsSummary(businesses.length, total)}
+          </p>
+        </div>
+      )}
 
       {errorMessage && (
-        <Card tone="danger" role="alert">
-          <CardContent className="p-[14px] text-[13px] font-medium text-status-bad-fg">
-            {errorMessage}
+        <Card tone="danger" role="alert" data-testid="business-directory-error">
+          <CardContent className="flex flex-col items-start justify-between gap-[12px] p-[14px] sm:flex-row sm:items-center">
+            <p className="m-[0px] text-[13px] font-medium text-status-bad-fg">
+              {errorMessage}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading}
+              onClick={handleRetry}
+              className="min-h-[44px] shrink-0 sm:min-h-9"
+              data-testid="business-directory-retry"
+            >
+              <BusinessIcon name="arrowClockwise" aria-hidden="true" />
+              <span>{copy.retryLabel}</span>
+            </Button>
           </CardContent>
         </Card>
       )}
 
       {/* Business Directory Grid or Empty State */}
       {businesses.length === 0 ? (
-        <Card
-          className="border-[1px] border-solid border-border-subtle"
-          data-testid="business-directory-empty"
-        >
-          <CardContent className="flex flex-col items-center gap-[12px] px-[20px] py-[40px] text-center">
-            <BusinessIcon
-              name="globe"
-              aria-hidden="true"
-              size={32}
-              className="text-fg-muted"
-            />
-            <h2 className="m-[0px] text-[1.125rem] font-bold text-fg-primary">
-              {copy.emptyTitle}
-            </h2>
-            <p className="m-[0px] max-w-[54ch] text-[14px] leading-[1.6] text-fg-secondary">
-              {copy.emptyDescription}
-            </p>
-            <Button asChild variant="primary" className="mt-[4px]">
-              <IntentLink href="/business">
-                <span>{copy.emptyCta}</span>
-                <BusinessIcon name="arrowRight" aria-hidden="true" />
-              </IntentLink>
-            </Button>
-          </CardContent>
-        </Card>
+        suppressEmptyOutageState || loading ? null : (
+          <Card
+            className="border-[1px] border-solid border-border-subtle"
+            data-testid="business-directory-empty"
+          >
+            <CardContent className="flex flex-col items-center gap-[12px] px-[20px] py-[40px] text-center">
+              <BusinessIcon
+                name="globe"
+                aria-hidden="true"
+                size={32}
+                className="text-fg-muted"
+              />
+              <h2 className="m-[0px] text-[1.125rem] font-bold text-fg-primary">
+                {copy.emptyTitle}
+              </h2>
+              <p className="m-[0px] max-w-[54ch] text-[14px] leading-[1.6] text-fg-secondary">
+                {copy.emptyDescription}
+              </p>
+              <Button asChild variant="primary" className="mt-[4px]">
+                <IntentLink href="/business">
+                  <span>{copy.emptyCta}</span>
+                  <BusinessIcon name="arrowRight" aria-hidden="true" />
+                </IntentLink>
+              </Button>
+            </CardContent>
+          </Card>
+        )
       ) : (
         <div
           className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3"

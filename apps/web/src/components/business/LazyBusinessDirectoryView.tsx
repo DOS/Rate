@@ -83,7 +83,7 @@ class DirectoryErrorBoundary extends Component<
 }
 
 const DIRECTORY_CONTROL_TESTID_RE =
-  /^(?:business-directory-search-(?:input|submit)|business-role-filter-(?:all|manufacturer_brand|seller_distributor|service_provider|place_operator|developer_contractor))$/;
+  /^(?:business-directory-(?:search-(?:input|submit)|retry)|business-role-filter-(?:all|manufacturer_brand|seller_distributor|service_provider|place_operator|developer_contractor))$/;
 const CLEAR_SEARCH_FOCUS_TOKEN = '__clear_search__';
 
 /**
@@ -122,6 +122,7 @@ export interface PendingDirectoryInteraction {
   selectionEnd: number | null;
   submitSearch: boolean;
   clearSearch: boolean;
+  retryDirectory: boolean;
   roleTestId: string | null;
   focusTestId: string | null;
 }
@@ -133,6 +134,7 @@ export function createEmptyPendingDirectoryInteraction(): PendingDirectoryIntera
     selectionEnd: null,
     submitSearch: false,
     clearSearch: false,
+    retryDirectory: false,
     roleTestId: null,
     focusTestId: null,
   };
@@ -262,7 +264,7 @@ export function detectDirectoryControlTestId(
 
   if (typeof el.closest === 'function') {
     const matched = el.closest(
-      '[data-testid^="business-directory-search-"], [data-testid^="business-role-filter-"]'
+      '[data-testid^="business-directory-search-"], [data-testid="business-directory-retry"], [data-testid^="business-role-filter-"]'
     );
     if (matched && typeof matched.getAttribute === 'function') {
       const testId = matched.getAttribute('data-testid');
@@ -459,6 +461,7 @@ export function observeDirectoryFacadeInteraction(
     }
     pending.clearSearch = false;
     pending.submitSearch = true;
+    pending.retryDirectory = false;
     onMount();
   };
 
@@ -473,6 +476,7 @@ export function observeDirectoryFacadeInteraction(
         pending.roleTestId = controlTestId;
         pending.clearSearch = false;
         pending.submitSearch = false;
+        pending.retryDirectory = false;
       } else if (controlTestId === 'business-directory-search-submit') {
         if (typeof event.preventDefault === 'function') {
           event.preventDefault();
@@ -483,11 +487,21 @@ export function observeDirectoryFacadeInteraction(
         }
         pending.clearSearch = false;
         pending.submitSearch = true;
+        pending.retryDirectory = false;
+      } else if (controlTestId === 'business-directory-retry') {
+        if (
+          !pending.roleTestId &&
+          !pending.submitSearch &&
+          !pending.clearSearch
+        ) {
+          pending.retryDirectory = true;
+        }
       }
     } else if (isClear) {
       pending.clearSearch = true;
       pending.query = null;
       pending.submitSearch = false;
+      pending.retryDirectory = false;
       pending.focusTestId = 'business-directory-search-input';
     }
 
@@ -625,6 +639,7 @@ export function replayPendingDirectoryInteraction(
   pending.selectionEnd = null;
   pending.submitSearch = false;
   pending.clearSearch = false;
+  pending.retryDirectory = false;
   pending.roleTestId = null;
   pending.focusTestId = null;
 
@@ -656,6 +671,8 @@ export function replayPendingDirectoryInteraction(
       // Role filter selection already fetches with the current search query, so
       // skip a redundant submit click when a role pill click is being replayed.
       clickQueue.push('business-directory-search-submit');
+    } else if (snapshot.retryDirectory) {
+      clickQueue.push('business-directory-retry');
     }
 
     const dispatchControlClick = (testId: string) => {
@@ -759,6 +776,31 @@ export function fallbackSubmitDirectoryForm(
 
   try {
     form.submit();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Falls back to reloading the force-dynamic `/businesses` route when loading
+ * the deferred `BusinessDirectoryView` chunk fails after a visitor clicks
+ * Retry on a degraded SSR outage facade.
+ */
+export function fallbackRetryDirectory(
+  pending: PendingDirectoryInteraction
+): boolean {
+  if (!pending.retryDirectory) return false;
+  pending.retryDirectory = false;
+  if (
+    typeof window === 'undefined' ||
+    !window.location ||
+    typeof window.location.reload !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    window.location.reload();
     return true;
   } catch {
     return false;
@@ -880,8 +922,12 @@ export default function LazyBusinessDirectoryView({
       .catch(() => {
         if (!isMountedRef.current) return;
         // Keep the functional SSR facade visible and degrade pending form
-        // submits to native GET navigation if chunk loading fails.
-        fallbackSubmitDirectoryForm(containerRef.current, pendingRef.current);
+        // submits or retry clicks to native navigation if chunk loading fails.
+        if (
+          !fallbackSubmitDirectoryForm(containerRef.current, pendingRef.current)
+        ) {
+          fallbackRetryDirectory(pendingRef.current);
+        }
       });
   }, [commitMount]);
 

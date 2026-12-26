@@ -999,6 +999,36 @@ export function validatePlacePhotoPostgrestEnvelope(
   };
 }
 
+function hasOutageErrorStatus(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  let rawStatus: unknown;
+  try {
+    rawStatus = (error as Record<string, unknown>).status;
+  } catch {
+    return true;
+  }
+  if (rawStatus === undefined || rawStatus === null) {
+    return false;
+  }
+  if (typeof rawStatus === 'number') {
+    return (
+      Object.is(rawStatus, -0) ||
+      !Number.isInteger(rawStatus) ||
+      isNonSchemaHttpStatus(rawStatus)
+    );
+  }
+  if (typeof rawStatus === 'string') {
+    const trimmed = rawStatus.trim();
+    if (trimmed === '0' || trimmed === '-0') {
+      return true;
+    }
+    if (/^\d{3}$/.test(trimmed)) {
+      return isNonSchemaHttpStatus(Number(trimmed));
+    }
+  }
+  return false;
+}
+
 function isPlacePhotoEnvelopeOutageFailure(
   envelope: Extract<
     PlacePhotoPostgrestEnvelopeValidation<unknown, number | null>,
@@ -1016,7 +1046,8 @@ function isPlacePhotoEnvelopeOutageFailure(
       (!Number.isFinite(envelope.status) ||
         envelope.status < 200 ||
         (envelope.status >= 300 && envelope.status < 400) ||
-        envelope.status >= 500))
+        envelope.status >= 500)) ||
+    hasOutageErrorStatus(envelope.error)
   );
 }
 
@@ -1358,9 +1389,37 @@ function isValidAuthEnvelopeResponse(value: unknown): value is NextResponse {
   }
 }
 
+function buildSanitizedAuthFailureHeaders(
+  headers?: Record<string, string>
+): Record<string, string> {
+  const safeHeaders: Record<string, string> = {};
+  if (isSafePlainRecord(headers)) {
+    try {
+      for (const [key, value] of Object.entries(headers)) {
+        const lower = key.toLowerCase();
+        if (
+          lower === '__proto__' ||
+          lower === 'constructor' ||
+          lower === 'prototype' ||
+          lower === 'cache-control'
+        ) {
+          continue;
+        }
+        if (typeof value === 'string') {
+          safeHeaders[key] = value;
+        }
+      }
+    } catch {
+      // Ignore throwing header entries and preserve private no-store fallback.
+    }
+  }
+  safeHeaders['Cache-Control'] = 'private, no-store';
+  return safeHeaders;
+}
+
 function normalizePlacePhotoAuthResult(
   raw: unknown,
-  headers: Record<string, string>
+  headers?: Record<string, string>
 ): AuthenticatedRateRequest | RejectedRateRequest {
   const unavailable = (): RejectedRateRequest => ({
     ok: false,
@@ -1372,10 +1431,7 @@ function normalizePlacePhotoAuthResult(
       },
       {
         status: 503,
-        headers: {
-          ...headers,
-          'Cache-Control': 'private, no-store',
-        },
+        headers: buildSanitizedAuthFailureHeaders(headers),
       }
     ),
   });
@@ -1442,20 +1498,47 @@ function normalizePlacePhotoAuthResult(
   };
 }
 
+function buildAuthInternalErrorRejection(
+  headers?: Record<string, string>
+): RejectedRateRequest {
+  return {
+    ok: false,
+    response: NextResponse.json(
+      {
+        ok: false,
+        error: 'Internal server error',
+        code: 'INTERNAL_ERROR',
+      },
+      {
+        status: 500,
+        headers: buildSanitizedAuthFailureHeaders(headers),
+      }
+    ),
+  };
+}
+
 export async function authenticatePlacePhotoUser(
   request: Request,
   action: string,
-  headers: Record<string, string>
+  headers?: Record<string, string>
 ): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
-  const rawResult: unknown = testOverrides?.authenticate
-    ? await testOverrides.authenticate(request, action, headers)
-    : await authenticateRateRequest(request, action, headers);
+  let rawResult: unknown;
+  try {
+    rawResult = testOverrides?.authenticate
+      ? await testOverrides.authenticate(request, action, headers)
+      : await authenticateRateRequest(request, action, headers);
+  } catch {
+    placeLookupLog.warn('authenticatePlacePhotoUser auth provider threw', {
+      action,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
   return normalizePlacePhotoAuthResult(rawResult, headers);
 }
 
 export async function tryAuthenticateOptionalPlacePhotoUser(
   request: NextRequest,
-  headers: Record<string, string>
+  headers?: Record<string, string>
 ): Promise<AuthenticatedRateRequest | null> {
   const hasAuthHeader = Boolean(request.headers.get('authorization')?.trim());
   const hasCookie = Boolean(request.headers.get('cookie')?.trim());

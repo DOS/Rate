@@ -29,6 +29,7 @@ export interface BusinessDirectorySsrFacadeProps {
   readonly initialTotal: number;
   readonly initialQuery?: string;
   readonly initialRoleGroup?: RoleFilterGroupKey;
+  readonly initialDegraded?: boolean;
 }
 
 interface DirectoryFacadeCopy {
@@ -48,6 +49,8 @@ interface DirectoryFacadeCopy {
   readonly viewProfileCta: string;
   readonly viewProfileCtaAria: (name: string) => string;
   readonly resultsSummary: (shown: number, total: number) => string;
+  readonly errorLabel: string;
+  readonly retryLabel: string;
   readonly emptyTitle: string;
   readonly emptyDescription: string;
   readonly emptyCta: string;
@@ -80,6 +83,9 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryFacadeCopy> = {
     },
     resultsSummary: (shown, total) =>
       `Đang hiển thị ${shown} trên ${total} doanh nghiệp đã xác minh`,
+    errorLabel:
+      'Không thể tải danh sách doanh nghiệp lúc này. Vui lòng thử lại.',
+    retryLabel: 'Thử lại',
     emptyTitle: 'Chưa tìm thấy doanh nghiệp đã xác minh phù hợp',
     emptyDescription:
       'Thử tìm với tên miền khác, bỏ bộ lọc vai trò hoặc đăng ký hồ sơ doanh nghiệp của bạn để xuất hiện trong danh bạ chính thức.',
@@ -119,6 +125,8 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DirectoryFacadeCopy> = {
     },
     resultsSummary: (shown, total) =>
       `Showing ${shown} of ${total} verified businesses`,
+    errorLabel: 'Could not load businesses right now. Please try again.',
+    retryLabel: 'Try again',
     emptyTitle: 'No verified businesses match your filter yet',
     emptyDescription:
       'Try another website domain, clear your role filter, or register your business to join the verified directory.',
@@ -208,6 +216,7 @@ export default function BusinessDirectorySsrFacade({
   initialTotal,
   initialQuery = '',
   initialRoleGroup = 'all',
+  initialDegraded = false,
 }: BusinessDirectorySsrFacadeProps) {
   const lang = normalizeBusinessUiLocale(locale);
   const copy = COPY_BY_LOCALE[lang];
@@ -229,6 +238,7 @@ export default function BusinessDirectorySsrFacade({
     initialTotal >= 0
       ? initialTotal
       : businesses.length;
+  const isDegradedOutage = initialDegraded === true && businesses.length === 0;
 
   return (
     <section
@@ -367,18 +377,40 @@ export default function BusinessDirectorySsrFacade({
       </Card>
 
       {/* Results header */}
-      <div className="flex flex-wrap items-center justify-between gap-[10px]">
-        <p
-          className="m-[0px] text-[13px] font-medium text-fg-secondary"
-          role="status"
-          aria-live="polite"
-        >
-          {copy.resultsSummary(businesses.length, safeTotal)}
-        </p>
-      </div>
+      {!isDegradedOutage && (
+        <div className="flex flex-wrap items-center justify-between gap-[10px]">
+          <p
+            className="m-[0px] text-[13px] font-medium text-fg-secondary"
+            role="status"
+            aria-live="polite"
+          >
+            {copy.resultsSummary(businesses.length, safeTotal)}
+          </p>
+        </div>
+      )}
+
+      {isDegradedOutage && (
+        <Card tone="danger" role="alert" data-testid="business-directory-error">
+          <CardContent className="flex flex-col items-start justify-between gap-[12px] p-[14px] sm:flex-row sm:items-center">
+            <p className="m-[0px] text-[13px] font-medium text-status-bad-fg">
+              {copy.errorLabel}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-[44px] shrink-0 sm:min-h-9"
+              data-testid="business-directory-retry"
+            >
+              <BusinessIcon name="arrowClockwise" aria-hidden="true" />
+              <span>{copy.retryLabel}</span>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Business Directory Grid or Empty State */}
-      {businesses.length === 0 ? (
+      {isDegradedOutage ? null : businesses.length === 0 ? (
         <Card
           className="border-[1px] border-solid border-border-subtle"
           data-testid="business-directory-empty"
