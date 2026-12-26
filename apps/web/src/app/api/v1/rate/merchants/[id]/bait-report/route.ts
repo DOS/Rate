@@ -7,6 +7,7 @@ import {
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   BoundedSlidingWindowRateLimiter,
+  buildPublicPolicyRateLimitHeaders,
   payloadTooLargeResponse,
   rateLimitExceededResponse,
   readBoundedJsonBody,
@@ -66,6 +67,8 @@ const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const MAX_PRICE_VND = 10_000_000_000;
 const MAX_NOTE_LENGTH = 280;
 const MIN_ACCOUNT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const BAIT_REPORT_RATE_LIMIT = 10;
+const BAIT_REPORT_WINDOW_SECONDS = 86_400;
 
 const revalidationLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
@@ -443,8 +446,21 @@ async function handlePost(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { headers, origin, originAllowed, isExtensionOrigin } =
-    buildResponseHeaders(request);
+  const {
+    headers: baseHeaders,
+    origin,
+    originAllowed,
+    isExtensionOrigin,
+  } = buildResponseHeaders(request);
+  const headers: Record<string, string> = {
+    ...baseHeaders,
+    ...buildPublicPolicyRateLimitHeaders(
+      BAIT_REPORT_RATE_LIMIT,
+      BAIT_REPORT_WINDOW_SECONDS
+    ),
+    'Access-Control-Expose-Headers':
+      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+  };
   if (origin !== null && !originAllowed) {
     return NextResponse.json(
       { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
@@ -790,7 +806,11 @@ async function handlePost(
         return rateLimitExceededResponse(
           'Rate limit exceeded (maximum 10 merchant bait reports per 24 hours)',
           headers,
-          86_400
+          BAIT_REPORT_WINDOW_SECONDS,
+          {
+            limit: BAIT_REPORT_RATE_LIMIT,
+            resetSeconds: BAIT_REPORT_WINDOW_SECONDS,
+          }
         );
       }
       if (errCode === '22023') {

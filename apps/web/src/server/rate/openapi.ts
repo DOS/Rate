@@ -7232,6 +7232,9 @@ function buildBaseRateOpenApiSpec(
             '403': errorResponse('Cross-site cookie authentication rejected.'),
             '404': errorResponse('Place not found.'),
             '409': errorResponse('Place is not linked to a canonical item.'),
+            '503': errorResponse(
+              'Transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504; `code: "QUERY_FAILED"`).'
+            ),
           },
         },
         post: {
@@ -7307,7 +7310,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '413': errorResponse('Request body too large.'),
             '429': errorResponse('Claim submission rate limit exceeded.'),
-            '503': errorResponse('Business claims schema unavailable.'),
+            '503': errorResponse(
+              'Business claims schema unavailable (`code: "schema_unavailable"`) or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504; `code: "QUERY_FAILED"`).'
+            ),
           },
         },
         patch: {
@@ -7356,7 +7361,9 @@ function buildBaseRateOpenApiSpec(
               'DNS TXT record not found yet, place already verified, or concurrent state conflict.'
             ),
             '429': errorResponse('DNS verification rate limit exceeded.'),
-            '503': errorResponse('Business claims schema unavailable.'),
+            '503': errorResponse(
+              'Business claims schema unavailable (`code: "schema_unavailable"`) or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504; `code: "QUERY_FAILED"`).'
+            ),
           },
         },
       },
@@ -8317,7 +8324,9 @@ function buildBaseRateOpenApiSpec(
             },
             '400': errorResponse('Invalid status filter.'),
             '401': errorResponse('Unauthorized moderation token.'),
-            '503': errorResponse('Moderation secret not configured.'),
+            '503': errorResponse(
+              'Moderation secret not configured (`code: "MODERATION_NOT_CONFIGURED"`) or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504; `code: "QUERY_FAILED"`).'
+            ),
           },
         },
         patch: {
@@ -8372,7 +8381,9 @@ function buildBaseRateOpenApiSpec(
             '409': errorResponse(
               'Another verified owner claim already exists for this place.'
             ),
-            '503': errorResponse('Moderation secret or schema unavailable.'),
+            '503': errorResponse(
+              'Moderation secret not configured (`code: "MODERATION_NOT_CONFIGURED"`), business claims schema unavailable (`code: "schema_unavailable"`), or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504; `code: "QUERY_FAILED"`).'
+            ),
           },
         },
       },
@@ -8495,7 +8506,9 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '401': errorResponse('Unauthorized moderation token.'),
-            '503': errorResponse('Moderation secret not configured.'),
+            '503': errorResponse(
+              'Moderation secret not configured (`code: "MODERATION_NOT_CONFIGURED"`), moderation client/schema unavailable (`code: "MODERATION_UNAVAILABLE"` or `"SCHEMA_UNAVAILABLE"`), or transient PostgREST/gateway upstream outage (HTTP 0/204/429/5xx; `code: "QUERY_FAILED"`).'
+            ),
           },
         },
         patch: {
@@ -8531,7 +8544,9 @@ function buildBaseRateOpenApiSpec(
             '409': errorResponse(
               'Stale generation or inputHash; review was edited or already moderated.'
             ),
-            '503': errorResponse('Moderation secret or RPC unavailable.'),
+            '503': errorResponse(
+              'Moderation secret not configured (`code: "MODERATION_NOT_CONFIGURED"`), review moderation RPC/schema unavailable (`code: "schema_unavailable"`), or transient PostgREST/gateway upstream outage (HTTP 0/204/429/5xx; `code: "UPDATE_FAILED"`).'
+            ),
           },
         },
       },

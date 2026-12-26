@@ -9,7 +9,10 @@ import {
   COMMUNITY_MODERATION_ADMIN_VERSION,
   COMMUNITY_MODERATION_DETECTOR,
   REJECTION_FLAG_CATEGORIES,
+  communityModerationPostgrestFailureStatus,
   extractCommitVerdictRow,
+  isSchemaUnavailableModerationEnvelopeFailure,
+  validateCommunityModerationPostgrestEnvelope,
 } from '@/server/rate/community-review-moderation';
 import {
   batchLookupPlaceSummaries,
@@ -358,8 +361,10 @@ export async function handleAdminReviewsGet(
         .eq('review_flags.verdict', 'fake');
     }
 
-    const { data, error } = await query;
-    if (error) {
+    let rawQueryResult: unknown;
+    try {
+      rawQueryResult = await query;
+    } catch (error) {
       if (isSchemaUnavailableError(error)) {
         return NextResponse.json(
           {
@@ -370,7 +375,7 @@ export async function handleAdminReviewsGet(
           { status: 503, headers }
         );
       }
-      log.error('failed to query community review moderation queue', {
+      log.error('transport error querying community review moderation queue', {
         error: serializeError(error),
       });
       return NextResponse.json(
@@ -379,12 +384,44 @@ export async function handleAdminReviewsGet(
           error: 'Could not load review moderation queue',
           code: 'QUERY_FAILED',
         },
-        { status: 500, headers }
+        { status: 503, headers }
+      );
+    }
+
+    const queryEnvelope = validateCommunityModerationPostgrestEnvelope(
+      rawQueryResult,
+      { expectArray: true }
+    );
+    if (!queryEnvelope.ok) {
+      if (isSchemaUnavailableModerationEnvelopeFailure(queryEnvelope)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Review moderation schema is not available yet',
+            code: 'SCHEMA_UNAVAILABLE',
+          },
+          { status: 503, headers }
+        );
+      }
+      const failureStatus =
+        communityModerationPostgrestFailureStatus(queryEnvelope);
+      log.error('failed to query community review moderation queue', {
+        status: queryEnvelope.status,
+        malformed: queryEnvelope.malformed,
+        error: serializeError(queryEnvelope.error),
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Could not load review moderation queue',
+          code: 'QUERY_FAILED',
+        },
+        { status: failureStatus, headers }
       );
     }
 
     const rawReviews: AdminCommunityReviewItem[] = [];
-    for (const row of Array.isArray(data) ? data : []) {
+    for (const row of queryEnvelope.data) {
       if (!row || typeof row !== 'object') continue;
       const item = toAdminCommunityReviewItem(row as Record<string, unknown>);
       if (item) rawReviews.push(item);
@@ -577,24 +614,29 @@ export async function handleAdminReviewsPatch(
   const isApprove = action === 'approve';
   const publicReason: string | null =
     !isApprove && flagCategory ? PUBLIC_REJECTION_REASONS[flagCategory] : null;
-  const { data: rpcData, error: rpcError } = await adminClient
-    .schema('rate')
-    .rpc('commit_community_review_verdict', {
-      p_review_id: reviewId,
-      p_generation: generation,
-      p_input_hash: inputHash,
-      p_verdict: isApprove ? 'authentic' : 'fake',
-      p_flag_category: flagCategory as unknown as string,
-      p_include_in_rating: isApprove,
-      p_reason: publicReason as unknown as string,
-      p_probability: isApprove ? 0 : 1,
-      p_signals: {},
-      p_detector: COMMUNITY_MODERATION_DETECTOR,
-      p_detector_version: COMMUNITY_MODERATION_ADMIN_VERSION,
-    });
 
-  if (rpcError) {
-    if (isMissingRpcError(rpcError) || isSchemaUnavailableError(rpcError)) {
+  let rawRpcResult: unknown;
+  try {
+    rawRpcResult = await adminClient
+      .schema('rate')
+      .rpc('commit_community_review_verdict', {
+        p_review_id: reviewId,
+        p_generation: generation,
+        p_input_hash: inputHash,
+        p_verdict: isApprove ? 'authentic' : 'fake',
+        p_flag_category: flagCategory as unknown as string,
+        p_include_in_rating: isApprove,
+        p_reason: publicReason as unknown as string,
+        p_probability: isApprove ? 0 : 1,
+        p_signals: {},
+        p_detector: COMMUNITY_MODERATION_DETECTOR,
+        p_detector_version: COMMUNITY_MODERATION_ADMIN_VERSION,
+      });
+  } catch (error) {
+    if (
+      isMissingRpcError(error as { code?: string }) ||
+      isSchemaUnavailableError(error)
+    ) {
       return NextResponse.json(
         {
           ok: false,
@@ -604,10 +646,10 @@ export async function handleAdminReviewsPatch(
         { status: 503, headers }
       );
     }
-    log.error('admin failed to commit community review verdict', {
+    log.error('admin transport error committing community review verdict', {
       reviewId,
       action,
-      error: serializeError(rpcError),
+      error: serializeError(error),
     });
     return NextResponse.json(
       {
@@ -615,12 +657,69 @@ export async function handleAdminReviewsPatch(
         error: 'Could not moderate review',
         code: 'UPDATE_FAILED',
       },
-      { status: 500, headers }
+      { status: 503, headers }
     );
   }
 
-  const committed = extractCommitVerdictRow(rpcData);
-  if (!committed || !committed.applied) {
+  const rpcEnvelope = validateCommunityModerationPostgrestEnvelope(
+    rawRpcResult,
+    { expectArray: 'rpc_row' }
+  );
+  if (!rpcEnvelope.ok) {
+    if (
+      isSchemaUnavailableModerationEnvelopeFailure(rpcEnvelope, {
+        includeMissingRpc: true,
+      })
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Community review moderation RPC is not available yet',
+          code: 'schema_unavailable',
+        },
+        { status: 503, headers }
+      );
+    }
+    const failureStatus =
+      communityModerationPostgrestFailureStatus(rpcEnvelope);
+    log.error('admin failed to commit community review verdict', {
+      reviewId,
+      action,
+      status: rpcEnvelope.status,
+      malformed: rpcEnvelope.malformed,
+      error: serializeError(rpcEnvelope.error),
+    });
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Could not moderate review',
+        code: 'UPDATE_FAILED',
+      },
+      { status: failureStatus, headers }
+    );
+  }
+
+  const committed = extractCommitVerdictRow(rpcEnvelope.data);
+  if (!committed) {
+    log.error(
+      'commit_community_review_verdict returned empty or malformed payload',
+      {
+        reviewId,
+        action,
+        status: rpcEnvelope.status,
+      }
+    );
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Could not verify review moderation commit',
+        code: 'UPDATE_FAILED',
+      },
+      { status: 503, headers }
+    );
+  }
+
+  if (!committed.applied) {
     return NextResponse.json(
       {
         ok: false,

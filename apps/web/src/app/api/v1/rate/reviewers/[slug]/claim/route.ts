@@ -2,11 +2,15 @@ import { NextResponse } from 'next/server';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   payloadTooLargeResponse,
   rateLimitExceededResponse,
   readBoundedJsonBody,
 } from '@/server/rate/api-handler';
 import {
+  EXPERT_CLAIM_RATE_LIMIT,
+  EXPERT_CLAIM_WINDOW_SECONDS,
   authenticateReviewerClaimUser,
   checkExpertClaimRateLimit,
   initiateExpertClaim,
@@ -18,6 +22,10 @@ const MAX_CLAIM_BODY_BYTES = 8_192;
 
 const CLAIM_ROUTE_HEADERS: Record<string, string> = Object.freeze({
   ...PUBLIC_API_CORS_HEADERS,
+  ...buildPublicPolicyRateLimitHeaders(
+    EXPERT_CLAIM_RATE_LIMIT,
+    EXPERT_CLAIM_WINDOW_SECONDS
+  ),
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Cache-Control': 'private, no-store',
 });
@@ -62,6 +70,7 @@ export async function POST(
   context: { params: Promise<{ slug: string }> }
 ) {
   let slug = '';
+  let responseHeaders: Record<string, string> = CLAIM_ROUTE_HEADERS;
 
   try {
     const paramsResult = await resolveReviewerSlugParam(context);
@@ -72,7 +81,7 @@ export async function POST(
           code: 'INVALID_SLUG',
           error: 'Invalid reviewer profile slug',
         },
-        { status: 400, headers: CLAIM_ROUTE_HEADERS }
+        { status: 400, headers: responseHeaders }
       );
     }
     slug = paramsResult.slug;
@@ -80,7 +89,7 @@ export async function POST(
     const auth = await authenticateReviewerClaimUser(
       request,
       'claim an expert profile',
-      CLAIM_ROUTE_HEADERS
+      responseHeaders
     );
     if (!auth.ok) {
       return ensurePrivateNoStore(auth.response);
@@ -91,15 +100,20 @@ export async function POST(
       return ensurePrivateNoStore(
         rateLimitExceededResponse(
           'Too many expert claim attempts. Please wait before submitting again.',
-          CLAIM_ROUTE_HEADERS,
-          limit.retryAfterSeconds
+          responseHeaders,
+          limit.retryAfterSeconds,
+          limit
         )
       );
     }
+    responseHeaders = {
+      ...CLAIM_ROUTE_HEADERS,
+      ...buildRateLimitHeaders(limit),
+    };
 
     const body = await readBoundedJsonBody(request, MAX_CLAIM_BODY_BYTES);
     if (body.tooLarge) {
-      return ensurePrivateNoStore(payloadTooLargeResponse(CLAIM_ROUTE_HEADERS));
+      return ensurePrivateNoStore(payloadTooLargeResponse(responseHeaders));
     }
 
     const result = await initiateExpertClaim(
@@ -109,7 +123,7 @@ export async function POST(
     );
     return NextResponse.json(result, {
       status: result.status,
-      headers: CLAIM_ROUTE_HEADERS,
+      headers: responseHeaders,
     });
   } catch (error) {
     log.error('unexpected error initiating expert claim', {
@@ -118,7 +132,7 @@ export async function POST(
     });
     return NextResponse.json(
       { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
-      { status: 500, headers: CLAIM_ROUTE_HEADERS }
+      { status: 500, headers: responseHeaders }
     );
   }
 }

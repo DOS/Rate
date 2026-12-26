@@ -361,11 +361,409 @@ export interface CommitCommunityVerdictRow {
   readonly helpfulness_weight: number | null;
 }
 
+export type CommunityModerationPostgrestEnvelopeValidation<TData> =
+  | {
+      readonly ok: true;
+      readonly data: TData;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly status: number | null;
+      readonly malformed: boolean;
+    };
+
+function safeCheckEnvelopeArray(
+  value: unknown
+): { readonly ok: true; readonly isArray: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, isArray: Array.isArray(value) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  obj: object,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '0') {
+      return { ok: true, status: 0 };
+    }
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+function isTransientPostgrestErrorCode(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  try {
+    const rawCode = (error as Record<string, unknown>).code;
+    const code =
+      typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+    return code === 'PGRST002' || code === 'PGRST003';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Self-contained PostgREST envelope validator for community review moderation
+ * queries and RPCs. Rejects non-object envelopes, throwing getters / revoked
+ * proxies, invalid HTTP statuses, transport-failure `status: 0`, HTTP `204`
+ * empty-body responses, HTTP `429`, HTTP `5xx` (even when `error` is null),
+ * error-less `4xx`, non-null `error`, and unexpected `data` shapes.
+ */
+export function validateCommunityModerationPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: true }
+): CommunityModerationPostgrestEnvelopeValidation<unknown[]>;
+export function validateCommunityModerationPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: false }
+): CommunityModerationPostgrestEnvelopeValidation<Record<
+  string,
+  unknown
+> | null>;
+export function validateCommunityModerationPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: 'rpc_row' }
+): CommunityModerationPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown>
+>;
+export function validateCommunityModerationPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: boolean | 'rpc_row' }
+): CommunityModerationPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null
+> {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+    };
+  }
+  const rawArrayCheck = safeCheckEnvelopeArray(raw);
+  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+    };
+  }
+
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      ok: false,
+      error: new Error('Unreadable PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+    };
+  }
+
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      error: new Error('Empty PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid PostgREST HTTP status.'),
+      status: null,
+      malformed: true,
+    };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+
+  // Reject HTTP 5xx before inspecting error codes so an upstream 5xx outage
+  // cannot be misclassified as missing schema or empty queue.
+  if (status !== null && status >= 500) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+    };
+  }
+
+  // Reject transport-failure `status: 0` (even when `error` is null) while
+  // preserving non-schema network error payloads.
+  if (status === 0) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isSchemaUnavailableError(rawError) &&
+      !isMissingRpcError(rawError as { code?: string })
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 0,
+        malformed: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST transport failure (HTTP 0).'),
+      status: 0,
+      malformed: false,
+    };
+  }
+
+  // Reject HTTP 204 empty-body responses on all review moderation reads and
+  // row-returning RPCs so empty gateway 204 responses never mask as empty
+  // queues or stale 409 conflicts.
+  if (status === 204) {
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 204.'),
+      status: 204,
+      malformed: false,
+    };
+  }
+
+  // Reject HTTP 429 rate-limit outages before schema-unavailable checks.
+  if (status === 429) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isSchemaUnavailableError(rawError) &&
+      !isMissingRpcError(rawError as { code?: string })
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 429,
+        malformed: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 429.'),
+      status: 429,
+      malformed: false,
+    };
+  }
+
+  if (rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      error: rawError,
+      status,
+      malformed: false,
+    };
+  }
+
+  // Reject error-less 4xx responses (e.g. gateway 403/404) so they never
+  // masquerade as healthy empty queues.
+  if (status !== null && status >= 400) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+    };
+  }
+
+  if (!dataProp.present) {
+    return {
+      ok: false,
+      error: new Error('Missing data field in PostgREST response envelope.'),
+      status,
+      malformed: true,
+    };
+  }
+
+  if (options.expectArray === true) {
+    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+      return {
+        ok: false,
+        error: new Error('Expected array data in PostgREST response envelope.'),
+        status,
+        malformed: true,
+      };
+    }
+    return {
+      ok: true,
+      data: dataProp.value as unknown[],
+      status,
+    };
+  }
+
+  if (options.expectArray === 'rpc_row') {
+    if (!dataProp.value || typeof dataProp.value !== 'object') {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected row array or object data in PostgREST RPC response envelope.'
+        ),
+        status,
+        malformed: true,
+      };
+    }
+    const rpcArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!rpcArrayCheck.ok) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected row array or object data in PostgREST RPC response envelope.'
+        ),
+        status,
+        malformed: true,
+      };
+    }
+    return {
+      ok: true,
+      data: rpcArrayCheck.isArray
+        ? (dataProp.value as unknown[])
+        : (dataProp.value as Record<string, unknown>),
+      status,
+    };
+  }
+
+  if (dataProp.value === null) {
+    return {
+      ok: true,
+      data: null,
+      status,
+    };
+  }
+
+  if (typeof dataProp.value !== 'object') {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+    };
+  }
+  const singleArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+  if (!singleArrayCheck.ok || singleArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+    };
+  }
+
+  return {
+    ok: true,
+    data: dataProp.value as Record<string, unknown>,
+    status,
+  };
+}
+
+export function isSchemaUnavailableModerationEnvelopeFailure(
+  envelope: Extract<
+    CommunityModerationPostgrestEnvelopeValidation<unknown>,
+    { readonly ok: false }
+  >,
+  options?: { readonly includeMissingRpc?: boolean }
+): boolean {
+  if (
+    envelope.malformed ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429 ||
+    (envelope.status !== null && envelope.status >= 500) ||
+    isTransientPostgrestErrorCode(envelope.error)
+  ) {
+    return false;
+  }
+  if (
+    options?.includeMissingRpc &&
+    isMissingRpcError(envelope.error as { code?: string })
+  ) {
+    return true;
+  }
+  return isSchemaUnavailableError(envelope.error);
+}
+
+export function communityModerationPostgrestFailureStatus(
+  envelope: Extract<
+    CommunityModerationPostgrestEnvelopeValidation<unknown>,
+    { readonly ok: false }
+  >
+): 500 | 503 {
+  if (
+    envelope.malformed ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429 ||
+    (envelope.status !== null && envelope.status >= 500) ||
+    isTransientPostgrestErrorCode(envelope.error)
+  ) {
+    return 503;
+  }
+  return 500;
+}
+
 export function extractCommitVerdictRow(
   data: unknown
 ): CommitCommunityVerdictRow | null {
   const raw = Array.isArray(data) ? data[0] : data;
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   if (typeof rec.applied !== 'boolean' || typeof rec.review_id !== 'string') {
     return null;
@@ -471,10 +869,7 @@ async function loadStoredReviewSnapshot(
   fallback: ReviewItem
 ): Promise<ReviewItem | null> {
   const rate = adminClient.schema('rate');
-  const [
-    { data: storedReview, error: reviewErr },
-    { data: points, error: ptsErr },
-  ] = await Promise.all([
+  const [rawReviewRes, rawPtsRes] = await Promise.all([
     rate
       .from('reviews')
       .select(
@@ -489,9 +884,20 @@ async function loadStoredReviewSnapshot(
       .eq('method', 'writer'),
   ]);
 
-  if (reviewErr || ptsErr || !storedReview) {
+  const reviewEnvelope = validateCommunityModerationPostgrestEnvelope(
+    rawReviewRes,
+    { expectArray: false }
+  );
+  const ptsEnvelope = validateCommunityModerationPostgrestEnvelope(rawPtsRes, {
+    expectArray: true,
+  });
+
+  if (!reviewEnvelope.ok || !ptsEnvelope.ok || !reviewEnvelope.data) {
     return null;
   }
+
+  const storedReview = reviewEnvelope.data;
+  const points = ptsEnvelope.data;
 
   const pros: string[] = [];
   const cons: string[] = [];
@@ -499,13 +905,14 @@ async function loadStoredReviewSnapshot(
     {};
   if (Array.isArray(points)) {
     for (const row of points) {
-      if (!row || typeof row !== 'object') continue;
-      const body = typeof row.body === 'string' ? row.body.trim() : '';
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const rec = row as Record<string, unknown>;
+      const body = typeof rec.body === 'string' ? rec.body.trim() : '';
       if (!body) continue;
-      const kind = row.kind === 'con' ? 'con' : 'pro';
+      const kind = rec.kind === 'con' ? 'con' : 'pro';
       const key =
-        typeof row.criterion_key === 'string' && row.criterion_key.trim()
-          ? row.criterion_key.trim()
+        typeof rec.criterion_key === 'string' && rec.criterion_key.trim()
+          ? rec.criterion_key.trim()
           : null;
       if (!key) {
         if (kind === 'pro') pros.push(body);
@@ -599,22 +1006,27 @@ async function checkActiveModerationRejection(
     // are always caught.
     if (!masterResolved && cleanMasterId) {
       try {
-        const { data: masterRow, error: masterErr } = await adminClient
+        const rawMasterRes = await adminClient
           .schema('rate')
           .from('master_products')
           .select('item_id')
           .eq('id', cleanMasterId)
           .maybeSingle();
-        if (masterErr) {
-          if (isMissingRejectionSchemaError(masterErr)) {
+        const masterEnvelope = validateCommunityModerationPostgrestEnvelope(
+          rawMasterRes,
+          { expectArray: false }
+        );
+        if (!masterEnvelope.ok) {
+          if (isSchemaUnavailableModerationEnvelopeFailure(masterEnvelope)) {
             return { status: 'schema_unavailable' };
           }
           return {
             status: 'transient_error',
             stage: 'master_products',
-            error: masterErr,
+            error: masterEnvelope.error,
           };
         }
+        const masterRow = masterEnvelope.data;
         if (
           masterRow &&
           typeof masterRow.item_id === 'string' &&
@@ -644,7 +1056,7 @@ async function checkActiveModerationRejection(
     }
 
     try {
-      const { data, error } = await adminClient
+      const rawRejectionsRes = await adminClient
         .schema('rate')
         .from('review_moderation_rejections')
         .select('id')
@@ -652,18 +1064,22 @@ async function checkActiveModerationRejection(
         .is('cleared_at', null)
         .or(scopeFilters.join(','))
         .limit(1);
-      if (error) {
-        if (isMissingRejectionSchemaError(error)) {
+      const rejectionsEnvelope = validateCommunityModerationPostgrestEnvelope(
+        rawRejectionsRes,
+        { expectArray: true }
+      );
+      if (!rejectionsEnvelope.ok) {
+        if (isSchemaUnavailableModerationEnvelopeFailure(rejectionsEnvelope)) {
           return { status: 'schema_unavailable' };
         }
         return {
           status: 'transient_error',
           stage: 'review_moderation_rejections',
-          error,
+          error: rejectionsEnvelope.error,
         };
       }
       return {
-        status: Array.isArray(data) && data.length > 0 ? 'active' : 'none',
+        status: rejectionsEnvelope.data.length > 0 ? 'active' : 'none',
       };
     } catch (error) {
       if (isMissingRejectionSchemaError(error)) {
@@ -722,21 +1138,29 @@ async function hasRecentDeletedSubmission(
   if (!userId.trim()) return true;
   try {
     const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await adminClient
+    const rawDeletedRes = await adminClient
       .schema('rate')
       .from('review_deleted_submissions')
       .select('review_id')
       .eq('author_user_id', userId)
       .gt('submitted_at', cutoffIso)
       .limit(1);
-    if (error) {
+    const deletedEnvelope = validateCommunityModerationPostgrestEnvelope(
+      rawDeletedRes,
+      { expectArray: true }
+    );
+    if (!deletedEnvelope.ok) {
       log.warn(
         'failed to check review_deleted_submissions; queueing review for manual moderation',
-        { error: serializeError(error) }
+        {
+          status: deletedEnvelope.status,
+          malformed: deletedEnvelope.malformed,
+          error: serializeError(deletedEnvelope.error),
+        }
       );
       return true;
     }
-    return Array.isArray(data) && data.length > 0;
+    return deletedEnvelope.data.length > 0;
   } catch (error) {
     log.warn(
       'unexpected error checking review_deleted_submissions; queueing review for manual moderation',
@@ -793,7 +1217,7 @@ export async function autoModerateCommunityReview(
     // 1. Read the current (generation, input_hash) BEFORE loading content so
     //    any concurrent edit bumps generation and causes the commit RPC to
     //    reject this evaluation as stale.
-    const { data: flagRow, error: flagError } = await adminClient
+    const rawFlagRes = await adminClient
       .schema('rate')
       .from('review_flags')
       .select(
@@ -802,11 +1226,18 @@ export async function autoModerateCommunityReview(
       .eq('review_id', params.reviewId)
       .maybeSingle();
 
-    if (flagError) {
-      if (!isSchemaUnavailableError(flagError)) {
+    const flagEnvelope = validateCommunityModerationPostgrestEnvelope(
+      rawFlagRes,
+      { expectArray: false }
+    );
+
+    if (!flagEnvelope.ok) {
+      if (!isSchemaUnavailableModerationEnvelopeFailure(flagEnvelope)) {
         log.warn('failed to load review_flags for auto-moderation', {
           reviewId: params.reviewId,
-          error: serializeError(flagError),
+          status: flagEnvelope.status,
+          malformed: flagEnvelope.malformed,
+          error: serializeError(flagEnvelope.error),
         });
       }
       return {
@@ -816,6 +1247,8 @@ export async function autoModerateCommunityReview(
         review: params.review,
       };
     }
+
+    const flagRow = flagEnvelope.data;
 
     if (
       !flagRow ||
@@ -961,7 +1394,7 @@ export async function autoModerateCommunityReview(
       }
     }
 
-    const { data: rpcData, error: rpcError } = await adminClient
+    const rawRpcRes = await adminClient
       .schema('rate')
       .rpc('commit_community_review_verdict', {
         p_review_id: params.reviewId,
@@ -977,8 +1410,17 @@ export async function autoModerateCommunityReview(
         p_detector_version: COMMUNITY_MODERATION_AUTO_VERSION,
       });
 
-    if (rpcError) {
-      if (isMissingRpcError(rpcError) || isSchemaUnavailableError(rpcError)) {
+    const rpcEnvelope = validateCommunityModerationPostgrestEnvelope(
+      rawRpcRes,
+      { expectArray: 'rpc_row' }
+    );
+
+    if (!rpcEnvelope.ok) {
+      if (
+        isSchemaUnavailableModerationEnvelopeFailure(rpcEnvelope, {
+          includeMissingRpc: true,
+        })
+      ) {
         log.warn(
           'commit_community_review_verdict RPC unavailable; leaving review pending',
           { reviewId: params.reviewId }
@@ -988,7 +1430,9 @@ export async function autoModerateCommunityReview(
           'commit_community_review_verdict failed; leaving review pending',
           {
             reviewId: params.reviewId,
-            error: serializeError(rpcError),
+            status: rpcEnvelope.status,
+            malformed: rpcEnvelope.malformed,
+            error: serializeError(rpcEnvelope.error),
           }
         );
       }
@@ -1000,8 +1444,20 @@ export async function autoModerateCommunityReview(
       };
     }
 
-    const committed = extractCommitVerdictRow(rpcData);
-    if (!committed || !committed.applied) {
+    const committed = extractCommitVerdictRow(rpcEnvelope.data);
+    if (!committed) {
+      log.warn(
+        'commit_community_review_verdict returned malformed payload; leaving review pending',
+        { reviewId: params.reviewId }
+      );
+      return {
+        decision: 'skipped',
+        applied: false,
+        revalidated: false,
+        review: params.review,
+      };
+    }
+    if (!committed.applied) {
       return {
         decision: finalDecision,
         applied: false,

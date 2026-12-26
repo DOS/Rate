@@ -51,6 +51,7 @@ import {
   releaseResponseBody,
 } from './background/observation-client.js';
 import { runServiceWorkerAbortWave121Tests } from './background/service-worker-abort-wave121.test.js';
+import { runContentScriptRecoveryWave126Tests } from './content/content-script-recovery-wave126.test.js';
 import { runExtensionBoundedTimeoutWave124Tests } from './extension-bounded-timeout-wave124.test.js';
 import { runExtensionSubmitTimeoutWave125Tests } from './extension-submit-timeout-wave125.test.js';
 import {
@@ -5163,8 +5164,9 @@ async function main(): Promise<void> {
   await runServiceWorkerAbortWave121Tests();
   await runExtensionBoundedTimeoutWave124Tests();
   await runExtensionSubmitTimeoutWave125Tests();
+  await runContentScriptRecoveryWave126Tests();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (17 modules).\n'
+    'All extension-runtime-guards tests passed (18 modules).\n'
   );
 }
 

@@ -12,9 +12,11 @@ import {
   buildPlacePhotosResponseHeaders,
   checkPlacePhotoReportRateLimit,
   getPlacePhotosAdminClient,
-  isSchemaUnavailableError,
+  isSchemaUnavailablePlacePhotoFailure,
   isValidUuid,
+  placePhotoPostgrestFailureStatus,
   sanitizePlacePhotoText,
+  validatePlacePhotoPostgrestEnvelope,
   type PlacePhotoReportReason,
 } from '@/server/rate/place-photos';
 
@@ -126,7 +128,8 @@ export async function POST(
         rateLimitExceededResponse(
           'Too many photo reports. Please wait before submitting another report.',
           headers,
-          limit.retryAfterSeconds
+          limit.retryAfterSeconds,
+          { limit: limit.limit, resetSeconds: limit.resetSeconds }
         )
       );
     }
@@ -205,16 +208,19 @@ export async function POST(
       );
     }
 
-    const { data: photo, error: photoError } = await adminClient
-      .schema('rate')
-      .from('place_photos')
-      .select('id, place_id, status, report_count')
-      .eq('id', cleanPhotoId)
-      .eq('place_id', placeId)
-      .maybeSingle();
+    const photoEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('place_photos')
+        .select('id, place_id, status, report_count')
+        .eq('id', cleanPhotoId)
+        .eq('place_id', placeId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (photoError) {
-      if (isSchemaUnavailableError(photoError)) {
+    if (!photoEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(photoEnvelope)) {
         return NextResponse.json(
           {
             ok: false,
@@ -224,17 +230,22 @@ export async function POST(
           { status: 503, headers }
         );
       }
+      const failureStatus = placePhotoPostgrestFailureStatus(photoEnvelope);
       log.error('failed to fetch place photo before report', {
         placeId,
         photoId: cleanPhotoId,
-        error: serializeError(photoError),
+        ...(photoEnvelope.status !== null
+          ? { status: photoEnvelope.status }
+          : {}),
+        error: serializeError(photoEnvelope.error),
       });
       return NextResponse.json(
         { ok: false, error: 'Failed to load photo', code: 'QUERY_FAILED' },
-        { status: 500, headers }
+        { status: failureStatus, headers }
       );
     }
 
+    const photo = photoEnvelope.data;
     if (!photo || photo.status !== 'approved') {
       return NextResponse.json(
         { ok: false, error: 'Photo not found', code: 'NOT_FOUND' },
@@ -242,18 +253,18 @@ export async function POST(
       );
     }
 
-    const { error: insertError } = await adminClient
-      .schema('rate')
-      .from('place_photo_reports')
-      .insert({
+    const insertEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await adminClient.schema('rate').from('place_photo_reports').insert({
         photo_id: cleanPhotoId,
         reporter_id: auth.userId,
         reason,
         note,
-      });
+      }),
+      { expectArray: null }
+    );
 
-    if (insertError) {
-      if (isSchemaUnavailableError(insertError)) {
+    if (!insertEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(insertEnvelope)) {
         return NextResponse.json(
           {
             ok: false,
@@ -263,9 +274,13 @@ export async function POST(
           { status: 503, headers }
         );
       }
+      const failureStatus = placePhotoPostgrestFailureStatus(insertEnvelope);
       const errCode =
-        typeof (insertError as { code?: unknown }).code === 'string'
-          ? (insertError as { code: string }).code
+        failureStatus !== 503 &&
+        insertEnvelope.error &&
+        typeof insertEnvelope.error === 'object' &&
+        typeof (insertEnvelope.error as { code?: unknown }).code === 'string'
+          ? (insertEnvelope.error as { code: string }).code
           : '';
       if (errCode === '23505') {
         return NextResponse.json(
@@ -280,15 +295,18 @@ export async function POST(
       log.error('failed to insert place photo report', {
         placeId,
         photoId: cleanPhotoId,
-        error: serializeError(insertError),
+        ...(insertEnvelope.status !== null
+          ? { status: insertEnvelope.status }
+          : {}),
+        error: serializeError(insertEnvelope.error),
       });
       return NextResponse.json(
         {
           ok: false,
           error: 'Could not submit report',
-          code: 'REPORT_FAILED',
+          code: failureStatus === 503 ? 'QUERY_FAILED' : 'REPORT_FAILED',
         },
-        { status: 500, headers }
+        { status: failureStatus, headers }
       );
     }
 
@@ -299,21 +317,27 @@ export async function POST(
         : 0) + 1;
 
     try {
-      const { error: countError } = await adminClient
-        .schema('rate')
-        .from('place_photos')
-        .update({
-          report_count: nextReportCount,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', cleanPhotoId)
-        .eq('place_id', placeId);
+      const countEnvelope = validatePlacePhotoPostgrestEnvelope(
+        await adminClient
+          .schema('rate')
+          .from('place_photos')
+          .update({
+            report_count: nextReportCount,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', cleanPhotoId)
+          .eq('place_id', placeId),
+        { expectArray: null }
+      );
 
-      if (countError) {
+      if (!countEnvelope.ok) {
         log.warn('report inserted but report_count increment failed', {
           placeId,
           photoId: cleanPhotoId,
-          error: serializeError(countError),
+          ...(countEnvelope.status !== null
+            ? { status: countEnvelope.status }
+            : {}),
+          error: serializeError(countEnvelope.error),
         });
       }
     } catch (countError) {
