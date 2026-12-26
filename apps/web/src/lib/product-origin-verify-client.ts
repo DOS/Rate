@@ -19,6 +19,11 @@
  */
 
 import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from './fetch-response';
+import {
   DOS_CHAIN_MAINNET_PUBLIC_META,
   DOS_CHAIN_TESTNET_PUBLIC_META,
   DOS_CHAIN_VERIFY_LABEL_SUFFIXES,
@@ -196,9 +201,13 @@ const LONE_SURROGATE_RE =
 
 const DEFAULT_VERIFY_TIMEOUT_MS = 10_000;
 const DEFAULT_LOOKUP_REFRESH_TIMEOUT_MS = 4_000;
-const MAX_EVIDENCE_BYTES = 512 * 1024;
+export const MAX_EVIDENCE_BYTES = 512 * 1024;
+export const MAX_ORIGIN_VERIFY_JSON_BYTES = 256 * 1024;
 const PURE_DIGITS_RE = /^\d+$/;
+const ABORTED_READ = Symbol('aborted_read');
 const utf8Encoder = new TextEncoder();
+
+function noop(): void {}
 
 export function parseOriginEvidenceUidParam(rawUid: unknown): Hex32 | null {
   if (typeof rawUid !== 'string') return null;
@@ -622,13 +631,327 @@ function matchesExpectedEasContractLink(
   }
 }
 
-function cancelBodyQuietly(res: Response | undefined): void {
+type BoundedBytesReadResult =
+  | { readonly kind: 'ok'; readonly bytes: Uint8Array }
+  | { readonly kind: 'too_large' }
+  | { readonly kind: 'aborted' }
+  | { readonly kind: 'error' };
+
+type BoundedJsonReadResult =
+  | { readonly kind: 'ok'; readonly value: unknown }
+  | { readonly kind: 'too_large' }
+  | { readonly kind: 'aborted' }
+  | { readonly kind: 'invalid_json' }
+  | { readonly kind: 'error' };
+
+function parseDeclaredContentLength(res: Response): number | null {
+  let rawContentLength: string | null = null;
   try {
-    if (res && res.body && !res.bodyUsed) {
-      void res.body.cancel().catch(() => undefined);
-    }
+    rawContentLength = res.headers?.get?.('content-length') ?? null;
   } catch {
-    // ignore
+    rawContentLength = null;
+  }
+  if (typeof rawContentLength !== 'string') return null;
+  const trimmed = rawContentLength.trim();
+  if (!trimmed || !PURE_DIGITS_RE.test(trimmed)) return null;
+  const declared = Number(trimmed);
+  if (!Number.isSafeInteger(declared)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return declared;
+}
+
+function createAbortRace(
+  signal: AbortSignal | undefined,
+  onAbortCallback?: () => void
+): {
+  readonly promise: Promise<typeof ABORTED_READ> | null;
+  readonly cleanup: () => void;
+} {
+  if (!signal) {
+    return { promise: null, cleanup: noop };
+  }
+  let onAbort: (() => void) | null = null;
+  const promise = new Promise<typeof ABORTED_READ>((resolve) => {
+    if (signal.aborted) {
+      onAbortCallback?.();
+      resolve(ABORTED_READ);
+      return;
+    }
+    onAbort = () => {
+      onAbortCallback?.();
+      resolve(ABORTED_READ);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return {
+    promise,
+    cleanup: () => {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      }
+    },
+  };
+}
+
+async function readBoundedResponseBytes(
+  res: Response,
+  maxBytes: number,
+  signal?: AbortSignal
+): Promise<BoundedBytesReadResult> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'aborted' };
+  }
+
+  const declared = parseDeclaredContentLength(res);
+  if (declared !== null && declared > maxBytes) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'too_large' };
+  }
+
+  let body: ReadableStream<Uint8Array> | null | undefined;
+  try {
+    body = res.body;
+  } catch {
+    body = null;
+  }
+
+  if (body != null) {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      if (typeof body.getReader !== 'function') {
+        cancelUnreadResponseBody(res);
+        return { kind: 'error' };
+      }
+      reader = body.getReader();
+      if (!reader || typeof reader.read !== 'function') {
+        cancelStreamReaderBestEffort(reader);
+        releaseStreamReaderLockBestEffort(reader);
+        cancelUnreadResponseBody(res);
+        return { kind: 'error' };
+      }
+    } catch {
+      cancelStreamReaderBestEffort(reader);
+      releaseStreamReaderLockBestEffort(reader);
+      cancelUnreadResponseBody(res);
+      return { kind: 'error' };
+    }
+
+    let cancelled = false;
+    const cancelOnce = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelStreamReaderBestEffort(reader);
+    };
+
+    const abortRace = createAbortRace(signal, cancelOnce);
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    try {
+      for (;;) {
+        if (signal?.aborted) {
+          cancelOnce();
+          return { kind: 'aborted' };
+        }
+        const readPromise = Promise.resolve(reader.read());
+        if (abortRace.promise) {
+          readPromise.then(noop, noop);
+        }
+        const raced = abortRace.promise
+          ? await Promise.race([readPromise, abortRace.promise])
+          : await readPromise;
+        if (raced === ABORTED_READ || signal?.aborted) {
+          cancelOnce();
+          return { kind: 'aborted' };
+        }
+        if (typeof raced !== 'object' || raced === null) {
+          cancelOnce();
+          return { kind: 'error' };
+        }
+        if (raced.done) break;
+        const chunk = raced.value;
+        if (!(chunk instanceof Uint8Array)) {
+          cancelOnce();
+          return { kind: 'error' };
+        }
+        const chunkLen = chunk.byteLength;
+        if (
+          typeof chunkLen !== 'number' ||
+          !Number.isSafeInteger(chunkLen) ||
+          chunkLen < 0
+        ) {
+          cancelOnce();
+          return { kind: 'error' };
+        }
+        totalBytes += chunkLen;
+        if (totalBytes > maxBytes) {
+          cancelOnce();
+          return { kind: 'too_large' };
+        }
+        chunks.push(chunk);
+      }
+    } catch {
+      cancelOnce();
+      return { kind: signal?.aborted ? 'aborted' : 'error' };
+    } finally {
+      abortRace.cleanup();
+      releaseStreamReaderLockBestEffort(reader);
+    }
+
+    if (signal?.aborted) {
+      return { kind: 'aborted' };
+    }
+
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { kind: 'ok', bytes: combined };
+  }
+
+  // Fallback for minimal mock responses without a ReadableStream body.
+  const abortRace = createAbortRace(signal);
+  try {
+    if (typeof res.arrayBuffer === 'function') {
+      const bufPromise = Promise.resolve(res.arrayBuffer());
+      if (abortRace.promise) {
+        bufPromise.then(noop, noop);
+      }
+      const raced = abortRace.promise
+        ? await Promise.race([bufPromise, abortRace.promise])
+        : await bufPromise;
+      if (raced === ABORTED_READ || signal?.aborted) {
+        return { kind: 'aborted' };
+      }
+      if (!(raced instanceof ArrayBuffer)) {
+        return { kind: 'error' };
+      }
+      if (raced.byteLength > maxBytes) {
+        return { kind: 'too_large' };
+      }
+      return { kind: 'ok', bytes: new Uint8Array(raced) };
+    }
+    if (typeof res.text === 'function') {
+      const textPromise = Promise.resolve(res.text());
+      if (abortRace.promise) {
+        textPromise.then(noop, noop);
+      }
+      const raced = abortRace.promise
+        ? await Promise.race([textPromise, abortRace.promise])
+        : await textPromise;
+      if (raced === ABORTED_READ || signal?.aborted) {
+        return { kind: 'aborted' };
+      }
+      if (typeof raced !== 'string') {
+        return { kind: 'error' };
+      }
+      const encoded = utf8Encoder.encode(raced);
+      if (encoded.byteLength > maxBytes) {
+        return { kind: 'too_large' };
+      }
+      return { kind: 'ok', bytes: encoded };
+    }
+    return { kind: 'error' };
+  } catch {
+    return { kind: signal?.aborted ? 'aborted' : 'error' };
+  } finally {
+    abortRace.cleanup();
+  }
+}
+
+async function readBoundedJsonResponse(
+  res: Response,
+  maxBytes: number,
+  signal?: AbortSignal
+): Promise<BoundedJsonReadResult> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'aborted' };
+  }
+
+  const declared = parseDeclaredContentLength(res);
+  if (declared !== null && declared > maxBytes) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'too_large' };
+  }
+
+  let body: ReadableStream<Uint8Array> | null | undefined;
+  try {
+    body = res.body;
+  } catch {
+    body = null;
+  }
+
+  if (body != null) {
+    const byteResult = await readBoundedResponseBytes(res, maxBytes, signal);
+    if (byteResult.kind !== 'ok') {
+      return byteResult;
+    }
+    try {
+      const decoded = new TextDecoder('utf-8', {
+        fatal: true,
+      }).decode(byteResult.bytes);
+      return { kind: 'ok', value: JSON.parse(decoded) as unknown };
+    } catch {
+      return { kind: 'invalid_json' };
+    }
+  }
+
+  // Fallback for minimal mock responses without a ReadableStream body.
+  const abortRace = createAbortRace(signal);
+  try {
+    if (typeof res.json === 'function') {
+      const jsonPromise = Promise.resolve(res.json());
+      if (abortRace.promise) {
+        jsonPromise.then(noop, noop);
+      }
+      const raced = abortRace.promise
+        ? await Promise.race([jsonPromise, abortRace.promise])
+        : await jsonPromise;
+      if (raced === ABORTED_READ || signal?.aborted) {
+        return { kind: 'aborted' };
+      }
+      return { kind: 'ok', value: raced };
+    }
+    if (typeof res.text === 'function') {
+      const textPromise = Promise.resolve(res.text());
+      if (abortRace.promise) {
+        textPromise.then(noop, noop);
+      }
+      const raced = abortRace.promise
+        ? await Promise.race([textPromise, abortRace.promise])
+        : await textPromise;
+      if (raced === ABORTED_READ || signal?.aborted) {
+        return { kind: 'aborted' };
+      }
+      if (typeof raced !== 'string') {
+        return { kind: 'error' };
+      }
+      if (utf8Encoder.encode(raced).byteLength > maxBytes) {
+        return { kind: 'too_large' };
+      }
+      try {
+        return { kind: 'ok', value: JSON.parse(raced) as unknown };
+      } catch {
+        return { kind: 'invalid_json' };
+      }
+    }
+    return { kind: 'error' };
+  } catch (err: unknown) {
+    if (signal?.aborted) {
+      return { kind: 'aborted' };
+    }
+    if (err instanceof SyntaxError) {
+      return { kind: 'invalid_json' };
+    }
+    return { kind: 'error' };
+  } finally {
+    abortRace.cleanup();
   }
 }
 
@@ -789,23 +1112,81 @@ export async function verifyOriginProofClient(
 
   let attestationRes: Response;
   let evidenceRes: Response;
+  let resolvedAttestationRes: Response | undefined;
+  let resolvedEvidenceRes: Response | undefined;
+  let fetchFailed = false;
+  const cancelResolvedSiblingsOnce = (): void => {
+    if (resolvedAttestationRes) {
+      const target = resolvedAttestationRes;
+      resolvedAttestationRes = undefined;
+      cancelUnreadResponseBody(target);
+    }
+    if (resolvedEvidenceRes) {
+      const target = resolvedEvidenceRes;
+      resolvedEvidenceRes = undefined;
+      cancelUnreadResponseBody(target);
+    }
+  };
   try {
+    const attestationFetch = Promise.resolve()
+      .then(() =>
+        fetchFn(verifyApiUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          cache: 'no-store',
+          redirect: 'error',
+          signal: controller.signal,
+        })
+      )
+      .then(
+        (res) => {
+          if (fetchFailed || controller.signal.aborted) {
+            cancelUnreadResponseBody(res);
+          } else {
+            resolvedAttestationRes = res;
+          }
+          return res;
+        },
+        (err) => {
+          fetchFailed = true;
+          controller.abort();
+          cancelResolvedSiblingsOnce();
+          throw err;
+        }
+      );
+
+    const evidenceFetch = Promise.resolve()
+      .then(() =>
+        fetchFn(evidenceUrl, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'error',
+          signal: controller.signal,
+        })
+      )
+      .then(
+        (res) => {
+          if (fetchFailed || controller.signal.aborted) {
+            cancelUnreadResponseBody(res);
+          } else {
+            resolvedEvidenceRes = res;
+          }
+          return res;
+        },
+        (err) => {
+          fetchFailed = true;
+          controller.abort();
+          cancelResolvedSiblingsOnce();
+          throw err;
+        }
+      );
+
     [attestationRes, evidenceRes] = await Promise.all([
-      fetchFn(verifyApiUrl, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-        redirect: 'error',
-        signal: controller.signal,
-      }),
-      fetchFn(evidenceUrl, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        redirect: 'error',
-        signal: controller.signal,
-      }),
+      attestationFetch,
+      evidenceFetch,
     ]);
   } catch {
+    cancelResolvedSiblingsOnce();
     clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onExternalAbort);
     return makeResult({
@@ -820,10 +1201,22 @@ export async function verifyOriginProofClient(
   let evidenceHeaderHash: Hex32 | null = null;
   let evidenceErrorCode: string | null = null;
 
+  const readController = new AbortController();
+  const onOuterAbortForReads = () => {
+    readController.abort();
+  };
+  if (controller.signal.aborted) {
+    readController.abort();
+  } else {
+    controller.signal.addEventListener('abort', onOuterAbortForReads, {
+      once: true,
+    });
+  }
+
   try {
     if (attestationRes.status === 404) {
-      cancelBodyQuietly(attestationRes);
-      cancelBodyQuietly(evidenceRes);
+      cancelUnreadResponseBody(attestationRes);
+      cancelUnreadResponseBody(evidenceRes);
       return makeResult({
         status: 'mismatch',
         ok: false,
@@ -832,8 +1225,8 @@ export async function verifyOriginProofClient(
       });
     }
     if (!attestationRes.ok) {
-      cancelBodyQuietly(attestationRes);
-      cancelBodyQuietly(evidenceRes);
+      cancelUnreadResponseBody(attestationRes);
+      cancelUnreadResponseBody(evidenceRes);
       return makeResult({
         status: 'unavailable',
         ok: false,
@@ -842,14 +1235,18 @@ export async function verifyOriginProofClient(
     }
 
     if (!evidenceRes.ok) {
-      cancelBodyQuietly(attestationRes);
-      try {
-        const errBody: unknown = await evidenceRes.json();
-        if (isPlainObject(errBody) && typeof errBody.code === 'string') {
-          evidenceErrorCode = errBody.code;
-        }
-      } catch {
-        // ignore parse errors on error body
+      cancelUnreadResponseBody(attestationRes);
+      const errRead = await readBoundedJsonResponse(
+        evidenceRes,
+        MAX_ORIGIN_VERIFY_JSON_BYTES,
+        controller.signal
+      );
+      if (
+        errRead.kind === 'ok' &&
+        isPlainObject(errRead.value) &&
+        typeof errRead.value.code === 'string'
+      ) {
+        evidenceErrorCode = errRead.value.code;
       }
       if (evidenceErrorCode === 'EVIDENCE_INTEGRITY_MISMATCH') {
         return makeResult({
@@ -869,8 +1266,8 @@ export async function verifyOriginProofClient(
     if (rawHeaderSha !== null && rawHeaderSha.trim() !== '') {
       evidenceHeaderHash = normalizeHex32(rawHeaderSha);
       if (!evidenceHeaderHash) {
-        cancelBodyQuietly(attestationRes);
-        cancelBodyQuietly(evidenceRes);
+        cancelUnreadResponseBody(attestationRes);
+        cancelUnreadResponseBody(evidenceRes);
         return makeResult({
           status: 'mismatch',
           ok: false,
@@ -879,17 +1276,82 @@ export async function verifyOriginProofClient(
       }
     }
 
-    [attestationRawJson, rawEvidenceBuffer] = await Promise.all([
-      attestationRes.json(),
-      evidenceRes.arrayBuffer(),
+    const [attestationRead, evidenceRead] = await Promise.all([
+      readBoundedJsonResponse(
+        attestationRes,
+        MAX_ORIGIN_VERIFY_JSON_BYTES,
+        readController.signal
+      ).then((readResult) => {
+        if (readResult.kind !== 'ok') {
+          readController.abort();
+        }
+        return readResult;
+      }),
+      readBoundedResponseBytes(
+        evidenceRes,
+        MAX_EVIDENCE_BYTES,
+        readController.signal
+      ).then((readResult) => {
+        if (readResult.kind !== 'ok') {
+          readController.abort();
+        }
+        return readResult;
+      }),
     ]);
+
+    if (timedOut) {
+      return makeResult({
+        status: 'unavailable',
+        ok: false,
+        reason: 'TIMEOUT',
+      });
+    }
+    if (externalSignal?.aborted) {
+      return makeResult({
+        status: 'unavailable',
+        ok: false,
+        reason: 'NETWORK_ERROR',
+      });
+    }
+    if (evidenceRead.kind === 'too_large') {
+      return makeResult({
+        status: 'mismatch',
+        ok: false,
+        reason: 'INVALID_EVIDENCE_JSON',
+      });
+    }
+    if (attestationRead.kind === 'too_large') {
+      return makeResult({
+        status: 'mismatch',
+        ok: false,
+        reason: 'INVALID_ATTESTATION_PAYLOAD',
+      });
+    }
+    if (attestationRead.kind !== 'ok' || evidenceRead.kind !== 'ok') {
+      return makeResult({
+        status: 'unavailable',
+        ok: false,
+        reason: 'NETWORK_ERROR',
+      });
+    }
+
+    attestationRawJson = attestationRead.value;
+    rawEvidenceBuffer =
+      evidenceRead.bytes.byteOffset === 0 &&
+      evidenceRead.bytes.byteLength === evidenceRead.bytes.buffer.byteLength &&
+      evidenceRead.bytes.buffer instanceof ArrayBuffer
+        ? evidenceRead.bytes.buffer
+        : evidenceRead.bytes.slice().buffer;
   } catch {
+    cancelUnreadResponseBody(attestationRes);
+    cancelUnreadResponseBody(evidenceRes);
     return makeResult({
       status: 'unavailable',
       ok: false,
       reason: timedOut ? 'TIMEOUT' : 'NETWORK_ERROR',
     });
   } finally {
+    controller.signal.removeEventListener('abort', onOuterAbortForReads);
     clearTimeout(timer);
     externalSignal?.removeEventListener('abort', onExternalAbort);
   }
@@ -1755,11 +2217,11 @@ export async function refreshAttestationSummaryFromOriginLookup(
         signal: controller.signal,
       });
       if (externalSignal?.aborted || controller.signal.aborted) {
-        cancelBodyQuietly(res);
+        cancelUnreadResponseBody(res);
         return unchanged;
       }
       if (!res.ok) {
-        cancelBodyQuietly(res);
+        cancelUnreadResponseBody(res);
         // Server-side 400 (e.g. INVALID_GTIN) does not burn `?fresh=1` quota
         // and only invalidates this single candidate; stop immediately on
         // 429/5xx/other errors so we never fan out against a throttled or
@@ -1780,14 +2242,20 @@ export async function refreshAttestationSummaryFromOriginLookup(
         return unchanged;
       }
 
-      const payload: unknown = await res.json();
+      const payloadResult = await readBoundedJsonResponse(
+        res,
+        MAX_ORIGIN_VERIFY_JSON_BYTES,
+        controller.signal
+      );
       if (
+        payloadResult.kind !== 'ok' ||
         externalSignal?.aborted ||
         controller.signal.aborted ||
-        !isPlainObject(payload)
+        !isPlainObject(payloadResult.value)
       ) {
         return unchanged;
       }
+      const payload = payloadResult.value;
       if (readOwn(payload, 'ok') !== true) {
         return unchanged;
       }
@@ -1845,7 +2313,7 @@ export async function refreshAttestationSummaryFromOriginLookup(
 
     return unchanged;
   } catch {
-    cancelBodyQuietly(res);
+    cancelUnreadResponseBody(res);
     return unchanged;
   } finally {
     clearTimeout(timer);
