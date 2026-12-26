@@ -16,7 +16,8 @@
  * - Evaluates offers strictly through `plausibleOffers` (`@repo/shared-data/rules`) on published
  *   `master_products` (`in_stock` plausible offers only - never triggers on bait listings, out-of-stock
  *   listings, drafts, archived products, or `price <= 0`).
- * - Updates `last_triggered_at` + `updated_at` for an alert ONLY after Resend returns HTTP 2xx.
+ * - Updates `last_triggered_at` + `updated_at` for an alert ONLY after Resend returns HTTP 2xx
+ *   or HTTP 409 idempotent payload mismatch (proving the cycle's Idempotency-Key was already sent).
  */
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -37,6 +38,7 @@ import {
 import {
   DEFAULT_RATE_SITE_ORIGIN,
   fetchResendUnsubscribedEmails,
+  isResendApiError,
   normalizeAlertLocale,
   sendPriceAlertEmail,
   stripHeaderCrLf,
@@ -71,6 +73,8 @@ export const ALERT_COOLDOWN_DAYS = 7;
 export const ALERT_COOLDOWN_MS = ALERT_COOLDOWN_DAYS * 24 * 60 * 60 * 1000;
 export const ALERT_ATL_WINDOW_DAYS = 90;
 export const ALERT_ATL_WINDOW_MS = ALERT_ATL_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+export const MAX_PRICE_ALERT_IDEMPOTENCY_KEY_LENGTH = 128;
+const PRINTABLE_ASCII_IDEMPOTENCY_KEY_RE = /^[\x21-\x7E]{1,128}$/;
 const FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const IN_QUERY_CHUNK_SIZE = 150;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
@@ -441,6 +445,12 @@ export interface EligiblePriceAlertCandidate {
   readonly productUrl: string;
   readonly isAllTimeLow90d: boolean;
   readonly observed90dFloor: number | null;
+  readonly lastTriggeredAtIso: string | null;
+}
+
+export interface BuildPriceAlertIdempotencyKeyInput {
+  readonly alertId: string;
+  readonly lastTriggeredAt?: string | Date | number | null;
 }
 
 export interface PriceAlertsDigestOptions {
@@ -479,6 +489,8 @@ export interface PriceAlertsDigestSummary {
   readonly emailsFailed: number;
   readonly dbUpdatesSucceeded: number;
   readonly dbUpdatesFailed: number;
+  readonly idempotencyReconciled?: number;
+  readonly skippedIdempotencyConflict?: number;
   readonly atl90dCount: number;
   readonly candidates: readonly EligiblePriceAlertCandidate[];
 }
@@ -779,6 +791,16 @@ function parsedToSafe(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
+function parseAlertLastTriggeredAtMs(lastTriggeredAt: unknown): number | null {
+  if (lastTriggeredAt === null || lastTriggeredAt === undefined) return null;
+  if (typeof lastTriggeredAt !== 'string' || lastTriggeredAt.length > 128) return NaN;
+  if (/\p{Cc}/u.test(lastTriggeredAt)) return NaN;
+  const trimmed = lastTriggeredAt.trim();
+  if (!trimmed || isUnsafeObjectKey(trimmed)) return NaN;
+  const triggeredMs = Date.parse(trimmed);
+  return Number.isFinite(triggeredMs) ? triggeredMs : NaN;
+}
+
 /**
  * Enforces the 7-day alert cooldown (`last_triggered_at IS NULL OR last_triggered_at <= now - 7d`).
  * Malformed `now` or `last_triggered_at` timestamps fail closed (`false`).
@@ -795,14 +817,61 @@ export function isAlertPastCooldown(
     return false;
   }
   if (!Number.isFinite(nowMs)) return false;
-  if (lastTriggeredAt === null || lastTriggeredAt === undefined) return true;
-  if (typeof lastTriggeredAt !== 'string' || lastTriggeredAt.length > 128) return false;
-  if (/\p{Cc}/u.test(lastTriggeredAt)) return false;
-  const trimmed = lastTriggeredAt.trim();
-  if (!trimmed || isUnsafeObjectKey(trimmed)) return false;
-  const triggeredMs = Date.parse(trimmed);
+  const triggeredMs = parseAlertLastTriggeredAtMs(lastTriggeredAt);
+  if (triggeredMs === null) return true;
   if (!Number.isFinite(triggeredMs)) return false;
   return triggeredMs <= nowMs - ALERT_COOLDOWN_MS;
+}
+
+/**
+ * Builds a deterministic, strictly printable ASCII Resend `Idempotency-Key` (`<= 128` chars)
+ * anchored to `(alertId, lastTriggeredAt)`. Retries after a failed DB `last_triggered_at`
+ * update emit the exact same key; once DB update advances `last_triggered_at`, the next
+ * cooldown cycle produces a distinct key.
+ */
+export function buildPriceAlertIdempotencyKey(input: BuildPriceAlertIdempotencyKeyInput): string {
+  if (!isPlainRecord(input)) {
+    throw new Error('Idempotency key input must be a plain object.');
+  }
+  const rawAlertId = ownProp(input, 'alertId');
+  if (typeof rawAlertId !== 'string' || rawAlertId.length > 128 || /\p{Cc}/u.test(rawAlertId)) {
+    throw new Error('alertId must be a valid UUID string.');
+  }
+  const trimmedAlertId = rawAlertId.trim();
+  if (!STRICT_UUID_REGEX.test(trimmedAlertId)) {
+    throw new Error('alertId must be a valid UUID string.');
+  }
+  const normalizedAlertId = trimmedAlertId.toLowerCase();
+
+  const rawLastTriggeredAt = ownProp(input, 'lastTriggeredAt');
+  let cycleAnchor = 'initial';
+  if (rawLastTriggeredAt !== null && rawLastTriggeredAt !== undefined) {
+    let anchorMs: number;
+    if (typeof rawLastTriggeredAt === 'string') {
+      anchorMs = parseAlertLastTriggeredAtMs(rawLastTriggeredAt) ?? NaN;
+    } else if (safeIsDate(rawLastTriggeredAt)) {
+      try {
+        anchorMs = Date.prototype.getTime.call(rawLastTriggeredAt);
+      } catch {
+        anchorMs = NaN;
+      }
+    } else if (typeof rawLastTriggeredAt === 'number') {
+      anchorMs = Number.isSafeInteger(rawLastTriggeredAt) ? rawLastTriggeredAt : NaN;
+    } else {
+      anchorMs = NaN;
+    }
+    if (!Number.isFinite(anchorMs)) {
+      throw new Error('lastTriggeredAt must be null, undefined, or a valid timestamp.');
+    }
+    const normalizedMs = Math.trunc(anchorMs);
+    cycleAnchor = String(Object.is(normalizedMs, -0) ? 0 : normalizedMs);
+  }
+
+  const key = `price-alert/${normalizedAlertId}/${cycleAnchor}`;
+  if (!PRINTABLE_ASCII_IDEMPOTENCY_KEY_RE.test(key)) {
+    throw new Error('Constructed idempotency key failed printable ASCII validation.');
+  }
+  return key;
 }
 
 function extractCategoryHint(value: unknown): CanonicalCategorySlug | null {
@@ -1306,6 +1375,7 @@ export async function runPriceAlertsDigest(
     readonly locale: AlertLocale;
     readonly targetPrice: number;
     readonly createdAtMs: number;
+    readonly lastTriggeredAtIso: string | null;
   }
 
   const readyAlerts: ValidAlertRow[] = [];
@@ -1340,6 +1410,11 @@ export async function runPriceAlertsDigest(
       skippedCooldown += 1;
       continue;
     }
+    const lastTriggeredAtMs = parseAlertLastTriggeredAtMs(rawLastTriggeredAt);
+    const lastTriggeredAtIso =
+      lastTriggeredAtMs === null || !Number.isFinite(lastTriggeredAtMs)
+        ? null
+        : new Date(lastTriggeredAtMs).toISOString();
     const rawCreatedAt = ownProp(row, 'created_at');
     const parsedCreatedAt =
       typeof rawCreatedAt === 'string' && !/\p{Cc}/u.test(rawCreatedAt) && rawCreatedAt.trim()
@@ -1352,6 +1427,7 @@ export async function runPriceAlertsDigest(
       locale: normalizeAlertLocale(ownProp(row, 'locale')),
       targetPrice: Math.round(targetPrice),
       createdAtMs: Number.isFinite(parsedCreatedAt) ? parsedCreatedAt : Number.POSITIVE_INFINITY,
+      lastTriggeredAtIso,
     });
   }
 
@@ -1587,6 +1663,7 @@ export async function runPriceAlertsDigest(
       productUrl: evalResult.productUrl,
       isAllTimeLow90d: evalResult.isAllTimeLow90d,
       observed90dFloor: evalResult.observed90dFloor,
+      lastTriggeredAtIso: alert.lastTriggeredAtIso,
     });
   }
 
@@ -1597,6 +1674,8 @@ export async function runPriceAlertsDigest(
   let emailsFailed = 0;
   let dbUpdatesSucceeded = 0;
   let dbUpdatesFailed = 0;
+  let idempotencyReconciled = 0;
+  let skippedIdempotencyConflict = 0;
 
   if (apply) {
     const sendFn = sendEmailOpt ?? sendPriceAlertEmail;
@@ -1617,8 +1696,13 @@ export async function runPriceAlertsDigest(
         },
         unsubscribeSecret
       );
+      const idempotencyKey = buildPriceAlertIdempotencyKey({
+        alertId: candidate.alertId,
+        lastTriggeredAt: candidate.lastTriggeredAtIso,
+      });
 
-      let sentOk = false;
+      let shouldUpdateDb = false;
+      let reconciledPayloadMismatch = false;
       try {
         await sendFn({
           toEmail: candidate.subscriberEmail,
@@ -1633,24 +1717,56 @@ export async function runPriceAlertsDigest(
           unsubscribeToken: token,
           siteOrigin,
           isAllTimeLow90d: candidate.isAllTimeLow90d,
+          idempotencyKey,
           fetchImpl: fetchImplOpt,
         });
-        sentOk = true;
+        shouldUpdateDb = true;
         emailsSent += 1;
       } catch (err) {
-        emailsFailed += 1;
-        logger.error(
-          'alerts_digest.send_failed',
-          `Failed to send price-alert email for alert ${candidate.alertId}: ${safeErrorMessage(err)}`,
-          {
-            alertId: candidate.alertId,
-            masterProductId: candidate.masterProductId,
-          }
-        );
+        if (isResendApiError(err) && err.isIdempotentPayloadMismatch) {
+          idempotencyReconciled += 1;
+          shouldUpdateDb = true;
+          reconciledPayloadMismatch = true;
+          logger.warn(
+            'alerts_digest.idempotency_payload_mismatch',
+            `Resend returned HTTP 409 (${err.errorName ?? 'idempotent_request_mismatch'}) for alert ${candidate.alertId}; skipping duplicate send and reconciling last_triggered_at.`,
+            {
+              alertId: candidate.alertId,
+              masterProductId: candidate.masterProductId,
+              status: err.status,
+              errorName: err.errorName,
+              idempotencyKey,
+            }
+          );
+        } else if (isResendApiError(err) && err.isConcurrentIdempotentRequest) {
+          skippedIdempotencyConflict += 1;
+          logger.warn(
+            'alerts_digest.idempotency_concurrent_conflict',
+            `Resend returned HTTP 409 (${err.errorName ?? 'concurrent_idempotent_requests'}) for alert ${candidate.alertId}; skipping DB update while peer request is in flight.`,
+            {
+              alertId: candidate.alertId,
+              masterProductId: candidate.masterProductId,
+              status: err.status,
+              errorName: err.errorName,
+              idempotencyKey,
+            }
+          );
+        } else {
+          emailsFailed += 1;
+          logger.error(
+            'alerts_digest.send_failed',
+            `Failed to send price-alert email for alert ${candidate.alertId}: ${safeErrorMessage(err)}`,
+            {
+              alertId: candidate.alertId,
+              masterProductId: candidate.masterProductId,
+            }
+          );
+        }
       }
 
-      // Update last_triggered_at + updated_at ONLY after Resend confirms 2xx delivery.
-      if (!sentOk) continue;
+      // Update last_triggered_at + updated_at ONLY after Resend confirms 2xx delivery
+      // or returns 409 payload mismatch proving this cycle's key was already sent.
+      if (!shouldUpdateDb) continue;
 
       const tableBuilder = fromFn('price_alerts');
       const updateFn = resolveObjectMethod<(payload: Record<string, unknown>) => unknown>(
@@ -1680,10 +1796,13 @@ export async function runPriceAlertsDigest(
         dbUpdatesFailed += 1;
         logger.error(
           'alerts_digest.db_update_failed',
-          `Resend accepted email for alert ${candidate.alertId}, but updating last_triggered_at failed: ${readSupabaseErrorMessage(updateErr)}`,
+          reconciledPayloadMismatch
+            ? `Resend reported 409 idempotent payload mismatch for alert ${candidate.alertId}, but reconciling last_triggered_at failed: ${readSupabaseErrorMessage(updateErr)}`
+            : `Resend accepted email for alert ${candidate.alertId}, but updating last_triggered_at failed: ${readSupabaseErrorMessage(updateErr)}`,
           {
             alertId: candidate.alertId,
             masterProductId: candidate.masterProductId,
+            reconciledPayloadMismatch,
           }
         );
       } else {
@@ -1708,6 +1827,8 @@ export async function runPriceAlertsDigest(
     emailsFailed,
     dbUpdatesSucceeded,
     dbUpdatesFailed,
+    idempotencyReconciled,
+    skippedIdempotencyConflict,
     atl90dCount,
     candidates: planned,
   };
@@ -1731,6 +1852,8 @@ export async function runPriceAlertsDigest(
       emailsFailed,
       dbUpdatesSucceeded,
       dbUpdatesFailed,
+      idempotencyReconciled,
+      skippedIdempotencyConflict,
       atl90dCount,
     }
   );

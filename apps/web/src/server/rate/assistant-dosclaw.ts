@@ -23,7 +23,11 @@ import {
   stripLoneSurrogates,
 } from '@/lib/client-guards';
 import { parseVerifiedObservedAtIso } from '@/components/assistant/assistant-citation-freshness';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { type MetricEmitterFn } from './agent-telemetry';
 import {
   buildRateLimitHeaders,
@@ -1564,22 +1568,21 @@ async function readOptionalBoundedJsonBody(
           const step = await reader.read();
           if (step.done) break;
           if (!(step.value instanceof Uint8Array)) {
-            await reader.cancel().catch(() => {});
+            cancelStreamReaderBestEffort(reader);
             return { kind: 'invalid_json' };
           }
           total += step.value.byteLength;
           if (total > maxBytes) {
-            await reader.cancel().catch(() => {});
+            cancelStreamReaderBestEffort(reader);
             return { kind: 'too_large' };
           }
           chunks.push(step.value);
         }
+      } catch (err) {
+        cancelStreamReaderBestEffort(reader);
+        throw err;
       } finally {
-        try {
-          reader.releaseLock();
-        } catch {
-          // Ignore lock release error.
-        }
+        releaseStreamReaderLockBestEffort(reader);
       }
       if (total === 0) {
         return { kind: 'empty' };
@@ -1633,38 +1636,35 @@ async function readBoundedResponseText(
   const chunks: Uint8Array[] = [];
   let total = 0;
   const onAbort = () => {
-    reader.cancel().catch(() => {});
+    cancelStreamReaderBestEffort(reader);
   };
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     for (;;) {
       if (signal?.aborted) {
-        await reader.cancel().catch(() => {});
+        cancelStreamReaderBestEffort(reader);
         return null;
       }
       const step = await reader.read();
       if (step.done) break;
       const chunk = step.value;
       if (!(chunk instanceof Uint8Array)) {
-        await reader.cancel().catch(() => {});
+        cancelStreamReaderBestEffort(reader);
         return null;
       }
       total += chunk.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
+        cancelStreamReaderBestEffort(reader);
         return null;
       }
       chunks.push(chunk);
     }
   } catch {
+    cancelStreamReaderBestEffort(reader);
     return null;
   } finally {
     signal?.removeEventListener('abort', onAbort);
-    try {
-      reader.releaseLock();
-    } catch {
-      // Ignore lock release error.
-    }
+    releaseStreamReaderLockBestEffort(reader);
   }
   if (signal?.aborted) {
     return null;
@@ -4550,13 +4550,16 @@ export async function handleAssistantSendMessage(
           reader = upstreamBodyStream.getReader();
           onAbortSignal = () => {
             if (reader) {
-              reader.cancel().catch(() => {});
+              cancelStreamReaderBestEffort(reader);
             }
             if (!clientSignal?.aborted && activeIsTimedOut?.()) {
               emitSanitizedSseError(streamController, 'UPSTREAM_TIMEOUT', 504);
             }
             finalize();
             safeClose(streamController);
+            if (reader) {
+              releaseStreamReaderLockBestEffort(reader);
+            }
           };
           if (controller) {
             if (controller.signal.aborted) {
@@ -4578,16 +4581,13 @@ export async function handleAssistantSendMessage(
             for (;;) {
               if (streamClosed) {
                 finalize();
+                releaseStreamReaderLockBestEffort(reader);
                 return;
               }
               const step = await reader.read();
               if (step.done || streamClosed) {
                 finalize();
-                try {
-                  reader.releaseLock();
-                } catch {
-                  // Ignore lock release error.
-                }
+                releaseStreamReaderLockBestEffort(reader);
                 safeClose(streamController);
                 return;
               }
@@ -4606,28 +4606,16 @@ export async function handleAssistantSendMessage(
               );
             }
             finalize();
-            try {
-              reader.releaseLock();
-            } catch {
-              // Ignore lock release error.
-            }
+            releaseStreamReaderLockBestEffort(reader);
             safeClose(streamController);
           }
         },
-        async cancel() {
+        cancel() {
           streamClosed = true;
           controller?.abort(new Error('Stream cancelled'));
           if (reader) {
-            try {
-              await reader.cancel();
-            } catch {
-              // Ignore cancel error.
-            }
-            try {
-              reader.releaseLock();
-            } catch {
-              // Ignore lock release error.
-            }
+            cancelStreamReaderBestEffort(reader);
+            releaseStreamReaderLockBestEffort(reader);
           }
           finalize();
         },

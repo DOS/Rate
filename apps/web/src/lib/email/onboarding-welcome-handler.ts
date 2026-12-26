@@ -13,6 +13,10 @@ import {
   type RejectedRateRequest,
 } from '@/server/rate/request-auth';
 import { isPlainRecord } from '@/lib/client-guards';
+import {
+  cancelStreamReaderBestEffort,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { createLogger } from '@/lib/logger';
 import {
   DEFAULT_ONBOARDING_EMAIL_FROM,
@@ -292,7 +296,7 @@ async function readRequestedLocale(
     (resolve) => {
       timerId = setTimeout(() => {
         timedOut = true;
-        void reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         resolve({ done: true, value: undefined });
       }, BODY_READ_TIMEOUT_MS);
     }
@@ -309,21 +313,22 @@ async function readRequestedLocale(
       }
       if (done) break;
       if (!(value instanceof Uint8Array)) {
-        await reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         return { ok: true, locale: fallback };
       }
       size += value.byteLength;
       if (size > MAX_WELCOME_BODY_BYTES) {
-        await reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         return { ok: false, tooLarge: true };
       }
       chunks.push(value);
     }
   } catch {
-    await reader.cancel().catch(() => undefined);
+    cancelStreamReaderBestEffort(reader);
     return { ok: true, locale: fallback };
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);
+    releaseStreamReaderLockBestEffort(reader);
   }
 
   if (size === 0) {

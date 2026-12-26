@@ -2032,17 +2032,18 @@ export async function lookupMasterProductByGtin(
   try {
     client = options?.client ?? getRateClient();
   } catch (error) {
+    const serialized = serializeError(error);
     log.warn('lookupMasterProductByGtin rate client unavailable', {
       gtinKind: validated.kind,
-      error: serializeError(error),
+      error: serialized,
     });
-    return {
-      matched: false,
-      schemaReady: false,
-      gtin: validated.normalized,
-      gtinKind: validated.kind,
-      match: null,
-    };
+    options?.onCacheability?.(false);
+    throw new RateDataUnavailableError('rate client', {
+      message:
+        typeof serialized.message === 'string' && serialized.message.length > 0
+          ? serialized.message
+          : 'Rate client unavailable',
+    });
   }
 
   let alreadyClassifiedAsOutage = false;

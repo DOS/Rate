@@ -2,9 +2,9 @@ import type { SeasonalSaleFilterMode } from './omnibus-price-audit';
 import {
   type CanonicalCategorySlug,
   isCanonicalCategorySlug,
-  isOrganizationCategorySlug,
-  isPlaceCategorySlug,
-} from './rate-domain-shell';
+} from './canonical-category-slugs';
+import { isOrganizationCategorySlug } from './category-entity-slugs';
+import { isPlaceCategorySlug } from './place-category-slugs';
 import {
   isPlainOrDelegatedRecord,
   normalizeZero,

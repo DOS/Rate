@@ -23,11 +23,11 @@ import {
   resolveListingUnitSuffix,
   toFormatLocale,
 } from '@/lib/locale-format';
-import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
+import type { CanonicalCategorySlug } from '@/lib/canonical-category-slugs';
 import {
   resolveEffectiveReviewCount,
   resolveMarketplaceAverageRating5,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/rating-score-resolvers';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import {
   isRecordAutomatedBenchmarkOnly,

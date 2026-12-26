@@ -33,9 +33,11 @@ import {
 import {
   type CanonicalCategorySlug,
   isCanonicalCategorySlug,
+} from '@/lib/canonical-category-slugs';
+import {
   isServiceCategorySlug,
   MAX_VALID_VND_PRICE,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/category-entity-slugs';
 import {
   displayedScore5,
   expertScore10ToStars5,

@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  cancelStreamReaderBestEffort,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -73,23 +77,17 @@ async function readBoundedOptionalBodyText(
         if (value instanceof Uint8Array) {
           size += value.byteLength;
           if (size > maxBytes) {
-            try {
-              await reader.cancel();
-            } catch {
-              // Ignore reader cancellation errors once the payload is already rejected.
-            }
+            cancelStreamReaderBestEffort(reader);
             return { tooLarge: true };
           }
           chunks.push(value);
         }
       }
     } catch (error) {
-      try {
-        await reader.cancel();
-      } catch {
-        // Ignore reader cancellation errors so the original stream error propagates.
-      }
+      cancelStreamReaderBestEffort(reader);
       throw error;
+    } finally {
+      releaseStreamReaderLockBestEffort(reader);
     }
     if (size === 0) {
       return { tooLarge: false, text: '' };

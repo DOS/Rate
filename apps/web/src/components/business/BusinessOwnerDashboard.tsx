@@ -29,7 +29,7 @@ import StarRating from '@/components/elementary/StarRating';
 import {
   resolveEffectiveReviewCount,
   resolveMarketplaceAverageRating5,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/rating-score-resolvers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
