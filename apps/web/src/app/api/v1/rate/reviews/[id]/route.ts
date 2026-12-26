@@ -26,6 +26,7 @@ import {
   buildEditCommunityReviewRpcArgs,
   buildReviewItemFromMutationRecord,
   buildReviewV2Submission,
+  executePostgrestRpcEnvelope,
   oneLine,
   reviewV2FieldFromRpcDetail,
   sanitizeLegacyCriteria,
@@ -494,56 +495,85 @@ export async function PATCH(
     }
 
     const rpcArgs = buildEditCommunityReviewRpcArgs(reviewId, editInput);
-    const { data: rpcData, error: rpcError } = await auth.rateClient.rpc(
-      'edit_community_review',
-      rpcArgs
+    const rpcEnvelope = await executePostgrestRpcEnvelope(
+      () => auth.rateClient.rpc('edit_community_review', rpcArgs),
+      { requireId: true }
     );
 
-    if (rpcError) {
-      if (isMissingRpcError(rpcError)) {
+    if (!rpcEnvelope.ok) {
+      if (rpcEnvelope.kind === 'outage') {
+        log.error('edit_community_review outage', {
+          status: rpcEnvelope.status,
+          code: safeErrorField(rpcEnvelope.error, 'code'),
+          message: safeErrorField(rpcEnvelope.error, 'message'),
+        });
         return NextResponse.json(
           {
             ok: false,
             error:
-              'Chức năng chỉnh sửa đánh giá chưa sẵn sàng trên môi trường này.',
-            code: 'REVIEWS_UNAVAILABLE',
+              'Dịch vụ chỉnh sửa đánh giá tạm thời không khả dụng, vui lòng thử lại sau.',
+            code: 'SERVICE_UNAVAILABLE',
           },
           { status: 503, headers: REVIEW_ITEM_CORS_HEADERS }
         );
       }
-      const field =
-        safeErrorField(rpcError, 'code') === '22023'
-          ? reviewV2FieldFromRpcDetail(safeErrorField(rpcError, 'details'))
-          : null;
-      if (field && isV2Payload) {
-        log.warn('edit_community_review rejected a field', { field });
-        return NextResponse.json(
-          {
-            ok: false,
-            error: 'Đánh giá chưa hợp lệ, xem lại các ô được đánh dấu.',
-            code: 'INVALID_REVIEW',
-            fieldErrors: [{ field, key: 'v2ErrRejected' }],
-          },
-          { status: 400, headers: REVIEW_ITEM_CORS_HEADERS }
-        );
-      }
-      const rejection = mapRpcRejection(rpcError, MUTATION_RPC_REJECTIONS);
-      if (rejection?.status === 429) {
-        return rateLimitExceededResponse(
-          rejection.error,
-          REVIEW_ITEM_CORS_HEADERS,
-          86_400
-        );
-      }
-      if (rejection) {
-        return NextResponse.json(
-          { ok: false, error: rejection.error, code: rejection.code },
-          { status: rejection.status, headers: REVIEW_ITEM_CORS_HEADERS }
-        );
+      if (rpcEnvelope.kind === 'rpc_error' && rpcEnvelope.error) {
+        if (
+          rpcEnvelope.allowMissingRpcMapping &&
+          isMissingRpcError(rpcEnvelope.error)
+        ) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                'Chức năng chỉnh sửa đánh giá chưa sẵn sàng trên môi trường này.',
+              code: 'REVIEWS_UNAVAILABLE',
+            },
+            { status: 503, headers: REVIEW_ITEM_CORS_HEADERS }
+          );
+        }
+        if (rpcEnvelope.allowRejectionMapping) {
+          const field =
+            safeErrorField(rpcEnvelope.error, 'code') === '22023'
+              ? reviewV2FieldFromRpcDetail(
+                  safeErrorField(rpcEnvelope.error, 'details')
+                )
+              : null;
+          if (field && isV2Payload) {
+            log.warn('edit_community_review rejected a field', { field });
+            return NextResponse.json(
+              {
+                ok: false,
+                error: 'Đánh giá chưa hợp lệ, xem lại các ô được đánh dấu.',
+                code: 'INVALID_REVIEW',
+                fieldErrors: [{ field, key: 'v2ErrRejected' }],
+              },
+              { status: 400, headers: REVIEW_ITEM_CORS_HEADERS }
+            );
+          }
+          const rejection = mapRpcRejection(
+            rpcEnvelope.error,
+            MUTATION_RPC_REJECTIONS
+          );
+          if (rejection?.status === 429) {
+            return rateLimitExceededResponse(
+              rejection.error,
+              REVIEW_ITEM_CORS_HEADERS,
+              86_400
+            );
+          }
+          if (rejection) {
+            return NextResponse.json(
+              { ok: false, error: rejection.error, code: rejection.code },
+              { status: rejection.status, headers: REVIEW_ITEM_CORS_HEADERS }
+            );
+          }
+        }
       }
       log.error('edit_community_review failed', {
-        code: safeErrorField(rpcError, 'code'),
-        message: safeErrorField(rpcError, 'message'),
+        status: rpcEnvelope.status,
+        code: safeErrorField(rpcEnvelope.error, 'code'),
+        message: safeErrorField(rpcEnvelope.error, 'message'),
       });
       return NextResponse.json(
         {
@@ -555,17 +585,7 @@ export async function PATCH(
       );
     }
 
-    if (!isPlainRecord(rpcData) || !safeHasOwn(rpcData, 'id')) {
-      log.error('edit_community_review returned invalid payload');
-      return NextResponse.json(
-        {
-          ok: false,
-          error: 'Không thể cập nhật đánh giá lúc này.',
-          code: 'PERSIST_FAILED',
-        },
-        { status: 502, headers: REVIEW_ITEM_CORS_HEADERS }
-      );
-    }
+    const rpcData = rpcEnvelope.data;
 
     const masterId = parseUuidParam(safeGetOwn(rpcData, 'master_product_id'));
     const itemId = parseUuidParam(safeGetOwn(rpcData, 'item_id'));
@@ -667,39 +687,70 @@ export async function DELETE(
       );
     }
 
-    const { data: rpcData, error: rpcError } = await auth.rateClient.rpc(
-      'delete_community_review',
-      { p_review_id: reviewId }
+    const rpcEnvelope = await executePostgrestRpcEnvelope(
+      () =>
+        auth.rateClient.rpc('delete_community_review', {
+          p_review_id: reviewId,
+        }),
+      { requireId: false }
     );
 
-    if (rpcError) {
-      if (isMissingRpcError(rpcError)) {
+    if (!rpcEnvelope.ok) {
+      if (rpcEnvelope.kind === 'outage') {
+        log.error('delete_community_review outage', {
+          status: rpcEnvelope.status,
+          code: safeErrorField(rpcEnvelope.error, 'code'),
+          message: safeErrorField(rpcEnvelope.error, 'message'),
+        });
         return NextResponse.json(
           {
             ok: false,
-            error: 'Chức năng xóa đánh giá chưa sẵn sàng trên môi trường này.',
-            code: 'REVIEWS_UNAVAILABLE',
+            error:
+              'Dịch vụ xóa đánh giá tạm thời không khả dụng, vui lòng thử lại sau.',
+            code: 'SERVICE_UNAVAILABLE',
           },
           { status: 503, headers: REVIEW_ITEM_CORS_HEADERS }
         );
       }
-      const rejection = mapRpcRejection(rpcError, MUTATION_RPC_REJECTIONS);
-      if (rejection?.status === 429) {
-        return rateLimitExceededResponse(
-          rejection.error,
-          REVIEW_ITEM_CORS_HEADERS,
-          86_400
-        );
-      }
-      if (rejection) {
-        return NextResponse.json(
-          { ok: false, error: rejection.error, code: rejection.code },
-          { status: rejection.status, headers: REVIEW_ITEM_CORS_HEADERS }
-        );
+      if (rpcEnvelope.kind === 'rpc_error' && rpcEnvelope.error) {
+        if (
+          rpcEnvelope.allowMissingRpcMapping &&
+          isMissingRpcError(rpcEnvelope.error)
+        ) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                'Chức năng xóa đánh giá chưa sẵn sàng trên môi trường này.',
+              code: 'REVIEWS_UNAVAILABLE',
+            },
+            { status: 503, headers: REVIEW_ITEM_CORS_HEADERS }
+          );
+        }
+        if (rpcEnvelope.allowRejectionMapping) {
+          const rejection = mapRpcRejection(
+            rpcEnvelope.error,
+            MUTATION_RPC_REJECTIONS
+          );
+          if (rejection?.status === 429) {
+            return rateLimitExceededResponse(
+              rejection.error,
+              REVIEW_ITEM_CORS_HEADERS,
+              86_400
+            );
+          }
+          if (rejection) {
+            return NextResponse.json(
+              { ok: false, error: rejection.error, code: rejection.code },
+              { status: rejection.status, headers: REVIEW_ITEM_CORS_HEADERS }
+            );
+          }
+        }
       }
       log.error('delete_community_review failed', {
-        code: safeErrorField(rpcError, 'code'),
-        message: safeErrorField(rpcError, 'message'),
+        status: rpcEnvelope.status,
+        code: safeErrorField(rpcEnvelope.error, 'code'),
+        message: safeErrorField(rpcEnvelope.error, 'message'),
       });
       return NextResponse.json(
         {
@@ -711,13 +762,9 @@ export async function DELETE(
       );
     }
 
-    const record = isPlainRecord(rpcData) ? rpcData : null;
-    const masterId = record
-      ? parseUuidParam(safeGetOwn(record, 'master_product_id'))
-      : null;
-    const itemId = record
-      ? parseUuidParam(safeGetOwn(record, 'item_id'))
-      : null;
+    const record = rpcEnvelope.data;
+    const masterId = parseUuidParam(safeGetOwn(record, 'master_product_id'));
+    const itemId = parseUuidParam(safeGetOwn(record, 'item_id'));
     if (masterId || itemId) {
       await revalidateSubmittedReview(
         auth.rateClient,
