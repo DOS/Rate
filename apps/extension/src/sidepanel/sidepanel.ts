@@ -19,6 +19,10 @@ import {
   sanitizeVerdictClassSuffix,
 } from '../security-guards.js';
 import {
+  readBoundedJsonResponse,
+  releaseResponseBody,
+} from '../bounded-json.js';
+import {
   encodeSurrogateSafeUriComponent,
   sliceCodePoints,
   stripLoneSurrogates,
@@ -368,171 +372,19 @@ function forEachOwnArrayItem(
   }
 }
 
-/** Cancels an unread Response stream so aborted/non-OK fetches do not leak sockets. */
-function releaseResponseBody(
-  res: { body?: { cancel?: () => unknown } | null } | null | undefined
-): void {
-  try {
-    const result = res?.body?.cancel?.();
-    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-      void Promise.resolve(result).catch(() => {});
-    }
-  } catch {
-    // Ignore stream cleanup failures on unread responses.
-  }
-}
-
 /**
- * Parses a fetch Response as JSON up to `maxBytes`, always cancelling and
- * releasing the response body on malformed, oversized, or unreadable payloads.
+ * Parses a fetch Response as JSON up to `MAX_JSON_RESPONSE_BYTES` via the
+ * shared bounded reader, forwarding the request `AbortSignal`.
  */
-async function readJsonResponseSafely(
+function readJsonResponseSafely(
   res: Response,
-  maxBytes = MAX_JSON_RESPONSE_BYTES
+  signal?: AbortSignal
 ): Promise<unknown> {
-  if (!res || !Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
-    releaseResponseBody(res);
-    return null;
-  }
-  try {
-    const rawContentLength = res.headers?.get?.('content-length');
-    if (typeof rawContentLength === 'string') {
-      const trimmedLen = rawContentLength.trim();
-      if (/^\d+$/.test(trimmedLen)) {
-        const declaredBytes = Number(trimmedLen);
-        if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-          releaseResponseBody(res);
-          return null;
-        }
-      }
-    }
-  } catch {
-    // Ignore throwing headers getters; fall through to bounded body read.
-  }
-
-  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  try {
-    const body = res.body as
-      | { getReader?: () => ReadableStreamDefaultReader<Uint8Array> }
-      | null
-      | undefined;
-    if (body && typeof body.getReader === 'function') {
-      reader = body.getReader();
-    }
-  } catch {
-    releaseResponseBody(res);
-    return null;
-  }
-
-  if (reader) {
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      while (true) {
-        const step = await reader.read();
-        if (step.done) break;
-        const rawChunk: unknown = step.value;
-        let bytes: Uint8Array;
-        if (rawChunk instanceof Uint8Array) {
-          bytes = rawChunk;
-        } else if (ArrayBuffer.isView(rawChunk)) {
-          bytes = new Uint8Array(
-            rawChunk.buffer,
-            rawChunk.byteOffset,
-            rawChunk.byteLength
-          );
-        } else {
-          try {
-            await reader.cancel();
-          } catch {
-            // Ignore reader cancel errors.
-          }
-          try {
-            reader.releaseLock();
-          } catch {
-            // Ignore lock release errors.
-          }
-          releaseResponseBody(res);
-          return null;
-        }
-        totalBytes += bytes.byteLength;
-        if (totalBytes > maxBytes) {
-          try {
-            await reader.cancel();
-          } catch {
-            // Ignore reader cancel errors.
-          }
-          try {
-            reader.releaseLock();
-          } catch {
-            // Ignore lock release errors.
-          }
-          releaseResponseBody(res);
-          return null;
-        }
-        if (bytes.byteLength > 0) {
-          chunks.push(bytes);
-        }
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignore lock release errors after EOF.
-      }
-      const merged = new Uint8Array(totalBytes);
-      let offset = 0;
-      for (const chunk of chunks) {
-        merged.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      const text = new TextDecoder('utf-8').decode(merged);
-      if (!text.trim()) {
-        releaseResponseBody(res);
-        return null;
-      }
-      return JSON.parse(text) as unknown;
-    } catch {
-      try {
-        await reader.cancel();
-      } catch {
-        // Ignore reader cancel errors.
-      }
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignore lock release errors.
-      }
-      releaseResponseBody(res);
-      return null;
-    }
-  }
-
-  try {
-    if (typeof res.text === 'function') {
-      const text = await res.text();
-      if (typeof text !== 'string' || !text.trim()) {
-        releaseResponseBody(res);
-        return null;
-      }
-      if (
-        text.length > maxBytes ||
-        new TextEncoder().encode(text).byteLength > maxBytes
-      ) {
-        releaseResponseBody(res);
-        return null;
-      }
-      return JSON.parse(text) as unknown;
-    }
-    if (typeof res.json === 'function') {
-      return (await res.json()) as unknown;
-    }
-  } catch {
-    releaseResponseBody(res);
-    return null;
-  }
-
-  releaseResponseBody(res);
-  return null;
+  return readBoundedJsonResponse(
+    res,
+    MAX_JSON_RESPONSE_BYTES,
+    signal ? { signal } : undefined
+  );
 }
 
 function formatPrice(
@@ -604,7 +456,7 @@ async function fetchAndRenderDealRadar(
       releaseResponseBody(res);
       return;
     }
-    const rawJson = await readJsonResponseSafely(res);
+    const rawJson = await readJsonResponseSafely(res, signal);
     if (generationAtStart !== panelLoadGeneration) return;
     const parsed = parseDealRadarFeedPayload(rawJson);
     if (!parsed) return;
@@ -833,7 +685,7 @@ async function fetchAndRenderMerchantTrustDirectory(
       releaseResponseBody(res);
       return;
     }
-    const rawJson = await readJsonResponseSafely(res);
+    const rawJson = await readJsonResponseSafely(res, signal);
     if (generationAtStart !== panelLoadGeneration) return;
     const allMerchants = parseMerchantTrustFeedPayload(rawJson);
     if (allMerchants.length === 0) return;
@@ -1113,7 +965,10 @@ async function refreshPinnedAlertsLivePrices(
             releaseResponseBody(res);
             return;
           }
-          const json: unknown = await readJsonResponseSafely(res);
+          const json: unknown = await readJsonResponseSafely(
+            res,
+            controller?.signal
+          );
           const extracted = extractLivePricesFromWatchlistResponse(json);
           for (const [slugLower, price] of extracted) {
             const safeSlugLower = cleanUrlSegment(slugLower, 200).toLowerCase();

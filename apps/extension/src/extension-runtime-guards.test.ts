@@ -38,6 +38,10 @@ import {
   sanitizeProductUrl,
 } from './extractors/ecommerce-detector.js';
 import {
+  readBoundedJsonResponse as directReadBoundedJsonResponse,
+  releaseResponseBody as directReleaseResponseBody,
+} from './bounded-json.js';
+import {
   HOLD_UNTIL_KEY,
   ObservationClient,
   PENDING_ERASURE_KEY,
@@ -4677,6 +4681,467 @@ async function testIssue4965TiktokSingleSkuAndBoundedJsonGuards(): Promise<void>
   }
 }
 
+async function testIssue4986BoundedJsonCancelAndSignalGuards(): Promise<void> {
+  const TIMEOUT_SENTINEL = Symbol('timeout');
+  const racePromptly = async <T>(
+    promise: Promise<T>,
+    timeoutMs = 300
+  ): Promise<T | typeof TIMEOUT_SENTINEL> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+          timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  };
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+
+  try {
+    // 1. Re-export identity between bounded-json.ts and observation-client.ts
+    assert.equal(readBoundedJsonResponse, directReadBoundedJsonResponse);
+    assert.equal(releaseResponseBody, directReleaseResponseBody);
+
+    // 2. Never-settling reader.cancel() on oversized stream resolves promptly to null
+    {
+      let cancelCalls = 0;
+      let releaseCalls = 0;
+      let bodyCancelCalls = 0;
+      const oversizedRes = {
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => ({
+              done: false,
+              value: new Uint8Array(32).fill(65),
+            }),
+            cancel: () => {
+              cancelCalls += 1;
+              return new Promise(() => {});
+            },
+            releaseLock: () => {
+              releaseCalls += 1;
+            },
+          }),
+          cancel: () => {
+            bodyCancelCalls += 1;
+            return new Promise(() => {});
+          },
+        },
+      } as unknown as Response;
+
+      const out = await racePromptly(
+        directReadBoundedJsonResponse(oversizedRes, 16)
+      );
+      assert.equal(out, null);
+      assert.equal(cancelCalls, 1);
+      assert.equal(releaseCalls, 1);
+      assert.equal(bodyCancelCalls, 1);
+    }
+
+    // 3. Never-settling reader.cancel() on invalid (non-ArrayBufferView) chunk
+    {
+      let cancelCalls = 0;
+      let releaseCalls = 0;
+      let bodyCancelCalls = 0;
+      const invalidChunkRes = {
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => ({
+              done: false,
+              value: 'invalid-string-chunk',
+            }),
+            cancel: () => {
+              cancelCalls += 1;
+              return new Promise(() => {});
+            },
+            releaseLock: () => {
+              releaseCalls += 1;
+            },
+          }),
+          cancel: () => {
+            bodyCancelCalls += 1;
+          },
+        },
+      } as unknown as Response;
+
+      const out = await racePromptly(
+        directReadBoundedJsonResponse(invalidChunkRes, 1024)
+      );
+      assert.equal(out, null);
+      assert.equal(cancelCalls, 1);
+      assert.equal(releaseCalls, 1);
+      assert.equal(bodyCancelCalls, 1);
+    }
+
+    // 4. Never-settling reader.cancel() when reader.read() rejects
+    {
+      let cancelCalls = 0;
+      let releaseCalls = 0;
+      let bodyCancelCalls = 0;
+      const throwingReadRes = {
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              throw new Error('stream read failure');
+            },
+            cancel: () => {
+              cancelCalls += 1;
+              return new Promise(() => {});
+            },
+            releaseLock: () => {
+              releaseCalls += 1;
+            },
+          }),
+          cancel: () => {
+            bodyCancelCalls += 1;
+          },
+        },
+      } as unknown as Response;
+
+      const out = await racePromptly(
+        directReadBoundedJsonResponse(throwingReadRes, 1024)
+      );
+      assert.equal(out, null);
+      assert.equal(cancelCalls, 1);
+      assert.equal(releaseCalls, 1);
+      assert.equal(bodyCancelCalls, 1);
+    }
+
+    // 5. Rejecting and synchronously throwing reader.cancel() emit zero unhandled rejections
+    {
+      let rejectCancelCalls = 0;
+      let rejectReleaseCalls = 0;
+      const rejectingCancelRes = {
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => ({
+              done: false,
+              value: new Uint8Array(32).fill(66),
+            }),
+            cancel: () => {
+              rejectCancelCalls += 1;
+              return Promise.reject(new Error('cancel rejected'));
+            },
+            releaseLock: () => {
+              rejectReleaseCalls += 1;
+            },
+          }),
+          cancel: () => Promise.reject(new Error('body cancel rejected')),
+        },
+      } as unknown as Response;
+
+      const out = await racePromptly(
+        directReadBoundedJsonResponse(rejectingCancelRes, 16)
+      );
+      assert.equal(out, null);
+      assert.equal(rejectCancelCalls, 1);
+      assert.equal(rejectReleaseCalls, 1);
+
+      let syncThrowCancelCalls = 0;
+      let syncThrowReleaseCalls = 0;
+      const syncThrowCancelRes = {
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => ({
+              done: false,
+              value: new Uint8Array(32).fill(67),
+            }),
+            cancel: () => {
+              syncThrowCancelCalls += 1;
+              throw new Error('sync cancel throw');
+            },
+            releaseLock: () => {
+              syncThrowReleaseCalls += 1;
+            },
+          }),
+          cancel: () => {
+            throw new Error('sync body cancel throw');
+          },
+        },
+      } as unknown as Response;
+
+      const out2 = await racePromptly(
+        directReadBoundedJsonResponse(syncThrowCancelRes, 16)
+      );
+      assert.equal(out2, null);
+      assert.equal(syncThrowCancelCalls, 1);
+      assert.equal(syncThrowReleaseCalls, 1);
+    }
+
+    // 6. signal abort during stalled reader.read() returns null promptly with zero unhandled rejections
+    {
+      const ac = new AbortController();
+      let cancelCalls = 0;
+      let releaseCalls = 0;
+      let bodyCancelCalls = 0;
+      let rejectPendingRead: ((err: Error) => void) | null = null;
+      const stalledMockRes = {
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: () =>
+              new Promise<ReadableStreamReadResult<Uint8Array>>(
+                (_resolve, reject) => {
+                  rejectPendingRead = reject;
+                }
+              ),
+            cancel: () => {
+              cancelCalls += 1;
+              return new Promise(() => {});
+            },
+            releaseLock: () => {
+              releaseCalls += 1;
+              // Simulate WHATWG releaseLock rejecting pending read requests
+              rejectPendingRead?.(
+                new TypeError('Reader lock released during pending read')
+              );
+            },
+          }),
+          cancel: () => {
+            bodyCancelCalls += 1;
+          },
+        },
+      } as unknown as Response;
+
+      setTimeout(() => ac.abort(), 10);
+      const out = await racePromptly(
+        directReadBoundedJsonResponse(stalledMockRes, 1024, {
+          signal: ac.signal,
+        }),
+        500
+      );
+      assert.equal(out, null);
+      assert.equal(cancelCalls, 1);
+      assert.equal(releaseCalls, 1);
+      assert.equal(bodyCancelCalls, 1);
+    }
+
+    // 7. signal abort during stalled real ReadableStream cancels underlying source promptly
+    {
+      const ac = new AbortController();
+      let streamCancelled = false;
+      const stalledRealRes = new Response(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            return new Promise(() => {});
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        }),
+        { status: 200 }
+      );
+      setTimeout(() => ac.abort(), 10);
+      const out = await racePromptly(
+        directReadBoundedJsonResponse(stalledRealRes, 1024, {
+          signal: ac.signal,
+        }),
+        500
+      );
+      assert.equal(out, null);
+      assert.equal(streamCancelled, true);
+    }
+
+    // 8. signal abort during stalled fallback res.text() and res.json()
+    {
+      const acText = new AbortController();
+      let textBodyCancels = 0;
+      let rejectText: ((err: Error) => void) | null = null;
+      const stalledTextRes = {
+        headers: { get: () => null },
+        body: {
+          cancel: () => {
+            textBodyCancels += 1;
+            rejectText?.(new Error('text aborted'));
+          },
+        },
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            rejectText = reject;
+          }),
+      } as unknown as Response;
+      setTimeout(() => acText.abort(), 10);
+      const textOut = await racePromptly(
+        directReadBoundedJsonResponse(stalledTextRes, 1024, {
+          signal: acText.signal,
+        }),
+        500
+      );
+      assert.equal(textOut, null);
+      assert.equal(textBodyCancels, 1);
+
+      const acJson = new AbortController();
+      let jsonBodyCancels = 0;
+      let rejectJson: ((err: Error) => void) | null = null;
+      const stalledJsonRes = {
+        headers: { get: () => null },
+        body: {
+          cancel: () => {
+            jsonBodyCancels += 1;
+            rejectJson?.(new Error('json aborted'));
+          },
+        },
+        json: () =>
+          new Promise<unknown>((_resolve, reject) => {
+            rejectJson = reject;
+          }),
+      } as unknown as Response;
+      setTimeout(() => acJson.abort(), 10);
+      const jsonOut = await racePromptly(
+        directReadBoundedJsonResponse(stalledJsonRes, 1024, {
+          signal: acJson.signal,
+        }),
+        500
+      );
+      assert.equal(jsonOut, null);
+      assert.equal(jsonBodyCancels, 1);
+    }
+
+    // 9. Already-aborted signal fails fast before getReader(); normal completion cleans up listener
+    {
+      const preAborted = new AbortController();
+      preAborted.abort();
+      let preAbortedReaderCalls = 0;
+      let preAbortedCancelCalls = 0;
+      const preAbortedRes = {
+        headers: { get: () => null },
+        body: {
+          getReader: () => {
+            preAbortedReaderCalls += 1;
+            throw new Error('must not acquire reader when already aborted');
+          },
+          cancel: () => {
+            preAbortedCancelCalls += 1;
+          },
+        },
+      } as unknown as Response;
+      const preOut = await directReadBoundedJsonResponse(preAbortedRes, 1024, {
+        signal: preAborted.signal,
+      });
+      assert.equal(preOut, null);
+      assert.equal(preAbortedReaderCalls, 0);
+      assert.equal(preAbortedCancelCalls, 1);
+
+      let addedListeners = 0;
+      let removedListeners = 0;
+      const spySignal = {
+        aborted: false,
+        addEventListener: () => {
+          addedListeners += 1;
+        },
+        removeEventListener: () => {
+          removedListeners += 1;
+        },
+      } as unknown as AbortSignal;
+      const okRes = new Response(JSON.stringify({ ok: true }), { status: 200 });
+      const okOut = await directReadBoundedJsonResponse(okRes, 1024, {
+        signal: spySignal,
+      });
+      assert.deepEqual(okOut, { ok: true });
+      assert.equal(addedListeners, 1);
+      assert.equal(removedListeners, 1);
+    }
+
+    // 10. Non-safe-integer Content-Length rejected before reading stream
+    {
+      let unsafeClCancels = 0;
+      const unsafeClRes = {
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === 'content-length' ? '9007199254740993' : null,
+        },
+        body: {
+          getReader: () => {
+            throw new Error('must not read unsafe Content-Length');
+          },
+          cancel: () => {
+            unsafeClCancels += 1;
+          },
+        },
+      } as unknown as Response;
+      const unsafeOut = await directReadBoundedJsonResponse(
+        unsafeClRes,
+        64 * 1024
+      );
+      assert.equal(unsafeOut, null);
+      assert.equal(unsafeClCancels, 1);
+    }
+
+    // 11. Static guards: shared helper usage and zero await reader.cancel() calls
+    const boundedSrc = fs.readFileSync(
+      path.resolve(__dirname, 'bounded-json.ts'),
+      'utf8'
+    );
+    const obsSrc = fs.readFileSync(
+      path.resolve(__dirname, 'background/observation-client.ts'),
+      'utf8'
+    );
+    const sidepanelSrc = fs.readFileSync(
+      path.resolve(__dirname, 'sidepanel/sidepanel.ts'),
+      'utf8'
+    );
+
+    for (const [label, src] of [
+      ['bounded-json.ts', boundedSrc],
+      ['observation-client.ts', obsSrc],
+      ['sidepanel.ts', sidepanelSrc],
+    ] as const) {
+      assert.equal(
+        /\bawait\s+reader\.cancel\s*\(/.test(src),
+        false,
+        `${label} must not contain blocking await reader.cancel() calls`
+      );
+    }
+
+    assert.ok(
+      sidepanelSrc.includes("from '../bounded-json.js'"),
+      'sidepanel.ts must import bounded JSON helpers from ../bounded-json.js'
+    );
+    assert.ok(
+      sidepanelSrc.includes('readBoundedJsonResponse('),
+      'sidepanel.ts must delegate JSON response reading to readBoundedJsonResponse'
+    );
+    assert.equal(
+      /\bfunction\s+releaseResponseBody\s*\(/.test(sidepanelSrc),
+      false,
+      'sidepanel.ts must not duplicate releaseResponseBody'
+    );
+    assert.equal(
+      /\bgetReader\s*\(/.test(sidepanelSrc),
+      false,
+      'sidepanel.ts must not duplicate stream reader loop'
+    );
+    assert.ok(
+      obsSrc.includes("from '../bounded-json.js'"),
+      'observation-client.ts must import and re-export bounded JSON helpers from ../bounded-json.js'
+    );
+
+    // Allow any deferred microtasks/timers to surface unhandled rejections
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.deepEqual(
+      unhandled,
+      [],
+      `Expected zero unhandled rejections, got: ${unhandled.map(String).join('; ')}`
+    );
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+}
+
 async function main(): Promise<void> {
   await testCheckoutDetectorGuards();
   testEcommerceDetectorGuards();
@@ -4691,8 +5156,9 @@ async function main(): Promise<void> {
   await testSidepanelGuards();
   await testIssue4926HostAndFetchResilienceGuards();
   await testIssue4965TiktokSingleSkuAndBoundedJsonGuards();
+  await testIssue4986BoundedJsonCancelAndSignalGuards();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (13 modules).\n'
+    'All extension-runtime-guards tests passed (14 modules).\n'
   );
 }
 
