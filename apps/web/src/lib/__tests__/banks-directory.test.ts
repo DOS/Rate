@@ -586,6 +586,8 @@ async function main() {
     RateDataUnavailableError
   );
 
+  // Bare 404 error without missing-schema code or message (e.g. non-JSON gateway 404)
+  // must fail closed rather than poisoning the 30m Data Cache (#5029).
   const nullProtoMissingStatusRpcClient = createBankStubClient({
     rpc: async () => ({
       data: null,
@@ -595,9 +597,9 @@ async function main() {
       }) as { message: string; code?: string; status?: number },
     }),
   });
-  assert.deepEqual(
-    await getBankTypeFacets({ client: nullProtoMissingStatusRpcClient }),
-    []
+  await assert.rejects(
+    () => getBankTypeFacets({ client: nullProtoMissingStatusRpcClient }),
+    RateDataUnavailableError
   );
 
   const nullProtoMissingMessageRpcClient = createBankStubClient({
@@ -1390,11 +1392,25 @@ async function main() {
         ]
       );
 
-      // Empty RPC response `{}` ignores polluted Object.prototype.data/error
+      // Empty RPC response `{}` fails closed instead of inheriting polluted Object.prototype.data/error (#5029)
       const emptyRespStub = createBankStubClient({
         rpc: async () => ({}) as { data: unknown; error: null },
       });
-      assert.deepEqual(await getBankTypeFacets({ client: emptyRespStub }), []);
+      await assert.rejects(
+        () => getBankTypeFacets({ client: emptyRespStub }),
+        (err: unknown) =>
+          err instanceof RateDataUnavailableError &&
+          !err.message.includes('polluted error')
+      );
+      // Genuine empty envelope with own data/error ignores polluted Object.prototype.status/error/data
+      assert.deepEqual(
+        await getBankTypeFacets({
+          client: createBankStubClient({
+            rpc: async () => ({ data: [], error: null }),
+          }),
+        }),
+        []
+      );
       assert.deepEqual(
         await getBankItemIdsByType('state_owned', {
           client: createBankStubClient({
