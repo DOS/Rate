@@ -2344,7 +2344,19 @@ function matchTiktokSkuByVariant(
   return best.length === 1 ? (best[0]?.sku ?? null) : null;
 }
 
-/** Whether a JSON-LD offer label (sku or name) names an SSR SKU other than `sku`. */
+function tiktokSkuIdOf(sku: Record<string, unknown>): string | null {
+  return extractSkuId(
+    'tiktok',
+    '',
+    safeGetOwn(sku, 'sku_id') ?? safeGetOwn(sku, 'id')
+  );
+}
+
+/**
+ * Whether a JSON-LD offer label (sku or name) names an SSR SKU other than
+ * `sku`: by id, by best label match, or by a word such as "256GB" that another
+ * SKU's label has and this one's lacks.
+ */
 function labelNamesAnotherTiktokSku(
   rawLabel: unknown,
   sku: Record<string, unknown>,
@@ -2352,13 +2364,42 @@ function labelNamesAnotherTiktokSku(
 ): boolean {
   const label = typeof rawLabel === 'number' ? String(rawLabel) : rawLabel;
   if (typeof label !== 'string' || !label.trim()) return false;
+  const others = skuRecords.filter((rec) => rec !== sku);
+  const labelId = extractSkuId('tiktok', '', label);
+  if (labelId !== null && others.some((o) => tiktokSkuIdOf(o) === labelId)) {
+    return true;
+  }
   const best = matchTiktokSkuByVariant(skuRecords, label);
-  if (best !== null) return best !== sku;
-  // Several SKUs fit equally well: a conflict only when `sku` is not one of them.
-  return (
-    matchTiktokSkuByVariant([sku], label) === null &&
-    skuRecords.some((rec) => matchTiktokSkuByVariant([rec], label) !== null)
+  if (best !== null && best !== sku) return true;
+  const labelTokens = new Set(tokenizeVariantText(label));
+  const ownTokens = new Set(
+    tokenizeVariantText(extractTiktokVariantFromSku(sku) ?? '')
   );
+  return others.some((o) =>
+    tokenizeVariantText(extractTiktokVariantFromSku(o) ?? '').some(
+      (tok) => labelTokens.has(tok) && !ownTokens.has(tok)
+    )
+  );
+}
+
+/** Whether an offer, or a price specification in it, is in another currency. */
+function hasForeignJsonLdCurrency(offer: Record<string, unknown>): boolean {
+  const isForeign = (rec: unknown): boolean => {
+    if (!isPlainRecord(rec)) return false;
+    const raw = safeGetOwn(rec, 'priceCurrency');
+    const code = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+    return code !== '' && !TIKTOK_ALLOWED_VND_CURRENCIES.has(code);
+  };
+  const rawSpec = safeGetOwn(offer, 'priceSpecification');
+  let foreign = isForeign(offer);
+  forEachOwnArrayItem(
+    safeIsArray(rawSpec) ? rawSpec : [rawSpec],
+    MAX_JSON_LD_PRICE_SPECS,
+    (spec) => {
+      if (isForeign(spec)) foreign = true;
+    }
+  );
+  return foreign;
 }
 
 function isJsonLdAggregateOffer(offer: Record<string, unknown>): boolean {
@@ -2390,11 +2431,7 @@ function jsonLdPriceForTiktokSku(
 ): { price: number | null; originalPrice: number | null } {
   const none = buildJsonLdPriceResult(null, null);
   const variantOffers = offers.filter((o) => !isJsonLdAggregateOffer(o));
-  const skuId = extractSkuId(
-    'tiktok',
-    '',
-    safeGetOwn(match.sku, 'sku_id') ?? safeGetOwn(match.sku, 'id')
-  );
+  const skuId = tiktokSkuIdOf(match.sku);
   const sameId =
     skuId === null
       ? []
@@ -2405,16 +2442,7 @@ function jsonLdPriceForTiktokSku(
     sameId.length === 1
       ? (sameId[0] ?? null)
       : pickVariantOffer(variantOffers, selectedVariant);
-  if (offer === null) return none;
-
-  const currency = safeGetOwn(offer, 'priceCurrency');
-  if (
-    typeof currency === 'string' &&
-    currency.trim() &&
-    !TIKTOK_ALLOWED_VND_CURRENCIES.has(currency.trim().toUpperCase())
-  ) {
-    return none;
-  }
+  if (offer === null || hasForeignJsonLdCurrency(offer)) return none;
   if (sameId.length !== 1) {
     const offerSku =
       safeGetOwn(offer, 'sku') ?? (offers.length <= 1 ? productSku : null);

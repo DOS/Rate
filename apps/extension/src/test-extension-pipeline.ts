@@ -26305,7 +26305,9 @@ async function runTests() {
       productSku?: string;
       variant?: string;
       domPrice?: string;
+      sku256?: Record<string, unknown>;
       sku512?: Record<string, unknown>;
+      skuId?: string;
     }) => {
       const signal = extractProductSignalFromDom(
         makeMockTiktokDoc({
@@ -26330,6 +26332,7 @@ async function runTests() {
                         price: { real_price: '28.990.000₫' },
                         stock: 15,
                         sale_props: [{ prop_value: '256GB' }],
+                        ...opts.sku256,
                       },
                       {
                         sku_id: 'sku-512',
@@ -26356,7 +26359,7 @@ async function runTests() {
       );
       assert.ok(signal);
       // Stock and SKU always stay those of the matched SSR record.
-      assert.equal(signal.skuId, 'sku-512');
+      assert.equal(signal.skuId, opts.skuId ?? 'sku-512');
       assert.equal(signal.stockState, 'low_stock');
       assert.equal(signal.stockQty, 3);
       return signal;
@@ -26369,6 +26372,21 @@ async function runTests() {
     };
     const offer256 = { '@type': 'Offer', sku: 'sku-256', price: 28_990_000 };
     const unlabelled = { '@type': 'Offer', price: 34_990_000 };
+
+    const named = (name: string) => ({ ...unlabelled, name });
+    const props = (...values: string[]) => ({
+      sale_props: values.map((prop_value) => ({ prop_value })),
+    });
+    const blackSkus = {
+      variant: 'Đen - 512GB',
+      sku256: props('Đen', '256GB'),
+      sku512: props('Đen', '512GB'),
+    };
+    const numericSkus = {
+      sku256: { sku_id: 1001 },
+      sku512: { sku_id: 1002 },
+      skuId: '1002',
+    };
 
     const keptOffer = unpricedSkuSignal({ offers: offer512 });
     assert.equal(keptOffer.price, 34_990_000);
@@ -26386,7 +26404,42 @@ async function runTests() {
       'the live DOM price of the selected variant goes first'
     );
 
+    for (const input of [
+      { offers: [named('256GB'), named('512GB')] },
+      { offers: named('iPhone 16 Pro Max 512GB'), ...blackSkus },
+      { offers: { ...unlabelled, sku: 1002 }, ...numericSkus },
+    ]) {
+      assert.equal(unpricedSkuSignal(input).price, 34_990_000);
+    }
+
     for (const [why, input] of [
+      [
+        'a multi-attribute SKU named by one attribute',
+        { offers: named('iPhone 16 Pro Max 256GB'), ...blackSkus },
+      ],
+      [
+        'a SKU whose label has extra words',
+        {
+          offers: named('iPhone 16 Pro Max 256GB'),
+          variant: 'Bản 512GB',
+          sku256: props('Bản 256GB'),
+          sku512: props('Bản 512GB'),
+        },
+      ],
+      [
+        'a numeric sku of another variant',
+        { offers: { ...unlabelled, sku: '1001' }, ...numericSkus },
+      ],
+      [
+        'a foreign-currency price specification',
+        {
+          offers: {
+            '@type': 'Offer',
+            sku: 'sku-512',
+            priceSpecification: { price: 12_999, priceCurrency: 'USD' },
+          },
+        },
+      ],
       ['offer sku of another variant', { offers: offer256 }],
       [
         'offer name of another variant',
