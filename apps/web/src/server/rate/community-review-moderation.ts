@@ -1,4 +1,5 @@
 import 'server-only';
+import { isPlainRecord } from '@/lib/client-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   evaluateReviewTrustAssessment,
@@ -372,6 +373,7 @@ export type CommunityModerationPostgrestEnvelopeValidation<TData> =
       readonly error: unknown;
       readonly status: number | null;
       readonly malformed: boolean;
+      readonly errorLessNon2xx?: boolean;
     };
 
 function safeCheckEnvelopeArray(
@@ -384,6 +386,58 @@ function safeCheckEnvelopeArray(
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function validatePlainRecordArray(
+  raw: unknown
+):
+  | { readonly ok: true; readonly rows: Record<string, unknown>[] }
+  | { readonly ok: false } {
+  const arrCheck = safeCheckEnvelopeArray(raw);
+  if (!arrCheck.ok || !arrCheck.isArray) {
+    return { ok: false };
+  }
+  const arr = raw as readonly unknown[];
+  let length: number;
+  try {
+    const rawLen = arr.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false };
+    }
+    length = rawLen;
+  } catch {
+    return { ok: false };
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const key = String(i);
+    let present: boolean;
+    let entry: unknown;
+    try {
+      present = Object.hasOwn(arr, key);
+      entry = present ? arr[i] : undefined;
+    } catch {
+      return { ok: false };
+    }
+    if (!present || !isSafePlainRecord(entry)) {
+      return { ok: false };
+    }
+    rows.push(entry);
+  }
+  return { ok: true, rows };
+}
+
 function safeReadOwnEnvelopeProp(
   obj: object,
   key: string
@@ -391,7 +445,7 @@ function safeReadOwnEnvelopeProp(
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
   try {
-    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
       present,
@@ -446,12 +500,32 @@ function isTransientPostgrestErrorCode(error: unknown): boolean {
   }
 }
 
+function isSchemaOrMissingRpcEnvelopeError(error: unknown): boolean {
+  try {
+    if (
+      isSchemaUnavailableError(error) ||
+      isMissingRpcError(error as { code?: string })
+    ) {
+      return true;
+    }
+    if (!error || typeof error !== 'object') return false;
+    const rawCode = (error as Record<string, unknown>).code;
+    const code =
+      typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+    return code === '42883';
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Self-contained PostgREST envelope validator for community review moderation
- * queries and RPCs. Rejects non-object envelopes, throwing getters / revoked
- * proxies, invalid HTTP statuses, transport-failure `status: 0`, HTTP `204`
- * empty-body responses, HTTP `429`, HTTP `5xx` (even when `error` is null),
- * error-less `4xx`, non-null `error`, and unexpected `data` shapes.
+ * queries and RPCs. Rejects non-plain envelopes and rows, throwing getters /
+ * revoked proxies, sparse arrays, invalid HTTP statuses, transport-failure
+ * `status: 0`, HTTP `1xx` (`< 200`), HTTP `204` empty-body responses, HTTP
+ * `205` Reset Content, HTTP `3xx` (`300-399`), HTTP `429`, HTTP `5xx` (even
+ * when `error` is null), error-less `4xx`, non-null `error`, and unexpected
+ * `data` shapes.
  */
 export function validateCommunityModerationPostgrestEnvelope(
   raw: unknown,
@@ -476,21 +550,13 @@ export function validateCommunityModerationPostgrestEnvelope(
 ): CommunityModerationPostgrestEnvelopeValidation<
   unknown[] | Record<string, unknown> | null
 > {
-  if (!raw || typeof raw !== 'object') {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
       status: null,
       malformed: true,
-    };
-  }
-  const rawArrayCheck = safeCheckEnvelopeArray(raw);
-  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
-    return {
-      ok: false,
-      error: new Error('Malformed PostgREST response envelope.'),
-      status: null,
-      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -503,6 +569,7 @@ export function validateCommunityModerationPostgrestEnvelope(
       error: new Error('Unreadable PostgREST response envelope.'),
       status: null,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -512,6 +579,7 @@ export function validateCommunityModerationPostgrestEnvelope(
       error: new Error('Empty PostgREST response envelope.'),
       status: null,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -524,44 +592,56 @@ export function validateCommunityModerationPostgrestEnvelope(
       error: new Error('Invalid PostgREST HTTP status.'),
       status: null,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
   const status = parsedStatus.status;
   const rawError = errorProp.present ? errorProp.value : null;
+  const hasError = rawError !== null && rawError !== undefined;
 
   // Reject HTTP 5xx before inspecting error codes so an upstream 5xx outage
   // cannot be misclassified as missing schema or empty queue.
   if (status !== null && status >= 500) {
     return {
       ok: false,
-      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      error:
+        hasError && !isSchemaOrMissingRpcEnvelopeError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
   // Reject transport-failure `status: 0` (even when `error` is null) while
   // preserving non-schema network error payloads.
   if (status === 0) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isSchemaUnavailableError(rawError) &&
-      !isMissingRpcError(rawError as { code?: string })
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status: 0,
-        malformed: false,
-      };
-    }
     return {
       ok: false,
-      error: new Error('PostgREST transport failure (HTTP 0).'),
+      error:
+        hasError && !isSchemaOrMissingRpcEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST transport failure (HTTP 0).'),
       status: 0,
       malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  // Reject HTTP 1xx informational statuses (100-199) so they never pass as
+  // healthy 2xx or masquerade as missing-schema / missing-RPC errors.
+  if (status !== null && status < 200) {
+    return {
+      ok: false,
+      error:
+        hasError && !isSchemaOrMissingRpcEnvelopeError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
@@ -571,52 +651,80 @@ export function validateCommunityModerationPostgrestEnvelope(
   if (status === 204) {
     return {
       ok: false,
-      error: new Error('PostgREST upstream returned HTTP 204.'),
+      error:
+        hasError && !isSchemaOrMissingRpcEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 204.'),
       status: 204,
       malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  // Reject HTTP 205 (Reset Content) so empty-body proxy responses fail closed
+  // instead of masquerading as healthy moderation state.
+  if (status === 205) {
+    return {
+      ok: false,
+      error:
+        hasError && !isSchemaOrMissingRpcEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 205.'),
+      status: 205,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  // Reject HTTP 3xx redirect/not-modified statuses (300-399) so proxy
+  // redirects or cached 304 responses never pass as healthy data or trigger
+  // schema_unavailable fallbacks.
+  if (status !== null && status >= 300 && status < 400) {
+    return {
+      ok: false,
+      error:
+        hasError && !isSchemaOrMissingRpcEnvelopeError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
   // Reject HTTP 429 rate-limit outages before schema-unavailable checks.
   if (status === 429) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isSchemaUnavailableError(rawError) &&
-      !isMissingRpcError(rawError as { code?: string })
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status: 429,
-        malformed: false,
-      };
-    }
     return {
       ok: false,
-      error: new Error('PostgREST upstream returned HTTP 429.'),
+      error:
+        hasError && !isSchemaOrMissingRpcEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 429.'),
       status: 429,
       malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
-  if (rawError !== null && rawError !== undefined) {
+  if (hasError) {
     return {
       ok: false,
       error: rawError,
       status,
       malformed: false,
+      errorLessNon2xx: false,
     };
   }
 
   // Reject error-less 4xx responses (e.g. gateway 403/404) so they never
-  // masquerade as healthy empty queues.
+  // masquerade as healthy empty queues or schema-unavailable responses.
   if (status !== null && status >= 400) {
     return {
       ok: false,
       error: new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       malformed: false,
+      errorLessNon2xx: true,
     };
   }
 
@@ -626,37 +734,29 @@ export function validateCommunityModerationPostgrestEnvelope(
       error: new Error('Missing data field in PostgREST response envelope.'),
       status,
       malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
   if (options.expectArray === true) {
-    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+    const validatedRows = validatePlainRecordArray(dataProp.value);
+    if (!validatedRows.ok) {
       return {
         ok: false,
         error: new Error('Expected array data in PostgREST response envelope.'),
         status,
         malformed: true,
+        errorLessNon2xx: false,
       };
     }
     return {
       ok: true,
-      data: dataProp.value as unknown[],
+      data: validatedRows.rows,
       status,
     };
   }
 
   if (options.expectArray === 'rpc_row') {
-    if (!dataProp.value || typeof dataProp.value !== 'object') {
-      return {
-        ok: false,
-        error: new Error(
-          'Expected row array or object data in PostgREST RPC response envelope.'
-        ),
-        status,
-        malformed: true,
-      };
-    }
     const rpcArrayCheck = safeCheckEnvelopeArray(dataProp.value);
     if (!rpcArrayCheck.ok) {
       return {
@@ -666,13 +766,42 @@ export function validateCommunityModerationPostgrestEnvelope(
         ),
         status,
         malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    if (rpcArrayCheck.isArray) {
+      const validatedRows = validatePlainRecordArray(dataProp.value);
+      if (!validatedRows.ok) {
+        return {
+          ok: false,
+          error: new Error(
+            'Expected row array or object data in PostgREST RPC response envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+      return {
+        ok: true,
+        data: validatedRows.rows,
+        status,
+      };
+    }
+    if (!isSafePlainRecord(dataProp.value)) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected row array or object data in PostgREST RPC response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
       };
     }
     return {
       ok: true,
-      data: rpcArrayCheck.isArray
-        ? (dataProp.value as unknown[])
-        : (dataProp.value as Record<string, unknown>),
+      data: dataProp.value,
       status,
     };
   }
@@ -685,7 +814,7 @@ export function validateCommunityModerationPostgrestEnvelope(
     };
   }
 
-  if (typeof dataProp.value !== 'object') {
+  if (!isSafePlainRecord(dataProp.value)) {
     return {
       ok: false,
       error: new Error(
@@ -693,25 +822,37 @@ export function validateCommunityModerationPostgrestEnvelope(
       ),
       status,
       malformed: true,
-    };
-  }
-  const singleArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-  if (!singleArrayCheck.ok || singleArrayCheck.isArray) {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
   return {
     ok: true,
-    data: dataProp.value as Record<string, unknown>,
+    data: dataProp.value,
     status,
   };
+}
+
+function isModerationEnvelopeOutageFailure(
+  envelope: Extract<
+    CommunityModerationPostgrestEnvelopeValidation<unknown>,
+    { readonly ok: false }
+  >
+): boolean {
+  return (
+    envelope.malformed ||
+    Boolean(envelope.errorLessNon2xx) ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 205 ||
+    envelope.status === 429 ||
+    (envelope.status !== null &&
+      (!Number.isFinite(envelope.status) ||
+        envelope.status < 200 ||
+        (envelope.status >= 300 && envelope.status < 400) ||
+        envelope.status >= 500)) ||
+    isTransientPostgrestErrorCode(envelope.error)
+  );
 }
 
 export function isSchemaUnavailableModerationEnvelopeFailure(
@@ -721,23 +862,20 @@ export function isSchemaUnavailableModerationEnvelopeFailure(
   >,
   options?: { readonly includeMissingRpc?: boolean }
 ): boolean {
-  if (
-    envelope.malformed ||
-    envelope.status === 0 ||
-    envelope.status === 204 ||
-    envelope.status === 429 ||
-    (envelope.status !== null && envelope.status >= 500) ||
-    isTransientPostgrestErrorCode(envelope.error)
-  ) {
+  if (isModerationEnvelopeOutageFailure(envelope)) {
     return false;
   }
-  if (
-    options?.includeMissingRpc &&
-    isMissingRpcError(envelope.error as { code?: string })
-  ) {
-    return true;
+  try {
+    if (
+      options?.includeMissingRpc &&
+      isMissingRpcError(envelope.error as { code?: string })
+    ) {
+      return true;
+    }
+    return isSchemaUnavailableError(envelope.error);
+  } catch {
+    return false;
   }
-  return isSchemaUnavailableError(envelope.error);
 }
 
 export function communityModerationPostgrestFailureStatus(
@@ -746,14 +884,7 @@ export function communityModerationPostgrestFailureStatus(
     { readonly ok: false }
   >
 ): 500 | 503 {
-  if (
-    envelope.malformed ||
-    envelope.status === 0 ||
-    envelope.status === 204 ||
-    envelope.status === 429 ||
-    (envelope.status !== null && envelope.status >= 500) ||
-    isTransientPostgrestErrorCode(envelope.error)
-  ) {
+  if (isModerationEnvelopeOutageFailure(envelope)) {
     return 503;
   }
   return 500;
@@ -762,31 +893,81 @@ export function communityModerationPostgrestFailureStatus(
 export function extractCommitVerdictRow(
   data: unknown
 ): CommitCommunityVerdictRow | null {
-  const raw = Array.isArray(data) ? data[0] : data;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  if (typeof rec.applied !== 'boolean' || typeof rec.review_id !== 'string') {
+  const arrCheck = safeCheckEnvelopeArray(data);
+  if (!arrCheck.ok) return null;
+
+  let raw: unknown;
+  if (arrCheck.isArray) {
+    const validatedRows = validatePlainRecordArray(data);
+    if (!validatedRows.ok || validatedRows.rows.length === 0) {
+      return null;
+    }
+    raw = validatedRows.rows[0];
+  } else {
+    raw = data;
+  }
+
+  if (!isSafePlainRecord(raw)) return null;
+
+  const appliedProp = safeReadOwnEnvelopeProp(raw, 'applied');
+  const reviewIdProp = safeReadOwnEnvelopeProp(raw, 'review_id');
+  const masterProductIdProp = safeReadOwnEnvelopeProp(raw, 'master_product_id');
+  const itemIdProp = safeReadOwnEnvelopeProp(raw, 'item_id');
+  const verdictProp = safeReadOwnEnvelopeProp(raw, 'verdict');
+  const flagCategoryProp = safeReadOwnEnvelopeProp(raw, 'flag_category');
+  const includeInRatingProp = safeReadOwnEnvelopeProp(raw, 'include_in_rating');
+  const reasonProp = safeReadOwnEnvelopeProp(raw, 'reason');
+  const weightProp = safeReadOwnEnvelopeProp(raw, 'helpfulness_weight');
+
+  if (
+    !appliedProp.ok ||
+    !reviewIdProp.ok ||
+    !masterProductIdProp.ok ||
+    !itemIdProp.ok ||
+    !verdictProp.ok ||
+    !flagCategoryProp.ok ||
+    !includeInRatingProp.ok ||
+    !reasonProp.ok ||
+    !weightProp.ok
+  ) {
     return null;
   }
-  const rawWeight = rec.helpfulness_weight;
+
+  if (
+    typeof appliedProp.value !== 'boolean' ||
+    typeof reviewIdProp.value !== 'string'
+  ) {
+    return null;
+  }
+
+  const rawWeight = weightProp.value;
   const weight =
     typeof rawWeight === 'number' && Number.isFinite(rawWeight)
       ? rawWeight
-      : typeof rawWeight === 'string' && Number.isFinite(Number(rawWeight))
+      : typeof rawWeight === 'string' &&
+          rawWeight.trim() !== '' &&
+          Number.isFinite(Number(rawWeight))
         ? Number(rawWeight)
         : null;
+
   return {
-    applied: rec.applied,
-    review_id: rec.review_id,
+    applied: appliedProp.value,
+    review_id: reviewIdProp.value,
     master_product_id:
-      typeof rec.master_product_id === 'string' ? rec.master_product_id : null,
-    item_id: typeof rec.item_id === 'string' ? rec.item_id : null,
-    verdict: typeof rec.verdict === 'string' ? rec.verdict : null,
+      typeof masterProductIdProp.value === 'string'
+        ? masterProductIdProp.value
+        : null,
+    item_id: typeof itemIdProp.value === 'string' ? itemIdProp.value : null,
+    verdict: typeof verdictProp.value === 'string' ? verdictProp.value : null,
     flag_category:
-      typeof rec.flag_category === 'string' ? rec.flag_category : null,
+      typeof flagCategoryProp.value === 'string'
+        ? flagCategoryProp.value
+        : null,
     include_in_rating:
-      typeof rec.include_in_rating === 'boolean' ? rec.include_in_rating : null,
-    reason: typeof rec.reason === 'string' ? rec.reason : null,
+      typeof includeInRatingProp.value === 'boolean'
+        ? includeInRatingProp.value
+        : null,
+    reason: typeof reasonProp.value === 'string' ? reasonProp.value : null,
     helpfulness_weight: weight,
   };
 }
@@ -961,11 +1142,9 @@ const DEFAULT_REJECTION_LOOKUP_RETRY_DELAY_MS = 50;
 
 function isMissingRejectionSchemaError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const rec = error as Record<string, unknown>;
-  const code = typeof rec.code === 'string' ? rec.code.toUpperCase() : '';
-  // PostgREST PGRST002 ("Could not query the database for the schema cache.
-  // Retrying.") is a transient 503 connectivity failure, not a missing schema.
-  if (code === 'PGRST002') {
+  // PostgREST PGRST002/PGRST003 are transient 503 connectivity/schema-cache
+  // failures, not a missing schema.
+  if (isTransientPostgrestErrorCode(error)) {
     return false;
   }
   return isSchemaUnavailableError(error);
