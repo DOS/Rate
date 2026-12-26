@@ -22,7 +22,15 @@
 
 import { cache } from 'react';
 import { createLogger, serializeError } from './logger';
-import { isPlainRecord, safeIsArray } from './client-guards';
+import {
+  ARRAY_INDEX_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  appendItem,
+  isPlainRecord,
+  safeIsArray,
+  safeIsError,
+} from './client-guards';
 import { isRateDataUnavailableError } from './isr-guards';
 import {
   RATE_CACHE_TAGS,
@@ -616,20 +624,98 @@ function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value.trim());
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isReadableErrorObject(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value) && !safeIsError(value)) {
+    return false;
+  }
+  try {
+    if (
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set
+    ) {
+      return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function tryReadOwnProp(
   obj: unknown,
   key: string
-): { ok: true; value: unknown } | { ok: false } {
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
   if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
     return { ok: false };
   }
   try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
     return {
       ok: true,
-      value: Object.hasOwn(obj, key)
-        ? (obj as Record<string, unknown>)[key]
-        : undefined,
+      present: true,
+      value: (obj as Record<string, unknown>)[key],
     };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function tryReadErrorOwnOrProtoProp(
+  error: Record<string, unknown>,
+  key: 'name' | 'message'
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  const ownProp = tryReadOwnProp(error, key);
+  if (!ownProp.ok) {
+    return { ok: false };
+  }
+  if (ownProp.present) {
+    return { ok: true, value: ownProp.value };
+  }
+  if (!safeIsError(error)) {
+    return { ok: true, value: undefined };
+  }
+  try {
+    let proto: object | null = Object.getPrototypeOf(error);
+    while (proto && proto !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(proto, key)) {
+        const desc = Object.getOwnPropertyDescriptor(proto, key);
+        if (!desc) return { ok: true, value: undefined };
+        if ('value' in desc) {
+          return { ok: true, value: desc.value };
+        }
+        if (typeof desc.get === 'function') {
+          return { ok: true, value: desc.get.call(error) };
+        }
+        return { ok: true, value: undefined };
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+    return { ok: true, value: undefined };
   } catch {
     return { ok: false };
   }
@@ -644,18 +730,27 @@ function parseHttpStatus(raw: unknown): ParsedHttpStatus {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
     }
     return { ok: false };
   }
@@ -663,39 +758,184 @@ function parseHttpStatus(raw: unknown): ParsedHttpStatus {
 }
 
 function isErrorlessFailureStatus(status: number | undefined): boolean {
-  return status !== undefined && (status >= 400 || status === 204);
+  return (
+    status !== undefined &&
+    (status < 200 || status === 204 || status === 205 || status >= 300)
+  );
 }
+
+function isProtocolOrEmptyStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400))
+  );
+}
+
+function isDisallowedSchemaMissingStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    (isProtocolOrEmptyStatus(status) ||
+      status === 401 ||
+      status === 403 ||
+      status === 408 ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
+function isOriginSchemaMissingAllowedStatus(
+  status: number | undefined
+): boolean {
+  return status === undefined || status === 404 || status === 400;
+}
+
+type EffectiveErrorStatus =
+  | {
+      readonly ok: true;
+      readonly status: number | undefined;
+      readonly errorStatus: number | undefined;
+      readonly responseStatus: number | undefined;
+      readonly hasDisallowedStatus: boolean;
+    }
+  | { readonly ok: false };
 
 function resolveEffectiveErrorStatus(
   error: unknown,
   responseStatus?: unknown
-): { ok: true; status: number | undefined } | { ok: false } {
+): EffectiveErrorStatus {
+  if (!isReadableErrorObject(error)) {
+    return { ok: false };
+  }
   const statusProp = tryReadOwnProp(error, 'status');
   if (!statusProp.ok) return { ok: false };
-  const errParsed = parseHttpStatus(statusProp.value);
+  const errParsed = parseHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
   const resParsed = parseHttpStatus(responseStatus);
   if (!errParsed.ok || !resParsed.ok) return { ok: false };
-  if (errParsed.status !== undefined && errParsed.status >= 500) {
-    return { ok: true, status: errParsed.status };
+
+  const errStatus = errParsed.status;
+  const resStatus = resParsed.status;
+  const errDisallowed = isDisallowedSchemaMissingStatus(errStatus);
+  const resDisallowed = isDisallowedSchemaMissingStatus(resStatus);
+  const hasDisallowedStatus = errDisallowed || resDisallowed;
+
+  let effectiveStatus: number | undefined;
+  if (errStatus !== undefined && errStatus >= 500) {
+    effectiveStatus = errStatus;
+  } else if (resStatus !== undefined && resStatus >= 500) {
+    effectiveStatus = resStatus;
+  } else if (errDisallowed) {
+    effectiveStatus = errStatus;
+  } else if (resDisallowed) {
+    effectiveStatus = resStatus;
+  } else {
+    effectiveStatus = errStatus ?? resStatus;
   }
-  if (resParsed.status !== undefined && resParsed.status >= 500) {
-    return { ok: true, status: resParsed.status };
+
+  return {
+    ok: true,
+    status: effectiveStatus,
+    errorStatus: errStatus,
+    responseStatus: resStatus,
+    hasDisallowedStatus,
+  };
+}
+
+type ValidatedPlainList =
+  | { readonly ok: true; readonly rows: readonly Record<string, unknown>[] }
+  | { readonly ok: false; readonly reason: string };
+
+function validatePlainListData(rawData: unknown): ValidatedPlainList {
+  if (!safeIsArray(rawData)) {
+    return { ok: false, reason: 'Unexpected non-array query payload' };
   }
-  return { ok: true, status: errParsed.status ?? resParsed.status };
+  let dataLen: number;
+  let ownNames: string[];
+  let keys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(rawData) !== Array.prototype ||
+      Object.prototype.hasOwnProperty.call(rawData, '__proto__')
+    ) {
+      return { ok: false, reason: 'Malformed non-plain array payload' };
+    }
+    const rawLen: unknown = rawData.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > 0xffffffff
+    ) {
+      return { ok: false, reason: 'Malformed array payload' };
+    }
+    dataLen = rawLen;
+    ownNames = Object.getOwnPropertyNames(rawData);
+    keys = Object.keys(rawData);
+  } catch {
+    return { ok: false, reason: 'Unreadable array payload' };
+  }
+  if (dataLen === 0) {
+    for (let i = 0; i < ownNames.length; i += 1) {
+      if (ARRAY_INDEX_RE.test(ownNames[i]!)) {
+        return { ok: false, reason: 'Malformed array payload' };
+      }
+    }
+    return { ok: true, rows: [] };
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= dataLen) {
+      return { ok: false, reason: 'Malformed array payload' };
+    }
+    appendItem(indices, index);
+  }
+  if (indices.length !== dataLen) {
+    return { ok: false, reason: 'Malformed sparse array payload' };
+  }
+  indices.sort((a, b) => a - b);
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < indices.length; i += 1) {
+    let item: unknown;
+    try {
+      item = rawData[indices[i]!];
+    } catch {
+      return { ok: false, reason: 'Unreadable list row payload' };
+    }
+    if (!isSafePlainRecord(item)) {
+      return { ok: false, reason: 'Malformed non-plain row payload' };
+    }
+    appendItem(rows, item);
+  }
+  return { ok: true, rows };
 }
 
 type ParsedQueryEnvelope =
   | { readonly ok: false; readonly reason: string }
   | {
       readonly ok: true;
-      readonly data: unknown;
+      readonly data: readonly Record<string, unknown>[];
+      readonly error: null;
+      readonly status: number | undefined;
+      readonly rawStatus: unknown;
+    }
+  | {
+      readonly ok: true;
+      readonly data: null;
       readonly error: unknown;
       readonly status: number | undefined;
       readonly rawStatus: unknown;
     };
 
 function parseQueryEnvelope(raw: unknown): ParsedQueryEnvelope {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     return { ok: false, reason: 'Malformed query response envelope' };
   }
   const statusProp = tryReadOwnProp(raw, 'status');
@@ -704,41 +944,63 @@ function parseQueryEnvelope(raw: unknown): ParsedQueryEnvelope {
   if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
     return { ok: false, reason: 'Unreadable query response envelope' };
   }
-  let hasData = false;
-  let hasError = false;
-  try {
-    hasData = Object.hasOwn(raw, 'data');
-    hasError = Object.hasOwn(raw, 'error');
-  } catch {
-    return { ok: false, reason: 'Unreadable query response envelope' };
-  }
-  if (!hasData && !hasError) {
+  if (!dataProp.present && !errorProp.present) {
     return { ok: false, reason: 'Empty query response envelope' };
   }
-  const parsedStatus = parseHttpStatus(statusProp.value);
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  const parsedStatus = parseHttpStatus(rawStatus);
   if (!parsedStatus.ok) {
     return {
       ok: false,
       reason:
-        statusProp.value === 0
+        Object.is(rawStatus, 0) || Object.is(rawStatus, -0)
           ? 'HTTP 0'
           : 'Invalid query response HTTP status',
     };
   }
-  const hasExplicitError =
-    errorProp.value !== null && errorProp.value !== undefined;
-  if (hasExplicitError && !errorProp.value) {
-    return { ok: false, reason: 'Malformed query error payload' };
+  const rawError = errorProp.present ? errorProp.value : null;
+  const hasExplicitError = rawError !== null && rawError !== undefined;
+  if (hasExplicitError) {
+    if (!rawError || !isReadableErrorObject(rawError)) {
+      return { ok: false, reason: 'Malformed query error payload' };
+    }
+    const effective = resolveEffectiveErrorStatus(rawError, rawStatus);
+    if (!effective.ok) {
+      return { ok: false, reason: 'Invalid query error HTTP status' };
+    }
+    if (
+      isProtocolOrEmptyStatus(effective.errorStatus) ||
+      isProtocolOrEmptyStatus(effective.responseStatus)
+    ) {
+      const badStatus = isProtocolOrEmptyStatus(effective.responseStatus)
+        ? effective.responseStatus
+        : effective.errorStatus;
+      return { ok: false, reason: `HTTP ${badStatus}` };
+    }
+    return {
+      ok: true,
+      data: null,
+      error: rawError,
+      status: parsedStatus.status,
+      rawStatus,
+    };
   }
-  if (!hasExplicitError && !hasData) {
+  if (!dataProp.present) {
     return { ok: false, reason: 'Malformed query response envelope' };
+  }
+  if (isErrorlessFailureStatus(parsedStatus.status)) {
+    return { ok: false, reason: `HTTP ${parsedStatus.status}` };
+  }
+  const validatedList = validatePlainListData(dataProp.value);
+  if (!validatedList.ok) {
+    return { ok: false, reason: validatedList.reason };
   }
   return {
     ok: true,
-    data: dataProp.value,
-    error: hasExplicitError ? errorProp.value : null,
+    data: validatedList.rows,
+    error: null,
     status: parsedStatus.status,
-    rawStatus: statusProp.value,
+    rawStatus,
   };
 }
 
@@ -746,30 +1008,35 @@ function parseQueryEnvelope(raw: unknown): ParsedQueryEnvelope {
  * Returns true ONLY when PostgREST / PostgreSQL signals a genuine missing
  * relation (`PGRST205`, `42P01`, or a missing-relation / missing-table message).
  *
- * `RateDataUnavailableError`, HTTP 5xx responses, and column-drift errors
- * (e.g. `42703 column ... does not exist` or `PGRST204` missing column in
- * schema cache) return `false` so runtime outages and post-migration schema
- * regressions fail visibly in logs instead of degrading silently.
+ * `RateDataUnavailableError`, HTTP 1xx/204/205/3xx/401/403/429/5xx responses,
+ * non-plain non-`Error` objects (`Date`, `Map`, custom classes), and
+ * column-drift errors (e.g. `42703 column ... does not exist` or `PGRST204`
+ * missing column in schema cache) return `false` so runtime outages, auth/rate
+ * failures, and post-migration schema regressions fail visibly in logs instead
+ * of degrading silently or falsely arming missing-relation negative caches.
  */
 export function isOriginSchemaMissingError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (!isReadableErrorObject(error)) return false;
   if (isRateDataUnavailableError(error)) return false;
-  const nameProp = tryReadOwnProp(error, 'name');
+  const nameProp = tryReadErrorOwnOrProtoProp(error, 'name');
   if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
     return false;
   }
   const effective = resolveEffectiveErrorStatus(error, responseStatus);
   if (
     !effective.ok ||
-    (effective.status !== undefined && effective.status >= 500)
+    effective.hasDisallowedStatus ||
+    !isOriginSchemaMissingAllowedStatus(effective.errorStatus) ||
+    !isOriginSchemaMissingAllowedStatus(effective.responseStatus)
   ) {
     return false;
   }
   const codeProp = tryReadOwnProp(error, 'code');
-  if (!codeProp.ok) return false;
+  const messageProp = tryReadErrorOwnOrProtoProp(error, 'message');
+  if (!codeProp.ok || !messageProp.ok) return false;
   const code =
     typeof codeProp.value === 'string'
       ? codeProp.value.trim().toUpperCase()
@@ -780,8 +1047,6 @@ export function isOriginSchemaMissingError(
   if (code.length > 0) {
     return false;
   }
-  const messageProp = tryReadOwnProp(error, 'message');
-  if (!messageProp.ok) return false;
   const message =
     typeof messageProp.value === 'string'
       ? messageProp.value.toLowerCase()
@@ -2131,11 +2396,7 @@ export async function lookupMasterProductByGtin(
         idParsed.error,
         idParsed.rawStatus
       );
-      if (
-        !effectiveIdStatus.ok ||
-        (effectiveIdStatus.status !== undefined &&
-          effectiveIdStatus.status >= 500)
-      ) {
+      if (!effectiveIdStatus.ok || effectiveIdStatus.hasDisallowedStatus) {
         throw new RateDataUnavailableError('product_identifiers', {
           message:
             effectiveIdStatus.ok && effectiveIdStatus.status !== undefined
@@ -2209,11 +2470,7 @@ export async function lookupMasterProductByGtin(
         mpParsed.error,
         mpParsed.rawStatus
       );
-      if (
-        !effectiveMpStatus.ok ||
-        (effectiveMpStatus.status !== undefined &&
-          effectiveMpStatus.status >= 500)
-      ) {
+      if (!effectiveMpStatus.ok || effectiveMpStatus.hasDisallowedStatus) {
         throw new RateDataUnavailableError('master_products', {
           message:
             effectiveMpStatus.ok && effectiveMpStatus.status !== undefined
