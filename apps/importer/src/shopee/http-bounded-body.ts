@@ -421,14 +421,14 @@ export async function readBoundedResponseText(
 
       if (exceededLimit) {
         const limitErr = new BoundedBodyLimitError(byteLimit);
-        await cancelReaderOnce(limitErr);
+        void cancelReaderOnce(limitErr);
         throw limitErr;
       }
       if (truncated) {
-        await cancelReaderOnce();
+        void cancelReaderOnce();
       }
     } catch (err) {
-      await cancelReaderOnce(err);
+      void cancelReaderOnce(err);
       if (signal?.aborted && !isAbortError(err)) {
         throw createAbortError(signal);
       }
