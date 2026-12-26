@@ -901,9 +901,11 @@ describe('Wave 140: my-ids and my-values fail-closed hardening (DOS/Rate#5271)',
         assert.equal(crossSiteRes.status, 403);
         assertPrivateNoStore(crossSiteRes, `${route.name} 403 CROSS_SITE`);
 
-        const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+        const prevPublicUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+        const prevSupabaseUrl = process.env.SUPABASE_URL;
         try {
           process.env.NEXT_PUBLIC_SUPABASE_URL = '';
+          process.env.SUPABASE_URL = '';
           const configMissingRes = await route.post(
             makePostRequest(route.path, { token: GOOD_TOKEN })
           );
@@ -913,7 +915,16 @@ describe('Wave 140: my-ids and my-values fail-closed hardening (DOS/Rate#5271)',
             `${route.name} 500 CONFIG_MISSING`
           );
         } finally {
-          process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+          if (prevPublicUrl === undefined) {
+            delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+          } else {
+            process.env.NEXT_PUBLIC_SUPABASE_URL = prevPublicUrl;
+          }
+          if (prevSupabaseUrl === undefined) {
+            delete process.env.SUPABASE_URL;
+          } else {
+            process.env.SUPABASE_URL = prevSupabaseUrl;
+          }
         }
       });
     }
