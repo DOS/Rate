@@ -8,9 +8,16 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatDate } from '@/lib/locale-format';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import { cn } from '@/lib/utils';
-import { isPlainRecord } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+} from '@/lib/client-guards';
 
 export type OnboardingEmailStatus =
   'sent' | 'pending' | 'sending' | 'failed' | 'unknown' | 'skipped';
@@ -55,6 +62,14 @@ export interface EmailPreferencesCardProps {
 const PREFERENCES_API_PATH = '/api/v1/rate/email/preferences';
 const MAX_ACTIVE_PRICE_ALERTS = 100_000;
 const MAX_ISO_TIMESTAMP_LEN = 64;
+export const MAX_EMAIL_PREFERENCES_RESPONSE_BYTES = 128 * 1024;
+const MAX_CONTENT_TYPE_HEADER_LENGTH = 256;
+const MAX_CONTENT_LENGTH_HEADER_LENGTH = 64;
+const JSON_MEDIA_TYPE_RE = /^application\/(?:[a-z0-9][a-z0-9.+-]*\+)?json$/;
+const STRICT_NON_NEGATIVE_INT_RE = /^\d+$/;
+const ABORTED_EMAIL_PREFERENCES_READ = Symbol('aborted_email_preferences_read');
+
+function noop(): void {}
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -370,10 +385,267 @@ function resolveOnboardingStatusKey(
   }
 }
 
-async function readJsonSafely(response: Response): Promise<unknown> {
+export function isValidEmailPreferences2xxStatus(status: unknown): boolean {
+  return (
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 200 &&
+    status <= 299 &&
+    status !== 204 &&
+    status !== 205
+  );
+}
+
+function readResponseHeaderSafe(
+  response: unknown,
+  headerName: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
   try {
-    return await response.json();
+    const headers = (response as { headers?: unknown }).headers;
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { ok: false };
+    }
+    const raw = (headers as { get: (name: string) => unknown }).get(headerName);
+    if (raw === null || raw === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof raw === 'string' ? { ok: true, value: raw } : { ok: false };
   } catch {
+    return { ok: false };
+  }
+}
+
+function hasExplicitNonJsonContentType(response: unknown): boolean {
+  const header = readResponseHeaderSafe(response, 'content-type');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_CONTENT_TYPE_HEADER_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function hasInvalidOrOversizedContentLength(
+  response: unknown,
+  maxBytes: number
+): boolean {
+  const header = readResponseHeaderSafe(response, 'content-length');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_CONTENT_LENGTH_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return false;
+  const parts = trimmed.split(',');
+  for (const part of parts) {
+    const token = part.trim();
+    if (!STRICT_NON_NEGATIVE_INT_RE.test(token)) return true;
+    const declared = Number(token);
+    if (!Number.isSafeInteger(declared) || declared > maxBytes) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (signal?.aborted) {
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_EMAIL_PREFERENCES_READ> | null =
+    signal
+      ? new Promise<typeof ABORTED_EMAIL_PREFERENCES_READ>((resolve) => {
+          if (signal.aborted) {
+            resolve(ABORTED_EMAIL_PREFERENCES_READ);
+            return;
+          }
+          onAbort = () => {
+            resolve(ABORTED_EMAIL_PREFERENCES_READ);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        })
+      : null;
+
+  try {
+    const workPromise = Promise.resolve(work());
+    if (abortPromise) {
+      workPromise.then(noop, noop);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_EMAIL_PREFERENCES_READ || signal?.aborted) {
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (signal?.aborted) {
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+export async function readJsonSafely(
+  response: Response,
+  signal?: AbortSignal,
+  maxBytes: number = MAX_EMAIL_PREFERENCES_RESPONSE_BYTES
+): Promise<unknown> {
+  if (!response || typeof response !== 'object') {
+    return null;
+  }
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+
+  let status: unknown;
+  try {
+    status = response.status;
+  } catch {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+  if (status === 204 || status === 205 || status === 304) {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+
+  if (
+    hasExplicitNonJsonContentType(response) ||
+    hasInvalidOrOversizedContentLength(response, maxBytes)
+  ) {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+
+  let hasStreamBody = false;
+  try {
+    const body = response.body;
+    hasStreamBody = body != null && typeof body.getReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+
+  if (hasStreamBody) {
+    const bounded = await readBoundedJsonResponse(response, maxBytes, signal);
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(response);
+      return null;
+    }
+    return bounded.value;
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = response.text;
+  } catch {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+
+  if (typeof textFn === 'function') {
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (textFn as (this: unknown) => Promise<unknown>).call(response),
+        signal
+      );
+      if (raced.aborted || typeof raced.value !== 'string') {
+        cancelUnreadResponseBody(response);
+        return null;
+      }
+      const rawText = raced.value;
+      if (
+        rawText.length > maxBytes ||
+        new TextEncoder().encode(rawText).byteLength > maxBytes
+      ) {
+        cancelUnreadResponseBody(response);
+        return null;
+      }
+      return JSON.parse(rawText) as unknown;
+    } catch {
+      cancelUnreadResponseBody(response);
+      return null;
+    }
+  }
+
+  let jsonFn: unknown;
+  try {
+    jsonFn = response.json;
+  } catch {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+
+  if (typeof jsonFn !== 'function') {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+
+  try {
+    const raced = await raceWithAbortSignal(
+      () => (jsonFn as (this: unknown) => Promise<unknown>).call(response),
+      signal
+    );
+    if (raced.aborted) {
+      cancelUnreadResponseBody(response);
+      return null;
+    }
+    const value = raced.value;
+    if (value !== undefined) {
+      const serialized = JSON.stringify(value);
+      if (
+        typeof serialized === 'string' &&
+        (serialized.length > maxBytes ||
+          new TextEncoder().encode(serialized).byteLength > maxBytes)
+      ) {
+        cancelUnreadResponseBody(response);
+        return null;
+      }
+    }
+    return value;
+  } catch {
+    cancelUnreadResponseBody(response);
     return null;
   }
 }
@@ -389,8 +661,9 @@ export interface EmailPreferencesPatchResult {
 
 /**
  * Executes `GET /api/v1/rate/email/preferences` with `cache: 'no-store'` and
- * strict `204`/envelope checks so stale caches or malformed `2xx` replies fail
- * closed into the error recovery view instead of masking preference state.
+ * strict `2xx`/envelope/body-bound checks so stale caches, `204`/`205` replies,
+ * or malformed/oversized `2xx` payloads fail closed into the error recovery
+ * view instead of masking preference state.
  */
 export async function executeEmailPreferencesGet(options?: {
   readonly signal?: AbortSignal;
@@ -401,14 +674,39 @@ export async function executeEmailPreferencesGet(options?: {
   const isAborted = () =>
     Boolean(options?.isAborted?.()) || Boolean(options?.signal?.aborted);
 
+  if (isAborted()) {
+    return null;
+  }
+
+  let receivedResponse: Response | undefined;
   try {
-    const response = await fetchFn(PREFERENCES_API_PATH, {
-      method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      redirect: 'error',
-      signal: options?.signal,
-    });
+    const fetchPromise = Promise.resolve().then(() =>
+      fetchFn(PREFERENCES_API_PATH, {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: options?.signal,
+      })
+    );
+    fetchPromise.then(noop, noop);
+
+    const racedFetch = await raceWithAbortSignal(
+      () => fetchPromise,
+      options?.signal
+    );
+    if (racedFetch.aborted) {
+      fetchPromise.then((lateResponse) => {
+        cancelUnreadResponseBody(lateResponse);
+      }, noop);
+      return null;
+    }
+
+    const response = racedFetch.value;
+    receivedResponse = response;
+    if (!response || typeof response !== 'object') {
+      return { view: { kind: 'error' } };
+    }
 
     if (isAborted()) {
       cancelUnreadResponseBody(response);
@@ -420,12 +718,15 @@ export async function executeEmailPreferencesGet(options?: {
       return { view: { kind: 'signed_out' } };
     }
 
-    if (!response.ok || response.status === 204) {
+    if (
+      response.ok !== true ||
+      !isValidEmailPreferences2xxStatus(response.status)
+    ) {
       cancelUnreadResponseBody(response);
       return { view: { kind: 'error' } };
     }
 
-    const payload = await readJsonSafely(response);
+    const payload = await readJsonSafely(response, options?.signal);
     if (isAborted()) return null;
 
     if (!isValidEmailPreferencesOkEnvelope(payload)) {
@@ -439,38 +740,72 @@ export async function executeEmailPreferencesGet(options?: {
 
     return { view: { kind: 'ready', data: parsed } };
   } catch {
+    if (receivedResponse) {
+      cancelUnreadResponseBody(receivedResponse);
+    }
     if (isAborted()) return null;
     return { view: { kind: 'error' } };
   }
 }
 
 /**
- * Executes `PATCH /api/v1/rate/email/preferences` and validates that `2xx`
- * responses are not HTTP `204` and carry a valid `{ ok: true }` envelope before
- * merging into local UI state.
+ * Executes `PATCH /api/v1/rate/email/preferences` with abort support, strict
+ * `2xx` (`204`/`205` rejected) and bounded JSON validation, and unread-body
+ * cancellation on non-503 error responses before merging into local UI state.
  */
 export async function executeEmailPreferencesPatch(
   currentData: EmailPreferencesData,
   nextOptIn: boolean,
   options?: {
+    readonly signal?: AbortSignal;
     readonly isMounted?: () => boolean;
+    readonly isAborted?: () => boolean;
     readonly fetchImpl?: typeof fetch;
   }
 ): Promise<EmailPreferencesPatchResult | null> {
   const fetchFn = options?.fetchImpl ?? fetch;
-  const isMounted = () => (options?.isMounted ? options.isMounted() : true);
+  const isAborted = () =>
+    Boolean(options?.isAborted?.()) ||
+    Boolean(options?.signal?.aborted) ||
+    (options?.isMounted ? !options.isMounted() : false);
 
+  if (isAborted()) {
+    return null;
+  }
+
+  let receivedResponse: Response | undefined;
   try {
-    const response = await fetchFn(PREFERENCES_API_PATH, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ marketingOptIn: nextOptIn }),
-      credentials: 'same-origin',
-      cache: 'no-store',
-      redirect: 'error',
-    });
+    const fetchPromise = Promise.resolve().then(() =>
+      fetchFn(PREFERENCES_API_PATH, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ marketingOptIn: nextOptIn }),
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: options?.signal,
+      })
+    );
+    fetchPromise.then(noop, noop);
 
-    if (!isMounted()) {
+    const racedFetch = await raceWithAbortSignal(
+      () => fetchPromise,
+      options?.signal
+    );
+    if (racedFetch.aborted) {
+      fetchPromise.then((lateResponse) => {
+        cancelUnreadResponseBody(lateResponse);
+      }, noop);
+      return null;
+    }
+
+    const response = racedFetch.value;
+    receivedResponse = response;
+    if (!response || typeof response !== 'object') {
+      return { feedback: { tone: 'error', key: 'saveGenericError' } };
+    }
+
+    if (isAborted()) {
       cancelUnreadResponseBody(response);
       return null;
     }
@@ -485,25 +820,34 @@ export async function executeEmailPreferencesPatch(
       return { feedback: { tone: 'warning', key: 'saveRateLimited' } };
     }
 
-    if (response.status === 204) {
+    if (response.status === 503) {
+      const payload = await readJsonSafely(response, options?.signal);
+      if (isAborted()) return null;
+
+      if (isSchemaNotReadyErrorPayload(payload)) {
+        return {
+          view: {
+            kind: 'ready',
+            data: { ...currentData, schemaReady: false },
+          },
+          feedback: { tone: 'warning', key: 'saveRolloutUnavailable' },
+        };
+      }
+      return { feedback: { tone: 'error', key: 'saveGenericError' } };
+    }
+
+    if (
+      response.ok !== true ||
+      !isValidEmailPreferences2xxStatus(response.status)
+    ) {
       cancelUnreadResponseBody(response);
       return { feedback: { tone: 'error', key: 'saveGenericError' } };
     }
 
-    const payload = await readJsonSafely(response);
-    if (!isMounted()) return null;
+    const payload = await readJsonSafely(response, options?.signal);
+    if (isAborted()) return null;
 
-    if (response.status === 503 && isSchemaNotReadyErrorPayload(payload)) {
-      return {
-        view: {
-          kind: 'ready',
-          data: { ...currentData, schemaReady: false },
-        },
-        feedback: { tone: 'warning', key: 'saveRolloutUnavailable' },
-      };
-    }
-
-    if (!response.ok || !isValidEmailPreferencesPatchEnvelope(payload)) {
+    if (!isValidEmailPreferencesPatchEnvelope(payload)) {
       return { feedback: { tone: 'error', key: 'saveGenericError' } };
     }
 
@@ -523,8 +867,166 @@ export async function executeEmailPreferencesPatch(
       },
     };
   } catch {
-    if (!isMounted()) return null;
+    if (receivedResponse) {
+      cancelUnreadResponseBody(receivedResponse);
+    }
+    if (isAborted()) return null;
     return { feedback: { tone: 'error', key: 'saveGenericError' } };
+  }
+}
+
+export interface EmailPreferencesLifecycleRefs {
+  readonly mountedRef: { current: boolean };
+  readonly loadAbortRef: { current: AbortController | null };
+  readonly patchAbortRef: { current: AbortController | null };
+  readonly savingRef: { current: boolean };
+  readonly requestGenerationRef: { current: number };
+}
+
+export function createEmailPreferencesLifecycleRefs(): EmailPreferencesLifecycleRefs {
+  return {
+    mountedRef: { current: true },
+    loadAbortRef: { current: null },
+    patchAbortRef: { current: null },
+    savingRef: { current: false },
+    requestGenerationRef: { current: 0 },
+  };
+}
+
+export function cleanupEmailPreferencesLifecycle(
+  refs: EmailPreferencesLifecycleRefs
+): void {
+  refs.mountedRef.current = false;
+  refs.requestGenerationRef.current += 1;
+  refs.loadAbortRef.current?.abort();
+  refs.loadAbortRef.current = null;
+  refs.patchAbortRef.current?.abort();
+  refs.patchAbortRef.current = null;
+  refs.savingRef.current = false;
+}
+
+export async function runEmailPreferencesLoad(params: {
+  readonly refs: EmailPreferencesLifecycleRefs;
+  readonly setView: (next: EmailPreferencesViewState) => void;
+  readonly setFeedback: (next: EmailPreferencesFeedback | null) => void;
+  readonly setSaving: (next: boolean) => void;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  const { refs, setView, setFeedback, setSaving, fetchImpl } = params;
+  if (!refs.mountedRef.current) {
+    return false;
+  }
+
+  const generation = ++refs.requestGenerationRef.current;
+  refs.loadAbortRef.current?.abort();
+  refs.patchAbortRef.current?.abort();
+  refs.patchAbortRef.current = null;
+  refs.savingRef.current = false;
+
+  const controller = new AbortController();
+  refs.loadAbortRef.current = controller;
+
+  try {
+    if (refs.mountedRef.current) {
+      setSaving(false);
+      setView({ kind: 'loading' });
+      setFeedback(null);
+    }
+
+    const result = await executeEmailPreferencesGet({
+      signal: controller.signal,
+      isAborted: () =>
+        !refs.mountedRef.current ||
+        controller.signal.aborted ||
+        refs.requestGenerationRef.current !== generation,
+      fetchImpl,
+    });
+    if (
+      !result ||
+      !refs.mountedRef.current ||
+      controller.signal.aborted ||
+      refs.requestGenerationRef.current !== generation
+    ) {
+      return false;
+    }
+    setView(result.view);
+    return true;
+  } finally {
+    if (refs.loadAbortRef.current === controller) {
+      refs.loadAbortRef.current = null;
+    }
+  }
+}
+
+export async function runEmailPreferencesUpdate(params: {
+  readonly refs: EmailPreferencesLifecycleRefs;
+  readonly view: EmailPreferencesViewState;
+  readonly nextOptIn: boolean;
+  readonly setView: (next: EmailPreferencesViewState) => void;
+  readonly setFeedback: (next: EmailPreferencesFeedback | null) => void;
+  readonly setSaving: (next: boolean) => void;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  const { refs, view, nextOptIn, setView, setFeedback, setSaving, fetchImpl } =
+    params;
+  if (
+    view.kind !== 'ready' ||
+    refs.savingRef.current ||
+    !refs.mountedRef.current
+  ) {
+    return false;
+  }
+
+  refs.savingRef.current = true;
+  const generation = ++refs.requestGenerationRef.current;
+  let controller: AbortController | null = null;
+
+  try {
+    refs.loadAbortRef.current?.abort();
+    refs.loadAbortRef.current = null;
+    refs.patchAbortRef.current?.abort();
+    controller = new AbortController();
+    refs.patchAbortRef.current = controller;
+    const activeController = controller;
+    const currentData = view.data;
+
+    setSaving(true);
+    setFeedback(null);
+
+    const result = await executeEmailPreferencesPatch(currentData, nextOptIn, {
+      signal: activeController.signal,
+      isMounted: () => refs.mountedRef.current,
+      isAborted: () =>
+        !refs.mountedRef.current ||
+        activeController.signal.aborted ||
+        refs.requestGenerationRef.current !== generation,
+      fetchImpl,
+    });
+    if (
+      !result ||
+      !refs.mountedRef.current ||
+      activeController.signal.aborted ||
+      refs.requestGenerationRef.current !== generation
+    ) {
+      return false;
+    }
+    if (result.view) {
+      setView(result.view);
+    }
+    if (result.feedback) {
+      setFeedback(result.feedback);
+    }
+    return true;
+  } finally {
+    if (controller !== null && refs.patchAbortRef.current === controller) {
+      refs.patchAbortRef.current = null;
+    }
+    if (refs.requestGenerationRef.current === generation) {
+      refs.savingRef.current = false;
+      if (refs.mountedRef.current) {
+        setSaving(false);
+      }
+    }
   }
 }
 
@@ -588,25 +1090,23 @@ export function EmailPreferencesCard({
   );
   const mountedRef = useRef(true);
   const loadAbortRef = useRef<AbortController | null>(null);
+  const patchAbortRef = useRef<AbortController | null>(null);
+  const savingRef = useRef(false);
+  const requestGenerationRef = useRef(0);
 
   const loadPreferences = useCallback(async () => {
-    loadAbortRef.current?.abort();
-    const controller = new AbortController();
-    loadAbortRef.current = controller;
-
-    if (mountedRef.current) {
-      setView({ kind: 'loading' });
-      setFeedback(null);
-    }
-
-    const result = await executeEmailPreferencesGet({
-      signal: controller.signal,
-      isAborted: () => !mountedRef.current || controller.signal.aborted,
+    await runEmailPreferencesLoad({
+      refs: {
+        mountedRef,
+        loadAbortRef,
+        patchAbortRef,
+        savingRef,
+        requestGenerationRef,
+      },
+      setView,
+      setFeedback,
+      setSaving,
     });
-    if (!result || !mountedRef.current || controller.signal.aborted) {
-      return;
-    }
-    setView(result.view);
   }, []);
 
   useEffect(() => {
@@ -615,40 +1115,32 @@ export function EmailPreferencesCard({
       void loadPreferences();
     }
     return () => {
-      mountedRef.current = false;
-      loadAbortRef.current?.abort();
+      cleanupEmailPreferencesLifecycle({
+        mountedRef,
+        loadAbortRef,
+        patchAbortRef,
+        savingRef,
+        requestGenerationRef,
+      });
     };
   }, [initialState, loadPreferences]);
 
   async function handleUpdateMarketing(nextOptIn: boolean) {
-    if (view.kind !== 'ready' || saving) return;
-    const currentData = view.data;
-
-    setSaving(true);
-    setFeedback(null);
-
-    try {
-      const result = await executeEmailPreferencesPatch(
-        currentData,
-        nextOptIn,
-        {
-          isMounted: () => mountedRef.current,
-        }
-      );
-      if (!result || !mountedRef.current) {
-        return;
-      }
-      if (result.view) {
-        setView(result.view);
-      }
-      if (result.feedback) {
-        setFeedback(result.feedback);
-      }
-    } finally {
-      if (mountedRef.current) {
-        setSaving(false);
-      }
-    }
+    if (view.kind !== 'ready' || savingRef.current) return;
+    await runEmailPreferencesUpdate({
+      refs: {
+        mountedRef,
+        loadAbortRef,
+        patchAbortRef,
+        savingRef,
+        requestGenerationRef,
+      },
+      view,
+      nextOptIn,
+      setView,
+      setFeedback,
+      setSaving,
+    });
   }
 
   return (
