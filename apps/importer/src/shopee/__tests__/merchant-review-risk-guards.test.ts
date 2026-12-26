@@ -869,13 +869,14 @@ test('loadAndScoreMerchant handles DB errors, non-plain merchant rows, and throw
     data: new Date(),
     error: null,
   }));
-  assert.equal(
-    await loadAndScoreMerchant(
-      nonPlainMerchantDb as unknown as RateSupabaseClient,
-      analyzer,
-      'seller-1'
-    ),
-    null
+  await assert.rejects(
+    () =>
+      loadAndScoreMerchant(
+        nonPlainMerchantDb as unknown as RateSupabaseClient,
+        analyzer,
+        'seller-1'
+      ),
+    /merchants: PostgREST returned a malformed response envelope/
   );
 
   const throwingResDb = {

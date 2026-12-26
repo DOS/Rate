@@ -845,7 +845,10 @@ async function fetchAllByIds<T>(
     const pageRows = await fetchByKey<T>(guardedClient, table, select, 'id', query =>
       query.in(column, chunk)
     );
-    for (const row of denseArrayElements(pageRows)) {
+    for (const row of denseArrayElements(pageRows, MAX_CATALOG_ARRAY_ITEMS, true)) {
+      if (rows.length >= MAX_CATALOG_ARRAY_ITEMS) {
+        throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+      }
       appendItem(rows, row as T);
     }
   }
@@ -855,7 +858,7 @@ async function fetchAllByIds<T>(
 export const uniqueIds = (values: ReadonlyArray<string | null | undefined>): string[] => {
   if (!safeIsArray(values)) return [];
   const seen = new Set<string>();
-  for (const v of denseArrayElements(values)) {
+  for (const v of denseArrayElements(values, MAX_CATALOG_ARRAY_ITEMS, true)) {
     const safe = normalizeSafeId(v);
     if (safe) seen.add(safe);
   }
@@ -882,10 +885,27 @@ export async function loadAndScoreMerchant(
   const merchantRes = await awaitQueryResult(callChainMethod(merchantFiltered, 'maybeSingle'));
   const { data: merchant, errorMessage: merchantErr } = readSupabaseResponse(merchantRes);
   if (merchantErr !== null) throw new Error(`merchants: ${merchantErr}`);
+  if (merchant === null) return null;
   if (merchant === undefined) {
     throw new Error('merchants: PostgREST returned a malformed response envelope');
   }
-  if (!isPlainRecord(merchant)) return null;
+  if (!isPlainRecord(merchant)) {
+    const valueDesc = safeIsArray(merchant) ? 'array' : typeof merchant;
+    throw new Error(
+      `merchants: PostgREST returned a malformed response envelope (non-plain merchant data: ${valueDesc})`
+    );
+  }
+  const rawMerchantId = readOwnPropStrict(merchant, 'id');
+  if (rawMerchantId === OWN_PROP_THREW) {
+    throw new Error(
+      'merchants: PostgREST returned a malformed response envelope (merchant.id getter threw)'
+    );
+  }
+  if (!normalizeSafeId(rawMerchantId)) {
+    throw new Error(
+      'merchants: PostgREST returned a malformed response envelope (missing valid merchant id)'
+    );
+  }
 
   const listings = await fetchAllByIds<ProductRow>(
     supabase,
@@ -894,7 +914,9 @@ export async function loadAndScoreMerchant(
     'merchant_id',
     [safeMerchantId]
   );
-  const safeListings = denseArrayElements(listings).filter(isPlainRecord);
+  const safeListings = denseArrayElements(listings, MAX_CATALOG_ARRAY_ITEMS, true).filter(
+    isPlainRecord
+  );
   const clusterIds = uniqueIds(
     safeListings.map(p => {
       const cid = ownProp(p, 'cluster_id');
@@ -914,7 +936,10 @@ export async function loadAndScoreMerchant(
   );
   const productById = new Map<string, ProductRow>();
   const peerMerchants = new Map<string, MerchantRow>();
-  const rows = [...safeListings, ...denseArrayElements(peers).filter(isPlainRecord)];
+  const rows = [
+    ...safeListings,
+    ...denseArrayElements(peers, MAX_CATALOG_ARRAY_ITEMS, true).filter(isPlainRecord),
+  ];
   for (const rawRow of rows) {
     const safeProductId = normalizeSafeId(ownProp(rawRow, 'id'));
     if (!safeProductId) continue;
@@ -970,7 +995,7 @@ export async function loadAndScoreMerchant(
     clusterIds
   );
   const masterMinByCluster = new Map<string, number>();
-  for (const m of denseArrayElements(masters)) {
+  for (const m of denseArrayElements(masters, MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(m)) continue;
     const masterId = normalizeSafeId(ownProp(m, 'id'));
     const price = toValidPrice(ownProp(m, 'min_price'));
