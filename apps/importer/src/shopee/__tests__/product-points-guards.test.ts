@@ -860,7 +860,10 @@ test('runProductPointsJob supports class-based SupabaseClient mocks and real cre
             const method = (init?.method ?? 'GET').toUpperCase();
             seenMethods.push({ method, path: tableName });
 
-            if (method === 'POST' || method === 'DELETE') {
+            if (method === 'POST') {
+              return new Response(null, { status: 201 });
+            }
+            if (method === 'DELETE') {
               return new Response(null, { status: 204 });
             }
             const idParams = parsedUrl.searchParams.getAll('id');
