@@ -9993,7 +9993,11 @@ export class ProductNormalizer {
         brand
       );
       const ownWaveE6Title = ownProductPart(
-        categorySlug === 'cameras' ? normalizeCameraKitPrefix(preOwnWaveE6Title) : preOwnWaveE6Title
+        categorySlug === 'cameras'
+          ? normalizeCameraKitPrefix(preOwnWaveE6Title)
+          : categorySlug === 'monitors'
+            ? stripMonitorCompatibilityClause(preOwnWaveE6Title)
+            : preOwnWaveE6Title
       );
       const brandAliases: string[] = [];
       if (brand !== 'Khác') {
