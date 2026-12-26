@@ -25403,7 +25403,8 @@ async function runTests() {
         'webapp.pdp': {
           product_info: {
             product_base: {
-              title: 'Apple iPhone 16 Pro Max 256GB Chính hãng VN/A | TikTok Shop',
+              title:
+                'Apple iPhone 16 Pro Max 256GB Chính hãng VN/A | TikTok Shop',
               sales_price: {
                 currency: 'VND',
                 minimum_amount: '28990000',
@@ -26101,7 +26102,12 @@ async function runTests() {
     assert.equal(jsonLdMultiConflict.skuId, null);
 
     // 7j. Stale product_id only on parent loaderData entry rejects child product_info and pdp wrappers
-    for (const wrapperKey of ['product_info', 'pdp', 'productInfo', 'pageData']) {
+    for (const wrapperKey of [
+      'product_info',
+      'pdp',
+      'productInfo',
+      'pageData',
+    ]) {
       const parentStaleDoc = makeMockTiktokDoc({
         scriptsById: {
           __MODERN_ROUTER_DATA__: JSON.stringify({
@@ -26142,7 +26148,8 @@ async function runTests() {
         }),
       },
     });
-    const wrapperCurrencyData = extractTiktokRehydrationData(wrapperCurrencyDoc);
+    const wrapperCurrencyData =
+      extractTiktokRehydrationData(wrapperCurrencyDoc);
     assert.equal(wrapperCurrencyData.title, 'US Market Product');
     assert.equal(
       wrapperCurrencyData.price,
@@ -26290,6 +26297,342 @@ async function runTests() {
     assert.equal(singleSkuMatchedSignal.stockQty, 0);
     assert.equal(singleSkuMatchedSignal.skuId, 'ssr-sku-512');
     assert.equal(singleSkuMatchedSignal.extractorSource, 'dom');
+
+    // 7o. Matched multi-SKU record without a price (DOS/Rate#4949): the live DOM
+    // price wins, then a JSON-LD offer that does not name another variant.
+    const unpricedSkuSignal = (opts: {
+      offers: unknown;
+      productSku?: string;
+      productName?: string;
+      variant?: string;
+      domPrice?: string;
+      sku256?: Record<string, unknown>;
+      sku512?: Record<string, unknown>;
+      skuId?: string;
+    }) => {
+      const signal = extractProductSignalFromDom(
+        makeMockTiktokDoc({
+          jsonLd: [
+            JSON.stringify({
+              '@type': 'Product',
+              name: opts.productName ?? 'iPhone 16 Pro Max VN/A',
+              sku: opts.productSku,
+              offers: opts.offers,
+            }),
+          ],
+          scriptsById: {
+            __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+              __DEFAULT_SCOPE__: {
+                'webapp.pdp': {
+                  product_info: {
+                    product_id: '7777777777995',
+                    product_base: { title: 'iPhone 16 Pro Max VN/A' },
+                    skus: [
+                      {
+                        sku_id: 'sku-256',
+                        price: { real_price: '28.990.000₫' },
+                        stock: 15,
+                        sale_props: [{ prop_value: '256GB' }],
+                        ...opts.sku256,
+                      },
+                      {
+                        sku_id: 'sku-512',
+                        stock: 3,
+                        sale_props: [{ prop_value: '512GB' }],
+                        ...opts.sku512,
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+          },
+          selectors: {
+            '[data-e2e="pdp-sku-item"][aria-selected="true"]': [
+              { textContent: opts.variant ?? '512GB' },
+            ],
+            ...(opts.domPrice
+              ? { '[data-e2e="pdp-price"]': [{ textContent: opts.domPrice }] }
+              : {}),
+          },
+        }),
+        'https://shop.tiktok.com/view/product/7777777777995'
+      );
+      assert.ok(signal);
+      // Stock and SKU always stay those of the matched SSR record.
+      assert.equal(signal.skuId, opts.skuId ?? 'sku-512');
+      assert.equal(signal.stockState, 'low_stock');
+      assert.equal(signal.stockQty, 3);
+      return signal;
+    };
+    const offer512 = {
+      '@type': 'Offer',
+      sku: 'sku-512',
+      price: 34_990_000,
+      highPrice: 39_990_000,
+    };
+    const offer256 = { '@type': 'Offer', sku: 'sku-256', price: 28_990_000 };
+    const unlabelled = { '@type': 'Offer', price: 34_990_000 };
+
+    const named = (name: string) => ({ ...unlabelled, name });
+    const props = (...values: string[]) => ({
+      sale_props: values.map((prop_value) => ({ prop_value })),
+    });
+    const blackSkus = {
+      variant: 'Đen - 512GB',
+      sku256: props('Đen', '256GB'),
+      sku512: props('Đen', '512GB'),
+    };
+    const numericSkus = {
+      sku256: { sku_id: 1001 },
+      sku512: { sku_id: 1002 },
+      skuId: '1002',
+    };
+
+    const keptOffer = unpricedSkuSignal({ offers: offer512 });
+    assert.equal(keptOffer.price, 34_990_000);
+    assert.equal(keptOffer.originalPrice, 39_990_000);
+    assert.equal(keptOffer.extractorSource, 'mixed');
+    assert.equal(unpricedSkuSignal({ offers: unlabelled }).price, 34_990_000);
+    assert.equal(
+      unpricedSkuSignal({ offers: [offer256, offer512] }).price,
+      34_990_000,
+      'must read the matched offer, not the first one'
+    );
+    assert.equal(
+      unpricedSkuSignal({ offers: unlabelled, domPrice: '33.490.000₫' }).price,
+      33_490_000,
+      'the live DOM price of the selected variant goes first'
+    );
+
+    for (const input of [
+      { offers: [named('256GB'), named('512GB')] },
+      { offers: named('iPhone 16 Pro Max 512GB'), ...blackSkus },
+      { offers: unlabelled, productName: 'iPhone 16 Pro Max 512GB' },
+      {
+        offers: unlabelled,
+        productName: 'iPhone 16 Pro Max 256GB/512GB',
+        ...blackSkus,
+      },
+      { offers: { ...unlabelled, sku: 1002 }, ...numericSkus },
+    ]) {
+      assert.equal(unpricedSkuSignal(input).price, 34_990_000);
+    }
+
+    for (const [why, input] of [
+      [
+        'a multi-attribute SKU named by one attribute',
+        { offers: named('iPhone 16 Pro Max 256GB'), ...blackSkus },
+      ],
+      [
+        'a SKU whose label has extra words',
+        {
+          offers: named('iPhone 16 Pro Max 256GB'),
+          variant: 'Bản 512GB',
+          sku256: props('Bản 256GB'),
+          sku512: props('Bản 512GB'),
+        },
+      ],
+      [
+        'a product name of another variant',
+        { offers: unlabelled, productName: 'iPhone 16 Pro Max 256GB' },
+      ],
+      [
+        'a product name of another multi-attribute variant',
+        {
+          offers: unlabelled,
+          productName: 'iPhone 16 Pro Max 256GB Đen',
+          ...blackSkus,
+        },
+      ],
+      [
+        'a product sku of another variant under an aggregate',
+        {
+          offers: {
+            '@type': 'AggregateOffer',
+            availability: 'https://schema.org/InStock',
+            offers: [unlabelled],
+          },
+          productSku: 'sku-256',
+        },
+      ],
+      [
+        'a terabyte size spelled differently',
+        {
+          offers: named('iPhone 16 Pro Max 1TB'),
+          variant: '512G',
+          sku256: props('1T'),
+          sku512: props('512G'),
+        },
+      ],
+      [
+        'a capacity spelled differently',
+        {
+          offers: named('iPhone 16 Pro Max 256GB'),
+          variant: 'Đen - 512G',
+          sku256: props('Đen', '256G'),
+          sku512: props('Đen', '512G'),
+        },
+      ],
+      [
+        'a RAM size spelled differently',
+        {
+          offers: named('Redmi 8GB/256GB'),
+          variant: '12+256GB',
+          sku256: props('8+256GB'),
+          sku512: props('12+256GB'),
+        },
+      ],
+      [
+        'a name too long to read in full',
+        { offers: named(`${'mới '.repeat(40)}256GB`), ...blackSkus },
+      ],
+      [
+        'a sku number JSON.parse rounded',
+        { offers: { ...unlabelled, sku: 2 ** 60 } },
+      ],
+      [
+        'a numeric sku of another variant',
+        { offers: { ...unlabelled, sku: '1001' }, ...numericSkus },
+      ],
+      [
+        'a foreign-currency price specification',
+        {
+          offers: {
+            '@type': 'Offer',
+            sku: 'sku-512',
+            priceSpecification: { price: 12_999, priceCurrency: 'USD' },
+          },
+        },
+      ],
+      ['offer sku of another variant', { offers: offer256 }],
+      [
+        'offer name of another variant',
+        { offers: { ...unlabelled, name: 'iPhone 16 Pro Max 256GB' } },
+      ],
+      [
+        'product sku of another variant',
+        { offers: unlabelled, productSku: 'sku-256' },
+      ],
+      [
+        'offers that cannot be told apart',
+        { offers: [unlabelled, unlabelled] },
+      ],
+      [
+        'a range across variants',
+        {
+          offers: {
+            '@type': 'AggregateOffer',
+            lowPrice: 28_990_000,
+            highPrice: 34_990_000,
+          },
+        },
+      ],
+      [
+        'a foreign-currency offer',
+        { offers: { ...offer512, priceCurrency: 'USD' } },
+      ],
+      [
+        'a foreign-currency SKU',
+        {
+          offers: offer512,
+          sku512: { price: { currency: 'USD', real_price: '1299' } },
+        },
+      ],
+    ] as const) {
+      assert.equal(
+        unpricedSkuSignal(input).price,
+        null,
+        `must withhold ${why}`
+      );
+    }
+
+    // An SSR list price is dropped when the price found later is not below it.
+    const listOnly = { price: { original_price: '34.990.000₫' } };
+    assert.equal(
+      unpricedSkuSignal({ offers: unlabelled, sku512: listOnly }).originalPrice,
+      null
+    );
+    assert.equal(
+      unpricedSkuSignal({
+        offers: unlabelled,
+        sku512: listOnly,
+        domPrice: '30.000.000₫',
+      }).originalPrice,
+      34_990_000
+    );
+
+    // 7p. Product-level SSR stock with several JSON-LD offers (DOS/Rate#4949)
+    const productStockSignal = (
+      offers: unknown,
+      productInfo: Record<string, unknown>
+    ) => {
+      const signal = extractProductSignalFromDom(
+        makeMockTiktokDoc({
+          jsonLd: [
+            JSON.stringify({
+              '@type': 'Product',
+              name: 'iPhone 16 Pro Max VN/A',
+              offers,
+            }),
+          ],
+          scriptsById: {
+            __UNIVERSAL_DATA_FOR_REHYDRATION__: JSON.stringify({
+              __DEFAULT_SCOPE__: {
+                'webapp.pdp': {
+                  product_info: {
+                    product_id: '7777777777996',
+                    product_base: { title: 'iPhone 16 Pro Max VN/A' },
+                    stock: 25,
+                    ...productInfo,
+                  },
+                },
+              },
+            }),
+          },
+        }),
+        'https://shop.tiktok.com/view/product/7777777777996'
+      );
+      assert.ok(signal);
+      return { state: signal.stockState, qty: signal.stockQty };
+    };
+    const twoOffers = [offer256, offer512];
+    assert.deepEqual(
+      productStockSignal(twoOffers, {}),
+      { state: 'unknown', qty: null },
+      'product-level stock must not describe one of several offers'
+    );
+    assert.deepEqual(productStockSignal(unlabelled, {}), {
+      state: 'in_stock',
+      qty: 25,
+    });
+    assert.deepEqual(
+      productStockSignal(twoOffers, {
+        skus: [{ sku_id: 'sku-512', stock: 3 }],
+      }),
+      { state: 'low_stock', qty: 3 },
+      'a resolved SSR SKU keeps its stock'
+    );
+
+    // 7q. Variant or stock alone is below the snapshot threshold (DOS/Rate#4949)
+    for (const extra of [
+      { selectedVariant: '512GB' },
+      { stockState: 'out_of_stock' as const },
+      { selectedVariant: '512GB', stockState: 'in_stock' as const },
+    ]) {
+      const signal = { title: 'Xiaomi 15 Ultra', price: null, ...extra };
+      const render = (more: { ratingStar?: number }) =>
+        pv4941
+          .renderNotFoundHtml(
+            { ...signal, ...more },
+            'https://rate.vn',
+            false,
+            'vi'
+          )
+          .includes('data-on-page-snapshot="true"');
+      assert.equal(render({}), false);
+      assert.equal(render({ ratingStar: 4.8 }), true);
+    }
 
     // 8. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(

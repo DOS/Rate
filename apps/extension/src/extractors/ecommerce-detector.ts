@@ -2175,6 +2175,14 @@ export interface TiktokRehydrationProductData {
   multiSkuMatched?: boolean;
   multiSkuConflict?: boolean;
   singleSkuVariantMatched?: boolean;
+  /**
+   * Set with `multiSkuMatched` when the matched SKU has no price of its own
+   * (and no foreign currency): the SKUs a JSON-LD offer is attributed against.
+   */
+  unpricedSkuMatch?: {
+    sku: Record<string, unknown>;
+    skuRecords: readonly Record<string, unknown>[];
+  };
 }
 
 export interface ExtractTiktokRehydrationOptions {
@@ -2334,6 +2342,158 @@ function matchTiktokSkuByVariant(
   const bestOverlap = Math.max(...subsetCandidates.map((c) => c.overlap));
   const best = subsetCandidates.filter((c) => c.overlap === bestOverlap);
   return best.length === 1 ? (best[0]?.sku ?? null) : null;
+}
+
+function tiktokSkuIdOf(sku: Record<string, unknown>): string | null {
+  return extractSkuId(
+    'tiktok',
+    '',
+    safeGetOwn(sku, 'sku_id') ?? safeGetOwn(sku, 'id')
+  );
+}
+
+/** Variant words with "256G", "256GB" and "256" (or "1T" and "1TB") as one. */
+function variantWords(text: string): string[] {
+  return tokenizeVariantText(text).map((tok) =>
+    tok.replace(/^(\d+)gb?$/, '$1').replace(/^(\d+)t$/, '$1tb')
+  );
+}
+
+/**
+ * Whether a JSON-LD offer label (sku or name) names, or may name, an SSR SKU
+ * other than `sku`: by id, by best label match, or by a word such as "256GB"
+ * that another SKU's label has and this one's lacks. Fails closed: a label too
+ * long to read in full, or an id JSON.parse rounded, counts as another SKU,
+ * and so does a shared everyday word. No price is better than a wrong one.
+ * With `mayListVariants` (a product name), naming another SKU is fine when the
+ * label also names what sets `sku` apart from it, as in "256GB/512GB".
+ */
+function labelNamesAnotherTiktokSku(
+  rawLabel: unknown,
+  sku: Record<string, unknown>,
+  skuRecords: readonly Record<string, unknown>[],
+  mayListVariants = false
+): boolean {
+  if (typeof rawLabel === 'number' && !Number.isSafeInteger(rawLabel)) {
+    return true;
+  }
+  const label = typeof rawLabel === 'number' ? String(rawLabel) : rawLabel;
+  if (typeof label !== 'string' || !label.trim()) return false;
+  const labelWords = new Set(variantWords(label));
+  if (
+    label.length > MAX_VARIANT_INPUT_LENGTH ||
+    tokenizeVariantText(label).length >= MAX_VARIANT_TOKENS
+  ) {
+    return true;
+  }
+  const others = skuRecords.filter((rec) => rec !== sku);
+  const labelId = extractSkuId('tiktok', '', label);
+  if (labelId !== null && others.some((o) => tiktokSkuIdOf(o) === labelId)) {
+    return true;
+  }
+  const best = matchTiktokSkuByVariant(skuRecords, label);
+  if (best !== null && best !== sku) return true;
+  const ownWords = new Set(
+    variantWords(extractTiktokVariantFromSku(sku) ?? '')
+  );
+  return others.some((o) => {
+    const words = new Set(variantWords(extractTiktokVariantFromSku(o) ?? ''));
+    if (![...words].some((w) => labelWords.has(w) && !ownWords.has(w))) {
+      return false;
+    }
+    const apart = [...ownWords].filter((w) => !words.has(w));
+    return !(
+      mayListVariants &&
+      apart.length > 0 &&
+      apart.every((w) => labelWords.has(w))
+    );
+  });
+}
+
+/** Whether an offer, or a price specification in it, is in another currency. */
+function hasForeignJsonLdCurrency(offer: Record<string, unknown>): boolean {
+  const isForeign = (rec: unknown): boolean => {
+    if (!isPlainRecord(rec)) return false;
+    const raw = safeGetOwn(rec, 'priceCurrency');
+    const code = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+    return code !== '' && !TIKTOK_ALLOWED_VND_CURRENCIES.has(code);
+  };
+  const rawSpec = safeGetOwn(offer, 'priceSpecification');
+  let foreign = isForeign(offer);
+  forEachOwnArrayItem(
+    safeIsArray(rawSpec) ? rawSpec : [rawSpec],
+    MAX_JSON_LD_PRICE_SPECS,
+    (spec) => {
+      if (isForeign(spec)) foreign = true;
+    }
+  );
+  return foreign;
+}
+
+function isJsonLdAggregateOffer(offer: Record<string, unknown>): boolean {
+  if (safeGetOwn(offer, 'lowPrice') !== undefined) return true;
+  const rawType = safeGetOwn(offer, '@type');
+  let aggregate = false;
+  forEachOwnArrayItem(
+    safeIsArray(rawType) ? rawType : [rawType],
+    MAX_JSON_LD_TYPES,
+    (entry) => {
+      if (typeof entry === 'string' && /(?:^|[/:])AggregateOffer$/i.test(entry))
+        aggregate = true;
+    }
+  );
+  return aggregate;
+}
+
+/**
+ * The JSON-LD price that can stand in for a matched TikTok SKU with no price
+ * of its own (DOS/Rate#4949). Null when the offer belongs to another SKU, when
+ * several offers cannot be told apart, and for an AggregateOffer, whose range
+ * spans every variant.
+ */
+function jsonLdPriceForTiktokSku(
+  offers: readonly Record<string, unknown>[],
+  product: { sku: unknown; name: unknown },
+  match: NonNullable<TiktokRehydrationProductData['unpricedSkuMatch']>,
+  selectedVariant: string | null
+): { price: number | null; originalPrice: number | null } {
+  const none = buildJsonLdPriceResult(null, null);
+  const variantOffers = offers.filter((o) => !isJsonLdAggregateOffer(o));
+  const skuId = tiktokSkuIdOf(match.sku);
+  const sameId =
+    skuId === null
+      ? []
+      : variantOffers.filter(
+          (o) => extractSkuId('tiktok', '', safeGetOwn(o, 'sku')) === skuId
+        );
+  const offer =
+    sameId.length === 1
+      ? (sameId[0] ?? null)
+      : pickVariantOffer(variantOffers, selectedVariant);
+  if (offer === null || hasForeignJsonLdCurrency(offer)) return none;
+  if (sameId.length !== 1) {
+    const lone = variantOffers.length <= 1;
+    const offerName = safeGetOwn(offer, 'name') ?? null;
+    const offerSku = safeGetOwn(offer, 'sku') ?? (lone ? product.sku : null);
+    for (const label of [offerSku, offerName]) {
+      if (labelNamesAnotherTiktokSku(label, match.sku, match.skuRecords)) {
+        return none;
+      }
+    }
+    if (
+      lone &&
+      offerName === null &&
+      labelNamesAnotherTiktokSku(
+        product.name,
+        match.sku,
+        match.skuRecords,
+        true
+      )
+    ) {
+      return none;
+    }
+  }
+  return extractPriceFromJsonLdOffers(offer);
 }
 
 const TIKTOK_ALLOWED_VND_CURRENCIES = new Set([
@@ -2823,6 +2983,17 @@ export function extractTiktokRehydrationData(
         : parseTiktokPriceFromContainer(selectedSku, skuCurrencyDisallowed);
       if (parsedSkuPrice.price !== null) {
         setOwnProperty(out, 'price', parsedSkuPrice.price);
+      } else if (
+        skuRecords.length > 1 &&
+        !skuCurrencyDisallowed &&
+        !(
+          isPlainRecord(skuPriceObj) && hasDisallowedTiktokCurrency(skuPriceObj)
+        )
+      ) {
+        setOwnProperty(out, 'unpricedSkuMatch', {
+          sku: selectedSku,
+          skuRecords,
+        });
       }
       if (
         parsedSkuPrice.originalPrice !== null &&
@@ -3162,6 +3333,7 @@ export function extractProductSignalFromDom(
   // The first JSON-LD product's offers and sku (DOS/Rate#1606).
   let productOffers: Record<string, unknown>[] | null = null;
   let productSku: unknown = null;
+  let productName: unknown = null;
   let priceFromJsonLd = false;
   let originalFromDom = false;
 
@@ -3194,6 +3366,7 @@ export function extractProductSignalFromDom(
           if (productOffers === null) {
             productOffers = jsonLdOfferList(itemOffers);
             productSku = safeGetOwn(item, 'sku') ?? null;
+            productName = itemName ?? null;
           }
           if (!price || !originalPrice) {
             const offerPrices = extractPriceFromJsonLdOffers(itemOffers);
@@ -3226,6 +3399,10 @@ export function extractProductSignalFromDom(
     }
   }
 
+  // The matched SKU's JSON-LD price, for when neither SSR nor the live DOM has one.
+  let matchedSkuJsonLd: ReturnType<typeof jsonLdPriceForTiktokSku> | null =
+    null;
+
   // 1b. For TikTok Shop, supplement missing fields from SSR rehydration JSON before DOM fallbacks
   const domSelectedVariant = extractSelectedVariantFromDom(doc);
   const tiktokRehydration =
@@ -3248,6 +3425,14 @@ export function extractProductSignalFromDom(
       priceFromJsonLd = false;
       originalPrice = tiktokRehydration.originalPrice;
       originalFromDom = originalPrice !== null;
+      if (tiktokRehydration.unpricedSkuMatch) {
+        matchedSkuJsonLd = jsonLdPriceForTiktokSku(
+          productOffers ?? [],
+          { sku: productSku, name: productName },
+          tiktokRehydration.unpricedSkuMatch,
+          domSelectedVariant ?? tiktokRehydration.selectedVariant
+        );
+      }
     } else if (tiktokRehydration.multiSkuConflict === true) {
       // Live DOM selected an unmatched variant: do not use a lone JSON-LD offer as that variant's price
       price = null;
@@ -3359,6 +3544,24 @@ export function extractProductSignalFromDom(
         break;
       }
     }
+  }
+
+  // The live DOM price describes the selected variant, so it goes first; an
+  // offer that does not name another variant is still better than no price.
+  if (!price && matchedSkuJsonLd?.price) {
+    price = matchedSkuJsonLd.price;
+    priceFromJsonLd = true;
+    if (originalPrice === null) originalPrice = matchedSkuJsonLd.originalPrice;
+  }
+  // An SSR list price arrives here unchecked when its SKU had no price.
+  if (
+    tiktokRehydration?.unpricedSkuMatch &&
+    price !== null &&
+    originalPrice !== null &&
+    originalPrice <= price
+  ) {
+    originalPrice = null;
+    originalFromDom = false;
   }
 
   const originalPriceSelectors = [
@@ -3495,7 +3698,17 @@ export function extractProductSignalFromDom(
   } else {
     ({ stockState, stockQty } = stockOfOffer(offer));
     stockFromJsonLd = stockState !== null;
-    if (!stockState && tiktokRehydration?.stockState) {
+    // Product-level stock sums every variant, so with several offers it counts
+    // only when SSR resolved the SKU (same rule as the page meta below).
+    const ssrSkuResolved =
+      tiktokRehydration !== null &&
+      (tiktokRehydration.skuId !== null ||
+        tiktokRehydration.selectedVariant !== null);
+    if (
+      !stockState &&
+      tiktokRehydration?.stockState &&
+      (offers.length <= 1 || ssrSkuResolved)
+    ) {
       stockState = tiktokRehydration.stockState;
       stockQty = tiktokRehydration.stockQty;
     }
