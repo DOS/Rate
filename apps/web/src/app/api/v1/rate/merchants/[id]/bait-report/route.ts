@@ -34,6 +34,408 @@ function ensurePrivateNoStore<T extends Response>(response: T): T {
   return response;
 }
 
+function applyBaitReportHeaders(
+  response: NextResponse,
+  headers: Record<string, string>,
+  hasAllowedOrigin: boolean
+): NextResponse {
+  if (!hasAllowedOrigin) {
+    response.headers.delete('Access-Control-Allow-Origin');
+    response.headers.delete('Access-Control-Allow-Credentials');
+    response.headers.delete('Access-Control-Allow-Methods');
+    response.headers.delete('Access-Control-Allow-Headers');
+    response.headers.delete('Access-Control-Max-Age');
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    response.headers.set(key, value);
+  }
+  response.headers.set('Cache-Control', 'private, no-store');
+  response.headers.set('Vary', 'Origin');
+  return response;
+}
+
+function serviceUnavailableResponse(
+  headers: Record<string, string>
+): NextResponse {
+  return NextResponse.json(
+    {
+      ok: false,
+      error: 'Merchant bait report service is temporarily unavailable',
+      code: 'SERVICE_UNAVAILABLE',
+    },
+    { status: 503, headers }
+  );
+}
+
+type BaitReportEnvelopeValidation<TData> =
+  | {
+      readonly ok: true;
+      readonly data: TData;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly status: number | null;
+      readonly outage: boolean;
+    };
+
+type BaitReportRowQueryResult =
+  | {
+      readonly ok: true;
+      readonly data: MerchantBaitReportRow | null;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly status: number | null;
+      readonly outage: boolean;
+    };
+
+function safeCheckIsArray(
+  value: unknown
+): { readonly ok: true; readonly isArray: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, isArray: Array.isArray(value) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadOwnProp(
+  obj: object,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  try {
+    const present = Object.hasOwn(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeIsAccessibleRecord(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const arrCheck = safeCheckIsArray(value);
+  if (!arrCheck.ok || arrCheck.isArray) return false;
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (Object.is(raw, -0)) {
+      return { ok: false, status: null };
+    }
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '0') {
+      return { ok: true, status: 0 };
+    }
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+function readOwnErrorCode(error: unknown): string | null {
+  if (!safeIsAccessibleRecord(error)) {
+    return null;
+  }
+  const prop = safeReadOwnProp(error as object, 'code');
+  if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+    return null;
+  }
+  const trimmed = prop.value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function readOwnErrorMessage(error: unknown): string | null {
+  if (!safeIsAccessibleRecord(error)) {
+    return null;
+  }
+  const prop = safeReadOwnProp(error as object, 'message');
+  if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+    return null;
+  }
+  return prop.value;
+}
+
+function isTransientPgErrorCode(code: string | null): boolean {
+  if (!code) return false;
+  const upper = code.toUpperCase();
+  return (
+    upper.startsWith('PGRST00') ||
+    upper.startsWith('08') ||
+    upper.startsWith('53') ||
+    upper.startsWith('57') ||
+    upper.startsWith('58')
+  );
+}
+
+function validateBaitReportPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectData: 'nullable-object' }
+): BaitReportEnvelopeValidation<Record<string, unknown> | null> {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      outage: true,
+    };
+  }
+  const rawArrCheck = safeCheckIsArray(raw);
+  if (!rawArrCheck.ok || rawArrCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      outage: true,
+    };
+  }
+
+  const statusProp = safeReadOwnProp(raw, 'status');
+  const errorProp = safeReadOwnProp(raw, 'error');
+  const dataProp = safeReadOwnProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      ok: false,
+      error: new Error('Unreadable PostgREST response envelope.'),
+      status: null,
+      outage: true,
+    };
+  }
+
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      error: new Error('Empty PostgREST response envelope.'),
+      status: null,
+      outage: true,
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid PostgREST HTTP status.'),
+      status: null,
+      outage: true,
+    };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+  const hasError = rawError !== null && rawError !== undefined;
+
+  if (status === 0) {
+    return {
+      ok: false,
+      error: hasError
+        ? rawError
+        : new Error('PostgREST transport failure (HTTP 0).'),
+      status: 0,
+      outage: true,
+    };
+  }
+
+  if (status === 204) {
+    return {
+      ok: false,
+      error: hasError
+        ? rawError
+        : new Error('PostgREST upstream returned HTTP 204.'),
+      status: 204,
+      outage: true,
+    };
+  }
+
+  if (status === 429) {
+    return {
+      ok: false,
+      error: hasError
+        ? rawError
+        : new Error('PostgREST upstream returned HTTP 429.'),
+      status: 429,
+      outage: true,
+    };
+  }
+
+  if (status !== null && status >= 500) {
+    return {
+      ok: false,
+      error: hasError
+        ? rawError
+        : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      outage: true,
+    };
+  }
+
+  if (status !== null && (status < 200 || (status >= 300 && status < 400))) {
+    return {
+      ok: false,
+      error: hasError
+        ? rawError
+        : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      outage: true,
+    };
+  }
+
+  if (hasError) {
+    if (status !== null && status >= 200 && status < 300) {
+      return {
+        ok: false,
+        error: rawError,
+        status,
+        outage: true,
+      };
+    }
+    if (!safeIsAccessibleRecord(rawError)) {
+      return {
+        ok: false,
+        error: rawError,
+        status,
+        outage: true,
+      };
+    }
+    const code = readOwnErrorCode(rawError);
+    return {
+      ok: false,
+      error: rawError,
+      status,
+      outage: isTransientPgErrorCode(code),
+    };
+  }
+
+  if (status !== null && (status < 200 || status >= 300)) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      outage: true,
+    };
+  }
+
+  if (!dataProp.present) {
+    return {
+      ok: false,
+      error: new Error('Missing data field in PostgREST response envelope.'),
+      status,
+      outage: true,
+    };
+  }
+
+  if (options.expectData === 'nullable-object') {
+    if (dataProp.value === null) {
+      return {
+        ok: true,
+        data: null,
+        status,
+      };
+    }
+    if (!safeIsAccessibleRecord(dataProp.value)) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        outage: true,
+      };
+    }
+    return {
+      ok: true,
+      data: dataProp.value as Record<string, unknown>,
+      status,
+    };
+  }
+
+  return {
+    ok: false,
+    error: new Error('Unsupported PostgREST response expectation.'),
+    status,
+    outage: true,
+  };
+}
+
+async function executeBaitReportQuery(
+  query: PromiseLike<unknown>,
+  options: { readonly expectData: 'nullable-object' }
+): Promise<BaitReportEnvelopeValidation<Record<string, unknown> | null>> {
+  let raw: unknown;
+  try {
+    raw = await query;
+  } catch (error) {
+    return {
+      ok: false,
+      error,
+      status: null,
+      outage: true,
+    };
+  }
+  return validateBaitReportPostgrestEnvelope(raw, options);
+}
+
+async function executeBaitReportRowQuery(
+  query: PromiseLike<unknown>
+): Promise<BaitReportRowQueryResult> {
+  const envelope = await executeBaitReportQuery(query, {
+    expectData: 'nullable-object',
+  });
+  if (!envelope.ok) {
+    return envelope;
+  }
+  if (envelope.data === null) {
+    return { ok: true, data: null, status: envelope.status };
+  }
+  const row = sanitizeReportRow(envelope.data);
+  if (!row) {
+    return {
+      ok: false,
+      error: new Error('Malformed merchant_bait_reports row payload.'),
+      status: envelope.status,
+      outage: true,
+    };
+  }
+  return { ok: true, data: row, status: envelope.status };
+}
+
 function internalErrorResponse(): NextResponse {
   return NextResponse.json(
     { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
@@ -374,9 +776,10 @@ async function handleGet(
     headers
   );
   if (!auth.ok) {
-    return NextResponse.json(
-      { ok: false, error: 'Authentication required', code: 'AUTH_REQUIRED' },
-      { status: 401, headers }
+    return applyBaitReportHeaders(
+      auth.response,
+      headers,
+      Boolean(origin && originAllowed)
     );
   }
 
@@ -396,13 +799,13 @@ async function handleGet(
                 col: string,
                 val: string
               ) => {
-                maybeSingle: () => Promise<{ data: unknown; error: unknown }>;
+                maybeSingle: () => PromiseLike<unknown>;
               };
               is: (
                 col: string,
                 val: null
               ) => {
-                maybeSingle: () => Promise<{ data: unknown; error: unknown }>;
+                maybeSingle: () => PromiseLike<unknown>;
               };
             };
           };
@@ -415,22 +818,23 @@ async function handleGet(
       .eq('merchant_id', merchantId)
       .eq('reporter_id', auth.userId);
 
-    const { data, error } = parsedProductId.value
-      ? await baseQuery.eq('product_id', parsedProductId.value).maybeSingle()
-      : await baseQuery.is('product_id', null).maybeSingle();
+    const queryRes = await executeBaitReportRowQuery(
+      parsedProductId.value
+        ? baseQuery.eq('product_id', parsedProductId.value).maybeSingle()
+        : baseQuery.is('product_id', null).maybeSingle()
+    );
 
-    if (error) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: sanitizePublicApiError(error, 'Failed to read bait report'),
-        },
-        { status: 400, headers }
-      );
+    if (!queryRes.ok) {
+      log.warn('bait-report GET failed', {
+        merchantId,
+        ...(queryRes.status !== null ? { status: queryRes.status } : {}),
+        error: serializeError(queryRes.error),
+      });
+      return serviceUnavailableResponse(headers);
     }
 
     return NextResponse.json(
-      { ok: true, data: { report: sanitizeReportRow(data) } },
+      { ok: true, data: { report: queryRes.data } },
       { status: 200, headers }
     );
   } catch (err) {
@@ -500,9 +904,10 @@ async function handlePost(
     headers
   );
   if (!auth.ok) {
-    return NextResponse.json(
-      { ok: false, error: 'Authentication required', code: 'AUTH_REQUIRED' },
-      { status: 401, headers }
+    return applyBaitReportHeaders(
+      auth.response,
+      headers,
+      Boolean(origin && originAllowed)
     );
   }
 
@@ -642,34 +1047,28 @@ async function handlePost(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const table = auth.rateClient.from('merchant_bait_reports' as never) as any;
 
-    const findExisting = async (): Promise<{
-      data: MerchantBaitReportRow | null;
-      error: unknown;
-    }> => {
+    const findExisting = async (): Promise<BaitReportRowQueryResult> => {
       const q = table
         .select(
           'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
         )
         .eq('merchant_id', merchantId)
         .eq('reporter_id', auth.userId);
-      const res = productId
-        ? await q.eq('product_id', productId).maybeSingle()
-        : await q.is('product_id', null).maybeSingle();
-      return { data: sanitizeReportRow(res.data), error: res.error };
+      return executeBaitReportRowQuery(
+        productId
+          ? q.eq('product_id', productId).maybeSingle()
+          : q.is('product_id', null).maybeSingle()
+      );
     };
 
     const existingRes = await findExisting();
-    if (existingRes.error) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: sanitizePublicApiError(
-            existingRes.error,
-            'Failed to check existing bait report'
-          ),
-        },
-        { status: 400, headers }
-      );
+    if (!existingRes.ok) {
+      log.warn('bait-report lookup failed', {
+        merchantId,
+        ...(existingRes.status !== null ? { status: existingRes.status } : {}),
+        error: serializeError(existingRes.error),
+      });
+      return serviceUnavailableResponse(headers);
     }
     const existing = existingRes.data;
 
@@ -686,7 +1085,7 @@ async function handlePost(
     }
 
     let savedRow: MerchantBaitReportRow | null = null;
-    let writeError: unknown = null;
+    let writeResult: BaitReportRowQueryResult | null = null;
     let changed = true;
 
     if (action === 'retract') {
@@ -694,59 +1093,72 @@ async function handlePost(
         changed = false;
         savedRow = existing;
       } else {
-        const res = await table
-          .update({ status: 'retracted' })
+        writeResult = await executeBaitReportRowQuery(
+          table
+            .update({ status: 'retracted' })
+            .eq('id', existing.id)
+            .eq('reporter_id', auth.userId)
+            .neq('status', 'dismissed')
+            .select(
+              'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
+            )
+            .maybeSingle()
+        );
+      }
+    } else if (existing) {
+      writeResult = await executeBaitReportRowQuery(
+        table
+          .update({
+            reason,
+            listed_price_vnd: listedPriceVnd,
+            quoted_price_vnd: quotedPriceVnd,
+            note,
+            status: 'active',
+          })
           .eq('id', existing.id)
           .eq('reporter_id', auth.userId)
           .neq('status', 'dismissed')
           .select(
             'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
           )
-          .maybeSingle();
-        writeError = res.error;
-        savedRow = sanitizeReportRow(res.data);
-      }
-    } else if (existing) {
-      const res = await table
-        .update({
-          reason,
-          listed_price_vnd: listedPriceVnd,
-          quoted_price_vnd: quotedPriceVnd,
-          note,
-          status: 'active',
-        })
-        .eq('id', existing.id)
-        .eq('reporter_id', auth.userId)
-        .neq('status', 'dismissed')
-        .select(
-          'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
-        )
-        .maybeSingle();
-      writeError = res.error;
-      savedRow = sanitizeReportRow(res.data);
+          .maybeSingle()
+      );
     } else {
-      const insertRes = await table
-        .insert({
-          merchant_id: merchantId,
-          product_id: productId,
-          reporter_id: auth.userId,
-          reason,
-          listed_price_vnd: listedPriceVnd,
-          quoted_price_vnd: quotedPriceVnd,
-          note,
-          status: 'active',
-        })
-        .select(
-          'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
-        )
-        .maybeSingle();
+      const insertRes = await executeBaitReportRowQuery(
+        table
+          .insert({
+            merchant_id: merchantId,
+            product_id: productId,
+            reporter_id: auth.userId,
+            reason,
+            listed_price_vnd: listedPriceVnd,
+            quoted_price_vnd: quotedPriceVnd,
+            note,
+            status: 'active',
+          })
+          .select(
+            'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
+          )
+          .maybeSingle()
+      );
 
       // Handle concurrent duplicate insert race (23505) by updating the existing row once.
       if (
-        insertRes.error &&
-        safeReadOwnField(insertRes.error, 'code') === '23505'
+        !insertRes.ok &&
+        !insertRes.outage &&
+        readOwnErrorCode(insertRes.error) === '23505'
       ) {
         const retryExisting = await findExisting();
+        if (!retryExisting.ok) {
+          log.warn('bait-report retry lookup failed', {
+            merchantId,
+            ...(retryExisting.status !== null
+              ? { status: retryExisting.status }
+              : {}),
+            error: serializeError(retryExisting.error),
+          });
+          return serviceUnavailableResponse(headers);
+        }
         if (retryExisting.data && retryExisting.data.status === 'dismissed') {
           return NextResponse.json(
             {
@@ -759,35 +1171,64 @@ async function handlePost(
           );
         }
         if (retryExisting.data) {
-          const retryUpdate = await table
-            .update({
-              reason,
-              listed_price_vnd: listedPriceVnd,
-              quoted_price_vnd: quotedPriceVnd,
-              note,
-              status: 'active',
-            })
-            .eq('id', retryExisting.data.id)
-            .eq('reporter_id', auth.userId)
-            .neq('status', 'dismissed')
-            .select(
-              'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
-            )
-            .maybeSingle();
-          writeError = retryUpdate.error;
-          savedRow = sanitizeReportRow(retryUpdate.data);
+          writeResult = await executeBaitReportRowQuery(
+            table
+              .update({
+                reason,
+                listed_price_vnd: listedPriceVnd,
+                quoted_price_vnd: quotedPriceVnd,
+                note,
+                status: 'active',
+              })
+              .eq('id', retryExisting.data.id)
+              .eq('reporter_id', auth.userId)
+              .neq('status', 'dismissed')
+              .select(
+                'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
+              )
+              .maybeSingle()
+          );
         } else {
-          writeError = insertRes.error;
+          writeResult = insertRes;
         }
       } else {
-        writeError = insertRes.error;
-        savedRow = sanitizeReportRow(insertRes.data);
+        writeResult = insertRes;
       }
     }
 
-    if (writeError) {
-      const errCode = safeReadOwnField(writeError, 'code');
-      const errMsg = safeReadOwnField(writeError, 'message');
+    if (writeResult && !writeResult.ok) {
+      const errCode = readOwnErrorCode(writeResult.error);
+      const errMsg = readOwnErrorMessage(writeResult.error);
+      // PostgREST maps Postgres SQLSTATE 54000 (program_limit_exceeded) to HTTP 500.
+      // Preserve 429 for own SQLSTATE 54000 on HTTP 500, HTTP 400, or omitted status
+      // (non-outage), while keeping proxy/gateway 502/503/504/0 and thrown outages as 503.
+      const isAllowedQuotaStatus =
+        writeResult.status === 500 ||
+        writeResult.status === 400 ||
+        (writeResult.status === null && !writeResult.outage);
+      if (errCode === '54000' && isAllowedQuotaStatus) {
+        return ensurePrivateNoStore(
+          rateLimitExceededResponse(
+            'Rate limit exceeded (maximum 10 merchant bait reports per 24 hours)',
+            headers,
+            BAIT_REPORT_WINDOW_SECONDS,
+            {
+              limit: BAIT_REPORT_RATE_LIMIT,
+              resetSeconds: BAIT_REPORT_WINDOW_SECONDS,
+            }
+          )
+        );
+      }
+      if (writeResult.outage) {
+        log.warn('bait-report write outage', {
+          merchantId,
+          ...(writeResult.status !== null
+            ? { status: writeResult.status }
+            : {}),
+          error: serializeError(writeResult.error),
+        });
+        return serviceUnavailableResponse(headers);
+      }
       if (errCode === '42501') {
         const isDismissed =
           typeof errMsg === 'string' && errMsg.includes('dismissed');
@@ -800,17 +1241,6 @@ async function handlePost(
             code: isDismissed ? 'REPORT_DISMISSED' : 'REPORTER_NOT_ELIGIBLE',
           },
           { status: 403, headers }
-        );
-      }
-      if (errCode === '54000') {
-        return rateLimitExceededResponse(
-          'Rate limit exceeded (maximum 10 merchant bait reports per 24 hours)',
-          headers,
-          BAIT_REPORT_WINDOW_SECONDS,
-          {
-            limit: BAIT_REPORT_RATE_LIMIT,
-            resetSeconds: BAIT_REPORT_WINDOW_SECONDS,
-          }
         );
       }
       if (errCode === '22023') {
@@ -834,14 +1264,14 @@ async function handlePost(
         );
       }
       log.warn('bait-report write rejected', {
-        code: typeof errCode === 'string' ? errCode : undefined,
-        message: typeof errMsg === 'string' ? sanitizeText(errMsg) : undefined,
+        code: errCode ?? undefined,
+        message: errMsg !== null ? sanitizeText(errMsg) : undefined,
       });
       return NextResponse.json(
         {
           ok: false,
           error: sanitizePublicApiError(
-            writeError,
+            writeResult.error,
             'Failed to save merchant bait report'
           ),
           code: 'REPORT_REJECTED',
@@ -850,8 +1280,20 @@ async function handlePost(
       );
     }
 
-    if (!writeError && changed && !savedRow) {
+    if (writeResult && writeResult.ok) {
+      savedRow = writeResult.data;
+    }
+
+    if (changed && !savedRow) {
       const latest = await findExisting();
+      if (!latest.ok) {
+        log.warn('bait-report post-write lookup failed', {
+          merchantId,
+          ...(latest.status !== null ? { status: latest.status } : {}),
+          error: serializeError(latest.error),
+        });
+        return serviceUnavailableResponse(headers);
+      }
       if (latest.data && latest.data.status === 'dismissed') {
         return NextResponse.json(
           {
