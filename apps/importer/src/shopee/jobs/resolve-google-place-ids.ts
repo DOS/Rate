@@ -38,7 +38,6 @@ import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
 import {
   isAbortError,
-  isPlainRecord,
   readBoundedJsonValue,
   readBoundedResponseText,
   releaseBoundedResponseBody,
@@ -46,14 +45,20 @@ import {
 import type { RateSupabaseClient } from '../types.js';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { scopeSupabaseToRate } from '../types.js';
-import { createRateSupabaseClientFromEnv, describeDbError } from './rekey-previous-slugs.js';
+import { createRateSupabaseClientFromEnv } from './rekey-previous-slugs.js';
 
 const logger = createImporterLogger('ResolveGooglePlaceIdsJob');
 
 export const MAX_DISTANCE_M = 250;
 const PAGE_SIZE = 1000;
+/** Hard upper bound on offset pages per query chunk to prevent runaway overlapping pagination. */
+export const MAX_RESOLVE_PAGES = 100;
 const DB_IN_CHUNK_SIZE = 100;
 const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_ID_LENGTH = 128;
+const MAX_MODEL_KEY_LENGTH = 256;
+const MAX_NAME_LENGTH = 1000;
+const MAX_ADDRESS_LENGTH = 4096;
 const MAX_SAMPLES = 10;
 const DEFAULT_MAX_CALLS = 2000;
 /** Minimum spacing between Google Text Search calls across concurrent workers (<= 500 QPM, under Google's 600 QPM burst cap; DOS/Rate#4531). */
@@ -65,6 +70,648 @@ const SEARCH_URL = 'https://places.googleapis.com/v1/places:searchText';
 const SEARCH_TIMEOUT_MS = 10_000;
 export const MAX_GOOGLE_TEXT_SEARCH_BYTES = 512 * 1024;
 export const MAX_GOOGLE_ERROR_BODY_BYTES = 64 * 1024;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
+const objectHasOwn = Object.hasOwn;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Envelope & Row Validation Guards                                                           */
+/* ------------------------------------------------------------------------------------------ */
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+const toWellFormedUtf16 = (value: string): string =>
+  typeof (value as string & { toWellFormed?: () => string }).toWellFormed === 'function'
+    ? (value as string & { toWellFormed(): string }).toWellFormed()
+    : value;
+
+function sliceUtf16WellFormed(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  let end = maxUnits;
+  if (end > 0) {
+    const prev = value.charCodeAt(end - 1);
+    const next = value.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return toWellFormedUtf16(value.slice(0, end));
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return objectHasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    if (objectHasOwn(value, '__proto__')) return false;
+    const keys = Object.getOwnPropertyNames(value);
+    return !keys.includes('__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isPlainArray(value: unknown): value is unknown[] {
+  if (!safeIsArray(value)) return false;
+  try {
+    if (Object.getPrototypeOf(value) !== Array.prototype) return false;
+    return !objectHasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    return objectHasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function isSafeStringValue(value: unknown, maxLength: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= maxLength &&
+    value.trim().length > 0 &&
+    !/\p{Cc}/u.test(value)
+  );
+}
+
+function readOwnSafeString(obj: unknown, key: string, maxLength: number): string | null {
+  const value = ownProp(obj, key);
+  return isSafeStringValue(value, maxLength) ? value : null;
+}
+
+function isValidCoordinatePair(lat: unknown, lng: unknown): boolean {
+  return (
+    typeof lat === 'number' &&
+    Number.isFinite(lat) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    typeof lng === 'number' &&
+    Number.isFinite(lng) &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(row);
+  } catch {
+    return null;
+  }
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (key === '__proto__') return null;
+    let value: unknown;
+    try {
+      value = row[key];
+    } catch {
+      return null;
+    }
+    copy[key] = value;
+  }
+  return copy;
+}
+
+function resolveMethod(obj: unknown, name: string): ((...a: unknown[]) => unknown) | null {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(name)) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (objectHasOwn(cur, name)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, name);
+        if (desc && 'value' in desc && typeof desc.value === 'function') {
+          return (desc.value as (...a: unknown[]) => unknown).bind(obj);
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function callClientMethod(target: unknown, methodName: string, ...args: unknown[]): unknown {
+  const fn = resolveMethod(target, methodName);
+  if (!fn) throw new Error(`Supabase client method "${methodName}" is not available`);
+  return fn(...args);
+}
+
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
+  if (safeInstanceOfPromise(value)) {
+    return { raw: await value };
+  }
+  if (typeof value === 'object' && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return { raw: MALFORMED_ENVELOPE };
+    }
+  }
+  const thenFn = resolveMethod(value, 'then');
+  if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        if (objectHasOwn(value, 'then')) {
+          const desc = Object.getOwnPropertyDescriptor(value, 'then');
+          if (desc && ('get' in desc || 'set' in desc)) {
+            return { raw: MALFORMED_ENVELOPE };
+          }
+        }
+      } catch {
+        return { raw: MALFORMED_ENVELOPE };
+      }
+    }
+    return { raw: value };
+  }
+  const resolved = await new Promise<unknown>((resolve, reject) => {
+    thenFn(resolve, reject);
+  });
+  return { raw: resolved };
+}
+
+function sanitizeErrorText(value: unknown, maxUnits = 500): string {
+  if (typeof value !== 'string') return '';
+  return sliceUtf16WellFormed(value.replace(/\p{Cc}+/gu, ' ').trim(), maxUnits).trimEnd();
+}
+
+function safeThrownErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error) {
+      return sanitizeErrorText(err.message) || 'unknown error';
+    }
+    if (typeof err === 'string') {
+      return sanitizeErrorText(err) || 'unknown error';
+    }
+    return sanitizeErrorText(String(err)) || 'unknown error';
+  } catch {
+    return 'unknown error';
+  }
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (rawError === undefined || rawError === null) return null;
+  if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
+  if (typeof rawError === 'string') {
+    return sanitizeErrorText(rawError) || 'unknown error';
+  }
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
+    return 'unknown error';
+  }
+  const message = sanitizeErrorText(ownProp(rawError, 'message'));
+  const rawCode = ownProp(rawError, 'code');
+  const code =
+    typeof rawCode === 'string'
+      ? sanitizeErrorText(rawCode, 100)
+      : typeof rawCode === 'number' && Number.isFinite(rawCode)
+        ? String(Object.is(rawCode, -0) ? 0 : rawCode)
+        : '';
+  const details = sanitizeErrorText(ownProp(rawError, 'details'));
+  const hint = sanitizeErrorText(ownProp(rawError, 'hint'));
+
+  const parts = [
+    message,
+    code ? `code ${code}` : '',
+    details ? `details: ${details}` : '',
+    hint ? `hint: ${hint}` : '',
+  ].filter(Boolean);
+  if (parts.length > 0) {
+    return sliceUtf16WellFormed(parts.join('; '), 500).trimEnd() || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+type PostgrestStatusValidation =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePostgrestStatus(envelope: Record<string, unknown>): PostgrestStatusValidation {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) {
+    return { ok: true, status: undefined };
+  }
+  const rawStatus = readOwnPropStrict(envelope, 'status');
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
+    const described = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (rawStatus < 200 || rawStatus >= 300 || rawStatus === 204 || rawStatus === 205) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${rawStatus}` };
+  }
+  return { ok: true, status: rawStatus };
+}
+
+type SupabaseParsedResponse =
+  | { readonly rows: Record<string, unknown>[]; readonly errorMessage: null }
+  | {
+      readonly rows: null;
+      readonly errorMessage: string;
+      readonly isMissingPlaceIdColumn?: boolean;
+    };
+
+function readSupabaseResponse(
+  raw: unknown,
+  options: { readonly maxRows: number }
+): SupabaseParsedResponse {
+  if (!isPlainRecord(raw)) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
+  }
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an unreadable response envelope',
+    };
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    const hasStatus = hasOwnStrict(raw, 'status');
+    const rawStatus =
+      hasStatus === OWN_PROP_THREW
+        ? OWN_PROP_THREW
+        : hasStatus
+          ? readOwnPropStrict(raw, 'status')
+          : undefined;
+    if (rawStatus === OWN_PROP_THREW) {
+      return {
+        rows: null,
+        errorMessage: 'PostgREST response status getter threw',
+      };
+    }
+    const isNonOutageStatus = rawStatus === undefined || rawStatus === 400;
+    const isMissingPlaceIdColumn =
+      rawError !== OWN_PROP_THREW &&
+      isNonOutageStatus &&
+      /google_place_id/.test(errorMessage) &&
+      /exist|column/i.test(errorMessage);
+    return { rows: null, errorMessage, isMissingPlaceIdColumn };
+  }
+
+  const statusResult = validatePostgrestStatus(raw);
+  if (!statusResult.ok) {
+    return { rows: null, errorMessage: statusResult.problem };
+  }
+
+  if (!hasData && !hasError) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+
+  if (rawError === undefined && rawData === undefined) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  if (!hasData || rawData === undefined) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned a response without data',
+    };
+  }
+
+  if (!isPlainArray(rawData)) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned non-array data',
+    };
+  }
+
+  let rawLength: unknown;
+  try {
+    rawLength = rawData.length;
+  } catch {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned unreadable array data',
+    };
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned unreadable array data',
+    };
+  }
+  if (rawLength > options.maxRows) {
+    return {
+      rows: null,
+      errorMessage: `PostgREST returned array data exceeding maximum length (${options.maxRows})`,
+    };
+  }
+
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    const indexKey = String(i);
+    const hasIndex = hasOwnStrict(rawData, indexKey);
+    if (hasIndex === OWN_PROP_THREW) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    if (!hasIndex) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned a sparse array at index ${i}`,
+      };
+    }
+    let item: unknown;
+    try {
+      item = rawData[i];
+    } catch {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    if (!isPlainRecord(item)) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned a malformed row at index ${i}`,
+      };
+    }
+    const safeRow = snapshotPlainRow(item);
+    if (safeRow === null) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    rows.push(safeRow);
+  }
+
+  return { rows, errorMessage: null };
+}
+
+function readHttpResponseStatus(response: unknown): number | null {
+  if (typeof response !== 'object' || response === null || safeIsArray(response)) {
+    return null;
+  }
+  let rawStatus: unknown;
+  try {
+    rawStatus = (response as { status?: unknown }).status;
+  } catch {
+    return null;
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isInteger(rawStatus) ||
+    Object.is(rawStatus, -0) ||
+    rawStatus < 100 ||
+    rawStatus > 599
+  ) {
+    return null;
+  }
+  return rawStatus;
+}
+
+function isValidOkFlag(response: unknown): boolean {
+  if (typeof response !== 'object' || response === null || safeIsArray(response)) {
+    return false;
+  }
+  try {
+    if (!('ok' in response)) return true;
+    const rawOk = (response as { ok?: unknown }).ok;
+    return rawOk === undefined || rawOk === true;
+  } catch {
+    return false;
+  }
+}
+
+function extractMasterProductRecord(
+  rawMasterProducts: unknown,
+  rowIndex: number,
+  masterId: string
+): Record<string, unknown> {
+  if (isPlainRecord(rawMasterProducts)) {
+    const snapped = snapshotPlainRow(rawMasterProducts);
+    if (snapped === null) {
+      throw new Error(
+        `place read failed: PostgREST returned unreadable master_products at index ${rowIndex} for master_id ${masterId}`
+      );
+    }
+    return snapped;
+  }
+  if (isPlainArray(rawMasterProducts)) {
+    let rawLength: unknown;
+    try {
+      rawLength = rawMasterProducts.length;
+    } catch {
+      throw new Error(
+        `place read failed: PostgREST returned unreadable master_products array at index ${rowIndex} for master_id ${masterId}`
+      );
+    }
+    if (
+      typeof rawLength !== 'number' ||
+      !Number.isSafeInteger(rawLength) ||
+      Object.is(rawLength, -0) ||
+      rawLength !== 1
+    ) {
+      throw new Error(
+        `place read failed: PostgREST returned malformed master_products array at index ${rowIndex} for master_id ${masterId}`
+      );
+    }
+    const hasZero = hasOwnStrict(rawMasterProducts, '0');
+    if (hasZero === OWN_PROP_THREW || !hasZero) {
+      throw new Error(
+        `place read failed: PostgREST returned sparse or unreadable master_products array at index ${rowIndex} for master_id ${masterId}`
+      );
+    }
+    let elem: unknown;
+    try {
+      elem = rawMasterProducts[0];
+    } catch {
+      throw new Error(
+        `place read failed: PostgREST returned unreadable master_products element at index ${rowIndex} for master_id ${masterId}`
+      );
+    }
+    if (!isPlainRecord(elem)) {
+      throw new Error(
+        `place read failed: PostgREST returned malformed master_products element at index ${rowIndex} for master_id ${masterId}`
+      );
+    }
+    const snapped = snapshotPlainRow(elem);
+    if (snapped === null) {
+      throw new Error(
+        `place read failed: PostgREST returned unreadable master_products element at index ${rowIndex} for master_id ${masterId}`
+      );
+    }
+    return snapped;
+  }
+  throw new Error(
+    `place read failed: PostgREST returned missing or malformed master_products at index ${rowIndex} for master_id ${masterId}`
+  );
+}
+
+function parseUnresolvedPlaceRow(raw: Record<string, unknown>, rowIndex: number): PlaceRow {
+  const masterId = readOwnSafeString(raw, 'master_id', MAX_ID_LENGTH);
+  if (masterId === null) {
+    throw new Error(
+      `place read failed: PostgREST returned a malformed row at index ${rowIndex} (missing or invalid master_id)`
+    );
+  }
+  const rawGooglePlaceId = ownProp(raw, 'google_place_id');
+  if (rawGooglePlaceId !== undefined && rawGooglePlaceId !== null) {
+    throw new Error(
+      `place read failed: PostgREST returned unexpected non-null google_place_id at index ${rowIndex} for master_id ${masterId}`
+    );
+  }
+  const rawLat = ownProp(raw, 'geo_lat');
+  const rawLng = ownProp(raw, 'geo_lng');
+  if (!isValidCoordinatePair(rawLat, rawLng)) {
+    throw new Error(
+      `place read failed: PostgREST returned a malformed row at index ${rowIndex} for master_id ${masterId} (invalid geo_lat or geo_lng)`
+    );
+  }
+  const lat = Object.is(rawLat, -0) ? 0 : (rawLat as number);
+  const lng = Object.is(rawLng, -0) ? 0 : (rawLng as number);
+
+  const hasAddress = hasOwnStrict(raw, 'address');
+  const rawAddress = hasAddress === true ? ownProp(raw, 'address') : undefined;
+  let address: string | null;
+  if (rawAddress === null) {
+    address = null;
+  } else if (
+    typeof rawAddress === 'string' &&
+    rawAddress.length <= MAX_ADDRESS_LENGTH &&
+    !rawAddress.includes('\0')
+  ) {
+    address = rawAddress;
+  } else {
+    throw new Error(
+      `place read failed: PostgREST returned a malformed row at index ${rowIndex} for master_id ${masterId} (invalid address)`
+    );
+  }
+
+  const master = extractMasterProductRecord(ownProp(raw, 'master_products'), rowIndex, masterId);
+  const modelKey = readOwnSafeString(master, 'model_key', MAX_MODEL_KEY_LENGTH);
+  if (modelKey === null) {
+    throw new Error(
+      `place read failed: PostgREST returned a malformed master_products at index ${rowIndex} for master_id ${masterId} (missing or invalid model_key)`
+    );
+  }
+  const name = readOwnSafeString(master, 'name', MAX_NAME_LENGTH);
+  if (name === null) {
+    throw new Error(
+      `place read failed: PostgREST returned a malformed master_products at index ${rowIndex} for master_id ${masterId} (missing or invalid name)`
+    );
+  }
+  const rawStatus = ownProp(master, 'status');
+  if (rawStatus !== undefined && rawStatus !== 'published') {
+    throw new Error(
+      `place read failed: PostgREST returned unexpected master_products.status at index ${rowIndex} for master_id ${masterId}`
+    );
+  }
+  const rawEntityType = ownProp(master, 'entity_type');
+  if (rawEntityType !== undefined && rawEntityType !== 'place') {
+    throw new Error(
+      `place read failed: PostgREST returned unexpected master_products.entity_type at index ${rowIndex} for master_id ${masterId}`
+    );
+  }
+
+  return {
+    masterId,
+    modelKey,
+    name,
+    address,
+    lat,
+    lng,
+  };
+}
 
 /* ------------------------------------------------------------------------------------------ */
 /* Arguments                                                                                  */
@@ -270,13 +917,21 @@ export function createGoogleSearch(
   };
 
   return async place => {
+    if (!isValidCoordinatePair(place.lat, place.lng)) {
+      throw new Error('Google Places Text Search requires finite in-range place coordinates');
+    }
+    const requestLat = Object.is(place.lat, -0) ? 0 : place.lat;
+    const requestLng = Object.is(place.lng, -0) ? 0 : place.lng;
     const requestBody = JSON.stringify({
       textQuery: [place.name, place.address].filter(Boolean).join(', '),
       languageCode: 'vi',
       regionCode: 'VN',
       maxResultCount: 5,
       locationBias: {
-        circle: { center: { latitude: place.lat, longitude: place.lng }, radius: MAX_DISTANCE_M },
+        circle: {
+          center: { latitude: requestLat, longitude: requestLng },
+          radius: MAX_DISTANCE_M,
+        },
       },
     });
     for (let attempt = 0; ; attempt++) {
@@ -298,16 +953,21 @@ export function createGoogleSearch(
           redirect: 'error',
           signal: controller.signal,
         });
-        if (response.status === 429) {
+        const status = readHttpResponseStatus(response);
+        if (status === null) {
+          releaseBoundedResponseBody(response);
+          throw new Error('Google returned an invalid HTTP response');
+        }
+        if (status === 429) {
           releaseBoundedResponseBody(response);
           retryDelayMs = retry429DelaysMs[attempt];
           if (retryDelayMs === undefined) {
             throw new GoogleStopError('Google answered 429: quota, key or permission');
           }
-        } else if (response.status === 401 || response.status === 403) {
+        } else if (status === 401 || status === 403) {
           releaseBoundedResponseBody(response);
-          throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
-        } else if (response.status === 400) {
+          throw new GoogleStopError(`Google answered ${status}: quota, key or permission`);
+        } else if (status === 400) {
           // A deleted, expired or restricted key is answered with 400 (INVALID_ARGUMENT, reason API_KEY_INVALID or
           // API_KEY_EXPIRED), not 401: stop at once too, so such a run cannot end as a green list of failures.
           let detail = '';
@@ -327,10 +987,14 @@ export function createGoogleSearch(
             throw new GoogleStopError('Google answered 400: the API key is invalid or expired');
           }
           throw new Error('Google answered 400');
-        } else if (!response.ok) {
+        } else if (status !== 200) {
           releaseBoundedResponseBody(response);
-          throw new Error(`Google answered ${response.status}`);
+          throw new Error(`Google answered ${status}`);
         } else {
+          if (!isValidOkFlag(response)) {
+            releaseBoundedResponseBody(response);
+            throw new Error('Google returned an invalid HTTP response');
+          }
           const body = await readBoundedJsonValue(response, {
             maxBytes: MAX_GOOGLE_TEXT_SEARCH_BYTES,
             signal: controller.signal,
@@ -338,37 +1002,62 @@ export function createGoogleSearch(
           if (!isPlainRecord(body)) {
             throw new Error('Google Places Text Search returned non-object JSON payload');
           }
-          if (Object.hasOwn(body, 'places') && !Array.isArray(body.places)) {
-            throw new Error('Google Places Text Search returned non-array places field');
+          const hasPlaces = hasOwnStrict(body, 'places');
+          if (hasPlaces === OWN_PROP_THREW) {
+            throw new Error('Google Places Text Search returned unreadable places field');
           }
-          const places = Object.hasOwn(body, 'places') ? (body.places as unknown[]) : [];
+          let places: unknown[] = [];
+          let placesLength = 0;
+          if (hasPlaces) {
+            const rawPlaces = readOwnPropStrict(body, 'places');
+            if (rawPlaces === OWN_PROP_THREW || !isPlainArray(rawPlaces)) {
+              throw new Error('Google Places Text Search returned non-array places field');
+            }
+            let rawLength: unknown;
+            try {
+              rawLength = rawPlaces.length;
+            } catch {
+              throw new Error('Google Places Text Search returned unreadable places field');
+            }
+            if (
+              typeof rawLength !== 'number' ||
+              !Number.isSafeInteger(rawLength) ||
+              rawLength < 0 ||
+              Object.is(rawLength, -0)
+            ) {
+              throw new Error('Google Places Text Search returned unreadable places field');
+            }
+            places = rawPlaces;
+            placesLength = rawLength;
+          }
           const out: SearchCandidate[] = [];
-          for (const raw of places) {
+          for (let i = 0; i < placesLength; i += 1) {
+            if (hasOwnStrict(places, String(i)) !== true) continue;
+            let raw: unknown;
+            try {
+              raw = places[i];
+            } catch {
+              continue;
+            }
             if (!isPlainRecord(raw)) continue;
-            const rawId = Object.hasOwn(raw, 'id') ? raw.id : undefined;
-            const displayName =
-              Object.hasOwn(raw, 'displayName') && isPlainRecord(raw.displayName)
-                ? raw.displayName
-                : null;
-            const location =
-              Object.hasOwn(raw, 'location') && isPlainRecord(raw.location) ? raw.location : null;
-            const nameText =
-              displayName && Object.hasOwn(displayName, 'text') ? displayName.text : undefined;
-            const latitude =
-              location && Object.hasOwn(location, 'latitude') ? location.latitude : undefined;
-            const longitude =
-              location && Object.hasOwn(location, 'longitude') ? location.longitude : undefined;
+            const rawId = readOwnPropStrict(raw, 'id');
+            const rawDisplayName = readOwnPropStrict(raw, 'displayName');
+            const rawLocation = readOwnPropStrict(raw, 'location');
+            const displayName = isPlainRecord(rawDisplayName) ? rawDisplayName : null;
+            const location = isPlainRecord(rawLocation) ? rawLocation : null;
+            const nameText = displayName ? readOwnPropStrict(displayName, 'text') : undefined;
+            const latitude = location ? readOwnPropStrict(location, 'latitude') : undefined;
+            const longitude = location ? readOwnPropStrict(location, 'longitude') : undefined;
             if (
               typeof rawId === 'string' &&
               typeof nameText === 'string' &&
-              typeof latitude === 'number' &&
-              typeof longitude === 'number'
+              isValidCoordinatePair(latitude, longitude)
             ) {
               out.push({
                 id: rawId,
                 name: nameText,
-                lat: latitude,
-                lng: longitude,
+                lat: Object.is(latitude, -0) ? 0 : (latitude as number),
+                lng: Object.is(longitude, -0) ? 0 : (longitude as number),
               });
             }
           }
@@ -409,55 +1098,63 @@ export function createSupabasePlaceIdStore(client: RateSupabaseClient): PlaceIdS
         : [undefined];
       const byMasterId = new Map<string, PlaceRow>();
       for (const keyChunk of keyChunks) {
-        for (let from = 0; ; from += PAGE_SIZE) {
-          let query = client
-            .from('place_details')
-            .select(
-              'master_id, address, geo_lat, geo_lng, google_place_id, master_products!inner(model_key, name, status, entity_type)'
-            )
-            .is('google_place_id', null)
-            .not('geo_lat', 'is', null)
-            .not('geo_lng', 'is', null)
-            .eq('master_products.status', 'published')
-            .eq('master_products.entity_type', 'place')
-            .order('master_id')
-            .range(from, from + PAGE_SIZE - 1);
-          if (keyChunk) query = query.in('master_products.model_key', [...keyChunk]);
-          const { data, error } = await query;
-          if (error) {
-            if (
-              /google_place_id/.test(error.message ?? '') &&
-              /exist|column/i.test(error.message ?? '')
-            ) {
+        const seenInChunk = new Set<string>();
+        for (let pageIndex = 0, from = 0; ; pageIndex += 1, from += PAGE_SIZE) {
+          if (pageIndex >= MAX_RESOLVE_PAGES) {
+            throw new Error(
+              `place read failed: exceeded maximum pagination limit (${MAX_RESOLVE_PAGES} pages)`
+            );
+          }
+          let query: unknown = callClientMethod(client, 'from', 'place_details');
+          query = callClientMethod(
+            query,
+            'select',
+            'master_id, address, geo_lat, geo_lng, google_place_id, master_products!inner(model_key, name, status, entity_type)'
+          );
+          query = callClientMethod(query, 'is', 'google_place_id', null);
+          query = callClientMethod(query, 'not', 'geo_lat', 'is', null);
+          query = callClientMethod(query, 'not', 'geo_lng', 'is', null);
+          query = callClientMethod(query, 'eq', 'master_products.status', 'published');
+          query = callClientMethod(query, 'eq', 'master_products.entity_type', 'place');
+          query = callClientMethod(query, 'order', 'master_id');
+          query = callClientMethod(query, 'range', from, from + PAGE_SIZE - 1);
+          if (keyChunk) {
+            query = callClientMethod(query, 'in', 'master_products.model_key', [...keyChunk]);
+          }
+          const { raw } = await awaitQueryResult(query);
+          const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE });
+          if (parsed.errorMessage !== null) {
+            if (parsed.isMissingPlaceIdColumn) {
               throw new Error(
                 'rate.place_details.google_place_id does not exist: the DOS-Me migration is not applied here'
               );
             }
-            throw new Error(`place read failed: ${describeDbError(error)}`);
+            throw new Error(`place read failed: ${parsed.errorMessage}`);
           }
-          const page = (data ?? []) as unknown as Array<{
-            master_id: string;
-            address: string | null;
-            geo_lat: number;
-            geo_lng: number;
-            master_products:
-              { model_key: string; name: string } | { model_key: string; name: string }[];
-          }>;
-          for (const r of page) {
-            const m = Array.isArray(r.master_products) ? r.master_products[0] : r.master_products;
-            if (!m) continue;
-            if (!byMasterId.has(r.master_id)) {
-              byMasterId.set(r.master_id, {
-                masterId: r.master_id,
-                modelKey: m.model_key,
-                name: m.name,
-                address: r.address,
-                lat: r.geo_lat,
-                lng: r.geo_lng,
-              });
+          const seenInPage = new Set<string>();
+          let newlySeen = 0;
+          for (let i = 0; i < parsed.rows.length; i += 1) {
+            const place = parseUnresolvedPlaceRow(parsed.rows[i]!, i);
+            if (seenInPage.has(place.masterId)) {
+              throw new Error(
+                `place read failed: PostgREST returned duplicate master_id ${place.masterId} on page ${pageIndex}`
+              );
+            }
+            seenInPage.add(place.masterId);
+            if (!seenInChunk.has(place.masterId)) {
+              seenInChunk.add(place.masterId);
+              newlySeen += 1;
+            }
+            if (!byMasterId.has(place.masterId)) {
+              byMasterId.set(place.masterId, place);
             }
           }
-          if (page.length < PAGE_SIZE) break;
+          if (parsed.rows.length < PAGE_SIZE) break;
+          if (newlySeen === 0) {
+            throw new Error(
+              `place read failed: PostgREST pagination stalled (full page ${pageIndex} yielded 0 new rows)`
+            );
+          }
         }
       }
       const rows = [...byMasterId.values()];
@@ -467,14 +1164,40 @@ export function createSupabasePlaceIdStore(client: RateSupabaseClient): PlaceIdS
       return rows;
     },
     async setPlaceId(masterId, googlePlaceId) {
-      const { data, error } = await client
-        .from('place_details')
-        .update({ google_place_id: googlePlaceId })
-        .eq('master_id', masterId)
-        .is('google_place_id', null)
-        .select('master_id');
-      if (error) throw new Error(`place id write failed: ${describeDbError(error)}`);
-      return (data ?? []).length === 1;
+      if (!isSafeStringValue(masterId, MAX_ID_LENGTH)) {
+        throw new Error('place id write failed: invalid masterId');
+      }
+      if (typeof googlePlaceId !== 'string' || !PLACE_ID_RE.test(googlePlaceId)) {
+        throw new Error('place id write failed: invalid googlePlaceId');
+      }
+      let query: unknown = callClientMethod(client, 'from', 'place_details');
+      query = callClientMethod(query, 'update', { google_place_id: googlePlaceId });
+      query = callClientMethod(query, 'eq', 'master_id', masterId);
+      query = callClientMethod(query, 'is', 'google_place_id', null);
+      query = callClientMethod(query, 'select', 'master_id');
+      const { raw } = await awaitQueryResult(query);
+      const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE });
+      if (parsed.errorMessage !== null) {
+        throw new Error(`place id write failed: ${parsed.errorMessage}`);
+      }
+      if (parsed.rows.length === 0) return false;
+      if (parsed.rows.length > 1) {
+        throw new Error(
+          `place id write failed: PostgREST updated ${parsed.rows.length} rows for master_id ${masterId} (expected at most 1)`
+        );
+      }
+      const returnedMasterId = readOwnSafeString(parsed.rows[0], 'master_id', MAX_ID_LENGTH);
+      if (returnedMasterId === null) {
+        throw new Error(
+          'place id write failed: PostgREST returned a malformed updated row (missing or invalid master_id)'
+        );
+      }
+      if (returnedMasterId !== masterId) {
+        throw new Error(
+          `place id write failed: PostgREST updated unexpected master_id ${returnedMasterId} (expected ${masterId})`
+        );
+      }
+      return true;
     },
   };
 }
@@ -587,9 +1310,23 @@ export async function runResolve(
   }
   let written = 0;
   const skipped: string[] = [];
+  const done: string[] = [];
   for (const w of plan.writes) {
-    if (await store.setPlaceId(w.place.masterId, w.googlePlaceId)) written++;
-    else skipped.push(`${w.place.modelKey} (changed since the plan)`);
+    try {
+      if (await store.setPlaceId(w.place.masterId, w.googlePlaceId)) {
+        written++;
+        done.push(`${w.place.modelKey}  ${w.googlePlaceId}`);
+      } else {
+        skipped.push(`${w.place.modelKey} (changed since the plan)`);
+      }
+    } catch (err) {
+      const base = safeThrownErrorMessage(err);
+      throw new Error(
+        `${base} (after ${written} of ${plan.writes.length} place(s) written; stopped at ${w.place.modelKey})` +
+          (done.length > 0 ? `\nwritten so far:\n  ${done.join('\n  ')}` : ''),
+        { cause: err }
+      );
+    }
   }
   // Every write refused (for example row-level security stopping the role) must not end as a green
   // "applied: 0": the run did not do what --expect promised.
