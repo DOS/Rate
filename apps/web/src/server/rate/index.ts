@@ -610,6 +610,181 @@ export function getCachedMasterProducts(params?: MasterProductFilterParams) {
   );
 }
 
+function safeReadOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isUnsafeObjectKey(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+export type RatePostgrestListEnvelopeValidation =
+  | {
+      readonly ok: true;
+      readonly data: readonly unknown[];
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly status: number | null;
+      readonly isServerStatusFailure: boolean;
+    };
+
+/**
+ * Strict PostgREST list response envelope validator for cached loaders in
+ * `server/rate/index.ts`. Rejects non-record envelopes, throwing getters,
+ * revoked proxies, empty envelopes, invalid HTTP statuses, HTTP >= 500
+ * (including error-less 5xx before error-code inspection), non-null `error`,
+ * error-less HTTP >= 400, and non-array `data`.
+ *
+ * @internal Exported for unit tests.
+ */
+export function validateRatePostgrestListEnvelope(
+  raw: unknown
+): RatePostgrestListEnvelopeValidation {
+  if (!isPlainRecord(raw)) {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      isServerStatusFailure: true,
+    };
+  }
+
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return {
+      ok: false,
+      error: new Error('Unreadable PostgREST response envelope.'),
+      status: null,
+      isServerStatusFailure: true,
+    };
+  }
+
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      error: new Error('Empty PostgREST response envelope.'),
+      status: null,
+      isServerStatusFailure: true,
+    };
+  }
+
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  if (rawStatus === 0 && rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      error: rawError,
+      status: 0,
+      isServerStatusFailure: true,
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid PostgREST HTTP status.'),
+      status: null,
+      isServerStatusFailure: true,
+    };
+  }
+
+  const status = parsedStatus.status;
+
+  // Reject HTTP 5xx before inspecting error payloads so transient 502/503
+  // outages can never be misclassified as missing-schema or cached as empty,
+  // while preserving any original database error cause for diagnostics.
+  if (status !== null && status >= 500) {
+    return {
+      ok: false,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      isServerStatusFailure: true,
+    };
+  }
+
+  if (rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      error: rawError,
+      status,
+      isServerStatusFailure: false,
+    };
+  }
+
+  if (status !== null && status >= 400) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      isServerStatusFailure: true,
+    };
+  }
+
+  const rawData = dataProp.present ? dataProp.value : undefined;
+  if (!safeIsArray(rawData)) {
+    return {
+      ok: false,
+      error: new Error('PostgREST response data is not an array.'),
+      status,
+      isServerStatusFailure: true,
+    };
+  }
+
+  return {
+    ok: true,
+    data: rawData,
+    status,
+  };
+}
+
 async function _getHomeExpertMasterProducts(
   limit: number
 ): Promise<MasterProduct[]> {
@@ -619,7 +794,8 @@ async function _getHomeExpertMasterProducts(
       : 24;
   const supabase = getRateClient();
   const categorySlugMapRead = getCategorySlugMap();
-  const { data, error } = await supabase
+  categorySlugMapRead.catch(() => undefined);
+  const rawRes: unknown = await supabase
     .from('master_products')
     .select('*')
     .eq('status', 'published')
@@ -631,15 +807,16 @@ async function _getHomeExpertMasterProducts(
     .order('id', { ascending: true })
     .limit(safeLimit);
 
-  if (error) {
-    throw new RateDataUnavailableError('home expert master products', error);
-  }
-  if (!safeIsArray(data)) {
-    return [];
+  const parsed = validateRatePostgrestListEnvelope(rawRes);
+  if (!parsed.ok) {
+    throw new RateDataUnavailableError(
+      'home expert master products',
+      parsed.error as { message?: string } | null
+    );
   }
   const categorySlugById = await categorySlugMapRead;
   const normalized = (
-    safeDenseArrayElements(data, safeLimit) as MasterProduct[]
+    safeDenseArrayElements(parsed.data, safeLimit) as MasterProduct[]
   ).map((row) => normalizeMasterProductRow(row, null, categorySlugById));
   return attachMasterProductsExpertScoreOrigins(normalized);
 }
@@ -1546,8 +1723,11 @@ const POPULATED_CATEGORIES_PROBE_CONCURRENCY = 10;
 const POPULATED_CATEGORIES_NULL_PAGE_SIZE = 1000;
 const POPULATED_CATEGORIES_NULL_MAX_PAGES = 50;
 
-function toPopulatedCategoriesError(error: unknown): unknown {
-  if (isMissingSchemaTableError(error)) {
+function toPopulatedCategoriesError(
+  error: unknown,
+  options?: { readonly isServerStatusFailure?: boolean }
+): unknown {
+  if (!options?.isServerStatusFailure && isMissingSchemaTableError(error)) {
     return error;
   }
   return new RateDataUnavailableError(
@@ -1560,14 +1740,15 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
   const supabase = getRateClient();
   // Focused lightweight query decoupled from getRatePlatformStats() (which
   // queries reviews, review_flags, price_history, merchants, and item links).
-  const catsRes = await supabase
+  const rawCatsRes: unknown = await supabase
     .from('categories')
     .select('id, slug, display_order')
     .order('display_order', { ascending: true });
-  if (catsRes.error) {
-    throw toPopulatedCategoriesError(catsRes.error);
+  const catsParsed = validateRatePostgrestListEnvelope(rawCatsRes);
+  if (!catsParsed.ok) {
+    throw toPopulatedCategoriesError(catsParsed.error, catsParsed);
   }
-  const categories = safeDenseArrayElements(catsRes.data, 500)
+  const categories = safeDenseArrayElements(catsParsed.data, 500)
     .filter(isPlainRecord)
     .map((row) => ({
       id: sanitizeCachedEntityId(ownProp(row, 'id')),
@@ -1608,7 +1789,7 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
       offset,
       offset + POPULATED_CATEGORIES_PROBE_CONCURRENCY
     );
-    const batchResults = await Promise.all(
+    const batchResults: unknown[] = await Promise.all(
       batch.map((cat) =>
         supabase
           .from('master_products')
@@ -1619,19 +1800,20 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
       )
     );
     for (let i = 0; i < batch.length; i += 1) {
-      const res = batchResults[i]!;
-      if (res.error) {
-        throw toPopulatedCategoriesError(res.error);
+      const probeParsed = validateRatePostgrestListEnvelope(batchResults[i]);
+      if (!probeParsed.ok) {
+        throw toPopulatedCategoriesError(probeParsed.error, probeParsed);
       }
-      if (safeDenseArrayElements(res.data, 1).length > 0) {
+      if (safeDenseArrayElements(probeParsed.data, 1).length > 0) {
         populatedSlugs.add(batch[i]!.slug);
       }
     }
   }
 
-  const firstNullCatRes = await firstNullCatRead;
-  if (firstNullCatRes.error) {
-    throw toPopulatedCategoriesError(firstNullCatRes.error);
+  const rawFirstNullCatRes: unknown = await firstNullCatRead;
+  const firstNullParsed = validateRatePostgrestListEnvelope(rawFirstNullCatRes);
+  if (!firstNullParsed.ok) {
+    throw toPopulatedCategoriesError(firstNullParsed.error, firstNullParsed);
   }
 
   const collectNullCatRows = (rows: unknown[]): void => {
@@ -1646,7 +1828,7 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
   };
 
   const firstNullRows = safeDenseArrayElements(
-    firstNullCatRes.data,
+    firstNullParsed.data,
     POPULATED_CATEGORIES_NULL_PAGE_SIZE
   );
   collectNullCatRows(firstNullRows);
@@ -1664,18 +1846,19 @@ async function _fetchPopulatedCategorySlugs(): Promise<string[]> {
       }
       const from = page * POPULATED_CATEGORIES_NULL_PAGE_SIZE;
       const to = from + POPULATED_CATEGORIES_NULL_PAGE_SIZE - 1;
-      const { data, error } = await supabase
+      const rawNullPageRes: unknown = await supabase
         .from('master_products')
         .select('id, slug, name, model, category_id, metadata, specifications')
         .eq('status', 'published')
         .is('category_id', null)
         .order('id', { ascending: true })
         .range(from, to);
-      if (error) {
-        throw toPopulatedCategoriesError(error);
+      const nullPageParsed = validateRatePostgrestListEnvelope(rawNullPageRes);
+      if (!nullPageParsed.ok) {
+        throw toPopulatedCategoriesError(nullPageParsed.error, nullPageParsed);
       }
       const rows = safeDenseArrayElements(
-        data,
+        nullPageParsed.data,
         POPULATED_CATEGORIES_NULL_PAGE_SIZE
       );
       collectNullCatRows(rows);
