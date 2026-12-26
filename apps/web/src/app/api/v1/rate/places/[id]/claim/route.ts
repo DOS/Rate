@@ -124,7 +124,10 @@ export async function GET(
 
     const targetResult = await resolvePlaceClaimTarget(readClient, placeId);
     if (!targetResult.ok) {
-      if (targetResult.status === 503) {
+      if (
+        targetResult.status === 503 &&
+        targetResult.code === 'schema_unavailable'
+      ) {
         return NextResponse.json(
           {
             ok: true,
@@ -169,7 +172,10 @@ export async function GET(
       }
     );
     if (!statusResult.ok) {
-      if (statusResult.status === 503) {
+      if (
+        statusResult.status === 503 &&
+        statusResult.code === 'schema_unavailable'
+      ) {
         return NextResponse.json(
           {
             ok: true,
@@ -187,6 +193,7 @@ export async function GET(
       log.error('failed to read place claim status', {
         placeId,
         code: statusResult.code,
+        status: statusResult.status,
       });
       return NextResponse.json(
         { ok: false, error: statusResult.error, code: statusResult.code },

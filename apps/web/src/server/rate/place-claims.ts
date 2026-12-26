@@ -525,14 +525,400 @@ export async function verifyPlaceClaimDnsTxt(
   return false;
 }
 
+export type PlaceClaimPostgrestEnvelopeValidation<TData> =
+  | {
+      readonly ok: true;
+      readonly data: TData;
+      readonly count: number | null;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly status: number | null;
+      readonly malformed: boolean;
+    };
+
+function safeCheckEnvelopeArray(
+  value: unknown
+): { readonly ok: true; readonly isArray: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, isArray: Array.isArray(value) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  obj: object,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '0') {
+      return { ok: true, status: 0 };
+    }
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+/**
+ * Self-contained PostgREST envelope validator for place-claim queries.
+ * Rejects non-object envelopes, unreadable/throwing getters, revoked proxies,
+ * invalid or non-finite HTTP statuses, transport-failure `status: 0` (even
+ * when `error` is null), HTTP >= 500 (even when `error` is null), HTTP 204
+ * empty-body responses on read/returning queries (`expectArray !== null`),
+ * HTTP 429 rate-limit outages, non-null `error`, error-less HTTP >= 400, and
+ * unexpected `data` shapes.
+ *
+ * @internal Exported for unit tests.
+ */
+export function validatePlaceClaimPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: true }
+): PlaceClaimPostgrestEnvelopeValidation<unknown[]>;
+export function validatePlaceClaimPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: false }
+): PlaceClaimPostgrestEnvelopeValidation<Record<string, unknown> | null>;
+export function validatePlaceClaimPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: null }
+): PlaceClaimPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null
+>;
+export function validatePlaceClaimPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: boolean | null }
+): PlaceClaimPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null
+> {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+    };
+  }
+  const rawArrayCheck = safeCheckEnvelopeArray(raw);
+  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+    };
+  }
+
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  const countProp = safeReadOwnEnvelopeProp(raw, 'count');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !countProp.ok) {
+    return {
+      ok: false,
+      error: new Error('Unreadable PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+    };
+  }
+
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      error: new Error('Empty PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid PostgREST HTTP status.'),
+      status: null,
+      malformed: true,
+    };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+
+  // Reject HTTP 5xx before inspecting error codes so a 5xx outage cannot be
+  // misclassified downstream as a missing-schema error or empty result.
+  if (status !== null && status >= 500) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+    };
+  }
+
+  // PostgREST / supabase-js returns `status: 0` on fetch/network failures.
+  // Reject error-less `status: 0` and prevent `status: 0` envelopes from being
+  // misclassified as missing-schema errors, while preserving genuine network
+  // failure `error` payloads and `status: 0`.
+  if (status === 0) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isSchemaUnavailableError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 0,
+        malformed: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST transport failure (HTTP 0).'),
+      status: 0,
+      malformed: false,
+    };
+  }
+
+  // Reject HTTP 204 on read/returning queries (`expectArray !== null`) because
+  // gateway empty-body 204 outages must not masquerade as empty arrays or null
+  // not-found results, while keeping 204 valid for void writes (`expectArray: null`).
+  if (status === 204 && options.expectArray !== null) {
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 204.'),
+      status: 204,
+      malformed: false,
+    };
+  }
+
+  // Reject HTTP 429 rate-limit outages before schema-unavailable classification
+  // while preserving genuine non-schema error payloads.
+  if (status === 429) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isSchemaUnavailableError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 429,
+        malformed: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 429.'),
+      status: 429,
+      malformed: false,
+    };
+  }
+
+  if (rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      error: rawError,
+      status,
+      malformed: false,
+    };
+  }
+
+  // Reject error-less 4xx responses (e.g. gateway 403/404) after preserving
+  // real 4xx `error` payloads above so genuine schema-missing codes keep their
+  // metadata while error-less 4xx never masquerades as healthy data.
+  if (status !== null && status >= 400) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+    };
+  }
+
+  if (!dataProp.present) {
+    return {
+      ok: false,
+      error: new Error('Missing data field in PostgREST response envelope.'),
+      status,
+      malformed: true,
+    };
+  }
+
+  const rawCount = countProp.present ? countProp.value : null;
+  const count =
+    typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+      ? rawCount
+      : null;
+
+  if (options.expectArray === true) {
+    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+      return {
+        ok: false,
+        error: new Error('Expected array data in PostgREST response envelope.'),
+        status,
+        malformed: true,
+      };
+    }
+    return {
+      ok: true,
+      data: dataProp.value as unknown[],
+      count,
+      status,
+    };
+  }
+
+  if (dataProp.value === null) {
+    return {
+      ok: true,
+      data: null,
+      count,
+      status,
+    };
+  }
+
+  if (typeof dataProp.value !== 'object') {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+    };
+  }
+  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+  if (!singleDataArrayCheck.ok) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+    };
+  }
+  if (options.expectArray === null) {
+    return {
+      ok: true,
+      data: singleDataArrayCheck.isArray
+        ? (dataProp.value as unknown[])
+        : (dataProp.value as Record<string, unknown>),
+      count,
+      status,
+    };
+  }
+  if (singleDataArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+    };
+  }
+
+  return {
+    ok: true,
+    data: dataProp.value as Record<string, unknown>,
+    count,
+    status,
+  };
+}
+
+function isSchemaUnavailableEnvelopeFailure(
+  envelope: Extract<
+    PlaceClaimPostgrestEnvelopeValidation<unknown>,
+    { readonly ok: false }
+  >
+): boolean {
+  if (
+    envelope.malformed ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429 ||
+    (envelope.status !== null && envelope.status >= 500)
+  ) {
+    return false;
+  }
+  return isSchemaUnavailableError(envelope.error);
+}
+
+function postgrestFailureStatus(
+  envelope: Extract<
+    PlaceClaimPostgrestEnvelopeValidation<unknown>,
+    { readonly ok: false }
+  >
+): 500 | 503 {
+  if (
+    envelope.malformed ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429 ||
+    envelope.status === 502 ||
+    envelope.status === 503 ||
+    envelope.status === 504
+  ) {
+    return 503;
+  }
+  return 500;
+}
+
 export function isUniqueViolationError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const rec = error as Record<string, unknown>;
-  const code = typeof rec.code === 'string' ? rec.code.trim() : '';
-  if (code === '23505') return true;
-  const message =
-    typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
-  return message.includes('duplicate key') || message.includes('unique');
+  try {
+    const rec = error as Record<string, unknown>;
+    const code = typeof rec.code === 'string' ? rec.code.trim() : '';
+    if (code === '23505') return true;
+    const message =
+      typeof rec.message === 'string' ? rec.message.toLowerCase() : '';
+    return message.includes('duplicate key') || message.includes('unique');
+  } catch {
+    return false;
+  }
 }
 
 export function toPlaceClaimApiItem(
@@ -606,15 +992,18 @@ export async function resolvePlaceClaimTarget(
     }
 > {
   try {
-    const { data: placeRow, error: placeError } = await client
-      .schema('rate')
-      .from('place_details')
-      .select('master_id, website')
-      .eq('master_id', placeId)
-      .maybeSingle();
+    const placeEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('place_details')
+        .select('master_id, website')
+        .eq('master_id', placeId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (placeError) {
-      if (isSchemaUnavailableError(placeError)) {
+    if (!placeEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(placeEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -624,12 +1013,13 @@ export async function resolvePlaceClaimTarget(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(placeEnvelope),
         code: 'QUERY_FAILED',
         error: 'Could not load place details',
       };
     }
 
+    const placeRow = placeEnvelope.data;
     if (!placeRow) {
       return {
         ok: false,
@@ -639,15 +1029,18 @@ export async function resolvePlaceClaimTarget(
       };
     }
 
-    const { data: masterRow, error: masterError } = await client
-      .schema('rate')
-      .from('master_products')
-      .select('item_id')
-      .eq('id', placeId)
-      .maybeSingle();
+    const masterEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('master_products')
+        .select('item_id')
+        .eq('id', placeId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (masterError) {
-      if (isSchemaUnavailableError(masterError)) {
+    if (!masterEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(masterEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -657,12 +1050,13 @@ export async function resolvePlaceClaimTarget(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(masterEnvelope),
         code: 'QUERY_FAILED',
         error: 'Could not resolve place item linkage',
       };
     }
 
+    const masterRow = masterEnvelope.data;
     const itemId =
       masterRow &&
       typeof masterRow.item_id === 'string' &&
@@ -741,26 +1135,42 @@ export async function getPlaceClaimStatus(
   try {
     let subscriptionVerified = false;
     try {
-      const { data: subRow, error: subError } = await readClient
-        .schema('rate')
-        .from('business_subscriptions')
-        .select('item_id, verified_badge, claim_id')
-        .eq('item_id', target.itemId)
-        .maybeSingle();
+      const subEnvelope = validatePlaceClaimPostgrestEnvelope(
+        await readClient
+          .schema('rate')
+          .from('business_subscriptions')
+          .select('item_id, verified_badge, claim_id')
+          .eq('item_id', target.itemId)
+          .maybeSingle(),
+        { expectArray: false }
+      );
 
-      if (subError) {
-        if (!isSchemaUnavailableError(subError)) {
+      if (!subEnvelope.ok) {
+        if (!isSchemaUnavailableEnvelopeFailure(subEnvelope)) {
+          const failureStatus = postgrestFailureStatus(subEnvelope);
           log.warn('failed to read business_subscriptions for place claim', {
             placeId: target.placeId,
             itemId: target.itemId,
-            error: serializeError(subError),
+            status: subEnvelope.status,
+            error: serializeError(subEnvelope.error),
           });
+          if (
+            failureStatus === 503 ||
+            (subEnvelope.status !== null && subEnvelope.status >= 500)
+          ) {
+            return {
+              ok: false,
+              status: failureStatus,
+              code: 'QUERY_FAILED',
+              error: 'Could not load claim status',
+            };
+          }
         }
       } else if (
-        isPlainObject(subRow) &&
-        subRow.verified_badge === true &&
-        typeof subRow.claim_id === 'string' &&
-        subRow.claim_id.trim().length > 0
+        isPlainObject(subEnvelope.data) &&
+        subEnvelope.data.verified_badge === true &&
+        typeof subEnvelope.data.claim_id === 'string' &&
+        subEnvelope.data.claim_id.trim().length > 0
       ) {
         subscriptionVerified = true;
       }
@@ -782,16 +1192,19 @@ export async function getPlaceClaimStatus(
     if (viewerUserId) {
       const rawUserRateClient: unknown = options?.userRateClient;
       if (isRateSchemaClient(rawUserRateClient)) {
-        const { data: myRows, error: myError } = await rawUserRateClient
-          .from('business_claims')
-          .select(USER_SCOPED_CLAIM_SELECT_COLUMNS)
-          .eq('item_id', target.itemId)
-          .eq('claimant_user_id', viewerUserId)
-          .order('created_at', { ascending: false })
-          .limit(1);
+        const myEnvelope = validatePlaceClaimPostgrestEnvelope(
+          await rawUserRateClient
+            .from('business_claims')
+            .select(USER_SCOPED_CLAIM_SELECT_COLUMNS)
+            .eq('item_id', target.itemId)
+            .eq('claimant_user_id', viewerUserId)
+            .order('created_at', { ascending: false })
+            .limit(1),
+          { expectArray: true }
+        );
 
-        if (myError) {
-          if (isSchemaUnavailableError(myError)) {
+        if (!myEnvelope.ok) {
+          if (isSchemaUnavailableEnvelopeFailure(myEnvelope)) {
             return {
               ok: false,
               status: 503,
@@ -799,52 +1212,81 @@ export async function getPlaceClaimStatus(
               error: 'Business claims schema is not available yet',
             };
           }
+          const failureStatus = postgrestFailureStatus(myEnvelope);
           log.warn('failed to load caller claim via user-scoped client', {
             placeId: target.placeId,
             itemId: target.itemId,
-            error: serializeError(myError),
+            status: myEnvelope.status,
+            error: serializeError(myEnvelope.error),
           });
-        } else if (Array.isArray(myRows) && isPlainObject(myRows[0])) {
-          const first = myRows[0];
+          if (
+            failureStatus === 503 ||
+            (myEnvelope.status !== null && myEnvelope.status >= 500)
+          ) {
+            return {
+              ok: false,
+              status: failureStatus,
+              code: 'QUERY_FAILED',
+              error: 'Could not load claim status',
+            };
+          }
+        } else if (isPlainObject(myEnvelope.data[0])) {
+          const first = myEnvelope.data[0];
           myClaim = toPlaceClaimApiItem(first);
           myClaimMatchesViewer = first.claimant_user_id === viewerUserId;
         }
       } else if (adminClient) {
         try {
-          const { data: myRows, error: myError } = await adminClient
-            .schema('rate')
-            .from('business_claims')
-            .select(SAFE_CLAIM_SELECT_COLUMNS)
-            .eq('item_id', target.itemId)
-            .eq('claimant_user_id', viewerUserId)
-            .order('created_at', { ascending: false })
-            .limit(1);
+          const myEnvelope = validatePlaceClaimPostgrestEnvelope(
+            await adminClient
+              .schema('rate')
+              .from('business_claims')
+              .select(SAFE_CLAIM_SELECT_COLUMNS)
+              .eq('item_id', target.itemId)
+              .eq('claimant_user_id', viewerUserId)
+              .order('created_at', { ascending: false })
+              .limit(1),
+            { expectArray: true }
+          );
 
-          if (myError) {
+          if (!myEnvelope.ok) {
             if (
-              isSchemaUnavailableError(myError) ||
-              isLegacyApiKeyDisabledError(myError)
+              isSchemaUnavailableEnvelopeFailure(myEnvelope) ||
+              isLegacyApiKeyDisabledError(myEnvelope.error)
             ) {
               log.warn(
                 'degrading admin fallback caller claim query due to unavailable key or schema',
                 {
                   placeId: target.placeId,
                   itemId: target.itemId,
-                  error: serializeError(myError),
+                  error: serializeError(myEnvelope.error),
                 }
               );
             } else {
+              const failureStatus = postgrestFailureStatus(myEnvelope);
               log.warn(
                 'admin fallback caller claim query failed; continuing with null my_claim',
                 {
                   placeId: target.placeId,
                   itemId: target.itemId,
-                  error: serializeError(myError),
+                  status: myEnvelope.status,
+                  error: serializeError(myEnvelope.error),
                 }
               );
+              if (
+                failureStatus === 503 ||
+                (myEnvelope.status !== null && myEnvelope.status >= 500)
+              ) {
+                return {
+                  ok: false,
+                  status: failureStatus,
+                  code: 'QUERY_FAILED',
+                  error: 'Could not load claim status',
+                };
+              }
             }
-          } else if (Array.isArray(myRows) && isPlainObject(myRows[0])) {
-            const first = myRows[0];
+          } else if (isPlainObject(myEnvelope.data[0])) {
+            const first = myEnvelope.data[0];
             myClaim = toPlaceClaimApiItem(first);
             myClaimMatchesViewer = first.claimant_user_id === viewerUserId;
           }
@@ -871,41 +1313,58 @@ export async function getPlaceClaimStatus(
 
     if (!hasVerifiedOwner && adminClient) {
       try {
-        const { data: verifiedRows, error: verifiedError } = await adminClient
-          .schema('rate')
-          .from('business_claims')
-          .select('id, claimant_user_id, revoked_at')
-          .eq('item_id', target.itemId)
-          .eq('status', 'verified')
-          .is('revoked_at', null)
-          .limit(1);
+        const verifiedEnvelope = validatePlaceClaimPostgrestEnvelope(
+          await adminClient
+            .schema('rate')
+            .from('business_claims')
+            .select('id, claimant_user_id, revoked_at')
+            .eq('item_id', target.itemId)
+            .eq('status', 'verified')
+            .is('revoked_at', null)
+            .limit(1),
+          { expectArray: true }
+        );
 
-        if (verifiedError) {
+        if (!verifiedEnvelope.ok) {
           if (
-            isSchemaUnavailableError(verifiedError) ||
-            isLegacyApiKeyDisabledError(verifiedError)
+            isSchemaUnavailableEnvelopeFailure(verifiedEnvelope) ||
+            isLegacyApiKeyDisabledError(verifiedEnvelope.error)
           ) {
             log.warn(
               'degrading verified-owner check due to unavailable admin key or schema',
               {
                 placeId: target.placeId,
                 itemId: target.itemId,
-                error: serializeError(verifiedError),
+                error: serializeError(verifiedEnvelope.error),
               }
             );
           } else {
+            const failureStatus = postgrestFailureStatus(verifiedEnvelope);
             log.warn(
               'admin verified-owner check failed; falling back to least-privilege status',
               {
                 placeId: target.placeId,
                 itemId: target.itemId,
-                error: serializeError(verifiedError),
+                status: verifiedEnvelope.status,
+                error: serializeError(verifiedEnvelope.error),
               }
             );
+            if (
+              failureStatus === 503 ||
+              (verifiedEnvelope.status !== null &&
+                verifiedEnvelope.status >= 500)
+            ) {
+              return {
+                ok: false,
+                status: failureStatus,
+                code: 'QUERY_FAILED',
+                error: 'Could not load claim status',
+              };
+            }
           }
-        } else if (Array.isArray(verifiedRows)) {
-          const activeVerifiedRows = verifiedRows.filter(
-            (row) =>
+        } else {
+          const activeVerifiedRows = verifiedEnvelope.data.filter(
+            (row): row is Record<string, unknown> =>
               isPlainObject(row) &&
               (row.revoked_at === null || row.revoked_at === undefined)
           );
@@ -1016,16 +1475,19 @@ export async function createPendingPlaceClaim(
   }
 
   try {
-    const { data: verifiedRows, error: verifiedError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .select('id')
-      .eq('item_id', target.itemId)
-      .eq('status', 'verified')
-      .limit(1);
+    const verifiedEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .select('id')
+        .eq('item_id', target.itemId)
+        .eq('status', 'verified')
+        .limit(1),
+      { expectArray: true }
+    );
 
-    if (verifiedError) {
-      if (isSchemaUnavailableError(verifiedError)) {
+    if (!verifiedEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(verifiedEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1035,13 +1497,13 @@ export async function createPendingPlaceClaim(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(verifiedEnvelope),
         code: 'QUERY_FAILED',
         error: 'Could not verify existing claim state',
       };
     }
 
-    if (Array.isArray(verifiedRows) && verifiedRows.length > 0) {
+    if (verifiedEnvelope.data.length > 0) {
       return {
         ok: false,
         status: 409,
@@ -1050,17 +1512,20 @@ export async function createPendingPlaceClaim(
       };
     }
 
-    const { data: pendingRows, error: pendingError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .select('id')
-      .eq('item_id', target.itemId)
-      .eq('claimant_user_id', userId)
-      .eq('status', 'pending')
-      .limit(1);
+    const pendingEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .select('id')
+        .eq('item_id', target.itemId)
+        .eq('claimant_user_id', userId)
+        .eq('status', 'pending')
+        .limit(1),
+      { expectArray: true }
+    );
 
-    if (pendingError) {
-      if (isSchemaUnavailableError(pendingError)) {
+    if (!pendingEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(pendingEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1070,13 +1535,13 @@ export async function createPendingPlaceClaim(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(pendingEnvelope),
         code: 'QUERY_FAILED',
         error: 'Could not verify pending claims',
       };
     }
 
-    if (Array.isArray(pendingRows) && pendingRows.length > 0) {
+    if (pendingEnvelope.data.length > 0) {
       return {
         ok: false,
         status: 409,
@@ -1095,23 +1560,26 @@ export async function createPendingPlaceClaim(
       ...(input.evidenceNote ? { evidence_note: input.evidenceNote } : {}),
     };
 
-    const { data: insertedRow, error: insertError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .insert({
-        item_id: target.itemId,
-        claimant_user_id: userId,
-        business_email: input.businessEmail,
-        verification_method: input.verificationMethod,
-        verification_token_hash: tokenHash,
-        status: 'pending',
-        metadata,
-      })
-      .select(SAFE_CLAIM_SELECT_COLUMNS)
-      .single();
+    const insertEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .insert({
+          item_id: target.itemId,
+          claimant_user_id: userId,
+          business_email: input.businessEmail,
+          verification_method: input.verificationMethod,
+          verification_token_hash: tokenHash,
+          status: 'pending',
+          metadata,
+        })
+        .select(SAFE_CLAIM_SELECT_COLUMNS)
+        .single(),
+      { expectArray: false }
+    );
 
-    if (insertError) {
-      if (isUniqueViolationError(insertError)) {
+    if (!insertEnvelope.ok) {
+      if (isUniqueViolationError(insertEnvelope.error)) {
         return {
           ok: false,
           status: 409,
@@ -1119,7 +1587,7 @@ export async function createPendingPlaceClaim(
           error: 'A conflicting ownership claim already exists for this place.',
         };
       }
-      if (isSchemaUnavailableError(insertError)) {
+      if (isSchemaUnavailableEnvelopeFailure(insertEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1127,16 +1595,17 @@ export async function createPendingPlaceClaim(
           error: 'Business claims schema is not available yet',
         };
       }
+      const failureStatus = postgrestFailureStatus(insertEnvelope);
       return {
         ok: false,
-        status: 500,
-        code: 'DB_INSERT_FAILED',
+        status: failureStatus,
+        code: failureStatus === 503 ? 'QUERY_FAILED' : 'DB_INSERT_FAILED',
         error: 'Could not submit ownership claim',
       };
     }
 
-    const claim = insertedRow
-      ? toPlaceClaimApiItem(insertedRow as Record<string, unknown>)
+    const claim = insertEnvelope.data
+      ? toPlaceClaimApiItem(insertEnvelope.data)
       : null;
     if (!claim) {
       return {
@@ -1199,9 +1668,11 @@ export async function listAdminPlaceClaims(
       query = query.eq('status', options.status);
     }
 
-    const { data, error } = await query;
-    if (error) {
-      if (isSchemaUnavailableError(error)) {
+    const claimsEnvelope = validatePlaceClaimPostgrestEnvelope(await query, {
+      expectArray: true,
+    });
+    if (!claimsEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(claimsEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1211,14 +1682,14 @@ export async function listAdminPlaceClaims(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(claimsEnvelope),
         code: 'QUERY_FAILED',
         error: 'Could not load business claims',
       };
     }
 
     const rawClaims: PlaceClaimApiItem[] = [];
-    for (const raw of Array.isArray(data) ? data : []) {
+    for (const raw of claimsEnvelope.data) {
       if (!raw || typeof raw !== 'object') continue;
       const item = toPlaceClaimApiItem(raw as Record<string, unknown>, {
         includeClaimantUserId: true,
@@ -1284,21 +1755,24 @@ export async function verifyOwnPendingDnsTxtClaim(
   const { target } = targetResult;
 
   try {
-    const { data: pendingRows, error: pendingError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .select(
-        'id, item_id, status, verification_method, verification_token_hash, metadata'
-      )
-      .eq('item_id', target.itemId)
-      .eq('claimant_user_id', input.userId)
-      .eq('status', 'pending')
-      .eq('verification_method', 'dns_txt')
-      .order('created_at', { ascending: false })
-      .limit(1);
+    const pendingEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .select(
+          'id, item_id, status, verification_method, verification_token_hash, metadata'
+        )
+        .eq('item_id', target.itemId)
+        .eq('claimant_user_id', input.userId)
+        .eq('status', 'pending')
+        .eq('verification_method', 'dns_txt')
+        .order('created_at', { ascending: false })
+        .limit(1),
+      { expectArray: true }
+    );
 
-    if (pendingError) {
-      if (isSchemaUnavailableError(pendingError)) {
+    if (!pendingEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(pendingEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1308,17 +1782,15 @@ export async function verifyOwnPendingDnsTxtClaim(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(pendingEnvelope),
         code: 'QUERY_FAILED',
         error: 'Could not load pending DNS TXT claim',
       };
     }
 
     const pendingRow =
-      Array.isArray(pendingRows) &&
-      pendingRows[0] &&
-      typeof pendingRows[0] === 'object'
-        ? (pendingRows[0] as Record<string, unknown>)
+      pendingEnvelope.data[0] && typeof pendingEnvelope.data[0] === 'object'
+        ? (pendingEnvelope.data[0] as Record<string, unknown>)
         : null;
 
     if (!pendingRow || typeof pendingRow.id !== 'string') {
@@ -1331,17 +1803,20 @@ export async function verifyOwnPendingDnsTxtClaim(
     }
 
     const pendingId = pendingRow.id;
-    const { data: verifiedRows, error: verifiedError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .select('id')
-      .eq('item_id', target.itemId)
-      .eq('status', 'verified')
-      .neq('id', pendingId)
-      .limit(1);
+    const verifiedEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .select('id')
+        .eq('item_id', target.itemId)
+        .eq('status', 'verified')
+        .neq('id', pendingId)
+        .limit(1),
+      { expectArray: true }
+    );
 
-    if (verifiedError) {
-      if (isSchemaUnavailableError(verifiedError)) {
+    if (!verifiedEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(verifiedEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1351,13 +1826,13 @@ export async function verifyOwnPendingDnsTxtClaim(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(verifiedEnvelope),
         code: 'QUERY_FAILED',
         error: 'Could not verify existing claim state',
       };
     }
 
-    if (Array.isArray(verifiedRows) && verifiedRows.length > 0) {
+    if (verifiedEnvelope.data.length > 0) {
       return {
         ok: false,
         status: 409,
@@ -1400,24 +1875,27 @@ export async function verifyOwnPendingDnsTxtClaim(
       dns_txt_verified_at: nowIso,
     };
 
-    const { data: updated, error: updateError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .update({
-        status: 'verified',
-        verified_at: nowIso,
-        revoked_at: null,
-        reviewed_by: 'dns_txt_auto',
-        metadata: nextMetadata,
-        updated_at: nowIso,
-      })
-      .eq('id', pendingId)
-      .eq('status', 'pending')
-      .select(SAFE_CLAIM_SELECT_COLUMNS)
-      .maybeSingle();
+    const updateEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .update({
+          status: 'verified',
+          verified_at: nowIso,
+          revoked_at: null,
+          reviewed_by: 'dns_txt_auto',
+          metadata: nextMetadata,
+          updated_at: nowIso,
+        })
+        .eq('id', pendingId)
+        .eq('status', 'pending')
+        .select(SAFE_CLAIM_SELECT_COLUMNS)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (updateError) {
-      if (isUniqueViolationError(updateError)) {
+    if (!updateEnvelope.ok) {
+      if (isUniqueViolationError(updateEnvelope.error)) {
         return {
           ok: false,
           status: 409,
@@ -1425,7 +1903,7 @@ export async function verifyOwnPendingDnsTxtClaim(
           error: 'Another verified owner claim already exists for this place.',
         };
       }
-      if (isSchemaUnavailableError(updateError)) {
+      if (isSchemaUnavailableEnvelopeFailure(updateEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1433,14 +1911,16 @@ export async function verifyOwnPendingDnsTxtClaim(
           error: 'Business claims schema is not available yet',
         };
       }
+      const failureStatus = postgrestFailureStatus(updateEnvelope);
       return {
         ok: false,
-        status: 500,
-        code: 'UPDATE_FAILED',
+        status: failureStatus,
+        code: failureStatus === 503 ? 'QUERY_FAILED' : 'UPDATE_FAILED',
         error: 'Could not verify business claim',
       };
     }
 
+    const updated = updateEnvelope.data;
     if (!updated) {
       return {
         ok: false,
@@ -1451,7 +1931,7 @@ export async function verifyOwnPendingDnsTxtClaim(
       };
     }
 
-    const claim = toPlaceClaimApiItem(updated as Record<string, unknown>);
+    const claim = toPlaceClaimApiItem(updated);
     if (!claim) {
       return {
         ok: false,
@@ -1507,17 +1987,20 @@ export async function reviewAdminPlaceClaim(
   }
 
   try {
-    const { data: existing, error: fetchError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .select(
-        'id, item_id, status, verification_method, verification_token_hash, metadata'
-      )
-      .eq('id', input.claimId)
-      .maybeSingle();
+    const fetchEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .select(
+          'id, item_id, status, verification_method, verification_token_hash, metadata'
+        )
+        .eq('id', input.claimId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (fetchError) {
-      if (isSchemaUnavailableError(fetchError)) {
+    if (!fetchEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(fetchEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1527,12 +2010,13 @@ export async function reviewAdminPlaceClaim(
       }
       return {
         ok: false,
-        status: 500,
+        status: postgrestFailureStatus(fetchEnvelope),
         code: 'QUERY_FAILED',
         error: 'Could not load business claim',
       };
     }
 
+    const existing = fetchEnvelope.data;
     if (!existing) {
       return {
         ok: false,
@@ -1542,7 +2026,7 @@ export async function reviewAdminPlaceClaim(
       };
     }
 
-    const existingRecord = existing as Record<string, unknown>;
+    const existingRecord = existing;
     const existingStatus = PLACE_CLAIM_STATUSES.includes(
       existingRecord.status as PlaceClaimStatus
     )
@@ -1580,17 +2064,20 @@ export async function reviewAdminPlaceClaim(
     };
 
     if (input.status === 'verified') {
-      const { data: conflictingRows, error: conflictError } = await client
-        .schema('rate')
-        .from('business_claims')
-        .select('id')
-        .eq('item_id', existingItemId)
-        .eq('status', 'verified')
-        .neq('id', existingId)
-        .limit(1);
+      const conflictEnvelope = validatePlaceClaimPostgrestEnvelope(
+        await client
+          .schema('rate')
+          .from('business_claims')
+          .select('id')
+          .eq('item_id', existingItemId)
+          .eq('status', 'verified')
+          .neq('id', existingId)
+          .limit(1),
+        { expectArray: true }
+      );
 
-      if (conflictError) {
-        if (isSchemaUnavailableError(conflictError)) {
+      if (!conflictEnvelope.ok) {
+        if (isSchemaUnavailableEnvelopeFailure(conflictEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -1600,13 +2087,13 @@ export async function reviewAdminPlaceClaim(
         }
         return {
           ok: false,
-          status: 500,
+          status: postgrestFailureStatus(conflictEnvelope),
           code: 'QUERY_FAILED',
           error: 'Could not verify existing claim state',
         };
       }
 
-      if (Array.isArray(conflictingRows) && conflictingRows.length > 0) {
+      if (conflictEnvelope.data.length > 0) {
         return {
           ok: false,
           status: 409,
@@ -1633,14 +2120,36 @@ export async function reviewAdminPlaceClaim(
             typeof existingMeta.place_id === 'string' &&
             isValidUuid(existingMeta.place_id)
           ) {
-            const { data: placeRow } = await client
-              .schema('rate')
-              .from('place_details')
-              .select('website')
-              .eq('master_id', existingMeta.place_id)
-              .maybeSingle();
-            if (placeRow && typeof placeRow.website === 'string') {
-              dnsHost = normalizeWebsiteHost(placeRow.website);
+            const placeEnvelope = validatePlaceClaimPostgrestEnvelope(
+              await client
+                .schema('rate')
+                .from('place_details')
+                .select('website')
+                .eq('master_id', existingMeta.place_id)
+                .maybeSingle(),
+              { expectArray: false }
+            );
+            if (!placeEnvelope.ok) {
+              if (isSchemaUnavailableEnvelopeFailure(placeEnvelope)) {
+                return {
+                  ok: false,
+                  status: 503,
+                  code: 'schema_unavailable',
+                  error: 'Place details schema is not available yet',
+                };
+              }
+              return {
+                ok: false,
+                status: postgrestFailureStatus(placeEnvelope),
+                code: 'QUERY_FAILED',
+                error: 'Could not load place details',
+              };
+            }
+            if (
+              placeEnvelope.data &&
+              typeof placeEnvelope.data.website === 'string'
+            ) {
+              dnsHost = normalizeWebsiteHost(placeEnvelope.data.website);
             }
           }
 
@@ -1675,17 +2184,20 @@ export async function reviewAdminPlaceClaim(
       ...(input.status === 'revoked' ? { revoked_at: nowIso } : {}),
     };
 
-    const { data: updated, error: updateError } = await client
-      .schema('rate')
-      .from('business_claims')
-      .update(updateFields)
-      .eq('id', input.claimId)
-      .eq('status', existingStatus)
-      .select(SAFE_CLAIM_SELECT_COLUMNS)
-      .maybeSingle();
+    const updateEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .update(updateFields)
+        .eq('id', input.claimId)
+        .eq('status', existingStatus)
+        .select(SAFE_CLAIM_SELECT_COLUMNS)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (updateError) {
-      if (isUniqueViolationError(updateError)) {
+    if (!updateEnvelope.ok) {
+      if (isUniqueViolationError(updateEnvelope.error)) {
         return {
           ok: false,
           status: 409,
@@ -1693,7 +2205,7 @@ export async function reviewAdminPlaceClaim(
           error: 'Another verified owner claim already exists for this place.',
         };
       }
-      if (isSchemaUnavailableError(updateError)) {
+      if (isSchemaUnavailableEnvelopeFailure(updateEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1701,14 +2213,16 @@ export async function reviewAdminPlaceClaim(
           error: 'Business claims schema is not available yet',
         };
       }
+      const failureStatus = postgrestFailureStatus(updateEnvelope);
       return {
         ok: false,
-        status: 500,
-        code: 'UPDATE_FAILED',
+        status: failureStatus,
+        code: failureStatus === 503 ? 'QUERY_FAILED' : 'UPDATE_FAILED',
         error: 'Could not update business claim',
       };
     }
 
+    const updated = updateEnvelope.data;
     if (!updated) {
       return {
         ok: false,
@@ -1719,7 +2233,7 @@ export async function reviewAdminPlaceClaim(
       };
     }
 
-    const claim = toPlaceClaimApiItem(updated as Record<string, unknown>, {
+    const claim = toPlaceClaimApiItem(updated, {
       includeClaimantUserId: true,
     });
 
