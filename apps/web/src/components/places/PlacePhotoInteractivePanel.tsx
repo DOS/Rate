@@ -6,8 +6,12 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   MAX_EXTERNAL_HTTP_URL_CODE_POINTS,
+  isPlainRecord,
+  readSafeOwnProp,
   safeExternalHttpUrl,
+  sanitizeInlineText,
 } from '@/lib/client-guards';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { REVIEW_IMAGES_MAX } from '@/lib/review-constants';
 import type { PlacePhotoItem } from '@/lib/place-photo-urls';
 import { Badge } from '@/components/ui/badge';
@@ -36,7 +40,7 @@ type ReportReason = (typeof REPORT_REASONS)[number];
 const CLAIM_METHODS = ['domain_email', 'dns_txt', 'manual_docs'] as const;
 type ClaimMethod = (typeof CLAIM_METHODS)[number];
 
-interface PlaceClaimSummary {
+export interface PlaceClaimSummary {
   readonly id: string;
   readonly business_email: string | null;
   readonly verification_method: string;
@@ -44,11 +48,653 @@ interface PlaceClaimSummary {
   readonly created_at: string;
 }
 
-interface PlaceClaimState {
+export interface PlaceClaimState {
   readonly has_verified_owner: boolean;
   readonly is_verified_owner: boolean;
   readonly website_host: string | null;
   readonly my_claim: PlaceClaimSummary | null;
+}
+
+export const MAX_PLACE_PHOTO_SERVER_ERROR_LENGTH = 240;
+export const MAX_PLACE_CLAIM_DNS_TXT_LENGTH = 512;
+
+const VALID_CLAIM_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'verified',
+  'rejected',
+  'revoked',
+]);
+
+export type PlacePhotoFetchResponseLike = Pick<
+  Response,
+  'ok' | 'status' | 'json'
+> & {
+  readonly headers?: Pick<Headers, 'get'> | null;
+  readonly body?: { cancel?: () => unknown } | null;
+};
+
+function hasNonJsonContentType(res: PlacePhotoFetchResponseLike): boolean {
+  let contentType: string | null | undefined;
+  try {
+    contentType = res.headers?.get?.('content-type');
+  } catch {
+    contentType = null;
+  }
+  if (typeof contentType !== 'string' || contentType.trim() === '') {
+    return false;
+  }
+  return !/(?:application|text)\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType);
+}
+
+export async function readPlacePhotoJsonRecord(
+  res: PlacePhotoFetchResponseLike
+): Promise<Record<string, unknown> | null> {
+  if (res.status === 204 || res.status === 205 || res.status === 304) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (hasNonJsonContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  try {
+    const parsed: unknown = await res.json();
+    if (!isPlainRecord(parsed)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+}
+
+export function extractPlacePhotoServerError(
+  payload: Record<string, unknown> | null,
+  fallback: string
+): string {
+  const rawError = readSafeOwnProp(payload, 'error');
+  const cleaned = sanitizeInlineText(
+    rawError,
+    MAX_PLACE_PHOTO_SERVER_ERROR_LENGTH,
+    true
+  );
+  return cleaned || fallback;
+}
+
+function isValidPlacePhotoRecord(entry: unknown): entry is PlacePhotoItem {
+  if (!isPlainRecord(entry)) return false;
+  const id = readSafeOwnProp(entry, 'id');
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
+function validatePlacePhotoArray(
+  raw: unknown
+): readonly PlacePhotoItem[] | null {
+  if (!Array.isArray(raw)) return null;
+  const items: PlacePhotoItem[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (!Object.hasOwn(raw, i)) return null;
+    const entry = raw[i];
+    if (!isValidPlacePhotoRecord(entry)) return null;
+    items.push(entry);
+  }
+  return items;
+}
+
+function parsePlaceClaimSummary(raw: unknown): PlaceClaimSummary | null {
+  if (!isPlainRecord(raw)) return null;
+  const rawId = readSafeOwnProp(raw, 'id');
+  const rawMethod = readSafeOwnProp(raw, 'verification_method');
+  const rawStatus = readSafeOwnProp(raw, 'status');
+  const rawCreatedAt = readSafeOwnProp(raw, 'created_at');
+  const rawEmail = readSafeOwnProp(raw, 'business_email');
+
+  if (
+    typeof rawId !== 'string' ||
+    !rawId.trim() ||
+    typeof rawMethod !== 'string' ||
+    !rawMethod.trim() ||
+    typeof rawStatus !== 'string' ||
+    !VALID_CLAIM_STATUSES.has(rawStatus) ||
+    typeof rawCreatedAt !== 'string'
+  ) {
+    return null;
+  }
+
+  return {
+    id: rawId,
+    business_email: typeof rawEmail === 'string' ? rawEmail : null,
+    verification_method: rawMethod,
+    status: rawStatus as PlaceClaimSummary['status'],
+    created_at: rawCreatedAt,
+  };
+}
+
+export type PlacePhotosListResponseOutcome =
+  | {
+      readonly kind: 'ok';
+      readonly photos: readonly PlacePhotoItem[];
+      readonly ownPhotoCount: number | null;
+      readonly myPhotos: readonly PlacePhotoItem[] | null;
+    }
+  | {
+      readonly kind: 'error';
+      readonly status: number;
+      readonly message: string;
+    };
+
+export async function parsePlacePhotosListResponse(
+  res: PlacePhotoFetchResponseLike,
+  genericError: string
+): Promise<PlacePhotosListResponseOutcome> {
+  const payload = await readPlacePhotoJsonRecord(res);
+  if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
+    return {
+      kind: 'error',
+      status: res.status,
+      message: extractPlacePhotoServerError(payload, genericError),
+    };
+  }
+
+  const data = readSafeOwnProp(payload, 'data');
+  if (!isPlainRecord(data)) {
+    return {
+      kind: 'error',
+      status: res.status,
+      message: genericError,
+    };
+  }
+
+  const photos = validatePlacePhotoArray(readSafeOwnProp(data, 'photos'));
+  if (photos === null) {
+    return {
+      kind: 'error',
+      status: res.status,
+      message: genericError,
+    };
+  }
+
+  const rawOwnCount = readSafeOwnProp(data, 'own_photo_count');
+  let ownPhotoCount: number | null = null;
+  if (rawOwnCount !== undefined) {
+    if (
+      typeof rawOwnCount !== 'number' ||
+      !Number.isFinite(rawOwnCount) ||
+      rawOwnCount < 0
+    ) {
+      return {
+        kind: 'error',
+        status: res.status,
+        message: genericError,
+      };
+    }
+    ownPhotoCount = Math.trunc(rawOwnCount);
+  }
+
+  const rawMyPhotos = readSafeOwnProp(data, 'my_photos');
+  let myPhotos: readonly PlacePhotoItem[] | null = null;
+  if (rawMyPhotos !== undefined) {
+    myPhotos = validatePlacePhotoArray(rawMyPhotos);
+    if (myPhotos === null) {
+      return {
+        kind: 'error',
+        status: res.status,
+        message: genericError,
+      };
+    }
+  }
+
+  return {
+    kind: 'ok',
+    photos,
+    ownPhotoCount,
+    myPhotos,
+  };
+}
+
+export type PlaceClaimStatusResponseOutcome =
+  | {
+      readonly kind: 'ok';
+      readonly claimState: PlaceClaimState;
+    }
+  | { readonly kind: 'auth_expired' }
+  | {
+      readonly kind: 'error';
+      readonly status: number;
+      readonly message: string;
+    };
+
+export async function parsePlaceClaimStatusResponse(
+  res: PlacePhotoFetchResponseLike,
+  genericError: string
+): Promise<PlaceClaimStatusResponseOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth_expired' };
+  }
+
+  const payload = await readPlacePhotoJsonRecord(res);
+  if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
+    return {
+      kind: 'error',
+      status: res.status,
+      message: extractPlacePhotoServerError(payload, genericError),
+    };
+  }
+
+  const data = readSafeOwnProp(payload, 'data');
+  if (!isPlainRecord(data)) {
+    return {
+      kind: 'error',
+      status: res.status,
+      message: genericError,
+    };
+  }
+
+  const rawMyClaim = readSafeOwnProp(data, 'my_claim');
+  let myClaim: PlaceClaimSummary | null = null;
+  if (rawMyClaim !== null && rawMyClaim !== undefined) {
+    myClaim = parsePlaceClaimSummary(rawMyClaim);
+    if (myClaim === null) {
+      return {
+        kind: 'error',
+        status: res.status,
+        message: genericError,
+      };
+    }
+  }
+
+  const rawWebsiteHost = readSafeOwnProp(data, 'website_host');
+  const websiteHost =
+    typeof rawWebsiteHost === 'string'
+      ? sanitizeInlineText(rawWebsiteHost, 255, true) || null
+      : null;
+
+  return {
+    kind: 'ok',
+    claimState: {
+      has_verified_owner: readSafeOwnProp(data, 'has_verified_owner') === true,
+      is_verified_owner: readSafeOwnProp(data, 'is_verified_owner') === true,
+      website_host: websiteHost,
+      my_claim: myClaim,
+    },
+  };
+}
+
+export type PlaceClaimSubmitResponseOutcome =
+  | {
+      readonly kind: 'ok';
+      readonly dnsTxtRecord: string | null;
+    }
+  | { readonly kind: 'auth'; readonly message: string }
+  | { readonly kind: 'error'; readonly message: string };
+
+export async function parsePlaceClaimSubmitResponse(
+  res: PlacePhotoFetchResponseLike,
+  messages: {
+    readonly signInRequired: string;
+    readonly genericError: string;
+  }
+): Promise<PlaceClaimSubmitResponseOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', message: messages.signInRequired };
+  }
+
+  const payload = await readPlacePhotoJsonRecord(res);
+  if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
+    return {
+      kind: 'error',
+      message: extractPlacePhotoServerError(payload, messages.genericError),
+    };
+  }
+
+  const data = readSafeOwnProp(payload, 'data');
+  const rawDnsTxt = isPlainRecord(data)
+    ? readSafeOwnProp(data, 'dns_txt_record')
+    : undefined;
+  const dnsTxtRecord =
+    typeof rawDnsTxt === 'string'
+      ? sanitizeInlineText(rawDnsTxt, MAX_PLACE_CLAIM_DNS_TXT_LENGTH, true) ||
+        null
+      : null;
+
+  return {
+    kind: 'ok',
+    dnsTxtRecord,
+  };
+}
+
+export type PlacePhotoMutationResponseOutcome =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'auth'; readonly message: string }
+  | { readonly kind: 'error'; readonly message: string };
+
+export async function parsePlaceClaimVerifyDnsResponse(
+  res: PlacePhotoFetchResponseLike,
+  messages: {
+    readonly authExpired: string;
+    readonly dnsNotVerified: string;
+    readonly genericError: string;
+  }
+): Promise<PlacePhotoMutationResponseOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', message: messages.authExpired };
+  }
+
+  const payload = await readPlacePhotoJsonRecord(res);
+  if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
+    const code = readSafeOwnProp(payload, 'code');
+    if (code === 'DNS_TXT_NOT_VERIFIED') {
+      return { kind: 'error', message: messages.dnsNotVerified };
+    }
+    return {
+      kind: 'error',
+      message: extractPlacePhotoServerError(payload, messages.genericError),
+    };
+  }
+
+  return { kind: 'ok' };
+}
+
+export async function parsePlacePhotoUploadResponse(
+  res: PlacePhotoFetchResponseLike,
+  messages: {
+    readonly signInRequired: string;
+    readonly genericError: string;
+  }
+): Promise<PlacePhotoMutationResponseOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', message: messages.signInRequired };
+  }
+
+  const payload = await readPlacePhotoJsonRecord(res);
+  if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
+    return {
+      kind: 'error',
+      message: extractPlacePhotoServerError(payload, messages.genericError),
+    };
+  }
+
+  return { kind: 'ok' };
+}
+
+export async function parsePlacePhotoSetPrimaryResponse(
+  res: PlacePhotoFetchResponseLike,
+  messages: {
+    readonly signInRequired: string;
+    readonly genericError: string;
+  }
+): Promise<PlacePhotoMutationResponseOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', message: messages.signInRequired };
+  }
+
+  const payload = await readPlacePhotoJsonRecord(res);
+  if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
+    return {
+      kind: 'error',
+      message: extractPlacePhotoServerError(payload, messages.genericError),
+    };
+  }
+
+  return { kind: 'ok' };
+}
+
+export async function parsePlacePhotoDeleteResponse(
+  res: PlacePhotoFetchResponseLike,
+  messages: {
+    readonly signInRequired: string;
+    readonly genericError: string;
+  }
+): Promise<PlacePhotoMutationResponseOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', message: messages.signInRequired };
+  }
+
+  const payload = await readPlacePhotoJsonRecord(res);
+  if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
+    return {
+      kind: 'error',
+      message: extractPlacePhotoServerError(payload, messages.genericError),
+    };
+  }
+
+  return { kind: 'ok' };
+}
+
+export async function parsePlacePhotoReportResponse(
+  res: PlacePhotoFetchResponseLike,
+  messages: {
+    readonly signInRequired: string;
+    readonly alreadyReported: string;
+    readonly genericError: string;
+  }
+): Promise<PlacePhotoMutationResponseOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', message: messages.signInRequired };
+  }
+  if (res.status === 409) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', message: messages.alreadyReported };
+  }
+
+  const payload = await readPlacePhotoJsonRecord(res);
+  if (!res.ok || readSafeOwnProp(payload, 'ok') !== true) {
+    return {
+      kind: 'error',
+      message: extractPlacePhotoServerError(payload, messages.genericError),
+    };
+  }
+
+  return { kind: 'ok' };
+}
+
+export type PlacePhotosRefreshResult =
+  PlacePhotosListResponseOutcome | { readonly kind: 'stale' };
+
+export async function executePlacePhotosRefresh(params: {
+  readonly placeId: string;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly genericError: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<PlacePhotosRefreshResult> {
+  const url = `/api/v1/rate/places/${encodeURIComponent(params.placeId)}/photos`;
+  const init: RequestInit = {
+    credentials: 'include',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: params.controller.signal,
+  };
+  try {
+    const res = params.fetchFn
+      ? await params.fetchFn(url, init)
+      : await fetch(url, init);
+    if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'stale' };
+    }
+    const outcome = await parsePlacePhotosListResponse(
+      res,
+      params.genericError
+    );
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return outcome;
+  } catch {
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return { kind: 'error', status: 0, message: params.genericError };
+  }
+}
+
+export type PlaceClaimStatusRefreshResult =
+  PlaceClaimStatusResponseOutcome | { readonly kind: 'stale' };
+
+export interface PlaceClaimStatusViewState {
+  readonly claimState: PlaceClaimState | null;
+  readonly claimAuthExpired: boolean;
+}
+
+export function applyPlaceClaimStatusOutcome(
+  current: PlaceClaimStatusViewState,
+  outcome: PlaceClaimStatusRefreshResult
+): PlaceClaimStatusViewState {
+  if (outcome.kind === 'stale' || outcome.kind === 'error') {
+    return current;
+  }
+  if (outcome.kind === 'auth_expired') {
+    return {
+      claimState: null,
+      claimAuthExpired: true,
+    };
+  }
+  return {
+    claimState: outcome.claimState,
+    claimAuthExpired: false,
+  };
+}
+
+export async function executePlaceClaimStatusRefresh(params: {
+  readonly placeId: string;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly genericError: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<PlaceClaimStatusRefreshResult> {
+  const url = `/api/v1/rate/places/${encodeURIComponent(params.placeId)}/claim`;
+  const init: RequestInit = {
+    credentials: 'include',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: params.controller.signal,
+  };
+  try {
+    const res = params.fetchFn
+      ? await params.fetchFn(url, init)
+      : await fetch(url, init);
+    if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'stale' };
+    }
+    const outcome = await parsePlaceClaimStatusResponse(
+      res,
+      params.genericError
+    );
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return outcome;
+  } catch {
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return { kind: 'error', status: 0, message: params.genericError };
+  }
+}
+
+export interface PlacePhotoUploadBatchResult {
+  readonly uploadedCount: number;
+  readonly completedAll: boolean;
+  readonly shouldRefreshPhotos: boolean;
+  readonly remainingFiles: readonly File[];
+  readonly feedback: {
+    readonly kind: 'success' | 'error' | 'auth';
+    readonly message: string;
+  };
+}
+
+export async function executePlacePhotoUploadBatch(params: {
+  readonly placeId: string;
+  readonly files: readonly File[];
+  readonly source: 'review' | 'owner';
+  readonly messages: {
+    readonly signInRequired: string;
+    readonly genericError: string;
+    readonly uploadSuccess: (count: number) => string;
+    readonly ownerUploadSuccess: (count: number) => string;
+  };
+  readonly fetchFn?: typeof fetch;
+}): Promise<PlacePhotoUploadBatchResult> {
+  let uploadedCount = 0;
+  try {
+    for (const file of params.files) {
+      const formData = new FormData();
+      formData.set('file', file);
+      formData.set('rights_granted', 'true');
+      formData.set('source', params.source);
+
+      const url = `/api/v1/rate/places/${encodeURIComponent(params.placeId)}/photos`;
+      const init: RequestInit = {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        redirect: 'error',
+        body: formData,
+      };
+      const res = params.fetchFn
+        ? await params.fetchFn(url, init)
+        : await fetch(url, init);
+
+      const outcome = await parsePlacePhotoUploadResponse(res, {
+        signInRequired: params.messages.signInRequired,
+        genericError: params.messages.genericError,
+      });
+
+      if (outcome.kind === 'auth') {
+        return {
+          uploadedCount,
+          completedAll: false,
+          shouldRefreshPhotos: uploadedCount > 0,
+          remainingFiles: params.files.slice(uploadedCount),
+          feedback: { kind: 'auth', message: outcome.message },
+        };
+      }
+
+      if (outcome.kind === 'error') {
+        return {
+          uploadedCount,
+          completedAll: false,
+          shouldRefreshPhotos: uploadedCount > 0,
+          remainingFiles: params.files.slice(uploadedCount),
+          feedback: { kind: 'error', message: outcome.message },
+        };
+      }
+
+      uploadedCount += 1;
+    }
+
+    return {
+      uploadedCount,
+      completedAll: true,
+      shouldRefreshPhotos: uploadedCount > 0,
+      remainingFiles: [],
+      feedback: {
+        kind: 'success',
+        message:
+          params.source === 'owner'
+            ? params.messages.ownerUploadSuccess(uploadedCount)
+            : params.messages.uploadSuccess(uploadedCount),
+      },
+    };
+  } catch {
+    return {
+      uploadedCount,
+      completedAll: false,
+      shouldRefreshPhotos: uploadedCount > 0,
+      remainingFiles: params.files.slice(uploadedCount),
+      feedback: { kind: 'error', message: params.messages.genericError },
+    };
+  }
 }
 
 export interface PlacePhotoGallerySectionProps {
@@ -395,8 +1041,12 @@ export default function PlacePhotoGallerySection({
     useState<number>(initialOwnPhotoCount);
   const [myPhotos, setMyPhotos] = useState<readonly PlacePhotoItem[]>([]);
 
-  const [claimState, setClaimState] = useState<PlaceClaimState | null>(null);
-  const [claimAuthExpired, setClaimAuthExpired] = useState(false);
+  const [claimStatusView, setClaimStatusView] =
+    useState<PlaceClaimStatusViewState>({
+      claimState: null,
+      claimAuthExpired: false,
+    });
+  const { claimState, claimAuthExpired } = claimStatusView;
   const [verifyingDns, setVerifyingDns] = useState(false);
   const [dnsVerifyFeedback, setDnsVerifyFeedback] = useState<{
     kind: 'success' | 'error' | 'auth';
@@ -439,83 +1089,87 @@ export default function PlacePhotoGallerySection({
   } | null>(null);
 
   const isVerifiedOwner = claimState?.is_verified_owner === true;
+  const photosRequestSeqRef = useRef(0);
+  const photosAbortRef = useRef<AbortController | null>(null);
+  const claimRequestSeqRef = useRef(0);
+  const claimAbortRef = useRef<AbortController | null>(null);
 
   const refreshPhotos = useCallback(async () => {
-    try {
-      const res = await fetch(
-        `/api/v1/rate/places/${encodeURIComponent(placeId)}/photos`,
-        { credentials: 'include', redirect: 'error' }
-      );
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        ok?: boolean;
-        data?: {
-          photos?: PlacePhotoItem[];
-          own_photo_count?: number;
-          my_photos?: PlacePhotoItem[];
-        };
-      };
-      if (json?.ok && json.data) {
-        if (Array.isArray(json.data.photos)) {
-          setPhotos(json.data.photos);
-        }
-        if (typeof json.data.own_photo_count === 'number') {
-          setOwnPhotoCount(json.data.own_photo_count);
-        }
-        if (Array.isArray(json.data.my_photos)) {
-          setMyPhotos(json.data.my_photos);
-        }
-      }
-    } catch {
-      // Fail open on background refresh.
-    }
-  }, [placeId]);
+    photosAbortRef.current?.abort();
+    const controller = new AbortController();
+    photosAbortRef.current = controller;
+    const reqSeq = ++photosRequestSeqRef.current;
 
-  const refreshClaimStatus = useCallback(async () => {
     try {
-      const res = await fetch(
-        `/api/v1/rate/places/${encodeURIComponent(placeId)}/claim`,
-        { credentials: 'include', redirect: 'error' }
-      );
-      if (res.status === 401) {
-        setClaimAuthExpired(true);
-        setClaimState(null);
+      const outcome = await executePlacePhotosRefresh({
+        placeId,
+        controller,
+        isStale: () => reqSeq !== photosRequestSeqRef.current,
+        genericError: copy.genericError,
+      });
+      if (
+        outcome.kind !== 'ok' ||
+        reqSeq !== photosRequestSeqRef.current ||
+        controller.signal.aborted
+      ) {
         return;
       }
-      if (!res.ok) return;
-      setClaimAuthExpired(false);
-      const json = (await res.json()) as {
-        ok?: boolean;
-        data?: {
-          has_verified_owner?: boolean;
-          is_verified_owner?: boolean;
-          website_host?: string | null;
-          my_claim?: PlaceClaimSummary | null;
-        };
-      };
-      if (json?.ok && json.data) {
-        const nextState: PlaceClaimState = {
-          has_verified_owner: json.data.has_verified_owner === true,
-          is_verified_owner: json.data.is_verified_owner === true,
-          website_host:
-            typeof json.data.website_host === 'string'
-              ? json.data.website_host
-              : null,
-          my_claim: json.data.my_claim ?? null,
-        };
-        setClaimState(nextState);
-        if (nextState.is_verified_owner) {
-          setUploadSource('owner');
-        }
+      setPhotos(outcome.photos);
+      if (outcome.ownPhotoCount !== null) {
+        setOwnPhotoCount(outcome.ownPhotoCount);
       }
-    } catch {
-      // Fail open on background claim status fetch.
+      if (outcome.myPhotos !== null) {
+        setMyPhotos(outcome.myPhotos);
+      }
+    } finally {
+      if (photosAbortRef.current === controller) {
+        photosAbortRef.current = null;
+      }
     }
-  }, [placeId]);
+  }, [placeId, copy.genericError]);
+
+  const refreshClaimStatus = useCallback(async () => {
+    claimAbortRef.current?.abort();
+    const controller = new AbortController();
+    claimAbortRef.current = controller;
+    const reqSeq = ++claimRequestSeqRef.current;
+
+    try {
+      const outcome = await executePlaceClaimStatusRefresh({
+        placeId,
+        controller,
+        isStale: () => reqSeq !== claimRequestSeqRef.current,
+        genericError: copy.genericError,
+      });
+      if (
+        outcome.kind === 'stale' ||
+        reqSeq !== claimRequestSeqRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      setClaimStatusView((prev) => applyPlaceClaimStatusOutcome(prev, outcome));
+      if (outcome.kind === 'ok' && outcome.claimState.is_verified_owner) {
+        setUploadSource('owner');
+      }
+    } finally {
+      if (claimAbortRef.current === controller) {
+        claimAbortRef.current = null;
+      }
+    }
+  }, [placeId, copy.genericError]);
 
   useEffect(() => {
     void refreshPhotos();
     void refreshClaimStatus();
+    return () => {
+      photosRequestSeqRef.current += 1;
+      photosAbortRef.current?.abort();
+      photosAbortRef.current = null;
+      claimRequestSeqRef.current += 1;
+      claimAbortRef.current?.abort();
+      claimAbortRef.current = null;
+    };
   }, [refreshPhotos, refreshClaimStatus]);
 
   const handleOpenClaimModal = () => {
@@ -543,6 +1197,7 @@ export default function PlacePhotoGallerySection({
         {
           method: 'POST',
           credentials: 'include',
+          cache: 'no-store',
           redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -553,30 +1208,23 @@ export default function PlacePhotoGallerySection({
         }
       );
 
-      if (res.status === 401) {
-        setClaimFeedback({ kind: 'auth', message: copy.claimSignInRequired });
+      const outcome = await parsePlaceClaimSubmitResponse(res, {
+        signInRequired: copy.claimSignInRequired,
+        genericError: copy.genericError,
+      });
+
+      if (outcome.kind === 'auth') {
+        setClaimFeedback({ kind: 'auth', message: outcome.message });
         return;
       }
 
-      const json = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        error?: string;
-        data?: {
-          claim?: PlaceClaimSummary;
-          dns_txt_record?: string;
-        };
-      } | null;
-
-      if (!res.ok) {
-        setClaimFeedback({
-          kind: 'error',
-          message: json?.error || copy.genericError,
-        });
+      if (outcome.kind === 'error') {
+        setClaimFeedback({ kind: 'error', message: outcome.message });
         return;
       }
 
-      if (typeof json?.data?.dns_txt_record === 'string') {
-        setClaimDnsRecord(json.data.dns_txt_record);
+      if (outcome.dnsTxtRecord) {
+        setClaimDnsRecord(outcome.dnsTxtRecord);
       }
       setClaimFeedback({ kind: 'success', message: copy.claimSuccess });
       await refreshClaimStatus();
@@ -598,32 +1246,30 @@ export default function PlacePhotoGallerySection({
         {
           method: 'PATCH',
           credentials: 'include',
+          cache: 'no-store',
           redirect: 'error',
         }
       );
 
-      if (res.status === 401) {
-        setClaimAuthExpired(true);
+      const outcome = await parsePlaceClaimVerifyDnsResponse(res, {
+        authExpired: copy.claimAuthExpiredNotice,
+        dnsNotVerified: copy.claimDnsNotVerified,
+        genericError: copy.genericError,
+      });
+
+      if (outcome.kind === 'auth') {
+        setClaimStatusView((prev) => ({ ...prev, claimAuthExpired: true }));
         setDnsVerifyFeedback({
           kind: 'auth',
-          message: copy.claimAuthExpiredNotice,
+          message: outcome.message,
         });
         return;
       }
 
-      const json = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        code?: string;
-        error?: string;
-      } | null;
-
-      if (!res.ok) {
+      if (outcome.kind === 'error') {
         setDnsVerifyFeedback({
           kind: 'error',
-          message:
-            json?.code === 'DNS_TXT_NOT_VERIFIED'
-              ? copy.claimDnsNotVerified
-              : json?.error || copy.genericError,
+          message: outcome.message,
         });
         return;
       }
@@ -676,57 +1322,42 @@ export default function PlacePhotoGallerySection({
 
     let uploadedCount = 0;
     try {
-      for (const file of selectedFiles) {
-        const formData = new FormData();
-        formData.set('file', file);
-        formData.set('rights_granted', 'true');
-        formData.set('source', effectiveSource);
-
-        const res = await fetch(
-          `/api/v1/rate/places/${encodeURIComponent(placeId)}/photos`,
-          {
-            method: 'POST',
-            credentials: 'include',
-            redirect: 'error',
-            body: formData,
-          }
-        );
-
-        if (res.status === 401) {
-          setFeedback({ kind: 'auth', message: copy.signInRequired });
-          return;
-        }
-
-        if (!res.ok) {
-          const errJson = (await res.json().catch(() => null)) as {
-            error?: string;
-          } | null;
-          setFeedback({
-            kind: 'error',
-            message: errJson?.error || copy.genericError,
-          });
-          return;
-        }
-        uploadedCount += 1;
-      }
-
-      setSelectedFiles([]);
-      setRightsGranted(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-      setFeedback({
-        kind: 'success',
-        message:
-          effectiveSource === 'owner'
-            ? copy.ownerUploadSuccess(uploadedCount)
-            : copy.uploadSuccess(uploadedCount),
+      const result = await executePlacePhotoUploadBatch({
+        placeId,
+        files: selectedFiles,
+        source: effectiveSource,
+        messages: {
+          signInRequired: copy.signInRequired,
+          genericError: copy.genericError,
+          uploadSuccess: copy.uploadSuccess,
+          ownerUploadSuccess: copy.ownerUploadSuccess,
+        },
       });
-      await refreshPhotos();
+      uploadedCount = result.uploadedCount;
+
+      if (result.completedAll) {
+        setSelectedFiles([]);
+        setRightsGranted(false);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = '';
+        }
+      } else if (uploadedCount > 0) {
+        setSelectedFiles([...result.remainingFiles]);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = '';
+        }
+      }
+      setFeedback(result.feedback);
     } catch {
       setFeedback({ kind: 'error', message: copy.genericError });
     } finally {
-      setUploading(false);
+      try {
+        if (uploadedCount > 0) {
+          await refreshPhotos();
+        }
+      } finally {
+        setUploading(false);
+      }
     }
   };
 
@@ -740,23 +1371,22 @@ export default function PlacePhotoGallerySection({
         {
           method: 'PATCH',
           credentials: 'include',
+          cache: 'no-store',
           redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ is_primary: true }),
         }
       );
-      if (res.status === 401) {
-        setFeedback({ kind: 'auth', message: copy.signInRequired });
+      const outcome = await parsePlacePhotoSetPrimaryResponse(res, {
+        signInRequired: copy.signInRequired,
+        genericError: copy.genericError,
+      });
+      if (outcome.kind === 'auth') {
+        setFeedback({ kind: 'auth', message: outcome.message });
         return;
       }
-      if (!res.ok) {
-        const errJson = (await res.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        setFeedback({
-          kind: 'error',
-          message: errJson?.error || copy.genericError,
-        });
+      if (outcome.kind === 'error') {
+        setFeedback({ kind: 'error', message: outcome.message });
         return;
       }
       await refreshPhotos();
@@ -777,15 +1407,20 @@ export default function PlacePhotoGallerySection({
         {
           method: 'DELETE',
           credentials: 'include',
+          cache: 'no-store',
           redirect: 'error',
         }
       );
-      if (res.status === 401) {
-        setFeedback({ kind: 'auth', message: copy.signInRequired });
+      const outcome = await parsePlacePhotoDeleteResponse(res, {
+        signInRequired: copy.signInRequired,
+        genericError: copy.genericError,
+      });
+      if (outcome.kind === 'auth') {
+        setFeedback({ kind: 'auth', message: outcome.message });
         return;
       }
-      if (!res.ok) {
-        setFeedback({ kind: 'error', message: copy.genericError });
+      if (outcome.kind === 'error') {
+        setFeedback({ kind: 'error', message: outcome.message });
         return;
       }
       await refreshPhotos();
@@ -813,6 +1448,7 @@ export default function PlacePhotoGallerySection({
         {
           method: 'POST',
           credentials: 'include',
+          cache: 'no-store',
           redirect: 'error',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -821,19 +1457,17 @@ export default function PlacePhotoGallerySection({
           }),
         }
       );
-      if (res.status === 401) {
-        setReportFeedback({ kind: 'auth', message: copy.signInRequired });
+      const outcome = await parsePlacePhotoReportResponse(res, {
+        signInRequired: copy.signInRequired,
+        alreadyReported: copy.reportAlreadyReported,
+        genericError: copy.genericError,
+      });
+      if (outcome.kind === 'auth') {
+        setReportFeedback({ kind: 'auth', message: outcome.message });
         return;
       }
-      if (res.status === 409) {
-        setReportFeedback({
-          kind: 'error',
-          message: copy.reportAlreadyReported,
-        });
-        return;
-      }
-      if (!res.ok) {
-        setReportFeedback({ kind: 'error', message: copy.genericError });
+      if (outcome.kind === 'error') {
+        setReportFeedback({ kind: 'error', message: outcome.message });
         return;
       }
       setReportFeedback({ kind: 'success', message: copy.reportSuccess });
