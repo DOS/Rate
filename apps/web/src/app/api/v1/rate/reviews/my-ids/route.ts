@@ -35,9 +35,21 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
 const MAX_RPC_ROWS = MY_REVIEW_IDS_MAX_IDS * 2;
 const TRANSIENT_RPC_STATUSES: ReadonlySet<number> = new Set([0, 429, 503, 504]);
+const ERROR_HTTP_STATUS_STR_RE = /^(?:0|[1-5]\d{2})$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 type OwnPropRead =
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+type ErrorTransientStatusRead =
+  | {
+      readonly ok: true;
+      readonly transientStatus: number | null;
+      readonly errorStatus: number | null;
+    }
   | { readonly ok: false };
 
 type ValidatedRpcArrayEnvelope =
@@ -59,6 +71,7 @@ type ValidatedRpcArrayEnvelope =
       readonly kind: 'rpc_error';
       readonly error: unknown;
       readonly status: number | null;
+      readonly errorStatus: number | null;
     };
 
 function readOwnEnvelopeProp(
@@ -102,25 +115,87 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   return { ok: true, status: raw };
 }
 
-function readErrorTransientStatus(error: unknown): number | null {
-  if (error === null || typeof error !== 'object' || safeIsArray(error)) {
-    return null;
+function parseErrorHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    return parseEnvelopeHttpStatus(raw);
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: null };
+    }
+    const trimmed = raw.trim();
+    if (!ERROR_HTTP_STATUS_STR_RE.test(trimmed)) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: Number(trimmed) };
+  }
+  return { ok: false, status: null };
+}
+
+function readErrorTransientStatus(error: unknown): ErrorTransientStatusRead {
+  if (error === null || typeof error !== 'object') {
+    return { ok: true, transientStatus: null, errorStatus: null };
+  }
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(error);
+  } catch {
+    return { ok: false };
+  }
+  if (isArr) {
+    return { ok: true, transientStatus: null, errorStatus: null };
   }
   try {
     if (!Object.hasOwn(error, 'status')) {
-      return null;
+      return { ok: true, transientStatus: null, errorStatus: null };
     }
-    const parsed = parseEnvelopeHttpStatus(
+    const parsed = parseErrorHttpStatus(
       (error as Record<string, unknown>).status
     );
-    return parsed.ok &&
-      parsed.status !== null &&
-      TRANSIENT_RPC_STATUSES.has(parsed.status)
-      ? parsed.status
-      : null;
+    if (!parsed.ok) {
+      return { ok: false };
+    }
+    if (parsed.status !== null && TRANSIENT_RPC_STATUSES.has(parsed.status)) {
+      return {
+        ok: true,
+        transientStatus: parsed.status,
+        errorStatus: parsed.status,
+      };
+    }
+    return {
+      ok: true,
+      transientStatus: null,
+      errorStatus: parsed.status,
+    };
   } catch {
-    return null;
+    return { ok: false };
   }
+}
+
+function isClient4xxRpcErrorStatus(
+  status: number | null,
+  errorStatus: number | null
+): boolean {
+  const outerOk =
+    status === null ||
+    (status >= 400 && status < 500 && !TRANSIENT_RPC_STATUSES.has(status));
+  const errorOk =
+    errorStatus === null ||
+    (errorStatus >= 400 &&
+      errorStatus < 500 &&
+      !TRANSIENT_RPC_STATUSES.has(errorStatus));
+  return outerOk && errorOk;
 }
 
 function isReadableArray(value: unknown): value is readonly unknown[] {
@@ -198,26 +273,36 @@ function validateRpcArrayEnvelope(raw: unknown): ValidatedRpcArrayEnvelope {
   }
 
   if (hasError) {
-    if (status === null) {
-      const errorTransientStatus = readErrorTransientStatus(rawError);
-      if (errorTransientStatus !== null) {
-        return {
-          ok: false,
-          kind: 'transient',
-          error: rawError,
-          status: errorTransientStatus,
-        };
-      }
+    const errorStatusRead = readErrorTransientStatus(rawError);
+    if (!errorStatusRead.ok) {
+      return {
+        ok: false,
+        kind: 'malformed',
+        error: new Error('Unreadable PostgREST RPC error status'),
+        status,
+      };
+    }
+    if (errorStatusRead.transientStatus !== null) {
+      return {
+        ok: false,
+        kind: 'transient',
+        error: rawError,
+        status: errorStatusRead.transientStatus,
+      };
     }
     return {
       ok: false,
       kind: 'rpc_error',
       error: rawError,
       status,
+      errorStatus: errorStatusRead.errorStatus,
     };
   }
 
-  if (status !== null && (status === 204 || status < 200 || status >= 300)) {
+  if (
+    status !== null &&
+    (status === 204 || status === 205 || status < 200 || status >= 300)
+  ) {
     return {
       ok: false,
       kind: 'malformed',
@@ -360,6 +445,11 @@ function safeSerializeCaughtError(error: unknown): Record<string, unknown> {
   return { message: 'Unexpected error' };
 }
 
+function ensurePrivateNoStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: MY_IDS_HEADERS });
 }
@@ -384,7 +474,7 @@ export async function POST(request: Request) {
       return fail(400, 'INVALID_IDS', 'Provide ids: up to 200 review uuids');
     }
     if (safeGetOwn(body, 'tooLarge') === true) {
-      return payloadTooLargeResponse(MY_IDS_HEADERS);
+      return ensurePrivateNoStore(payloadTooLargeResponse(MY_IDS_HEADERS));
     }
     const bodyValue = safeGetOwn(body, 'value');
     const rawIds = isPlainRecord(bodyValue)
@@ -400,7 +490,7 @@ export async function POST(request: Request) {
       'check your review ownership',
       MY_IDS_HEADERS
     );
-    if (!auth.ok) return auth.response;
+    if (!auth.ok) return ensurePrivateNoStore(auth.response);
 
     if (ids.length === 0) {
       const emptyPayload: Record<string, unknown> = {};
@@ -429,7 +519,10 @@ export async function POST(request: Request) {
           'Review ownership check unavailable'
         );
       }
-      if (envelope.kind === 'rpc_error') {
+      if (
+        envelope.kind === 'rpc_error' &&
+        isClient4xxRpcErrorStatus(envelope.status, envelope.errorStatus)
+      ) {
         if (isMissingRpcError(envelope.error as { code?: string })) {
           return fail(
             503,
@@ -437,21 +530,19 @@ export async function POST(request: Request) {
             'Review ownership check unavailable'
           );
         }
-        if (
-          envelope.status === null ||
-          (envelope.status >= 400 && envelope.status < 500)
-        ) {
-          const rejection = mapRpcRejection(
-            envelope.error as { code?: string },
-            MY_IDS_REJECTIONS
-          );
-          if (rejection) {
-            return fail(rejection.status, rejection.code, rejection.error);
-          }
+        const rejection = mapRpcRejection(
+          envelope.error as { code?: string },
+          MY_IDS_REJECTIONS
+        );
+        if (rejection) {
+          return fail(rejection.status, rejection.code, rejection.error);
         }
       }
+      const logStatus =
+        envelope.status ??
+        (envelope.kind === 'rpc_error' ? envelope.errorStatus : null);
       log.error('my_review_ids failed', {
-        ...(envelope.status !== null ? { status: envelope.status } : {}),
+        ...(logStatus !== null ? { status: logStatus } : {}),
         error: safeSerializeCaughtError(envelope.error),
       });
       return fail(502, 'READ_FAILED', 'Could not verify review ownership');
