@@ -3724,12 +3724,22 @@ async function readRelayerJsonBounded(
   let rawText: string;
   if (stream && typeof stream.getReader === 'function') {
     const reader = stream.getReader();
+    let readerCancelled = false;
+    const cancelReaderBestEffort = (reason?: unknown): void => {
+      if (readerCancelled) return;
+      readerCancelled = true;
+      try {
+        void Promise.resolve(reader.cancel(reason)).catch(() => {});
+      } catch {
+        // Ignore stream cancel errors during cleanup.
+      }
+    };
     let onAbort: (() => void) | null = null;
     const abortPromise = new Promise<never>((_, reject) => {
       onAbort = () => {
         const err = createRelayerAbortError(signal);
         reject(err);
-        void reader.cancel(err).catch(() => {});
+        cancelReaderBestEffort(err);
       };
       if (signal.aborted) {
         onAbort();
@@ -3771,11 +3781,7 @@ async function readRelayerJsonBounded(
         chunks.push(chunk);
       }
     } catch (err) {
-      try {
-        await reader.cancel(err).catch(() => {});
-      } catch {
-        // Ignore stream cancel errors during cleanup.
-      }
+      cancelReaderBestEffort(err);
       throw err;
     } finally {
       if (onAbort) {

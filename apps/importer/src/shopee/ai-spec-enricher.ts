@@ -1164,13 +1164,23 @@ export async function readResponseTextBounded(
   const stream = response.body as { getReader?: () => ReadableStreamDefaultReader<unknown> } | null;
   if (stream && typeof stream.getReader === 'function') {
     const reader = stream.getReader();
+    let readerCancelled = false;
+    const cancelReaderBestEffort = (reason?: unknown): void => {
+      if (readerCancelled) return;
+      readerCancelled = true;
+      try {
+        void Promise.resolve(reader.cancel(reason)).catch(() => {});
+      } catch {
+        // Ignore stream cancel errors during cleanup.
+      }
+    };
     let onAbort: (() => void) | null = null;
     const abortPromise = signal
       ? new Promise<never>((_, reject) => {
           onAbort = () => {
             const err = createAbortError(signal);
             reject(err);
-            void reader.cancel(err).catch(() => {});
+            cancelReaderBestEffort(err);
           };
           if (signal.aborted) {
             onAbort();
@@ -1215,11 +1225,7 @@ export async function readResponseTextBounded(
         totalBytes += chunk.byteLength;
       }
     } catch (err) {
-      try {
-        await reader.cancel(err).catch(() => {});
-      } catch {
-        // Ignore stream cancel errors during cleanup.
-      }
+      cancelReaderBestEffort(err);
       throw err;
     } finally {
       if (signal && onAbort) {
