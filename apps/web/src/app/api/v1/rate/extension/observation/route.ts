@@ -226,10 +226,13 @@ export async function POST(request: Request) {
   const key = ingestKey();
   if (!key || !hasNetworkHashSalt()) return unavailableResponse(safeReq);
   const clientIp = safeExtractClientIp(safeReq);
-  if (!observationLimiter.allow(clientIp)) {
+  const rateLimit = observationLimiter.check(clientIp);
+  if (!rateLimit.allowed) {
     return rateLimitExceededResponse(
       'Too many observations; try again in a minute.',
-      observationHeaders(safeReq)
+      observationHeaders(safeReq),
+      rateLimit.resetSeconds,
+      { limit: rateLimit.limit, resetSeconds: rateLimit.resetSeconds }
     );
   }
   const body = await readBoundedJsonBody(safeReq, 8 * 1024);
@@ -265,21 +268,25 @@ export async function POST(request: Request) {
       p_observation: parsed.value,
       p_network_hash: networkHashFor(clientIp),
     });
-    const rpcError = isPlainRecord(rpcResult)
-      ? safeGetOwn(rpcResult, 'error')
-      : undefined;
-    if (rpcError) {
+    if (!isPlainRecord(rpcResult)) {
+      return rpcFailureResponse(safeReq, {});
+    }
+    const rpcError = safeGetOwn(rpcResult, 'error');
+    if (rpcError !== undefined && rpcError !== null) {
       return rpcFailureResponse(
         safeReq,
         isPlainRecord(rpcError) ? rpcError : {}
       );
     }
-    const rawData = isPlainRecord(rpcResult)
-      ? safeGetOwn(rpcResult, 'data')
-      : undefined;
-    const storedStatus = isPlainRecord(rawData)
-      ? safeGetOwn(rawData, 'status')
-      : undefined;
+    const rawData = safeGetOwn(rpcResult, 'data');
+    if (!isPlainRecord(rawData)) {
+      return observationResponse(safeReq, 502, {
+        ok: false,
+        code: 'PERSIST_FAILED',
+        error: 'Could not store the observation.',
+      });
+    }
+    const storedStatus = safeGetOwn(rawData, 'status');
     return observationResponse(safeReq, 200, {
       ok: true,
       status: storedStatus === 'quarantined' ? 'quarantined' : 'received',
