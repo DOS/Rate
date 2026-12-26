@@ -153,6 +153,7 @@ import {
   normalizeZero,
   safeIsArray,
   safeIsError,
+  sanitizeInlineText,
   sanitizeLoneSurrogates,
   setOwnProperty,
 } from '@/lib/client-guards';
@@ -281,36 +282,144 @@ function normalizeMarkdownPlaceDetailRow(row: unknown): PlaceDetail | null {
   };
 }
 
-function parseMarkdownQueryHttpStatus(raw: unknown): number {
+const MAX_MARKDOWN_ERROR_MESSAGE_LENGTH = 256;
+
+type ParsedMarkdownHttpStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false };
+
+function isSafeMarkdownPlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.hasOwn(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseMarkdownQueryHttpStatus(raw: unknown): ParsedMarkdownHttpStatus {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : 0;
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
+      return { ok: false };
+    }
+    return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      return Number(trimmed);
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false };
     }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
+    }
+    return { ok: false };
   }
-  return 0;
+  return { ok: false };
+}
+
+function isMarkdownQueryFailureStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    (status < 200 || status === 204 || status === 205 || status >= 300)
+  );
 }
 
 function tryReadMarkdownEnvelopeProp(
   obj: unknown,
   key: string
-): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
   if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
     return { ok: false };
   }
   try {
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
-      value: Object.hasOwn(obj, key)
-        ? (obj as Record<string, unknown>)[key]
-        : undefined,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
     };
   } catch {
     return { ok: false };
   }
+}
+
+function extractMarkdownEnvelopeErrorMessage(rawError: unknown): string {
+  let rawMessage: unknown = undefined;
+  if (typeof rawError === 'string') {
+    rawMessage = rawError;
+  } else if (isSafeMarkdownPlainRecord(rawError)) {
+    const msgProp = tryReadMarkdownEnvelopeProp(rawError, 'message');
+    if (msgProp.ok && msgProp.present) {
+      rawMessage = msgProp.value;
+    }
+  } else if (safeIsError(rawError)) {
+    let readable = true;
+    try {
+      if (
+        rawError instanceof Date ||
+        rawError instanceof RegExp ||
+        rawError instanceof Map ||
+        rawError instanceof Set ||
+        Object.hasOwn(rawError, '__proto__')
+      ) {
+        readable = false;
+      } else {
+        Object.getOwnPropertyNames(rawError);
+      }
+    } catch {
+      readable = false;
+    }
+    if (readable) {
+      const msgProp = tryReadMarkdownEnvelopeProp(rawError, 'message');
+      if (msgProp.ok && msgProp.present) {
+        rawMessage = msgProp.value;
+      } else if (msgProp.ok) {
+        try {
+          let proto: object | null = Object.getPrototypeOf(rawError);
+          while (proto && proto !== Object.prototype) {
+            if (Object.hasOwn(proto, 'message')) {
+              const desc = Object.getOwnPropertyDescriptor(proto, 'message');
+              if (desc && 'value' in desc) {
+                rawMessage = desc.value;
+              } else if (desc && typeof desc.get === 'function') {
+                rawMessage = desc.get.call(rawError);
+              }
+              break;
+            }
+            proto = Object.getPrototypeOf(proto);
+          }
+        } catch {
+          rawMessage = undefined;
+        }
+      }
+    }
+  }
+  const sanitized = sanitizeInlineText(
+    rawMessage,
+    MAX_MARKDOWN_ERROR_MESSAGE_LENGTH,
+    true
+  );
+  return sanitized || 'place_details query failed';
 }
 
 /**
@@ -327,38 +436,42 @@ async function fetchStrictMarkdownPlaceDetail(
     .eq('master_id', cleanMasterId)
     .maybeSingle();
 
+  if (!isSafeMarkdownPlainRecord(rawRes)) {
+    throw new Error('place_details returned malformed response envelope');
+  }
+
   const statusProp = tryReadMarkdownEnvelopeProp(rawRes, 'status');
   const errorProp = tryReadMarkdownEnvelopeProp(rawRes, 'error');
   const dataProp = tryReadMarkdownEnvelopeProp(rawRes, 'data');
-  let hasDataOrError = false;
-  if (statusProp.ok && errorProp.ok && dataProp.ok) {
-    try {
-      hasDataOrError =
-        Object.hasOwn(rawRes as object, 'data') ||
-        Object.hasOwn(rawRes as object, 'error');
-    } catch {
-      hasDataOrError = false;
-    }
-  }
-  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !hasDataOrError) {
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
     throw new Error('place_details returned malformed response envelope');
   }
-  if (errorProp.value) {
-    const errMsgProp = tryReadMarkdownEnvelopeProp(errorProp.value, 'message');
-    const errMsg =
-      errMsgProp.ok && typeof errMsgProp.value === 'string' && errMsgProp.value
-        ? errMsgProp.value
-        : 'place_details query failed';
-    throw new Error(errMsg);
+  if (!dataProp.present && !errorProp.present) {
+    throw new Error('place_details returned malformed response envelope');
   }
-  const status = parseMarkdownQueryHttpStatus(statusProp.value);
-  if (status >= 500) {
-    throw new Error(`place_details returned HTTP ${status}`);
+
+  const rawError = errorProp.present ? errorProp.value : undefined;
+  if (rawError !== null && rawError !== undefined) {
+    throw new Error(extractMarkdownEnvelopeErrorMessage(rawError));
   }
-  if (dataProp.value === null || dataProp.value === undefined) {
+
+  const parsedStatus = parseMarkdownQueryHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    throw new Error('place_details returned invalid HTTP status');
+  }
+  if (isMarkdownQueryFailureStatus(parsedStatus.status)) {
+    throw new Error(`place_details returned HTTP ${parsedStatus.status}`);
+  }
+
+  if (!dataProp.present || dataProp.value === undefined) {
+    throw new Error('place_details returned malformed response envelope');
+  }
+  if (dataProp.value === null) {
     return null;
   }
-  if (!isPlainRecord(dataProp.value)) {
+  if (!isSafeMarkdownPlainRecord(dataProp.value)) {
     throw new Error('place_details returned malformed data payload');
   }
   const normalized = normalizeMarkdownPlaceDetailRow(dataProp.value);
