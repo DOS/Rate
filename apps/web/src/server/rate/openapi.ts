@@ -1539,7 +1539,7 @@ function buildBaseRateOpenApiSpec(
                     degradedReason:
                       'primary or auxiliary DB reads degrade (covering `/`, `/categories`, `/chains`, `/combo-cart`, `/deals`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/requests`, `/merchants/{slug}`, `/compare/{a}-vs-{b}`, `/{category}`, and `/{category}/{slug}`)',
                     extraNotes:
-                      'Static routes (`/compare`, `/developers`, `/inspect`, `/faq`, `/about-us`, `/methodology`, `/privacy-policy`, `/terms`, `/contact-us`, and `/combo-cart` without `items`) use `public, s-maxage=3600, stale-while-revalidate=86400`; `/combo-cart?items=...` uses `public, s-maxage=60, stale-while-revalidate=300` on clean reads (or `no-store` when item category-slug reads degrade); cookie-customized negotiated requests return `private, no-store`.',
+                      'Static routes (`/compare`, `/developers`, `/inspect`, `/faq`, `/about-us`, `/methodology`, `/privacy-policy`, `/terms`, `/contact-us`, and `/combo-cart` without `items`) use `public, s-maxage=3600, stale-while-revalidate=86400`; `/combo-cart?items=...` uses `public, s-maxage=60, stale-while-revalidate=300` on clean reads (or `no-store` when Item slug/compare-pin resolution or auxiliary item category-slug reads degrade); cookie-customized negotiated requests return `private, no-store`.',
                   }
                 ),
                 Vary: {
@@ -2150,7 +2150,7 @@ function buildBaseRateOpenApiSpec(
                   'public, s-maxage=30, stale-while-revalidate=120',
                   {
                     degradedReason:
-                      'auxiliary item category-slug reads degrade while resolving watched Item links',
+                      'Item slug resolution or auxiliary item category-slug reads degrade while resolving watched Item links',
                   }
                 ),
               },
@@ -2252,6 +2252,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '502': errorResponse(
               'The alert could not be stored (database error); nothing was saved.'
+            ),
+            '503': errorResponse(
+              'Item slug resolution is temporarily unavailable (`code: "SERVICE_UNAVAILABLE"`), failing closed (`Cache-Control: private, no-store`) instead of returning a false 404 or bypassing size validation.'
             ),
           },
         },
@@ -3192,7 +3195,7 @@ function buildBaseRateOpenApiSpec(
                   'public, s-maxage=60, stale-while-revalidate=300',
                   {
                     degradedReason:
-                      'auxiliary item category-slug reads degrade while resolving combo Item links',
+                      'Item slug or compare-pin resolution, or auxiliary item category-slug reads degrade while resolving combo Item links',
                   }
                 ),
               },
