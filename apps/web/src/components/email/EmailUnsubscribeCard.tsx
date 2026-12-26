@@ -1,11 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { isPlainRecord, readSafeOwnProp } from '@/lib/client-guards';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 
 export type UnsubscribeCardState =
   | 'ready'
@@ -15,10 +17,187 @@ export type UnsubscribeCardState =
   | 'rate_limited'
   | 'unavailable';
 
+export type EmailUnsubscribeConfirmOutcome =
+  'confirmed' | 'invalid' | 'rate_limited' | 'unavailable';
+
+export interface EmailUnsubscribeConfirmEnvelope {
+  readonly ok: true;
+  readonly unsubscribed: true;
+}
+
+export interface ExecuteEmailUnsubscribeConfirmOptions {
+  readonly signal?: AbortSignal;
+  readonly isMounted?: () => boolean;
+  readonly isAborted?: () => boolean;
+  readonly fetchImpl?: typeof fetch;
+}
+
 export interface EmailUnsubscribeCardProps {
   initialState: 'ready' | 'confirmed' | 'invalid' | 'unavailable';
   token?: string;
   overrideLang?: 'cs';
+}
+
+const UNSUBSCRIBE_API_PATH = '/api/v1/rate/email/unsubscribe';
+const MAX_CONTENT_TYPE_LENGTH = 512;
+const JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const ABORTED_JSON_READ = Symbol('aborted_json_read');
+
+function noop(): void {}
+
+function isJsonContentType(
+  response: Pick<Response, 'headers'> | null | undefined
+): boolean {
+  let raw: string | null | undefined;
+  try {
+    raw = response?.headers?.get?.('content-type');
+  } catch {
+    return false;
+  }
+  if (typeof raw !== 'string' || raw.length > MAX_CONTENT_TYPE_LENGTH) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+async function readJsonSafely(
+  response: Response,
+  signal?: AbortSignal
+): Promise<unknown> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(response);
+    return ABORTED_JSON_READ;
+  }
+  if (typeof response?.json !== 'function') {
+    cancelUnreadResponseBody(response);
+    return null;
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          cancelUnreadResponseBody(response);
+          resolve(ABORTED_JSON_READ);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+
+  try {
+    const jsonPromise = Promise.resolve(response.json());
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+      return await Promise.race([jsonPromise, abortPromise]);
+    }
+    return await jsonPromise;
+  } catch {
+    return null;
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+/**
+ * Validates that a `2xx` `POST /api/v1/rate/email/unsubscribe` response body is
+ * a plain own-property object explicitly confirming `{ ok: true, unsubscribed: true }`.
+ */
+export function isValidEmailUnsubscribeConfirmEnvelope(
+  raw: unknown
+): raw is EmailUnsubscribeConfirmEnvelope {
+  if (!isPlainRecord(raw)) return false;
+  return (
+    readSafeOwnProp(raw, 'ok') === true &&
+    readSafeOwnProp(raw, 'unsubscribed') === true
+  );
+}
+
+/**
+ * Executes `POST /api/v1/rate/email/unsubscribe` with `cache: 'no-store'`,
+ * `credentials: 'same-origin'`, `redirect: 'error'`, and strict `2xx` JSON
+ * envelope validation so malformed or truncated responses fail closed into
+ * `'unavailable'` without destroying the confirmation token.
+ */
+export async function executeEmailUnsubscribeConfirm(
+  token: string,
+  options?: ExecuteEmailUnsubscribeConfirmOptions
+): Promise<EmailUnsubscribeConfirmOutcome | null> {
+  const fetchFn = options?.fetchImpl ?? fetch;
+  const shouldIgnore = (): boolean => {
+    try {
+      if (options?.signal?.aborted) return true;
+      if (options?.isAborted?.()) return true;
+      if (options?.isMounted && !options.isMounted()) return true;
+    } catch {
+      return true;
+    }
+    return false;
+  };
+
+  if (shouldIgnore()) {
+    return null;
+  }
+
+  try {
+    const response = await fetchFn(UNSUBSCRIBE_API_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: options?.signal,
+    });
+
+    if (shouldIgnore()) {
+      cancelUnreadResponseBody(response);
+      return null;
+    }
+
+    if (response.status === 400) {
+      cancelUnreadResponseBody(response);
+      return 'invalid';
+    }
+
+    if (response.status === 429) {
+      cancelUnreadResponseBody(response);
+      return 'rate_limited';
+    }
+
+    if (!response.ok || response.status === 204 || response.status === 205) {
+      cancelUnreadResponseBody(response);
+      return 'unavailable';
+    }
+
+    if (!isJsonContentType(response)) {
+      cancelUnreadResponseBody(response);
+      return 'unavailable';
+    }
+
+    const payload = await readJsonSafely(response, options?.signal);
+    if (payload === ABORTED_JSON_READ || shouldIgnore()) {
+      return null;
+    }
+
+    if (!isValidEmailUnsubscribeConfirmEnvelope(payload)) {
+      return 'unavailable';
+    }
+
+    return 'confirmed';
+  } catch {
+    if (shouldIgnore()) {
+      return null;
+    }
+    return 'unavailable';
+  }
 }
 
 interface UnsubscribeCopy {
@@ -125,38 +304,62 @@ export function EmailUnsubscribeCard({
 }: EmailUnsubscribeCardProps) {
   const copy = useUnsubscribeCopy(overrideLang);
   const [state, setState] = useState<UnsubscribeCardState>(initialState);
+  const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submittingRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
 
   async function handleConfirm() {
-    if (!token || state === 'submitting') return;
+    if (
+      !token ||
+      submittingRef.current ||
+      state === 'submitting' ||
+      state === 'confirmed' ||
+      state === 'invalid'
+    ) {
+      return;
+    }
+
+    const controller = new AbortController();
+    submittingRef.current = true;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = controller;
     setState('submitting');
+
     try {
-      const response = await fetch('/api/v1/rate/email/unsubscribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-        credentials: 'same-origin',
-        redirect: 'error',
+      const outcome = await executeEmailUnsubscribeConfirm(token, {
+        signal: controller.signal,
+        isMounted: () => mountedRef.current,
+        isAborted: () => !mountedRef.current || controller.signal.aborted,
       });
 
-      if (response.ok) {
+      if (!outcome || !mountedRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      if (outcome === 'confirmed') {
         setState('confirmed');
         scrubTokenFromAddressBar(overrideLang);
         return;
       }
 
-      if (response.status === 400) {
-        setState('invalid');
-        return;
+      setState(outcome);
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        if (mountedRef.current) {
+          submittingRef.current = false;
+        }
       }
-
-      if (response.status === 429) {
-        setState('rate_limited');
-        return;
-      }
-
-      setState('unavailable');
-    } catch {
-      setState('unavailable');
     }
   }
 
