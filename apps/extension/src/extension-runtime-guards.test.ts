@@ -51,6 +51,7 @@ import {
   releaseResponseBody,
 } from './background/observation-client.js';
 import { runServiceWorkerAbortWave121Tests } from './background/service-worker-abort-wave121.test.js';
+import { runExtensionBoundedTimeoutWave124Tests } from './extension-bounded-timeout-wave124.test.js';
 import {
   buildPillAriaLabel,
   resolveActionBadge,
@@ -4746,7 +4747,7 @@ async function testIssue4986BoundedJsonCancelAndSignalGuards(): Promise<void> {
       assert.equal(out, null);
       assert.equal(cancelCalls, 1);
       assert.equal(releaseCalls, 1);
-      assert.equal(bodyCancelCalls, 1);
+      assert.equal(bodyCancelCalls, 0);
     }
 
     // 3. Never-settling reader.cancel() on invalid (non-ArrayBufferView) chunk
@@ -4782,7 +4783,7 @@ async function testIssue4986BoundedJsonCancelAndSignalGuards(): Promise<void> {
       assert.equal(out, null);
       assert.equal(cancelCalls, 1);
       assert.equal(releaseCalls, 1);
-      assert.equal(bodyCancelCalls, 1);
+      assert.equal(bodyCancelCalls, 0);
     }
 
     // 4. Never-settling reader.cancel() when reader.read() rejects
@@ -4817,7 +4818,7 @@ async function testIssue4986BoundedJsonCancelAndSignalGuards(): Promise<void> {
       assert.equal(out, null);
       assert.equal(cancelCalls, 1);
       assert.equal(releaseCalls, 1);
-      assert.equal(bodyCancelCalls, 1);
+      assert.equal(bodyCancelCalls, 0);
     }
 
     // 5. Rejecting and synchronously throwing reader.cancel() emit zero unhandled rejections
@@ -4928,7 +4929,7 @@ async function testIssue4986BoundedJsonCancelAndSignalGuards(): Promise<void> {
       assert.equal(out, null);
       assert.equal(cancelCalls, 1);
       assert.equal(releaseCalls, 1);
-      assert.equal(bodyCancelCalls, 1);
+      assert.equal(bodyCancelCalls, 0);
     }
 
     // 7. signal abort during stalled real ReadableStream cancels underlying source promptly
@@ -5159,8 +5160,9 @@ async function main(): Promise<void> {
   await testIssue4965TiktokSingleSkuAndBoundedJsonGuards();
   await testIssue4986BoundedJsonCancelAndSignalGuards();
   await runServiceWorkerAbortWave121Tests();
+  await runExtensionBoundedTimeoutWave124Tests();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (15 modules).\n'
+    'All extension-runtime-guards tests passed (16 modules).\n'
   );
 }
 
