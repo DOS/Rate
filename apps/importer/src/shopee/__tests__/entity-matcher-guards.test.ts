@@ -641,12 +641,12 @@ test('EntityMatcher guards DB rows, RPC arrays, and enrichMasterProductById agai
       sparseFuzzy[3] = throwingIdRow;
       sparseFuzzy[4] = throwingNameAmbiguousRow;
 
+      let exactRow: unknown = new Date();
       const db = new MockClassSupabaseClient(
         call => {
           if (call.table === 'master_products' && call.op === 'select') {
             if (call.selectCols.includes('model_key')) {
-              // Non-plain Date row must not be treated as an exact match
-              return { data: new Date(), error: null };
+              return { data: exactRow, error: null };
             }
             return {
               data: makeThrowingGetterObject(
@@ -685,6 +685,12 @@ test('EntityMatcher guards DB rows, RPC arrays, and enrichMasterProductById agai
       } as unknown as AiSpecEnricher;
 
       const matcher = new EntityMatcher(db as unknown as RateSupabaseClient, enricher);
+      // A non-plain Date row is neither an exact match nor "not found" (DOS/Rate#5162)
+      await assert.rejects(
+        matcher.resolveOrCreateMasterProduct(makeCandidate()),
+        /Tier 1 exact lookup failed: PostgREST returned a malformed row/
+      );
+      exactRow = null;
       const matchRes = await matcher.resolveOrCreateMasterProduct(makeCandidate());
       assert.deepEqual(matchRes, { masterId: 'seeded-after-sparse-rpc', isNew: true });
 

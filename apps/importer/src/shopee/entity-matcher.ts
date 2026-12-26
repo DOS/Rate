@@ -317,38 +317,76 @@ function copySafePlainRecord(value: unknown): Record<string, unknown> {
   return isPlainRecord(copied) ? copied : {};
 }
 
-function readErrorInfo(raw: unknown): { message?: string; code?: string } | null {
-  if (typeof raw !== 'object' || raw === null || isSafeArray(raw)) {
-    return null;
-  }
-  let isErr = false;
+type SupabaseErrorInfo = { message: string; code?: string };
+
+const OWN_PROP_THREW = Symbol('own-prop-threw');
+
+/** Like `ownProp`, but a getter or Proxy trap that throws is reported instead of read as absent. */
+function readOwnPropStrict(record: object, key: string): unknown {
   try {
-    isErr = raw instanceof Error;
+    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
   } catch {
-    return null;
+    return OWN_PROP_THREW;
   }
-  if (!isErr && !isPlainRecord(raw)) {
-    return null;
-  }
-  const rawMessage = ownProp(raw, 'message');
-  const rawCode = ownProp(raw, 'code');
-  let errMessage: string | undefined;
-  if (typeof rawMessage === 'string') {
-    errMessage = rawMessage;
-  } else if (isErr) {
-    try {
-      if (typeof (raw as Error).message === 'string') {
-        errMessage = (raw as Error).message;
+}
+
+/** Any error value that is not null or undefined is an error, whatever its type. */
+function readErrorInfo(raw: unknown): SupabaseErrorInfo | null {
+  if (raw === undefined || raw === null) return null;
+  if (raw === OWN_PROP_THREW) return { message: 'PostgREST response error getter threw' };
+  let message: unknown = raw;
+  let code: unknown;
+  if (typeof raw === 'object') {
+    message = readOwnPropStrict(raw, 'message');
+    code = readOwnPropStrict(raw, 'code');
+    if (message === undefined) {
+      try {
+        message = raw instanceof Error ? raw.message : undefined;
+      } catch {
+        message = undefined;
       }
-    } catch {
-      errMessage = undefined;
     }
   }
-  const code = typeof rawCode === 'string' ? rawCode : undefined;
   return {
-    ...(errMessage !== undefined ? { message: errMessage } : {}),
-    ...(code !== undefined ? { code } : {}),
+    message: typeof message === 'string' && message.trim() ? message : 'unknown error',
+    ...(typeof code === 'string' ? { code } : {}),
   };
+}
+
+/** The problem with an envelope's HTTP status, or null. An omitted status is valid. */
+function validateSupabaseStatus(envelope: object, allowNoContent: boolean): string | null {
+  const status = readOwnPropStrict(envelope, 'status');
+  if (status === undefined) return null;
+  if (status === OWN_PROP_THREW) return 'PostgREST response status getter threw';
+  if (typeof status !== 'number' || !Number.isInteger(status) || Object.is(status, -0)) {
+    const described = Object.is(status, -0)
+      ? '-0'
+      : typeof status === 'number'
+        ? String(status)
+        : typeof status;
+    return `PostgREST returned invalid HTTP status (${described})`;
+  }
+  if (status < 200 || status >= 300 || (status === 204 && !allowNoContent)) {
+    return `PostgREST returned HTTP status ${status}`;
+  }
+  return null;
+}
+
+/** A `.maybeSingle()` result: null means no row; anything but a plain record throws. */
+function expectSingleRow(data: unknown, failure: string): Record<string, unknown> | null {
+  if (data === null) return null;
+  if (!isPlainRecord(data)) {
+    throw new Error(`${failure}: PostgREST returned a malformed row`);
+  }
+  return data;
+}
+
+/** A list or RPC result: only an array is a list, so a missing one never reads as "no rows". */
+function expectRowList(data: unknown, failure: string): unknown[] {
+  if (!isSafeArray(data)) {
+    throw new Error(`${failure}: PostgREST returned non-array data`);
+  }
+  return data;
 }
 
 function sanitizeStringList(value: unknown, maxItemLen: number, maxItems: number): string[] {
@@ -774,25 +812,36 @@ export class EntityMatcher {
     return fn(...args);
   }
 
-  private readSupabaseResponse(raw: unknown): {
-    data: unknown;
-    error: { message?: string; code?: string } | null;
-  } {
-    if (typeof raw !== 'object' || raw === null || isSafeArray(raw)) {
-      return { data: null, error: null };
+  /**
+   * Reads a PostgREST envelope and fails closed (DOS/Rate#5162): a malformed envelope, a getter
+   * that throws or a non-2xx status without an `error` comes back as an error, never as
+   * "no rows". Only a bare `.update()` may pass `allowNoContent`: every other call returns data,
+   * so for it a 204 or a missing `data` is an error too.
+   */
+  private readSupabaseResponse(
+    raw: unknown,
+    options: { allowNoContent?: boolean } = {}
+  ): { data: unknown; error: SupabaseErrorInfo | null } {
+    const allowNoContent = options.allowNoContent === true;
+    const fail = (message: string) => ({ data: null, error: { message } });
+    if (!isPlainRecord(raw)) return fail('PostgREST returned a malformed response envelope');
+    const rawError = readOwnPropStrict(raw, 'error');
+    const error = readErrorInfo(rawError);
+    if (error) return { data: null, error };
+    const statusProblem = validateSupabaseStatus(raw, allowNoContent);
+    if (statusProblem) return fail(statusProblem);
+    const data = readOwnPropStrict(raw, 'data');
+    if (data === OWN_PROP_THREW) return fail('PostgREST response data getter threw');
+    if (data === undefined && (!allowNoContent || rawError === undefined)) {
+      return fail('PostgREST returned a response without data');
     }
-    const data = ownProp(raw, 'data');
-    const rawErr = ownProp(raw, 'error');
-    return {
-      data: data === undefined ? null : data,
-      error: readErrorInfo(rawErr),
-    };
+    return { data: data ?? null, error: null };
   }
 
   private async callSupabaseRpc(
     fnName: string,
     args: Record<string, unknown>
-  ): Promise<{ data: unknown; error: { message?: string; code?: string } | null }> {
+  ): Promise<{ data: unknown; error: SupabaseErrorInfo | null }> {
     const rpcFn = resolveObjectMethod<
       (fn: string, params: Record<string, unknown>) => Promise<unknown>
     >(this.supabase, 'rpc');
@@ -1073,7 +1122,7 @@ export class EntityMatcher {
         `[EntityMatcher] Item lookup by ${column} ${value} failed${errorDetail(error)}`
       );
     }
-    const row = isPlainRecord(data) ? data : null;
+    const row = expectSingleRow(data, `[EntityMatcher] Item lookup by ${column} ${value} failed`);
     const id = row ? sanitizeMatcherEntityId(ownProp(row, 'id'), 128) : '';
     const rawItemKey = row ? ownProp(row, 'item_key') : undefined;
     const rawCategoryId = row ? ownProp(row, 'category_id') : undefined;
@@ -1130,7 +1179,11 @@ export class EntityMatcher {
         `[EntityMatcher] Item Tier 2 fuzzy match failed (model_key ${candModelKey})${errorDetail(error)}`
       );
     }
-    const rows = denseArrayElements(data).filter((m): m is Record<string, unknown> => {
+    const itemMatches = expectRowList(
+      data,
+      `[EntityMatcher] Item Tier 2 fuzzy match failed (model_key ${candModelKey})`
+    );
+    const rows = denseArrayElements(itemMatches).filter((m): m is Record<string, unknown> => {
       if (!isPlainRecord(m)) return false;
       if (!sanitizeMatcherEntityId(ownProp(m, 'item_id'), 128)) return false;
       const rawSim = ownProp(m, 'similarity');
@@ -1245,7 +1298,7 @@ export class EntityMatcher {
         `[EntityMatcher] Item profile lookup for ${itemId} failed: ${error.message ?? 'unknown error'}`
       );
     }
-    const row = isPlainRecord(data) ? data : null;
+    const row = expectSingleRow(data, `[EntityMatcher] Item profile lookup for ${itemId} failed`);
     const rawStatus = row ? ownProp(row, 'status') : undefined;
     const status = typeof rawStatus === 'string' ? rawStatus : null;
     const rawSpecs = row ? ownProp(row, 'specifications') : undefined;
@@ -1298,7 +1351,11 @@ export class EntityMatcher {
         `[EntityMatcher] Variant lookup for Item ${itemId} failed: ${error.message ?? 'unknown error'}`
       );
     }
-    return denseArrayElements(data).flatMap(rawRow => {
+    const variantRows = expectRowList(
+      data,
+      `[EntityMatcher] Variant lookup for Item ${itemId} failed`
+    );
+    return denseArrayElements(variantRows).flatMap(rawRow => {
       if (!isPlainRecord(rawRow)) return [];
       const id = sanitizeMatcherEntityId(ownProp(rawRow, 'id'), 128);
       const variantKey = ownProp(rawRow, 'variant_key');
@@ -1349,7 +1406,7 @@ export class EntityMatcher {
     const fromBuilder = this.callSupabaseFrom('items');
     const updateBuilder = this.callChainMethod(fromBuilder, 'update', payload);
     const rawRes = await this.callChainMethod(updateBuilder, 'eq', 'id', itemId);
-    const { error } = this.readSupabaseResponse(rawRes);
+    const { error } = this.readSupabaseResponse(rawRes, { allowNoContent: true });
     if (!error) return;
     const code = error.code ?? '';
     const isSlugCollision =
@@ -1361,7 +1418,7 @@ export class EntityMatcher {
         updated_at: now,
       });
       const retryRaw = await this.callChainMethod(retryUpdate, 'eq', 'id', itemId);
-      const { error: retryErr } = this.readSupabaseResponse(retryRaw);
+      const { error: retryErr } = this.readSupabaseResponse(retryRaw, { allowNoContent: true });
       if (!retryErr) {
         logger.warn(
           'entity_match.explicit_item_slug_collision',
@@ -1408,7 +1465,7 @@ export class EntityMatcher {
       updated_at: new Date().toISOString(),
     });
     const rawRes = await this.callChainMethod(updateBuilder, 'eq', 'id', existing.id);
-    const { error } = this.readSupabaseResponse(rawRes);
+    const { error } = this.readSupabaseResponse(rawRes, { allowNoContent: true });
     if (error) {
       logger.warn(
         'entity_match.explicit_variant_sync_warn',
@@ -1518,7 +1575,10 @@ export class EntityMatcher {
         `[EntityMatcher] item_id lookup for master ${masterId} failed: ${error.message ?? 'unknown error'}`
       );
     }
-    const row = isPlainRecord(data) ? data : null;
+    const row = expectSingleRow(
+      data,
+      `[EntityMatcher] item_id lookup for master ${masterId} failed`
+    );
     const itemId = row ? sanitizeMatcherEntityId(ownProp(row, 'item_id'), 128) : '';
     if (!itemId) {
       throw new Error(
@@ -1579,7 +1639,7 @@ export class EntityMatcher {
       );
     }
 
-    const exactMatch = isPlainRecord(exactMatchRaw) ? exactMatchRaw : null;
+    const exactMatch = expectSingleRow(exactMatchRaw, '[EntityMatcher] Tier 1 exact lookup failed');
     const exactMatchId = exactMatch ? sanitizeMatcherEntityId(ownProp(exactMatch, 'id'), 128) : '';
     if (exactMatch && exactMatchId) {
       const rawExactName = ownProp(exactMatch, 'name');
@@ -1632,7 +1692,8 @@ export class EntityMatcher {
       );
     }
     let ambiguousFuzzy = false;
-    const scoredFuzzyMatches = denseArrayElements(fuzzyMatches).filter(
+    const masterMatches = expectRowList(fuzzyMatches, '[EntityMatcher] Tier 2 fuzzy match failed');
+    const scoredFuzzyMatches = denseArrayElements(masterMatches).filter(
       (m): m is Record<string, unknown> => {
         if (!isPlainRecord(m)) return false;
         const masterId = sanitizeMatcherEntityId(ownProp(m, 'master_id'), 128);
@@ -2034,7 +2095,11 @@ export class EntityMatcher {
         `Failed to create master product (model_key ${safeCandidateModelKey})${errorDetail(createErr)}`
       );
     }
-    const createdRowRecord = denseArrayElements(createdRows).find(
+    const createdRowList = expectRowList(
+      createdRows,
+      `Failed to create master product (model_key ${safeCandidateModelKey})`
+    );
+    const createdRowRecord = denseArrayElements(createdRowList).find(
       (r): r is Record<string, unknown> =>
         isPlainRecord(r) && Boolean(sanitizeMatcherEntityId(ownProp(r, 'id'), 128))
     );
@@ -2055,7 +2120,10 @@ export class EntityMatcher {
     const winnerEq = this.callChainMethod(winnerSelect, 'eq', 'model_key', safeCandidateModelKey);
     const winnerRaw = await this.callChainMethod(winnerEq, 'maybeSingle');
     const { data: winnerRawData, error: winnerErr } = this.readSupabaseResponse(winnerRaw);
-    const winner = isPlainRecord(winnerRawData) ? winnerRawData : null;
+    const winner = expectSingleRow(
+      winnerRawData,
+      `Master product race lost and winner fetch failed (model_key ${safeCandidateModelKey})`
+    );
     const winnerId = winner ? sanitizeMatcherEntityId(ownProp(winner, 'id'), 128) : '';
     if (winnerErr || !winnerId) {
       throw new Error(
@@ -2123,7 +2191,7 @@ export class EntityMatcher {
         );
         return undefined;
       }
-      catRow = isPlainRecord(data) ? data : null;
+      catRow = expectSingleRow(data, 'category lookup failed');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn(
@@ -2165,11 +2233,17 @@ export class EntityMatcher {
     const rawRes = await this.callChainMethod(eqBuilder, 'maybeSingle');
     const { data: rawRow, error: fetchErr } = this.readSupabaseResponse(rawRes);
 
-    const row = isPlainRecord(rawRow) ? rawRow : null;
-    if (fetchErr || !row) {
+    if (fetchErr) {
       throw new Error(
-        `[EntityMatcher] Master product ${safeMasterId} not found: ${fetchErr?.message}`
+        `[EntityMatcher] Master product ${safeMasterId} lookup failed: ${fetchErr.message}`
       );
+    }
+    const row = expectSingleRow(
+      rawRow,
+      `[EntityMatcher] Master product ${safeMasterId} lookup failed`
+    );
+    if (!row) {
+      throw new Error(`[EntityMatcher] Master product ${safeMasterId} not found`);
     }
 
     const rawSpecs = ownProp(row, 'specifications');
@@ -2328,7 +2402,7 @@ export class EntityMatcher {
       )
     );
     const updateRaw = await this.callChainMethod(updateBuilder, 'eq', 'id', safeMasterId);
-    const { error: updateErr } = this.readSupabaseResponse(updateRaw);
+    const { error: updateErr } = this.readSupabaseResponse(updateRaw, { allowNoContent: true });
 
     if (updateErr) {
       throw new Error(
