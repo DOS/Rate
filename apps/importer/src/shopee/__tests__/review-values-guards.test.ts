@@ -820,7 +820,6 @@ test('runReviewValuesJob and storeBatch support class-based SupabaseClient mocks
     },
     async () => {
       const sparseProducts = new Array<Record<string, unknown>>(3);
-      sparseProducts[0] = new Date() as unknown as Record<string, unknown>;
       sparseProducts[2] = listings[0] as unknown as Record<string, unknown>;
 
       const tables: Record<string, Array<Record<string, unknown>>> = {
@@ -932,15 +931,18 @@ test('runReviewValuesJob and storeBatch support class-based SupabaseClient mocks
       const throwingResClient = new MockClassSupabaseClient(() => throwingResError);
       await assert.rejects(
         () => storeBatch(throwingResClient as unknown as RateSupabaseClient, []),
-        /store_review_values \(no code\): unknown error/
+        /store_review_values \(no code\): PostgREST response error getter threw/
       );
 
-      // storeBatch sanitizes non-numeric rpc `data` (ignores valueOf).
+      // storeBatch fails closed on non-integer rpc `data` (ignores valueOf and never coerces to 0).
       const coercedDataClient = new MockClassSupabaseClient(() => ({
         data: { valueOf: () => 42 },
         error: null,
       }));
-      assert.equal(await storeBatch(coercedDataClient as unknown as RateSupabaseClient, []), 0);
+      await assert.rejects(
+        () => storeBatch(coercedDataClient as unknown as RateSupabaseClient, []),
+        /store_review_values \(no code\): PostgREST RPC returned invalid stored count \(object\)/
+      );
 
       // Real @supabase/supabase-js SupabaseClient + PostgrestClient + PostgrestQueryBuilder + PostgrestFilterBuilder.
       const seenRequests: Array<{ method: string; path: string }> = [];

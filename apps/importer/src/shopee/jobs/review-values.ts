@@ -80,6 +80,8 @@ const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
 const MAX_CLI_ARG_LENGTH = 1024;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const OWN_PROP_WRITE_ONLY = Symbol('OWN_PROP_WRITE_ONLY');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 /** Rows per writer call; the writer takes 1000. */
 export const BATCH_ROWS = 500;
 /** Bytes per writer call; the writer takes 2 MB. */
@@ -134,6 +136,14 @@ function isSafePromise(value: unknown): value is Promise<unknown> {
   }
 }
 
+function hasOwnStrict(obj: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
@@ -141,6 +151,18 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   try {
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return !Object.prototype.hasOwnProperty.call(value, '__proto__');
   } catch {
     return false;
   }
@@ -163,6 +185,58 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
       : undefined;
   } catch {
     return OWN_PROP_THREW;
+  }
+}
+
+function readEnvelopePropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return undefined;
+    }
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) {
+      return OWN_PROP_THREW;
+    }
+    if (('set' in desc || 'get' in desc) && typeof desc.get !== 'function') {
+      return OWN_PROP_WRITE_ONLY;
+    }
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnOrProtoProp(
+  obj: unknown,
+  propName: string
+): { readonly found: boolean; readonly value: unknown; readonly threw: boolean } {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(propName)) {
+    return { found: false, value: undefined, threw: false };
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, propName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, propName);
+        if (!desc) {
+          return { found: false, value: undefined, threw: true };
+        }
+        if ('get' in desc || 'set' in desc) {
+          if (typeof desc.get !== 'function') {
+            return { found: false, value: undefined, threw: true };
+          }
+          return { found: true, value: desc.get.call(obj), threw: false };
+        }
+        return { found: true, value: (obj as Record<string, unknown>)[propName], threw: false };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { found: false, value: undefined, threw: false };
+  } catch {
+    return { found: true, value: undefined, threw: true };
   }
 }
 
@@ -214,6 +288,20 @@ function toWellFormedUtf16(value: string): string {
     }
   }
   return out;
+}
+
+function sliceWellFormedUtf16(value: string, maxUnits: number): string {
+  const safe = toWellFormedUtf16(value);
+  if (safe.length <= maxUnits) return safe;
+  let end = maxUnits;
+  if (end > 0) {
+    const prev = safe.charCodeAt(end - 1);
+    const next = safe.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return safe.slice(0, end);
 }
 
 function defineOwnDataProp(
@@ -346,10 +434,61 @@ function toJsonSafeValue(
   }
 }
 
-function sanitizePlainRows<T>(rows: unknown): T[] {
-  return denseArrayElements(rows, MAX_CATALOG_ARRAY_ITEMS, true).filter(
-    isPlainRecord
-  ) as unknown as T[];
+export function validateFetchedPlainRows<T>(rawRows: unknown, table: string): T[] {
+  const safeTable =
+    typeof table === 'string' && table.trim()
+      ? sliceWellFormedUtf16(table.replace(/\p{Cc}+/gu, ' ').trim(), 120)
+      : 'table';
+  if (!safeIsArray(rawRows)) {
+    throw new Error(`${safeTable}: fetchByKey returned non-array rows`);
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = rawRows.length;
+  } catch {
+    throw new Error(`${safeTable}: fetchByKey returned unreadable rows length`);
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    throw new Error(`${safeTable}: fetchByKey returned invalid rows length`);
+  }
+  if (rawLength > MAX_CATALOG_ARRAY_ITEMS) {
+    throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+  }
+  const out: T[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    const present = hasOwnStrict(rawRows, String(i));
+    if (present === OWN_PROP_THREW) {
+      throw new Error(`${safeTable}: fetchByKey returned unreadable row at index ${i}`);
+    }
+    if (!present) {
+      throw new Error(`${safeTable}: fetchByKey returned sparse row at index ${i}`);
+    }
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(rawRows, i);
+    } catch {
+      throw new Error(`${safeTable}: fetchByKey returned unreadable row at index ${i}`);
+    }
+    if (!desc || (('set' in desc || 'get' in desc) && typeof desc.get !== 'function')) {
+      throw new Error(`${safeTable}: fetchByKey returned write-only row at index ${i}`);
+    }
+    let row: unknown;
+    try {
+      row = (rawRows as Record<number, unknown>)[i];
+    } catch {
+      throw new Error(`${safeTable}: fetchByKey returned throwing row at index ${i}`);
+    }
+    if (!isPlainEnvelope(row)) {
+      throw new Error(`${safeTable}: fetchByKey returned corrupted non-plain row at index ${i}`);
+    }
+    appendArrayElement(out, row as unknown as T);
+  }
+  return out;
 }
 
 function resolveObjectMethod<T extends (...args: never[]) => unknown>(
@@ -390,79 +529,634 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
-async function awaitQueryResult(value: unknown): Promise<unknown> {
+type ThenResolution =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'fn';
+      readonly fn: (
+        onFulfilled: (v: unknown) => void,
+        onRejected: (err: unknown) => void
+      ) => unknown;
+    }
+  | { readonly kind: 'malformed' };
+
+function wrapResolvedRaw(raw: unknown): { readonly raw: unknown } {
+  const box = Object.create(null) as { raw: unknown };
+  box.raw = raw;
+  return box;
+}
+
+function resolveThenHandler(value: unknown): ThenResolution {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return { kind: 'none' };
+  }
+  if (safeIsArray(value)) {
+    return { kind: 'none' };
+  }
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (!desc) {
+          return { kind: 'malformed' };
+        }
+        if ('get' in desc || 'set' in desc) {
+          if (typeof desc.get !== 'function') {
+            return { kind: 'malformed' };
+          }
+          const candidate = desc.get.call(value);
+          if (typeof candidate !== 'function') {
+            return { kind: 'malformed' };
+          }
+          return {
+            kind: 'fn',
+            fn: (candidate as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        if (typeof desc.value === 'function') {
+          return {
+            kind: 'fn',
+            fn: (desc.value as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        return { kind: 'none' };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { kind: 'none' };
+  } catch {
+    return { kind: 'malformed' };
+  }
+}
+
+function hasAccessorThenTrap(value: unknown): boolean {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return false;
+  }
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (desc && ('get' in desc || 'set' in desc)) {
+          return true;
+        }
+        return false;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
   if (isSafePromise(value)) {
-    return await value;
+    const resolved = await value;
+    return wrapResolvedRaw(hasAccessorThenTrap(resolved) ? MALFORMED_ENVELOPE : resolved);
   }
-  const thenFn = resolveObjectMethod<
-    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
-  >(value, 'then');
-  if (!thenFn) {
-    return value;
+  if ((typeof value === 'object' || typeof value === 'function') && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return wrapResolvedRaw(MALFORMED_ENVELOPE);
+    }
   }
-  return await new Promise<unknown>((resolve, reject) => {
-    thenFn(resolve, reject);
+  const thenRes = resolveThenHandler(value);
+  if (thenRes.kind === 'malformed') {
+    return wrapResolvedRaw(MALFORMED_ENVELOPE);
+  }
+  if (thenRes.kind === 'none') {
+    return wrapResolvedRaw(value);
+  }
+  const resolved = await new Promise<unknown>((resolve, reject) => {
+    thenRes.fn(resolve, reject);
   });
+  return wrapResolvedRaw(hasAccessorThenTrap(resolved) ? MALFORMED_ENVELOPE : resolved);
+}
+
+function readSupabaseErrorDetails(rawError: unknown): {
+  readonly message: string | null;
+  readonly code: string | null;
+  readonly cleanPlainError: boolean;
+} {
+  if (rawError === undefined || rawError === null) {
+    return { message: null, code: null, cleanPlainError: false };
+  }
+  if (rawError === OWN_PROP_THREW || rawError === OWN_PROP_WRITE_ONLY) {
+    return { message: 'unknown error', code: null, cleanPlainError: false };
+  }
+  if (typeof rawError === 'string') {
+    const cleaned = sliceWellFormedUtf16(rawError.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    return { message: cleaned || 'unknown error', code: null, cleanPlainError: false };
+  }
+  if (typeof rawError === 'boolean') {
+    return {
+      message: `unexpected error value (${String(rawError)})`,
+      code: null,
+      cleanPlainError: false,
+    };
+  }
+  if (typeof rawError === 'number') {
+    return {
+      message: `unexpected error value (${Object.is(rawError, -0) ? '-0' : String(rawError)})`,
+      code: null,
+      cleanPlainError: false,
+    };
+  }
+  if (typeof rawError === 'bigint') {
+    return {
+      message: `unexpected error value (${String(rawError)})`,
+      code: null,
+      cleanPlainError: false,
+    };
+  }
+  if (typeof rawError === 'symbol') {
+    return { message: 'unexpected error value (symbol)', code: null, cleanPlainError: false };
+  }
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
+    return { message: 'unknown error', code: null, cleanPlainError: false };
+  }
+  try {
+    if (rawError instanceof Date || rawError instanceof Map || rawError instanceof Set) {
+      return { message: 'unknown error', code: null, cleanPlainError: false };
+    }
+  } catch {
+    return { message: 'unknown error', code: null, cleanPlainError: false };
+  }
+
+  const plainError = isPlainEnvelope(rawError);
+  const rawMsg = readEnvelopePropStrict(rawError, 'message');
+  const rawDetails = readEnvelopePropStrict(rawError, 'details');
+  const rawCode = readEnvelopePropStrict(rawError, 'code');
+
+  const hadPropError =
+    rawMsg === OWN_PROP_THREW ||
+    rawMsg === OWN_PROP_WRITE_ONLY ||
+    rawDetails === OWN_PROP_THREW ||
+    rawDetails === OWN_PROP_WRITE_ONLY ||
+    rawCode === OWN_PROP_THREW ||
+    rawCode === OWN_PROP_WRITE_ONLY;
+
+  const code =
+    typeof rawCode === 'string' &&
+    !/\p{Cc}/u.test(rawCode) &&
+    toWellFormedUtf16(rawCode) === rawCode
+      ? rawCode.trim() || null
+      : null;
+
+  let message: string | null = null;
+  if (typeof rawMsg === 'string') {
+    const cleaned = sliceWellFormedUtf16(rawMsg.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    if (cleaned) message = cleaned;
+  }
+  if (message === null && typeof rawDetails === 'string') {
+    const cleaned = sliceWellFormedUtf16(rawDetails.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    if (cleaned) message = cleaned;
+  }
+  if (message === null && typeof rawCode === 'string') {
+    const cleaned = sliceWellFormedUtf16(rawCode.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    if (cleaned) message = cleaned;
+  }
+
+  return {
+    message: message ?? 'unknown error',
+    code,
+    cleanPlainError: plainError && !hadPropError,
+  };
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
-  if (rawError === undefined || rawError === null || rawError === false) return null;
-  if (rawError === OWN_PROP_THREW) return 'unknown error';
-  if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
-    return cleaned || 'unknown error';
-  }
-  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
-    return 'unknown error';
-  }
-  const msg = ownProp(rawError, 'message');
-  if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
-    return cleaned || 'unknown error';
-  }
-  return 'unknown error';
+  return readSupabaseErrorDetails(rawError).message;
 }
 
-function readSupabaseErrorCode(rawError: unknown): string | null {
-  if (
-    rawError === OWN_PROP_THREW ||
-    typeof rawError !== 'object' ||
-    rawError === null ||
-    safeIsArray(rawError)
-  ) {
-    return null;
+type PostgrestStatusValidation =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePostgrestStatus(
+  envelope: Record<string, unknown>,
+  options: { readonly allowNoContent: boolean }
+): PostgrestStatusValidation {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
   }
-  const rawCode = ownProp(rawError, 'code');
-  if (typeof rawCode !== 'string' || /\p{Cc}/u.test(rawCode)) {
-    return null;
+  if (!hasStatus) {
+    return { ok: true, status: undefined };
   }
-  const trimmed = rawCode.trim();
-  return trimmed || null;
+  const rawStatus = readEnvelopePropStrict(envelope, 'status');
+  if (rawStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (rawStatus === OWN_PROP_WRITE_ONLY) {
+    return { ok: false, problem: 'PostgREST response status is a write-only accessor' };
+  }
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
+    const described = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  const allowed =
+    rawStatus === 200 || rawStatus === 206 || (options.allowNoContent && rawStatus === 204);
+  if (!allowed) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${rawStatus}` };
+  }
+  return { ok: true, status: rawStatus };
 }
 
-function readSupabaseRpcResponse(raw: unknown): {
-  data: unknown;
-  errorCode: string | null;
-  errorMessage: string | null;
+function readSupabaseRpcResponse(
+  raw: unknown,
+  options: { readonly allowNoContent: boolean } = { allowNoContent: false }
+): {
+  readonly data: number | null;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+  readonly retryableDeadlock: boolean;
 } {
-  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorCode: null, errorMessage: null };
+  if (!isPlainEnvelope(raw)) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+      retryableDeadlock: false,
+    };
   }
-  const rawError = readOwnPropStrict(raw, 'error');
-  const errorMessage = readSupabaseErrorMessage(rawError);
-  const errorCode = errorMessage !== null ? readSupabaseErrorCode(rawError) : null;
-  const data = ownProp(raw, 'data');
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned an unreadable response envelope',
+      retryableDeadlock: false,
+    };
+  }
+  const rawError = hasError ? readEnvelopePropStrict(raw, 'error') : undefined;
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST response error getter threw',
+      retryableDeadlock: false,
+    };
+  }
+  if (rawError === OWN_PROP_WRITE_ONLY) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST response error is a write-only accessor',
+      retryableDeadlock: false,
+    };
+  }
+
+  const errorDetails = readSupabaseErrorDetails(rawError);
+  if (errorDetails.message !== null) {
+    const hasStatus = hasOwnStrict(raw, 'status');
+    const rawStatus =
+      hasStatus === OWN_PROP_THREW
+        ? OWN_PROP_THREW
+        : hasStatus
+          ? readEnvelopePropStrict(raw, 'status')
+          : undefined;
+    const rawData = hasData ? readEnvelopePropStrict(raw, 'data') : undefined;
+
+    const statusMalformed =
+      rawStatus === OWN_PROP_THREW ||
+      rawStatus === OWN_PROP_WRITE_ONLY ||
+      (rawStatus !== undefined &&
+        (typeof rawStatus !== 'number' ||
+          !Number.isInteger(rawStatus) ||
+          Object.is(rawStatus, -0)));
+    const statusIs2xx =
+      !statusMalformed && typeof rawStatus === 'number' && rawStatus >= 200 && rawStatus < 300;
+    const statusValidForError =
+      !statusMalformed &&
+      (rawStatus === undefined ||
+        (typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 600));
+    const dataValidForError = rawData === undefined || rawData === null;
+
+    const retryableDeadlock =
+      errorDetails.code === '40P01' &&
+      errorDetails.cleanPlainError &&
+      statusValidForError &&
+      dataValidForError;
+
+    const finalMessage = statusIs2xx
+      ? `PostgREST returned contradictory HTTP ${rawStatus as number} with error: ${errorDetails.message}`
+      : !dataValidForError
+        ? `PostgREST returned contradictory data with error: ${errorDetails.message}`
+        : !statusValidForError
+          ? `PostgREST returned invalid error HTTP status with error: ${errorDetails.message}`
+          : errorDetails.message;
+
+    return {
+      data: null,
+      errorCode: errorDetails.code,
+      errorMessage: finalMessage,
+      retryableDeadlock,
+    };
+  }
+
+  const statusResult = validatePostgrestStatus(raw, options);
+  if (!statusResult.ok) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: statusResult.problem,
+      retryableDeadlock: false,
+    };
+  }
+
+  if (!hasData) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage:
+        !hasError || rawError === undefined
+          ? 'PostgREST returned an empty response envelope'
+          : 'PostgREST RPC returned missing data',
+      retryableDeadlock: false,
+    };
+  }
+
+  const rawData = readEnvelopePropStrict(raw, 'data');
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST response data getter threw',
+      retryableDeadlock: false,
+    };
+  }
+  if (rawData === OWN_PROP_WRITE_ONLY) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST response data is a write-only accessor',
+      retryableDeadlock: false,
+    };
+  }
+  if (
+    typeof rawData !== 'number' ||
+    !Number.isSafeInteger(rawData) ||
+    rawData < 0 ||
+    Object.is(rawData, -0)
+  ) {
+    const described = Object.is(rawData, -0)
+      ? '-0'
+      : typeof rawData === 'number'
+        ? String(rawData)
+        : rawData === null
+          ? 'null'
+          : safeIsArray(rawData)
+            ? 'array'
+            : typeof rawData;
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: `PostgREST RPC returned invalid stored count (${described})`,
+      retryableDeadlock: false,
+    };
+  }
+
   return {
-    data: data === undefined ? null : data,
-    errorCode,
-    errorMessage,
+    data: rawData,
+    errorCode: null,
+    errorMessage: null,
+    retryableDeadlock: false,
   };
+}
+
+export interface VerifiedWorkerAuth {
+  readonly session: Record<string, unknown>;
+  readonly user: Record<string, unknown>;
+  readonly role: string;
+}
+
+export interface RateWorkerAuthClient {
+  readonly auth: {
+    signInWithPassword(credentials: { email: string; password: string }): unknown;
+    signOut(): unknown;
+  };
+}
+
+/**
+ * Validates the `client.auth.signInWithPassword(...)` response envelope as a plain
+ * record before dereferencing `session` / `access_token` / `user` / `role`, failing
+ * closed on malformed envelopes, throwing getters, write-only accessors, prototype
+ * pollution, bad status, missing or empty `access_token`, or non-worker roles.
+ */
+export function validateWorkerAuthResponse(raw: unknown): VerifiedWorkerAuth {
+  if (!isPlainEnvelope(raw)) {
+    throw new Error('Sign-in as the rate_worker user failed: malformed auth response envelope');
+  }
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth response envelope');
+  }
+  const rawError = hasError ? readEnvelopePropStrict(raw, 'error') : undefined;
+  if (rawError === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth response error getter threw');
+  }
+  if (rawError === OWN_PROP_WRITE_ONLY) {
+    throw new Error(
+      'Sign-in as the rate_worker user failed: auth response error is a write-only accessor'
+    );
+  }
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    throw new Error(`Sign-in as the rate_worker user failed: ${errorMessage}`);
+  }
+  const statusResult = validatePostgrestStatus(raw, { allowNoContent: false });
+  if (!statusResult.ok) {
+    throw new Error(`Sign-in as the rate_worker user failed: ${statusResult.problem}`);
+  }
+  if (!hasData) {
+    throw new Error('Sign-in as the rate_worker user failed: missing auth data');
+  }
+  const authData = readEnvelopePropStrict(raw, 'data');
+  if (authData === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth response data getter threw');
+  }
+  if (authData === OWN_PROP_WRITE_ONLY) {
+    throw new Error(
+      'Sign-in as the rate_worker user failed: auth response data is a write-only accessor'
+    );
+  }
+  if (!isPlainEnvelope(authData)) {
+    throw new Error('Sign-in as the rate_worker user failed: malformed auth data');
+  }
+  const hasSession = hasOwnStrict(authData, 'session');
+  if (hasSession === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth session');
+  }
+  const rawSession = hasSession ? readEnvelopePropStrict(authData, 'session') : undefined;
+  if (rawSession === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth session getter threw');
+  }
+  if (rawSession === OWN_PROP_WRITE_ONLY) {
+    throw new Error(
+      'Sign-in as the rate_worker user failed: auth session is a write-only accessor'
+    );
+  }
+  if (!isPlainEnvelope(rawSession)) {
+    throw new Error('Sign-in as the rate_worker user failed: no session');
+  }
+  const hasAccessToken = hasOwnStrict(rawSession, 'access_token');
+  if (hasAccessToken === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable session access_token');
+  }
+  if (!hasAccessToken) {
+    throw new Error('Sign-in as the rate_worker user failed: missing session access_token');
+  }
+  const rawAccessToken = readEnvelopePropStrict(rawSession, 'access_token');
+  if (rawAccessToken === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: session access_token getter threw');
+  }
+  if (rawAccessToken === OWN_PROP_WRITE_ONLY) {
+    throw new Error(
+      'Sign-in as the rate_worker user failed: session access_token is a write-only accessor'
+    );
+  }
+  if (
+    typeof rawAccessToken !== 'string' ||
+    rawAccessToken.trim().length === 0 ||
+    /[\s\p{Cc}]/u.test(rawAccessToken) ||
+    toWellFormedUtf16(rawAccessToken) !== rawAccessToken
+  ) {
+    throw new Error('Sign-in as the rate_worker user failed: invalid session access_token');
+  }
+  const hasUser = hasOwnStrict(authData, 'user');
+  if (hasUser === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth user');
+  }
+  const rawUser = hasUser ? readEnvelopePropStrict(authData, 'user') : undefined;
+  if (rawUser === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth user getter threw');
+  }
+  if (rawUser === OWN_PROP_WRITE_ONLY) {
+    throw new Error('Sign-in as the rate_worker user failed: auth user is a write-only accessor');
+  }
+  if (!isPlainEnvelope(rawUser)) {
+    throw new Error('Sign-in as the rate_worker user failed: missing or malformed auth user');
+  }
+  const hasRole = hasOwnStrict(rawUser, 'role');
+  if (hasRole === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable user role');
+  }
+  const rawRole = hasRole ? readEnvelopePropStrict(rawUser, 'role') : undefined;
+  if (rawRole === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: user role getter threw');
+  }
+  if (rawRole === OWN_PROP_WRITE_ONLY) {
+    throw new Error('Sign-in as the rate_worker user failed: user role is a write-only accessor');
+  }
+  if (
+    typeof rawRole !== 'string' ||
+    /\p{Cc}/u.test(rawRole) ||
+    toWellFormedUtf16(rawRole) !== rawRole
+  ) {
+    const displayRole =
+      typeof rawRole === 'string'
+        ? sliceWellFormedUtf16(rawRole.replace(/\p{Cc}+/gu, ' ').trim(), 64)
+        : '';
+    throw new Error(
+      `The signed-in user has role '${displayRole}', not rate_worker; refusing to run.`
+    );
+  }
+  const role = rawRole.trim();
+  if (role !== 'rate_worker') {
+    throw new Error(
+      `The signed-in user has role '${sliceWellFormedUtf16(role, 64)}', not rate_worker; refusing to run.`
+    );
+  }
+  return { session: rawSession, user: rawUser, role };
+}
+
+/**
+ * Signs in as the `rate_worker` user, validates the auth response envelope, runs
+ * the job callback, and always performs best-effort `signOut` cleanup in `finally`
+ * without masking the primary job or validation error.
+ */
+export async function withRateWorkerSession<T>(
+  client: RateWorkerAuthClient,
+  credentials: { readonly email: string; readonly password: string },
+  run: (auth: VerifiedWorkerAuth) => Promise<T> | T
+): Promise<T> {
+  if (typeof run !== 'function') {
+    throw new Error('withRateWorkerSession requires a callback function.');
+  }
+  if (!isPlainRecord(credentials)) {
+    throw new Error('Sign-in as the rate_worker user failed: missing credentials');
+  }
+  const rawEmail = readEnvelopePropStrict(credentials, 'email');
+  const rawPassword = readEnvelopePropStrict(credentials, 'password');
+  if (
+    rawEmail === OWN_PROP_THREW ||
+    rawEmail === OWN_PROP_WRITE_ONLY ||
+    rawPassword === OWN_PROP_THREW ||
+    rawPassword === OWN_PROP_WRITE_ONLY
+  ) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable credentials');
+  }
+  const email = typeof rawEmail === 'string' ? rawEmail.trim() : '';
+  const password = typeof rawPassword === 'string' ? rawPassword : '';
+  if (!email || !password) {
+    throw new Error('Sign-in as the rate_worker user failed: missing credentials');
+  }
+
+  const authProp = readOwnOrProtoProp(client, 'auth');
+  if (
+    authProp.threw ||
+    !authProp.found ||
+    typeof authProp.value !== 'object' ||
+    authProp.value === null
+  ) {
+    throw new Error('Supabase client auth module is not available');
+  }
+  const authClient = authProp.value;
+  const signInFn = resolveObjectMethod<(creds: { email: string; password: string }) => unknown>(
+    authClient,
+    'signInWithPassword'
+  );
+  if (!signInFn) {
+    throw new Error('Supabase client method "signInWithPassword" is not available');
+  }
+  const signOutFn = resolveObjectMethod<() => unknown>(authClient, 'signOut');
+  if (!signOutFn) {
+    throw new Error('Supabase client method "signOut" is not available');
+  }
+
+  const { raw: authRes } = await awaitQueryResult(signInFn({ email, password }));
+  try {
+    const verified = validateWorkerAuthResponse(authRes);
+    return await run(verified);
+  } finally {
+    // One run, one session: do not leave its refresh token behind.
+    try {
+      await awaitQueryResult(signOutFn());
+    } catch {
+      // Ignore signOut cleanup errors so the primary job or validation error is never masked.
+    }
+  }
 }
 
 function parseFiniteNumber(raw: unknown): number | null {
@@ -1301,7 +1995,7 @@ function chunks<T>(items: readonly T[], size = IN_CHUNK): T[][] {
 }
 
 /** The rows whose `column` is one of `ids`, every page of each chunk. */
-async function selectIn<T>(
+export async function selectIn<T>(
   supabase: RateSupabaseClient,
   table: string,
   columns: string,
@@ -1309,17 +2003,21 @@ async function selectIn<T>(
   ids: readonly string[],
   key = 'id',
   /** Extra filter on the same query, e.g. `q => q.is('product_id', null)`. */
-  refine: KeysetFilter = query => query
+  refine: KeysetFilter = query => query,
+  fetchRows: typeof fetchByKey = fetchByKey
 ): Promise<T[]> {
   const safeIds = denseArrayElements<string>(ids, MAX_CATALOG_ARRAY_ITEMS, true).filter(
     (id): id is string => typeof id === 'string' && id.length > 0 && !/\p{Cc}/u.test(id)
   );
+  const fetcher = typeof fetchRows === 'function' ? fetchRows : fetchByKey;
+  const uniqueSortedIds = [...new Set(safeIds)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const rows: T[] = [];
-  for (const part of chunks([...new Set(safeIds)])) {
-    const fetched = sanitizePlainRows<T>(
-      await fetchByKey<T>(supabase, table, columns, key, query =>
+  for (const part of chunks(uniqueSortedIds)) {
+    const fetched = validateFetchedPlainRows<T>(
+      await fetcher<T>(supabase, table, columns, key, query =>
         refine(query.in(column, part) as never)
-      )
+      ),
+      table
     );
     if (rows.length + fetched.length > MAX_CATALOG_ARRAY_ITEMS) {
       throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
@@ -1447,12 +2145,14 @@ export async function storeBatch(
       'store_review_values',
       toJsonSafeValue({ p_values: safeBatch })
     );
-    const rawRes = await awaitQueryResult(rpcOp);
-    const { data, errorCode, errorMessage } = readSupabaseRpcResponse(rawRes);
-    if (errorMessage === null) {
-      return parseFiniteNonNegativeNumber(data);
+    const { raw: rawRes } = await awaitQueryResult(rpcOp);
+    const { data, errorCode, errorMessage, retryableDeadlock } = readSupabaseRpcResponse(rawRes, {
+      allowNoContent: false,
+    });
+    if (errorMessage === null && data !== null) {
+      return data;
     }
-    if (errorCode === '40P01' && attempt < DEADLOCK_ATTEMPTS) {
+    if (retryableDeadlock && attempt < DEADLOCK_ATTEMPTS) {
       logger.warn(
         'review_values.deadlock',
         `Batch of ${safeBatch.length} hit a deadlock; retrying (${attempt}/${DEADLOCK_ATTEMPTS - 1}).`,
@@ -1463,7 +2163,9 @@ export async function storeBatch(
     }
     // 22023: the writer refused a row the module produced, so the module and
     // the database disagree (a REVIEW_VALUE_VERSION change needs DOS-Me first).
-    throw new Error(`store_review_values (${errorCode ?? 'no code'}): ${errorMessage}`);
+    throw new Error(
+      `store_review_values (${errorCode ?? 'no code'}): ${errorMessage ?? 'unknown error'}`
+    );
   }
 }
 
@@ -1602,10 +2304,11 @@ export async function runReviewValuesJob(
         ]);
   const reviews =
     scopedListings === null
-      ? sanitizePlainRows<ValueReviewRow>(
+      ? validateFetchedPlainRows<ValueReviewRow>(
           await fetchByKey<ValueReviewRow>(supabase, 'reviews', REVIEW_COLUMNS, 'id', query =>
             query.in('origin', SCORED_REVIEW_ORIGIN_LIST)
-          )
+          ),
+          'reviews'
         )
       : (
           await selectIn<ValueReviewRow>(
@@ -1627,8 +2330,9 @@ export async function runReviewValuesJob(
   const pointColumns = 'id, review_id, kind, criterion_key, body, method';
   const points =
     only === null
-      ? sanitizePlainRows<ValuePointRow>(
-          await fetchByKey<ValuePointRow>(supabase, 'review_points', pointColumns, 'id')
+      ? validateFetchedPlainRows<ValuePointRow>(
+          await fetchByKey<ValuePointRow>(supabase, 'review_points', pointColumns, 'id'),
+          'review_points'
         )
       : await selectIn<ValuePointRow>(
           supabase,
@@ -1640,8 +2344,9 @@ export async function runReviewValuesJob(
   const valueColumns = 'review_id, value_score, value_breakdown';
   const stored =
     only === null
-      ? sanitizePlainRows<StoredValueRow>(
-          await fetchByKey<StoredValueRow>(supabase, 'review_values', valueColumns, 'review_id')
+      ? validateFetchedPlainRows<StoredValueRow>(
+          await fetchByKey<StoredValueRow>(supabase, 'review_values', valueColumns, 'review_id'),
+          'review_values'
         )
       : await selectIn<StoredValueRow>(
           supabase,
@@ -1674,8 +2379,9 @@ export async function runReviewValuesJob(
     'id',
     masterIds
   );
-  const categories = sanitizePlainRows<CategoryRow>(
-    await fetchByKey<CategoryRow>(supabase, 'categories', 'id, slug', 'id')
+  const categories = validateFetchedPlainRows<CategoryRow>(
+    await fetchByKey<CategoryRow>(supabase, 'categories', 'id, slug', 'id'),
+    'categories'
   );
 
   const values = buildReviewValues({ reviews, points, listings, masters, categories });
@@ -1863,20 +2569,7 @@ if (isDirectExecution) {
     }
     const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
     const client = createClient(url, key, { auth: { persistSession: false } });
-    const { data: auth, error: authError } = await client.auth.signInWithPassword({
-      email,
-      password,
-    });
-    if (authError || !auth.session) {
-      throw new Error(
-        `Sign-in as the rate_worker user failed: ${authError?.message ?? 'no session'}`
-      );
-    }
-    try {
-      const role = (auth.user?.role ?? '').trim();
-      if (role !== 'rate_worker') {
-        throw new Error(`The signed-in user has role '${role}', not rate_worker; refusing to run.`);
-      }
+    await withRateWorkerSession(client, { email, password }, async () => {
       const supabase = scopeSupabaseToRate(client);
       // The host is not secret; it shows which project the job reads.
       logger.info('review_values.target', `Target: ${host} (${apply ? 'apply' : 'dry run'})`, {
@@ -1884,10 +2577,7 @@ if (isDirectExecution) {
       });
       const result = await runReviewValuesJob(supabase, { apply, masterId });
       if (result.staleMasters.length > 0) process.exitCode = 2;
-    } finally {
-      // One run, one session: do not leave its refresh token behind.
-      await client.auth.signOut().catch(() => undefined);
-    }
+    });
   })().catch((err: unknown) => {
     logger.error(
       'review_values.fatal',
