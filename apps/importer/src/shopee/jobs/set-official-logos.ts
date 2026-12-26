@@ -828,16 +828,26 @@ export async function planLogos(
   const consider = (m: LogoMasterRow, owner: LogoMasterRow | null): void => {
     if (outside(m)) return;
     const counts = byType[m.entity_type];
-    if (masterHasPicture(m)) {
+    const item = itemOf(m);
+    const logo = owner ? logoOfOrg(owner) : null;
+    // If an earlier run applied the official logo to master_products but failed ambiguously on
+    // writing items (leaving master intact so --revert stays valid), repair the empty Item on
+    // re-run without touching master_products.
+    const needsItemOnlyRepair =
+      logo !== null &&
+      m.thumbnail === logo.url &&
+      hasOfficialLogoMarker(m.metadata, logo.url) &&
+      m.item_id !== null &&
+      item !== null &&
+      !hasImage(item);
+    if (masterHasPicture(m) && !needsItemOnlyRepair) {
       counts.hasImage += 1;
       return;
     }
-    const logo = owner ? logoOfOrg(owner) : null;
     if (!owner || !logo) {
       counts.noLogo += 1;
       return;
     }
-    const item = itemOf(m);
     const picked = logo.picked ?? reportOf.get(owner.model_key)?.logo ?? null;
     writes.push({
       masterId: m.id,
@@ -1171,7 +1181,7 @@ export async function runLogos(
         `write failed at ${w.modelKey}: ${err instanceof Error ? err.message : String(err)} (written so far: ${written}; snapshot ${snapshotPath ?? 'none'})`
       );
     }
-    if (changed.master === 1) written += 1;
+    if (changed.master === 1 || changed.item === 1) written += 1;
     else skipped.push(`${w.modelKey} (the row changed since the plan)`);
   }
   return { dryRun: false, plan, written, skipped, ...(snapshotPath ? { snapshotPath } : {}) };
@@ -1528,6 +1538,51 @@ function readReturnedUpdatedAt(row: Record<string, unknown>, fallback: string): 
   return typeof value === 'string' && value.trim() !== '' ? value : fallback;
 }
 
+function hasOfficialLogoMarker(metadata: Record<string, unknown>, url: string): boolean {
+  const rawSource = readOwnPropStrict(metadata, 'image_source');
+  if (!isPlainRecord(rawSource)) return false;
+  return (
+    readOwnPropStrict(rawSource, 'kind') === 'official_logo' &&
+    readOwnPropStrict(rawSource, 'url') === url
+  );
+}
+
+async function applyLogoToEmptyItem(
+  supabase: RateSupabaseClient,
+  itemId: string,
+  logoUrl: string,
+  onBeforeUpdate?: () => void
+): Promise<number> {
+  const curRaw = await supabase
+    .from('items')
+    .select('images, thumbnail')
+    .eq('id', itemId)
+    .maybeSingle();
+  const row = readLogoPostgrestMaybeSingle(curRaw, 'read items');
+  // A picture that arrived since the plan is never overwritten.
+  if (!row) return 0;
+  const rawThumb = readOwnPropStrict(row, 'thumbnail');
+  const curImages = readSafeStrings(readOwnPropStrict(row, 'images'), 'read items');
+  if (rawThumb || !curImages.every(x => x.trim() === '')) return 0;
+  onBeforeUpdate?.();
+  const iRaw = await supabase
+    .from('items')
+    .update({ images: [logoUrl], thumbnail: logoUrl })
+    .eq('id', itemId)
+    .is('thumbnail', null)
+    .select('id');
+  const iRows = readLogoPostgrestArray(iRaw, 'write items');
+  if (iRows.length > 1) {
+    throw new Error(
+      `write items: PostgREST updated ${iRows.length} rows for single item ${itemId}`
+    );
+  }
+  if (iRows.length === 1) {
+    assertExpectedUpdateId(iRows[0]!, itemId, 'write items');
+  }
+  return iRows.length;
+}
+
 type MasterRollbackOutcome = 'rolled_back' | 'cas_miss' | 'error';
 
 async function rollbackMasterLogo(
@@ -1705,6 +1760,45 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       return out;
     },
     async writeLogo(w) {
+      const isItemOnlyRepair =
+        w.previous.master.thumbnail === w.logoUrl &&
+        hasOfficialLogoMarker(w.previous.master.metadata, w.logoUrl);
+
+      if (isItemOnlyRepair) {
+        if (!w.itemId || !w.previous.item || w.previous.item.thumbnail) {
+          return { master: 0, item: 0 };
+        }
+        // Verify master_products still holds this official logo and still links to the same Item.
+        const curMasterRaw = await supabase
+          .from('master_products')
+          .select('thumbnail, metadata, updated_at, item_id')
+          .eq('id', w.masterId)
+          .maybeSingle();
+        const curMaster = readLogoPostgrestMaybeSingle(curMasterRaw, 'read master_products');
+        if (!curMaster) {
+          return { master: 0, item: 0 };
+        }
+        const curThumb = readOwnPropStrict(curMaster, 'thumbnail');
+        const curUpdatedAt = readOwnPropStrict(curMaster, 'updated_at');
+        const curItemId = readOwnPropStrict(curMaster, 'item_id');
+        if (
+          curThumb !== w.logoUrl ||
+          curUpdatedAt !== w.previous.master.updated_at ||
+          curItemId !== w.itemId
+        ) {
+          return { master: 0, item: 0 };
+        }
+        const curMasterMetadata = readSafePlainRecord(
+          readOwnPropStrict(curMaster, 'metadata'),
+          'read master_products'
+        );
+        if (!hasOfficialLogoMarker(curMasterMetadata, w.logoUrl)) {
+          return { master: 0, item: 0 };
+        }
+        const item = await applyLogoToEmptyItem(supabase, w.itemId, w.logoUrl);
+        return { master: 0, item };
+      }
+
       const metadata = { ...w.previous.master.metadata, image_source: w.imageSource };
       const nextUpdatedAt = new Date().toISOString();
       // Select `updated_at` back because rate.master_products has a BEFORE UPDATE trigger
@@ -1736,62 +1830,40 @@ export function createSupabaseLogoStore(supabase: RateSupabaseClient): LogoStore
       let item = 0;
       // The Item is only touched when its master was, and only while the Item has no picture.
       if (master === 1 && w.itemId && w.previous.item && !w.previous.item.thumbnail) {
+        let itemWriteAttempted = false;
         try {
-          const curRaw = await supabase
-            .from('items')
-            .select('images, thumbnail')
-            .eq('id', w.itemId)
-            .maybeSingle();
-          const row = readLogoPostgrestMaybeSingle(curRaw, 'read items');
-          // A picture that arrived since the plan is never overwritten.
-          if (row) {
-            const rawThumb = readOwnPropStrict(row, 'thumbnail');
-            const curImages = readSafeStrings(readOwnPropStrict(row, 'images'), 'read items');
-            if (!rawThumb && curImages.every(x => x.trim() === '')) {
-              const iRaw = await supabase
-                .from('items')
-                .update({ images: [w.logoUrl], thumbnail: w.logoUrl })
-                .eq('id', w.itemId)
-                .is('thumbnail', null)
-                .select('id');
-              const iRows = readLogoPostgrestArray(iRaw, 'write items');
-              if (iRows.length > 1) {
-                throw new Error(
-                  `write items: PostgREST updated ${iRows.length} rows for single item ${w.itemId}`
-                );
-              }
-              if (iRows.length === 1) {
-                assertExpectedUpdateId(iRows[0]!, w.itemId, 'write items');
-              }
-              item = iRows.length;
-            }
-          }
+          item = await applyLogoToEmptyItem(supabase, w.itemId, w.logoUrl, () => {
+            itemWriteAttempted = true;
+          });
         } catch (itemErr) {
-          // Best-effort CAS-guarded compensating rollback on master_products only: never touch
-          // items during compensation (avoids clobbering concurrent items.metadata writes or
-          // overlapping shared-item applies), never clobber a concurrent master writer, never
-          // mask the primary read/write items error, and never leak rollback error internals.
-          const outcome = await rollbackMasterLogo(
-            supabase,
-            w.masterId,
-            {
-              images: [...w.previous.master.images],
-              thumbnail: w.previous.master.thumbnail,
-              metadata: { ...w.previous.master.metadata },
-              updated_at: w.previous.master.updated_at,
-            },
-            casUpdatedAt,
-            w.logoUrl
-          );
-          if (outcome !== 'rolled_back') {
-            try {
-              logger.warn(
-                'logos.master_rollback_unconfirmed',
-                'Compensating master_products rollback was not confirmed after items failure; inspect row or run --revert.',
-                { masterId: w.masterId, stage: 'write', outcome }
-              );
-            } catch {
-              // Never mask the primary items error.
+          // Only roll back master_products when items was never written (read failure). Once an
+          // items update has been issued, it may have committed on the database despite a 5xx or
+          // lost response: keep master_products intact so --revert can always remove the logo
+          // from both rows, while a subsequent --apply re-run repairs the empty Item if the write
+          // did not commit (without ever touching concurrent items.metadata or shared Items).
+          if (!itemWriteAttempted) {
+            const outcome = await rollbackMasterLogo(
+              supabase,
+              w.masterId,
+              {
+                images: [...w.previous.master.images],
+                thumbnail: w.previous.master.thumbnail,
+                metadata: { ...w.previous.master.metadata },
+                updated_at: w.previous.master.updated_at,
+              },
+              casUpdatedAt,
+              w.logoUrl
+            );
+            if (outcome !== 'rolled_back') {
+              try {
+                logger.warn(
+                  'logos.master_rollback_unconfirmed',
+                  'Compensating master_products rollback was not confirmed after items read failure; inspect row or run --revert.',
+                  { masterId: w.masterId, stage: 'write', outcome }
+                );
+              } catch {
+                // Never mask the primary items error.
+              }
             }
           }
           throw itemErr;

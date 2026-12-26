@@ -407,7 +407,7 @@ test('#5245 writeLogo: rolls back master_products with exact CAS guards when rea
   assert.deepEqual(tables.items[0], { id: 'i-1', images: [], thumbnail: null });
 });
 
-test('#5245 writeLogo: rolls back master_products across write items failure modes (PostgREST error, HTTP 503, bad id, multi-row, network throw)', async () => {
+test('#5245 writeLogo: write items failures keep master intact for revert/repair (PostgREST error, HTTP 503, bad id, multi-row, network throw)', async () => {
   const cases: ReadonlyArray<{
     label: string;
     respond: () => unknown;
@@ -472,26 +472,17 @@ test('#5245 writeLogo: rolls back master_products across write items failure mod
       `writeLogo write items (${tc.label})`
     );
 
-    // 4 queries: master update -> items maybeSingle -> items update (failed) -> master CAS rollback
-    // (never touches items during compensation)
-    assert.equal(calls.length, 4, tc.label);
-    const triggerUpdatedAt = calls[0]!.returnedRows?.[0]?.updated_at;
-    assert.equal(typeof triggerUpdatedAt, 'string', tc.label);
-    assert.notEqual(triggerUpdatedAt, calls[0]!.patch!.updated_at, tc.label);
-    assert.deepEqual(calls[3]!.filters, [
-      { kind: 'eq', col: 'id', value: 'm-1' },
-      { kind: 'eq', col: 'updated_at', value: triggerUpdatedAt },
-      { kind: 'eq', col: 'thumbnail', value: LOGO_URL },
-    ]);
-    assert.equal(calls[3]!.returnedRows?.length, 1, tc.label);
-    assert.deepEqual(tables.master_products[0]!.images, []);
-    assert.equal(tables.master_products[0]!.thumbnail, null);
-    assert.deepEqual(tables.master_products[0]!.metadata, { note: 'kept' });
-    assert.deepEqual(tables.items[0], { id: 'i-1', images: [], thumbnail: null });
+    // 3 queries only: master update -> items maybeSingle -> items update (failed).
+    // Master keeps logo + image_source so --revert always works if items committed, and a
+    // subsequent --apply re-run repairs the empty Item if items did not commit.
+    assert.equal(calls.length, 3, tc.label);
+    assert.equal(tables.master_products[0]!.thumbnail, LOGO_URL, tc.label);
+    assert.deepEqual(tables.master_products[0]!.images, [LOGO_URL], tc.label);
+    assert.deepEqual(tables.items[0], { id: 'i-1', images: [], thumbnail: null }, tc.label);
   }
 });
 
-test('#5245 writeLogo: CAS 0-row rollback never clobbers a concurrent writer on master_products', async () => {
+test('#5245 writeLogo: CAS 0-row rollback on read items failure never clobbers a concurrent writer on master_products', async () => {
   for (const mutation of ['updated_at_changed', 'thumbnail_changed'] as const) {
     const concurrentUpdatedAt = '2026-12-26T12:00:00Z';
     const concurrentPhoto = 'https://cdn.example/real-photo.jpg';
@@ -511,8 +502,8 @@ test('#5245 writeLogo: CAS 0-row rollback never clobbers a concurrent writer on 
         items: [{ id: 'i-1', images: [], thumbnail: null }],
       },
       (call, db) => {
-        if (call.table === 'items' && call.op === 'update') {
-          // Concurrent writer updates master_products while items update is in flight.
+        if (call.table === 'items' && call.op === 'select') {
+          // Concurrent writer updates master_products while items read is in flight.
           if (mutation === 'updated_at_changed') {
             db.master_products![0]!.updated_at = concurrentUpdatedAt;
             db.master_products![0]!.metadata = { note: 'concurrent-edit' };
@@ -522,7 +513,7 @@ test('#5245 writeLogo: CAS 0-row rollback never clobbers a concurrent writer on 
           }
           return {
             handled: true,
-            response: { data: null, error: { message: 'items write boom' }, status: 500 },
+            response: { data: null, error: { message: 'items read boom' }, status: 500 },
           };
         }
         return { handled: false };
@@ -531,11 +522,11 @@ test('#5245 writeLogo: CAS 0-row rollback never clobbers a concurrent writer on 
 
     await assertRejectsNoSecret(
       () => createSupabaseLogoStore(client).writeLogo(w),
-      /^write items: items write boom$/,
+      /^read items: items read boom$/,
       `writeLogo concurrent writer (${mutation})`
     );
 
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 3);
     if (mutation === 'updated_at_changed') {
       assert.equal(tables.master_products[0]!.updated_at, concurrentUpdatedAt);
       assert.deepEqual(tables.master_products[0]!.metadata, { note: 'concurrent-edit' });
@@ -546,7 +537,7 @@ test('#5245 writeLogo: CAS 0-row rollback never clobbers a concurrent writer on 
   }
 });
 
-test('#5245 writeLogo: rollback error never masks primary item error and never leaks secrets', async () => {
+test('#5245 writeLogo: rollback error on read items failure never masks primary error and never leaks secrets', async () => {
   const rollbackFailures: ReadonlyArray<{ label: string; respond: () => unknown }> = [
     {
       label: 'PostgREST error with secret',
@@ -584,58 +575,46 @@ test('#5245 writeLogo: rollback error never masks primary item error and never l
     },
   ];
 
-  for (const primaryStage of ['read', 'write'] as const) {
-    for (const rb of rollbackFailures) {
-      let masterUpdateCount = 0;
-      const { client } = makeStatefulSupabase(
-        {
-          master_products: [
-            {
-              id: 'm-1',
-              item_id: 'i-1',
-              images: [],
-              thumbnail: null,
-              metadata: { note: 'kept' },
-              updated_at: PREV_UPDATED_AT,
-            },
-          ],
-          items: [{ id: 'i-1', images: [], thumbnail: null }],
-        },
-        call => {
-          if (call.table === 'master_products' && call.op === 'update') {
-            masterUpdateCount += 1;
-            if (masterUpdateCount === 2) {
-              return { handled: true, response: rb.respond() };
-            }
-            return { handled: false };
-          }
-          if (primaryStage === 'read' && call.table === 'items' && call.op === 'select') {
-            return {
-              handled: true,
-              response: { data: null, error: { message: 'primary read failure' }, status: 500 },
-            };
-          }
-          if (primaryStage === 'write' && call.table === 'items' && call.op === 'update') {
-            return {
-              handled: true,
-              response: { data: null, error: { message: 'primary write failure' }, status: 500 },
-            };
+  for (const rb of rollbackFailures) {
+    let masterUpdateCount = 0;
+    const { client } = makeStatefulSupabase(
+      {
+        master_products: [
+          {
+            id: 'm-1',
+            item_id: 'i-1',
+            images: [],
+            thumbnail: null,
+            metadata: { note: 'kept' },
+            updated_at: PREV_UPDATED_AT,
+          },
+        ],
+        items: [{ id: 'i-1', images: [], thumbnail: null }],
+      },
+      call => {
+        if (call.table === 'master_products' && call.op === 'update') {
+          masterUpdateCount += 1;
+          if (masterUpdateCount === 2) {
+            return { handled: true, response: rb.respond() };
           }
           return { handled: false };
         }
-      );
+        if (call.table === 'items' && call.op === 'select') {
+          return {
+            handled: true,
+            response: { data: null, error: { message: 'primary read failure' }, status: 500 },
+          };
+        }
+        return { handled: false };
+      }
+    );
 
-      const expected =
-        primaryStage === 'read'
-          ? /^read items: primary read failure$/
-          : /^write items: primary write failure$/;
-      await assertRejectsNoSecret(
-        () => createSupabaseLogoStore(client).writeLogo(makeWrite()),
-        expected,
-        `writeLogo ${primaryStage} + rollback (${rb.label})`
-      );
-      assert.equal(masterUpdateCount, 2, `rollback attempted for ${primaryStage}/${rb.label}`);
-    }
+    await assertRejectsNoSecret(
+      () => createSupabaseLogoStore(client).writeLogo(makeWrite()),
+      /^read items: primary read failure$/,
+      `writeLogo read + rollback (${rb.label})`
+    );
+    assert.equal(masterUpdateCount, 2, `rollback attempted for read/${rb.label}`);
   }
 });
 
@@ -1022,19 +1001,30 @@ test('#5245 restoreLogo: rollback error never masks primary restore items error 
 /* End-to-end idempotent re-run recovery: apply and revert                                    */
 /* ------------------------------------------------------------------------------------------ */
 
-test('#5245 end-to-end: transient items failure during apply rolls back master so re-run cleanly updates both rows', async () => {
-  let failNextItemWrite = true;
+test('#5245 end-to-end: read items failure rolls back master, uncommitted write items repairs Item on re-run, and revert converges cleanly', async () => {
+  // Phase 1: transient read items failure -> master rolls back -> re-run writes master, then
+  // transient uncommitted write items failure -> master stays intact -> next re-run plans
+  // Item-only repair and converges both rows!
+  let failItemRead = true;
+  let failItemWrite = true;
   const { client, tables } = makeStatefulSupabase(
     {
       master_products: [makeMasterBeforeApply()],
       items: [{ id: 'i-1', images: [], thumbnail: null }],
     },
     call => {
-      if (call.table === 'items' && call.op === 'update' && failNextItemWrite) {
-        failNextItemWrite = false;
+      if (call.table === 'items' && call.op === 'select' && call.single && failItemRead) {
+        failItemRead = false;
         return {
           handled: true,
-          response: { data: null, error: { message: 'transient items 503' }, status: 503 },
+          response: { data: null, error: { message: 'transient read 503' }, status: 503 },
+        };
+      }
+      if (call.table === 'items' && call.op === 'update' && failItemWrite) {
+        failItemWrite = false;
+        return {
+          handled: true,
+          response: { data: null, error: { message: 'transient write 503' }, status: 503 },
         };
       }
       return { handled: false };
@@ -1050,7 +1040,7 @@ test('#5245 end-to-end: transient items failure during apply rolls back master s
     height: 300,
     sameSite: true,
   };
-  let savedSnapshot: LogoSnapshot | null = null;
+  let originalSnapshot: LogoSnapshot | null = null;
   const deps = {
     pickForSite: async () => ({
       reachable: true,
@@ -1058,16 +1048,16 @@ test('#5245 end-to-end: transient items failure during apply rolls back master s
     }),
     now: () => new Date('2026-12-10T00:00:00Z'),
     writeSnapshot: async (snap: LogoSnapshot) => {
-      savedSnapshot = snap;
+      if (!originalSnapshot) originalSnapshot = snap;
       return '/tmp/fake-snapshot.json';
     },
   };
 
-  // Run 1: fails on items write, rolls back master_products cleanly
+  // Run 1: fails on items read -> rolls back master_products cleanly
   await assertRejectsNoSecret(
     () => runLogos(store, { apply: true, expect: 1 }, deps),
-    /write failed at banks:acb:standard: write items: transient items 503/,
-    'first apply run fails on items write'
+    /write failed at banks:acb:standard: read items: transient read 503/,
+    'first apply run fails on items read'
   );
   assert.equal(tables.master_products[0]!.thumbnail, null);
   assert.deepEqual(tables.master_products[0]!.images, []);
@@ -1077,16 +1067,30 @@ test('#5245 end-to-end: transient items failure during apply rolls back master s
   });
   assert.equal(tables.items[0]!.thumbnail, null);
 
-  // Run 2: re-plans from DB (does not skip master!), updates both master and item cleanly
-  const second = await runLogos(store, { apply: true, expect: 1 }, deps);
-  assert.equal(second.dryRun, false);
-  assert.equal(second.written, 1);
-  assert.deepEqual(second.skipped, []);
+  // Run 2: writes master_products, then fails uncommitted on write items -> keeps master intact
+  await assertRejectsNoSecret(
+    () => runLogos(store, { apply: true, expect: 1 }, deps),
+    /write failed at banks:acb:standard: write items: transient write 503/,
+    'second apply run fails on items write'
+  );
+  assert.equal(tables.master_products[0]!.thumbnail, LOGO_URL);
+  assert.equal(tables.items[0]!.thumbnail, null);
+
+  // Run 3: planLogos detects (master has official_logo, item lacks picture) and repairs Item cleanly
+  const repair = await runLogos(store, { apply: true, expect: 1 }, deps);
+  assert.equal(repair.dryRun, false);
+  assert.equal(repair.written, 1);
+  assert.deepEqual(repair.skipped, []);
   assert.equal(tables.master_products[0]!.thumbnail, LOGO_URL);
   assert.deepEqual(tables.master_products[0]!.images, [LOGO_URL]);
   assert.equal(tables.items[0]!.thumbnail, LOGO_URL);
   assert.deepEqual(tables.items[0]!.images, [LOGO_URL]);
-  assert.ok(savedSnapshot !== null);
+  assert.ok(originalSnapshot !== null);
+
+  // Run 4: re-running apply once both rows hold the logo is a clean no-op
+  const noop = await runLogos(store, { apply: true, expect: 0 }, deps);
+  assert.equal(noop.plan.writes.length, 0);
+  assert.equal(noop.written, 0);
 
   // Now simulate transient failure during --revert on items restore
   let failNextItemRestore = true;
@@ -1110,7 +1114,8 @@ test('#5245 end-to-end: transient items failure during apply rolls back master s
 
   // Revert Run 1: fails on items restore, rolls back master_products so it still holds logo
   await assertRejectsNoSecret(
-    () => runRevert(revertStore, savedSnapshot!, { apply: true, expect: 1, revert: 'snap.json' }),
+    () =>
+      runRevert(revertStore, originalSnapshot!, { apply: true, expect: 1, revert: 'snap.json' }),
     /^restore items: transient revert 503$/,
     'first revert run fails on items restore'
   );
@@ -1118,7 +1123,7 @@ test('#5245 end-to-end: transient items failure during apply rolls back master s
   assert.equal(revertMock.tables.items[0]!.thumbnail, LOGO_URL);
 
   // Revert Run 2: retries cleanly without skipping, restores both master and item
-  const revertSecond = await runRevert(revertStore, savedSnapshot!, {
+  const revertSecond = await runRevert(revertStore, originalSnapshot!, {
     apply: true,
     expect: 1,
     revert: 'snap.json',
@@ -1131,6 +1136,141 @@ test('#5245 end-to-end: transient items failure during apply rolls back master s
   assert.equal((revertMock.tables.master_products[0]!.metadata as Row).image_source, undefined);
   assert.equal(revertMock.tables.items[0]!.thumbnail, null);
   assert.deepEqual(revertMock.tables.items[0]!.images, []);
+});
+
+test('#5245 end-to-end: committed-then-503 write items preserves revertability for both master and item', async () => {
+  for (const mode of ['http_503', 'network_throw'] as const) {
+    let failFirstItemWrite = true;
+    const { client, tables } = makeStatefulSupabase(
+      {
+        master_products: [makeMasterBeforeApply()],
+        items: [{ id: 'i-1', images: [], thumbnail: null }],
+      },
+      (call, db) => {
+        if (call.table === 'items' && call.op === 'update' && failFirstItemWrite) {
+          failFirstItemWrite = false;
+          // Simulate DB commit succeeding right before gateway returns 503 or connection drops.
+          Object.assign(db.items![0]!, structuredClone(call.patch!));
+          if (mode === 'http_503') {
+            return {
+              handled: true,
+              response: { data: [{ id: 'i-1' }], error: null, status: 503 },
+            };
+          }
+          throw new Error('write items: ECONNRESET after commit');
+        }
+        return { handled: false };
+      }
+    );
+
+    const store = createSupabaseLogoStore(client);
+    const pickedLogo: PickedLogo = {
+      url: LOGO_URL,
+      source: 'jsonld',
+      format: 'png',
+      width: 300,
+      height: 300,
+      sameSite: true,
+    };
+    let savedSnapshot: LogoSnapshot | null = null;
+    const deps = {
+      pickForSite: async () => ({
+        reachable: true,
+        result: { logo: pickedLogo, candidates: 1, rejected: [] },
+      }),
+      now: () => new Date('2026-12-10T00:00:00Z'),
+      writeSnapshot: async (snap: LogoSnapshot) => {
+        savedSnapshot = snap;
+        return '/tmp/fake-snapshot.json';
+      },
+    };
+
+    const expectedPattern =
+      mode === 'http_503'
+        ? /write failed at banks:acb:standard: write items: PostgREST returned HTTP status 503/
+        : /write failed at banks:acb:standard: write items: ECONNRESET after commit/;
+
+    await assertRejectsNoSecret(
+      () => runLogos(store, { apply: true, expect: 1 }, deps),
+      expectedPattern,
+      `committed items write (${mode})`
+    );
+
+    // Master retains logo + image_source AND Item holds logo: re-run is a clean no-op.
+    assert.equal(tables.master_products[0]!.thumbnail, LOGO_URL, mode);
+    assert.equal(tables.items[0]!.thumbnail, LOGO_URL, mode);
+    const rerun = await runLogos(store, { apply: true, expect: 0 }, deps);
+    assert.equal(rerun.plan.writes.length, 0, mode);
+
+    // --revert with saved snapshot cleanly restores BOTH master and item to pre-apply state!
+    assert.ok(savedSnapshot !== null, mode);
+    const reverted = await runRevert(store, savedSnapshot!, {
+      apply: true,
+      expect: 1,
+      revert: 'snap.json',
+    });
+    assert.equal(reverted.restored, 1, mode);
+    assert.deepEqual(reverted.skipped, [], mode);
+    assert.equal(tables.master_products[0]!.thumbnail, null, mode);
+    assert.deepEqual(tables.master_products[0]!.images, [], mode);
+    assert.equal((tables.master_products[0]!.metadata as Row).image_source, undefined, mode);
+    assert.equal(tables.items[0]!.thumbnail, null, mode);
+    assert.deepEqual(tables.items[0]!.images, [], mode);
+  }
+});
+
+test('#5245 writeLogo item-only repair: skips when master changed concurrently and never plans repair for non-official photos', async () => {
+  // Hand-set (non-official_logo) master photo with empty Item is NOT planned for Item-only repair.
+  {
+    const { client } = makeStatefulSupabase({
+      master_products: [
+        makeMasterBeforeApply({
+          images: ['https://acb.com.vn/manual-photo.jpg'],
+          thumbnail: 'https://acb.com.vn/manual-photo.jpg',
+          metadata: { source_url: 'https://acb.com.vn', image_source: { kind: 'manual' } },
+        }),
+      ],
+      items: [{ id: 'i-1', images: [], thumbnail: null }],
+    });
+    const store = createSupabaseLogoStore(client);
+    const dry = await runLogos(
+      store,
+      { apply: false },
+      {
+        pickForSite: async () => ({
+          reachable: true,
+          result: { logo: null, candidates: 0, rejected: [] },
+        }),
+      }
+    );
+    assert.equal(dry.plan.writes.length, 0);
+    assert.equal(dry.plan.byType.organization.hasImage, 1);
+  }
+
+  // Item-only repair skips cleanly if master_products changed since plan (e.g. reverted or relinked).
+  {
+    const repairWrite = makeWrite({
+      previous: {
+        master: {
+          images: [LOGO_URL],
+          thumbnail: LOGO_URL,
+          metadata: {
+            note: 'kept',
+            image_source: { kind: 'official_logo', url: LOGO_URL, owner: 'banks:acb:standard' },
+          },
+          updated_at: APPLIED_UPDATED_AT,
+        },
+        item: { images: [], thumbnail: null },
+      },
+    });
+    const { client, tables } = makeStatefulSupabase({
+      master_products: [makeMasterAfterApply({ item_id: 'i-other' })],
+      items: [{ id: 'i-1', images: [], thumbnail: null }],
+    });
+    const res = await createSupabaseLogoStore(client).writeLogo(repairWrite);
+    assert.deepEqual(res, { master: 0, item: 0 });
+    assert.equal(tables.items[0]!.thumbnail, null);
+  }
 });
 
 test('#5245 writeLogo & restoreLogo: falls back to client updated_at when RETURNING omits updated_at', async () => {
@@ -1214,8 +1354,8 @@ test('#5245 writeLogo: overlapping applies sharing an Item never clobber the oth
   // Master A and Master B share Item i-shared and the same LOGO_URL.
   // Apply A reads empty i-shared; Apply B writes m-B and i-shared and succeeds (and another job
   // concurrently adds previous_slugs to i-shared.metadata); then Apply A's items update fails.
-  // Apply A rolls back ONLY m-A via CAS without issuing any compensating update on items,
-  // preserving both Apply B's logo and concurrent items.metadata writes.
+  // Apply A issues zero compensating updates on items, preserving both Apply B's logo and
+  // concurrent items.metadata writes.
   const wA = makeWrite({
     masterId: 'm-A',
     itemId: 'i-shared',
@@ -1302,9 +1442,9 @@ test('#5245 writeLogo: overlapping applies sharing an Item never clobber the oth
     previous_slugs: ['old-acb-express'],
   });
 
-  // Apply A rolled back ONLY master_products (m-A) and issued NO compensating update on items.
-  assert.equal(masterA.thumbnail, null);
-  assert.deepEqual(masterA.images, []);
+  // Apply A kept m-A intact (write items failed ambiguously) and issued NO compensating update on items.
+  assert.equal(masterA.thumbnail, LOGO_URL);
+  assert.deepEqual(masterA.images, [LOGO_URL]);
   const itemUpdateCalls = calls.filter(c => c.table === 'items' && c.op === 'update');
   assert.equal(
     itemUpdateCalls.length,
