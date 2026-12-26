@@ -1149,12 +1149,14 @@ function stripMonitorCompatibilityClause(text: string): string {
 // Monitor protective case", "ZenScreen carrying sleeve", "Portable Monitor tempered glass"
 // (DOS/Rate#4978). "Smart", "magnetic" and "foldable" are left out: portable monitors ship with
 // a smart cover and list it as a feature.
-const QUALIFIED_MONITOR_ACCESSORY = String.raw`(?:(?:(?:protective|protection|carrying|carry|travel|storage|shockproof|waterproof|padded|hard|soft|leather|neoprene|silicone|nylon|felt|eva|tpu)[\s-]{1,2}){1,3}(?:cases?|covers?|sleeves?|bags?|pouch(?:es)?)|(?:screen|protective|privacy|matte|anti[\s-]{0,2}glare)[\s-]{1,2}(?:films?|guards?|protectors?)|(?<=(?<![\p{L}\d])monitors?[\s-]{1,2})(?:cases?|covers?|sleeves?|bags?|pouch(?:es)?|protectors?|films?)|tempered[\s-]{1,2}glass)(?![\p{L}\d])`;
+const QUALIFIED_MONITOR_ACCESSORY = String.raw`(?:(?:(?:protective|protection|carrying|carry|travel|storage|shockproof|waterproof|padded|hard|shell|soft|leather|neoprene|silicone|nylon|felt|eva|tpu)[\s-]{1,2}){1,3}(?:cases?|covers?|sleeves?|bags?|pouch(?:es)?)(?:[\s-]{1,2}(?:cases?|bags?|pouch(?:es)?))?|(?:screen|protective|privacy|matte|anti[\s-]{0,2}glare)[\s-]{1,2}(?:films?|guards?|protectors?)(?:[\s-]{1,2}films?)?|(?<=(?<![\p{L}\d])monitors?[\s-]{1,2})(?:cases?|covers?|sleeves?|bags?|pouch(?:es)?|protectors?|films?)|tempered[\s-]{1,2}glass(?:[\s-]{1,2}(?:screen[\s-]{1,2})?(?:protectors?|films?))?)(?![\p{L}\d])`;
 const MONITOR_ACCESSORY_FOR = String.raw`[\s-]{1,2}(?:for|fits?|cho|dùng|dung|dành|danh|compatible|tương[\s-]{0,2}thích|tuong[\s-]{0,2}thich)(?![\p{L}\d])`;
+// Colour, size and shop words that may follow the accessory: "protective case - black".
+const MONITOR_ACCESSORY_TAIL = String.raw`(?:[\s(|,-]{1,4}(?:black|white|gr[ae]y|đen|trắng|xám|chính[\s-]{0,2}hãng|cao[\s-]{0,2}cấp|9h|\d{2}(?:[.,]\d)?[\s-]{0,2}inch)\)?){0,3}\s{0,4}$`;
 // After the monitor, the accessory must end the title or say what it is for: in "Portable Monitor
 // tempered glass touchscreen" or "leather cover stand" it describes the monitor.
 const QUALIFIED_MONITOR_ACCESSORY_RE = new RegExp(
-  `(?<![\\p{L}\\d])${QUALIFIED_MONITOR_ACCESSORY}(?=\\s{0,4}$|${MONITOR_ACCESSORY_FOR})`,
+  `(?<![\\p{L}\\d])${QUALIFIED_MONITOR_ACCESSORY}(?=${MONITOR_ACCESSORY_TAIL}|${MONITOR_ACCESSORY_FOR})`,
   'iu'
 );
 const MONITOR_ACCESSORY_BRACKETS = String.raw`^\s{0,4}(?:(?:\[[^\]]{0,40}\]|\([^)]{0,40}\)|【[^】]{0,40}】)\s{0,4}){0,3}`;
@@ -1168,7 +1170,7 @@ const MONITOR_NAME_CUE_RE =
   /(?<![\p{L}\d])(?:monitors?|zenscreen|màn[\s-]{0,2}hình|man[\s-]{0,2}hinh|gram[\s-]{0,2}\+view)(?![\p{L}\d])/iu;
 /** What makes an accessory after the monitor a bundled extra or a feature, not the item sold. */
 const MONITOR_BUNDLE_JOINER_RE =
-  /[;+|/&([【]|,(?!\d)|\s[-–—]\s|(?<![\p{L}\d])(?:with|includ(?:es?|ed|ing)|comes|bundled?|plus|and|free|gift|bonus|combo|built[\s-]{0,2}in|featur(?:es?|ing)|kickstand|bao[\s-]{0,2}da|phủ|miễn[\s-]{0,2}phí|mien[\s-]{0,2}phi|kèm|kem|tặng|tang|có|co|và|va|với|voi|cùng|cung|gồm|gom|quà|qua)(?![\p{L}\d])/iu;
+  /[;+|/&([【]|,(?!\d)|\s[-–—]\s|(?<![\p{L}\d])(?:with|includ(?:es?|ed|ing)|comes|bundled?|plus|and|free|gift|bonus|combo|built[\s-]{0,2}in|featur(?:es?|ing)|kickstand|smart|magnetic|foldable|touch|incl|w|full|sẵn|san|bao[\s-]{0,2}da|phủ|miễn[\s-]{0,2}phí|mien[\s-]{0,2}phi|kèm|kem|tặng|tang|có|co|và|va|với|voi|cùng|cung|gồm|gom|quà|qua)(?![\p{L}\d])/iu;
 /** Panel specs: a title that lists them before the accessory words is selling the monitor. */
 const MONITOR_PANEL_SPEC_RE =
   /(?<![\p{L}\d])(?:ips|oled|full[\s-]{0,2}hd|fhd|w?qhd|uhd|hdr\d{0,4}|[24]k|\d{3,4}p|\d{2,3}[\s-]{0,2}hz|hdmi|usb[\s-]{0,2}c|type[\s-]{0,2}c)(?![\p{L}\d])/iu;
@@ -1242,10 +1244,10 @@ export function isAccessoryTitle(
     }
   }
   // detectCategorySlug keeps "Portable Monitor case" and "screen protector" titles out of monitors,
-  // so they land on the phone default (or on the tablet they are compatible with) and must not be
+  // so they land on the phone default (or on the tablet or laptop they are for) and must not be
   // keyed there. The other accessories stay in monitors and are refused above (DOS/Rate#4978).
   if (
-    (categorySlug === 'smartphones' || categorySlug === 'tablets') &&
+    (categorySlug === 'smartphones' || categorySlug === 'tablets' || categorySlug === 'laptops') &&
     PORTABLE_MONITOR_CUE_RE.test(ownPart) &&
     sellsQualifiedMonitorAccessory(stripMonitorCompatibilityClause(ownPart))
   ) {

@@ -51,6 +51,15 @@ test('#4978 qualified monitor accessories are accessories and get no product key
     'Dell UltraSharp U2723QE monitor protective cover',
     'ASUS ProArt PA278CV Monitor tempered glass',
     'Samsung Odyssey G5 gaming monitor protective film',
+    'ASUS ZenScreen MB166C Portable Monitor protective case - black',
+    'ASUS ZenScreen MB166C Portable Monitor protective case (black)',
+    'ASUS ZenScreen MB166C Portable Monitor protective case 15.6 inch',
+    'ASUS ZenScreen MB166C Portable Monitor protective case | Chính hãng',
+    'ASUS ZenScreen MB166C Portable Monitor EVA hard shell case',
+    'ASUS ZenScreen MB166C Portable Monitor neoprene sleeve bag',
+    'ASUS ZenScreen MB166C Portable Monitor tempered glass 9H',
+    'ARZOPA Portable Monitor screen protector film',
+    'ASUS ZenScreen carrying sleeve for 15.6 inch laptop',
     '[Hàng mới] Carrying sleeve for 15.6 inch portable monitor',
   ];
   for (const title of accessories) {
@@ -75,6 +84,11 @@ test('#4978 a monitor sold with a case, bag or film stays the monitor', () => {
     'ARZOPA Z1C Portable Monitor 15.6 inch tempered glass, FHD',
     'ARZOPA Z1C Portable Monitor 15.6 inch FHD matte anti-glare film',
     'ARZOPA Z1C Portable Monitor 15.6 inch IPS leather cover stand',
+    'ARZOPA Z1C Portable Monitor 15.6 inch magnetic leather cover',
+    'ARZOPA Z1C Portable Monitor smart protective cover',
+    'ARZOPA Z1C Portable Monitor incl. protective case',
+    'ARZOPA Z1C Portable Monitor w/ protective case',
+    'Màn hình di động ARZOPA Z1C sẵn protective cover',
     'ARZOPA Z1C Portable Monitor built-in protective cover',
     'Màn hình di động ARZOPA Z1C miễn phí travel bag',
   ];
