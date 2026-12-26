@@ -647,6 +647,7 @@ function renderShadowCheckoutGuardBanner(
 ): void {
   const safeWarnings = collectSafeCheckoutWarnings(warnings);
   if (safeWarnings.length === 0 || !localCheckoutGuardEnabled) {
+    lastRenderedCheckoutWarnings = null;
     removeCheckoutGuardHost();
     return;
   }
@@ -831,6 +832,7 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
   if (items.length === 0) {
     ++checkoutGeneration;
     lastCheckoutSignature = '';
+    lastRenderedCheckoutWarnings = null;
     removeCheckoutGuardHost();
     return;
   }
@@ -884,23 +886,27 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
     if (generation !== checkoutGeneration) return;
     if (!isPlainRecord(response)) {
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
     if (safeGetOwn(response, 'stale') === true) return;
     if (!isCheckoutOrCartUrl(safeLocationHref())) {
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
     if (safeGetOwn(response, 'enabled') === false) {
       localCheckoutGuardEnabled = false;
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
     const ok = safeGetOwn(response, 'ok');
     if (typeof ok !== 'boolean') {
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
@@ -927,6 +933,7 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
       } else {
         lastCheckoutSignature = '';
       }
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
       return;
     }
@@ -1289,6 +1296,7 @@ if (typeof chrome !== 'undefined') {
     if (!enabled) {
       ++checkoutGeneration;
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
     } else if (isCheckoutOrCartUrl(safeLocationHref())) {
       lastCheckoutSignature = '';

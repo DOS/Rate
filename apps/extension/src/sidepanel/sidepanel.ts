@@ -2651,7 +2651,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
   };
+  let displayedUiLocale: ExtensionUiLocale = 'vi';
   const syncSidepanelLangUi = (locale: ExtensionUiLocale) => {
+    displayedUiLocale = locale;
     setUiLocale(locale);
     btnLangVi?.setAttribute('aria-pressed', String(locale === 'vi'));
     btnLangEn?.setAttribute('aria-pressed', String(locale === 'en'));
@@ -2659,19 +2661,19 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   syncSidepanelLangUi('vi');
   btnLangVi?.addEventListener('click', () => {
-    if (getUiLocale() === 'vi') return;
+    if (displayedUiLocale === 'vi') return;
     syncSidepanelLangUi('vi');
     void saveUiLocale('vi');
     rerenderForLocale();
   });
   btnLangEn?.addEventListener('click', () => {
-    if (getUiLocale() === 'en') return;
+    if (displayedUiLocale === 'en') return;
     syncSidepanelLangUi('en');
     void saveUiLocale('en');
     rerenderForLocale();
   });
   void hydrateUiLocale('vi').then((locale) => {
-    if (locale !== getUiLocale()) {
+    if (locale !== displayedUiLocale) {
       syncSidepanelLangUi(locale);
       renderPinnedAlertsSlot();
       if (currentRenderedSignal && currentRenderedLookup) {
