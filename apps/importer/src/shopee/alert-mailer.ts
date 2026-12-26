@@ -14,6 +14,7 @@ import {
   BoundedBodyUnavailableError,
   isAbortError,
   readBoundedResponseText,
+  releaseBoundedResponseBody,
 } from './http-bounded-body.js';
 
 export type AlertLocale = 'vi' | 'en';
@@ -29,6 +30,7 @@ const TLD_ALPHA_RE = /^[a-z]{2,63}$/;
 const TLD_PUNYCODE_RE = /^xn--[a-z0-9-]{2,59}$/;
 const RFC5322_DISPLAY_FORBIDDEN_RE = /[,;:@\\()[\]<>"]/;
 const RESEND_AUDIENCE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const RESEND_IDEMPOTENCY_KEY_RE = /^[\x21-\x7E]{1,128}$/;
 
 export interface RenderPriceAlertEmailInput {
   readonly locale?: string | null;
@@ -515,6 +517,31 @@ export function validateResendAudienceId(rawAudienceId: unknown): string {
   return trimmed;
 }
 
+/**
+ * Sanitizes a Resend `Idempotency-Key` header value to strict printable non-whitespace
+ * ASCII (`/^[\x21-\x7E]{1,128}$/`), trimming leading/trailing ASCII spaces/tabs first.
+ * Returns `''` when non-matching so callers omit the header instead of letting `Headers`
+ * throw a `ByteString` `TypeError` or sending malformed header values.
+ */
+export function sanitizeResendIdempotencyKey(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 512) {
+    return '';
+  }
+  let start = 0;
+  let end = raw.length;
+  while (start < end && (raw.charCodeAt(start) === 0x20 || raw.charCodeAt(start) === 0x09)) {
+    start += 1;
+  }
+  while (end > start && (raw.charCodeAt(end - 1) === 0x20 || raw.charCodeAt(end - 1) === 0x09)) {
+    end -= 1;
+  }
+  if (start >= end || end - start > 128) {
+    return '';
+  }
+  const trimmed = start === 0 && end === raw.length ? raw : raw.slice(start, end);
+  return RESEND_IDEMPOTENCY_KEY_RE.test(trimmed) ? trimmed : '';
+}
+
 function validatePositiveVndAmount(raw: unknown, fieldName: string): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw > MAX_VALID_VND_PRICE) {
     throw new Error(`${fieldName} must be a finite positive VND amount.`);
@@ -961,35 +988,6 @@ function readProtoChainProp(
   }
 }
 
-function releaseResponseBody(response: unknown): void {
-  try {
-    const bodyProp = readProtoChainProp(response, 'body');
-    if (bodyProp.threw || !bodyProp.found) return;
-    const body = bodyProp.value;
-    if (typeof body !== 'object' || body === null) return;
-    const cancelFn = resolveObjectMethod<() => unknown>(body, 'cancel');
-    if (!cancelFn) return;
-    const result = cancelFn();
-    if (result instanceof Promise) {
-      void result.catch(() => {});
-      return;
-    }
-    if (typeof result === 'object' && result !== null) {
-      const thenFn = resolveObjectMethod<
-        (onFulfilled: () => void, onRejected: () => void) => unknown
-      >(result, 'then');
-      if (thenFn) {
-        thenFn(
-          () => {},
-          () => {}
-        );
-      }
-    }
-  } catch {
-    // Ignore stream cleanup failures on unread or malformed responses.
-  }
-}
-
 function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error {
   if (safeIsError(err)) {
     try {
@@ -1031,7 +1029,7 @@ async function readResendResponseBody(
 
   const statusProp = readProtoChainProp(response, 'status');
   if (statusProp.threw) {
-    releaseResponseBody(response);
+    releaseBoundedResponseBody(response);
     throw new Error(`Resend ${endpointLabel} response status could not be read.`);
   }
   if (
@@ -1041,7 +1039,7 @@ async function readResendResponseBody(
     statusProp.value < 100 ||
     statusProp.value > 599
   ) {
-    releaseResponseBody(response);
+    releaseBoundedResponseBody(response);
     throw new Error(`Resend ${endpointLabel} response returned an invalid status code.`);
   }
   const status = statusProp.value;
@@ -1093,7 +1091,7 @@ async function readResendResponseBody(
     });
   } catch (err) {
     if (options.allowPost2xxBodyFailure) {
-      releaseResponseBody(response);
+      releaseBoundedResponseBody(response);
       return { status, rawBody: '' };
     }
     if (err instanceof BoundedBodyLimitError) {
@@ -1113,7 +1111,7 @@ async function readResendResponseBody(
 
   if (rawBody.length > MAX_RESEND_RESPONSE_CHARS) {
     if (options.allowPost2xxBodyFailure) {
-      releaseResponseBody(response);
+      releaseBoundedResponseBody(response);
       return { status, rawBody: '' };
     }
     throw new Error(`Resend ${endpointLabel} response body exceeds maximum allowed size.`);
@@ -1251,8 +1249,7 @@ export async function sendPriceAlertEmail(
   }
   const timeoutMs = clampTimeoutMs(ownProp(input, 'timeoutMs'));
   const rawIdempotencyKey = ownProp(input, 'idempotencyKey');
-  const idempotencyKey =
-    typeof rawIdempotencyKey === 'string' ? stripHeaderCrLf(rawIdempotencyKey, 256) : '';
+  const idempotencyKey = sanitizeResendIdempotencyKey(rawIdempotencyKey);
 
   const toList = [to];
   Object.defineProperty(toList, 'toJSON', {
