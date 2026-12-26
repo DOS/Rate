@@ -391,9 +391,11 @@ export async function runExtensionSubmitTimeoutWave125Tests(): Promise<void> {
               }) as unknown as Response;
 
             const cappedRes = await dispatch(msg, privilegedSender);
-            assert.equal(cappedRes.ok, true);
+            assert.equal(cappedRes.ok, false);
             assert.equal(cappedRes.status, 200);
-            assert.equal(cappedRes.code, '');
+            assert.equal(cappedRes.code, 'INVALID_RESPONSE');
+            assert.equal(typeof cappedRes.error, 'string');
+            assert.ok(String(cappedRes.error).length > 0);
             assert.equal(cappedRes.data, null);
             assert.equal(
               oversizedCancels,
