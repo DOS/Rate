@@ -49,6 +49,8 @@ const MAX_ENDPOINT_URL_LENGTH = 8192;
 const MAX_BARE_URL_LENGTH = 2048;
 const MAX_SUBMIT_RESPONSE_BYTES = 64 * 1024;
 const MAX_LOOKUP_RESPONSE_BYTES = 256 * 1024;
+const LOOKUP_TIMEOUT_MS = 10_000;
+const SUBMIT_TIMEOUT_MS = 8_000;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -409,6 +411,78 @@ const lookupCooldown = new LookupCooldown({
   },
 });
 
+function isAbortSignalAborted(signal: AbortSignal | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return signal.aborted === true;
+  } catch {
+    return true;
+  }
+}
+
+function safeAbortReason(signal: AbortSignal | undefined): unknown {
+  if (!signal) return undefined;
+  try {
+    return signal.reason;
+  } catch {
+    return undefined;
+  }
+}
+
+function createRequestTimeoutSignal(timeoutMs: number): {
+  signal: AbortSignal | undefined;
+  cleanup: () => void;
+} {
+  if (
+    typeof timeoutMs !== 'number' ||
+    !Number.isSafeInteger(timeoutMs) ||
+    Object.is(timeoutMs, -0) ||
+    timeoutMs <= 0
+  ) {
+    return { signal: undefined, cleanup: () => {} };
+  }
+  try {
+    if (
+      typeof AbortSignal !== 'undefined' &&
+      typeof AbortSignal.timeout === 'function'
+    ) {
+      const signal = AbortSignal.timeout(timeoutMs);
+      if (
+        signal &&
+        typeof signal === 'object' &&
+        typeof signal.aborted === 'boolean' &&
+        typeof signal.addEventListener === 'function' &&
+        typeof signal.removeEventListener === 'function'
+      ) {
+        return { signal, cleanup: () => {} };
+      }
+    }
+  } catch {
+    // Fall back to AbortController + setTimeout below.
+  }
+  if (typeof AbortController !== 'undefined') {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          // Ignore abort errors on closed controllers.
+        }
+      }, timeoutMs);
+      return {
+        signal: controller.signal,
+        cleanup: () => {
+          clearTimeout(timer);
+        },
+      };
+    } catch {
+      return { signal: undefined, cleanup: () => {} };
+    }
+  }
+  return { signal: undefined, cleanup: () => {} };
+}
+
 async function requestLookup(endpoint: string): Promise<LookupOutcome> {
   if (!isSafeHttpOrHttpsUrl(endpoint)) {
     return { ok: false, status: null };
@@ -417,64 +491,84 @@ async function requestLookup(endpoint: string): Promise<LookupOutcome> {
   if (waitSeconds > 0) {
     return { ok: false, status: 429, retryAfterSeconds: waitSeconds };
   }
-  let response: Response;
+  const { signal, cleanup } = createRequestTimeoutSignal(LOOKUP_TIMEOUT_MS);
   try {
-    response = await fetch(endpoint, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Rate-Extension-Version': EXTENSION_VERSION,
-      },
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch {
-    return { ok: false, status: null };
-  }
-  let status: number | null = null;
-  let responseOk = false;
-  try {
-    status = safeHttpStatus(response.status);
-    responseOk = response.ok === true;
-  } catch {
-    releaseResponseBody(response);
-    return { ok: false, status: null };
-  }
-  if (status === 429) {
+    let response: Response;
     try {
-      let retryAfterHeader: string | null = null;
+      response = await fetch(endpoint, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Extension-Version': EXTENSION_VERSION,
+        },
+        redirect: 'error',
+        ...(signal ? { signal } : {}),
+      });
+    } catch {
+      return { ok: false, status: null };
+    }
+    let status: number | null = null;
+    let responseOk = false;
+    try {
+      status = safeHttpStatus(response.status);
+      responseOk = response.ok === true;
+    } catch {
+      releaseResponseBody(response);
+      return { ok: false, status: null };
+    }
+    if (status === 429) {
       try {
-        const rawHeader: unknown = response.headers.get('Retry-After');
-        retryAfterHeader = typeof rawHeader === 'string' ? rawHeader : null;
-      } catch {
-        retryAfterHeader = null;
+        let retryAfterHeader: string | null = null;
+        try {
+          const rawHeader: unknown = response.headers.get('Retry-After');
+          retryAfterHeader = typeof rawHeader === 'string' ? rawHeader : null;
+        } catch {
+          retryAfterHeader = null;
+        }
+        const heldSeconds = await lookupCooldown.hold(retryAfterHeader);
+        return {
+          ok: false,
+          status: 429,
+          retryAfterSeconds: safeNonNegativeSafeNumber(heldSeconds) ?? 0,
+        };
+      } finally {
+        releaseResponseBody(response);
       }
-      const heldSeconds = await lookupCooldown.hold(retryAfterHeader);
+    }
+    if (!responseOk) {
+      releaseResponseBody(response);
       return {
         ok: false,
-        status: 429,
-        retryAfterSeconds: safeNonNegativeSafeNumber(heldSeconds) ?? 0,
+        status: isAbortSignalAborted(signal) ? null : status,
       };
-    } finally {
-      releaseResponseBody(response);
     }
-  }
-  if (!responseOk) {
-    releaseResponseBody(response);
-    return { ok: false, status };
-  }
-  try {
-    const rawJson = await readBoundedJsonResponse(
-      response,
-      MAX_LOOKUP_RESPONSE_BYTES
-    );
-    if (rawJson === null) return { ok: false, status };
-    const parsed = parseLookupJsonPayload(rawJson);
-    if (!parsed.ok) return { ok: false, status };
-    return { ok: true, data: parsed.data };
-  } catch {
-    releaseResponseBody(response);
-    return { ok: false, status };
+    if (isAbortSignalAborted(signal)) {
+      releaseResponseBody(response);
+      return { ok: false, status: null };
+    }
+    try {
+      const rawJson = await readBoundedJsonResponse(
+        response,
+        MAX_LOOKUP_RESPONSE_BYTES,
+        signal ? { signal } : undefined
+      );
+      if (isAbortSignalAborted(signal)) {
+        releaseResponseBody(response);
+        return { ok: false, status: null };
+      }
+      if (rawJson === null) return { ok: false, status };
+      const parsed = parseLookupJsonPayload(rawJson);
+      if (!parsed.ok) return { ok: false, status };
+      return { ok: true, data: parsed.data };
+    } catch {
+      releaseResponseBody(response);
+      return {
+        ok: false,
+        status: isAbortSignalAborted(signal) ? null : status,
+      };
+    }
+  } finally {
+    cleanup();
   }
 }
 
@@ -1982,7 +2076,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
       void (async () => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8_000);
+        const timer = setTimeout(() => {
+          try {
+            controller.abort();
+          } catch {
+            // Ignore abort errors on closed controllers.
+          }
+        }, SUBMIT_TIMEOUT_MS);
         try {
           const settings = await getSettings();
           const apiBaseUrl = normalizeAllowedApiBaseUrl(settings.apiBaseUrl);
@@ -2027,10 +2127,35 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             body: JSON.stringify(payload),
             signal: controller.signal,
           });
+          if (controller.signal.aborted) {
+            releaseResponseBody(res);
+            reply({
+              ok: false,
+              status: 0,
+              error: sanitizeErrorMessage(
+                safeAbortReason(controller.signal),
+                'Bait report request timed out'
+              ),
+            });
+            return;
+          }
           const rawJson = await readBoundedJsonResponse(
             res,
-            MAX_SUBMIT_RESPONSE_BYTES
+            MAX_SUBMIT_RESPONSE_BYTES,
+            { signal: controller.signal }
           );
+          if (controller.signal.aborted) {
+            releaseResponseBody(res);
+            reply({
+              ok: false,
+              status: 0,
+              error: sanitizeErrorMessage(
+                safeAbortReason(controller.signal),
+                'Bait report request timed out'
+              ),
+            });
+            return;
+          }
           const parsed = isPlainRecord(rawJson) ? rawJson : null;
           const code =
             parsed && typeof safeGetOwn(parsed, 'code') === 'string'
@@ -2080,7 +2205,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       const masterId = rawMasterId.trim();
       void (async () => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
+        const timer = setTimeout(() => {
+          try {
+            controller.abort();
+          } catch {
+            // Ignore abort errors on closed controllers.
+          }
+        }, SUBMIT_TIMEOUT_MS);
         try {
           const settings = await getSettings();
           const apiBaseUrl = normalizeAllowedApiBaseUrl(settings.apiBaseUrl);
@@ -2108,10 +2239,35 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             body: JSON.stringify({ url: targetUrl }),
             signal: controller.signal,
           });
+          if (controller.signal.aborted) {
+            releaseResponseBody(res);
+            reply({
+              ok: false,
+              status: 0,
+              error: sanitizeErrorMessage(
+                safeAbortReason(controller.signal),
+                'Social link submit timed out'
+              ),
+            });
+            return;
+          }
           const rawJson = await readBoundedJsonResponse(
             res,
-            MAX_SUBMIT_RESPONSE_BYTES
+            MAX_SUBMIT_RESPONSE_BYTES,
+            { signal: controller.signal }
           );
+          if (controller.signal.aborted) {
+            releaseResponseBody(res);
+            reply({
+              ok: false,
+              status: 0,
+              error: sanitizeErrorMessage(
+                safeAbortReason(controller.signal),
+                'Social link submit timed out'
+              ),
+            });
+            return;
+          }
           const parsed = isPlainRecord(rawJson) ? rawJson : null;
           const code =
             parsed && typeof safeGetOwn(parsed, 'code') === 'string'
