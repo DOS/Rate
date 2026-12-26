@@ -18,11 +18,15 @@ import PlaceModerationConsole, {
   formatModerationClaimLabel,
   formatModerationPhotoLabel,
   formatModerationPlaceDisplay,
+  isModerationNotConfiguredResponse,
   normalizeModerationSearchText,
+  parseAdminModerationMutationResponse,
+  parseAdminModerationQueueResponse,
   pruneSelectionIds,
   removeSelectionIds,
   runBatchModeration,
   selectAllVisibleIds,
+  shouldUnlockFromQueueFetchResults,
   toggleSelectionId,
   tokenizeModerationQuery,
   type AdminPlaceClaim,
@@ -1005,10 +1009,488 @@ async function main() {
   assert.deepEqual(cancelSummary.succeededIds, ['p1']);
   assert.deepEqual(cancelSummary.failed, []);
   assert.equal(cancelSummary.unattemptedCount, 2);
+  assert.equal(
+    attemptedBeforeCancel.length,
+    1,
+    'Batch execution must attempt only the first item before cancellation'
+  );
   assert.deepEqual(
     attemptedBeforeCancel,
     ['p1'],
     'Batch execution must halt immediately when shouldContinue becomes false (session locked / unmounted)'
+  );
+
+  // 6. Transient 503 vs MODERATION_NOT_CONFIGURED handling across claims/photos GET, PATCH, batch PATCH, and unlock (DOS/Rate#5076).
+  const parserMessages = {
+    unauthorizedError: 'Invalid moderation secret (401).',
+    notConfiguredError:
+      'Moderation secret is not configured on the server (503).',
+    genericError:
+      'Could not complete the moderation request. Please try again.',
+  } as const;
+
+  assert.equal(
+    isModerationNotConfiguredResponse(503, 'MODERATION_NOT_CONFIGURED'),
+    true
+  );
+  assert.equal(isModerationNotConfiguredResponse(503, 'QUERY_FAILED'), false);
+  assert.equal(
+    isModerationNotConfiguredResponse(503, 'schema_unavailable'),
+    false
+  );
+  assert.equal(isModerationNotConfiguredResponse(503, undefined), false);
+
+  // Claims GET: 503 QUERY_FAILED returns retryable queue_error (no auth_locked).
+  const claimsGetQueryFailed =
+    await parseAdminModerationQueueResponse<AdminPlaceClaim>(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'Failed to load place claims',
+          code: 'QUERY_FAILED',
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'claims',
+      parserMessages
+    );
+  assert.deepEqual(claimsGetQueryFailed, {
+    kind: 'queue_error',
+    error: 'Failed to load place claims',
+  });
+
+  // Claims GET: non-JSON proxy 503 falls back to queue_error without locking.
+  const claimsGetProxy503 =
+    await parseAdminModerationQueueResponse<AdminPlaceClaim>(
+      new Response('<html>503 Service Unavailable</html>', {
+        status: 503,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+      'claims',
+      parserMessages
+    );
+  assert.deepEqual(claimsGetProxy503, {
+    kind: 'queue_error',
+    error: parserMessages.genericError,
+  });
+
+  // Claims GET: 503 MODERATION_NOT_CONFIGURED and 401 still lock the session.
+  const claimsGetNotConfigured =
+    await parseAdminModerationQueueResponse<AdminPlaceClaim>(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'Moderation secret is not configured',
+          code: 'MODERATION_NOT_CONFIGURED',
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'claims',
+      parserMessages
+    );
+  assert.deepEqual(claimsGetNotConfigured, {
+    kind: 'auth_locked',
+    error: parserMessages.notConfiguredError,
+  });
+
+  const claimsGetUnauthorized =
+    await parseAdminModerationQueueResponse<AdminPlaceClaim>(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'Unauthorized moderation token',
+          code: 'UNAUTHORIZED',
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'claims',
+      parserMessages
+    );
+  assert.deepEqual(claimsGetUnauthorized, {
+    kind: 'auth_locked',
+    error: parserMessages.unauthorizedError,
+  });
+
+  // Claims GET: 200 OK returns parsed items.
+  const claimsGetOk = await parseAdminModerationQueueResponse<AdminPlaceClaim>(
+    new Response(JSON.stringify({ ok: true, data: { claims: sampleClaims } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+    'claims',
+    parserMessages
+  );
+  assert.equal(claimsGetOk.kind, 'ok');
+  if (claimsGetOk.kind === 'ok') {
+    assert.equal(claimsGetOk.items.length, sampleClaims.length);
+  }
+
+  // Photos GET: transient 503 returns queue_error while 503 MODERATION_NOT_CONFIGURED locks.
+  const photosGetTransient503 =
+    await parseAdminModerationQueueResponse<AdminPlacePhoto>(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'Could not load moderation queue',
+          code: 'QUERY_FAILED',
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'photos',
+      parserMessages
+    );
+  assert.deepEqual(photosGetTransient503, {
+    kind: 'queue_error',
+    error: 'Could not load moderation queue',
+  });
+
+  const photosGetNotConfigured =
+    await parseAdminModerationQueueResponse<AdminPlacePhoto>(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'Moderation secret is not configured',
+          code: 'MODERATION_NOT_CONFIGURED',
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      ),
+      'photos',
+      parserMessages
+    );
+  assert.deepEqual(photosGetNotConfigured, {
+    kind: 'auth_locked',
+    error: parserMessages.notConfiguredError,
+  });
+
+  // Claims PATCH: 503 QUERY_FAILED and 503 schema_unavailable return retryable per-item errors without authLocked.
+  const claimPatchQueryFailed = await parseAdminModerationMutationResponse(
+    new Response(
+      JSON.stringify({
+        ok: false,
+        error: 'Failed to review place claim',
+        code: 'QUERY_FAILED',
+      }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    ),
+    parserMessages
+  );
+  assert.equal(claimPatchQueryFailed.authLocked, undefined);
+  assert.deepEqual(claimPatchQueryFailed, {
+    ok: false,
+    status: 503,
+    code: 'QUERY_FAILED',
+    error: 'Failed to review place claim',
+  });
+
+  const claimPatchSchemaUnavailable =
+    await parseAdminModerationMutationResponse(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'Business claims service is not configured',
+          code: 'schema_unavailable',
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      ),
+      parserMessages
+    );
+  assert.equal(claimPatchSchemaUnavailable.authLocked, undefined);
+  assert.deepEqual(claimPatchSchemaUnavailable, {
+    ok: false,
+    status: 503,
+    code: 'schema_unavailable',
+    error: 'Business claims service is not configured',
+  });
+
+  // Claims PATCH: non-JSON proxy 503 preserves session and uses genericError.
+  const claimPatchProxy503 = await parseAdminModerationMutationResponse(
+    new Response('Service Temporarily Unavailable', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain' },
+    }),
+    parserMessages
+  );
+  assert.equal(claimPatchProxy503.authLocked, undefined);
+  assert.deepEqual(claimPatchProxy503, {
+    ok: false,
+    status: 503,
+    code: null,
+    error: parserMessages.genericError,
+  });
+
+  // Claims PATCH: 503 MODERATION_NOT_CONFIGURED and 401 still return authLocked: true.
+  const claimPatchNotConfigured = await parseAdminModerationMutationResponse(
+    new Response(
+      JSON.stringify({
+        ok: false,
+        error: 'Moderation secret is not configured',
+        code: 'MODERATION_NOT_CONFIGURED',
+      }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    ),
+    parserMessages
+  );
+  assert.deepEqual(claimPatchNotConfigured, {
+    ok: false,
+    authLocked: true,
+    status: 503,
+    code: 'MODERATION_NOT_CONFIGURED',
+    error: parserMessages.notConfiguredError,
+  });
+
+  const claimPatchUnauthorized = await parseAdminModerationMutationResponse(
+    new Response(
+      JSON.stringify({
+        ok: false,
+        error: 'Unauthorized moderation token',
+        code: 'UNAUTHORIZED',
+      }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } }
+    ),
+    parserMessages
+  );
+  assert.deepEqual(claimPatchUnauthorized, {
+    ok: false,
+    authLocked: true,
+    status: 401,
+    code: 'UNAUTHORIZED',
+    error: parserMessages.unauthorizedError,
+  });
+
+  // Claims PATCH: custom 409 error mapper still runs for domain-specific conflicts.
+  const claimPatchDnsConflict = await parseAdminModerationMutationResponse(
+    new Response(
+      JSON.stringify({
+        ok: false,
+        error: 'DNS TXT record not verified',
+        code: 'DNS_TXT_NOT_VERIFIED',
+      }),
+      { status: 409, headers: { 'Content-Type': 'application/json' } }
+    ),
+    parserMessages,
+    (status, payload) =>
+      status === 409 && payload?.code === 'DNS_TXT_NOT_VERIFIED'
+        ? 'Mapped DNS TXT error'
+        : payload?.error || parserMessages.genericError
+  );
+  assert.deepEqual(claimPatchDnsConflict, {
+    ok: false,
+    status: 409,
+    code: 'DNS_TXT_NOT_VERIFIED',
+    error: 'Mapped DNS TXT error',
+  });
+
+  // Photos PATCH: 503 schema_unavailable returns retryable per-item error without locking.
+  const photoPatchSchemaUnavailable =
+    await parseAdminModerationMutationResponse(
+      new Response(
+        JSON.stringify({
+          ok: false,
+          error: 'Place photos schema is not available yet',
+          code: 'schema_unavailable',
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      ),
+      parserMessages
+    );
+  assert.equal(photoPatchSchemaUnavailable.authLocked, undefined);
+  assert.deepEqual(photoPatchSchemaUnavailable, {
+    ok: false,
+    status: 503,
+    code: 'schema_unavailable',
+    error: 'Place photos schema is not available yet',
+  });
+
+  // Batch claims PATCH: transient 503 QUERY_FAILED and 503 schema_unavailable record per-item failures and continue subsequent items.
+  const batchClaimsAttempted: string[] = [];
+  const batchClaimsTransient503 = await runBatchModeration({
+    scope: 'claims',
+    action: 'approve',
+    items: [
+      { id: 'claim-1', label: 'c1@example.com' },
+      { id: 'claim-2', label: 'c2@example.com' },
+      { id: 'claim-3', label: 'c3@example.com' },
+    ],
+    getId: (item) => item.id,
+    getLabel: (item) => item.label,
+    executeItem: async (item) => {
+      batchClaimsAttempted.push(item.id);
+      if (item.id === 'claim-1') {
+        return parseAdminModerationMutationResponse(
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: 'PostgREST temporarily unavailable',
+              code: 'QUERY_FAILED',
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } }
+          ),
+          parserMessages
+        );
+      }
+      if (item.id === 'claim-2') {
+        return parseAdminModerationMutationResponse(
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: 'Business claims service is not configured',
+              code: 'schema_unavailable',
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } }
+          ),
+          parserMessages
+        );
+      }
+      return parseAdminModerationMutationResponse(
+        new Response(
+          JSON.stringify({ ok: true, data: { claim: { id: item.id } } }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        ),
+        parserMessages
+      );
+    },
+    fallbackError: parserMessages.genericError,
+  });
+
+  assert.deepEqual(
+    batchClaimsAttempted,
+    ['claim-1', 'claim-2', 'claim-3'],
+    'Batch claims PATCH must not abort subsequent items on transient 503 QUERY_FAILED or schema_unavailable'
+  );
+  assert.equal(batchClaimsTransient503.abortedByAuth, false);
+  assert.equal(batchClaimsTransient503.unattemptedCount, 0);
+  assert.deepEqual(batchClaimsTransient503.succeededIds, ['claim-3']);
+  assert.deepEqual(batchClaimsTransient503.failed, [
+    {
+      id: 'claim-1',
+      label: 'c1@example.com',
+      status: 503,
+      code: 'QUERY_FAILED',
+      error: 'PostgREST temporarily unavailable',
+    },
+    {
+      id: 'claim-2',
+      label: 'c2@example.com',
+      status: 503,
+      code: 'schema_unavailable',
+      error: 'Business claims service is not configured',
+    },
+  ]);
+
+  // Batch claims PATCH: 503 MODERATION_NOT_CONFIGURED still locks and aborts remaining items.
+  const batchClaimsAuthAbortAttempted: string[] = [];
+  const batchClaimsNotConfiguredAbort = await runBatchModeration({
+    scope: 'claims',
+    action: 'reject',
+    items: [
+      { id: 'claim-a', label: 'a@example.com' },
+      { id: 'claim-b', label: 'b@example.com' },
+      { id: 'claim-c', label: 'c@example.com' },
+    ],
+    getId: (item) => item.id,
+    getLabel: (item) => item.label,
+    executeItem: async (item) => {
+      batchClaimsAuthAbortAttempted.push(item.id);
+      if (item.id === 'claim-b') {
+        return parseAdminModerationMutationResponse(
+          new Response(
+            JSON.stringify({
+              ok: false,
+              error: 'Moderation secret is not configured',
+              code: 'MODERATION_NOT_CONFIGURED',
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } }
+          ),
+          parserMessages
+        );
+      }
+      return parseAdminModerationMutationResponse(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+        parserMessages
+      );
+    },
+    fallbackError: parserMessages.genericError,
+  });
+
+  assert.deepEqual(batchClaimsAuthAbortAttempted, ['claim-a', 'claim-b']);
+  assert.equal(batchClaimsNotConfiguredAbort.abortedByAuth, true);
+  assert.equal(batchClaimsNotConfiguredAbort.unattemptedCount, 2);
+  assert.deepEqual(batchClaimsNotConfiguredAbort.succeededIds, ['claim-a']);
+  assert.equal(
+    batchClaimsNotConfiguredAbort.authErrorMessage,
+    parserMessages.notConfiguredError
+  );
+
+  // Unlock decision helper: unlock succeeds when claims fails transiently (503 QUERY_FAILED) while other queues authenticate,
+  // but never unlocks if any queue returns auth_locked, stale, or if zero queues authenticated.
+  assert.equal(
+    shouldUnlockFromQueueFetchResults(['ok', 'ok', 'ok', 'ok']),
+    true,
+    'Unlock succeeds when all queues load'
+  );
+  assert.equal(
+    shouldUnlockFromQueueFetchResults(['ok', 'queue_error', 'ok', 'ok']),
+    true,
+    'Unlock succeeds when claims fails transiently while other queues verify the secret'
+  );
+  assert.equal(
+    shouldUnlockFromQueueFetchResults([
+      'queue_error',
+      'queue_error',
+      'ok',
+      'queue_error',
+    ]),
+    true,
+    'Unlock succeeds when at least one queue verifies the secret and none are auth_locked'
+  );
+  assert.equal(
+    shouldUnlockFromQueueFetchResults([
+      'queue_error',
+      'queue_error',
+      'queue_error',
+      'queue_error',
+    ]),
+    false,
+    'Unlock must stay locked when zero queues verify the secret'
+  );
+  assert.equal(
+    shouldUnlockFromQueueFetchResults(['ok', 'auth_locked', 'ok', 'ok']),
+    false,
+    'Unlock must stay locked when any queue returns auth_locked (401 or 503 MODERATION_NOT_CONFIGURED)'
+  );
+  assert.equal(
+    shouldUnlockFromQueueFetchResults(['ok', 'stale', 'ok', 'ok']),
+    false,
+    'Unlock must not apply stale results after session generation changes'
+  );
+
+  // Source guards: no bare `res.status === 503` checks remain anywhere in PlaceModerationConsole.tsx.
+  assert.doesNotMatch(
+    consoleSrc,
+    /\bif\s*\(\s*res\.status\s*===\s*503\s*\)/,
+    'PlaceModerationConsole.tsx must never lock on bare res.status === 503 without checking MODERATION_NOT_CONFIGURED'
+  );
+  assert.ok(
+    consoleSrc.includes('parseAdminModerationQueueResponse<AdminPlacePhoto>'),
+    'fetchPhotosQueue must use parseAdminModerationQueueResponse'
+  );
+  assert.ok(
+    consoleSrc.includes('parseAdminModerationQueueResponse<AdminPlaceClaim>'),
+    'fetchClaimsQueue must use parseAdminModerationQueueResponse'
+  );
+  assert.ok(
+    consoleSrc.includes('parseAdminModerationMutationResponse('),
+    'PlaceModerationConsole.tsx must use parseAdminModerationMutationResponse for photos/claims PATCH'
+  );
+  assert.ok(
+    consoleSrc.includes('shouldUnlockFromQueueFetchResults(results)'),
+    'unlockWithSecret must evaluate all queue results via shouldUnlockFromQueueFetchResults'
   );
 
   assert.ok(
