@@ -1,6 +1,6 @@
 import { MAX_VALID_VND_PRICE } from '@repo/shared-data';
 
-export const MAX_CLUSTER_PEER_ROWS = 50_000;
+export const MAX_CLUSTER_PEER_ROWS = 2_000_000;
 const MAX_MERCHANT_EMBED_ROWS = 1_000;
 
 const DISALLOWED_CLUSTER_PEER_ID_REGEX =
@@ -104,7 +104,7 @@ function ownProp(obj: unknown, key: string): unknown {
   }
 }
 
-function denseArrayElements(value: unknown, maxItems: number): unknown[] {
+function denseArrayElements(value: unknown, maxItems: number, failOnExceed = false): unknown[] {
   if (!safeIsArray(value)) {
     return [];
   }
@@ -114,9 +114,16 @@ function denseArrayElements(value: unknown, maxItems: number): unknown[] {
   } catch {
     return [];
   }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_CLUSTER_PEER_ROWS)
+      : MAX_CLUSTER_PEER_ROWS;
+  if (failOnExceed && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Cluster peer array exceeds maximum length ${safeMax}`);
+  }
   const limit =
     typeof rawLength === 'number' && Number.isInteger(rawLength) && rawLength > 0
-      ? Math.min(rawLength, maxItems)
+      ? Math.min(rawLength, safeMax)
       : 0;
   if (limit === 0) {
     return [];
@@ -236,7 +243,7 @@ export function resolveClusterPeerFloorPrice(
   // A variant id that does not sanitize names no variant: no floor.
   if (safeVariantId === '') return undefined;
 
-  for (const row of denseArrayElements(peerRows, MAX_CLUSTER_PEER_ROWS)) {
+  for (const row of denseArrayElements(peerRows, MAX_CLUSTER_PEER_ROWS, true)) {
     if (!isPlainRecord(row)) continue;
     const rowId = sanitizeClusterPeerId(ownProp(row, 'id'));
     if (safeCurrentId && rowId === safeCurrentId) continue;

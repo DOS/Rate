@@ -272,8 +272,8 @@ export function runAnalyzerRoundingAndPeerFloorTests(): void {
   );
   assert.equal(merchantRiskBreakdown({ ...riskEval, trust_score: 88.005 }).trust_score, 88.01);
 
-  // 5. resolveClusterPeerFloorPrice beyond index 1000 (MAX_CLUSTER_PEER_ROWS = 50_000)
-  assert.equal(MAX_CLUSTER_PEER_ROWS, 50_000);
+  // 5. resolveClusterPeerFloorPrice beyond index 1000 (MAX_CLUSTER_PEER_ROWS = 2_000_000)
+  assert.equal(MAX_CLUSTER_PEER_ROWS, 2_000_000);
 
   const peersWithLateOfficialMall: ClusterPeerPriceCandidate[] = Array.from(
     { length: 1_205 },

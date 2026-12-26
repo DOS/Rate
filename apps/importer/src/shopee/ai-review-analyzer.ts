@@ -20,6 +20,7 @@ export { releaseResponseBody } from './ai-spec-enricher.js';
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
+const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_COMMENT_SCAN_CHARS = 16_384;
 const MAX_SHINGLE_WORDS = 1_000;
 const MAX_SHINGLE_COMPARE_ITEMS = 500;
@@ -237,7 +238,8 @@ function isArrayIndexKey(key: string, length: number): boolean {
 function forEachDenseOwnElement(
   values: unknown,
   maxItems: number,
-  visitor: (item: unknown, index: number) => void
+  visitor: (item: unknown, index: number) => void,
+  failOnExceed = false
 ): void {
   if (!safeIsArray(values)) return;
   let length: number;
@@ -245,6 +247,13 @@ function forEachDenseOwnElement(
     length = values.length;
   } catch {
     return;
+  }
+  const safeMax =
+    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
+      ? Math.min(maxItems, MAX_CATALOG_ARRAY_ITEMS)
+      : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed && typeof length === 'number' && length > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
   }
   if (typeof length !== 'number' || !Number.isSafeInteger(length) || length <= 0) {
     return;
@@ -255,10 +264,6 @@ function forEachDenseOwnElement(
   } catch {
     return;
   }
-  const safeMax =
-    typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
-      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
-      : MAX_DENSE_ARRAY_ITEMS;
   let inspected = 0;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
@@ -1093,32 +1098,39 @@ export function computeBayesianProductRating(
   let exactWeightSum = ZERO_DECIMAL;
   let exactWeightedRatingSum = ZERO_DECIMAL;
   let exactValid = true;
-  forEachDenseOwnElement(items, MAX_DENSE_ARRAY_ITEMS, item => {
-    if (!isPlainRecord(item)) return;
-    const rawWeight = safeGetOwn(item, 'weight');
-    const w =
-      typeof rawWeight === 'number' && Number.isFinite(rawWeight) && rawWeight > 0 ? rawWeight : 0;
-    if (w <= 0) return;
-    const rawStar = safeGetOwn(item, 'rating_star');
-    if (typeof rawStar !== 'number' || !Number.isFinite(rawStar) || rawStar < 1 || rawStar > 5) {
-      return;
-    }
-    weightSum += w;
-    weightedRatingSum += w * rawStar;
-    if (exactValid) {
-      const wDec = toExactDecimal(w);
-      const rDec = toExactDecimal(rawStar);
-      if (wDec && rDec) {
-        exactWeightSum = addExactDecimal(exactWeightSum, wDec);
-        exactWeightedRatingSum = addExactDecimal(
-          exactWeightedRatingSum,
-          mulExactDecimal(wDec, rDec)
-        );
-      } else {
-        exactValid = false;
+  forEachDenseOwnElement(
+    items,
+    MAX_CATALOG_ARRAY_ITEMS,
+    item => {
+      if (!isPlainRecord(item)) return;
+      const rawWeight = safeGetOwn(item, 'weight');
+      const w =
+        typeof rawWeight === 'number' && Number.isFinite(rawWeight) && rawWeight > 0
+          ? rawWeight
+          : 0;
+      if (w <= 0) return;
+      const rawStar = safeGetOwn(item, 'rating_star');
+      if (typeof rawStar !== 'number' || !Number.isFinite(rawStar) || rawStar < 1 || rawStar > 5) {
+        return;
       }
-    }
-  });
+      weightSum += w;
+      weightedRatingSum += w * rawStar;
+      if (exactValid) {
+        const wDec = toExactDecimal(w);
+        const rDec = toExactDecimal(rawStar);
+        if (wDec && rDec) {
+          exactWeightSum = addExactDecimal(exactWeightSum, wDec);
+          exactWeightedRatingSum = addExactDecimal(
+            exactWeightedRatingSum,
+            mulExactDecimal(wDec, rDec)
+          );
+        } else {
+          exactValid = false;
+        }
+      }
+    },
+    true
+  );
 
   const kDec = exactValid ? toExactDecimal(k) : null;
   const muDec = exactValid ? toExactDecimal(mu) : null;
@@ -2159,11 +2171,16 @@ export class AiReviewAnalyzer {
     context?: ShippingCommentContext
   ): AnalyzedReviewResult[] {
     const safeReviews: ReviewInputItem[] = [];
-    forEachDenseOwnElement(reviews, MAX_DENSE_ARRAY_ITEMS, item => {
-      if (isPlainRecord(item)) {
-        appendItem(safeReviews, item as unknown as ReviewInputItem);
-      }
-    });
+    forEachDenseOwnElement(
+      reviews,
+      MAX_CATALOG_ARRAY_ITEMS,
+      item => {
+        if (isPlainRecord(item)) {
+          appendItem(safeReviews, item as unknown as ReviewInputItem);
+        }
+      },
+      true
+    );
     if (safeReviews.length === 0) return [];
 
     const ctxEntityRaw = safeGetOwn(context, 'entityType');
@@ -2416,11 +2433,16 @@ export class AiReviewAnalyzer {
     summary: JReviewsProductSummary;
   }> {
     const denseReviews: ReviewInputItem[] = [];
-    forEachDenseOwnElement(reviews, MAX_DENSE_ARRAY_ITEMS, item => {
-      if (isPlainRecord(item)) {
-        appendItem(denseReviews, item as unknown as ReviewInputItem);
-      }
-    });
+    forEachDenseOwnElement(
+      reviews,
+      MAX_CATALOG_ARRAY_ITEMS,
+      item => {
+        if (isPlainRecord(item)) {
+          appendItem(denseReviews, item as unknown as ReviewInputItem);
+        }
+      },
+      true
+    );
     const raw = await this.analyzeReviewsRaw(denseReviews, context);
     const rawExpertRating = safeGetOwn(context, 'expertRating');
     const expertRating =
@@ -2459,11 +2481,16 @@ export class AiReviewAnalyzer {
     aiSummaryText: string;
   }> {
     const denseReviews: ReviewInputItem[] = [];
-    forEachDenseOwnElement(reviews, MAX_DENSE_ARRAY_ITEMS, item => {
-      if (isPlainRecord(item)) {
-        appendItem(denseReviews, item as unknown as ReviewInputItem);
-      }
-    });
+    forEachDenseOwnElement(
+      reviews,
+      MAX_CATALOG_ARRAY_ITEMS,
+      item => {
+        if (isPlainRecord(item)) {
+          appendItem(denseReviews, item as unknown as ReviewInputItem);
+        }
+      },
+      true
+    );
     const heuristicResults = this.analyzeWithHeuristics(denseReviews, context);
     let finalResults = heuristicResults;
     let aiPros: string[] = [];
@@ -2963,80 +2990,85 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     let positiveAuthenticCount = 0;
     const bayesianInputs: Array<{ rating_star: number; weight: number }> = [];
 
-    forEachDenseOwnElement(reviews, MAX_DENSE_ARRAY_ITEMS, (r, i) => {
-      totalAnalyzed += 1;
-      const res = safeGetOwnIndex(results, i);
-      if (!isPlainRecord(r)) {
-        ignoredCount += 1;
-        return;
-      }
-      const rawCat = safeGetOwn(res, 'flag_category');
-      const cat: ReviewFlagCategory =
-        typeof rawCat === 'string' && !isUnsafeKey(rawCat) && Object.hasOwn(breakdown, rawCat)
-          ? (rawCat as ReviewFlagCategory)
-          : 'authentic';
-      setOwnProperty(breakdown, cat, (breakdown[cat] || 0) + 1);
+    forEachDenseOwnElement(
+      reviews,
+      MAX_CATALOG_ARRAY_ITEMS,
+      (r, i) => {
+        totalAnalyzed += 1;
+        const res = safeGetOwnIndex(results, i);
+        if (!isPlainRecord(r)) {
+          ignoredCount += 1;
+          return;
+        }
+        const rawCat = safeGetOwn(res, 'flag_category');
+        const cat: ReviewFlagCategory =
+          typeof rawCat === 'string' && !isUnsafeKey(rawCat) && Object.hasOwn(breakdown, rawCat)
+            ? (rawCat as ReviewFlagCategory)
+            : 'authentic';
+        setOwnProperty(breakdown, cat, (breakdown[cat] || 0) + 1);
 
-      const rawStar = safeGetOwn(r, 'rating_star');
-      const safeStar =
-        typeof rawStar === 'number' && Number.isFinite(rawStar)
-          ? Math.max(1, Math.min(5, rawStar))
-          : 0;
-      rawSum += safeStar;
-      const starDec = exactSummaryValid ? toExactDecimal(safeStar) : null;
-      if (exactSummaryValid) {
-        if (starDec) {
-          exactRawSum = addExactDecimal(exactRawSum, starDec);
+        const rawStar = safeGetOwn(r, 'rating_star');
+        const safeStar =
+          typeof rawStar === 'number' && Number.isFinite(rawStar)
+            ? Math.max(1, Math.min(5, rawStar))
+            : 0;
+        rawSum += safeStar;
+        const starDec = exactSummaryValid ? toExactDecimal(safeStar) : null;
+        if (exactSummaryValid) {
+          if (starDec) {
+            exactRawSum = addExactDecimal(exactRawSum, starDec);
+          } else {
+            exactSummaryValid = false;
+          }
+        }
+
+        const rawWeight = safeGetOwn(res, 'helpfulness_weight');
+        const weight =
+          typeof rawWeight === 'number' && Number.isFinite(rawWeight) && rawWeight > 0
+            ? rawWeight
+            : 0;
+        if (safeGetOwn(res, 'include_in_rating') !== true || weight <= 0 || safeStar === 0) {
+          ignoredCount += 1;
+          return;
+        }
+
+        authenticCount += 1;
+        if (safeStar >= 4) positiveAuthenticCount += 1;
+
+        const wDec = exactSummaryValid ? toExactDecimal(weight) : null;
+        if (safeGetOwn(r, 'reviewer_type') === 'expert') {
+          expertSum += safeStar * weight;
+          expertWeight += weight;
+          if (exactSummaryValid) {
+            if (starDec && wDec) {
+              exactExpertSum = addExactDecimal(exactExpertSum, mulExactDecimal(starDec, wDec));
+              exactExpertWeight = addExactDecimal(exactExpertWeight, wDec);
+            } else {
+              exactSummaryValid = false;
+            }
+          }
         } else {
-          exactSummaryValid = false;
-        }
-      }
-
-      const rawWeight = safeGetOwn(res, 'helpfulness_weight');
-      const weight =
-        typeof rawWeight === 'number' && Number.isFinite(rawWeight) && rawWeight > 0
-          ? rawWeight
-          : 0;
-      if (safeGetOwn(res, 'include_in_rating') !== true || weight <= 0 || safeStar === 0) {
-        ignoredCount += 1;
-        return;
-      }
-
-      authenticCount += 1;
-      if (safeStar >= 4) positiveAuthenticCount += 1;
-
-      const wDec = exactSummaryValid ? toExactDecimal(weight) : null;
-      if (safeGetOwn(r, 'reviewer_type') === 'expert') {
-        expertSum += safeStar * weight;
-        expertWeight += weight;
-        if (exactSummaryValid) {
-          if (starDec && wDec) {
-            exactExpertSum = addExactDecimal(exactExpertSum, mulExactDecimal(starDec, wDec));
-            exactExpertWeight = addExactDecimal(exactExpertWeight, wDec);
-          } else {
-            exactSummaryValid = false;
+          weightedUserSum += safeStar * weight;
+          totalUserWeight += weight;
+          if (exactSummaryValid) {
+            if (starDec && wDec) {
+              exactWeightedUserSum = addExactDecimal(
+                exactWeightedUserSum,
+                mulExactDecimal(starDec, wDec)
+              );
+              exactTotalUserWeight = addExactDecimal(exactTotalUserWeight, wDec);
+            } else {
+              exactSummaryValid = false;
+            }
           }
+          appendItem(bayesianInputs, {
+            rating_star: safeStar,
+            weight,
+          });
         }
-      } else {
-        weightedUserSum += safeStar * weight;
-        totalUserWeight += weight;
-        if (exactSummaryValid) {
-          if (starDec && wDec) {
-            exactWeightedUserSum = addExactDecimal(
-              exactWeightedUserSum,
-              mulExactDecimal(starDec, wDec)
-            );
-            exactTotalUserWeight = addExactDecimal(exactTotalUserWeight, wDec);
-          } else {
-            exactSummaryValid = false;
-          }
-        }
-        appendItem(bayesianInputs, {
-          rating_star: safeStar,
-          weight,
-        });
-      }
-    });
+      },
+      true
+    );
 
     const rawAvg =
       totalAnalyzed > 0
@@ -3171,11 +3203,16 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
   public evaluateMerchantRisk(input: MerchantRiskInput): MerchantRiskEvaluation {
     const rawReviewResults = safeGetOwn(input, 'reviewResults');
     const safeReviewResults: AnalyzedReviewResult[] = [];
-    forEachDenseOwnElement(rawReviewResults, MAX_DENSE_ARRAY_ITEMS, item => {
-      if (isPlainRecord(item)) {
-        appendItem(safeReviewResults, item as unknown as AnalyzedReviewResult);
-      }
-    });
+    forEachDenseOwnElement(
+      rawReviewResults,
+      MAX_CATALOG_ARRAY_ITEMS,
+      item => {
+        if (isPlainRecord(item)) {
+          appendItem(safeReviewResults, item as unknown as AnalyzedReviewResult);
+        }
+      },
+      true
+    );
 
     const totalReviews = safeReviewResults.length;
     const total = Math.max(1, totalReviews);
@@ -3253,29 +3290,34 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
     const rawReviewsVal = safeGetOwn(input, 'rawReviews');
     let authenticLowStarCount = 0;
     let hasRawReviews = false;
-    forEachDenseOwnElement(rawReviewsVal, MAX_DENSE_ARRAY_ITEMS, (rev, i) => {
-      hasRawReviews = true;
-      if (!isPlainRecord(rev)) return;
-      const flag = safeGetOwnIndex(rawReviewResults, i);
-      const revStar = safeGetOwn(rev, 'rating_star');
-      if (
-        typeof revStar === 'number' &&
-        Number.isFinite(revStar) &&
-        revStar <= 2 &&
-        safeGetOwn(flag, 'flag_category') === 'authentic' &&
-        safeGetOwn(flag, 'include_in_rating') === true
-      ) {
-        // A review left out of the rating (e.g. voted down to weight 0) is no complaint either.
-        // A low star with no text describes no defect: it counts at the same reduced weight
-        // as in the rating, not as a full complaint.
-        const revComment = safeGetOwn(rev, 'comment');
-        authenticLowStarCount += isRatingOnlyComment(
-          typeof revComment === 'string' ? revComment : ''
-        )
-          ? 0.25
-          : 1;
-      }
-    });
+    forEachDenseOwnElement(
+      rawReviewsVal,
+      MAX_CATALOG_ARRAY_ITEMS,
+      (rev, i) => {
+        hasRawReviews = true;
+        if (!isPlainRecord(rev)) return;
+        const flag = safeGetOwnIndex(rawReviewResults, i);
+        const revStar = safeGetOwn(rev, 'rating_star');
+        if (
+          typeof revStar === 'number' &&
+          Number.isFinite(revStar) &&
+          revStar <= 2 &&
+          safeGetOwn(flag, 'flag_category') === 'authentic' &&
+          safeGetOwn(flag, 'include_in_rating') === true
+        ) {
+          // A review left out of the rating (e.g. voted down to weight 0) is no complaint either.
+          // A low star with no text describes no defect: it counts at the same reduced weight
+          // as in the rating, not as a full complaint.
+          const revComment = safeGetOwn(rev, 'comment');
+          authenticLowStarCount += isRatingOnlyComment(
+            typeof revComment === 'string' ? revComment : ''
+          )
+            ? 0.25
+            : 1;
+        }
+      },
+      true
+    );
     if (hasRawReviews) {
       const lowStarRatio = authenticLowStarCount / total;
       if (lowStarRatio >= 0.2) {
@@ -3360,10 +3402,15 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
   ): Promise<Map<string, PreservedReviewFlag>> {
     const preserved = new Map<string, PreservedReviewFlag>();
     const uniqueSet = new Set<string>();
-    forEachDenseOwnElement(reviewIds, MAX_DENSE_ARRAY_ITEMS, id => {
-      const normalized = normalizeSafeDbId(id);
-      if (normalized) uniqueSet.add(normalized);
-    });
+    forEachDenseOwnElement(
+      reviewIds,
+      MAX_CATALOG_ARRAY_ITEMS,
+      id => {
+        const normalized = normalizeSafeDbId(id);
+        if (normalized) uniqueSet.add(normalized);
+      },
+      true
+    );
     const uniqueIds = Array.from(uniqueSet);
     const validVerdicts = new Set<ReviewVerdict>(['authentic', 'suspicious', 'fake', 'unanalyzed']);
     const validCategories = new Set<ReviewFlagCategory>([
@@ -3401,28 +3448,33 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
         if (page === null) break;
         const { data, count: exactCount } = page;
         let pageCount = 0;
-        forEachDenseOwnElement(data, MAX_DENSE_ARRAY_ITEMS, row => {
-          pageCount += 1;
-          if (!isPlainRecord(row)) return;
-          const revId = normalizeSafeDbId(safeGetOwn(row, 'review_id'));
-          if (!revId) return;
-          const rawVerdict = safeGetOwn(row, 'verdict');
-          const rawFlagCat = safeGetOwn(row, 'flag_category');
-          const rawFakeProb = safeGetOwn(row, 'fake_probability');
-          preserved.set(revId, {
-            verdict:
-              typeof rawVerdict === 'string' && validVerdicts.has(rawVerdict as ReviewVerdict)
-                ? (rawVerdict as ReviewVerdict)
-                : 'fake',
-            flag_category:
-              typeof rawFlagCat === 'string' &&
-              validCategories.has(rawFlagCat as ReviewFlagCategory)
-                ? (rawFlagCat as ReviewFlagCategory)
-                : 'seeding_fake',
-            include_in_rating: Boolean(safeGetOwn(row, 'include_in_rating')),
-            fake_probability: clamp01(typeof rawFakeProb === 'number' ? rawFakeProb : 0),
-          });
-        });
+        forEachDenseOwnElement(
+          data,
+          MAX_CATALOG_ARRAY_ITEMS,
+          row => {
+            pageCount += 1;
+            if (!isPlainRecord(row)) return;
+            const revId = normalizeSafeDbId(safeGetOwn(row, 'review_id'));
+            if (!revId) return;
+            const rawVerdict = safeGetOwn(row, 'verdict');
+            const rawFlagCat = safeGetOwn(row, 'flag_category');
+            const rawFakeProb = safeGetOwn(row, 'fake_probability');
+            preserved.set(revId, {
+              verdict:
+                typeof rawVerdict === 'string' && validVerdicts.has(rawVerdict as ReviewVerdict)
+                  ? (rawVerdict as ReviewVerdict)
+                  : 'fake',
+              flag_category:
+                typeof rawFlagCat === 'string' &&
+                validCategories.has(rawFlagCat as ReviewFlagCategory)
+                  ? (rawFlagCat as ReviewFlagCategory)
+                  : 'seeding_fake',
+              include_in_rating: Boolean(safeGetOwn(row, 'include_in_rating')),
+              fake_probability: clamp01(typeof rawFakeProb === 'number' ? rawFakeProb : 0),
+            });
+          },
+          true
+        );
         if (pageCount === 0) break;
         if (++pages > PRESERVED_FLAGS_MAX_PAGES) {
           throw new Error(
@@ -3490,11 +3542,16 @@ Rules for "ai_summary": these reviews come from ONE listing or entity's latest b
           ) || 'shopee'
         : 'shopee';
     const safeReviews: ReviewInputItem[] = [];
-    forEachDenseOwnElement(safeGetOwn(params, 'reviews'), MAX_DENSE_ARRAY_ITEMS, item => {
-      if (isPlainRecord(item)) {
-        appendItem(safeReviews, item as unknown as ReviewInputItem);
-      }
-    });
+    forEachDenseOwnElement(
+      safeGetOwn(params, 'reviews'),
+      MAX_CATALOG_ARRAY_ITEMS,
+      item => {
+        if (isPlainRecord(item)) {
+          appendItem(safeReviews, item as unknown as ReviewInputItem);
+        }
+      },
+      true
+    );
 
     const rawEntityName = safeGetOwn(params, 'entityName');
     const rawEntityType = safeGetOwn(params, 'entityType');
