@@ -415,6 +415,17 @@ function readDbResponse(raw: unknown): {
       count: null,
     };
   }
+  if (status === 204) {
+    return {
+      data: null,
+      hasData: dataProp.present,
+      error: { status: 204, message: 'HTTP 204' },
+      status: 204,
+      hasError: true,
+      isServerStatusFailure: true,
+      count: null,
+    };
+  }
   if (status !== null && status >= 400) {
     return {
       data: null,

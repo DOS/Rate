@@ -487,12 +487,30 @@ function readDbResult(raw: unknown): {
       isServerStatusFailure: false,
     };
   }
+  // Reject error-less HTTP 204 (postgrest-js empty-body gateway 404/204) as a
+  // server/gateway failure rather than a clean empty result.
+  if (status === 204) {
+    return {
+      data: dataProp.value,
+      error: { status: 204, message: 'HTTP 204' },
+      status: 204,
+      isServerStatusFailure: true,
+    };
+  }
   // Reject error-less HTTP 4xx (400/401/403/429, etc.) as degraded outages.
   if (status !== null && status >= 400) {
     return {
       data: dataProp.value,
       error: { status, message: `HTTP ${status}` },
       status,
+      isServerStatusFailure: true,
+    };
+  }
+  if (!dataProp.present) {
+    return {
+      data: undefined,
+      error: { message: 'Malformed database response envelope' },
+      status: status ?? undefined,
       isServerStatusFailure: true,
     };
   }
