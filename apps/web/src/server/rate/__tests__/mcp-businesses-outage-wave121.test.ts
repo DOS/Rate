@@ -901,7 +901,7 @@ describe('businesses.ts owner/workspace/admin PostgREST envelope guards (DOS/Rat
     );
     assert.equal(updateNullRow.ok, false);
     if (!updateNullRow.ok) {
-      assert.equal(updateNullRow.status, 500);
+      assert.equal(updateNullRow.status, 503);
       assert.equal(updateNullRow.code, 'BUSINESS_UPDATE_FAILED');
     }
   });
@@ -1165,7 +1165,7 @@ describe('businesses.ts owner/workspace/admin PostgREST envelope guards (DOS/Rat
     );
     assert.equal(adminBizMalformed.ok, false);
     if (!adminBizMalformed.ok) {
-      assert.equal(adminBizMalformed.status, 500);
+      assert.equal(adminBizMalformed.status, 503);
       assert.equal(adminBizMalformed.code, 'ADMIN_BUSINESSES_QUERY_FAILED');
     }
 

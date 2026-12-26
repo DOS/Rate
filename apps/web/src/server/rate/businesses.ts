@@ -62,6 +62,7 @@ import {
   type BusinessIdentityInput,
   type BusinessSitemapRowInput,
 } from '@/lib/business-seo';
+import { isPlainRecord } from '@/lib/client-guards';
 import {
   isBuildOrUnconfiguredRateEnv,
   isMissingSchemaTableError,
@@ -481,7 +482,23 @@ export type BusinessPostgrestEnvelopeValidation<TData> =
       readonly ok: false;
       readonly error: unknown;
       readonly status: number | null;
+      readonly malformed: boolean;
+      readonly errorLessNon2xx: boolean;
     };
+
+type BusinessPostgrestEnvelopeFailure = Extract<
+  BusinessPostgrestEnvelopeValidation<unknown>,
+  { readonly ok: false }
+>;
+
+type BusinessPostgrestEnvelopeFailureMeta = Pick<
+  BusinessPostgrestEnvelopeFailure,
+  'status' | 'malformed' | 'errorLessNon2xx'
+>;
+
+function isSchemaOrMissingTableError(error: unknown): boolean {
+  return isSchemaUnavailableError(error) || isMissingSchemaTableError(error);
+}
 
 function safeCheckEnvelopeArray(
   value: unknown
@@ -493,6 +510,58 @@ function safeCheckEnvelopeArray(
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function validatePlainRecordArray(
+  raw: unknown
+):
+  | { readonly ok: true; readonly rows: Record<string, unknown>[] }
+  | { readonly ok: false } {
+  const arrCheck = safeCheckEnvelopeArray(raw);
+  if (!arrCheck.ok || !arrCheck.isArray) {
+    return { ok: false };
+  }
+  const arr = raw as readonly unknown[];
+  let length: number;
+  try {
+    const rawLen = arr.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false };
+    }
+    length = rawLen;
+  } catch {
+    return { ok: false };
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const key = String(i);
+    let present: boolean;
+    let entry: unknown;
+    try {
+      present = Object.hasOwn(arr, key);
+      entry = present ? arr[i] : undefined;
+    } catch {
+      return { ok: false };
+    }
+    if (!present || !isSafePlainRecord(entry)) {
+      return { ok: false };
+    }
+    rows.push(entry);
+  }
+  return { ok: true, rows };
+}
+
 function safeReadOwnEnvelopeProp(
   obj: object,
   key: string
@@ -500,7 +569,7 @@ function safeReadOwnEnvelopeProp(
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
   try {
-    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
       present,
@@ -545,11 +614,13 @@ function parseEnvelopeHttpStatus(raw: unknown): {
 
 /**
  * Self-contained PostgREST envelope validator for business queries.
- * Rejects non-object envelopes, unreadable/throwing getters, revoked proxies,
- * invalid or non-finite HTTP statuses, transport-failure `status: 0` (even
- * when `error` is null), HTTP >= 500 (even when `error` is null), HTTP 204
- * empty-body responses on read/returning queries (`expectArray !== null`),
- * non-null `error`, and unexpected `data` shapes.
+ * Rejects non-plain envelopes and rows, unreadable/throwing getters, revoked
+ * proxies, invalid or non-finite HTTP statuses, transport-failure `status: 0`
+ * (even when `error` is null), HTTP `1xx` (`< 200`), HTTP `205`, HTTP `3xx`
+ * (`300-399`), HTTP >= 500 (even when `error` is null), HTTP 204 empty-body
+ * responses on read/returning queries (`expectArray !== null`), HTTP 429
+ * rate-limit outages, non-null `error`, error-less non-2xx statuses, sparse
+ * arrays, throwing element getters, and unexpected `data` shapes.
  *
  * @internal Exported for unit tests.
  */
@@ -573,19 +644,13 @@ export function validateBusinessPostgrestEnvelope(
 ): BusinessPostgrestEnvelopeValidation<
   unknown[] | Record<string, unknown> | null
 > {
-  if (!raw || typeof raw !== 'object') {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
       status: null,
-    };
-  }
-  const rawArrayCheck = safeCheckEnvelopeArray(raw);
-  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
-    return {
-      ok: false,
-      error: new Error('Malformed PostgREST response envelope.'),
-      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -598,6 +663,8 @@ export function validateBusinessPostgrestEnvelope(
       ok: false,
       error: new Error('Unreadable PostgREST response envelope.'),
       status: null,
+      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -606,6 +673,8 @@ export function validateBusinessPostgrestEnvelope(
       ok: false,
       error: new Error('Empty PostgREST response envelope.'),
       status: null,
+      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -617,19 +686,35 @@ export function validateBusinessPostgrestEnvelope(
       ok: false,
       error: new Error('Invalid PostgREST HTTP status.'),
       status: null,
+      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
   const status = parsedStatus.status;
   const rawError = errorProp.present ? errorProp.value : null;
+  const hasError = rawError !== null && rawError !== undefined;
+  const safeRawError = rawError
+    ? rawError
+    : new Error(
+        status !== null
+          ? `PostgREST upstream returned HTTP ${status}.`
+          : 'PostgREST query failed.'
+      );
 
-  // Reject HTTP 5xx before inspecting error codes so a 503 outage cannot be
-  // misclassified downstream as a missing-schema error or empty result.
+  // Reject HTTP 5xx before inspecting error codes so a 5xx outage cannot be
+  // misclassified downstream as a missing-schema error or empty result, while
+  // preserving explicit non-schema DB error payloads on HTTP 500.
   if (status !== null && status >= 500) {
     return {
       ok: false,
-      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      error:
+        hasError && !isSchemaOrMissingTableError(rawError)
+          ? safeRawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
@@ -638,53 +723,129 @@ export function validateBusinessPostgrestEnvelope(
   // misclassified as missing-schema errors, while preserving genuine network
   // failure `error` payloads and `status: 0`.
   if (status === 0) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isSchemaUnavailableError(rawError) &&
-      !isMissingSchemaTableError(rawError)
-    ) {
+    if (hasError && !isSchemaOrMissingTableError(rawError)) {
       return {
         ok: false,
-        error: rawError,
+        error: safeRawError,
         status: 0,
+        malformed: false,
+        errorLessNon2xx: false,
       };
     }
     return {
       ok: false,
       error: new Error('PostgREST transport failure (HTTP 0).'),
       status: 0,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  // Reject HTTP 1xx informational statuses (100-199) on all queries so they
+  // never pass as healthy 2xx or masquerade as missing-schema errors.
+  if (status !== null && status < 200) {
+    return {
+      ok: false,
+      error:
+        hasError && !isSchemaOrMissingTableError(rawError)
+          ? safeRawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
   // Reject HTTP 204 on read/returning queries (`expectArray !== null`) because
   // gateway empty-body 204 outages must not masquerade as empty arrays or null
-  // not-found/not-member results, while keeping 204 valid for minimal writes
-  // and rollback deletes (`expectArray: null`).
-  if (status === 204 && options.expectArray !== null) {
+  // not-found/not-member results, while keeping 204 valid for error-less
+  // minimal writes and rollback deletes (`expectArray: null`).
+  if (status === 204 && (options.expectArray !== null || hasError)) {
     return {
       ok: false,
-      error: new Error('PostgREST upstream returned HTTP 204.'),
+      error:
+        hasError && !isSchemaOrMissingTableError(rawError)
+          ? safeRawError
+          : new Error('PostgREST upstream returned HTTP 204.'),
       status: 204,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
-  if (rawError !== null && rawError !== undefined) {
+  // Reject HTTP 205 (Reset Content) on all queries (including void writes) so
+  // empty-body proxy responses fail closed instead of poisoning state.
+  if (status === 205) {
     return {
       ok: false,
-      error: rawError,
-      status,
+      error:
+        hasError && !isSchemaOrMissingTableError(rawError)
+          ? safeRawError
+          : new Error('PostgREST upstream returned HTTP 205.'),
+      status: 205,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
-  // Reject error-less 4xx responses (e.g. HTTP 429 rate limits or gateway 403)
-  // after preserving real 4xx `error` payloads above so genuine schema-missing
-  // error codes keep their metadata while error-less 4xx never poisons caches.
+  // Reject HTTP 3xx redirect/not-modified statuses (300-399) on all queries so
+  // proxy redirects or cached 304 responses never pass as healthy data or
+  // trigger schema_unavailable fallbacks.
+  if (status !== null && status >= 300 && status < 400) {
+    return {
+      ok: false,
+      error:
+        hasError && !isSchemaOrMissingTableError(rawError)
+          ? safeRawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  // Reject HTTP 429 rate-limit outages before rawError inspection so spoofed
+  // missing-schema codes cannot trigger schema_unavailable fallbacks, while
+  // preserving genuine non-schema error payloads.
+  if (status === 429) {
+    if (hasError && !isSchemaOrMissingTableError(rawError)) {
+      return {
+        ok: false,
+        error: safeRawError,
+        status: 429,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 429.'),
+      status: 429,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (hasError) {
+    return {
+      ok: false,
+      error: safeRawError,
+      status,
+      malformed: false,
+      errorLessNon2xx: false,
+    };
+  }
+
+  // Reject error-less 4xx responses (e.g. gateway 403/404) after preserving
+  // real 4xx `error` payloads above so genuine schema-missing error codes keep
+  // their metadata while error-less 4xx never poisons caches.
   if (status !== null && status >= 400) {
     return {
       ok: false,
       error: new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
+      malformed: false,
+      errorLessNon2xx: true,
     };
   }
 
@@ -693,6 +854,8 @@ export function validateBusinessPostgrestEnvelope(
       ok: false,
       error: new Error('Missing data field in PostgREST response envelope.'),
       status,
+      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
@@ -703,17 +866,19 @@ export function validateBusinessPostgrestEnvelope(
       : null;
 
   if (options.expectArray === true) {
-    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+    const validatedRows = validatePlainRecordArray(dataProp.value);
+    if (!validatedRows.ok) {
       return {
         ok: false,
         error: new Error('Expected array data in PostgREST response envelope.'),
         status,
+        malformed: true,
+        errorLessNon2xx: false,
       };
     }
     return {
       ok: true,
-      data: dataProp.value as unknown[],
+      data: validatedRows.rows,
       count,
       status,
     };
@@ -728,51 +893,107 @@ export function validateBusinessPostgrestEnvelope(
     };
   }
 
-  if (typeof dataProp.value !== 'object') {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-    };
-  }
-  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-  if (!singleDataArrayCheck.ok) {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-    };
-  }
   if (options.expectArray === null) {
+    const arrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!arrayCheck.ok) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    if (arrayCheck.isArray) {
+      const validatedRows = validatePlainRecordArray(dataProp.value);
+      if (!validatedRows.ok) {
+        return {
+          ok: false,
+          error: new Error(
+            'Expected array of plain records in PostgREST response envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+      return {
+        ok: true,
+        data: validatedRows.rows,
+        count,
+        status,
+      };
+    }
+    if (!isSafePlainRecord(dataProp.value)) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
     return {
       ok: true,
-      data: singleDataArrayCheck.isArray
-        ? (dataProp.value as unknown[])
-        : (dataProp.value as Record<string, unknown>),
+      data: dataProp.value,
       count,
       status,
     };
   }
-  if (singleDataArrayCheck.isArray) {
+
+  if (!isSafePlainRecord(dataProp.value)) {
     return {
       ok: false,
       error: new Error(
         'Expected object or null data in PostgREST response envelope.'
       ),
       status,
+      malformed: true,
+      errorLessNon2xx: false,
     };
   }
 
   return {
     ok: true,
-    data: dataProp.value as Record<string, unknown>,
+    data: dataProp.value,
     count,
     status,
   };
+}
+
+function isNonSchemaBusinessEnvelopeFailure(
+  envelope: BusinessPostgrestEnvelopeFailureMeta
+): boolean {
+  return (
+    envelope.malformed ||
+    envelope.errorLessNon2xx ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 205 ||
+    envelope.status === 429 ||
+    (envelope.status !== null &&
+      (envelope.status < 200 ||
+        (envelope.status >= 300 && envelope.status < 400) ||
+        envelope.status >= 500))
+  );
+}
+
+/**
+ * @internal Exported for unit tests.
+ */
+export function isSchemaUnavailableBusinessEnvelopeFailure(
+  envelope: BusinessPostgrestEnvelopeFailureMeta & {
+    readonly error: unknown;
+  }
+): boolean {
+  if (isNonSchemaBusinessEnvelopeFailure(envelope)) {
+    return false;
+  }
+  return isSchemaUnavailableError(envelope.error);
 }
 
 function chunkArray<T>(
@@ -1200,8 +1421,11 @@ async function fetchAllOwnerBusinessMembers(
   userId: string
 ): Promise<{
   readonly rows: Record<string, unknown>[];
+  readonly failed: boolean;
   readonly error: unknown | null;
   readonly status: number | null;
+  readonly malformed: boolean;
+  readonly errorLessNon2xx: boolean;
   readonly truncated: boolean;
 }> {
   const rows: Record<string, unknown>[] = [];
@@ -1229,8 +1453,11 @@ async function fetchAllOwnerBusinessMembers(
     if (!membersEnvelope.ok) {
       return {
         rows,
+        failed: true,
         error: membersEnvelope.error,
         status: membersEnvelope.status,
+        malformed: membersEnvelope.malformed,
+        errorLessNon2xx: membersEnvelope.errorLessNon2xx,
         truncated: false,
       };
     }
@@ -1249,10 +1476,26 @@ async function fetchAllOwnerBusinessMembers(
     }
 
     if (data.length < BUSINESS_MEMBERS_PAGE_SIZE) {
-      return { rows, error: null, status: null, truncated: false };
+      return {
+        rows,
+        failed: false,
+        error: null,
+        status: null,
+        malformed: false,
+        errorLessNon2xx: false,
+        truncated: false,
+      };
     }
     if (pagesFetched >= BUSINESS_MEMBERS_MAX_PAGES) {
-      return { rows, error: null, status: null, truncated: true };
+      return {
+        rows,
+        failed: false,
+        error: null,
+        status: null,
+        malformed: false,
+        errorLessNon2xx: false,
+        truncated: true,
+      };
     }
     if (
       !pageLastBusinessId ||
@@ -1261,17 +1504,28 @@ async function fetchAllOwnerBusinessMembers(
     ) {
       return {
         rows,
+        failed: true,
         error: new Error(
           'Business memberships keyset pagination failed to advance cursor.'
         ),
         status: null,
+        malformed: false,
+        errorLessNon2xx: false,
         truncated: false,
       };
     }
     lastBusinessId = pageLastBusinessId;
   }
 
-  return { rows, error: null, status: null, truncated: true };
+  return {
+    rows,
+    failed: false,
+    error: null,
+    status: null,
+    malformed: false,
+    errorLessNon2xx: false,
+    truncated: true,
+  };
 }
 
 async function fetchOwnerBusinessesByIds(
@@ -1279,8 +1533,11 @@ async function fetchOwnerBusinessesByIds(
   businessIds: readonly string[]
 ): Promise<{
   readonly rows: Record<string, unknown>[];
+  readonly failed: boolean;
   readonly error: unknown | null;
   readonly status: number | null;
+  readonly malformed: boolean;
+  readonly errorLessNon2xx: boolean;
 }> {
   const uniqueBusinessIds = Array.from(new Set(businessIds));
   const chunks = chunkArray(uniqueBusinessIds);
@@ -1301,8 +1558,11 @@ async function fetchOwnerBusinessesByIds(
     if (!businessesEnvelope.ok) {
       return {
         rows,
+        failed: true,
         error: businessesEnvelope.error,
         status: businessesEnvelope.status,
+        malformed: businessesEnvelope.malformed,
+        errorLessNon2xx: businessesEnvelope.errorLessNon2xx,
       };
     }
 
@@ -1329,7 +1589,14 @@ async function fetchOwnerBusinessesByIds(
     });
   }
 
-  return { rows, error: null, status: null };
+  return {
+    rows,
+    failed: false,
+    error: null,
+    status: null,
+    malformed: false,
+    errorLessNon2xx: false,
+  };
 }
 
 async function fetchAllOwnerWorkspaceListings(
@@ -1337,8 +1604,11 @@ async function fetchAllOwnerWorkspaceListings(
   businessIds: readonly string[]
 ): Promise<{
   readonly rows: Record<string, unknown>[];
+  readonly failed: boolean;
   readonly error: unknown | null;
   readonly status: number | null;
+  readonly malformed: boolean;
+  readonly errorLessNon2xx: boolean;
   readonly truncated: boolean;
 }> {
   const uniqueBusinessIds = Array.from(new Set(businessIds));
@@ -1349,7 +1619,15 @@ async function fetchAllOwnerWorkspaceListings(
 
   for (const businessIdChunk of chunks) {
     if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
-      return { rows, error: null, status: null, truncated: true };
+      return {
+        rows,
+        failed: false,
+        error: null,
+        status: null,
+        malformed: false,
+        errorLessNon2xx: false,
+        truncated: true,
+      };
     }
 
     let lastId: string | null = null;
@@ -1373,8 +1651,11 @@ async function fetchAllOwnerWorkspaceListings(
       if (!listingsEnvelope.ok) {
         return {
           rows,
+          failed: true,
           error: listingsEnvelope.error,
           status: listingsEnvelope.status,
+          malformed: listingsEnvelope.malformed,
+          errorLessNon2xx: listingsEnvelope.errorLessNon2xx,
           truncated: false,
         };
       }
@@ -1398,7 +1679,15 @@ async function fetchAllOwnerWorkspaceListings(
         break;
       }
       if (pagesFetched >= BUSINESS_LISTINGS_MAX_PAGES) {
-        return { rows, error: null, status: null, truncated: true };
+        return {
+          rows,
+          failed: false,
+          error: null,
+          status: null,
+          malformed: false,
+          errorLessNon2xx: false,
+          truncated: true,
+        };
       }
       if (
         !pageLastId ||
@@ -1406,10 +1695,13 @@ async function fetchAllOwnerWorkspaceListings(
       ) {
         return {
           rows,
+          failed: true,
           error: new Error(
             'Business listings keyset pagination failed to advance cursor.'
           ),
           status: null,
+          malformed: false,
+          errorLessNon2xx: false,
           truncated: false,
         };
       }
@@ -1425,7 +1717,15 @@ async function fetchAllOwnerWorkspaceListings(
     });
   }
 
-  return { rows, error: null, status: null, truncated: false };
+  return {
+    rows,
+    failed: false,
+    error: null,
+    status: null,
+    malformed: false,
+    errorLessNon2xx: false,
+    truncated: false,
+  };
 }
 
 async function loadPublicBusinessesUncached(
@@ -1751,7 +2051,11 @@ export async function listPublicBusinessSitemapRows(
       );
 
       if (!sitemapEnvelope.ok) {
-        if (isMissingSchemaTableError(sitemapEnvelope.error) || !failClosed) {
+        if (
+          (!isNonSchemaBusinessEnvelopeFailure(sitemapEnvelope) &&
+            isMissingSchemaTableError(sitemapEnvelope.error)) ||
+          !failClosed
+        ) {
           return offset === 0 ? [] : rows;
         }
         throw toRuntimeRateDataUnavailableError(
@@ -2252,15 +2556,39 @@ function emptyListingCounts(): OwnerBusinessListingCounts {
   };
 }
 
-function postgrestFailureStatus(status: number | null): 500 | 503 {
-  return status === 0 ||
+/**
+ * @internal Exported for unit tests.
+ */
+export function postgrestFailureStatus(
+  failure: BusinessPostgrestEnvelopeFailureMeta | number | null
+): 500 | 503 {
+  const status =
+    typeof failure === 'object' && failure !== null ? failure.status : failure;
+  const malformed =
+    typeof failure === 'object' && failure !== null ? failure.malformed : false;
+  const errorLessNon2xx =
+    typeof failure === 'object' && failure !== null
+      ? failure.errorLessNon2xx
+      : false;
+
+  if (
+    malformed ||
+    errorLessNon2xx ||
+    status === 0 ||
     status === 204 ||
+    status === 205 ||
     status === 429 ||
     status === 502 ||
     status === 503 ||
-    status === 504
-    ? 503
-    : 500;
+    status === 504 ||
+    (status !== null &&
+      (status < 200 ||
+        (status >= 300 && status < 400) ||
+        (status >= 520 && status <= 599)))
+  ) {
+    return 503;
+  }
+  return 500;
 }
 
 type ActiveMembershipResult =
@@ -2269,6 +2597,8 @@ type ActiveMembershipResult =
       readonly ok: false;
       readonly reason: 'not_member' | 'schema_unavailable' | 'query_failed';
       readonly status: number | null;
+      readonly malformed: boolean;
+      readonly errorLessNon2xx: boolean;
     };
 
 async function getActiveMembership(
@@ -2289,21 +2619,31 @@ async function getActiveMembership(
       { expectArray: false }
     );
     if (!envelope.ok) {
-      if (isSchemaUnavailableError(envelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(envelope)) {
         return {
           ok: false,
           reason: 'schema_unavailable',
           status: envelope.status,
+          malformed: false,
+          errorLessNon2xx: false,
         };
       }
       return {
         ok: false,
         reason: 'query_failed',
         status: envelope.status,
+        malformed: envelope.malformed,
+        errorLessNon2xx: envelope.errorLessNon2xx,
       };
     }
     if (!envelope.data) {
-      return { ok: false, reason: 'not_member', status: envelope.status };
+      return {
+        ok: false,
+        reason: 'not_member',
+        status: envelope.status,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
     }
     return {
       ok: true,
@@ -2315,12 +2655,16 @@ async function getActiveMembership(
         ok: false,
         reason: 'schema_unavailable',
         status: null,
+        malformed: false,
+        errorLessNon2xx: false,
       };
     }
     return {
       ok: false,
       reason: 'query_failed',
       status: null,
+      malformed: false,
+      errorLessNon2xx: false,
     };
   }
 }
@@ -2344,8 +2688,8 @@ export async function getOwnerBusinessWorkspace(
       userId
     );
 
-    if (membersResult.error) {
-      if (isSchemaUnavailableError(membersResult.error)) {
+    if (membersResult.failed) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(membersResult)) {
         return {
           ok: false,
           status: 503,
@@ -2355,7 +2699,7 @@ export async function getOwnerBusinessWorkspace(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(membersResult.status),
+        status: postgrestFailureStatus(membersResult),
         code: 'WORKSPACE_QUERY_FAILED',
         error: 'Failed to load business memberships.',
       };
@@ -2396,10 +2740,9 @@ export async function getOwnerBusinessWorkspace(
       ]);
 
       const bizRows = businessesResult.rows;
-      const bizError = businessesResult.error;
 
-      if (bizError) {
-        if (isSchemaUnavailableError(bizError)) {
+      if (businessesResult.failed) {
+        if (isSchemaUnavailableBusinessEnvelopeFailure(businessesResult)) {
           return {
             ok: false,
             status: 503,
@@ -2409,14 +2752,14 @@ export async function getOwnerBusinessWorkspace(
         }
         return {
           ok: false,
-          status: postgrestFailureStatus(businessesResult.status),
+          status: postgrestFailureStatus(businessesResult),
           code: 'BUSINESS_QUERY_FAILED',
           error: 'Failed to load businesses.',
         };
       }
 
-      if (listingsPageResult.error) {
-        if (isSchemaUnavailableError(listingsPageResult.error)) {
+      if (listingsPageResult.failed) {
+        if (isSchemaUnavailableBusinessEnvelopeFailure(listingsPageResult)) {
           return {
             ok: false,
             status: 503,
@@ -2426,7 +2769,7 @@ export async function getOwnerBusinessWorkspace(
         }
         return {
           ok: false,
-          status: postgrestFailureStatus(listingsPageResult.status),
+          status: postgrestFailureStatus(listingsPageResult),
           code: 'BUSINESS_LISTINGS_QUERY_FAILED',
           error: 'Failed to load business listings.',
         };
@@ -2582,10 +2925,10 @@ export async function getOwnerBusinessWorkspace(
       );
 
       if (!claimsEnvelope.ok) {
-        if (!isSchemaUnavailableError(claimsEnvelope.error)) {
+        if (!isSchemaUnavailableBusinessEnvelopeFailure(claimsEnvelope)) {
           return {
             ok: false,
-            status: postgrestFailureStatus(claimsEnvelope.status),
+            status: postgrestFailureStatus(claimsEnvelope),
             code: 'LEGACY_CLAIMS_QUERY_FAILED',
             error: 'Failed to load legacy business claims.',
           };
@@ -3000,7 +3343,7 @@ export async function createOwnerBusiness(
     );
 
     if (!domainCheckEnvelope.ok) {
-      if (isSchemaUnavailableError(domainCheckEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(domainCheckEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -3010,7 +3353,7 @@ export async function createOwnerBusiness(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(domainCheckEnvelope.status),
+        status: postgrestFailureStatus(domainCheckEnvelope),
         code: 'DOMAIN_CHECK_FAILED',
         error: 'Could not check domain availability.',
       };
@@ -3029,6 +3372,7 @@ export async function createOwnerBusiness(
     let createdRow: Record<string, unknown> | null = null;
     let lastError: unknown = null;
     let lastStatus: number | null = null;
+    let lastFailure: BusinessPostgrestEnvelopeFailure | null = null;
 
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const slug =
@@ -3069,12 +3413,14 @@ export async function createOwnerBusiness(
 
       lastStatus = insertEnvelope.status;
       if (insertEnvelope.ok) {
+        lastFailure = null;
         lastError = new Error('Created business row payload was empty.');
         break;
       }
 
+      lastFailure = insertEnvelope;
       lastError = insertEnvelope.error;
-      if (isSchemaUnavailableError(insertEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(insertEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -3083,24 +3429,30 @@ export async function createOwnerBusiness(
         };
       }
 
-      const pgCode = parsePgErrorCode(insertEnvelope.error);
-      const details = parsePgErrorDetails(insertEnvelope.error);
-      if (pgCode === '23505' && details.includes('verified_domain')) {
-        return {
-          ok: false,
-          status: 409,
-          code: 'DOMAIN_ALREADY_VERIFIED',
-          error: `A verified business already exists for domain ${normalizedSite.domain}.`,
-        };
-      }
-      if (pgCode === '23505' && details.includes('slug')) {
-        continue;
+      if (!isNonSchemaBusinessEnvelopeFailure(insertEnvelope)) {
+        const pgCode = parsePgErrorCode(insertEnvelope.error);
+        const details = parsePgErrorDetails(insertEnvelope.error);
+        if (pgCode === '23505' && details.includes('verified_domain')) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'DOMAIN_ALREADY_VERIFIED',
+            error: `A verified business already exists for domain ${normalizedSite.domain}.`,
+          };
+        }
+        if (pgCode === '23505' && details.includes('slug')) {
+          continue;
+        }
       }
       break;
     }
 
     if (!createdRow) {
-      if (isSchemaUnavailableError(lastError)) {
+      if (
+        lastFailure
+          ? isSchemaUnavailableBusinessEnvelopeFailure(lastFailure)
+          : isSchemaUnavailableError(lastError)
+      ) {
         return {
           ok: false,
           status: 503,
@@ -3110,7 +3462,7 @@ export async function createOwnerBusiness(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(lastStatus),
+        status: postgrestFailureStatus(lastFailure ?? lastStatus),
         code: 'BUSINESS_CREATE_FAILED',
         error: 'Could not create business profile.',
       };
@@ -3140,6 +3492,7 @@ export async function createOwnerBusiness(
     if (!memberInsertEnvelope.ok) {
       let rollbackOk = false;
       let rollbackStatus: number | null = null;
+      let rollbackFailure: BusinessPostgrestEnvelopeFailure | null = null;
       let rollbackError: unknown = null;
 
       try {
@@ -3154,6 +3507,7 @@ export async function createOwnerBusiness(
         rollbackOk = rollbackEnvelope.ok;
         rollbackStatus = rollbackEnvelope.status;
         if (!rollbackEnvelope.ok) {
+          rollbackFailure = rollbackEnvelope;
           rollbackError = rollbackEnvelope.error;
         }
       } catch (err) {
@@ -3173,7 +3527,7 @@ export async function createOwnerBusiness(
         );
       }
 
-      if (isSchemaUnavailableError(memberInsertEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(memberInsertEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -3183,8 +3537,10 @@ export async function createOwnerBusiness(
       }
 
       const failureStatus =
-        postgrestFailureStatus(memberInsertEnvelope.status) === 503 ||
-        (!rollbackOk && postgrestFailureStatus(rollbackStatus) === 503)
+        postgrestFailureStatus(memberInsertEnvelope) === 503 ||
+        (!rollbackOk &&
+          rollbackFailure !== null &&
+          postgrestFailureStatus(rollbackFailure) === 503)
           ? 503
           : 500;
 
@@ -3289,7 +3645,7 @@ export async function updateOwnerBusiness(
     if (membership.reason === 'query_failed') {
       return {
         ok: false,
-        status: postgrestFailureStatus(membership.status),
+        status: postgrestFailureStatus(membership),
         code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
         error: 'Failed to verify business membership.',
       };
@@ -3323,7 +3679,7 @@ export async function updateOwnerBusiness(
     );
 
     if (!currentEnvelope.ok) {
-      if (isSchemaUnavailableError(currentEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(currentEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -3333,7 +3689,7 @@ export async function updateOwnerBusiness(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(currentEnvelope.status),
+        status: postgrestFailureStatus(currentEnvelope),
         code: 'BUSINESS_QUERY_FAILED',
         error: 'Failed to load business profile.',
       };
@@ -3473,7 +3829,7 @@ export async function updateOwnerBusiness(
           { expectArray: true }
         );
         if (!conflictEnvelope.ok) {
-          if (isSchemaUnavailableError(conflictEnvelope.error)) {
+          if (isSchemaUnavailableBusinessEnvelopeFailure(conflictEnvelope)) {
             return {
               ok: false,
               status: 503,
@@ -3483,7 +3839,7 @@ export async function updateOwnerBusiness(
           }
           return {
             ok: false,
-            status: postgrestFailureStatus(conflictEnvelope.status),
+            status: postgrestFailureStatus(conflictEnvelope),
             code: 'DOMAIN_CHECK_FAILED',
             error: 'Could not check domain availability.',
           };
@@ -3598,7 +3954,7 @@ export async function updateOwnerBusiness(
     );
 
     if (!updateEnvelope.ok) {
-      if (isSchemaUnavailableError(updateEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(updateEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -3606,7 +3962,10 @@ export async function updateOwnerBusiness(
           error: 'Business profiles schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(updateEnvelope.error) === '23505') {
+      if (
+        !isNonSchemaBusinessEnvelopeFailure(updateEnvelope) &&
+        parsePgErrorCode(updateEnvelope.error) === '23505'
+      ) {
         return {
           ok: false,
           status: 409,
@@ -3616,7 +3975,7 @@ export async function updateOwnerBusiness(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(updateEnvelope.status),
+        status: postgrestFailureStatus(updateEnvelope),
         code: 'BUSINESS_UPDATE_FAILED',
         error: 'Could not update business profile.',
       };
@@ -3737,7 +4096,7 @@ export async function listOwnerBusinessListings(
     if (membership.reason === 'query_failed') {
       return {
         ok: false,
-        status: postgrestFailureStatus(membership.status),
+        status: postgrestFailureStatus(membership),
         code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
         error: 'Failed to verify business membership.',
       };
@@ -3767,7 +4126,7 @@ export async function listOwnerBusinessListings(
     );
 
     if (!listingsEnvelope.ok) {
-      if (isSchemaUnavailableError(listingsEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(listingsEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -3777,7 +4136,7 @@ export async function listOwnerBusinessListings(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(listingsEnvelope.status),
+        status: postgrestFailureStatus(listingsEnvelope),
         code: 'LISTINGS_QUERY_FAILED',
         error: 'Failed to load business listings.',
       };
@@ -3868,7 +4227,7 @@ export async function createOwnerBusinessListing(
     if (membership.reason === 'query_failed') {
       return {
         ok: false,
-        status: postgrestFailureStatus(membership.status),
+        status: postgrestFailureStatus(membership),
         code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
         error: 'Failed to verify business membership.',
       };
@@ -3954,7 +4313,7 @@ export async function createOwnerBusinessListing(
         { expectArray: false }
       );
       if (!itemEnvelope.ok) {
-        if (isSchemaUnavailableError(itemEnvelope.error)) {
+        if (isSchemaUnavailableBusinessEnvelopeFailure(itemEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -3964,7 +4323,7 @@ export async function createOwnerBusinessListing(
         }
         return {
           ok: false,
-          status: postgrestFailureStatus(itemEnvelope.status),
+          status: postgrestFailureStatus(itemEnvelope),
           code: 'ITEM_LOOKUP_FAILED',
           error: 'Could not look up catalog item.',
         };
@@ -4014,7 +4373,7 @@ export async function createOwnerBusinessListing(
           { expectArray: false }
         );
         if (!catEnvelope.ok) {
-          if (isSchemaUnavailableError(catEnvelope.error)) {
+          if (isSchemaUnavailableBusinessEnvelopeFailure(catEnvelope)) {
             return {
               ok: false,
               status: 503,
@@ -4024,7 +4383,7 @@ export async function createOwnerBusinessListing(
           }
           return {
             ok: false,
-            status: postgrestFailureStatus(catEnvelope.status),
+            status: postgrestFailureStatus(catEnvelope),
             code: 'CATEGORY_LOOKUP_FAILED',
             error: 'Could not look up catalog category.',
           };
@@ -4046,7 +4405,7 @@ export async function createOwnerBusinessListing(
         { expectArray: false }
       );
       if (!masterEnvelope.ok) {
-        if (isSchemaUnavailableError(masterEnvelope.error)) {
+        if (isSchemaUnavailableBusinessEnvelopeFailure(masterEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -4056,7 +4415,7 @@ export async function createOwnerBusinessListing(
         }
         return {
           ok: false,
-          status: postgrestFailureStatus(masterEnvelope.status),
+          status: postgrestFailureStatus(masterEnvelope),
           code: 'MASTER_PRODUCT_LOOKUP_FAILED',
           error: 'Could not look up master product.',
         };
@@ -4089,7 +4448,7 @@ export async function createOwnerBusinessListing(
         expectArray: false,
       });
       if (!bizEnvelope.ok) {
-        if (isSchemaUnavailableError(bizEnvelope.error)) {
+        if (isSchemaUnavailableBusinessEnvelopeFailure(bizEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -4099,7 +4458,7 @@ export async function createOwnerBusinessListing(
         }
         return {
           ok: false,
-          status: postgrestFailureStatus(bizEnvelope.status),
+          status: postgrestFailureStatus(bizEnvelope),
           code: 'BUSINESS_QUERY_FAILED',
           error: 'Failed to load business verification status.',
         };
@@ -4111,11 +4470,11 @@ export async function createOwnerBusinessListing(
       );
       if (
         !verifiedClaimEnvelope.ok &&
-        !isSchemaUnavailableError(verifiedClaimEnvelope.error)
+        !isSchemaUnavailableBusinessEnvelopeFailure(verifiedClaimEnvelope)
       ) {
         return {
           ok: false,
-          status: postgrestFailureStatus(verifiedClaimEnvelope.status),
+          status: postgrestFailureStatus(verifiedClaimEnvelope),
           code: 'CLAIM_LOOKUP_FAILED',
           error: 'Could not verify business claim.',
         };
@@ -4258,7 +4617,7 @@ export async function createOwnerBusinessListing(
     );
 
     if (!insertEnvelope.ok) {
-      if (isSchemaUnavailableError(insertEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(insertEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -4266,7 +4625,10 @@ export async function createOwnerBusinessListing(
           error: 'Business listings schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(insertEnvelope.error) === '23505') {
+      if (
+        !isNonSchemaBusinessEnvelopeFailure(insertEnvelope) &&
+        parsePgErrorCode(insertEnvelope.error) === '23505'
+      ) {
         const details = parsePgErrorDetails(insertEnvelope.error);
         if (details.includes('exclusive_role')) {
           return {
@@ -4286,7 +4648,7 @@ export async function createOwnerBusinessListing(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(insertEnvelope.status),
+        status: postgrestFailureStatus(insertEnvelope),
         code: 'LISTING_CREATE_FAILED',
         error: 'Could not create business listing.',
       };
@@ -4400,7 +4762,7 @@ export async function updateOwnerBusinessListing(
     );
 
     if (!currentEnvelope.ok) {
-      if (isSchemaUnavailableError(currentEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(currentEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -4410,7 +4772,7 @@ export async function updateOwnerBusinessListing(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(currentEnvelope.status),
+        status: postgrestFailureStatus(currentEnvelope),
         code: 'LISTING_QUERY_FAILED',
         error: 'Could not load listing.',
       };
@@ -4453,7 +4815,7 @@ export async function updateOwnerBusinessListing(
       if (membership.reason === 'query_failed') {
         return {
           ok: false,
-          status: postgrestFailureStatus(membership.status),
+          status: postgrestFailureStatus(membership),
           code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
           error: 'Failed to verify business membership.',
         };
@@ -4676,7 +5038,7 @@ export async function updateOwnerBusinessListing(
     );
 
     if (!updateEnvelope.ok) {
-      if (isSchemaUnavailableError(updateEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(updateEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -4684,7 +5046,10 @@ export async function updateOwnerBusinessListing(
           error: 'Business listings schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(updateEnvelope.error) === '23505') {
+      if (
+        !isNonSchemaBusinessEnvelopeFailure(updateEnvelope) &&
+        parsePgErrorCode(updateEnvelope.error) === '23505'
+      ) {
         return {
           ok: false,
           status: 409,
@@ -4695,7 +5060,7 @@ export async function updateOwnerBusinessListing(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(updateEnvelope.status),
+        status: postgrestFailureStatus(updateEnvelope),
         code: 'LISTING_UPDATE_FAILED',
         error: 'Could not update listing.',
       };
@@ -4813,7 +5178,7 @@ export async function replyToBusinessReview(
     );
 
     if (!reviewEnvelope.ok) {
-      if (isSchemaUnavailableError(reviewEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(reviewEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -4823,7 +5188,7 @@ export async function replyToBusinessReview(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(reviewEnvelope.status),
+        status: postgrestFailureStatus(reviewEnvelope),
         code: 'REVIEW_QUERY_FAILED',
         error: 'Failed to load review.',
       };
@@ -4855,7 +5220,7 @@ export async function replyToBusinessReview(
         { expectArray: false }
       );
       if (!prodEnvelope.ok) {
-        if (isSchemaUnavailableError(prodEnvelope.error)) {
+        if (isSchemaUnavailableBusinessEnvelopeFailure(prodEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -4865,7 +5230,7 @@ export async function replyToBusinessReview(
         }
         return {
           ok: false,
-          status: postgrestFailureStatus(prodEnvelope.status),
+          status: postgrestFailureStatus(prodEnvelope),
           code: 'REVIEW_PRODUCT_QUERY_FAILED',
           error: 'Failed to load product metadata for review.',
         };
@@ -4897,7 +5262,7 @@ export async function replyToBusinessReview(
         if (membership.reason === 'query_failed') {
           return {
             ok: false,
-            status: postgrestFailureStatus(membership.status),
+            status: postgrestFailureStatus(membership),
             code: 'BUSINESS_MEMBERSHIP_QUERY_FAILED',
             error: 'Failed to verify business membership.',
           };
@@ -4928,7 +5293,7 @@ export async function replyToBusinessReview(
         { expectArray: false }
       );
       if (!bizEnvelope.ok) {
-        if (isSchemaUnavailableError(bizEnvelope.error)) {
+        if (isSchemaUnavailableBusinessEnvelopeFailure(bizEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -4938,7 +5303,7 @@ export async function replyToBusinessReview(
         }
         return {
           ok: false,
-          status: postgrestFailureStatus(bizEnvelope.status),
+          status: postgrestFailureStatus(bizEnvelope),
           code: 'BUSINESS_QUERY_FAILED',
           error: 'Failed to verify business status.',
         };
@@ -4990,7 +5355,7 @@ export async function replyToBusinessReview(
         );
 
         if (!listingAuthEnvelope.ok) {
-          if (isSchemaUnavailableError(listingAuthEnvelope.error)) {
+          if (isSchemaUnavailableBusinessEnvelopeFailure(listingAuthEnvelope)) {
             return {
               ok: false,
               status: 503,
@@ -5000,7 +5365,7 @@ export async function replyToBusinessReview(
           }
           return {
             ok: false,
-            status: postgrestFailureStatus(listingAuthEnvelope.status),
+            status: postgrestFailureStatus(listingAuthEnvelope),
             code: 'REVIEW_REPLY_AUTH_QUERY_FAILED',
             error: 'Failed to verify business listing authorization.',
           };
@@ -5037,7 +5402,7 @@ export async function replyToBusinessReview(
           { expectArray: true }
         );
         if (!claimEnvelope.ok) {
-          if (isSchemaUnavailableError(claimEnvelope.error)) {
+          if (isSchemaUnavailableBusinessEnvelopeFailure(claimEnvelope)) {
             return {
               ok: false,
               status: 503,
@@ -5047,7 +5412,7 @@ export async function replyToBusinessReview(
           }
           return {
             ok: false,
-            status: postgrestFailureStatus(claimEnvelope.status),
+            status: postgrestFailureStatus(claimEnvelope),
             code: 'REVIEW_REPLY_AUTH_QUERY_FAILED',
             error: 'Failed to verify business claim authorization.',
           };
@@ -5084,7 +5449,7 @@ export async function replyToBusinessReview(
     );
 
     if (!updateEnvelope.ok) {
-      if (isSchemaUnavailableError(updateEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(updateEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -5094,7 +5459,7 @@ export async function replyToBusinessReview(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(updateEnvelope.status),
+        status: postgrestFailureStatus(updateEnvelope),
         code: 'REVIEW_REPLY_FAILED',
         error: 'Could not save official business reply.',
       };
@@ -5171,7 +5536,7 @@ export async function listAdminBusinesses(
     );
 
     if (!businessesEnvelope.ok) {
-      if (isSchemaUnavailableError(businessesEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(businessesEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -5181,7 +5546,7 @@ export async function listAdminBusinesses(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(businessesEnvelope.status),
+        status: postgrestFailureStatus(businessesEnvelope),
         code: 'ADMIN_BUSINESSES_QUERY_FAILED',
         error: 'Failed to list businesses.',
       };
@@ -5274,7 +5639,7 @@ export async function listAdminBusinessListings(
     );
 
     if (!listingsEnvelope.ok) {
-      if (isSchemaUnavailableError(listingsEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(listingsEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -5284,7 +5649,7 @@ export async function listAdminBusinessListings(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(listingsEnvelope.status),
+        status: postgrestFailureStatus(listingsEnvelope),
         code: 'ADMIN_LISTINGS_QUERY_FAILED',
         error: 'Failed to list business listings.',
       };
@@ -5317,7 +5682,7 @@ export async function listAdminBusinessListings(
           { expectArray: true }
         );
         if (!bizEnvelope.ok) {
-          if (isSchemaUnavailableError(bizEnvelope.error)) {
+          if (isSchemaUnavailableBusinessEnvelopeFailure(bizEnvelope)) {
             return {
               ok: false,
               status: 503,
@@ -5327,7 +5692,7 @@ export async function listAdminBusinessListings(
           }
           return {
             ok: false,
-            status: postgrestFailureStatus(bizEnvelope.status),
+            status: postgrestFailureStatus(bizEnvelope),
             code: 'ADMIN_LISTINGS_QUERY_FAILED',
             error: 'Failed to load business metadata for listings.',
           };
@@ -5436,7 +5801,7 @@ export async function moderateAdminBusiness(
     );
 
     if (!fetchEnvelope.ok) {
-      if (isSchemaUnavailableError(fetchEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(fetchEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -5446,7 +5811,7 @@ export async function moderateAdminBusiness(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(fetchEnvelope.status),
+        status: postgrestFailureStatus(fetchEnvelope),
         code: 'ADMIN_BUSINESS_MODERATE_FAILED',
         error: 'Could not load business.',
       };
@@ -5486,7 +5851,7 @@ export async function moderateAdminBusiness(
     );
 
     if (!updateEnvelope.ok) {
-      if (isSchemaUnavailableError(updateEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(updateEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -5494,7 +5859,10 @@ export async function moderateAdminBusiness(
           error: 'Business profiles schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(updateEnvelope.error) === '23505') {
+      if (
+        !isNonSchemaBusinessEnvelopeFailure(updateEnvelope) &&
+        parsePgErrorCode(updateEnvelope.error) === '23505'
+      ) {
         return {
           ok: false,
           status: 409,
@@ -5504,7 +5872,7 @@ export async function moderateAdminBusiness(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(updateEnvelope.status),
+        status: postgrestFailureStatus(updateEnvelope),
         code: 'ADMIN_BUSINESS_MODERATE_FAILED',
         error: 'Could not update business verification status.',
       };
@@ -5617,7 +5985,7 @@ export async function moderateAdminBusinessListing(
     );
 
     if (!fetchEnvelope.ok) {
-      if (isSchemaUnavailableError(fetchEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(fetchEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -5627,7 +5995,7 @@ export async function moderateAdminBusinessListing(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(fetchEnvelope.status),
+        status: postgrestFailureStatus(fetchEnvelope),
         code: 'ADMIN_LISTING_MODERATE_FAILED',
         error: 'Could not load listing.',
       };
@@ -5683,7 +6051,7 @@ export async function moderateAdminBusinessListing(
     );
 
     if (!updateEnvelope.ok) {
-      if (isSchemaUnavailableError(updateEnvelope.error)) {
+      if (isSchemaUnavailableBusinessEnvelopeFailure(updateEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -5691,7 +6059,10 @@ export async function moderateAdminBusinessListing(
           error: 'Business listings schema is not available yet.',
         };
       }
-      if (parsePgErrorCode(updateEnvelope.error) === '23505') {
+      if (
+        !isNonSchemaBusinessEnvelopeFailure(updateEnvelope) &&
+        parsePgErrorCode(updateEnvelope.error) === '23505'
+      ) {
         return {
           ok: false,
           status: 409,
@@ -5702,7 +6073,7 @@ export async function moderateAdminBusinessListing(
       }
       return {
         ok: false,
-        status: postgrestFailureStatus(updateEnvelope.status),
+        status: postgrestFailureStatus(updateEnvelope),
         code: 'ADMIN_LISTING_MODERATE_FAILED',
         error: 'Could not moderate business listing.',
       };
