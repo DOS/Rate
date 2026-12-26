@@ -59,10 +59,14 @@ const MAX_SNAPSHOT_ROWS = 5000;
 const MAX_SNAPSHOT_CHARS = 8_000_000;
 const MAX_ID_LENGTH = 100;
 const PAGE_SIZE = 500;
+/** Hard upper bound on offset pages per table (allows bounded overlap while preventing runaway paging). */
+export const MAX_REWRITE_PAGES = Math.ceil(MAX_ROWS / PAGE_SIZE) * 2 + 1;
 const IN_CHUNK = 50;
 const PROBE_CONCURRENCY = 6;
 const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
+const objectHasOwn = Object.hasOwn;
 const FILE_PATH_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._%-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._%-]*)*$/;
 
 export type Table = 'master_products' | 'items' | 'products';
@@ -121,23 +125,95 @@ const DEAD_SHAPE_RE =
 /* Guards                                                                      */
 /* -------------------------------------------------------------------------- */
 
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+const toWellFormedUtf16 = (value: string): string =>
+  typeof (value as string & { toWellFormed?: () => string }).toWellFormed === 'function'
+    ? (value as string & { toWellFormed(): string }).toWellFormed()
+    : value;
+
+function sliceUtf16WellFormed(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  let end = maxUnits;
+  if (end > 0) {
+    const prev = value.charCodeAt(end - 1);
+    const next = value.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return toWellFormedUtf16(value.slice(0, end));
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return objectHasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) return false;
   try {
     const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
+    if (proto !== Object.prototype && proto !== null) return false;
+    if (objectHasOwn(value, '__proto__')) return false;
+    const keys = Object.getOwnPropertyNames(value);
+    return !keys.includes('__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isPlainArray(value: unknown): value is unknown[] {
+  if (!safeIsArray(value)) return false;
+  try {
+    if (Object.getPrototypeOf(value) !== Array.prototype) return false;
+    return !objectHasOwn(value, '__proto__');
   } catch {
     return false;
   }
 }
 
 function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return undefined;
-  if (key === '__proto__' || key === 'constructor' || key === 'prototype') return undefined;
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    return objectHasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
   } catch {
     return OWN_PROP_THREW;
   }
@@ -158,8 +234,30 @@ function readEnvString(env: unknown, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
+function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(row);
+  } catch {
+    return null;
+  }
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (key === '__proto__') return null;
+    let value: unknown;
+    try {
+      value = row[key];
+    } catch {
+      return null;
+    }
+    copy[key] = value;
+  }
+  return copy;
+}
+
 function denseArrayElements(value: unknown, maxItems = MAX_ARRAY_ITEMS): unknown[] {
-  if (!Array.isArray(value)) return [];
+  if (!safeIsArray(value)) return [];
   let rawLength = 0;
   try {
     rawLength = value.length;
@@ -170,7 +268,7 @@ function denseArrayElements(value: unknown, maxItems = MAX_ARRAY_ITEMS): unknown
   const out: unknown[] = [];
   for (let i = 0; i < limit; i += 1) {
     try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) out.push(value[i]);
+      if (objectHasOwn(value, i)) out.push(value[i]);
     } catch {
       // Skip elements whose index getter throws.
     }
@@ -179,11 +277,13 @@ function denseArrayElements(value: unknown, maxItems = MAX_ARRAY_ITEMS): unknown
 }
 
 function resolveMethod(obj: unknown, name: string): ((...a: unknown[]) => unknown) | null {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return null;
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(name)) {
+    return null;
+  }
   try {
     let cur: object | null = obj;
     while (cur && cur !== Object.prototype) {
-      if (Object.prototype.hasOwnProperty.call(cur, name)) {
+      if (objectHasOwn(cur, name)) {
         const desc = Object.getOwnPropertyDescriptor(cur, name);
         if (desc && 'value' in desc && typeof desc.value === 'function') {
           return (desc.value as (...a: unknown[]) => unknown).bind(obj);
@@ -204,31 +304,249 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
-async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) return await value;
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
+  if (safeInstanceOfPromise(value)) {
+    return { raw: await value };
+  }
+  if (typeof value === 'object' && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return { raw: MALFORMED_ENVELOPE };
+    }
+  }
   const thenFn = resolveMethod(value, 'then');
-  if (!thenFn) return value;
-  return await new Promise<unknown>((resolve, reject) => {
+  if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        if (objectHasOwn(value, 'then')) {
+          const desc = Object.getOwnPropertyDescriptor(value, 'then');
+          if (desc && ('get' in desc || 'set' in desc)) {
+            return { raw: MALFORMED_ENVELOPE };
+          }
+        }
+      } catch {
+        return { raw: MALFORMED_ENVELOPE };
+      }
+    }
+    return { raw: value };
+  }
+  const resolved = await new Promise<unknown>((resolve, reject) => {
     thenFn(resolve, reject);
   });
+  return { raw: resolved };
 }
 
-function readSupabaseResponse(raw: unknown): { data: unknown; errorMessage: string | null } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return { data: null, errorMessage: null };
+function sanitizeErrorText(value: unknown, maxUnits = 500): string {
+  if (typeof value !== 'string') return '';
+  return sliceUtf16WellFormed(value.replace(/\p{Cc}+/gu, ' ').trim(), maxUnits).trimEnd();
+}
+
+function readSupabaseErrorMessage(rawError: unknown): string | null {
+  if (rawError === undefined || rawError === null) return null;
+  if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
+  if (typeof rawError === 'string') {
+    return sanitizeErrorText(rawError) || 'unknown error';
   }
-  const rawError = readOwnPropStrict(raw, 'error');
-  let errorMessage: string | null = null;
-  if (rawError !== undefined && rawError !== null && rawError !== false) {
-    const msg = rawError === OWN_PROP_THREW ? undefined : ownProp(rawError, 'message');
-    errorMessage =
-      (typeof msg === 'string' ? msg : 'unknown error')
-        .replace(/\p{Cc}+/gu, ' ')
-        .trim()
-        .slice(0, 500) || 'unknown error';
+  if (typeof rawError !== 'object' || safeIsArray(rawError)) {
+    return 'unknown error';
   }
-  const data = ownProp(raw, 'data');
-  return { data: data === undefined ? null : data, errorMessage };
+  const message = sanitizeErrorText(ownProp(rawError, 'message'));
+  const rawCode = ownProp(rawError, 'code');
+  const code =
+    typeof rawCode === 'string'
+      ? sanitizeErrorText(rawCode, 100)
+      : typeof rawCode === 'number' && Number.isFinite(rawCode)
+        ? String(Object.is(rawCode, -0) ? 0 : rawCode)
+        : '';
+  const details = sanitizeErrorText(ownProp(rawError, 'details'));
+  const hint = sanitizeErrorText(ownProp(rawError, 'hint'));
+
+  const parts = [
+    message,
+    code ? `code ${code}` : '',
+    details ? `details: ${details}` : '',
+    hint ? `hint: ${hint}` : '',
+  ].filter(Boolean);
+  if (parts.length > 0) {
+    return sliceUtf16WellFormed(parts.join('; '), 500).trimEnd() || 'unknown error';
+  }
+  return 'unknown error';
+}
+
+type PostgrestStatusValidation =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePostgrestStatus(envelope: Record<string, unknown>): PostgrestStatusValidation {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) {
+    return { ok: true, status: undefined };
+  }
+  const rawStatus = readOwnPropStrict(envelope, 'status');
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
+    const described = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (rawStatus < 200 || rawStatus >= 300 || rawStatus === 204 || rawStatus === 205) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${rawStatus}` };
+  }
+  return { ok: true, status: rawStatus };
+}
+
+type SupabaseParsedResponse =
+  | { readonly rows: Record<string, unknown>[]; readonly errorMessage: null }
+  | { readonly rows: null; readonly errorMessage: string };
+
+function readSupabaseResponse(
+  raw: unknown,
+  options: { readonly maxRows: number }
+): SupabaseParsedResponse {
+  if (!isPlainRecord(raw)) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
+  }
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an unreadable response envelope',
+    };
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    return { rows: null, errorMessage };
+  }
+
+  const statusResult = validatePostgrestStatus(raw);
+  if (!statusResult.ok) {
+    return { rows: null, errorMessage: statusResult.problem };
+  }
+
+  if (!hasData && !hasError) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+
+  if (rawError === undefined && rawData === undefined) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  if (!hasData || rawData === undefined) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned a response without data',
+    };
+  }
+
+  if (!isPlainArray(rawData)) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned non-array data',
+    };
+  }
+
+  let rawLength: unknown;
+  try {
+    rawLength = rawData.length;
+  } catch {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned unreadable array data',
+    };
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST returned unreadable array data',
+    };
+  }
+  if (rawLength > options.maxRows) {
+    return {
+      rows: null,
+      errorMessage: `PostgREST returned array data exceeding maximum length (${options.maxRows})`,
+    };
+  }
+
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    const indexKey = String(i);
+    const hasIndex = hasOwnStrict(rawData, indexKey);
+    if (hasIndex === OWN_PROP_THREW) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    if (!hasIndex) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned a sparse array at index ${i}`,
+      };
+    }
+    let item: unknown;
+    try {
+      item = rawData[i];
+    } catch {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    if (!isPlainRecord(item)) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned a malformed row at index ${i}`,
+      };
+    }
+    const safeRow = snapshotPlainRow(item);
+    if (safeRow === null) {
+      return {
+        rows: null,
+        errorMessage: `PostgREST returned an unreadable row at index ${i}`,
+      };
+    }
+    rows.push(safeRow);
+  }
+
+  return { rows, errorMessage: null };
 }
 
 /**
@@ -423,25 +741,92 @@ interface SourceRow {
   readonly whole: boolean;
 }
 
-function toSourceRow(table: Table, raw: unknown): SourceRow | null {
+function toSourceRow(table: Table, raw: Record<string, unknown>, rowIndex: number): SourceRow {
   const id = readOwnString(raw, 'id');
-  if (id === null || id === '' || id.length > MAX_ID_LENGTH) return null;
+  if (id === null || id === '' || id.length > MAX_ID_LENGTH) {
+    throw new Error(
+      `Failed to read ${table}: PostgREST returned a malformed row at index ${rowIndex} (missing or invalid id)`
+    );
+  }
   const rawImages = ownProp(raw, 'images');
   // A row whose array holds a non-string or a hole is not rewritten: the guard could not carry it.
-  const elements = denseArrayElements(rawImages);
-  const images = elements.filter((x): x is string => typeof x === 'string');
-  const whole =
-    rawImages === null ||
-    rawImages === undefined ||
-    (Array.isArray(rawImages) &&
-      rawImages.length <= MAX_ARRAY_ITEMS &&
-      elements.length === rawImages.length &&
-      images.length === elements.length);
+  // Throwing getters, revoked proxies, or unreadable array lengths fail closed.
+  let images: string[] = [];
+  let whole = false;
+  if (rawImages === null || rawImages === undefined) {
+    whole = true;
+  } else {
+    if (typeof rawImages === 'object') {
+      try {
+        Object.getPrototypeOf(rawImages);
+      } catch {
+        throw new Error(
+          `Failed to read ${table}: PostgREST returned an unreadable images list for row ${id}`
+        );
+      }
+    }
+    if (safeIsArray(rawImages)) {
+      let rawLength: unknown;
+      try {
+        rawLength = rawImages.length;
+      } catch {
+        throw new Error(
+          `Failed to read ${table}: PostgREST returned an unreadable images list for row ${id}`
+        );
+      }
+      if (
+        typeof rawLength !== 'number' ||
+        !Number.isSafeInteger(rawLength) ||
+        rawLength < 0 ||
+        Object.is(rawLength, -0)
+      ) {
+        throw new Error(
+          `Failed to read ${table}: PostgREST returned an unreadable images list for row ${id}`
+        );
+      }
+      const isPlainImgList = isPlainArray(rawImages);
+      const limit = Math.min(rawLength, MAX_ARRAY_ITEMS);
+      const collected: string[] = [];
+      let allDenseStrings = isPlainImgList && rawLength <= MAX_ARRAY_ITEMS;
+      for (let i = 0; i < limit; i += 1) {
+        const hasIndex = hasOwnStrict(rawImages, String(i));
+        if (hasIndex === OWN_PROP_THREW) {
+          throw new Error(
+            `Failed to read ${table}: PostgREST returned an unreadable images element at index ${i} for row ${id}`
+          );
+        }
+        if (!hasIndex) {
+          allDenseStrings = false;
+          continue;
+        }
+        let elem: unknown;
+        try {
+          elem = rawImages[i];
+        } catch {
+          throw new Error(
+            `Failed to read ${table}: PostgREST returned an unreadable images element at index ${i} for row ${id}`
+          );
+        }
+        if (typeof elem === 'string') {
+          collected.push(elem);
+        } else {
+          allDenseStrings = false;
+        }
+      }
+      whole = allDenseStrings;
+      images = whole ? collected : [];
+    }
+  }
   const thumb = hasThumbnail(table) ? ownProp(raw, 'thumbnail') : null;
+  if (thumb !== null && thumb !== undefined && typeof thumb !== 'string') {
+    throw new Error(
+      `Failed to read ${table}: PostgREST returned a malformed thumbnail for row ${id}`
+    );
+  }
   return {
     table,
     id,
-    images: whole ? images : [],
+    images,
     whole,
     thumbnail: typeof thumb === 'string' && thumb.length > 0 ? thumb : null,
   };
@@ -451,23 +836,42 @@ async function readAllRows(supabase: unknown, table: Table): Promise<SourceRow[]
   const columns = columnsOf(table);
   const out: SourceRow[] = [];
   const seen = new Set<string>();
-  for (let from = 0; ; from += PAGE_SIZE) {
+  for (let pageIndex = 0, from = 0; ; pageIndex += 1, from += PAGE_SIZE) {
+    if (pageIndex >= MAX_REWRITE_PAGES) {
+      throw new Error(
+        `Failed to read ${table}: exceeded maximum pagination limit (${MAX_REWRITE_PAGES} pages)`
+      );
+    }
     let q: unknown = callClientMethod(callClientMethod(supabase, 'from', table), 'select', columns);
     q = callClientMethod(q, 'order', 'id');
     q = callClientMethod(q, 'range', from, from + PAGE_SIZE - 1);
-    const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
+    const { raw } = await awaitQueryResult(q);
+    const { rows, errorMessage } = readSupabaseResponse(raw, { maxRows: PAGE_SIZE });
     if (errorMessage !== null) throw new Error(`Failed to read ${table}: ${errorMessage}`);
-    const rows = denseArrayElements(data, PAGE_SIZE);
-    for (const raw of rows) {
-      const row = toSourceRow(table, raw);
+    const seenInPage = new Set<string>();
+    let newlySeen = 0;
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = toSourceRow(table, rows[i]!, i);
+      if (seenInPage.has(row.id)) {
+        throw new Error(
+          `Failed to read ${table}: PostgREST returned duplicate row id ${row.id} on page ${pageIndex}`
+        );
+      }
+      seenInPage.add(row.id);
       // Offset paging can return a row twice when a row is inserted meanwhile: keep the first.
-      if (row && !seen.has(row.id)) {
+      if (!seen.has(row.id)) {
         seen.add(row.id);
         out.push(row);
+        newlySeen += 1;
       }
     }
     if (out.length > MAX_ROWS) throw new Error(`${table} has more than ${MAX_ROWS} rows`);
     if (rows.length < PAGE_SIZE) return out;
+    if (newlySeen === 0) {
+      throw new Error(
+        `Failed to read ${table}: PostgREST pagination stalled (full page ${pageIndex} yielded 0 new rows)`
+      );
+    }
   }
 }
 
@@ -746,11 +1150,17 @@ export async function planRevert(
         columns
       );
       q = callClientMethod(q, 'in', 'id', ids.slice(i, i + IN_CHUNK));
-      const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
+      const { raw } = await awaitQueryResult(q);
+      const { rows: pageRows, errorMessage } = readSupabaseResponse(raw, { maxRows: IN_CHUNK });
       if (errorMessage !== null) throw new Error(`Failed to read ${table}: ${errorMessage}`);
-      for (const raw of denseArrayElements(data, IN_CHUNK)) {
-        const row = toSourceRow(table, raw);
-        if (row) current.set(`${table}:${row.id}`, row);
+      const seenInChunk = new Set<string>();
+      for (let rowIndex = 0; rowIndex < pageRows.length; rowIndex += 1) {
+        const row = toSourceRow(table, pageRows[rowIndex]!, rowIndex);
+        if (seenInChunk.has(row.id)) {
+          throw new Error(`Failed to read ${table}: PostgREST returned duplicate row id ${row.id}`);
+        }
+        seenInChunk.add(row.id);
+        current.set(`${table}:${row.id}`, row);
       }
     }
   }
@@ -809,9 +1219,21 @@ async function updateRow(supabase: unknown, c: RowChange): Promise<number> {
   if (c.images) q = callClientMethod(q, 'eq', 'images', pgTextArrayLiteral(c.images.from));
   if (c.thumbnail) q = callClientMethod(q, 'eq', 'thumbnail', c.thumbnail.from);
   q = callClientMethod(q, 'select', 'id');
-  const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
+  const { raw } = await awaitQueryResult(q);
+  const { rows, errorMessage } = readSupabaseResponse(raw, { maxRows: PAGE_SIZE });
   if (errorMessage !== null) throw new Error(errorMessage);
-  return denseArrayElements(data, 2).length;
+  for (let i = 0; i < rows.length; i += 1) {
+    const returnedId = readOwnString(rows[i], 'id');
+    if (returnedId === null || returnedId === '' || returnedId.length > MAX_ID_LENGTH) {
+      throw new Error(
+        `PostgREST returned a malformed updated row at index ${i} (missing or invalid id)`
+      );
+    }
+    if (returnedId !== c.id) {
+      throw new Error(`PostgREST updated unexpected row id ${returnedId} (expected ${c.id})`);
+    }
+  }
+  return rows.length;
 }
 
 const SHOWN_LEFT = 40;
@@ -946,9 +1368,7 @@ async function createRateSupabaseClientFromEnv(
 }
 
 const entryArg =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Object.prototype.hasOwnProperty.call(process.argv, 1)
+  typeof process !== 'undefined' && safeIsArray(process.argv) && objectHasOwn(process.argv, 1)
     ? process.argv[1]
     : undefined;
 const isDirectExecution =
@@ -960,8 +1380,7 @@ if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
   void (async () => {
-    const rawArgv =
-      typeof process !== 'undefined' && Array.isArray(process.argv) ? process.argv : [];
+    const rawArgv = typeof process !== 'undefined' && safeIsArray(process.argv) ? process.argv : [];
     const args = parseRewriteArgs(rawArgv.slice(2));
     await rewriteCellphonesImagePathWith(await createRateSupabaseClientFromEnv(process.env), args);
   })().catch((err: unknown) => {
