@@ -38,7 +38,12 @@ import {
   productCacheTag,
   withRateDataCache,
 } from './cache-tags';
-import { isPlainRecord, normalizeZero, safeIsArray } from '@/lib/client-guards';
+import {
+  appendItem,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+} from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 
 export interface MasterProductPointsData {
@@ -303,6 +308,87 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   return { ok: false, status: null };
 }
 
+function isNonActionablePostgrestStatus(status: number | null): boolean {
+  return (
+    status !== null &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
+function readStrictPlainRecordArray(
+  value: unknown,
+  maxItems = MAX_ARRAY_ELEMENTS
+):
+  | { readonly ok: true; readonly items: Record<string, unknown>[] }
+  | { readonly ok: false } {
+  if (!safeIsArray(value) || maxItems <= 0) {
+    return { ok: false };
+  }
+  let length: number;
+  try {
+    length = value.length;
+  } catch {
+    return { ok: false };
+  }
+  if (
+    typeof length !== 'number' ||
+    !Number.isSafeInteger(length) ||
+    length < 0 ||
+    length > maxItems
+  ) {
+    return { ok: false };
+  }
+  if (length === 0) {
+    return { ok: true, items: [] };
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return { ok: false };
+  }
+  // Verify every index 0..length-1 is an own enumerable index without probing
+  // holes on sparse Proxy arrays.
+  let seenIndices = 0;
+  for (let k = 0; k < keys.length; k += 1) {
+    const key = keys[k];
+    if (key !== undefined && isArrayIndexKey(key) && Number(key) < length) {
+      seenIndices += 1;
+    }
+  }
+  if (seenIndices !== length) {
+    return { ok: false };
+  }
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < length; i += 1) {
+    let hasOwnIndex: boolean;
+    try {
+      hasOwnIndex = Object.prototype.hasOwnProperty.call(value, i);
+    } catch {
+      return { ok: false };
+    }
+    if (!hasOwnIndex) {
+      return { ok: false };
+    }
+    let item: unknown;
+    try {
+      item = value[i];
+    } catch {
+      return { ok: false };
+    }
+    if (!isPlainRecord(item)) {
+      return { ok: false };
+    }
+    appendItem(out, item);
+  }
+  return { ok: true, items: out };
+}
+
 function readDbResponse(raw: unknown): {
   data: unknown;
   hasData: boolean;
@@ -375,7 +461,7 @@ function readDbResponse(raw: unknown): {
     };
   }
   const status = parsedStatus.status;
-  if (status !== null && status >= 500) {
+  if (isNonActionablePostgrestStatus(status)) {
     return {
       data: null,
       hasData: dataProp.present,
@@ -399,7 +485,7 @@ function readDbResponse(raw: unknown): {
         const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
         if (
           !parsedErrStatus.ok ||
-          (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
+          isNonActionablePostgrestStatus(parsedErrStatus.status)
         ) {
           errIsServerStatus = true;
         }
@@ -415,18 +501,10 @@ function readDbResponse(raw: unknown): {
       count: null,
     };
   }
-  if (status === 204) {
-    return {
-      data: null,
-      hasData: dataProp.present,
-      error: { status: 204, message: 'HTTP 204' },
-      status: 204,
-      hasError: true,
-      isServerStatusFailure: true,
-      count: null,
-    };
-  }
-  if (status !== null && status >= 400) {
+  if (
+    status !== null &&
+    (status < 200 || status === 204 || status === 205 || status >= 300)
+  ) {
     return {
       data: null,
       hasData: dataProp.present,
@@ -487,9 +565,9 @@ function normalizePagedDbResponse<T>(
         : errStatusNum !== null && errStatusNum >= 500
           ? errStatusNum
           : undefined;
-    // Never forward PGRST103 on HTTP 5xx or envelope/server failures, which
-    // would otherwise short-circuit fetchAllRows pagination on from > 0 as a
-    // clean end-of-range.
+    // Never forward PGRST103 on HTTP 5xx or non-actionable/envelope failures,
+    // which would otherwise short-circuit fetchAllRows pagination on from > 0
+    // as a clean end-of-range.
     const safeCode =
       effective5xx !== undefined
         ? `HTTP_${Math.trunc(effective5xx)}`
@@ -507,7 +585,15 @@ function normalizePagedDbResponse<T>(
       count: null,
     };
   }
-  if (!hasData || !safeIsArray(data)) {
+  if (!hasData) {
+    return {
+      data: null,
+      error: { message: 'Malformed database response data' },
+      count: null,
+    };
+  }
+  const validated = readStrictPlainRecordArray(data);
+  if (!validated.ok) {
     return {
       data: null,
       error: { message: 'Malformed database response data' },
@@ -515,7 +601,7 @@ function normalizePagedDbResponse<T>(
     };
   }
   return {
-    data: denseArrayElements(data) as T[],
+    data: validated.items as T[],
     error: null,
     count,
   };
@@ -1219,6 +1305,11 @@ export async function getMasterProductPoints(
     } else if (isPlainRecord(masterItemRes.data)) {
       parentItemId = sanitizeRelationUuid(
         ownProp(masterItemRes.data, 'item_id')
+      );
+    } else if (masterItemRes.data !== null) {
+      throw new RateDataUnavailableError(
+        `product_points master item lookup for ${cleanId}`,
+        { message: 'Malformed database response data' }
       );
     }
   }
