@@ -894,29 +894,157 @@
       }
     }
   },
+  "langToggleVi": {
+    "message": "VI"
+  },
+  "langToggleEn": {
+    "message": "EN"
+  },
+  "langToggleAria": {
+    "message": "Chọn ngôn ngữ giao diện"
+  },
+  "onboardingStep1Badge": {
+    "message": "Chào mừng đến với Rate"
+  },
+  "onboardingStep2Badge": {
+    "message": "Độ tin cậy AI"
+  },
+  "onboardingStep3Badge": {
+    "message": "Bắt đầu nhanh"
+  },
+  "onboardingStep4Badge": {
+    "message": "Cộng đồng"
+  },
+  "onboardingStepsAria": {
+    "message": "Các bước giới thiệu"
+  },
   "onboardingTitle": {
-    "message": "Rate đã sẵn sàng"
+    "message": "Chào mừng đến với Rate"
+  },
+  "onboardingStepLabel": {
+    "message": "Bước $STEP$/4",
+    "placeholders": {
+      "step": {
+        "content": "$1"
+      }
+    }
+  },
+  "onboardingNext": {
+    "message": "Tiếp theo"
+  },
+  "onboardingBack": {
+    "message": "Quay lại"
+  },
+  "onboardingSkip": {
+    "message": "Bỏ qua"
+  },
+  "onboardingStep1Title": {
+    "message": "So sánh giá thật trên 22 sàn & chuỗi lớn"
+  },
+  "onboardingStep1Lead": {
+    "message": "Mở bất kỳ sản phẩm nào, Rate tự động kiểm tra lịch sử giá 90 ngày và gợi ý nơi bán chính hãng rẻ hơn."
+  },
+  "onboardingStep1Card1Title": {
+    "message": "Lịch sử giá 90 ngày"
+  },
+  "onboardingStep1Card1Body": {
+    "message": "Xem ngay giá hôm nay đang ở đáy, giá chuẩn thị trường hay cao hơn bình thường."
+  },
+  "onboardingStep1Card2Title": {
+    "message": "22 sàn & chuỗi bán lẻ VN"
+  },
+  "onboardingStep1Card2Body": {
+    "message": "Tự động đối chiếu Shopee, TikTok Shop, Lazada, Tiki, CellphoneS, TGDĐ và nhiều chuỗi khác."
+  },
+  "onboardingStep1Card3Title": {
+    "message": "Gợi ý nơi bán tốt hơn"
+  },
+  "onboardingStep1Card3Body": {
+    "message": "Bỏ qua tin hết hàng và giá mồi, ưu tiên các gian hàng uy tín còn hàng thật."
+  },
+  "onboardingStep2Title": {
+    "message": "Chống giảm giá ảo & lọc đánh giá ảo AI"
+  },
+  "onboardingStep2Lead": {
+    "message": "Mua sắm tự tin hơn nhờ AI bóc tách chiêu nâng giá gốc rồi giảm giả và bình luận seeding."
+  },
+  "onboardingStep2Card1Title": {
+    "message": "Radar giảm giá ảo"
+  },
+  "onboardingStep2Card1Body": {
+    "message": "Cảnh báo tức thì khi shop đẩy giá gạch ngang cao bất thường trước giờ sale."
+  },
+  "onboardingStep2Card2Title": {
+    "message": "Lọc đánh giá ảo AI"
+  },
+  "onboardingStep2Card2Body": {
+    "message": "Hiển thị điểm 5 sao thực chất sau khi loại bình luận cày xu và tóm tắt ưu nhược điểm."
+  },
+  "onboardingStep2Card3Title": {
+    "message": "Hồ sơ rủi ro gian hàng"
+  },
+  "onboardingStep2Card3Body": {
+    "message": "Kết hợp kiểm tra DOSafe và chất lượng đánh giá để bạn biết shop nào đáng tin."
+  },
+  "onboardingStep3Title": {
+    "message": "Bắt đầu dùng nhanh trong 5 giây"
+  },
+  "onboardingStep3Lead": {
+    "message": "Chỉ cần 3 thao tác nhỏ để Rate luôn sẵn sàng hỗ trợ mỗi khi bạn xem sản phẩm."
+  },
+  "onboardingStep3Tip1Title": {
+    "message": "1. Ghim biểu tượng Rate"
+  },
+  "onboardingStep3Tip1Body": {
+    "message": "Bấm icon mảnh ghép ở góc phải trên Chrome, rồi bấm nút ghim cạnh Rate."
+  },
+  "onboardingStep3Tip2Title": {
+    "message": "2. Mở trang sản phẩm như bình thường"
+  },
+  "onboardingStep3Tip2Body": {
+    "message": "Rate tự hiện nhãn đánh giá nhanh ở góc màn hình khi bạn lướt sàn."
+  },
+  "onboardingStep3Tip3Title": {
+    "message": "3. Mở bảng phân tích bên cạnh"
+  },
+  "onboardingStep3Tip3Body": {
+    "message": "Bấm vào biểu tượng Rate để xem lịch sử giá, nơi bán rẻ hơn và gửi link đánh giá cộng đồng."
   },
   "onboardingLookup": {
     "message": "Trên trang sản phẩm của 22 sàn được hỗ trợ, tiện ích gửi cho Rate sàn, URL đã bỏ tham số, tên, mã sản phẩm và mã gian hàng, phiên bản, giá bán và giá gốc để tra lịch sử giá. Không cần tài khoản."
   },
   "onboardingQuestion": {
-    "message": "Bạn có muốn đóng góp các tin bán bạn xem không?"
+    "message": "Chung tay giữ giá minh bạch cùng cộng đồng?"
+  },
+  "onboardingOptInSummary": {
+    "message": "Khi bạn đồng ý, mỗi lần xem sản phẩm Rate sẽ ẩn danh cập nhật thêm dữ liệu giá và tồn kho vào hệ thống kiểm duyệt để cảnh báo giảm giá ảo nhanh hơn cho tất cả người mua."
+  },
+  "onboardingBenefit1": {
+    "message": "Cập nhật giá thật và cảnh báo giảm giá ảo sớm hơn cho cộng đồng."
+  },
+  "onboardingBenefit2": {
+    "message": "Không thu thập tài khoản, tên, email hay cookie; chỉ dùng một mã ngẫu nhiên cho lượt cài này và mã băm dải mạng trong 28 ngày."
+  },
+  "onboardingBenefit3": {
+    "message": "Tắt bất cứ lúc nào trong Side Panel để xóa toàn bộ dữ liệu đã gửi."
+  },
+  "onboardingTechDetailsToggle": {
+    "message": "Xem chi tiết kỹ thuật & dữ liệu gửi đi"
   },
   "onboardingNothingYet": {
     "message": "Mặc định tắt. Bạn đổi được bất cứ lúc nào: bấm biểu tượng Rate để mở bảng bên cạnh, mục \"Đóng góp phát hiện sản phẩm mới\"."
   },
   "onboardingNo": {
-    "message": "Không, cảm ơn"
+    "message": "Để sau, dùng cơ bản"
   },
   "onboardingYes": {
-    "message": "Có, tôi muốn đóng góp"
+    "message": "Bật đóng góp & Bắt đầu dùng Rate"
   },
   "onboardingSavedNo": {
-    "message": "Đã lưu: không đóng góp. Bạn có thể đóng trang này."
+    "message": "Đã lưu chế độ cơ bản. Bạn có thể đóng trang này và bật lại bất cứ lúc nào trong Side Panel."
   },
   "onboardingSavedYes": {
-    "message": "Đã lưu: bật đóng góp. Bạn tắt được trong bảng bên cạnh."
+    "message": "Đã bật đóng góp ẩn danh! Bạn có thể đóng trang này và bắt đầu mua sắm."
   },
   "onboardingSaveFailed": {
     "message": "Chưa lưu được. Hãy thử lại hoặc chọn trong bảng bên cạnh."
@@ -925,7 +1053,7 @@
     "message": "Chính sách bảo mật"
   },
   "onboardingOptInBody": {
-    "message": "Nếu bạn chọn \"Có\", mỗi tin bán bạn mở còn được gửi vào hàng đợi kiểm duyệt của Rate với: sàn, mã sản phẩm, mã gian hàng, URL đã cắt tham số theo dõi, mã SKU của phân loại, phiên bản đang chọn, giá bán, giá gốc, tình trạng và số lượng còn hàng, thời điểm bạn thấy giá, phiên bản tiện ích, kèm một mã người đóng góp ngẫu nhiên của lượt cài này. Máy chủ tính và giữ mã băm dải mạng của bạn (không phải IP) trong 28 ngày, giữ tin đã gửi 180 ngày, và có thể kiểm tra lại tin bán đó trên sàn. Tắt đóng góp là xóa mã đó và mọi tin đã gửi. Không kèm tài khoản, tên, email hay cookie."
+    "message": "Nếu bạn chọn \"Bật đóng góp & Bắt đầu dùng Rate\", mỗi tin bán bạn mở còn được gửi vào hàng đợi kiểm duyệt của Rate với: sàn, mã sản phẩm, mã gian hàng, URL đã cắt tham số theo dõi, mã SKU của phân loại, phiên bản đang chọn, giá bán, giá gốc, tình trạng và số lượng còn hàng, thời điểm bạn thấy giá, phiên bản tiện ích, kèm một mã người đóng góp ngẫu nhiên của lượt cài này. Máy chủ tính và giữ mã băm dải mạng của bạn (không phải IP) trong 28 ngày, giữ tin đã gửi 180 ngày, và có thể kiểm tra lại tin bán đó trên sàn. Tắt đóng góp là xóa mã đó và mọi tin đã gửi. Không kèm tài khoản, tên, email hay cookie."
   },
   "observationFieldSku": {
     "message": "mã SKU của phân loại"

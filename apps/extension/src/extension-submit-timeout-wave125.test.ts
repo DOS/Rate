@@ -755,7 +755,14 @@ export async function runExtensionSubmitTimeoutWave125Tests(): Promise<void> {
         );
         const domReadyCb = domReadyListeners[0];
         assert.ok(domReadyCb);
+        const i18nForCase =
+          options.notAvailableMessage !== undefined
+            ? await import('./i18n.js')
+            : null;
         domReadyCb();
+        if (i18nForCase) {
+          i18nForCase.setUiLocale(null);
+        }
 
         return {
           panelRoot,

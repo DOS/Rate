@@ -40,6 +40,12 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 
 ### Tiếng Việt
 
+**Có gì mới (bản 2.1.1, 26/12/2026)**
+
+- Thiết kế lại màn hình chào mừng thành 4 bước ngắn gọn giới thiệu các tính năng nổi bật (so sánh giá 90 ngày trên 22 sàn và chuỗi bán lẻ Việt Nam, chống giảm giá ảo và lọc đánh giá ảo bằng AI, hướng dẫn dùng nhanh trong 5 giây, và mời tham gia đóng góp ẩn danh ở bước cuối với phần chi tiết kỹ thuật thu gọn).
+- Mặc định giao diện Tiếng Việt cho tất cả người dùng (kể cả khi Chrome dùng tiếng Anh), kèm nút chuyển đổi nhanh VI / EN ở Onboarding và Side Panel.
+- Không xin thêm bất kỳ quyền trình duyệt nào.
+
 **Có gì mới (bản 2.1.0, 25/12/2026)**
 
 - Nâng cấp bộ trích xuất TikTok Shop: đọc dữ liệu sản phẩm từ dữ liệu trang (rehydration JSON) và DOM trên trang sản phẩm TikTok Shop (tên máy, giá bán VND, giá gốc, mã gian hàng, số sao, lượt đánh giá, tồn kho, SKU và phân loại đang chọn).
@@ -62,6 +68,12 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 - Lựa chọn "Đóng góp phát hiện sản phẩm mới" ghi rõ những gì được gửi đi và vẫn tắt mặc định. Lần cài đầu tiên, tiện ích hỏi bạn một lần. Khi bật, tiện ích gửi một quan sát gọn (giá, tồn kho, SKU) thay cho số sao và lượt đánh giá; tắt là xóa mọi thứ đã gửi. TikTok chỉ còn chạy trên trang sản phẩm.
 
 ### English
+
+**What's new (version 2.1.1, 2026-12-26)**
+
+- Redesigned install onboarding into a friendly 4-step feature walkthrough (90-day price history and 22-store comparison, fake-discount radar and AI review filter, 5-second quick start, and an anonymous community contribution step with technical details tucked in a collapsible disclosure).
+- Defaulted extension UI to Vietnamese (`vi`) regardless of browser locale, with a live `VI / EN` switcher synced across onboarding, Side Panel, and the floating Trust Pill.
+- Zero new browser permissions requested.
 
 **What's new (version 2.1.0, 2026-12-25)**
 

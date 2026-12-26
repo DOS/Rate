@@ -319,6 +319,33 @@
       font-family: inherit;
       cursor: pointer;
     }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .lang-switch {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 8px;
+      background: var(--bg-card-alt);
+      border: 1px solid var(--border);
+    }
+    .lang-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .lang-btn[aria-pressed='true'] {
+      background: var(--accent);
+      color: #ffffff;
+    }
   </style>
 </head>
 <body>
@@ -327,7 +354,13 @@
       <span class="brand-dot" aria-hidden="true"></span>
       <span>Rate</span>
     </div>
-    <button id="btn-refresh" class="refresh-btn" type="button" data-i18n="refresh"></button>
+    <div class="topbar-actions">
+      <div class="lang-switch" role="group" data-i18n-aria-label="langToggleAria">
+        <button id="btn-lang-vi" class="lang-btn" type="button" aria-pressed="true" data-i18n="langToggleVi">VI</button>
+        <button id="btn-lang-en" class="lang-btn" type="button" aria-pressed="false" data-i18n="langToggleEn">EN</button>
+      </div>
+      <button id="btn-refresh" class="refresh-btn" type="button" data-i18n="refresh"></button>
+    </div>
   </div>
 
   <div class="card">
