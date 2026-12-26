@@ -50,6 +50,7 @@ import {
   readBoundedJsonResponse,
   releaseResponseBody,
 } from './background/observation-client.js';
+import { runServiceWorkerAbortWave121Tests } from './background/service-worker-abort-wave121.test.js';
 import {
   buildPillAriaLabel,
   resolveActionBadge,
@@ -5157,8 +5158,9 @@ async function main(): Promise<void> {
   await testIssue4926HostAndFetchResilienceGuards();
   await testIssue4965TiktokSingleSkuAndBoundedJsonGuards();
   await testIssue4986BoundedJsonCancelAndSignalGuards();
+  await runServiceWorkerAbortWave121Tests();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (14 modules).\n'
+    'All extension-runtime-guards tests passed (15 modules).\n'
   );
 }
 
