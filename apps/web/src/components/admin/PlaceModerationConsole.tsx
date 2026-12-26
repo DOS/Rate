@@ -39,6 +39,20 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  CONTROL_CHARS_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  appendItem,
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  readSafeOwnProp,
+  safeIsArray,
+  safeIsError,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import type ReviewModerationConsole from './ReviewModerationConsole';
 
 type ReviewModerationConsoleModule = typeof import('./ReviewModerationConsole');
@@ -1518,6 +1532,185 @@ export type AdminBusinessesQueueFetchOutcome<T> =
 export type AdminQueueFetchResult =
   'ok' | 'auth_locked' | 'queue_error' | 'stale';
 
+export interface AdminModerationResponseLike extends Pick<
+  Response,
+  'ok' | 'status' | 'json'
+> {
+  readonly headers?: { get?: (name: string) => string | null } | null;
+  readonly body?: { cancel?: () => unknown } | null;
+}
+
+export interface AdminModerationNotice {
+  readonly kind: 'success' | 'error' | 'info';
+  readonly message: string;
+}
+
+const MAX_CONTENT_TYPE_LENGTH = 512;
+const MAX_SERVER_ERROR_MESSAGE_LEN = 240;
+const MAX_SERVER_ERROR_CODE_LEN = 80;
+const MAX_QUEUE_ITEMS_SCANNED = 500;
+const JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const BIDI_AND_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const MODERATION_QUEUE_SCOPES: readonly ModerationQueueScope[] = [
+  'photos',
+  'claims',
+  'businesses',
+  'listings',
+];
+
+function noop(): void {}
+
+function isAbortError(err: unknown): boolean {
+  try {
+    return (
+      (typeof DOMException !== 'undefined' &&
+        err instanceof DOMException &&
+        err.name === 'AbortError') ||
+      (safeIsError(err) && err.name === 'AbortError')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSuccessHttpStatus(ok: boolean, status: number): boolean {
+  return (
+    ok === true &&
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 200 &&
+    status <= 299 &&
+    status !== 204 &&
+    status !== 205
+  );
+}
+
+export function sanitizeAdminModerationErrorMessage(
+  raw: unknown
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const bounded = sliceUtf16Safe(raw, MAX_SERVER_ERROR_MESSAGE_LEN * 4);
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(BIDI_AND_FORMAT_RE, '')
+    .replace(CONTROL_CHARS_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  const capped = sliceUtf16Safe(cleaned, MAX_SERVER_ERROR_MESSAGE_LEN).trim();
+  return capped.length > 0 ? capped : null;
+}
+
+export function sanitizeAdminModerationErrorCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const bounded = sliceUtf16Safe(raw, MAX_SERVER_ERROR_CODE_LEN * 4);
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(BIDI_AND_FORMAT_RE, '')
+    .replace(CONTROL_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  const capped = sliceUtf16Safe(cleaned, MAX_SERVER_ERROR_CODE_LEN).trim();
+  return capped.length > 0 ? capped : null;
+}
+
+export function hasAcceptableAdminModerationJsonContentType(
+  res: Pick<AdminModerationResponseLike, 'headers'> | null | undefined
+): boolean {
+  let headers: AdminModerationResponseLike['headers'];
+  try {
+    headers = res?.headers;
+  } catch {
+    return false;
+  }
+  if (headers === undefined || headers === null) {
+    return true;
+  }
+  let raw: string | null | undefined;
+  try {
+    if (typeof headers.get !== 'function') {
+      return false;
+    }
+    raw = headers.get('content-type');
+  } catch {
+    return false;
+  }
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+async function readAdminModerationJsonSafely(
+  res: AdminModerationResponseLike,
+  signal?: AbortSignal
+): Promise<Record<string, unknown> | null> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  let jsonFn: unknown;
+  try {
+    jsonFn = res.json;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (typeof jsonFn !== 'function') {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          cancelUnreadResponseBody(res);
+          resolve(ABORTED_JSON_READ);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+
+  let parsed: unknown;
+  try {
+    const jsonPromise = Promise.resolve().then(() =>
+      (jsonFn as (this: unknown) => Promise<unknown>).call(res)
+    );
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+      parsed = await Promise.race([jsonPromise, abortPromise]);
+    } else {
+      parsed = await jsonPromise;
+    }
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  if (parsed === ABORTED_JSON_READ || signal?.aborted) {
+    return null;
+  }
+  return isPlainRecord(parsed) ? parsed : null;
+}
+
 export function shouldUnlockFromQueueFetchResults(
   results: readonly AdminQueueFetchResult[]
 ): boolean {
@@ -1528,65 +1721,95 @@ export function shouldUnlockFromQueueFetchResults(
 }
 
 export async function parseAdminModerationQueueResponse<T>(
-  res: Pick<Response, 'ok' | 'status' | 'json'>,
+  res: AdminModerationResponseLike,
   dataKey: AdminModerationQueueDataKey,
   messages: {
     readonly unauthorizedError: string;
     readonly notConfiguredError: string;
     readonly genericError: string;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<AdminModerationQueueFetchOutcome<T>> {
   if (res.status === 401) {
+    cancelUnreadResponseBody(res);
     return { kind: 'auth_locked', error: messages.unauthorizedError };
   }
+  if (res.status === 204 || res.status === 205) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'queue_error', error: messages.genericError };
+  }
+  if (!hasAcceptableAdminModerationJsonContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'queue_error', error: messages.genericError };
+  }
 
-  const json = (await res.json().catch(() => null)) as
-    | ({
-        readonly ok?: boolean;
-        readonly data?: Record<string, unknown>;
-      } & ApiErrorPayload)
-    | null;
+  const json = await readAdminModerationJsonSafely(res, signal);
+  const rawCode = json ? readSafeOwnProp(json, 'code') : undefined;
 
-  if (isModerationNotConfiguredResponse(res.status, json?.code)) {
+  if (isModerationNotConfiguredResponse(res.status, rawCode)) {
     return { kind: 'auth_locked', error: messages.notConfiguredError };
   }
 
-  if (!res.ok || !json?.ok) {
+  const okField = json ? readSafeOwnProp(json, 'ok') : undefined;
+  const sanitizedError = json
+    ? sanitizeAdminModerationErrorMessage(readSafeOwnProp(json, 'error'))
+    : null;
+
+  if (!isSuccessHttpStatus(res.ok, res.status) || !json || okField !== true) {
     return {
       kind: 'queue_error',
-      error: json?.error || messages.genericError,
+      error: sanitizedError ?? messages.genericError,
     };
   }
 
-  const rawList = json.data?.[dataKey];
+  const data = readSafeOwnProp(json, 'data');
+  if (!isPlainRecord(data)) {
+    return { kind: 'queue_error', error: messages.genericError };
+  }
+
+  const rawList = readSafeOwnProp(data, dataKey);
+  if (!safeIsArray(rawList)) {
+    return { kind: 'queue_error', error: messages.genericError };
+  }
+
+  const items: T[] = [];
+  forEachOwnArrayEntry(rawList, MAX_QUEUE_ITEMS_SCANNED, (entry) => {
+    if (isPlainRecord(entry)) {
+      appendItem(items, entry as T);
+    }
+  });
+
   return {
     kind: 'ok',
-    items: Array.isArray(rawList) ? (rawList as T[]) : [],
+    items,
   };
 }
 
 export async function parseAdminBusinessesQueueResponse<T>(
-  res: Pick<Response, 'ok' | 'status' | 'json'>,
+  res: AdminModerationResponseLike,
   dataKey: 'businesses' | 'listings',
   messages: {
     readonly unauthorizedError: string;
     readonly notConfiguredError: string;
     readonly genericError: string;
-  }
+  },
+  signal?: AbortSignal
 ): Promise<AdminBusinessesQueueFetchOutcome<T>> {
-  return parseAdminModerationQueueResponse<T>(res, dataKey, messages);
+  return parseAdminModerationQueueResponse<T>(res, dataKey, messages, signal);
 }
 
 export async function parseAdminModerationMutationResponse(
-  res: Pick<Response, 'ok' | 'status' | 'json'>,
+  res: AdminModerationResponseLike,
   messages: {
     readonly unauthorizedError: string;
     readonly notConfiguredError: string;
     readonly genericError: string;
   },
-  mapError?: (status: number, payload: ApiErrorPayload | null) => string
+  mapError?: (status: number, payload: ApiErrorPayload | null) => string,
+  signal?: AbortSignal
 ): Promise<BatchItemOutcome> {
   if (res.status === 401) {
+    cancelUnreadResponseBody(res);
     return {
       ok: false,
       authLocked: true,
@@ -1595,9 +1818,28 @@ export async function parseAdminModerationMutationResponse(
       error: messages.unauthorizedError,
     };
   }
+  if (res.status === 204 || res.status === 205) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: res.status,
+      code: null,
+      error: messages.genericError,
+    };
+  }
+  if (!hasAcceptableAdminModerationJsonContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: res.status,
+      code: null,
+      error: messages.genericError,
+    };
+  }
 
-  const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
-  if (isModerationNotConfiguredResponse(res.status, json?.code)) {
+  const json = await readAdminModerationJsonSafely(res, signal);
+  const rawCode = json ? readSafeOwnProp(json, 'code') : undefined;
+  if (isModerationNotConfiguredResponse(res.status, rawCode)) {
     return {
       ok: false,
       authLocked: true,
@@ -1607,18 +1849,722 @@ export async function parseAdminModerationMutationResponse(
     };
   }
 
-  if (!res.ok || !json?.ok) {
+  const okField = json ? readSafeOwnProp(json, 'ok') : undefined;
+  const sanitizedCode = sanitizeAdminModerationErrorCode(rawCode);
+  const sanitizedError = json
+    ? sanitizeAdminModerationErrorMessage(readSafeOwnProp(json, 'error'))
+    : null;
+
+  if (!isSuccessHttpStatus(res.ok, res.status) || !json || okField !== true) {
+    const sanitizedPayload: ApiErrorPayload | null = json
+      ? {
+          ok: okField === true,
+          ...(sanitizedCode !== null ? { code: sanitizedCode } : {}),
+          ...(sanitizedError !== null ? { error: sanitizedError } : {}),
+        }
+      : null;
+
+    const mappedError = mapError
+      ? sanitizeAdminModerationErrorMessage(
+          mapError(res.status, sanitizedPayload)
+        )
+      : null;
+
     return {
       ok: false,
       status: res.status,
-      code: json?.code ?? null,
-      error: mapError
-        ? mapError(res.status, json)
-        : json?.error || messages.genericError,
+      code: sanitizedCode,
+      error: mappedError ?? sanitizedError ?? messages.genericError,
     };
   }
 
   return { ok: true };
+}
+
+export function mapAdminClaimModerationError(
+  status: number,
+  payload: ApiErrorPayload | null,
+  messages: {
+    readonly claimDnsNotVerifiedError: string;
+    readonly claimAlreadyVerifiedError: string;
+    readonly claimInvalidTransitionError: string;
+    readonly claimStateConflictError: string;
+    readonly genericError: string;
+  }
+): string {
+  const code = payload?.code;
+  if (status === 409) {
+    if (code === 'DNS_TXT_NOT_VERIFIED') {
+      return messages.claimDnsNotVerifiedError;
+    }
+    if (code === 'ALREADY_VERIFIED') {
+      return messages.claimAlreadyVerifiedError;
+    }
+    if (code === 'INVALID_STATE_TRANSITION') {
+      return messages.claimInvalidTransitionError;
+    }
+    if (code === 'CLAIM_STATE_CONFLICT') {
+      return messages.claimStateConflictError;
+    }
+  }
+  return payload?.error || messages.genericError;
+}
+
+export function mapAdminBusinessModerationError(
+  status: number,
+  payload: ApiErrorPayload | null,
+  messages: {
+    readonly businessDomainConflictError: string;
+    readonly genericError: string;
+  }
+): string {
+  if (status === 409 && payload?.code === 'DOMAIN_ALREADY_VERIFIED') {
+    return messages.businessDomainConflictError;
+  }
+  return payload?.error || messages.genericError;
+}
+
+export function mapAdminBusinessListingModerationError(
+  status: number,
+  payload: ApiErrorPayload | null,
+  messages: {
+    readonly listingExclusiveRoleConflictError: string;
+    readonly genericError: string;
+  }
+): string {
+  if (status === 409 && payload?.code === 'EXCLUSIVE_ROLE_CONFLICT') {
+    return messages.listingExclusiveRoleConflictError;
+  }
+  return payload?.error || messages.genericError;
+}
+
+export interface AdminModerationQueueFetchParams<
+  T extends { readonly id: string },
+> {
+  readonly scope: ModerationQueueScope;
+  readonly url: string;
+  readonly secret: string;
+  readonly messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly genericError: string;
+  };
+  readonly parseResponse: (
+    res: AdminModerationResponseLike,
+    signal: AbortSignal
+  ) => Promise<AdminModerationQueueFetchOutcome<T>>;
+  readonly refs: {
+    readonly mountedRef: { current: boolean };
+    readonly sessionGenerationRef: { current: number };
+    readonly fetchSeqRef: { current: Record<ModerationQueueScope, number> };
+    readonly fetchAbortRef: {
+      current: Record<ModerationQueueScope, AbortController | null>;
+    };
+  };
+  readonly callbacks: {
+    readonly setLoading: (value: boolean) => void;
+    readonly setQueueError: (hasError: boolean, message: string | null) => void;
+    readonly setItems: (items: readonly T[]) => void;
+    readonly pruneSelection: (ids: readonly string[]) => void;
+    readonly setStatusNotice: (notice: AdminModerationNotice) => void;
+    readonly lockWithError: (message: string | null) => void;
+  };
+  readonly fetchImpl?: typeof fetch;
+}
+
+export async function executeAdminModerationQueueFetch<
+  T extends { readonly id: string },
+>({
+  scope,
+  url,
+  secret,
+  messages,
+  parseResponse,
+  refs,
+  callbacks,
+  fetchImpl,
+}: AdminModerationQueueFetchParams<T>): Promise<AdminQueueFetchResult> {
+  if (!refs.mountedRef.current) return 'stale';
+
+  const startGen = refs.sessionGenerationRef.current;
+  refs.fetchAbortRef.current[scope]?.abort();
+  const controller = new AbortController();
+  refs.fetchAbortRef.current[scope] = controller;
+  const seq = (refs.fetchSeqRef.current[scope] += 1);
+
+  const isStale = () =>
+    !refs.mountedRef.current ||
+    refs.sessionGenerationRef.current !== startGen ||
+    refs.fetchSeqRef.current[scope] !== seq ||
+    controller.signal.aborted;
+
+  callbacks.setLoading(true);
+  callbacks.setQueueError(false, null);
+
+  try {
+    const res = fetchImpl
+      ? await fetchImpl(url, {
+          method: 'GET',
+          cache: 'no-store',
+          redirect: 'error',
+          headers: {
+            'X-Rate-Moderation-Secret': secret,
+          },
+          signal: controller.signal,
+        })
+      : await fetch(url, {
+          method: 'GET',
+          cache: 'no-store',
+          redirect: 'error',
+          headers: {
+            'X-Rate-Moderation-Secret': secret,
+          },
+          signal: controller.signal,
+        });
+
+    if (isStale()) {
+      cancelUnreadResponseBody(res);
+      return 'stale';
+    }
+
+    const outcome = await parseResponse(res, controller.signal);
+
+    if (isStale()) {
+      return 'stale';
+    }
+
+    if (outcome.kind === 'auth_locked') {
+      callbacks.lockWithError(outcome.error);
+      return 'auth_locked';
+    }
+
+    if (outcome.kind === 'queue_error') {
+      callbacks.setQueueError(true, outcome.error);
+      callbacks.setStatusNotice({
+        kind: 'error',
+        message: outcome.error,
+      });
+      return 'queue_error';
+    }
+
+    const list = outcome.items;
+    callbacks.setItems(list);
+    callbacks.setQueueError(false, null);
+    callbacks.pruneSelection(list.map((item) => item.id));
+    return 'ok';
+  } catch (err) {
+    if (isStale() || isAbortError(err)) {
+      return 'stale';
+    }
+    callbacks.setQueueError(true, messages.genericError);
+    callbacks.setStatusNotice({
+      kind: 'error',
+      message: messages.genericError,
+    });
+    return 'queue_error';
+  } finally {
+    if (refs.fetchAbortRef.current[scope] === controller) {
+      refs.fetchAbortRef.current[scope] = null;
+    }
+    if (
+      refs.mountedRef.current &&
+      refs.sessionGenerationRef.current === startGen &&
+      refs.fetchSeqRef.current[scope] === seq
+    ) {
+      callbacks.setLoading(false);
+    }
+  }
+}
+
+export interface AdminModerationUnlockParams {
+  readonly candidateSecret: string;
+  readonly secretRequiredError: string;
+  readonly refs: {
+    readonly mountedRef: { current: boolean };
+    readonly sessionGenerationRef: { current: number };
+    readonly unlockingRef: { current: boolean };
+  };
+  readonly callbacks: {
+    readonly setUnlocking: (value: boolean) => void;
+    readonly setAuthError: (message: string | null) => void;
+    readonly setStatusNotice: (notice: AdminModerationNotice | null) => void;
+    readonly onUnlocked: (secret: string) => void;
+    readonly fetchQueues: (
+      cleanedSecret: string
+    ) => Promise<readonly AdminQueueFetchResult[]>;
+  };
+}
+
+export async function executeAdminModerationUnlock({
+  candidateSecret,
+  secretRequiredError,
+  refs,
+  callbacks,
+}: AdminModerationUnlockParams): Promise<
+  'locked' | 'empty' | 'unlocked' | 'failed'
+> {
+  if (refs.unlockingRef.current || !refs.mountedRef.current) {
+    return 'locked';
+  }
+  const cleaned = candidateSecret.trim();
+  if (!cleaned) {
+    callbacks.setAuthError(secretRequiredError);
+    return 'empty';
+  }
+
+  refs.unlockingRef.current = true;
+  const unlockStartGen = refs.sessionGenerationRef.current;
+  callbacks.setUnlocking(true);
+  callbacks.setAuthError(null);
+  callbacks.setStatusNotice(null);
+
+  try {
+    const results = await callbacks.fetchQueues(cleaned);
+    if (
+      refs.mountedRef.current &&
+      refs.sessionGenerationRef.current === unlockStartGen &&
+      shouldUnlockFromQueueFetchResults(results)
+    ) {
+      callbacks.onUnlocked(cleaned);
+      return 'unlocked';
+    }
+    return 'failed';
+  } finally {
+    if (refs.sessionGenerationRef.current === unlockStartGen) {
+      refs.unlockingRef.current = false;
+      if (refs.mountedRef.current) {
+        callbacks.setUnlocking(false);
+      }
+    }
+  }
+}
+
+export async function executeAdminBusinessModerationPatch(params: {
+  readonly secret: string;
+  readonly business: AdminBusinessRow;
+  readonly nextStatus: AdminBusinessTransitionStatus;
+  readonly verifyDomain: boolean;
+  readonly messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly genericError: string;
+    readonly businessDomainConflictError: string;
+  };
+  readonly refs: {
+    readonly mountedRef: { current: boolean };
+    readonly sessionGenerationRef: { current: number };
+  };
+  readonly fetchImpl?: typeof fetch;
+}): Promise<BatchItemOutcome> {
+  const {
+    secret,
+    business,
+    nextStatus,
+    verifyDomain,
+    messages,
+    refs,
+    fetchImpl,
+  } = params;
+  const startGen = refs.sessionGenerationRef.current;
+  const body = JSON.stringify({
+    entity: 'business',
+    business_id: business.id,
+    status: nextStatus,
+    verify_domain: verifyDomain,
+  });
+
+  // Do not abort already-dispatched user-confirmed PATCH mutations on unmount;
+  // only cancel unread response bodies and gate React state updates on session/mount.
+  const res = fetchImpl
+    ? await fetchImpl('/api/v1/rate/admin/businesses', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': secret,
+        },
+        body,
+      })
+    : await fetch('/api/v1/rate/admin/businesses', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': secret,
+        },
+        body,
+      });
+
+  if (
+    !refs.mountedRef.current ||
+    refs.sessionGenerationRef.current !== startGen
+  ) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: null,
+      code: 'STALE_SESSION',
+      error: messages.genericError,
+    };
+  }
+
+  return parseAdminModerationMutationResponse(
+    res,
+    {
+      unauthorizedError: messages.unauthorizedError,
+      notConfiguredError: messages.notConfiguredError,
+      genericError: messages.genericError,
+    },
+    (status, payload) =>
+      mapAdminBusinessModerationError(status, payload, {
+        businessDomainConflictError: messages.businessDomainConflictError,
+        genericError: messages.genericError,
+      })
+  );
+}
+
+export async function executeAdminBusinessListingModerationPatch(params: {
+  readonly secret: string;
+  readonly listing: AdminBusinessListingRow;
+  readonly nextStatus: AdminListingTransitionStatus;
+  readonly resolvedNote: string;
+  readonly itemId: string;
+  readonly messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly genericError: string;
+    readonly listingExclusiveRoleConflictError: string;
+  };
+  readonly refs: {
+    readonly mountedRef: { current: boolean };
+    readonly sessionGenerationRef: { current: number };
+  };
+  readonly fetchImpl?: typeof fetch;
+}): Promise<BatchItemOutcome> {
+  const {
+    secret,
+    listing,
+    nextStatus,
+    resolvedNote,
+    itemId,
+    messages,
+    refs,
+    fetchImpl,
+  } = params;
+  const startGen = refs.sessionGenerationRef.current;
+  const payloadBody: Record<string, unknown> = {
+    entity: 'listing',
+    listing_id: listing.id,
+    status: nextStatus,
+  };
+  if (resolvedNote.length > 0) {
+    payloadBody.moderation_note = resolvedNote.slice(0, 1000);
+  }
+  if (itemId.length > 0) {
+    payloadBody.item_id = itemId;
+  }
+  const body = JSON.stringify(payloadBody);
+
+  const res = fetchImpl
+    ? await fetchImpl('/api/v1/rate/admin/businesses', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': secret,
+        },
+        body,
+      })
+    : await fetch('/api/v1/rate/admin/businesses', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': secret,
+        },
+        body,
+      });
+
+  if (
+    !refs.mountedRef.current ||
+    refs.sessionGenerationRef.current !== startGen
+  ) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: null,
+      code: 'STALE_SESSION',
+      error: messages.genericError,
+    };
+  }
+
+  return parseAdminModerationMutationResponse(
+    res,
+    {
+      unauthorizedError: messages.unauthorizedError,
+      notConfiguredError: messages.notConfiguredError,
+      genericError: messages.genericError,
+    },
+    (status, payload) =>
+      mapAdminBusinessListingModerationError(status, payload, {
+        listingExclusiveRoleConflictError:
+          messages.listingExclusiveRoleConflictError,
+        genericError: messages.genericError,
+      })
+  );
+}
+
+export async function executeAdminPhotoModerationPatch(params: {
+  readonly secret: string;
+  readonly photo: AdminPlacePhoto;
+  readonly action: 'approve' | 'reject' | 'delete';
+  readonly resolvedReason: string;
+  readonly messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly genericError: string;
+  };
+  readonly refs: {
+    readonly mountedRef: { current: boolean };
+    readonly sessionGenerationRef: { current: number };
+  };
+  readonly fetchImpl?: typeof fetch;
+}): Promise<BatchItemOutcome> {
+  const { secret, photo, action, resolvedReason, messages, refs, fetchImpl } =
+    params;
+  const startGen = refs.sessionGenerationRef.current;
+  const payloadBody: Record<string, unknown> = {
+    photo_id: photo.id,
+    action,
+  };
+  if (action === 'reject' && resolvedReason.length > 0) {
+    payloadBody.moderation_reason = resolvedReason.slice(0, 500);
+  }
+  const body = JSON.stringify(payloadBody);
+
+  const res = fetchImpl
+    ? await fetchImpl('/api/v1/rate/admin/place-photos', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': secret,
+        },
+        body,
+      })
+    : await fetch('/api/v1/rate/admin/place-photos', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': secret,
+        },
+        body,
+      });
+
+  if (
+    !refs.mountedRef.current ||
+    refs.sessionGenerationRef.current !== startGen
+  ) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: null,
+      code: 'STALE_SESSION',
+      error: messages.genericError,
+    };
+  }
+
+  return parseAdminModerationMutationResponse(res, {
+    unauthorizedError: messages.unauthorizedError,
+    notConfiguredError: messages.notConfiguredError,
+    genericError: messages.genericError,
+  });
+}
+
+export async function executeAdminClaimModerationPatch(params: {
+  readonly secret: string;
+  readonly claim: AdminPlaceClaim;
+  readonly nextStatus: 'verified' | 'rejected' | 'revoked';
+  readonly resolvedNote: string;
+  readonly messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly genericError: string;
+    readonly claimDnsNotVerifiedError: string;
+    readonly claimAlreadyVerifiedError: string;
+    readonly claimInvalidTransitionError: string;
+    readonly claimStateConflictError: string;
+  };
+  readonly refs: {
+    readonly mountedRef: { current: boolean };
+    readonly sessionGenerationRef: { current: number };
+  };
+  readonly fetchImpl?: typeof fetch;
+}): Promise<BatchItemOutcome> {
+  const { secret, claim, nextStatus, resolvedNote, messages, refs, fetchImpl } =
+    params;
+  const startGen = refs.sessionGenerationRef.current;
+  const payloadBody: Record<string, unknown> = {
+    claim_id: claim.id,
+    status: nextStatus,
+  };
+  if (resolvedNote.length > 0) {
+    payloadBody.note = resolvedNote.slice(0, 500);
+  }
+  const body = JSON.stringify(payloadBody);
+
+  const res = fetchImpl
+    ? await fetchImpl('/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': secret,
+        },
+        body,
+      })
+    : await fetch('/api/v1/rate/admin/place-claims', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': secret,
+        },
+        body,
+      });
+
+  if (
+    !refs.mountedRef.current ||
+    refs.sessionGenerationRef.current !== startGen
+  ) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: null,
+      code: 'STALE_SESSION',
+      error: messages.genericError,
+    };
+  }
+
+  return parseAdminModerationMutationResponse(
+    res,
+    {
+      unauthorizedError: messages.unauthorizedError,
+      notConfiguredError: messages.notConfiguredError,
+      genericError: messages.genericError,
+    },
+    (status, payload) =>
+      mapAdminClaimModerationError(status, payload, {
+        claimDnsNotVerifiedError: messages.claimDnsNotVerifiedError,
+        claimAlreadyVerifiedError: messages.claimAlreadyVerifiedError,
+        claimInvalidTransitionError: messages.claimInvalidTransitionError,
+        claimStateConflictError: messages.claimStateConflictError,
+        genericError: messages.genericError,
+      })
+  );
+}
+
+export interface AdminModerationSingleMutationParams {
+  readonly itemId: string;
+  readonly activeSecret: string | null;
+  readonly batchRunning: boolean;
+  readonly messages: {
+    readonly unauthorizedError: string;
+    readonly genericError: string;
+  };
+  readonly refs: {
+    readonly mountedRef: { current: boolean };
+    readonly sessionGenerationRef: { current: number };
+    readonly busyRef: { current: boolean };
+    readonly batchRunningRef: { current: boolean };
+  };
+  readonly callbacks: {
+    readonly setBusyId: (id: string | null) => void;
+    readonly setStatusNotice: (notice: AdminModerationNotice | null) => void;
+    readonly lockWithError: (message: string | null) => void;
+    readonly executeRequest: () => Promise<BatchItemOutcome>;
+    readonly onSuccess: () => void;
+    readonly refreshQueue: () => Promise<unknown>;
+  };
+}
+
+export async function executeAdminModerationSingleMutation({
+  itemId,
+  activeSecret,
+  batchRunning,
+  messages,
+  refs,
+  callbacks,
+}: AdminModerationSingleMutationParams): Promise<
+  'locked' | 'stale' | 'auth_locked' | 'error' | 'ok'
+> {
+  if (
+    !activeSecret ||
+    !refs.mountedRef.current ||
+    refs.busyRef.current ||
+    batchRunning ||
+    refs.batchRunningRef.current
+  ) {
+    return 'locked';
+  }
+
+  refs.busyRef.current = true;
+  const startGen = refs.sessionGenerationRef.current;
+  callbacks.setBusyId(itemId);
+  callbacks.setStatusNotice(null);
+
+  try {
+    const outcome = await callbacks.executeRequest();
+    if (
+      !refs.mountedRef.current ||
+      refs.sessionGenerationRef.current !== startGen
+    ) {
+      return 'stale';
+    }
+    if (outcome.authLocked) {
+      callbacks.lockWithError(outcome.error ?? messages.unauthorizedError);
+      return 'auth_locked';
+    }
+    if (!outcome.ok) {
+      callbacks.setStatusNotice({
+        kind: 'error',
+        message: outcome.error || messages.genericError,
+      });
+      return 'error';
+    }
+
+    callbacks.onSuccess();
+    await callbacks.refreshQueue();
+    return 'ok';
+  } catch {
+    if (
+      !refs.mountedRef.current ||
+      refs.sessionGenerationRef.current !== startGen
+    ) {
+      return 'stale';
+    }
+    callbacks.setStatusNotice({
+      kind: 'error',
+      message: messages.genericError,
+    });
+    return 'error';
+  } finally {
+    if (refs.sessionGenerationRef.current === startGen) {
+      refs.busyRef.current = false;
+      if (refs.mountedRef.current) {
+        callbacks.setBusyId(null);
+      }
+    }
+  }
 }
 
 export interface PlaceModerationConsoleProps {
@@ -1643,21 +2589,57 @@ export default function PlaceModerationConsole({
     setReviewConsoleRetryNonce((prev) => prev + 1);
   }, []);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
   const sessionGenerationRef = useRef(0);
+  const unlockingRef = useRef(false);
   const batchRunningRef = useRef(false);
+  const businessBusyRef = useRef(false);
+  const businessListingBusyRef = useRef(false);
+  const photoBusyRef = useRef(false);
+  const claimBusyRef = useRef(false);
   const fetchSeqRef = useRef<Record<ModerationQueueScope, number>>({
     photos: 0,
     claims: 0,
     businesses: 0,
     listings: 0,
   });
+  const fetchAbortRef = useRef<
+    Record<ModerationQueueScope, AbortController | null>
+  >({
+    photos: null,
+    claims: null,
+    businesses: null,
+    listings: null,
+  });
+
+  const abortScopeQueueFetch = useCallback((scope: ModerationQueueScope) => {
+    fetchSeqRef.current[scope] += 1;
+    fetchAbortRef.current[scope]?.abort();
+    fetchAbortRef.current[scope] = null;
+  }, []);
+
+  const abortAllQueueFetches = useCallback(() => {
+    for (const scope of MODERATION_QUEUE_SCOPES) {
+      fetchSeqRef.current[scope] += 1;
+      fetchAbortRef.current[scope]?.abort();
+      fetchAbortRef.current[scope] = null;
+    }
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       sessionGenerationRef.current += 1;
+      abortAllQueueFetches();
+      unlockingRef.current = false;
       batchRunningRef.current = false;
+      businessBusyRef.current = false;
+      businessListingBusyRef.current = false;
+      photoBusyRef.current = false;
+      claimBusyRef.current = false;
     };
-  }, []);
+  }, [abortAllQueueFetches]);
 
   const [secretInput, setSecretInput] = useState('');
   const [activeSecret, setActiveSecret] = useState<string | null>(null);
@@ -1693,6 +2675,8 @@ export default function PlaceModerationConsole({
     useState<BatchModerationSummary | null>(null);
 
   const [photoFilter, setPhotoFilter] = useState<PhotoFilter>('queue');
+  const photoFilterRef = useRef<PhotoFilter>(photoFilter);
+  photoFilterRef.current = photoFilter;
   const [photos, setPhotos] = useState<readonly AdminPlacePhoto[]>([]);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [photoReasons, setPhotoReasons] = useState<Record<string, string>>({});
@@ -1704,6 +2688,8 @@ export default function PlaceModerationConsole({
     useState<AdminPlacePhoto | null>(null);
 
   const [claimFilter, setClaimFilter] = useState<ClaimStatusFilter>('pending');
+  const claimFilterRef = useRef<ClaimStatusFilter>(claimFilter);
+  claimFilterRef.current = claimFilter;
   const [claims, setClaims] = useState<readonly AdminPlaceClaim[]>([]);
   const [loadingClaims, setLoadingClaims] = useState(false);
   const [claimNotes, setClaimNotes] = useState<Record<string, string>>({});
@@ -1716,6 +2702,8 @@ export default function PlaceModerationConsole({
     useState<BusinessSubView>('businesses');
   const [businessFilter, setBusinessFilter] =
     useState<BusinessVerificationStatus>('pending');
+  const businessFilterRef = useRef<BusinessVerificationStatus>(businessFilter);
+  businessFilterRef.current = businessFilter;
   const [adminBusinesses, setAdminBusinesses] = useState<
     readonly AdminBusinessRow[]
   >([]);
@@ -1724,6 +2712,10 @@ export default function PlaceModerationConsole({
 
   const [businessListingFilter, setBusinessListingFilter] =
     useState<BusinessListingStatus>('pending_review');
+  const businessListingFilterRef = useRef<BusinessListingStatus>(
+    businessListingFilter
+  );
+  businessListingFilterRef.current = businessListingFilter;
   const [adminBusinessListings, setAdminBusinessListings] = useState<
     readonly AdminBusinessListingRow[]
   >([]);
@@ -1738,34 +2730,48 @@ export default function PlaceModerationConsole({
     string | null
   >(null);
 
-  const lockWithError = useCallback((message: string | null) => {
-    sessionGenerationRef.current += 1;
-    batchRunningRef.current = false;
-    setActiveSecret(null);
-    setPhotos([]);
-    setClaims([]);
-    setAdminBusinesses([]);
-    setAdminBusinessListings([]);
-    setLoadingPhotos(false);
-    setLoadingClaims(false);
-    setLoadingBusinesses(false);
-    setLoadingBusinessListings(false);
-    setSearchQuery('');
-    setSelectedIdsByScope(EMPTY_SELECTION_BY_SCOPE);
-    setQueueLoadErrorByScope(EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE);
-    setQueueLoadErrorMessageByScope(EMPTY_QUEUE_LOAD_ERROR_MESSAGE_BY_SCOPE);
-    setReviewQueueCount(null);
-    setPendingBatch(null);
-    setBatchNoteInput('');
-    setBatchRunning(false);
-    setBatchProgress(null);
-    setBatchSummary(null);
-    setPreviewPhoto(null);
-    setConfirmDeletePhoto(null);
-    setConfirmRevokeClaim(null);
-    setRevokeReasonInput('');
-    setAuthError(message);
-  }, []);
+  const lockWithError = useCallback(
+    (message: string | null) => {
+      sessionGenerationRef.current += 1;
+      abortAllQueueFetches();
+      unlockingRef.current = false;
+      batchRunningRef.current = false;
+      businessBusyRef.current = false;
+      businessListingBusyRef.current = false;
+      photoBusyRef.current = false;
+      claimBusyRef.current = false;
+      setUnlocking(false);
+      setActiveSecret(null);
+      setPhotos([]);
+      setClaims([]);
+      setAdminBusinesses([]);
+      setAdminBusinessListings([]);
+      setLoadingPhotos(false);
+      setLoadingClaims(false);
+      setLoadingBusinesses(false);
+      setLoadingBusinessListings(false);
+      setPhotoBusyId(null);
+      setClaimBusyId(null);
+      setBusinessBusyId(null);
+      setBusinessListingBusyId(null);
+      setSearchQuery('');
+      setSelectedIdsByScope(EMPTY_SELECTION_BY_SCOPE);
+      setQueueLoadErrorByScope(EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE);
+      setQueueLoadErrorMessageByScope(EMPTY_QUEUE_LOAD_ERROR_MESSAGE_BY_SCOPE);
+      setReviewQueueCount(null);
+      setPendingBatch(null);
+      setBatchNoteInput('');
+      setBatchRunning(false);
+      setBatchProgress(null);
+      setBatchSummary(null);
+      setPreviewPhoto(null);
+      setConfirmDeletePhoto(null);
+      setConfirmRevokeClaim(null);
+      setRevokeReasonInput('');
+      setAuthError(message);
+    },
+    [abortAllQueueFetches]
+  );
 
   const handleLockSession = useCallback(() => {
     lockWithError(null);
@@ -1777,107 +2783,54 @@ export default function PlaceModerationConsole({
     async (
       secret: string,
       filter: PhotoFilter
-    ): Promise<AdminQueueFetchResult> => {
-      const startGen = sessionGenerationRef.current;
-      const seq = (fetchSeqRef.current.photos += 1);
-      setLoadingPhotos(true);
-      setQueueLoadErrorByScope((prev) =>
-        prev.photos ? { ...prev, photos: false } : prev
-      );
-      setQueueLoadErrorMessageByScope((prev) =>
-        prev.photos !== null ? { ...prev, photos: null } : prev
-      );
-      try {
-        const res = await fetch(
-          `/api/v1/rate/admin/place-photos?filter=${encodeURIComponent(filter)}&limit=50`,
-          {
-            method: 'GET',
-            cache: 'no-store',
-            redirect: 'error',
-            headers: {
-              'X-Rate-Moderation-Secret': secret,
-            },
-          }
-        );
-
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.photos !== seq
-        ) {
-          return 'stale';
-        }
-
-        const outcome =
-          await parseAdminModerationQueueResponse<AdminPlacePhoto>(
+    ): Promise<AdminQueueFetchResult> =>
+      executeAdminModerationQueueFetch<AdminPlacePhoto>({
+        scope: 'photos',
+        url: `/api/v1/rate/admin/place-photos?filter=${encodeURIComponent(filter)}&limit=50`,
+        secret,
+        messages: {
+          unauthorizedError: copy.unauthorizedError,
+          notConfiguredError: copy.notConfiguredError,
+          genericError: copy.genericError,
+        },
+        parseResponse: (res, signal) =>
+          parseAdminModerationQueueResponse<AdminPlacePhoto>(
             res,
             'photos',
             {
               unauthorizedError: copy.unauthorizedError,
               notConfiguredError: copy.notConfiguredError,
               genericError: copy.genericError,
-            }
-          );
-
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.photos !== seq
-        ) {
-          return 'stale';
-        }
-
-        if (outcome.kind === 'auth_locked') {
-          lockWithError(outcome.error);
-          return 'auth_locked';
-        }
-
-        if (outcome.kind === 'queue_error') {
-          setQueueLoadErrorByScope((prev) => ({ ...prev, photos: true }));
-          setQueueLoadErrorMessageByScope((prev) => ({
-            ...prev,
-            photos: outcome.error,
-          }));
-          setStatusNotice({
-            kind: 'error',
-            message: outcome.error,
-          });
-          return 'queue_error';
-        }
-
-        const list = outcome.items;
-        setPhotos(list);
-        setQueueLoadErrorByScope((prev) => ({ ...prev, photos: false }));
-        setQueueLoadErrorMessageByScope((prev) => ({ ...prev, photos: null }));
-        setSelectedIdsByScope((prev) => ({
-          ...prev,
-          photos: pruneSelectionIds(
-            prev.photos,
-            list.map((item) => item.id)
+            },
+            signal
           ),
-        }));
-        return 'ok';
-      } catch {
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.photos !== seq
-        ) {
-          return 'stale';
-        }
-        setQueueLoadErrorByScope((prev) => ({ ...prev, photos: true }));
-        setQueueLoadErrorMessageByScope((prev) => ({
-          ...prev,
-          photos: copy.genericError,
-        }));
-        setStatusNotice({ kind: 'error', message: copy.genericError });
-        return 'queue_error';
-      } finally {
-        if (
-          sessionGenerationRef.current === startGen &&
-          fetchSeqRef.current.photos === seq
-        ) {
-          setLoadingPhotos(false);
-        }
-      }
-    },
+        refs: {
+          mountedRef,
+          sessionGenerationRef,
+          fetchSeqRef,
+          fetchAbortRef,
+        },
+        callbacks: {
+          setLoading: setLoadingPhotos,
+          setQueueError: (hasError, message) => {
+            setQueueLoadErrorByScope((prev) =>
+              prev.photos === hasError ? prev : { ...prev, photos: hasError }
+            );
+            setQueueLoadErrorMessageByScope((prev) =>
+              prev.photos === message ? prev : { ...prev, photos: message }
+            );
+          },
+          setItems: setPhotos,
+          pruneSelection: (ids) => {
+            setSelectedIdsByScope((prev) => ({
+              ...prev,
+              photos: pruneSelectionIds(prev.photos, ids),
+            }));
+          },
+          setStatusNotice,
+          lockWithError,
+        },
+      }),
     [
       copy.genericError,
       copy.notConfiguredError,
@@ -1890,107 +2843,54 @@ export default function PlaceModerationConsole({
     async (
       secret: string,
       status: ClaimStatusFilter
-    ): Promise<AdminQueueFetchResult> => {
-      const startGen = sessionGenerationRef.current;
-      const seq = (fetchSeqRef.current.claims += 1);
-      setLoadingClaims(true);
-      setQueueLoadErrorByScope((prev) =>
-        prev.claims ? { ...prev, claims: false } : prev
-      );
-      setQueueLoadErrorMessageByScope((prev) =>
-        prev.claims !== null ? { ...prev, claims: null } : prev
-      );
-      try {
-        const res = await fetch(
-          `/api/v1/rate/admin/place-claims?status=${encodeURIComponent(status)}&limit=50`,
-          {
-            method: 'GET',
-            cache: 'no-store',
-            redirect: 'error',
-            headers: {
-              'X-Rate-Moderation-Secret': secret,
-            },
-          }
-        );
-
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.claims !== seq
-        ) {
-          return 'stale';
-        }
-
-        const outcome =
-          await parseAdminModerationQueueResponse<AdminPlaceClaim>(
+    ): Promise<AdminQueueFetchResult> =>
+      executeAdminModerationQueueFetch<AdminPlaceClaim>({
+        scope: 'claims',
+        url: `/api/v1/rate/admin/place-claims?status=${encodeURIComponent(status)}&limit=50`,
+        secret,
+        messages: {
+          unauthorizedError: copy.unauthorizedError,
+          notConfiguredError: copy.notConfiguredError,
+          genericError: copy.genericError,
+        },
+        parseResponse: (res, signal) =>
+          parseAdminModerationQueueResponse<AdminPlaceClaim>(
             res,
             'claims',
             {
               unauthorizedError: copy.unauthorizedError,
               notConfiguredError: copy.notConfiguredError,
               genericError: copy.genericError,
-            }
-          );
-
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.claims !== seq
-        ) {
-          return 'stale';
-        }
-
-        if (outcome.kind === 'auth_locked') {
-          lockWithError(outcome.error);
-          return 'auth_locked';
-        }
-
-        if (outcome.kind === 'queue_error') {
-          setQueueLoadErrorByScope((prev) => ({ ...prev, claims: true }));
-          setQueueLoadErrorMessageByScope((prev) => ({
-            ...prev,
-            claims: outcome.error,
-          }));
-          setStatusNotice({
-            kind: 'error',
-            message: outcome.error,
-          });
-          return 'queue_error';
-        }
-
-        const list = outcome.items;
-        setClaims(list);
-        setQueueLoadErrorByScope((prev) => ({ ...prev, claims: false }));
-        setQueueLoadErrorMessageByScope((prev) => ({ ...prev, claims: null }));
-        setSelectedIdsByScope((prev) => ({
-          ...prev,
-          claims: pruneSelectionIds(
-            prev.claims,
-            list.map((item) => item.id)
+            },
+            signal
           ),
-        }));
-        return 'ok';
-      } catch {
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.claims !== seq
-        ) {
-          return 'stale';
-        }
-        setQueueLoadErrorByScope((prev) => ({ ...prev, claims: true }));
-        setQueueLoadErrorMessageByScope((prev) => ({
-          ...prev,
-          claims: copy.genericError,
-        }));
-        setStatusNotice({ kind: 'error', message: copy.genericError });
-        return 'queue_error';
-      } finally {
-        if (
-          sessionGenerationRef.current === startGen &&
-          fetchSeqRef.current.claims === seq
-        ) {
-          setLoadingClaims(false);
-        }
-      }
-    },
+        refs: {
+          mountedRef,
+          sessionGenerationRef,
+          fetchSeqRef,
+          fetchAbortRef,
+        },
+        callbacks: {
+          setLoading: setLoadingClaims,
+          setQueueError: (hasError, message) => {
+            setQueueLoadErrorByScope((prev) =>
+              prev.claims === hasError ? prev : { ...prev, claims: hasError }
+            );
+            setQueueLoadErrorMessageByScope((prev) =>
+              prev.claims === message ? prev : { ...prev, claims: message }
+            );
+          },
+          setItems: setClaims,
+          pruneSelection: (ids) => {
+            setSelectedIdsByScope((prev) => ({
+              ...prev,
+              claims: pruneSelectionIds(prev.claims, ids),
+            }));
+          },
+          setStatusNotice,
+          lockWithError,
+        },
+      }),
     [
       copy.genericError,
       copy.notConfiguredError,
@@ -2003,110 +2903,58 @@ export default function PlaceModerationConsole({
     async (
       secret: string,
       status: BusinessVerificationStatus
-    ): Promise<AdminQueueFetchResult> => {
-      const startGen = sessionGenerationRef.current;
-      const seq = (fetchSeqRef.current.businesses += 1);
-      setLoadingBusinesses(true);
-      setQueueLoadErrorByScope((prev) =>
-        prev.businesses ? { ...prev, businesses: false } : prev
-      );
-      setQueueLoadErrorMessageByScope((prev) =>
-        prev.businesses !== null ? { ...prev, businesses: null } : prev
-      );
-      try {
-        const res = await fetch(
-          `/api/v1/rate/admin/businesses?entity=businesses&status=${encodeURIComponent(status)}&limit=50`,
-          {
-            method: 'GET',
-            cache: 'no-store',
-            redirect: 'error',
-            headers: {
-              'X-Rate-Moderation-Secret': secret,
-            },
-          }
-        );
-
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.businesses !== seq
-        ) {
-          return 'stale';
-        }
-
-        const outcome =
-          await parseAdminBusinessesQueueResponse<AdminBusinessRow>(
+    ): Promise<AdminQueueFetchResult> =>
+      executeAdminModerationQueueFetch<AdminBusinessRow>({
+        scope: 'businesses',
+        url: `/api/v1/rate/admin/businesses?entity=businesses&status=${encodeURIComponent(status)}&limit=50`,
+        secret,
+        messages: {
+          unauthorizedError: copy.unauthorizedError,
+          notConfiguredError: copy.notConfiguredError,
+          genericError: copy.genericError,
+        },
+        parseResponse: (res, signal) =>
+          parseAdminBusinessesQueueResponse<AdminBusinessRow>(
             res,
             'businesses',
             {
               unauthorizedError: copy.unauthorizedError,
               notConfiguredError: copy.notConfiguredError,
               genericError: copy.genericError,
-            }
-          );
-
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.businesses !== seq
-        ) {
-          return 'stale';
-        }
-
-        if (outcome.kind === 'auth_locked') {
-          lockWithError(outcome.error);
-          return 'auth_locked';
-        }
-
-        if (outcome.kind === 'queue_error') {
-          setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
-          setQueueLoadErrorMessageByScope((prev) => ({
-            ...prev,
-            businesses: outcome.error,
-          }));
-          setStatusNotice({
-            kind: 'error',
-            message: outcome.error,
-          });
-          return 'queue_error';
-        }
-
-        const list = outcome.items;
-        setAdminBusinesses(list);
-        setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: false }));
-        setQueueLoadErrorMessageByScope((prev) => ({
-          ...prev,
-          businesses: null,
-        }));
-        setSelectedIdsByScope((prev) => ({
-          ...prev,
-          businesses: pruneSelectionIds(
-            prev.businesses,
-            list.map((item) => item.id)
+            },
+            signal
           ),
-        }));
-        return 'ok';
-      } catch {
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.businesses !== seq
-        ) {
-          return 'stale';
-        }
-        setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
-        setQueueLoadErrorMessageByScope((prev) => ({
-          ...prev,
-          businesses: copy.genericError,
-        }));
-        setStatusNotice({ kind: 'error', message: copy.genericError });
-        return 'queue_error';
-      } finally {
-        if (
-          sessionGenerationRef.current === startGen &&
-          fetchSeqRef.current.businesses === seq
-        ) {
-          setLoadingBusinesses(false);
-        }
-      }
-    },
+        refs: {
+          mountedRef,
+          sessionGenerationRef,
+          fetchSeqRef,
+          fetchAbortRef,
+        },
+        callbacks: {
+          setLoading: setLoadingBusinesses,
+          setQueueError: (hasError, message) => {
+            setQueueLoadErrorByScope((prev) =>
+              prev.businesses === hasError
+                ? prev
+                : { ...prev, businesses: hasError }
+            );
+            setQueueLoadErrorMessageByScope((prev) =>
+              prev.businesses === message
+                ? prev
+                : { ...prev, businesses: message }
+            );
+          },
+          setItems: setAdminBusinesses,
+          pruneSelection: (ids) => {
+            setSelectedIdsByScope((prev) => ({
+              ...prev,
+              businesses: pruneSelectionIds(prev.businesses, ids),
+            }));
+          },
+          setStatusNotice,
+          lockWithError,
+        },
+      }),
     [
       copy.genericError,
       copy.notConfiguredError,
@@ -2119,110 +2967,56 @@ export default function PlaceModerationConsole({
     async (
       secret: string,
       status: BusinessListingStatus
-    ): Promise<AdminQueueFetchResult> => {
-      const startGen = sessionGenerationRef.current;
-      const seq = (fetchSeqRef.current.listings += 1);
-      setLoadingBusinessListings(true);
-      setQueueLoadErrorByScope((prev) =>
-        prev.listings ? { ...prev, listings: false } : prev
-      );
-      setQueueLoadErrorMessageByScope((prev) =>
-        prev.listings !== null ? { ...prev, listings: null } : prev
-      );
-      try {
-        const res = await fetch(
-          `/api/v1/rate/admin/businesses?entity=listings&status=${encodeURIComponent(status)}&limit=50`,
-          {
-            method: 'GET',
-            cache: 'no-store',
-            redirect: 'error',
-            headers: {
-              'X-Rate-Moderation-Secret': secret,
-            },
-          }
-        );
-
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.listings !== seq
-        ) {
-          return 'stale';
-        }
-
-        const outcome =
-          await parseAdminBusinessesQueueResponse<AdminBusinessListingRow>(
+    ): Promise<AdminQueueFetchResult> =>
+      executeAdminModerationQueueFetch<AdminBusinessListingRow>({
+        scope: 'listings',
+        url: `/api/v1/rate/admin/businesses?entity=listings&status=${encodeURIComponent(status)}&limit=50`,
+        secret,
+        messages: {
+          unauthorizedError: copy.unauthorizedError,
+          notConfiguredError: copy.notConfiguredError,
+          genericError: copy.genericError,
+        },
+        parseResponse: (res, signal) =>
+          parseAdminBusinessesQueueResponse<AdminBusinessListingRow>(
             res,
             'listings',
             {
               unauthorizedError: copy.unauthorizedError,
               notConfiguredError: copy.notConfiguredError,
               genericError: copy.genericError,
-            }
-          );
-
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.listings !== seq
-        ) {
-          return 'stale';
-        }
-
-        if (outcome.kind === 'auth_locked') {
-          lockWithError(outcome.error);
-          return 'auth_locked';
-        }
-
-        if (outcome.kind === 'queue_error') {
-          setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
-          setQueueLoadErrorMessageByScope((prev) => ({
-            ...prev,
-            listings: outcome.error,
-          }));
-          setStatusNotice({
-            kind: 'error',
-            message: outcome.error,
-          });
-          return 'queue_error';
-        }
-
-        const list = outcome.items;
-        setAdminBusinessListings(list);
-        setQueueLoadErrorByScope((prev) => ({ ...prev, listings: false }));
-        setQueueLoadErrorMessageByScope((prev) => ({
-          ...prev,
-          listings: null,
-        }));
-        setSelectedIdsByScope((prev) => ({
-          ...prev,
-          listings: pruneSelectionIds(
-            prev.listings,
-            list.map((item) => item.id)
+            },
+            signal
           ),
-        }));
-        return 'ok';
-      } catch {
-        if (
-          sessionGenerationRef.current !== startGen ||
-          fetchSeqRef.current.listings !== seq
-        ) {
-          return 'stale';
-        }
-        setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
-        setQueueLoadErrorMessageByScope((prev) => ({
-          ...prev,
-          listings: copy.genericError,
-        }));
-        setStatusNotice({ kind: 'error', message: copy.genericError });
-        return 'queue_error';
-      } finally {
-        if (
-          sessionGenerationRef.current === startGen &&
-          fetchSeqRef.current.listings === seq
-        ) {
-          setLoadingBusinessListings(false);
-        }
-      }
-    },
+        refs: {
+          mountedRef,
+          sessionGenerationRef,
+          fetchSeqRef,
+          fetchAbortRef,
+        },
+        callbacks: {
+          setLoading: setLoadingBusinessListings,
+          setQueueError: (hasError, message) => {
+            setQueueLoadErrorByScope((prev) =>
+              prev.listings === hasError
+                ? prev
+                : { ...prev, listings: hasError }
+            );
+            setQueueLoadErrorMessageByScope((prev) =>
+              prev.listings === message ? prev : { ...prev, listings: message }
+            );
+          },
+          setItems: setAdminBusinessListings,
+          pruneSelection: (ids) => {
+            setSelectedIdsByScope((prev) => ({
+              ...prev,
+              listings: pruneSelectionIds(prev.listings, ids),
+            }));
+          },
+          setStatusNotice,
+          lockWithError,
+        },
+      }),
     [
       copy.genericError,
       copy.notConfiguredError,
@@ -2233,54 +3027,52 @@ export default function PlaceModerationConsole({
 
   const unlockWithSecret = useCallback(
     async (candidateSecret: string) => {
-      const cleaned = candidateSecret.trim();
-      if (!cleaned) {
-        setAuthError(copy.secretRequiredError);
-        return;
-      }
-      const unlockStartGen = sessionGenerationRef.current;
-      setUnlocking(true);
-      setAuthError(null);
-      setStatusNotice(null);
-
-      try {
-        const results = await Promise.all([
-          fetchPhotosQueue(cleaned, photoFilter),
-          fetchClaimsQueue(cleaned, claimFilter),
-          fetchBusinessesQueue(cleaned, businessFilter),
-          fetchBusinessListingsQueue(cleaned, businessListingFilter),
-        ]);
-        if (
-          sessionGenerationRef.current === unlockStartGen &&
-          shouldUnlockFromQueueFetchResults(results)
-        ) {
-          setActiveSecret(cleaned);
-          setSecretInput('');
-        }
-      } finally {
-        setUnlocking(false);
-      }
+      await executeAdminModerationUnlock({
+        candidateSecret,
+        secretRequiredError: copy.secretRequiredError,
+        refs: {
+          mountedRef,
+          sessionGenerationRef,
+          unlockingRef,
+        },
+        callbacks: {
+          setUnlocking,
+          setAuthError,
+          setStatusNotice,
+          onUnlocked: (cleanedSecret) => {
+            setActiveSecret(cleanedSecret);
+            setSecretInput('');
+          },
+          fetchQueues: (cleanedSecret) =>
+            Promise.all([
+              fetchPhotosQueue(cleanedSecret, photoFilterRef.current),
+              fetchClaimsQueue(cleanedSecret, claimFilterRef.current),
+              fetchBusinessesQueue(cleanedSecret, businessFilterRef.current),
+              fetchBusinessListingsQueue(
+                cleanedSecret,
+                businessListingFilterRef.current
+              ),
+            ]),
+        },
+      });
     },
     [
-      businessFilter,
-      businessListingFilter,
-      claimFilter,
       copy.secretRequiredError,
       fetchBusinessListingsQueue,
       fetchBusinessesQueue,
       fetchClaimsQueue,
       fetchPhotosQueue,
-      photoFilter,
     ]
   );
 
   const handleUnlockSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (unlocking) return;
+    if (unlocking || unlockingRef.current) return;
     void unlockWithSecret(secretInput);
   };
 
   const handleSelectPhotoFilter = (nextFilter: PhotoFilter) => {
+    abortScopeQueueFetch('photos');
     setPhotoFilter(nextFilter);
     setPhotos([]);
     setSelectedIdsByScope((prev) => ({ ...prev, photos: [] }));
@@ -2288,10 +3080,13 @@ export default function PlaceModerationConsole({
     setBatchSummary(null);
     if (activeSecret) {
       void fetchPhotosQueue(activeSecret, nextFilter);
+    } else {
+      setLoadingPhotos(false);
     }
   };
 
   const handleSelectClaimFilter = (nextStatus: ClaimStatusFilter) => {
+    abortScopeQueueFetch('claims');
     setClaimFilter(nextStatus);
     setClaims([]);
     setSelectedIdsByScope((prev) => ({ ...prev, claims: [] }));
@@ -2299,12 +3094,15 @@ export default function PlaceModerationConsole({
     setBatchSummary(null);
     if (activeSecret) {
       void fetchClaimsQueue(activeSecret, nextStatus);
+    } else {
+      setLoadingClaims(false);
     }
   };
 
   const handleSelectBusinessFilter = (
     nextStatus: BusinessVerificationStatus
   ) => {
+    abortScopeQueueFetch('businesses');
     setBusinessFilter(nextStatus);
     setAdminBusinesses([]);
     setSelectedIdsByScope((prev) => ({ ...prev, businesses: [] }));
@@ -2312,12 +3110,15 @@ export default function PlaceModerationConsole({
     setBatchSummary(null);
     if (activeSecret) {
       void fetchBusinessesQueue(activeSecret, nextStatus);
+    } else {
+      setLoadingBusinesses(false);
     }
   };
 
   const handleSelectBusinessListingFilter = (
     nextStatus: BusinessListingStatus
   ) => {
+    abortScopeQueueFetch('listings');
     setBusinessListingFilter(nextStatus);
     setAdminBusinessListings([]);
     setSelectedIdsByScope((prev) => ({ ...prev, listings: [] }));
@@ -2325,11 +3126,13 @@ export default function PlaceModerationConsole({
     setBatchSummary(null);
     if (activeSecret) {
       void fetchBusinessListingsQueue(activeSecret, nextStatus);
+    } else {
+      setLoadingBusinessListings(false);
     }
   };
 
   const handleRefreshActive = () => {
-    if (!activeSecret || batchRunning) return;
+    if (!activeSecret || batchRunning || batchRunningRef.current) return;
     setStatusNotice(null);
     if (activeTab === 'photos') {
       void fetchPhotosQueue(activeSecret, photoFilter);
@@ -2342,341 +3145,240 @@ export default function PlaceModerationConsole({
     }
   };
 
-  const mapClaimError = (
-    status: number,
-    payload: ApiErrorPayload | null
-  ): string => {
-    const code = payload?.code;
-    if (status === 409) {
-      if (code === 'DNS_TXT_NOT_VERIFIED') return copy.claimDnsNotVerifiedError;
-      if (code === 'ALREADY_VERIFIED') return copy.claimAlreadyVerifiedError;
-      if (code === 'INVALID_STATE_TRANSITION') {
-        return copy.claimInvalidTransitionError;
-      }
-      if (code === 'CLAIM_STATE_CONFLICT') return copy.claimStateConflictError;
-    }
-    return payload?.error || copy.genericError;
-  };
-
-  const executeBusinessModerationRequest = async (
+  const executeBusinessModerationRequest = (
     secret: string,
     business: AdminBusinessRow,
     nextStatus: AdminBusinessTransitionStatus,
     verifyDomain: boolean
-  ): Promise<BatchItemOutcome> => {
-    const res = await fetch('/api/v1/rate/admin/businesses', {
-      method: 'PATCH',
-      cache: 'no-store',
-      redirect: 'error',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Rate-Moderation-Secret': secret,
+  ): Promise<BatchItemOutcome> =>
+    executeAdminBusinessModerationPatch({
+      secret,
+      business,
+      nextStatus,
+      verifyDomain,
+      messages: {
+        unauthorizedError: copy.unauthorizedError,
+        notConfiguredError: copy.notConfiguredError,
+        genericError: copy.genericError,
+        businessDomainConflictError: copy.businessDomainConflictError,
       },
-      body: JSON.stringify({
-        entity: 'business',
-        business_id: business.id,
-        status: nextStatus,
-        verify_domain: verifyDomain,
-      }),
+      refs: {
+        mountedRef,
+        sessionGenerationRef,
+      },
     });
 
-    if (res.status === 401) {
-      return {
-        ok: false,
-        authLocked: true,
-        status: 401,
-        code: 'UNAUTHORIZED',
-        error: copy.unauthorizedError,
-      };
-    }
-
-    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
-    if (isModerationNotConfiguredResponse(res.status, json?.code)) {
-      return {
-        ok: false,
-        authLocked: true,
-        status: 503,
-        code: 'MODERATION_NOT_CONFIGURED',
-        error: copy.notConfiguredError,
-      };
-    }
-    if (!res.ok || !json?.ok) {
-      const message =
-        res.status === 409 && json?.code === 'DOMAIN_ALREADY_VERIFIED'
-          ? copy.businessDomainConflictError
-          : json?.error || copy.genericError;
-      return {
-        ok: false,
-        status: res.status,
-        code: json?.code ?? null,
-        error: message,
-      };
-    }
-    return { ok: true };
-  };
-
-  const executeBusinessListingModerationRequest = async (
+  const executeBusinessListingModerationRequest = (
     secret: string,
     listing: AdminBusinessListingRow,
     nextStatus: AdminListingTransitionStatus,
     resolvedNote: string
-  ): Promise<BatchItemOutcome> => {
-    const itemId = (businessListingItemIds[listing.id] ?? '').trim();
-    const body: Record<string, unknown> = {
-      entity: 'listing',
-      listing_id: listing.id,
-      status: nextStatus,
-    };
-    if (resolvedNote.length > 0) {
-      body.moderation_note = resolvedNote.slice(0, 1000);
-    }
-    if (itemId.length > 0) {
-      body.item_id = itemId;
-    }
-
-    const res = await fetch('/api/v1/rate/admin/businesses', {
-      method: 'PATCH',
-      cache: 'no-store',
-      redirect: 'error',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Rate-Moderation-Secret': secret,
+  ): Promise<BatchItemOutcome> =>
+    executeAdminBusinessListingModerationPatch({
+      secret,
+      listing,
+      nextStatus,
+      resolvedNote,
+      itemId: (businessListingItemIds[listing.id] ?? '').trim(),
+      messages: {
+        unauthorizedError: copy.unauthorizedError,
+        notConfiguredError: copy.notConfiguredError,
+        genericError: copy.genericError,
+        listingExclusiveRoleConflictError:
+          copy.listingExclusiveRoleConflictError,
       },
-      body: JSON.stringify(body),
+      refs: {
+        mountedRef,
+        sessionGenerationRef,
+      },
     });
 
-    if (res.status === 401) {
-      return {
-        ok: false,
-        authLocked: true,
-        status: 401,
-        code: 'UNAUTHORIZED',
-        error: copy.unauthorizedError,
-      };
-    }
-
-    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
-    if (isModerationNotConfiguredResponse(res.status, json?.code)) {
-      return {
-        ok: false,
-        authLocked: true,
-        status: 503,
-        code: 'MODERATION_NOT_CONFIGURED',
-        error: copy.notConfiguredError,
-      };
-    }
-    if (!res.ok || !json?.ok) {
-      const message =
-        res.status === 409 && json?.code === 'EXCLUSIVE_ROLE_CONFLICT'
-          ? copy.listingExclusiveRoleConflictError
-          : json?.error || copy.genericError;
-      return {
-        ok: false,
-        status: res.status,
-        code: json?.code ?? null,
-        error: message,
-      };
-    }
-    return { ok: true };
-  };
-
-  const executePhotoModerationRequest = async (
+  const executePhotoModerationRequest = (
     secret: string,
     photo: AdminPlacePhoto,
     action: 'approve' | 'reject' | 'delete',
     resolvedReason: string
-  ): Promise<BatchItemOutcome> => {
-    const body: Record<string, unknown> = {
-      photo_id: photo.id,
+  ): Promise<BatchItemOutcome> =>
+    executeAdminPhotoModerationPatch({
+      secret,
+      photo,
       action,
-    };
-    if (action === 'reject' && resolvedReason.length > 0) {
-      body.moderation_reason = resolvedReason.slice(0, 500);
-    }
-
-    const res = await fetch('/api/v1/rate/admin/place-photos', {
-      method: 'PATCH',
-      cache: 'no-store',
-      redirect: 'error',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Rate-Moderation-Secret': secret,
-      },
-      body: JSON.stringify(body),
-    });
-
-    return parseAdminModerationMutationResponse(res, {
-      unauthorizedError: copy.unauthorizedError,
-      notConfiguredError: copy.notConfiguredError,
-      genericError: copy.genericError,
-    });
-  };
-
-  const executeClaimModerationRequest = async (
-    secret: string,
-    claim: AdminPlaceClaim,
-    nextStatus: 'verified' | 'rejected' | 'revoked',
-    resolvedNote: string
-  ): Promise<BatchItemOutcome> => {
-    const body: Record<string, unknown> = {
-      claim_id: claim.id,
-      status: nextStatus,
-    };
-    if (resolvedNote.length > 0) {
-      body.note = resolvedNote.slice(0, 500);
-    }
-
-    const res = await fetch('/api/v1/rate/admin/place-claims', {
-      method: 'PATCH',
-      cache: 'no-store',
-      redirect: 'error',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Rate-Moderation-Secret': secret,
-      },
-      body: JSON.stringify(body),
-    });
-
-    return parseAdminModerationMutationResponse(
-      res,
-      {
+      resolvedReason,
+      messages: {
         unauthorizedError: copy.unauthorizedError,
         notConfiguredError: copy.notConfiguredError,
         genericError: copy.genericError,
       },
-      mapClaimError
-    );
-  };
+      refs: {
+        mountedRef,
+        sessionGenerationRef,
+      },
+    });
+
+  const executeClaimModerationRequest = (
+    secret: string,
+    claim: AdminPlaceClaim,
+    nextStatus: 'verified' | 'rejected' | 'revoked',
+    resolvedNote: string
+  ): Promise<BatchItemOutcome> =>
+    executeAdminClaimModerationPatch({
+      secret,
+      claim,
+      nextStatus,
+      resolvedNote,
+      messages: {
+        unauthorizedError: copy.unauthorizedError,
+        notConfiguredError: copy.notConfiguredError,
+        genericError: copy.genericError,
+        claimDnsNotVerifiedError: copy.claimDnsNotVerifiedError,
+        claimAlreadyVerifiedError: copy.claimAlreadyVerifiedError,
+        claimInvalidTransitionError: copy.claimInvalidTransitionError,
+        claimStateConflictError: copy.claimStateConflictError,
+      },
+      refs: {
+        mountedRef,
+        sessionGenerationRef,
+      },
+    });
 
   const handleModerateBusiness = async (
     business: AdminBusinessRow,
     nextStatus: AdminBusinessTransitionStatus,
     verifyDomain: boolean
   ) => {
-    if (!activeSecret || businessBusyId || batchRunning) return;
-    setBusinessBusyId(business.id);
-    setStatusNotice(null);
-
-    try {
-      const outcome = await executeBusinessModerationRequest(
-        activeSecret,
-        business,
-        nextStatus,
-        verifyDomain
-      );
-      if (outcome.authLocked) {
-        lockWithError(outcome.error ?? copy.unauthorizedError);
-        return;
-      }
-      if (!outcome.ok) {
-        setStatusNotice({
-          kind: 'error',
-          message: outcome.error || copy.genericError,
-        });
-        return;
-      }
-
-      setStatusNotice({
-        kind: 'success',
-        message: copy.businessUpdatedSuccess,
-      });
-      await fetchBusinessesQueue(activeSecret, businessFilter);
-    } catch {
-      setStatusNotice({ kind: 'error', message: copy.genericError });
-    } finally {
-      setBusinessBusyId(null);
-    }
+    if (!activeSecret || businessBusyId) return;
+    await executeAdminModerationSingleMutation({
+      itemId: business.id,
+      activeSecret,
+      batchRunning,
+      messages: {
+        unauthorizedError: copy.unauthorizedError,
+        genericError: copy.genericError,
+      },
+      refs: {
+        mountedRef,
+        sessionGenerationRef,
+        busyRef: businessBusyRef,
+        batchRunningRef,
+      },
+      callbacks: {
+        setBusyId: setBusinessBusyId,
+        setStatusNotice,
+        lockWithError,
+        executeRequest: () =>
+          executeBusinessModerationRequest(
+            activeSecret,
+            business,
+            nextStatus,
+            verifyDomain
+          ),
+        onSuccess: () => {
+          setStatusNotice({
+            kind: 'success',
+            message: copy.businessUpdatedSuccess,
+          });
+        },
+        refreshQueue: () =>
+          fetchBusinessesQueue(activeSecret, businessFilterRef.current),
+      },
+    });
   };
 
   const handleModerateBusinessListing = async (
     listing: AdminBusinessListingRow,
     nextStatus: AdminListingTransitionStatus
   ) => {
-    if (!activeSecret || businessListingBusyId || batchRunning) return;
-    setBusinessListingBusyId(listing.id);
-    setStatusNotice(null);
-
-    try {
-      const note = (businessListingNotes[listing.id] ?? '').trim();
-      const outcome = await executeBusinessListingModerationRequest(
-        activeSecret,
-        listing,
-        nextStatus,
-        note
-      );
-      if (outcome.authLocked) {
-        lockWithError(outcome.error ?? copy.unauthorizedError);
-        return;
-      }
-      if (!outcome.ok) {
-        setStatusNotice({
-          kind: 'error',
-          message: outcome.error || copy.genericError,
-        });
-        return;
-      }
-
-      setStatusNotice({
-        kind: 'success',
-        message: copy.businessListingUpdatedSuccess,
-      });
-      await fetchBusinessListingsQueue(activeSecret, businessListingFilter);
-    } catch {
-      setStatusNotice({ kind: 'error', message: copy.genericError });
-    } finally {
-      setBusinessListingBusyId(null);
-    }
+    if (!activeSecret || businessListingBusyId) return;
+    const note = (businessListingNotes[listing.id] ?? '').trim();
+    await executeAdminModerationSingleMutation({
+      itemId: listing.id,
+      activeSecret,
+      batchRunning,
+      messages: {
+        unauthorizedError: copy.unauthorizedError,
+        genericError: copy.genericError,
+      },
+      refs: {
+        mountedRef,
+        sessionGenerationRef,
+        busyRef: businessListingBusyRef,
+        batchRunningRef,
+      },
+      callbacks: {
+        setBusyId: setBusinessListingBusyId,
+        setStatusNotice,
+        lockWithError,
+        executeRequest: () =>
+          executeBusinessListingModerationRequest(
+            activeSecret,
+            listing,
+            nextStatus,
+            note
+          ),
+        onSuccess: () => {
+          setStatusNotice({
+            kind: 'success',
+            message: copy.businessListingUpdatedSuccess,
+          });
+        },
+        refreshQueue: () =>
+          fetchBusinessListingsQueue(
+            activeSecret,
+            businessListingFilterRef.current
+          ),
+      },
+    });
   };
 
   const handlePhotoAction = async (
     photo: AdminPlacePhoto,
     action: 'approve' | 'reject' | 'delete'
   ) => {
-    if (!activeSecret || photoBusyId || batchRunning) return;
-    setPhotoBusyId(photo.id);
-    setStatusNotice(null);
-
-    try {
-      const reason = (photoReasons[photo.id] ?? '').trim();
-      const outcome = await executePhotoModerationRequest(
-        activeSecret,
-        photo,
-        action,
-        reason
-      );
-      if (outcome.authLocked) {
-        lockWithError(outcome.error ?? copy.unauthorizedError);
-        return;
-      }
-      if (!outcome.ok) {
-        setStatusNotice({
-          kind: 'error',
-          message: outcome.error || copy.genericError,
-        });
-        return;
-      }
-
-      if (action === 'delete') {
-        setConfirmDeletePhoto(null);
-        setStatusNotice({ kind: 'success', message: copy.photoDeletedSuccess });
-      } else if (action === 'approve') {
-        setStatusNotice({
-          kind: 'success',
-          message: copy.photoApprovedSuccess,
-        });
-      } else {
-        setStatusNotice({
-          kind: 'success',
-          message: copy.photoRejectedSuccess,
-        });
-      }
-
-      await fetchPhotosQueue(activeSecret, photoFilter);
-    } catch {
-      setStatusNotice({ kind: 'error', message: copy.genericError });
-    } finally {
-      setPhotoBusyId(null);
-    }
+    if (!activeSecret || photoBusyId) return;
+    const reason = (photoReasons[photo.id] ?? '').trim();
+    await executeAdminModerationSingleMutation({
+      itemId: photo.id,
+      activeSecret,
+      batchRunning,
+      messages: {
+        unauthorizedError: copy.unauthorizedError,
+        genericError: copy.genericError,
+      },
+      refs: {
+        mountedRef,
+        sessionGenerationRef,
+        busyRef: photoBusyRef,
+        batchRunningRef,
+      },
+      callbacks: {
+        setBusyId: setPhotoBusyId,
+        setStatusNotice,
+        lockWithError,
+        executeRequest: () =>
+          executePhotoModerationRequest(activeSecret, photo, action, reason),
+        onSuccess: () => {
+          if (action === 'delete') {
+            setConfirmDeletePhoto(null);
+            setStatusNotice({
+              kind: 'success',
+              message: copy.photoDeletedSuccess,
+            });
+          } else if (action === 'approve') {
+            setStatusNotice({
+              kind: 'success',
+              message: copy.photoApprovedSuccess,
+            });
+          } else {
+            setStatusNotice({
+              kind: 'success',
+              message: copy.photoRejectedSuccess,
+            });
+          }
+        },
+        refreshQueue: () =>
+          fetchPhotosQueue(activeSecret, photoFilterRef.current),
+      },
+    });
   };
 
   const handleClaimAction = async (
@@ -2684,52 +3386,57 @@ export default function PlaceModerationConsole({
     nextStatus: 'verified' | 'rejected' | 'revoked',
     explicitNote?: string
   ) => {
-    if (!activeSecret || claimBusyId || batchRunning) return;
-    setClaimBusyId(claim.id);
-    setStatusNotice(null);
-
-    try {
-      const noteValue = (explicitNote ?? claimNotes[claim.id] ?? '').trim();
-      const outcome = await executeClaimModerationRequest(
-        activeSecret,
-        claim,
-        nextStatus,
-        noteValue
-      );
-      if (outcome.authLocked) {
-        lockWithError(outcome.error ?? copy.unauthorizedError);
-        return;
-      }
-      if (!outcome.ok) {
-        setStatusNotice({
-          kind: 'error',
-          message: outcome.error || copy.genericError,
-        });
-        return;
-      }
-
-      if (nextStatus === 'revoked') {
-        setConfirmRevokeClaim(null);
-        setRevokeReasonInput('');
-        setStatusNotice({ kind: 'success', message: copy.claimRevokedSuccess });
-      } else if (nextStatus === 'verified') {
-        setStatusNotice({
-          kind: 'success',
-          message: copy.claimVerifiedSuccess,
-        });
-      } else {
-        setStatusNotice({
-          kind: 'success',
-          message: copy.claimRejectedSuccess,
-        });
-      }
-
-      await fetchClaimsQueue(activeSecret, claimFilter);
-    } catch {
-      setStatusNotice({ kind: 'error', message: copy.genericError });
-    } finally {
-      setClaimBusyId(null);
-    }
+    if (!activeSecret || claimBusyId) return;
+    const noteValue = (explicitNote ?? claimNotes[claim.id] ?? '').trim();
+    await executeAdminModerationSingleMutation({
+      itemId: claim.id,
+      activeSecret,
+      batchRunning,
+      messages: {
+        unauthorizedError: copy.unauthorizedError,
+        genericError: copy.genericError,
+      },
+      refs: {
+        mountedRef,
+        sessionGenerationRef,
+        busyRef: claimBusyRef,
+        batchRunningRef,
+      },
+      callbacks: {
+        setBusyId: setClaimBusyId,
+        setStatusNotice,
+        lockWithError,
+        executeRequest: () =>
+          executeClaimModerationRequest(
+            activeSecret,
+            claim,
+            nextStatus,
+            noteValue
+          ),
+        onSuccess: () => {
+          if (nextStatus === 'revoked') {
+            setConfirmRevokeClaim(null);
+            setRevokeReasonInput('');
+            setStatusNotice({
+              kind: 'success',
+              message: copy.claimRevokedSuccess,
+            });
+          } else if (nextStatus === 'verified') {
+            setStatusNotice({
+              kind: 'success',
+              message: copy.claimVerifiedSuccess,
+            });
+          } else {
+            setStatusNotice({
+              kind: 'success',
+              message: copy.claimRejectedSuccess,
+            });
+          }
+        },
+        refreshQueue: () =>
+          fetchClaimsQueue(activeSecret, claimFilterRef.current),
+      },
+    });
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -2997,7 +3704,20 @@ export default function PlaceModerationConsole({
   };
 
   const handleOpenBatchConfirm = (action: BatchModerationAction) => {
-    if (batchRunning || isAnySingleBusy || activeQueueUnavailable) return;
+    const anySingleBusyRef =
+      businessBusyRef.current ||
+      businessListingBusyRef.current ||
+      photoBusyRef.current ||
+      claimBusyRef.current;
+    if (
+      batchRunning ||
+      batchRunningRef.current ||
+      isAnySingleBusy ||
+      anySingleBusyRef ||
+      activeQueueUnavailable
+    ) {
+      return;
+    }
     const targets = action === 'approve' ? approveTargets : rejectTargets;
     if (targets.ids.length === 0) return;
     setBatchNoteInput('');
@@ -3010,12 +3730,19 @@ export default function PlaceModerationConsole({
   };
 
   const handleConfirmBatch = async () => {
+    const anySingleBusyRef =
+      businessBusyRef.current ||
+      businessListingBusyRef.current ||
+      photoBusyRef.current ||
+      claimBusyRef.current;
     if (
       !activeSecret ||
+      !mountedRef.current ||
       !pendingBatch ||
       batchRunning ||
       batchRunningRef.current ||
       isAnySingleBusy ||
+      anySingleBusyRef ||
       activeQueueUnavailable
     ) {
       return;
@@ -3023,7 +3750,7 @@ export default function PlaceModerationConsole({
     batchRunningRef.current = true;
     const runGeneration = sessionGenerationRef.current;
     const isStillActiveSession = () =>
-      sessionGenerationRef.current === runGeneration;
+      mountedRef.current && sessionGenerationRef.current === runGeneration;
     const { scope, action, ids } = pendingBatch;
     const sharedNote = batchNoteInput.trim();
     const idSet = new Set(ids);
@@ -3196,13 +3923,16 @@ export default function PlaceModerationConsole({
       }));
 
       if (scope === 'photos') {
-        await fetchPhotosQueue(activeSecret, photoFilter);
+        await fetchPhotosQueue(activeSecret, photoFilterRef.current);
       } else if (scope === 'claims') {
-        await fetchClaimsQueue(activeSecret, claimFilter);
+        await fetchClaimsQueue(activeSecret, claimFilterRef.current);
       } else if (scope === 'businesses') {
-        await fetchBusinessesQueue(activeSecret, businessFilter);
+        await fetchBusinessesQueue(activeSecret, businessFilterRef.current);
       } else {
-        await fetchBusinessListingsQueue(activeSecret, businessListingFilter);
+        await fetchBusinessListingsQueue(
+          activeSecret,
+          businessListingFilterRef.current
+        );
       }
 
       if (!isStillActiveSession()) {
@@ -3213,10 +3943,12 @@ export default function PlaceModerationConsole({
       setBatchNoteInput('');
       setBatchSummary(summary);
     } finally {
-      batchRunningRef.current = false;
-      if (isStillActiveSession()) {
-        setBatchRunning(false);
-        setBatchProgress(null);
+      if (sessionGenerationRef.current === runGeneration) {
+        batchRunningRef.current = false;
+        if (mountedRef.current) {
+          setBatchRunning(false);
+          setBatchProgress(null);
+        }
       }
     }
   };
