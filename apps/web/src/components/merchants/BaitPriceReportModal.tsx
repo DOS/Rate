@@ -16,10 +16,50 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { isPlainRecord } from '@/lib/client-guards';
+import {
+  UNSAFE_OBJECT_KEYS,
+  isPlainRecord,
+  readSafeOwnProp,
+} from '@/lib/client-guards';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const JSON_SUFFIX_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/;
+const VALID_REPORT_STATUSES: ReadonlySet<string> = new Set([
+  'active',
+  'retracted',
+  'dismissed',
+]);
+const VALID_REPORT_REASONS: ReadonlySet<string> = new Set(BAIT_REPORT_REASONS);
+
+export const BAIT_REPORT_ELIGIBILITY_403_CODES: ReadonlySet<string> = new Set([
+  'REPORTER_NOT_ELIGIBLE',
+  'ACCOUNT_ANONYMOUS',
+  'ACCOUNT_UNCONFIRMED',
+  'ACCOUNT_TOO_NEW',
+  'ACCOUNT_INELIGIBLE',
+]);
+
+export type BaitReportStatus = 'active' | 'retracted' | 'dismissed';
+export type BaitReportAction = 'report' | 'retract';
+
+export type BaitReportFeedbackKey =
+  | 'baitReportSubmittedSuccess'
+  | 'baitReportRetractedSuccess'
+  | 'baitReportAuthRequired'
+  | 'baitReportEligibilityError'
+  | 'baitReportDismissedError'
+  | 'baitReportRateLimitError'
+  | 'baitReportGenericError';
+
+export interface BaitReportResponseLike {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly headers?: { get?: (name: string) => string | null } | null;
+  readonly body?: { cancel?: () => unknown } | null;
+  json: () => Promise<unknown>;
+}
 
 export interface BaitPriceReportDialogProps {
   merchantId: string;
@@ -42,10 +82,350 @@ export interface BaitPriceReportModalProps {
   initialOpen?: boolean;
 }
 
-interface ExistingReportState {
-  status: 'active' | 'retracted' | 'dismissed';
-  reason: BaitReportReason;
-  quoted_price_vnd: number | null;
+export interface ExistingReportState {
+  readonly status: BaitReportStatus;
+  readonly reason: BaitReportReason;
+  readonly quoted_price_vnd: number | null;
+}
+
+export type ExistingBaitReportParseResult =
+  | { readonly ok: true; readonly report: ExistingReportState | null }
+  | { readonly ok: false };
+
+export type BaitReportSubmitOutcome =
+  | {
+      readonly kind: 'success';
+      readonly messageKey:
+        'baitReportSubmittedSuccess' | 'baitReportRetractedSuccess';
+      readonly report: ExistingReportState | null;
+    }
+  | {
+      readonly kind: 'auth';
+      readonly messageKey: 'baitReportAuthRequired';
+    }
+  | {
+      readonly kind: 'error';
+      readonly messageKey:
+        | 'baitReportDismissedError'
+        | 'baitReportEligibilityError'
+        | 'baitReportRateLimitError'
+        | 'baitReportGenericError';
+    };
+
+function hasOwnPropSafe(source: Record<string, unknown>, key: string): boolean {
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) return false;
+  try {
+    return Object.hasOwn(source, key);
+  } catch {
+    return false;
+  }
+}
+
+function isJsonContentType(res: BaitReportResponseLike): boolean {
+  let raw: string | null | undefined;
+  try {
+    raw = res.headers?.get?.('content-type');
+  } catch {
+    return false;
+  }
+  if (typeof raw !== 'string') return false;
+  const mime = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return mime === 'application/json' || JSON_SUFFIX_MIME_RE.test(mime);
+}
+
+function parseExistingReportRecord(raw: unknown): ExistingReportState | null {
+  if (!isPlainRecord(raw)) return null;
+  const status = readSafeOwnProp(raw, 'status');
+  const reason = readSafeOwnProp(raw, 'reason');
+  if (
+    typeof status !== 'string' ||
+    !VALID_REPORT_STATUSES.has(status) ||
+    typeof reason !== 'string' ||
+    !VALID_REPORT_REASONS.has(reason)
+  ) {
+    return null;
+  }
+  const rawQuoted = readSafeOwnProp(raw, 'quoted_price_vnd');
+  const quoted =
+    typeof rawQuoted === 'number' && Number.isFinite(rawQuoted) && rawQuoted > 0
+      ? rawQuoted
+      : null;
+  return {
+    status: status as BaitReportStatus,
+    reason: reason as BaitReportReason,
+    quoted_price_vnd: quoted,
+  };
+}
+
+/**
+ * Strictly validates a parsed JSON payload from
+ * `GET /api/v1/rate/merchants/[id]/bait-report`.
+ */
+export function parseExistingBaitReportPayload(
+  raw: unknown
+): ExistingBaitReportParseResult {
+  if (!isPlainRecord(raw)) return { ok: false };
+  if (readSafeOwnProp(raw, 'ok') !== true) return { ok: false };
+  const data = readSafeOwnProp(raw, 'data');
+  if (!isPlainRecord(data)) return { ok: false };
+  if (!hasOwnPropSafe(data, 'report')) return { ok: false };
+  const rawReport = readSafeOwnProp(data, 'report');
+  if (rawReport === null) {
+    return { ok: true, report: null };
+  }
+  const parsedReport = parseExistingReportRecord(rawReport);
+  if (!parsedReport) return { ok: false };
+  return { ok: true, report: parsedReport };
+}
+
+/**
+ * Validates a `GET /api/v1/rate/merchants/[id]/bait-report` fetch response,
+ * rejecting non-ok, HTTP 204/205, non-JSON, and malformed envelopes while
+ * canceling unread response bodies.
+ */
+export async function parseExistingBaitReportResponse(
+  res: BaitReportResponseLike
+): Promise<ExistingBaitReportParseResult> {
+  if (
+    !res.ok ||
+    res.status === 204 ||
+    res.status === 205 ||
+    !isJsonContentType(res)
+  ) {
+    cancelUnreadResponseBody(res);
+    return { ok: false };
+  }
+  let raw: unknown;
+  try {
+    raw = await res.json();
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false };
+  }
+  return parseExistingBaitReportPayload(raw);
+}
+
+/**
+ * Pure mapper for `POST /api/v1/rate/merchants/[id]/bait-report` outcomes.
+ * Allowlists 403 error codes and fails closed on 204/205 or malformed 2xx
+ * envelopes without mutating state.
+ */
+export function mapBaitReportSubmitOutcome(
+  status: number,
+  ok: boolean,
+  action: BaitReportAction,
+  payload: unknown
+): BaitReportSubmitOutcome {
+  if (status === 401) {
+    return { kind: 'auth', messageKey: 'baitReportAuthRequired' };
+  }
+  if (status === 403) {
+    const rawCode = readSafeOwnProp(payload, 'code');
+    const code = typeof rawCode === 'string' ? rawCode.trim() : '';
+    if (code === 'REPORT_DISMISSED') {
+      return { kind: 'error', messageKey: 'baitReportDismissedError' };
+    }
+    if (BAIT_REPORT_ELIGIBILITY_403_CODES.has(code)) {
+      return { kind: 'error', messageKey: 'baitReportEligibilityError' };
+    }
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+  if (status === 429) {
+    return { kind: 'error', messageKey: 'baitReportRateLimitError' };
+  }
+  if (!ok || status === 204 || status === 205) {
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+
+  if (!isPlainRecord(payload) || readSafeOwnProp(payload, 'ok') !== true) {
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+
+  const data = readSafeOwnProp(payload, 'data');
+  if (!isPlainRecord(data)) {
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+
+  const hasStatus = hasOwnPropSafe(data, 'status');
+  const rawStatus = hasStatus ? readSafeOwnProp(data, 'status') : undefined;
+  const hasReport = hasOwnPropSafe(data, 'report');
+  const rawReport = hasReport ? readSafeOwnProp(data, 'report') : undefined;
+
+  if (action === 'retract') {
+    if (rawStatus !== 'retracted') {
+      return { kind: 'error', messageKey: 'baitReportGenericError' };
+    }
+    if (rawReport === undefined || rawReport === null) {
+      return {
+        kind: 'success',
+        messageKey: 'baitReportRetractedSuccess',
+        report: null,
+      };
+    }
+    const parsedReport = parseExistingReportRecord(rawReport);
+    if (!parsedReport || parsedReport.status !== 'retracted') {
+      return { kind: 'error', messageKey: 'baitReportGenericError' };
+    }
+    return {
+      kind: 'success',
+      messageKey: 'baitReportRetractedSuccess',
+      report: parsedReport,
+    };
+  }
+
+  if (rawStatus !== undefined && rawStatus !== 'active') {
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+
+  if (rawReport !== undefined && rawReport !== null) {
+    const parsedReport = parseExistingReportRecord(rawReport);
+    if (!parsedReport || parsedReport.status !== 'active') {
+      return { kind: 'error', messageKey: 'baitReportGenericError' };
+    }
+    return {
+      kind: 'success',
+      messageKey: 'baitReportSubmittedSuccess',
+      report: parsedReport,
+    };
+  }
+
+  if (rawStatus === 'active') {
+    return {
+      kind: 'success',
+      messageKey: 'baitReportSubmittedSuccess',
+      report: null,
+    };
+  }
+
+  return { kind: 'error', messageKey: 'baitReportGenericError' };
+}
+
+/**
+ * Resolves a `POST /api/v1/rate/merchants/[id]/bait-report` response while
+ * canceling unread bodies for 401, 429, 204/205, non-403 errors, non-JSON,
+ * and malformed JSON responses.
+ */
+export async function resolveBaitReportSubmitResponse(
+  res: BaitReportResponseLike,
+  action: BaitReportAction
+): Promise<BaitReportSubmitOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', messageKey: 'baitReportAuthRequired' };
+  }
+  if (res.status === 429) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', messageKey: 'baitReportRateLimitError' };
+  }
+  if (res.status === 204 || res.status === 205) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+  if (!res.ok && res.status !== 403) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+  if (!isJsonContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return mapBaitReportSubmitOutcome(res.status, res.ok, action, null);
+  }
+  let raw: unknown = null;
+  try {
+    raw = await res.json();
+  } catch {
+    cancelUnreadResponseBody(res);
+    raw = null;
+  }
+  return mapBaitReportSubmitOutcome(res.status, res.ok, action, raw);
+}
+
+/**
+ * Executes the initial `GET /api/v1/rate/merchants/[id]/bait-report` pre-fetch
+ * with `cache: 'no-store'`, `credentials: 'include'`, `redirect: 'error'`,
+ * `AbortSignal`, and stale/aborted unread body cleanup.
+ */
+export async function executeBaitReportPrefetch(options: {
+  readonly merchantId: string;
+  readonly productId?: string | null;
+  readonly signal?: AbortSignal;
+  readonly isStale?: () => boolean;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<ExistingBaitReportParseResult | null> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const isStale = () =>
+    Boolean(options.isStale?.()) || Boolean(options.signal?.aborted);
+
+  if (isStale()) return null;
+
+  const query = options.productId
+    ? `?productId=${encodeURIComponent(options.productId)}`
+    : '';
+  try {
+    const res = await fetchFn(
+      `/api/v1/rate/merchants/${encodeURIComponent(options.merchantId)}/bait-report${query}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'include',
+        redirect: 'error',
+        signal: options.signal,
+      }
+    );
+    if (isStale()) {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+    const parsed = await parseExistingBaitReportResponse(res);
+    if (isStale()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Executes `POST /api/v1/rate/merchants/[id]/bait-report` with
+ * `cache: 'no-store'`, `credentials: 'include'`, `redirect: 'error'`,
+ * `AbortSignal`, and stale/aborted unread body cleanup.
+ */
+export async function executeBaitReportSubmit(options: {
+  readonly merchantId: string;
+  readonly action: BaitReportAction;
+  readonly body: Readonly<Record<string, unknown>>;
+  readonly signal?: AbortSignal;
+  readonly isStale?: () => boolean;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<BaitReportSubmitOutcome | null> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const isStale = () =>
+    Boolean(options.isStale?.()) || Boolean(options.signal?.aborted);
+
+  if (isStale()) return null;
+
+  try {
+    const res = await fetchFn(
+      `/api/v1/rate/merchants/${encodeURIComponent(options.merchantId)}/bait-report`,
+      {
+        method: 'POST',
+        cache: 'no-store',
+        credentials: 'include',
+        redirect: 'error',
+        signal: options.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(options.body),
+      }
+    );
+    if (isStale()) {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+    const outcome = await resolveBaitReportSubmitResponse(res, options.action);
+    if (isStale()) return null;
+    return outcome;
+  } catch {
+    if (isStale()) return null;
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
 }
 
 function BaitPriceReportDialogCore({
@@ -72,66 +452,109 @@ function BaitPriceReportDialogCore({
     message: string;
   } | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const mountedRef = useRef(true);
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+  const submitAbortRef = useRef<AbortController | null>(null);
+  const submittingRef = useRef(false);
+  const targetSeqRef = useRef(0);
+  const requestSeqRef = useRef(0);
+  const prevTargetKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      prefetchAbortRef.current?.abort();
+      prefetchAbortRef.current = null;
+      submitAbortRef.current?.abort();
+      submitAbortRef.current = null;
+      submittingRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     closeButtonRef.current?.focus();
 
-    let cancelled = false;
-    const query = productId
-      ? `?productId=${encodeURIComponent(productId)}`
-      : '';
-    void fetch(
-      `/api/v1/rate/merchants/${encodeURIComponent(merchantId)}/bait-report${query}`,
-      { credentials: 'include', redirect: 'error' }
-    )
-      .then(async (res) => {
-        if (!res.ok) return null;
-        return (await res.json()) as unknown;
-      })
-      .then((payload) => {
-        if (cancelled || !isPlainRecord(payload)) return;
-        const data = isPlainRecord(payload.data) ? payload.data : null;
-        const rep = data && isPlainRecord(data.report) ? data.report : null;
-        if (!rep) {
-          setExisting(null);
-          return;
-        }
-        const status = rep.status;
-        const repReason = rep.reason;
-        if (
-          (status === 'active' ||
-            status === 'retracted' ||
-            status === 'dismissed') &&
-          typeof repReason === 'string' &&
-          (BAIT_REPORT_REASONS as readonly string[]).includes(repReason)
-        ) {
-          const quoted =
-            typeof rep.quoted_price_vnd === 'number' &&
-            Number.isFinite(rep.quoted_price_vnd)
-              ? rep.quoted_price_vnd
-              : null;
-          setExisting({
-            status,
-            reason: repReason as BaitReportReason,
-            quoted_price_vnd: quoted,
-          });
-          setReason(repReason as BaitReportReason);
-          if (quoted !== null) setQuotedPriceInput(String(quoted));
-        }
-      })
-      .catch(() => {
-        // Ignore silent pre-fetch failures (e.g. unauthenticated visitor).
-      });
+    const targetKey = `${merchantId}\0${productId ?? ''}`;
+    const targetChanged =
+      prevTargetKeyRef.current !== null &&
+      prevTargetKeyRef.current !== targetKey;
+    prevTargetKeyRef.current = targetKey;
+
+    targetSeqRef.current += 1;
+    requestSeqRef.current += 1;
+    const targetSeq = targetSeqRef.current;
+    const requestSeq = requestSeqRef.current;
+
+    prefetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    prefetchAbortRef.current = controller;
+
+    if (targetChanged) {
+      submitAbortRef.current?.abort();
+      submitAbortRef.current = null;
+      submittingRef.current = false;
+      setExisting(null);
+      setFeedback(null);
+      setSubmitting(false);
+    }
+
+    const isStale = () =>
+      !mountedRef.current ||
+      controller.signal.aborted ||
+      targetSeqRef.current !== targetSeq ||
+      requestSeqRef.current !== requestSeq;
+
+    void executeBaitReportPrefetch({
+      merchantId,
+      productId,
+      signal: controller.signal,
+      isStale,
+    }).then((result) => {
+      if (!result || !result.ok || isStale()) return;
+      if (!result.report) {
+        setExisting(null);
+        return;
+      }
+      setExisting(result.report);
+      setReason(result.report.reason);
+      if (result.report.quoted_price_vnd !== null) {
+        setQuotedPriceInput(String(result.report.quoted_price_vnd));
+      }
+    });
 
     return () => {
-      cancelled = true;
+      controller.abort();
+      if (prefetchAbortRef.current === controller) {
+        prefetchAbortRef.current = null;
+      }
     };
   }, [merchantId, productId]);
 
   const handleSubmit = useCallback(
-    async (action: 'report' | 'retract') => {
+    async (action: BaitReportAction) => {
+      if (submittingRef.current || !mountedRef.current) return;
+      submittingRef.current = true;
       setSubmitting(true);
       setFeedback(null);
+
+      prefetchAbortRef.current?.abort();
+      prefetchAbortRef.current = null;
+
+      submitAbortRef.current?.abort();
+      const controller = new AbortController();
+      submitAbortRef.current = controller;
+
+      requestSeqRef.current += 1;
+      const submitTargetSeq = targetSeqRef.current;
+      const submitRequestSeq = requestSeqRef.current;
+
+      const isStale = () =>
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        targetSeqRef.current !== submitTargetSeq ||
+        requestSeqRef.current !== submitRequestSeq;
+
       try {
         const digitsOnly = quotedPriceInput.replace(/[^\d]/g, '');
         const parsedQuoted =
@@ -139,6 +562,12 @@ function BaitPriceReportDialogCore({
           reason === 'quoted_higher_price' &&
           digitsOnly.length > 0
             ? Number.parseInt(digitsOnly, 10)
+            : null;
+        const normalizedQuoted =
+          parsedQuoted !== null &&
+          Number.isFinite(parsedQuoted) &&
+          parsedQuoted > 0
+            ? parsedQuoted
             : null;
 
         const body: Record<string, unknown> = {
@@ -154,12 +583,8 @@ function BaitPriceReportDialogCore({
           ) {
             body.listedPriceVnd = Math.round(listedPriceVnd);
           }
-          if (
-            parsedQuoted &&
-            Number.isFinite(parsedQuoted) &&
-            parsedQuoted > 0
-          ) {
-            body.quotedPriceVnd = parsedQuoted;
+          if (normalizedQuoted !== null) {
+            body.quotedPriceVnd = normalizedQuoted;
           }
           const trimmedNote = note.trim();
           if (trimmedNote.length > 0) {
@@ -167,80 +592,48 @@ function BaitPriceReportDialogCore({
           }
         }
 
-        const res = await fetch(
-          `/api/v1/rate/merchants/${encodeURIComponent(merchantId)}/bait-report`,
-          {
-            method: 'POST',
-            credentials: 'include',
-            redirect: 'error',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
+        const outcome = await executeBaitReportSubmit({
+          merchantId,
+          action,
+          body,
+          signal: controller.signal,
+          isStale,
+        });
+
+        if (!outcome || isStale()) return;
+
+        if (outcome.kind === 'success') {
+          if (action === 'retract') {
+            setExisting((prev) =>
+              outcome.report
+                ? outcome.report
+                : prev
+                  ? { ...prev, status: 'retracted' }
+                  : null
+            );
+          } else {
+            setExisting(
+              outcome.report ?? {
+                status: 'active',
+                reason,
+                quoted_price_vnd: normalizedQuoted,
+              }
+            );
           }
-        );
-        const payload = (await res.json().catch(() => null)) as unknown;
-        const code =
-          isPlainRecord(payload) && typeof payload.code === 'string'
-            ? payload.code
-            : '';
-
-        if (res.status === 401) {
-          setFeedback({
-            kind: 'auth',
-            message: t('baitReportAuthRequired'),
-          });
-          return;
-        }
-        if (res.status === 403) {
-          setFeedback({
-            kind: 'error',
-            message:
-              code === 'REPORT_DISMISSED'
-                ? t('baitReportDismissedError')
-                : t('baitReportEligibilityError'),
-          });
-          return;
-        }
-        if (res.status === 429) {
-          setFeedback({
-            kind: 'error',
-            message: t('baitReportRateLimitError'),
-          });
-          return;
-        }
-        if (!res.ok) {
-          setFeedback({
-            kind: 'error',
-            message: t('baitReportGenericError'),
-          });
-          return;
         }
 
-        if (action === 'retract') {
-          setExisting((prev) =>
-            prev ? { ...prev, status: 'retracted' } : null
-          );
-          setFeedback({
-            kind: 'success',
-            message: t('baitReportRetractedSuccess'),
-          });
-        } else {
-          setExisting({
-            status: 'active',
-            reason,
-            quoted_price_vnd: parsedQuoted,
-          });
-          setFeedback({
-            kind: 'success',
-            message: t('baitReportSubmittedSuccess'),
-          });
-        }
-      } catch {
         setFeedback({
-          kind: 'error',
-          message: t('baitReportGenericError'),
+          kind: outcome.kind,
+          message: t(outcome.messageKey),
         });
       } finally {
-        setSubmitting(false);
+        if (submitAbortRef.current === controller) {
+          submitAbortRef.current = null;
+          submittingRef.current = false;
+          if (mountedRef.current) {
+            setSubmitting(false);
+          }
+        }
       }
     },
     [merchantId, productId, listedPriceVnd, reason, quotedPriceInput, note, t]
