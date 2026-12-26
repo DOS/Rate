@@ -16818,7 +16818,9 @@ async function runTests() {
       assert.equal(root2092.innerHTML.includes('88/100'), false);
 
       // Verify Vietnamese locale rendering for non-smartphones category & 5-star scores
+      const { setUiLocale: setUiLocale2092 } = await import('./i18n.js');
       activeLocale2092 = 'vi';
+      setUiLocale2092('vi');
       spStorageListeners2092.at(-1)!(
         { lookup_tab_latest: { newValue: 'refresh-vi' } },
         'session'
@@ -16836,6 +16838,7 @@ async function runTests() {
 
       // Also verify suppression on `chains` and `banks` organization entities
       activeLocale2092 = 'en';
+      setUiLocale2092('en');
       activeLookup2092 = {
         ...activeLookup2092,
         categorySlug: 'chains',
