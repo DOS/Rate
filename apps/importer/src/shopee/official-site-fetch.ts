@@ -33,14 +33,35 @@ interface CookieEntry {
   readonly secure: boolean;
 }
 
+/**
+ * Normalizes a URL into a cookie-jar bucket key.
+ * Default ports (`http:80`, `https:443`) share a per-host bucket so non-Secure cookies
+ * survive standard HTTP->HTTPS upgrades on the same hostname, while explicit non-default
+ * ports remain strictly isolated by full origin.
+ */
+export function cookieJarKey(url: URL): string | null {
+  const origin = url.origin;
+  if (!origin || origin === 'null') return null;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  const host = url.hostname.toLowerCase();
+  if (!host) return null;
+  const isDefaultPort =
+    (url.protocol === 'http:' && (url.port === '' || url.port === '80')) ||
+    (url.protocol === 'https:' && (url.port === '' || url.port === '443'));
+  if (isDefaultPort) {
+    return `default:${host}`;
+  }
+  return `${url.protocol}//${host}:${url.port}`;
+}
+
 function serializeCookieHeader(
-  forOrigin: ReadonlyMap<string, CookieEntry> | undefined,
+  forBucket: ReadonlyMap<string, CookieEntry> | undefined,
   isHttps: boolean
 ): string {
-  if (!forOrigin || forOrigin.size === 0) return '';
+  if (!forBucket || forBucket.size === 0) return '';
   const parts: string[] = [];
   let totalBytes = 0;
-  for (const [name, entry] of forOrigin) {
+  for (const [name, entry] of forBucket) {
     if (entry.secure && !isHttps) continue;
     const pair = `${name}=${entry.value}`;
     const pairBytes = Buffer.byteLength(pair, 'utf8');
@@ -59,12 +80,15 @@ function applySetCookieHeaders(
   url: URL,
   setCookies: readonly string[]
 ): void {
-  const origin = url.origin;
-  if (!origin || origin === 'null') return;
+  const bucketKey = cookieJarKey(url);
+  if (!bucketKey) return;
   const isHttps = url.protocol === 'https:';
   for (const line of setCookies.slice(0, MAX_SET_COOKIES_PER_HOP)) {
     if (typeof line !== 'string' || line.length === 0) continue;
-    const segments = line.split(';');
+    const segments = line.split(';', MAX_SET_COOKIE_ATTRS + 2);
+    // Fail closed if a Set-Cookie header exceeds the attribute cap so trailing
+    // Secure / Max-Age / Expires directives can never be silently dropped.
+    if (segments.length > MAX_SET_COOKIE_ATTRS + 1) continue;
     const first = segments[0] ?? '';
     const eqIdx = first.indexOf('=');
     if (eqIdx <= 0) continue;
@@ -74,7 +98,8 @@ function applySetCookieHeaders(
       name.length < 1 ||
       name.length > MAX_COOKIE_NAME_CHARS ||
       /[\s=;]/.test(name) ||
-      COOKIE_CONTROL_CHAR_RE.test(name)
+      COOKIE_CONTROL_CHAR_RE.test(name) ||
+      COOKIE_CONTROL_CHAR_RE.test(value)
     ) {
       continue;
     }
@@ -82,8 +107,7 @@ function applySetCookieHeaders(
     let hasSecureAttr = false;
     let maxAge: number | null = null;
     let expiresAtMs: number | null = null;
-    const attrEnd = Math.min(segments.length, MAX_SET_COOKIE_ATTRS + 1);
-    for (let i = 1; i < attrEnd; i += 1) {
+    for (let i = 1; i < segments.length; i += 1) {
       const trimmed = segments[i]!.trim();
       if (!trimmed) continue;
       const attrEq = trimmed.indexOf('=');
@@ -102,40 +126,47 @@ function applySetCookieHeaders(
       }
     }
 
+    const existingBucket = jar.get(bucketKey);
+    const existingEntry = existingBucket?.get(name);
+
+    // RFC 6265bis "Leave Secure Cookies Alone": an insecure HTTP response must never
+    // overwrite or delete an existing cookie stored with `secure: true`.
+    if (!isHttps && existingEntry?.secure) {
+      continue;
+    }
+
+    // Never accept a Secure-attributed cookie or secure-only cookie prefix over HTTP.
+    const lowerName = name.toLowerCase();
+    if (
+      !isHttps &&
+      (hasSecureAttr || lowerName.startsWith('__secure-') || lowerName.startsWith('__host-'))
+    ) {
+      continue;
+    }
+
     const expired =
       maxAge !== null ? maxAge <= 0 : expiresAtMs !== null && expiresAtMs <= Date.now();
     if (expired) {
-      const existing = jar.get(origin);
-      if (existing) {
-        existing.delete(name);
-        if (existing.size === 0) jar.delete(origin);
+      if (existingBucket) {
+        existingBucket.delete(name);
+        if (existingBucket.size === 0) jar.delete(bucketKey);
       }
       continue;
     }
 
-    // Never store or transmit a Secure cookie over an insecure HTTP hop.
-    if (!isHttps && hasSecureAttr) {
-      const existing = jar.get(origin);
-      if (existing) {
-        existing.delete(name);
-        if (existing.size === 0) jar.delete(origin);
-      }
+    if (value.length > MAX_COOKIE_VALUE_CHARS) {
       continue;
     }
 
-    if (value.length > MAX_COOKIE_VALUE_CHARS || COOKIE_CONTROL_CHAR_RE.test(value)) {
+    let forBucket = existingBucket;
+    if (forBucket && !forBucket.has(name) && forBucket.size >= MAX_COOKIES_PER_ORIGIN) {
       continue;
     }
-
-    let forOrigin = jar.get(origin);
-    if (forOrigin && !forOrigin.has(name) && forOrigin.size >= MAX_COOKIES_PER_ORIGIN) {
-      continue;
+    if (!forBucket) {
+      forBucket = new Map<string, CookieEntry>();
+      jar.set(bucketKey, forBucket);
     }
-    if (!forOrigin) {
-      forOrigin = new Map<string, CookieEntry>();
-      jar.set(origin, forOrigin);
-    }
-    forOrigin.set(name, { value, secure: isHttps || hasSecureAttr });
+    forBucket.set(name, { value, secure: isHttps || hasSecureAttr });
   }
 }
 
@@ -311,18 +342,19 @@ export async function fetchBody(
 ): Promise<FetchedBody | null> {
   let current = rawUrl;
   // Some sites answer the first request with a redirect to the same URL that sets a cookie
-  // (a bot check by cookie). The cookies of one fetch stay isolated by origin and never downgrade
-  // from HTTPS to HTTP.
+  // (a bot check by cookie). Cookies stay isolated per normalized host (sharing default
+  // http:80 and https:443 ports for HTTP->HTTPS upgrades while isolating explicit non-default
+  // ports), never downgrade from HTTPS to HTTP, and obey RFC 6265bis "Leave Secure Cookies Alone".
   const jar = new Map<string, Map<string, CookieEntry>>();
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const target = await resolveProbeTarget(current, options.lookup);
     if (target.kind !== 'public') return null;
     let result;
     const currentUrl = new URL(current);
-    const cookie = serializeCookieHeader(
-      jar.get(currentUrl.origin),
-      currentUrl.protocol === 'https:'
-    );
+    const bucketKey = cookieJarKey(currentUrl);
+    const cookie = bucketKey
+      ? serializeCookieHeader(jar.get(bucketKey), currentUrl.protocol === 'https:')
+      : '';
     try {
       result = await readOnce(currentUrl, target.addresses, options, cookie);
     } catch {
