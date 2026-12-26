@@ -11,6 +11,12 @@ import {
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
+import {
+  UNSAFE_OBJECT_KEYS,
+  isPlainRecord,
+  readSafeOwnProp,
+  sliceUtf16Safe,
+} from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   formatDate,
@@ -24,6 +30,7 @@ import {
   type PublicReviewerProfileSummary,
   type ReviewRequestItem,
   type ReviewRequestSort,
+  type ReviewRequestStatus,
 } from '@/lib/review-requests-shared';
 import styles from './ReviewRequests.module.css';
 
@@ -34,14 +41,20 @@ const REQUESTS_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const MAX_URL_SEARCH_LEN = 16_384;
 const MAX_URL_PART_LEN = 2_048;
 const MAX_CATEGORY_SLUG_LEN = 64;
+const MAX_JSON_CONTENT_TYPE_LENGTH = 256;
+const MAX_SERVER_ERROR_MESSAGE_LEN = 240;
 
 export const CANONICAL_REQUESTS_PATH = '/requests';
 
-const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
+const JSON_SUFFIX_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/;
+const VALID_REVIEW_REQUEST_STATUSES: ReadonlySet<string> = new Set([
+  'open',
+  'fulfilled',
+  'closed',
 ]);
+const ABORTED_JSON_READ = Symbol('aborted_json_read');
+
+function noop(): void {}
 
 const CATEGORY_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const CANONICAL_REQUESTS_PATH_RE = /^(?:\/(?:vi|en|cs))?\/requests\/?$/i;
@@ -394,6 +407,644 @@ export function filterRequestsByCategory(
   );
 }
 
+export interface ReviewRequestsResponseLike {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly headers?: { get?: (name: string) => string | null } | null;
+  readonly body?: { cancel?: () => unknown } | null;
+  json: () => Promise<unknown>;
+}
+
+export type ParseReviewRequestsJsonResult =
+  | { readonly ok: true; readonly data: Record<string, unknown> }
+  | {
+      readonly ok: false;
+      readonly reason:
+        'aborted' | 'empty_status' | 'non_json' | 'invalid_json' | 'non_plain';
+    };
+
+export interface CreateReviewRequestPayload {
+  readonly source_url?: string;
+  readonly requested_title: string;
+  readonly question_note?: string;
+  readonly bounty_rate: number;
+}
+
+export type SubmitReviewRequestErrorKey =
+  | 'errorSignInRequired'
+  | 'errorRateLimited'
+  | 'errorMigrationPending'
+  | 'errorSubmitFailed';
+
+export type SubmitReviewRequestOutcome =
+  | {
+      readonly kind: 'success';
+      readonly request: ReviewRequestItem;
+      readonly watching: boolean;
+    }
+  | {
+      readonly kind: 'error';
+      readonly errorKey: SubmitReviewRequestErrorKey;
+      readonly serverMessage?: string;
+    }
+  | { readonly kind: 'locked' }
+  | { readonly kind: 'aborted' };
+
+export interface SubmitReviewRequestCallbacks {
+  readonly onStart?: () => void;
+  readonly onSuccess?: (result: {
+    readonly request: ReviewRequestItem;
+    readonly watching: boolean;
+  }) => void;
+  readonly onError?: (error: {
+    readonly errorKey: SubmitReviewRequestErrorKey;
+    readonly serverMessage?: string;
+  }) => void;
+  readonly onFinish?: () => void;
+}
+
+export type ToggleReviewRequestWatchErrorKey =
+  | 'errorSignInRequired'
+  | 'errorRateLimited'
+  | 'errorMigrationPending'
+  | 'errorWatchFailed';
+
+export type ToggleReviewRequestWatchOutcome =
+  | {
+      readonly kind: 'success';
+      readonly requestId: string;
+      readonly watching: boolean;
+      readonly watcherCount: number | undefined;
+    }
+  | {
+      readonly kind: 'error';
+      readonly errorKey: ToggleReviewRequestWatchErrorKey;
+      readonly clearWatched?: boolean;
+      readonly serverMessage?: string;
+    }
+  | { readonly kind: 'locked' }
+  | { readonly kind: 'aborted' };
+
+export interface ToggleReviewRequestWatchCallbacks {
+  readonly onStart?: (requestId: string) => void;
+  readonly onSuccess?: (result: {
+    readonly requestId: string;
+    readonly watching: boolean;
+    readonly watcherCount: number | undefined;
+  }) => void;
+  readonly onError?: (error: {
+    readonly errorKey: ToggleReviewRequestWatchErrorKey;
+    readonly clearWatched?: boolean;
+    readonly serverMessage?: string;
+  }) => void;
+  readonly onFinish?: () => void;
+}
+
+/**
+ * Returns true when `res` declares a JSON `content-type` (`application/json`
+ * or `<type>/<subtype>+json`, case-insensitive, stripping parameters). Fails
+ * closed on missing, malformed, or throwing `headers`.
+ */
+export function isJsonResponseContentType(
+  res: Pick<ReviewRequestsResponseLike, 'headers'> | null | undefined
+): boolean {
+  let raw: string | null | undefined;
+  try {
+    raw = res?.headers?.get?.('content-type');
+  } catch {
+    return false;
+  }
+  if (typeof raw !== 'string' || raw.length > MAX_JSON_CONTENT_TYPE_LENGTH) {
+    return false;
+  }
+  const mime = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return mime === 'application/json' || JSON_SUFFIX_MIME_RE.test(mime);
+}
+
+/**
+ * Sanitizes and bounds a server-supplied error message by stripping lone
+ * surrogates, bidi/format characters, and control characters before capping
+ * length. Returns null when empty or non-string so callers fall back to
+ * localized UI copy.
+ */
+export function sanitizeReviewRequestErrorMessage(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const bounded = sliceUtf16Safe(raw, MAX_SERVER_ERROR_MESSAGE_LEN * 4);
+  const cleaned = bounded
+    .replace(LONE_SURROGATE_RE, '')
+    .replace(BIDI_AND_FORMAT_RE, '')
+    .replace(CONTROL_CHAR_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  const capped = sliceUtf16Safe(cleaned, MAX_SERVER_ERROR_MESSAGE_LEN).trim();
+  return capped.length > 0 ? capped : null;
+}
+
+function readOptionalStringProp(
+  record: Record<string, unknown>,
+  key: string
+): string | null {
+  const val = readSafeOwnProp(record, key);
+  return typeof val === 'string' ? val : null;
+}
+
+function parsePublicReviewerSummary(
+  raw: unknown
+): PublicReviewerProfileSummary | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = readSafeOwnProp(raw, 'id');
+  const slug = readSafeOwnProp(raw, 'slug');
+  const displayName = readSafeOwnProp(raw, 'display_name');
+  const rankTier = readSafeOwnProp(raw, 'rank_tier');
+  const level = readSafeOwnProp(raw, 'level');
+  const identityLevel = readSafeOwnProp(raw, 'identity_level');
+  if (
+    typeof id !== 'string' ||
+    id.trim().length === 0 ||
+    typeof slug !== 'string' ||
+    slug.trim().length === 0 ||
+    typeof displayName !== 'string' ||
+    typeof rankTier !== 'string' ||
+    typeof level !== 'number' ||
+    !Number.isFinite(level) ||
+    typeof identityLevel !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    id,
+    slug,
+    display_name: displayName,
+    rank_tier: rankTier,
+    level: level === 0 ? 0 : level,
+    identity_level: identityLevel,
+  };
+}
+
+/**
+ * Strictly validates a review request record from API JSON using
+ * prototype-safe own-property reads. Requires non-empty string `id`, non-empty
+ * string `requested_title`, finite non-negative integer `watcher_count`, and
+ * valid `status`.
+ */
+export function parseReviewRequestItem(raw: unknown): ReviewRequestItem | null {
+  if (!isPlainRecord(raw)) return null;
+
+  const rawId = readSafeOwnProp(raw, 'id');
+  if (
+    typeof rawId !== 'string' ||
+    rawId.trim().length === 0 ||
+    UNSAFE_OBJECT_KEYS.has(rawId.trim().toLowerCase())
+  ) {
+    return null;
+  }
+
+  const rawTitle = readSafeOwnProp(raw, 'requested_title');
+  if (typeof rawTitle !== 'string' || rawTitle.trim().length === 0) {
+    return null;
+  }
+
+  const rawWatcherCount = readSafeOwnProp(raw, 'watcher_count');
+  if (
+    typeof rawWatcherCount !== 'number' ||
+    !Number.isInteger(rawWatcherCount) ||
+    rawWatcherCount < 0
+  ) {
+    return null;
+  }
+
+  const rawStatus = readSafeOwnProp(raw, 'status');
+  if (
+    typeof rawStatus !== 'string' ||
+    !VALID_REVIEW_REQUEST_STATUSES.has(rawStatus)
+  ) {
+    return null;
+  }
+
+  const rawBounty = readSafeOwnProp(raw, 'bounty_rate');
+  const bountyRate =
+    typeof rawBounty === 'number' &&
+    Number.isInteger(rawBounty) &&
+    rawBounty >= 0
+      ? rawBounty === 0
+        ? 0
+        : rawBounty
+      : 0;
+
+  const rawFulfilledRating = readSafeOwnProp(raw, 'fulfilled_rating_5');
+  const fulfilledRating5 =
+    typeof rawFulfilledRating === 'number' &&
+    Number.isFinite(rawFulfilledRating) &&
+    rawFulfilledRating > 0 &&
+    rawFulfilledRating <= 5
+      ? rawFulfilledRating
+      : null;
+
+  const rawCreatedAt = readSafeOwnProp(raw, 'created_at');
+  const createdAt = typeof rawCreatedAt === 'string' ? rawCreatedAt : '';
+
+  return {
+    id: rawId,
+    requester_profile_id: readOptionalStringProp(raw, 'requester_profile_id'),
+    item_id: readOptionalStringProp(raw, 'item_id'),
+    requested_title: rawTitle,
+    source_url: readOptionalStringProp(raw, 'source_url'),
+    source_hostname: readOptionalStringProp(raw, 'source_hostname'),
+    category_slug: readOptionalStringProp(raw, 'category_slug'),
+    question_note: readOptionalStringProp(raw, 'question_note'),
+    bounty_rate: bountyRate,
+    watcher_count: rawWatcherCount === 0 ? 0 : rawWatcherCount,
+    status: rawStatus as ReviewRequestStatus,
+    fulfilled_review_id: readOptionalStringProp(raw, 'fulfilled_review_id'),
+    fulfilled_rating_5: fulfilledRating5,
+    created_at: createdAt,
+    requester: parsePublicReviewerSummary(readSafeOwnProp(raw, 'requester')),
+  };
+}
+
+/**
+ * Shared response-parsing helper for ReviewRequestsClient fetch flows.
+ * Rejects HTTP 204/205, non-JSON content types, malformed JSON, and non-plain
+ * JSON values while canceling unread/rejected/aborted response bodies.
+ */
+export async function parseReviewRequestsJsonResponse(
+  res: ReviewRequestsResponseLike,
+  signal?: AbortSignal
+): Promise<ParseReviewRequestsJsonResult> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'aborted' };
+  }
+  if (!res) {
+    return { ok: false, reason: 'invalid_json' };
+  }
+  if (res.status === 204 || res.status === 205) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'empty_status' };
+  }
+  if (!isJsonResponseContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'non_json' };
+  }
+  if (typeof res.json !== 'function') {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'invalid_json' };
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          cancelUnreadResponseBody(res);
+          resolve(ABORTED_JSON_READ);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+
+  let payload: unknown;
+  try {
+    const jsonPromise = Promise.resolve(res.json());
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+      payload = await Promise.race([jsonPromise, abortPromise]);
+    } else {
+      payload = await jsonPromise;
+    }
+  } catch {
+    cancelUnreadResponseBody(res);
+    if (signal?.aborted) {
+      return { ok: false, reason: 'aborted' };
+    }
+    return { ok: false, reason: 'invalid_json' };
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+    return { ok: false, reason: 'aborted' };
+  }
+  if (!isPlainRecord(payload)) {
+    return { ok: false, reason: 'non_plain' };
+  }
+  return { ok: true, data: payload };
+}
+
+export async function submitReviewRequestWithAbort(
+  payload: CreateReviewRequestPayload,
+  refs: {
+    readonly isSubmittingRef: { current: boolean };
+    readonly submitAbortRef: { current: AbortController | null };
+    readonly mountedRef: { current: boolean };
+  },
+  callbacks: SubmitReviewRequestCallbacks = {},
+  fetchImpl: typeof fetch = fetch
+): Promise<SubmitReviewRequestOutcome> {
+  if (refs.isSubmittingRef.current || !refs.mountedRef.current) {
+    return { kind: 'locked' };
+  }
+  refs.isSubmittingRef.current = true;
+
+  refs.submitAbortRef.current?.abort();
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  refs.submitAbortRef.current = controller;
+
+  const isAbortedOrUnmounted = () =>
+    Boolean(controller?.signal.aborted) || !refs.mountedRef.current;
+
+  callbacks.onStart?.();
+
+  try {
+    const res = await fetchImpl('/api/v1/rate/requests', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+
+    if (isAbortedOrUnmounted()) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'aborted' };
+    }
+
+    if (res.status === 401) {
+      cancelUnreadResponseBody(res);
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSignInRequired',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+    if (res.status === 429) {
+      cancelUnreadResponseBody(res);
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorRateLimited',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+    if (res.status === 503) {
+      cancelUnreadResponseBody(res);
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorMigrationPending',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    const parsed = await parseReviewRequestsJsonResponse(
+      res,
+      controller?.signal
+    );
+
+    if (isAbortedOrUnmounted() || (!parsed.ok && parsed.reason === 'aborted')) {
+      return { kind: 'aborted' };
+    }
+
+    const body = parsed.ok ? parsed.data : null;
+    const rawCode = body ? readSafeOwnProp(body, 'code') : undefined;
+    if (res.status === 403 && rawCode === 'ANONYMOUS_NOT_ALLOWED') {
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSignInRequired',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    if (!res.ok || !parsed.ok || readSafeOwnProp(parsed.data, 'ok') !== true) {
+      const serverMessage = body
+        ? (sanitizeReviewRequestErrorMessage(readSafeOwnProp(body, 'error')) ??
+          undefined)
+        : undefined;
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSubmitFailed',
+        ...(serverMessage ? { serverMessage } : {}),
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    const validatedRequest = parseReviewRequestItem(
+      readSafeOwnProp(parsed.data, 'request')
+    );
+    if (!validatedRequest) {
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSubmitFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    const watching = readSafeOwnProp(parsed.data, 'watching') === true;
+    const outcome: SubmitReviewRequestOutcome = {
+      kind: 'success',
+      request: validatedRequest,
+      watching,
+    };
+    callbacks.onSuccess?.({ request: validatedRequest, watching });
+    return outcome;
+  } catch {
+    if (isAbortedOrUnmounted()) {
+      return { kind: 'aborted' };
+    }
+    const outcome: SubmitReviewRequestOutcome = {
+      kind: 'error',
+      errorKey: 'errorSubmitFailed',
+    };
+    callbacks.onError?.(outcome);
+    return outcome;
+  } finally {
+    if (refs.submitAbortRef.current === controller) {
+      refs.submitAbortRef.current = null;
+      refs.isSubmittingRef.current = false;
+      if (refs.mountedRef.current) {
+        callbacks.onFinish?.();
+      }
+    }
+  }
+}
+
+export async function toggleReviewRequestWatchWithAbort(
+  requestId: string,
+  desiredWatch: boolean,
+  refs: {
+    readonly watchingBusyRef: { current: string | null };
+    readonly watchAbortRef: { current: AbortController | null };
+    readonly mountedRef: { current: boolean };
+  },
+  callbacks: ToggleReviewRequestWatchCallbacks = {},
+  fetchImpl: typeof fetch = fetch
+): Promise<ToggleReviewRequestWatchOutcome> {
+  if (refs.watchingBusyRef.current !== null || !refs.mountedRef.current) {
+    return { kind: 'locked' };
+  }
+  refs.watchingBusyRef.current = requestId;
+
+  refs.watchAbortRef.current?.abort();
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  refs.watchAbortRef.current = controller;
+
+  const isAbortedOrUnmounted = () =>
+    Boolean(controller?.signal.aborted) || !refs.mountedRef.current;
+
+  callbacks.onStart?.(requestId);
+
+  try {
+    const res = await fetchImpl(
+      `/api/v1/rate/requests/${encodeURIComponent(requestId)}/watch`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ watch: desiredWatch }),
+        redirect: 'error',
+        ...(controller ? { signal: controller.signal } : {}),
+      }
+    );
+
+    if (isAbortedOrUnmounted()) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'aborted' };
+    }
+
+    if (res.status === 401) {
+      cancelUnreadResponseBody(res);
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorSignInRequired',
+        clearWatched: true,
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+    if (res.status === 429) {
+      cancelUnreadResponseBody(res);
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorRateLimited',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+    if (res.status === 503) {
+      cancelUnreadResponseBody(res);
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorMigrationPending',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    const parsed = await parseReviewRequestsJsonResponse(
+      res,
+      controller?.signal
+    );
+
+    if (isAbortedOrUnmounted() || (!parsed.ok && parsed.reason === 'aborted')) {
+      return { kind: 'aborted' };
+    }
+
+    const body = parsed.ok ? parsed.data : null;
+    const rawCode = body ? readSafeOwnProp(body, 'code') : undefined;
+    if (res.status === 403 && rawCode === 'ANONYMOUS_NOT_ALLOWED') {
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorSignInRequired',
+        clearWatched: true,
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    if (!res.ok || !parsed.ok || readSafeOwnProp(parsed.data, 'ok') !== true) {
+      const serverMessage = body
+        ? (sanitizeReviewRequestErrorMessage(readSafeOwnProp(body, 'error')) ??
+          undefined)
+        : undefined;
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorWatchFailed',
+        ...(serverMessage ? { serverMessage } : {}),
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    const rawWatching = readSafeOwnProp(parsed.data, 'watching');
+    if (typeof rawWatching !== 'boolean') {
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorWatchFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    const rawCount = readSafeOwnProp(parsed.data, 'watcher_count');
+    const watcherCount =
+      typeof rawCount === 'number' &&
+      Number.isInteger(rawCount) &&
+      rawCount >= 0
+        ? rawCount === 0
+          ? 0
+          : rawCount
+        : undefined;
+
+    const outcome: ToggleReviewRequestWatchOutcome = {
+      kind: 'success',
+      requestId,
+      watching: rawWatching,
+      watcherCount,
+    };
+    callbacks.onSuccess?.({
+      requestId,
+      watching: rawWatching,
+      watcherCount,
+    });
+    return outcome;
+  } catch {
+    if (isAbortedOrUnmounted()) {
+      return { kind: 'aborted' };
+    }
+    const outcome: ToggleReviewRequestWatchOutcome = {
+      kind: 'error',
+      errorKey: 'errorWatchFailed',
+    };
+    callbacks.onError?.(outcome);
+    return outcome;
+  } finally {
+    if (refs.watchAbortRef.current === controller) {
+      refs.watchAbortRef.current = null;
+      refs.watchingBusyRef.current = null;
+      if (refs.mountedRef.current) {
+        callbacks.onFinish?.();
+      }
+    }
+  }
+}
+
 export async function fetchReviewRequestsWithAbort(
   sort: ReviewRequestSort,
   abortRef: { current: AbortController | null },
@@ -428,29 +1079,70 @@ export async function fetchReviewRequestsWithAbort(
       return 'error';
     }
 
-    const payload = (await res.json()) as {
-      ok?: boolean;
-      requests?: ReviewRequestItem[];
-      total_open_count?: number;
-    };
+    const parsed = await parseReviewRequestsJsonResponse(
+      res,
+      controller?.signal
+    );
 
-    if (controller?.signal.aborted || !callbacks.isCurrent()) {
-      return controller?.signal.aborted ? 'aborted' : 'stale';
+    if (
+      controller?.signal.aborted ||
+      !callbacks.isCurrent() ||
+      (!parsed.ok && parsed.reason === 'aborted')
+    ) {
+      return controller?.signal.aborted ||
+        (!parsed.ok && parsed.reason === 'aborted')
+        ? 'aborted'
+        : 'stale';
     }
 
-    if (payload?.ok && Array.isArray(payload.requests)) {
-      callbacks.onSuccess({
-        ok: true,
-        requests: payload.requests,
-        totalOpenCount:
-          typeof payload.total_open_count === 'number' &&
-          Number.isFinite(payload.total_open_count)
-            ? payload.total_open_count
-            : undefined,
-      });
-      return 'applied';
+    if (!parsed.ok) {
+      return 'error';
     }
-    return 'error';
+
+    const payload = parsed.data;
+    if (readSafeOwnProp(payload, 'ok') !== true) {
+      return 'error';
+    }
+
+    const rawRequests = readSafeOwnProp(payload, 'requests');
+    if (!Array.isArray(rawRequests)) {
+      return 'error';
+    }
+
+    const validRequests: ReviewRequestItem[] = [];
+    for (let i = 0; i < rawRequests.length; i += 1) {
+      if (!Object.hasOwn(rawRequests, i)) {
+        return 'error';
+      }
+      let entry: unknown;
+      try {
+        entry = rawRequests[i];
+      } catch {
+        return 'error';
+      }
+      const validated = parseReviewRequestItem(entry);
+      if (!validated) {
+        return 'error';
+      }
+      validRequests.push(validated);
+    }
+
+    const rawTotal = readSafeOwnProp(payload, 'total_open_count');
+    const totalOpenCount =
+      typeof rawTotal === 'number' &&
+      Number.isInteger(rawTotal) &&
+      rawTotal >= 0
+        ? rawTotal === 0
+          ? 0
+          : rawTotal
+        : undefined;
+
+    callbacks.onSuccess({
+      ok: true,
+      requests: validRequests,
+      totalOpenCount,
+    });
+    return 'applied';
   } catch {
     if (controller?.signal.aborted || !callbacks.isCurrent()) {
       return controller?.signal.aborted ? 'aborted' : 'stale';
@@ -480,6 +1172,10 @@ export async function fetchWatchedRequestIdsWithAbort(
   callbacks: FetchWatchSyncCallbacks,
   fetchImpl: typeof fetch = fetch
 ): Promise<'ready' | 'anonymous' | 'aborted' | 'stale' | 'failed'> {
+  if (controller.signal.aborted || !callbacks.isCurrent()) {
+    return controller.signal.aborted ? 'aborted' : 'stale';
+  }
+
   try {
     const res = await fetchImpl('/api/v1/rate/requests/my-watches', {
       method: 'POST',
@@ -509,25 +1205,56 @@ export async function fetchWatchedRequestIdsWithAbort(
       return 'failed';
     }
 
-    const body = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      watched_ids?: unknown;
-    } | null;
+    const parsed = await parseReviewRequestsJsonResponse(
+      res,
+      controller.signal
+    );
 
-    if (controller.signal.aborted || !callbacks.isCurrent()) {
-      return controller.signal.aborted ? 'aborted' : 'stale';
+    if (
+      controller.signal.aborted ||
+      !callbacks.isCurrent() ||
+      (!parsed.ok && parsed.reason === 'aborted')
+    ) {
+      return controller.signal.aborted ||
+        (!parsed.ok && parsed.reason === 'aborted')
+        ? 'aborted'
+        : 'stale';
     }
 
-    if (!body?.ok || !Array.isArray(body.watched_ids)) {
+    if (!parsed.ok) {
       callbacks.onFailed();
       return 'failed';
     }
 
-    const nextWatched = new Set(
-      body.watched_ids.filter((id): id is string => typeof id === 'string')
-    );
+    const body = parsed.data;
+    if (readSafeOwnProp(body, 'ok') !== true) {
+      callbacks.onFailed();
+      return 'failed';
+    }
+
+    const rawWatchedIds = readSafeOwnProp(body, 'watched_ids');
+    if (!Array.isArray(rawWatchedIds)) {
+      callbacks.onFailed();
+      return 'failed';
+    }
+
+    const nextWatched = new Set<string>();
+    for (let i = 0; i < rawWatchedIds.length; i += 1) {
+      if (!Object.hasOwn(rawWatchedIds, i)) continue;
+      let entry: unknown;
+      try {
+        entry = rawWatchedIds[i];
+      } catch {
+        continue;
+      }
+      if (typeof entry === 'string') {
+        nextWatched.add(entry);
+      }
+    }
+
     const fresh: Record<string, boolean> = {};
     for (const id of ids) {
+      if (UNSAFE_OBJECT_KEYS.has(id.toLowerCase())) continue;
       fresh[id] = nextWatched.has(id);
     }
     callbacks.onReady(fresh);
@@ -597,9 +1324,14 @@ export default function ReviewRequestsClient({
     readonly text: string;
   } | null>(null);
 
+  const mountedRef = useRef(true);
   const sortRequestSeqRef = useRef(0);
   const sortAbortControllerRef = useRef<AbortController | null>(null);
   const watchSyncSeqRef = useRef(0);
+  const isSubmittingRef = useRef(false);
+  const submitAbortRef = useRef<AbortController | null>(null);
+  const watchingBusyRef = useRef<string | null>(null);
+  const watchAbortRef = useRef<AbortController | null>(null);
   const pendingInitialWatchRef = useRef<string | null>(
     initialPendingWatchRequestId
   );
@@ -648,7 +1380,8 @@ export default function ReviewRequestsClient({
 
   const loadSortFeed = useCallback(async (nextSort: ReviewRequestSort) => {
     const seq = ++sortRequestSeqRef.current;
-    const isCurrent = () => sortRequestSeqRef.current === seq;
+    const isCurrent = () =>
+      mountedRef.current && sortRequestSeqRef.current === seq;
     const outcome = await fetchReviewRequestsWithAbort(
       nextSort,
       sortAbortControllerRef,
@@ -679,12 +1412,20 @@ export default function ReviewRequestsClient({
     }
   }, []);
 
-  // Clean up any in-flight sort fetch on unmount and invalidate stale callbacks.
+  // Clean up all in-flight fetches on unmount and invalidate stale callbacks.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       sortRequestSeqRef.current += 1;
       sortAbortControllerRef.current?.abort();
       sortAbortControllerRef.current = null;
+      submitAbortRef.current?.abort();
+      submitAbortRef.current = null;
+      isSubmittingRef.current = false;
+      watchAbortRef.current?.abort();
+      watchAbortRef.current = null;
+      watchingBusyRef.current = null;
     };
   }, []);
 
@@ -886,7 +1627,8 @@ export default function ReviewRequestsClient({
     }
 
     const controller = new AbortController();
-    const isCurrent = () => watchSyncSeqRef.current === seq;
+    const isCurrent = () =>
+      mountedRef.current && watchSyncSeqRef.current === seq;
     setWatchSyncState('loading');
 
     void fetchWatchedRequestIdsWithAbort(ids, controller, {
@@ -979,6 +1721,7 @@ export default function ReviewRequestsClient({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmittingRef.current || !mountedRef.current) return;
     setFeedback(null);
 
     if (mode === 'url') {
@@ -991,99 +1734,81 @@ export default function ReviewRequestsClient({
       return;
     }
 
-    setIsSubmitting(true);
-    try {
-      const effectiveBounty = bountyEnabled ? bounty : 0;
-      const payload =
-        mode === 'url'
-          ? {
-              source_url: parsedUrlPreview!.url,
-              requested_title:
-                titleInput.trim() || parsedUrlPreview!.suggestedTitle,
-              question_note: questionInput.trim() || undefined,
-              bounty_rate: effectiveBounty,
-            }
-          : {
-              requested_title: titleInput.trim(),
-              question_note: questionInput.trim() || undefined,
-              bounty_rate: effectiveBounty,
-            };
+    const effectiveBounty = bountyEnabled ? bounty : 0;
+    const payload: CreateReviewRequestPayload =
+      mode === 'url'
+        ? {
+            source_url: parsedUrlPreview!.url,
+            requested_title:
+              titleInput.trim() || parsedUrlPreview!.suggestedTitle,
+            question_note: questionInput.trim() || undefined,
+            bounty_rate: effectiveBounty,
+          }
+        : {
+            requested_title: titleInput.trim(),
+            question_note: questionInput.trim() || undefined,
+            bounty_rate: effectiveBounty,
+          };
 
-      const res = await fetch('/api/v1/rate/requests', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+    await submitReviewRequestWithAbort(
+      payload,
+      {
+        isSubmittingRef,
+        submitAbortRef,
+        mountedRef,
+      },
+      {
+        onStart: () => {
+          if (mountedRef.current) {
+            setIsSubmitting(true);
+          }
         },
-        body: JSON.stringify(payload),
-        redirect: 'error',
-      });
-
-      const body = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        code?: string;
-        error?: string;
-        request?: ReviewRequestItem;
-        watching?: boolean;
-      } | null;
-
-      if (
-        res.status === 401 ||
-        (res.status === 403 && body?.code === 'ANONYMOUS_NOT_ALLOWED')
-      ) {
-        setFeedback({ tone: 'error', text: t('errorSignInRequired') });
-        return;
+        onSuccess: ({ request: createdRequest, watching }) => {
+          if (!mountedRef.current) return;
+          setRequests((prev) => [createdRequest, ...prev]);
+          const createdCategory = normalizeRequestCategorySlug(
+            createdRequest.category_slug
+          );
+          if (
+            committedUrlStateRef.current.category !== null &&
+            createdCategory !== committedUrlStateRef.current.category
+          ) {
+            const nextState: ReviewRequestsUrlState = {
+              sort: committedUrlStateRef.current.sort,
+              category: null,
+            };
+            committedUrlStateRef.current = nextState;
+            setActiveCategory(null);
+            syncUrlState(nextState);
+          }
+          if (watching) {
+            setWatchedIds((prev) => ({ ...prev, [createdRequest.id]: true }));
+          }
+          setTotalOpenCount((prev) => prev + 1);
+          setUrlInput('');
+          setTitleInput('');
+          setQuestionInput('');
+          setBounty(0);
+          setFeedback({ tone: 'success', text: t('submitSuccess') });
+        },
+        onError: ({ errorKey, serverMessage }) => {
+          if (!mountedRef.current) return;
+          setFeedback({
+            tone: 'error',
+            text: serverMessage ?? t(errorKey),
+          });
+        },
+        onFinish: () => {
+          if (mountedRef.current) {
+            setIsSubmitting(false);
+          }
+        },
       }
-      if (res.status === 429) {
-        setFeedback({ tone: 'error', text: t('errorRateLimited') });
-        return;
-      }
-      if (res.status === 503) {
-        setFeedback({ tone: 'error', text: t('errorMigrationPending') });
-        return;
-      }
-      if (!res.ok || !body?.ok || !body.request) {
-        setFeedback({
-          tone: 'error',
-          text: body?.error || t('errorSubmitFailed'),
-        });
-        return;
-      }
-
-      setRequests((prev) => [body.request!, ...prev]);
-      const createdCategory = normalizeRequestCategorySlug(
-        body.request!.category_slug
-      );
-      if (
-        committedUrlStateRef.current.category !== null &&
-        createdCategory !== committedUrlStateRef.current.category
-      ) {
-        const nextState: ReviewRequestsUrlState = {
-          sort: committedUrlStateRef.current.sort,
-          category: null,
-        };
-        committedUrlStateRef.current = nextState;
-        setActiveCategory(null);
-        syncUrlState(nextState);
-      }
-      if (body.watching === true) {
-        setWatchedIds((prev) => ({ ...prev, [body.request!.id]: true }));
-      }
-      setTotalOpenCount((prev) => prev + 1);
-      setUrlInput('');
-      setTitleInput('');
-      setQuestionInput('');
-      setBounty(0);
-      setFeedback({ tone: 'success', text: t('submitSuccess') });
-    } catch {
-      setFeedback({ tone: 'error', text: t('errorSubmitFailed') });
-    } finally {
-      setIsSubmitting(false);
-    }
+    );
   }
 
   async function handleToggleWatch(requestId: string) {
-    if (watchingBusyId) return;
+    if (watchingBusyRef.current !== null || !mountedRef.current) return;
     if (watchSyncState === 'failed') {
       setWatchSyncNonce((n) => n + 1);
       return;
@@ -1091,76 +1816,56 @@ export default function ReviewRequestsClient({
     if (watchSyncState === 'loading') return;
 
     const desiredWatch = !watchedIds[requestId];
-    setWatchingBusyId(requestId);
     setFeedback(null);
-    try {
-      const res = await fetch(
-        `/api/v1/rate/requests/${encodeURIComponent(requestId)}/watch`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify({ watch: desiredWatch }),
-          redirect: 'error',
-        }
-      );
-      const body = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        code?: string;
-        watching?: boolean;
-        watcher_count?: number | null;
-        error?: string;
-      } | null;
 
-      if (
-        res.status === 401 ||
-        (res.status === 403 && body?.code === 'ANONYMOUS_NOT_ALLOWED')
-      ) {
-        setWatchedIds({});
-        setFeedback({ tone: 'error', text: t('errorSignInRequired') });
-        return;
+    await toggleReviewRequestWatchWithAbort(
+      requestId,
+      desiredWatch,
+      {
+        watchingBusyRef,
+        watchAbortRef,
+        mountedRef,
+      },
+      {
+        onStart: (id) => {
+          if (mountedRef.current) {
+            setWatchingBusyId(id);
+          }
+        },
+        onSuccess: ({ requestId: id, watching, watcherCount }) => {
+          if (!mountedRef.current) return;
+          setWatchedIds((prev) => ({ ...prev, [id]: watching }));
+          setRequests((prev) =>
+            prev.map((item) =>
+              item.id === id
+                ? {
+                    ...item,
+                    watcher_count:
+                      watcherCount !== undefined
+                        ? watcherCount
+                        : Math.max(0, item.watcher_count + (watching ? 1 : -1)),
+                  }
+                : item
+            )
+          );
+        },
+        onError: ({ errorKey, clearWatched, serverMessage }) => {
+          if (!mountedRef.current) return;
+          if (clearWatched) {
+            setWatchedIds({});
+          }
+          setFeedback({
+            tone: 'error',
+            text: serverMessage ?? t(errorKey),
+          });
+        },
+        onFinish: () => {
+          if (mountedRef.current) {
+            setWatchingBusyId(null);
+          }
+        },
       }
-      if (res.status === 429) {
-        setFeedback({ tone: 'error', text: t('errorRateLimited') });
-        return;
-      }
-      if (res.status === 503) {
-        setFeedback({ tone: 'error', text: t('errorMigrationPending') });
-        return;
-      }
-      if (!res.ok || !body?.ok) {
-        setFeedback({
-          tone: 'error',
-          text: body?.error || t('errorWatchFailed'),
-        });
-        return;
-      }
-
-      const nextWatching = Boolean(body.watching);
-      const nextCount =
-        typeof body.watcher_count === 'number' ? body.watcher_count : undefined;
-
-      setWatchedIds((prev) => ({ ...prev, [requestId]: nextWatching }));
-      setRequests((prev) =>
-        prev.map((item) =>
-          item.id === requestId
-            ? {
-                ...item,
-                watcher_count:
-                  nextCount !== undefined
-                    ? nextCount
-                    : Math.max(0, item.watcher_count + (nextWatching ? 1 : -1)),
-              }
-            : item
-        )
-      );
-    } catch {
-      setFeedback({ tone: 'error', text: t('errorWatchFailed') });
-    } finally {
-      setWatchingBusyId(null);
-    }
+    );
   }
 
   useEffect(() => {
