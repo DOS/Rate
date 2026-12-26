@@ -68,7 +68,12 @@ import {
   DATA_FRESHNESS_UNKNOWN,
   resolveNewestFreshnessIso,
 } from './agent-telemetry';
-import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  isPlainRecord,
+  safeIsArray,
+  safeIsError,
+} from '@/lib/client-guards';
 
 export type DealRadarVerdict =
   'genuine_all_time_low' | 'best_market_deal' | 'inflated_fake_sale';
@@ -378,6 +383,98 @@ function safeReadOwnEnvelopeProp(
   return safeReadOwnObjectProp(record, key);
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.prototype.hasOwnProperty.call(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isNonActionablePostgrestStatus(status: number | null): boolean {
+  return (
+    status !== null &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
+function isValidDbResponseDataArray(rawData: unknown): boolean {
+  if (!safeIsArray(rawData)) {
+    return false;
+  }
+  try {
+    if (Object.getPrototypeOf(rawData) !== Array.prototype) {
+      return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(rawData, '__proto__')) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = rawData.length;
+  } catch {
+    return false;
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    return false;
+  }
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(rawData);
+  } catch {
+    return false;
+  }
+  try {
+    Object.keys(rawData);
+  } catch {
+    return false;
+  }
+  if (rawLength === 0) {
+    for (let i = 0; i < ownNames.length; i += 1) {
+      if (ARRAY_INDEX_RE.test(ownNames[i]!)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  let ownEnumerableIndexCount = 0;
+  let plainRecordCount = 0;
+  for (let i = 0; i < ownNames.length; i += 1) {
+    const key = ownNames[i]!;
+    if (!isArrayIndexKey(key, rawLength)) continue;
+    let isEnumerable = false;
+    let item: unknown;
+    try {
+      isEnumerable = Object.prototype.propertyIsEnumerable.call(rawData, key);
+      if (isEnumerable) {
+        item = rawData[Number(key)];
+      }
+    } catch {
+      return false;
+    }
+    if (!isEnumerable) continue;
+    ownEnumerableIndexCount += 1;
+    if (isSafePlainRecord(item)) {
+      plainRecordCount += 1;
+    }
+  }
+  return ownEnumerableIndexCount > 0 && plainRecordCount > 0;
+}
+
 function parseEnvelopeHttpStatus(raw: unknown): {
   readonly ok: boolean;
   readonly status: number | null;
@@ -386,15 +483,22 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: null };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: null };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
+    if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+      return { ok: false, status: null };
+    }
+    if (/^ *[0-9]{3} *$/.test(raw)) {
+      const parsed = Number(raw.trim());
       if (parsed >= 100 && parsed < 600) {
         return { ok: true, status: parsed };
       }
@@ -411,10 +515,21 @@ function readDbResponse(raw: unknown): {
   hasError: boolean;
   isServerStatusFailure: boolean;
 } {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     return {
       data: null,
       error: { message: 'Malformed database response envelope' },
+      status: null,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  try {
+    Object.getOwnPropertyNames(raw);
+  } catch {
+    return {
+      data: null,
+      error: { message: 'Unreadable database response envelope' },
       status: null,
       hasError: true,
       isServerStatusFailure: true,
@@ -443,7 +558,7 @@ function readDbResponse(raw: unknown): {
   }
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0) {
+  if (rawStatus === 0 && !Object.is(rawStatus, -0)) {
     return {
       data: null,
       error:
@@ -466,7 +581,7 @@ function readDbResponse(raw: unknown): {
     };
   }
   const status = parsedStatus.status;
-  if (status === 204 || (status !== null && status >= 500)) {
+  if (isNonActionablePostgrestStatus(status)) {
     return {
       data: null,
       error:
@@ -480,19 +595,24 @@ function readDbResponse(raw: unknown): {
   }
   if (rawError !== null && rawError !== undefined) {
     let errIsServerStatus = false;
-    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
+    if (
+      typeof rawError !== 'object' ||
+      safeIsArray(rawError) ||
+      (!safeIsError(rawError) && !isSafePlainRecord(rawError))
+    ) {
+      errIsServerStatus = true;
+    } else {
       const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
       if (!errStatusProp.ok) {
         errIsServerStatus = true;
       } else if (errStatusProp.present) {
-        if (errStatusProp.value === 0) {
+        if (Object.is(errStatusProp.value, -0) || errStatusProp.value === 0) {
           errIsServerStatus = true;
         } else {
           const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
           if (
             !parsedErrStatus.ok ||
-            parsedErrStatus.status === 204 ||
-            (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
+            isNonActionablePostgrestStatus(parsedErrStatus.status)
           ) {
             errIsServerStatus = true;
           }
@@ -517,7 +637,7 @@ function readDbResponse(raw: unknown): {
     };
   }
   const rawData = dataProp.present ? dataProp.value : undefined;
-  if (!safeIsArray(rawData)) {
+  if (!isValidDbResponseDataArray(rawData)) {
     return {
       data: null,
       error: { message: 'Malformed database response data' },
@@ -2752,37 +2872,33 @@ const ITEM_SCHEMA_MISSING_CODES = new Set([
 
 function isItemLinksSchemaMissingError(error: unknown): boolean {
   if (isRateDataUnavailableError(error)) return false;
+  if (!error || typeof error !== 'object' || safeIsArray(error)) {
+    return false;
+  }
+  const isErrInstance = safeIsError(error);
+  if (!isErrInstance && !isSafePlainRecord(error)) {
+    return false;
+  }
+  const statusProp = safeReadOwnObjectProp(error, 'status');
+  if (!statusProp.ok) return false;
+  if (statusProp.present) {
+    if (Object.is(statusProp.value, -0) || statusProp.value === 0) {
+      return false;
+    }
+    const parsed = parseEnvelopeHttpStatus(statusProp.value);
+    if (!parsed.ok || isNonActionablePostgrestStatus(parsed.status)) {
+      return false;
+    }
+  }
   try {
     if (error instanceof ItemModelUnavailableError) return true;
   } catch {
     return false;
   }
-  if (error && typeof error === 'object') {
-    try {
-      if (
-        Object.prototype.hasOwnProperty.call(error, 'name') &&
-        (error as Record<string, unknown>).name === 'ItemModelUnavailableError'
-      ) {
-        return true;
-      }
-    } catch {
-      return false;
-    }
-  }
-  if (error && typeof error === 'object' && !safeIsArray(error)) {
-    const statusProp = safeReadOwnObjectProp(error, 'status');
-    if (!statusProp.ok) return false;
-    if (statusProp.present) {
-      if (statusProp.value === 0) return false;
-      const parsed = parseEnvelopeHttpStatus(statusProp.value);
-      if (
-        !parsed.ok ||
-        parsed.status === 204 ||
-        (parsed.status !== null && parsed.status >= 500)
-      ) {
-        return false;
-      }
-    }
+  const nameProp = safeReadOwnObjectProp(error, 'name');
+  if (!nameProp.ok) return false;
+  if (nameProp.present && nameProp.value === 'ItemModelUnavailableError') {
+    return true;
   }
   const details = readErrorDetails(error);
   if (details.code) {
