@@ -894,29 +894,142 @@
       }
     }
   },
+  "langToggleVi": {
+    "message": "VI"
+  },
+  "langToggleEn": {
+    "message": "EN"
+  },
+  "langToggleAria": {
+    "message": "Switch interface language"
+  },
   "onboardingTitle": {
-    "message": "Rate is ready"
+    "message": "Welcome to Rate"
+  },
+  "onboardingStepLabel": {
+    "message": "Step $STEP$ of 4",
+    "placeholders": {
+      "step": {
+        "content": "$1"
+      }
+    }
+  },
+  "onboardingNext": {
+    "message": "Next"
+  },
+  "onboardingBack": {
+    "message": "Back"
+  },
+  "onboardingSkip": {
+    "message": "Skip"
+  },
+  "onboardingStep1Title": {
+    "message": "Compare real prices across 22 VN stores"
+  },
+  "onboardingStep1Lead": {
+    "message": "Open any product page and Rate checks 90-day price history and surfaces cheaper official sellers."
+  },
+  "onboardingStep1Card1Title": {
+    "message": "90-day price history"
+  },
+  "onboardingStep1Card1Body": {
+    "message": "See immediately whether today's price is a genuine low, fair market, or overpriced."
+  },
+  "onboardingStep1Card2Title": {
+    "message": "22 VN marketplaces & chains"
+  },
+  "onboardingStep1Card2Body": {
+    "message": "Works across Shopee, TikTok Shop, Lazada, Tiki, CellphoneS, TGDD and major retail chains."
+  },
+  "onboardingStep1Card3Title": {
+    "message": "Cheaper verified offers"
+  },
+  "onboardingStep1Card3Body": {
+    "message": "Filters out sold-out and bait listings so you see trustworthy in-stock alternatives."
+  },
+  "onboardingStep2Title": {
+    "message": "Fake discount radar & AI review filter"
+  },
+  "onboardingStep2Lead": {
+    "message": "Shop with confidence as AI flags inflated list prices and strips out seeded reviews."
+  },
+  "onboardingStep2Card1Title": {
+    "message": "Fake discount detector"
+  },
+  "onboardingStep2Card1Body": {
+    "message": "Alerts you when a store inflates the list price right before a supposed sale."
+  },
+  "onboardingStep2Card2Title": {
+    "message": "AI-filtered review scores"
+  },
+  "onboardingStep2Card2Body": {
+    "message": "Shows trustworthy 5-star scores without spam comments, plus concise pros and cons."
+  },
+  "onboardingStep2Card3Title": {
+    "message": "Seller risk profile"
+  },
+  "onboardingStep2Card3Body": {
+    "message": "Combines DOSafe security checks and review quality so you know which shops to trust."
+  },
+  "onboardingStep3Title": {
+    "message": "Get started in 5 seconds"
+  },
+  "onboardingStep3Lead": {
+    "message": "Three quick steps so Rate is always ready whenever you browse."
+  },
+  "onboardingStep3Tip1Title": {
+    "message": "1. Pin the Rate icon"
+  },
+  "onboardingStep3Tip1Body": {
+    "message": "Click the puzzle icon in Chrome's top-right toolbar and pin Rate."
+  },
+  "onboardingStep3Tip2Title": {
+    "message": "2. Browse products as usual"
+  },
+  "onboardingStep3Tip2Body": {
+    "message": "Rate displays a quick price and trust badge right on supported product pages."
+  },
+  "onboardingStep3Tip3Title": {
+    "message": "3. Open the Side Panel"
+  },
+  "onboardingStep3Tip3Body": {
+    "message": "Click the Rate icon to view full price history, cheaper sellers, and submit review links."
   },
   "onboardingLookup": {
     "message": "On product pages of the 22 supported stores, the extension sends Rate the store, the URL without parameters, the title, the item and shop ids, the variant, the price and the original price to look up price history. No account needed."
   },
   "onboardingQuestion": {
-    "message": "Would you like to contribute the listings you view?"
+    "message": "Help keep prices transparent for everyone?"
+  },
+  "onboardingOptInSummary": {
+    "message": "When you opt in, Rate anonymously sends price and stock snapshots to our review queue so everyone gets faster fake-discount alerts."
+  },
+  "onboardingBenefit1": {
+    "message": "Fresher real prices and earlier fake-discount alerts for the community."
+  },
+  "onboardingBenefit2": {
+    "message": "100% anonymous: no account, name, email, or cookies included."
+  },
+  "onboardingBenefit3": {
+    "message": "Turn it off anytime in the Side Panel to delete all contributed data."
+  },
+  "onboardingTechDetailsToggle": {
+    "message": "View technical & data details"
   },
   "onboardingNothingYet": {
     "message": "Off by default. Change it any time: click the Rate icon to open the side panel, \"Help find new products\"."
   },
   "onboardingNo": {
-    "message": "No, thanks"
+    "message": "Skip for now"
   },
   "onboardingYes": {
-    "message": "Yes, I want to contribute"
+    "message": "Enable & Start using Rate"
   },
   "onboardingSavedNo": {
-    "message": "Saved: not contributing. You can close this page."
+    "message": "Saved basic mode. You can close this tab and turn it on anytime in the Side Panel."
   },
   "onboardingSavedYes": {
-    "message": "Saved: contributing. You can turn it off in the side panel."
+    "message": "Anonymous contribution enabled! You can close this tab and start shopping."
   },
   "onboardingSaveFailed": {
     "message": "Not saved. Try again or choose in the side panel."

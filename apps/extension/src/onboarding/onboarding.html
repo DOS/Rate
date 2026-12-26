@@ -3,29 +3,41 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light dark" />
-    <!-- The consent screen shown once at install (DOS/Rate#1603). Text comes
-       from _locales through data-i18n* at load. -->
+    <meta name="color-scheme" content="dark light" />
+    <!-- 4-step feature onboarding & install consent screen (DOS/Rate#1603, #5184).
+       Text comes from _locales through data-i18n* at load; defaults to Vietnamese. -->
     <title>Rate</title>
     <style>
       :root {
-        --bg: #f6f7f9;
-        --card: #ffffff;
-        --border: #d7dbe2;
-        --text: #14171c;
-        --muted: #4b5563;
-        --accent: #b42323;
-        --focus: #2563eb;
+        --bg: #0f1113;
+        --bg-glow: rgba(255, 46, 41, 0.14);
+        --card: #16191e;
+        --card-soft: #1d222a;
+        --border: #2a2f3a;
+        --text: #f3f4f6;
+        --muted: #a6b0bf;
+        --accent: #ff2e29;
+        --accent-hover: #e52520;
+        --accent-soft: rgba(255, 46, 41, 0.14);
+        --green: #34d399;
+        --green-soft: rgba(52, 211, 153, 0.14);
+        --focus: #60a5fa;
       }
-      @media (prefers-color-scheme: dark) {
+      @media (prefers-color-scheme: light) {
         :root {
-          --bg: #0f1113;
-          --card: #16191e;
-          --border: #2a2f3a;
-          --text: #f3f4f6;
-          --muted: #b6bcc6;
-          --accent: #f87171;
-          --focus: #60a5fa;
+          --bg: #f4f6f9;
+          --bg-glow: rgba(255, 46, 41, 0.08);
+          --card: #ffffff;
+          --card-soft: #f8fafc;
+          --border: #dbe1ea;
+          --text: #111827;
+          --muted: #4b5563;
+          --accent: #e02420;
+          --accent-hover: #c81e1a;
+          --accent-soft: rgba(224, 36, 32, 0.1);
+          --green: #059669;
+          --green-soft: rgba(5, 150, 105, 0.1);
+          --focus: #2563eb;
         }
       }
       * {
@@ -33,110 +45,680 @@
       }
       body {
         margin: 0;
-        background: var(--bg);
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background:
+          radial-gradient(
+            700px 360px at 50% -10%,
+            var(--bg-glow),
+            transparent 70%
+          ),
+          var(--bg);
         color: var(--text);
         font-family:
           -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        font-size: 16px;
-        line-height: 1.6;
+        font-size: 15px;
+        line-height: 1.55;
+        padding: 24px 16px;
       }
       main {
-        max-width: 560px;
-        margin: 48px auto;
-        padding: 0 16px;
+        width: 100%;
+        max-width: 660px;
       }
       .card {
         background: var(--card);
         border: 1px solid var(--border);
-        border-radius: 14px;
-        padding: 24px;
+        border-radius: 20px;
+        padding: 28px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
       }
-      h1 {
-        font-size: 1.4rem;
-        margin: 0 0 12px;
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 20px;
       }
-      h2 {
-        font-size: 1.1rem;
-        margin: 20px 0 8px;
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 800;
+        font-size: 18px;
+        letter-spacing: -0.02em;
       }
-      p {
-        margin: 0 0 12px;
+      .brand-dot {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--accent);
+        box-shadow: 0 0 12px var(--accent);
       }
-      .muted {
+      .version-pill {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
         color: var(--muted);
+      }
+      .lang-switch {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: 10px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+      }
+      .lang-btn {
+        font: inherit;
+        font-size: 12px;
+        font-weight: 700;
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        padding: 5px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      .lang-btn[aria-pressed='true'] {
+        background: var(--accent);
+        color: #ffffff;
+      }
+      .stepper {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 24px;
+      }
+      .step-dots {
+        display: flex;
+        gap: 8px;
+        flex: 1;
+      }
+      .step-dot {
+        flex: 1;
+        height: 6px;
+        padding: 0;
+        border: none;
+        border-radius: 999px;
+        background: var(--border);
+        cursor: pointer;
+        transition: background 0.2s ease;
+      }
+      .step-dot.active {
+        background: var(--accent);
+      }
+      .step-dot.done {
+        background: var(--green);
+      }
+      #step-counter {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .step-panel[hidden] {
+        display: none;
+      }
+      .step-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--accent);
+        background: var(--accent-soft);
+        border-radius: 999px;
+        padding: 4px 12px;
+        margin-bottom: 12px;
+      }
+      h1,
+      h2 {
+        margin: 0 0 8px;
+        font-size: 1.45rem;
+        line-height: 1.25;
+        letter-spacing: -0.02em;
+      }
+      .lead {
+        margin: 0 0 20px;
+        color: var(--muted);
+      }
+      .feature-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .feature-card {
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 16px;
+      }
+      .feature-icon {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 10px;
+      }
+      .feature-card h3 {
+        margin: 0 0 6px;
+        font-size: 0.95rem;
+        line-height: 1.3;
+      }
+      .feature-card p {
+        margin: 0;
+        font-size: 0.85rem;
+        color: var(--muted);
+      }
+      .tip-list {
+        display: grid;
+        gap: 10px;
+      }
+      .tip-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 14px 16px;
+      }
+      .tip-item h3 {
+        margin: 0 0 3px;
+        font-size: 0.95rem;
+      }
+      .tip-item p {
+        margin: 0;
+        font-size: 0.86rem;
+        color: var(--muted);
+      }
+      .benefit-list {
+        list-style: none;
+        padding: 0;
+        margin: 0 0 16px;
+        display: grid;
+        gap: 8px;
+      }
+      .benefit-list li {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        font-size: 0.92rem;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 10px 12px;
+      }
+      .check-badge {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: var(--green-soft);
+        color: var(--green);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        margin-top: 1px;
+        font-size: 12px;
+        font-weight: 800;
+      }
+      .tech-details {
+        margin: 12px 0 18px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 10px 14px;
+      }
+      .tech-details summary {
+        cursor: pointer;
+        font-size: 0.86rem;
+        font-weight: 600;
+        color: var(--muted);
+      }
+      .tech-details[open] summary {
+        margin-bottom: 10px;
+        color: var(--text);
+      }
+      .tech-details p {
+        margin: 0 0 8px;
+        font-size: 0.82rem;
+        color: var(--muted);
+      }
+      .tech-details p:last-child {
+        margin-bottom: 0;
       }
       .choices {
         display: flex;
+        flex-direction: row-reverse;
         flex-wrap: wrap;
+        justify-content: flex-end;
         gap: 12px;
-        margin-top: 20px;
+        margin-top: 18px;
       }
-      button {
+      .btn {
         font: inherit;
-        font-weight: 600;
-        border-radius: 10px;
-        padding: 10px 18px;
+        font-weight: 700;
+        border-radius: 12px;
+        padding: 11px 18px;
         cursor: pointer;
         border: 1px solid var(--border);
         background: transparent;
         color: var(--text);
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease;
       }
-      button.primary {
-        background: var(--text);
-        color: var(--card);
-        border-color: var(--text);
+      .btn:hover {
+        background: var(--card-soft);
+      }
+      #btn-yes {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+      #btn-yes:hover {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+      #btn-no {
+        background: transparent;
+        border-color: var(--border);
+        color: var(--muted);
+        font-weight: 600;
+      }
+      #btn-no.primary {
+        border-color: var(--border);
+        color: var(--text);
+      }
+      .btn-next {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+      .btn-next:hover {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+      .nav-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 24px;
+        padding-top: 18px;
+        border-top: 1px solid var(--border);
+      }
+      .nav-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .btn-ghost {
+        border-color: transparent;
+        color: var(--muted);
+        font-weight: 600;
+        padding: 10px 12px;
       }
       button:focus-visible,
-      a:focus-visible {
+      a:focus-visible,
+      summary:focus-visible {
         outline: 3px solid var(--focus);
         outline-offset: 2px;
       }
       button:disabled {
         cursor: default;
-        opacity: 0.7;
+        opacity: 0.45;
       }
       #status {
-        margin-top: 16px;
+        margin: 14px 0 0;
+        font-size: 0.9rem;
         font-weight: 600;
+        color: var(--green);
+      }
+      .privacy-footer {
+        margin: 12px 0 0;
+        font-size: 0.85rem;
+        color: var(--muted);
       }
       a {
         color: var(--accent);
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      @media (max-width: 600px) {
+        .card {
+          padding: 20px;
+        }
+        .feature-grid {
+          grid-template-columns: 1fr;
+        }
+        .choices {
+          flex-direction: column-reverse;
+        }
+        .choices .btn {
+          width: 100%;
+        }
       }
     </style>
   </head>
   <body>
     <main>
       <div class="card">
-        <h1 data-i18n="onboardingTitle"></h1>
-        <p data-i18n="onboardingLookup"></p>
-        <h2 data-i18n="onboardingQuestion"></h2>
-        <p data-i18n="onboardingOptInBody"></p>
-        <p class="muted" data-i18n="onboardingNothingYet"></p>
-        <div class="choices">
-          <button
-            type="button"
-            id="btn-no"
-            class="primary"
-            aria-pressed="true"
-            data-i18n="onboardingNo"
-            autofocus
-          ></button>
-          <button
-            type="button"
-            id="btn-yes"
-            aria-pressed="false"
-            data-i18n="onboardingYes"
-          ></button>
+        <header class="topbar">
+          <div class="brand">
+            <span class="brand-dot" aria-hidden="true"></span>
+            <span>Rate</span>
+            <span class="version-pill">v2.1.1</span>
+          </div>
+          <div
+            class="lang-switch"
+            role="group"
+            data-i18n-aria-label="langToggleAria"
+          >
+            <button
+              type="button"
+              id="btn-lang-vi"
+              class="lang-btn"
+              aria-pressed="true"
+              data-i18n="langToggleVi"
+            >
+              VI
+            </button>
+            <button
+              type="button"
+              id="btn-lang-en"
+              class="lang-btn"
+              aria-pressed="false"
+              data-i18n="langToggleEn"
+            >
+              EN
+            </button>
+          </div>
+        </header>
+
+        <div class="stepper">
+          <div class="step-dots" role="tablist" aria-label="Onboarding steps">
+            <button
+              type="button"
+              class="step-dot active"
+              data-step-dot="1"
+              aria-label="Step 1"
+            ></button>
+            <button
+              type="button"
+              class="step-dot"
+              data-step-dot="2"
+              aria-label="Step 2"
+            ></button>
+            <button
+              type="button"
+              class="step-dot"
+              data-step-dot="3"
+              aria-label="Step 3"
+            ></button>
+            <button
+              type="button"
+              class="step-dot"
+              data-step-dot="4"
+              aria-label="Step 4"
+            ></button>
+          </div>
+          <span id="step-counter"></span>
         </div>
-        <p id="status" role="status"></p>
-        <p class="muted">
-          <a
-            href="https://rate.vn/privacy-policy"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-i18n="onboardingPrivacyLink"
-          ></a>
-        </p>
+
+        <section class="step-panel" data-step="1">
+          <span class="step-badge" data-i18n="onboardingTitle"></span>
+          <h1 data-i18n="onboardingStep1Title"></h1>
+          <p class="lead" data-i18n="onboardingStep1Lead"></p>
+          <div class="feature-grid">
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <polyline points="3 17 9 11 13 15 21 7"></polyline>
+                  <polyline points="14 7 21 7 21 14"></polyline>
+                </svg>
+              </div>
+              <h3 data-i18n="onboardingStep1Card1Title"></h3>
+              <p data-i18n="onboardingStep1Card1Body"></p>
+            </article>
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="3" y="4" width="7" height="7" rx="1"></rect>
+                  <rect x="14" y="4" width="7" height="7" rx="1"></rect>
+                  <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+                  <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+                </svg>
+              </div>
+              <h3 data-i18n="onboardingStep1Card2Title"></h3>
+              <p data-i18n="onboardingStep1Card2Body"></p>
+            </article>
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M20 12v8H4v-8"></path>
+                  <path d="M12 3v12"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                </svg>
+              </div>
+              <h3 data-i18n="onboardingStep1Card3Title"></h3>
+              <p data-i18n="onboardingStep1Card3Body"></p>
+            </article>
+          </div>
+        </section>
+
+        <section class="step-panel" data-step="2" hidden>
+          <span class="step-badge">AI Trust</span>
+          <h2 data-i18n="onboardingStep2Title"></h2>
+          <p class="lead" data-i18n="onboardingStep2Lead"></p>
+          <div class="feature-grid">
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M12 9v4"></path>
+                  <path d="M12 17h.01"></path>
+                  <path
+                    d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"
+                  ></path>
+                </svg>
+              </div>
+              <h3 data-i18n="onboardingStep2Card1Title"></h3>
+              <p data-i18n="onboardingStep2Card1Body"></p>
+            </article>
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <polygon
+                    points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"
+                  ></polygon>
+                </svg>
+              </div>
+              <h3 data-i18n="onboardingStep2Card2Title"></h3>
+              <p data-i18n="onboardingStep2Card2Body"></p>
+            </article>
+            <article class="feature-card">
+              <div class="feature-icon" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                </svg>
+              </div>
+              <h3 data-i18n="onboardingStep2Card3Title"></h3>
+              <p data-i18n="onboardingStep2Card3Body"></p>
+            </article>
+          </div>
+        </section>
+
+        <section class="step-panel" data-step="3" hidden>
+          <span class="step-badge">Quick Start</span>
+          <h2 data-i18n="onboardingStep3Title"></h2>
+          <p class="lead" data-i18n="onboardingStep3Lead"></p>
+          <div class="tip-list">
+            <article class="tip-item">
+              <span class="check-badge" aria-hidden="true">1</span>
+              <div>
+                <h3 data-i18n="onboardingStep3Tip1Title"></h3>
+                <p data-i18n="onboardingStep3Tip1Body"></p>
+              </div>
+            </article>
+            <article class="tip-item">
+              <span class="check-badge" aria-hidden="true">2</span>
+              <div>
+                <h3 data-i18n="onboardingStep3Tip2Title"></h3>
+                <p data-i18n="onboardingStep3Tip2Body"></p>
+              </div>
+            </article>
+            <article class="tip-item">
+              <span class="check-badge" aria-hidden="true">3</span>
+              <div>
+                <h3 data-i18n="onboardingStep3Tip3Title"></h3>
+                <p data-i18n="onboardingStep3Tip3Body"></p>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section class="step-panel" data-step="4" hidden>
+          <span class="step-badge">Community</span>
+          <h2 data-i18n="onboardingQuestion"></h2>
+          <p class="lead" data-i18n="onboardingOptInSummary"></p>
+          <ul class="benefit-list">
+            <li>
+              <span class="check-badge" aria-hidden="true">&#10003;</span>
+              <span data-i18n="onboardingBenefit1"></span>
+            </li>
+            <li>
+              <span class="check-badge" aria-hidden="true">&#10003;</span>
+              <span data-i18n="onboardingBenefit2"></span>
+            </li>
+            <li>
+              <span class="check-badge" aria-hidden="true">&#10003;</span>
+              <span data-i18n="onboardingBenefit3"></span>
+            </li>
+          </ul>
+
+          <details class="tech-details">
+            <summary data-i18n="onboardingTechDetailsToggle"></summary>
+            <p data-i18n="onboardingLookup"></p>
+            <p data-i18n="onboardingOptInBody"></p>
+            <p class="muted" data-i18n="onboardingNothingYet"></p>
+          </details>
+
+          <div class="choices">
+            <button
+              type="button"
+              id="btn-no"
+              class="btn primary"
+              aria-pressed="true"
+              data-i18n="onboardingNo"
+            ></button>
+            <button
+              type="button"
+              id="btn-yes"
+              class="btn"
+              aria-pressed="false"
+              data-i18n="onboardingYes"
+            ></button>
+          </div>
+          <p id="status" role="status"></p>
+          <p class="privacy-footer">
+            <a
+              href="https://rate.vn/privacy-policy"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-i18n="onboardingPrivacyLink"
+            ></a>
+          </p>
+        </section>
+
+        <footer class="nav-footer" id="step-nav">
+          <button
+            type="button"
+            id="btn-prev"
+            class="btn btn-ghost"
+            data-i18n="onboardingBack"
+            disabled
+          ></button>
+          <div class="nav-right">
+            <button
+              type="button"
+              id="btn-skip"
+              class="btn btn-ghost"
+              data-i18n="onboardingSkip"
+            ></button>
+            <button
+              type="button"
+              id="btn-next"
+              class="btn btn-next"
+              data-i18n="onboardingNext"
+            ></button>
+          </div>
+        </footer>
       </div>
     </main>
     <script type="module" src="onboarding.js"></script>

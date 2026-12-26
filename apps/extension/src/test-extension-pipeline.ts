@@ -26291,7 +26291,7 @@ async function runTests() {
     assert.equal(singleSkuMatchedSignal.skuId, 'ssr-sku-512');
     assert.equal(singleSkuMatchedSignal.extractorSource, 'dom');
 
-    // 8. Version parity 2.1.0 across manifest.json, package.json & CHROMEWEBSTORE.md
+    // 8. Version parity 2.1.1 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
     ) as { version: string };
@@ -26302,12 +26302,102 @@ async function runTests() {
       path.resolve(__dirname, '../CHROMEWEBSTORE.md'),
       'utf8'
     );
-    assert.equal(manifestV21.version, '2.1.0');
-    assert.equal(pkgV21.version, '2.1.0');
-    assert.ok(cwsV21.includes('**Current Version:** 2.1.0'));
+    assert.equal(manifestV21.version, '2.1.1');
+    assert.equal(pkgV21.version, '2.1.1');
+    assert.ok(cwsV21.includes('**Current Version:** 2.1.1'));
+
+    // 9. DOS/Rate#5184: Default Vietnamese override, VI/EN switcher & 4-step onboarding HTML structure
+    const {
+      getUiLocale,
+      hydrateUiLocale,
+      parseUiLocale,
+      saveUiLocale,
+      setUiLocale,
+      t: tOverride,
+      UI_LOCALE_STORAGE_KEY,
+    } = await import('./i18n.js');
+    const savedChromeDesc = Object.getOwnPropertyDescriptor(
+      globalThis as Record<string, unknown>,
+      'chrome'
+    );
+    try {
+      const storageState: Record<string, unknown> = {};
+      (globalThis as Record<string, unknown>).chrome = {
+        i18n: {
+          getMessage: () => 'ENGLISH_BROWSER_OVERRIDE',
+        },
+        storage: {
+          local: {
+            get: async (keys: string[]) => {
+              const out: Record<string, unknown> = {};
+              for (const k of keys) {
+                if (Object.prototype.hasOwnProperty.call(storageState, k)) {
+                  out[k] = storageState[k];
+                }
+              }
+              return out;
+            },
+            set: async (items: Record<string, unknown>) => {
+              Object.assign(storageState, items);
+            },
+          },
+        },
+      };
+      assert.equal(parseUiLocale('vi'), 'vi');
+      assert.equal(parseUiLocale('en'), 'en');
+      assert.equal(parseUiLocale('fr'), null);
+      assert.equal(parseUiLocale(null), null);
+
+      const defaultLocale = await hydrateUiLocale('vi');
+      assert.equal(defaultLocale, 'vi');
+      assert.equal(getUiLocale(), 'vi');
+      assert.equal(tOverride('langCode'), 'vi');
+      assert.equal(
+        tOverride('onboardingTitle'),
+        'Chào mừng đến với Rate',
+        'vi override must win over English chrome.i18n.getMessage'
+      );
+
+      await saveUiLocale('en');
+      assert.equal(storageState[UI_LOCALE_STORAGE_KEY], 'en');
+      assert.equal(tOverride('langCode'), 'en');
+      assert.equal(tOverride('onboardingTitle'), 'Welcome to Rate');
+
+      setUiLocale(null);
+      assert.equal(tOverride('onboardingTitle'), 'ENGLISH_BROWSER_OVERRIDE');
+    } finally {
+      setUiLocale(null);
+      if (savedChromeDesc) {
+        Object.defineProperty(globalThis, 'chrome', savedChromeDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).chrome;
+      }
+    }
+
+    const onboardingV211Html = fs.readFileSync(
+      path.resolve(__dirname, 'onboarding/onboarding.html'),
+      'utf8'
+    );
+    for (const step of [1, 2, 3, 4]) {
+      assert.ok(
+        onboardingV211Html.includes(`data-step="${step}"`),
+        `onboarding.html must contain step ${step}`
+      );
+      assert.ok(
+        onboardingV211Html.includes(`data-step-dot="${step}"`),
+        `onboarding.html must contain step dot ${step}`
+      );
+    }
+    assert.ok(onboardingV211Html.includes('id="btn-lang-vi"'));
+    assert.ok(onboardingV211Html.includes('id="btn-lang-en"'));
+    assert.match(
+      onboardingV211Html,
+      /<details[\s\S]*?data-i18n="onboardingOptInBody"[\s\S]*?<\/details>/
+    );
+    assert.ok(onboardingV211Html.includes('v2.1.1'));
 
     console.log(
-      '  ✅ [DOS/Rate#4941: Extension v2.1.0 TikTok Shop extractor & On-Page Quick Snapshot] Verified'
+      '  ✅ [DOS/Rate#4941/#5184: Extension v2.1.1 TikTok Shop extractor, 4-step onboarding & default Vietnamese UI] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

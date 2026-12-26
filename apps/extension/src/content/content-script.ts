@@ -16,7 +16,14 @@ import {
   sliceCodePoints,
   stripLoneSurrogates,
 } from '../security-guards.js';
-import { isForeignVietnamese, t } from '../i18n.js';
+import {
+  hydrateUiLocale,
+  isForeignVietnamese,
+  parseUiLocale,
+  setUiLocale,
+  t,
+  UI_LOCALE_STORAGE_KEY,
+} from '../i18n.js';
 import type {
   CheckoutPriceTrapWarning,
   ExtensionLookupData,
@@ -1195,8 +1202,22 @@ if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
 }
 
 if (typeof chrome !== 'undefined') {
+  setUiLocale('vi');
+  void hydrateUiLocale('vi').then((locale) => {
+    if (locale !== 'vi') {
+      void inspectCurrentPage();
+    }
+  });
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
     if (areaName !== 'local' || !isPlainRecord(changes)) return;
+    const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
+    if (isPlainRecord(localeChange)) {
+      const nextLocale = parseUiLocale(safeGetOwn(localeChange, 'newValue'));
+      if (nextLocale) {
+        setUiLocale(nextLocale);
+        void inspectCurrentPage();
+      }
+    }
     const change = safeGetOwn(changes, 'checkoutGuardEnabled');
     if (!isPlainRecord(change)) {
       return;

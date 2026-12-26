@@ -32,9 +32,15 @@ import {
   applyDocumentMessages,
   contentLangAttr,
   contentTextHtml,
+  hydrateUiLocale,
+  parseUiLocale,
   resolveExtensionMasterDisplayName,
+  saveUiLocale,
+  setUiLocale,
   t,
   tHtml,
+  UI_LOCALE_STORAGE_KEY,
+  type ExtensionUiLocale,
   type MessageKey,
 } from '../i18n.js';
 import {
@@ -2623,7 +2629,36 @@ async function runQuickQuery(query: string): Promise<void> {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  setUiLocale('vi');
   applyDocumentMessages(document);
+  const btnLangVi = document.getElementById('btn-lang-vi');
+  const btnLangEn = document.getElementById('btn-lang-en');
+  const syncSidepanelLangUi = (locale: ExtensionUiLocale) => {
+    setUiLocale(locale);
+    btnLangVi?.setAttribute('aria-pressed', String(locale === 'vi'));
+    btnLangEn?.setAttribute('aria-pressed', String(locale === 'en'));
+    applyDocumentMessages(document);
+  };
+  syncSidepanelLangUi('vi');
+  btnLangVi?.addEventListener('click', () => {
+    syncSidepanelLangUi('vi');
+    void saveUiLocale('vi');
+    renderPinnedAlertsSlot();
+    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+  });
+  btnLangEn?.addEventListener('click', () => {
+    syncSidepanelLangUi('en');
+    void saveUiLocale('en');
+    renderPinnedAlertsSlot();
+    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+  });
+  void hydrateUiLocale('vi').then((locale) => {
+    if (locale !== 'vi') {
+      syncSidepanelLangUi(locale);
+      renderPinnedAlertsSlot();
+      void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+    }
+  });
   const btnRefresh = document.getElementById('btn-refresh');
   const formQuickInspect = document.getElementById(
     'form-quick-inspect'
@@ -2864,6 +2899,16 @@ document.addEventListener('DOMContentLoaded', () => {
         if (chkCheckoutGuard) {
           chkCheckoutGuard.checked = lastConfirmedCheckoutGuard;
         }
+      }
+    }
+
+    const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
+    if (localeChange !== undefined) {
+      const nextLocale = parseUiLocale(safeGetOwn(localeChange, 'newValue'));
+      if (nextLocale) {
+        syncSidepanelLangUi(nextLocale);
+        renderPinnedAlertsSlot();
+        void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
       }
     }
 
