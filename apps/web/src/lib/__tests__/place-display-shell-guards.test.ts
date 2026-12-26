@@ -326,11 +326,24 @@ describe('place-display client slice boundary & guard suite (DOS/Rate#4010)', ()
           'formatVietnamDistrictLabel',
           'formatVietnamProvinceLabel',
         ],
-        expectedShellSymbols: [
-          'isCanonicalCategorySlug',
-          'normalizeCompareFiveStarRating',
-          'resolveCompareExpertRating10',
-        ],
+        expectedShellSymbols: [] as readonly string[],
+        expectedLeafImports: [
+          {
+            specifier: '@/lib/canonical-category-slugs',
+            symbols: ['isCanonicalCategorySlug'],
+          },
+          {
+            specifier: '@/lib/rating-score-resolvers',
+            symbols: [
+              'normalizeCompareFiveStarRating',
+              'resolveCompareExpertRating10',
+            ],
+          },
+        ] as readonly {
+          readonly specifier: string;
+          readonly symbols: readonly string[];
+        }[],
+        banShellImport: true,
         banSharedDataSubpaths: true,
       },
       {

@@ -102,10 +102,20 @@ describe('/deals CWV payload decoupling guards (DOS/Rate#3876)', () => {
       }
     }
 
-    assert.match(
+    assert.doesNotMatch(
       workspaceSrc,
       /\bfrom\s+['"]@\/lib\/rate-domain-shell['"]/,
-      'DealFinderWorkspace.tsx must import from @/lib/rate-domain-shell'
+      'DealFinderWorkspace.tsx must not import @/lib/rate-domain-shell'
+    );
+    assert.match(
+      workspaceSrc,
+      /\bfrom\s+['"]@\/lib\/canonical-category-slugs['"]/,
+      'DealFinderWorkspace.tsx must import from @/lib/canonical-category-slugs'
+    );
+    assert.match(
+      workspaceSrc,
+      /\bfrom\s+['"]@\/lib\/listing-price-currency['"]/,
+      'DealFinderWorkspace.tsx must import from @/lib/listing-price-currency'
     );
     assert.match(
       workspaceSrc,
@@ -123,10 +133,25 @@ describe('/deals CWV payload decoupling guards (DOS/Rate#3876)', () => {
       /\bfrom\s+['"]\.\/rate-domain-core['"]/,
       'deals-url.ts must not pull ./rate-domain-core into /deals client JS'
     );
-    assert.match(
+    assert.doesNotMatch(
       dealsUrlSrc,
       /\bfrom\s+['"]\.\/rate-domain-shell['"]/,
-      'deals-url.ts must import category helpers from ./rate-domain-shell'
+      'deals-url.ts must not pull ./rate-domain-shell into /deals client JS'
+    );
+    assert.match(
+      dealsUrlSrc,
+      /\bfrom\s+['"]\.\/canonical-category-slugs['"]/,
+      'deals-url.ts must import canonical slug helpers from ./canonical-category-slugs'
+    );
+    assert.match(
+      dealsUrlSrc,
+      /\bfrom\s+['"]\.\/category-entity-slugs['"]/,
+      'deals-url.ts must import organization slug helpers from ./category-entity-slugs'
+    );
+    assert.match(
+      dealsUrlSrc,
+      /\bfrom\s+['"]\.\/place-category-slugs['"]/,
+      'deals-url.ts must import place slug helpers from ./place-category-slugs'
     );
   });
 

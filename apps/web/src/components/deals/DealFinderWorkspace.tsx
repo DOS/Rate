@@ -60,8 +60,8 @@ import type { MasterProduct } from '@repo/shared-data';
 import {
   type CanonicalCategorySlug,
   isCategoryVisibleInDirectory,
-  resolveListingPriceCurrency,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/canonical-category-slugs';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
 import {
   forEachOwnArrayEntry,
   isPlainRecord,

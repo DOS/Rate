@@ -1,4 +1,5 @@
-import type { CanonicalCategorySlug } from './master-category-slug';
+import type { CanonicalCategorySlug } from './canonical-category-slugs';
+import { isPlaceCategorySlug } from './place-category-slugs';
 
 /**
  * Zero-domain service/organization category slug sets, predicates, and
@@ -102,4 +103,20 @@ export function isServiceCategorySlug(value: unknown): boolean {
 /** Organizations (`entity_type = 'organization'`, DOS/Rate#2082). */
 export function isOrganizationCategorySlug(value: unknown): boolean {
   return typeof value === 'string' && ORGANIZATION_CATEGORY_SLUG_SET.has(value);
+}
+
+/**
+ * Non-retail `place` and `organization` entities/categories do not carry
+ * retail e-commerce offers, price history, or deal radar pricing.
+ */
+export function isNonRetailCategoryOrEntity(
+  categorySlug: unknown,
+  entityType?: unknown
+): boolean {
+  return (
+    entityType === 'place' ||
+    entityType === 'organization' ||
+    isPlaceCategorySlug(categorySlug) ||
+    isOrganizationCategorySlug(categorySlug)
+  );
 }

@@ -33,11 +33,11 @@ import {
   sanitizeInlineText,
   UNSAFE_OBJECT_KEYS,
 } from '@/lib/client-guards';
+import { isCanonicalCategorySlug } from '@/lib/canonical-category-slugs';
 import {
-  isCanonicalCategorySlug,
   normalizeCompareFiveStarRating,
   resolveCompareExpertRating10,
-} from '@/lib/rate-domain-shell';
+} from '@/lib/rating-score-resolvers';
 import {
   hasReverseRelatedTabParam,
   parseReverseRelatedTabParam,

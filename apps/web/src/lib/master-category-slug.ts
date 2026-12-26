@@ -1,11 +1,13 @@
 import type { MasterProduct } from '@repo/shared-data';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
+  CORE_TECH_CATEGORY_SLUGS,
   isCanonicalCategorySlug,
   type CanonicalCategorySlug,
 } from './canonical-category-slugs';
 export {
   ALL_CANONICAL_CATEGORY_SLUGS,
+  CORE_TECH_CATEGORY_SLUGS,
   isCanonicalCategorySlug,
   type CanonicalCategorySlug,
 };
@@ -18,21 +20,13 @@ import {
 } from './client-guards';
 
 /**
- * Pure zero-domain master product category inference (DOS/Rate#4922, #4951).
+ * Pure zero-domain master product category inference (DOS/Rate#4922, #4951, #4997).
  *
  * Canonical category slug registry (`CanonicalCategorySlug`,
- * `ALL_CANONICAL_CATEGORY_SLUGS`, `isCanonicalCategorySlug`) lives in
- * `canonical-category-slugs.ts` and is re-exported here for backwards
- * compatibility.
+ * `ALL_CANONICAL_CATEGORY_SLUGS`, `CORE_TECH_CATEGORY_SLUGS`,
+ * `isCanonicalCategorySlug`) lives in `canonical-category-slugs.ts` and is
+ * re-exported here for backwards compatibility.
  */
-
-export const CORE_TECH_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
-  'smartphones',
-  'tablets',
-  'laptops',
-  'smartwatches',
-  'earbuds',
-] as const;
 
 export const WAVE_E1_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   'tvs',
