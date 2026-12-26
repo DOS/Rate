@@ -16,7 +16,14 @@ import {
 } from '../../lib/rate-api';
 import { createLogger } from '@/lib/logger';
 import { sanitizeVariantParam } from './item-model';
-import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  appendItem,
+  isPlainRecord,
+  safeIsArray,
+  safeIsError,
+} from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 
 const log = createLogger('server.item-api');
@@ -450,6 +457,56 @@ function safeReadOwnObjectProp(
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isReadableEnvelopeError(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value) && !safeIsError(value)) {
+    return false;
+  }
+  try {
+    if (
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set
+    ) {
+      return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isNonActionablePostgrestStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
 function parseEnvelopeHttpStatus(raw: unknown): {
   readonly ok: boolean;
   readonly status: number | undefined;
@@ -458,22 +515,134 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: undefined };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: undefined };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
     }
     return { ok: false, status: undefined };
   }
   return { ok: false, status: undefined };
+}
+
+function safeReadErrorMessage(error: Record<string, unknown>): {
+  readonly ok: boolean;
+  readonly value: unknown;
+} {
+  const ownMsg = safeReadOwnObjectProp(error, 'message');
+  if (!ownMsg.ok) {
+    return { ok: false, value: undefined };
+  }
+  if (ownMsg.present) {
+    return { ok: true, value: ownMsg.value };
+  }
+  if (!safeIsError(error)) {
+    return { ok: true, value: undefined };
+  }
+  try {
+    let proto: object | null = Object.getPrototypeOf(error);
+    while (proto && proto !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(proto, 'message')) {
+        const desc = Object.getOwnPropertyDescriptor(proto, 'message');
+        if (!desc) return { ok: true, value: undefined };
+        if ('value' in desc) {
+          return { ok: true, value: desc.value };
+        }
+        if (typeof desc.get === 'function') {
+          return { ok: true, value: desc.get.call(error) };
+        }
+        return { ok: true, value: undefined };
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+    return { ok: true, value: undefined };
+  } catch {
+    return { ok: false, value: undefined };
+  }
+}
+
+function readPlainListArray(data: unknown, what: string): unknown[] {
+  if (!safeIsArray(data)) {
+    throw new RateDataUnavailableError(what, {
+      message: 'Malformed database list response',
+    });
+  }
+  let dataLen: number;
+  let keys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(data) !== Array.prototype ||
+      Object.prototype.hasOwnProperty.call(data, '__proto__')
+    ) {
+      throw new RateDataUnavailableError(what, {
+        message: 'Malformed database list response',
+      });
+    }
+    const rawLen: unknown = data.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > 0xffffffff
+    ) {
+      throw new RateDataUnavailableError(what, {
+        message: 'Malformed database list response',
+      });
+    }
+    dataLen = rawLen;
+    Object.getOwnPropertyNames(data);
+    keys = Object.keys(data);
+  } catch (err) {
+    if (isRateDataUnavailableError(err)) throw err;
+    throw new RateDataUnavailableError(what, {
+      message: 'Malformed database list response',
+    });
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_REGEX.test(key)) continue;
+    const index = Number(key);
+    if (index >= 0 && index < 0xffffffff) {
+      if (index >= dataLen) {
+        throw new RateDataUnavailableError(what, {
+          message: 'Malformed database list response',
+        });
+      }
+      indices.push(index);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, MAX_ARRAY_ELEMENTS);
+  const elements: unknown[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    try {
+      appendItem(elements, data[indices[i]!]);
+    } catch {
+      throw new RateDataUnavailableError(what, {
+        message: 'Malformed database list response',
+      });
+    }
+  }
+  return elements;
 }
 
 function readDbResponse(raw: unknown): {
@@ -483,7 +652,7 @@ function readDbResponse(raw: unknown): {
   hasError: boolean;
   isServerStatusFailure: boolean;
 } {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     return {
       data: null,
       error: { message: 'Malformed database response envelope' },
@@ -515,7 +684,7 @@ function readDbResponse(raw: unknown): {
   }
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0) {
+  if (Object.is(rawStatus, 0)) {
     return {
       data: null,
       error:
@@ -538,7 +707,7 @@ function readDbResponse(raw: unknown): {
     };
   }
   const status = parsedStatus.status;
-  if (status === 204 || (status !== undefined && status >= 500)) {
+  if (isNonActionablePostgrestStatus(status)) {
     return {
       data: null,
       error:
@@ -552,20 +721,31 @@ function readDbResponse(raw: unknown): {
   }
   if (rawError !== null && rawError !== undefined) {
     let errIsServerStatus = false;
-    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
+    if (!isReadableEnvelopeError(rawError)) {
+      errIsServerStatus = true;
+    } else {
       const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
-      if (!errStatusProp.ok) {
+      const errCodeProp = safeReadOwnObjectProp(rawError, 'code');
+      const errNameProp = safeReadOwnObjectProp(rawError, 'name');
+      const errMsgProp = safeReadErrorMessage(rawError);
+      if (
+        !errStatusProp.ok ||
+        !errCodeProp.ok ||
+        !errNameProp.ok ||
+        !errMsgProp.ok
+      ) {
         errIsServerStatus = true;
       } else if (errStatusProp.present) {
-        if (errStatusProp.value === 0) {
+        if (
+          Object.is(errStatusProp.value, 0) ||
+          Object.is(errStatusProp.value, -0)
+        ) {
           errIsServerStatus = true;
         } else {
           const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
           if (
             !parsedErrStatus.ok ||
-            parsedErrStatus.status === 204 ||
-            (parsedErrStatus.status !== undefined &&
-              parsedErrStatus.status >= 500)
+            isNonActionablePostgrestStatus(parsedErrStatus.status)
           ) {
             errIsServerStatus = true;
           }
@@ -611,7 +791,7 @@ function readErrorDetails(error: unknown): {
   code?: string;
   message: string;
 } {
-  if (!isPlainRecord(error)) {
+  if (!isReadableEnvelopeError(error)) {
     return {
       message:
         typeof error === 'string' && error.length > 0
@@ -619,8 +799,10 @@ function readErrorDetails(error: unknown): {
           : 'unknown error',
     };
   }
-  const rawCode = ownProp(error, 'code');
-  const rawMessage = ownProp(error, 'message');
+  const codeProp = safeReadOwnObjectProp(error, 'code');
+  const msgProp = safeReadErrorMessage(error);
+  const rawCode = codeProp.ok && codeProp.present ? codeProp.value : undefined;
+  const rawMessage = msgProp.ok ? msgProp.value : undefined;
   const safeCode =
     typeof rawCode === 'string' && rawCode.length > 0
       ? sanitizeText(rawCode, MAX_ID_LENGTH)
@@ -1149,10 +1331,12 @@ export async function resolveListingItemContext(
     throw new RateDataUnavailableError('products', details);
   }
 
+  const rows = readPlainListArray(data, 'products');
+
   let bestItemId: string | null = null;
   let bestRank = Number.POSITIVE_INFINITY;
   const fallbackRank = Math.max(999, cleanIds.length);
-  for (const entry of denseArrayElements(data)) {
+  for (const entry of rows) {
     if (!isPlainRecord(entry)) continue;
     const rowItemId = readNonEmptyString(ownProp(entry, 'item_id'));
     if (!rowItemId) continue;
@@ -1331,9 +1515,21 @@ export async function listApiItems(
           readErrorDetails(error)
         );
       }
-      const resolvedCatId = isPlainRecord(data)
-        ? readNonEmptyString(ownProp(data, 'id'))
-        : null;
+      if (data !== null && !isSafePlainRecord(data)) {
+        throw new RateDataUnavailableError('categories', {
+          message: 'Malformed category response data',
+        });
+      }
+      let resolvedCatId: string | null = null;
+      if (data !== null) {
+        const idProp = safeReadOwnObjectProp(data, 'id');
+        if (!idProp.ok) {
+          throw new RateDataUnavailableError('categories', {
+            message: 'Unreadable category response row',
+          });
+        }
+        resolvedCatId = readNonEmptyString(idProp.value);
+      }
       if (!resolvedCatId) {
         // An unknown category lists nothing, but only once the Item tables
         // are known to exist: without them the route answers as before.

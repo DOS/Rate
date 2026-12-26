@@ -2,7 +2,10 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse as readBoundedJsonStreamResponse,
+} from '@/lib/fetch-response';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import { Badge } from '@/components/ui/badge';
@@ -22,7 +25,14 @@ const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const CONTROL_CHAR_TEST_RE = /\p{Cc}/u;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
-const MAX_INGEST_RESPONSE_BYTES = 65_536;
+export const MAX_INGEST_RESPONSE_BYTES = 65_536;
+const MAX_CONTENT_TYPE_LENGTH = 512;
+const JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ABORTED_SENTINEL = Symbol('quarantine_submit_aborted');
+
+function noop(): void {}
 
 type SubmitOutcome =
   | 'accepted'
@@ -39,6 +49,18 @@ export interface SubmitResult {
   accepted: boolean;
   outcome: SubmitOutcome;
   jobId: string | null;
+}
+
+function makeFailedResult(): SubmitResult {
+  return { accepted: false, outcome: 'failed', jobId: null };
+}
+
+function hasUnsafeOwnProto(record: Record<string, unknown>): boolean {
+  try {
+    return Object.hasOwn(record, '__proto__');
+  } catch {
+    return true;
+  }
 }
 
 function readSafeOwnProp(
@@ -64,6 +86,7 @@ function sliceUtf16Safe(value: string, maxLength: number): string {
 export function outcomeFromJobState(
   jobState: string | undefined
 ): SubmitOutcome {
+  if (typeof jobState !== 'string') return 'failed';
   switch (jobState) {
     case 'skipped_no_consent':
       return 'noConsent';
@@ -181,15 +204,15 @@ export function sanitizeQuarantineUrl(
 }
 
 export function parseQuarantineIngestResponse(raw: unknown): SubmitResult {
-  if (!isPlainRecord(raw)) {
-    return { accepted: false, outcome: 'failed', jobId: null };
+  if (!isPlainRecord(raw) || hasUnsafeOwnProto(raw)) {
+    return makeFailedResult();
   }
   if (readSafeOwnProp(raw, 'ok') !== true) {
-    return { accepted: false, outcome: 'failed', jobId: null };
+    return makeFailedResult();
   }
   const data = readSafeOwnProp(raw, 'data');
-  if (!isPlainRecord(data)) {
-    return { accepted: false, outcome: 'failed', jobId: null };
+  if (!isPlainRecord(data) || hasUnsafeOwnProto(data)) {
+    return makeFailedResult();
   }
   const rawJobState = readSafeOwnProp(data, 'jobState');
   const jobState = typeof rawJobState === 'string' ? rawJobState : undefined;
@@ -234,131 +257,387 @@ function isSubmitAbortError(err: unknown): boolean {
   }
 }
 
-function readSafeHeader(res: Response, name: string): string | null {
+function safeIsMounted(isMounted?: () => boolean): boolean {
+  if (typeof isMounted !== 'function') return true;
   try {
-    const headers = (
-      res as { headers?: { get?: (k: string) => string | null } }
-    ).headers;
-    if (!headers || typeof headers.get !== 'function') return null;
-    const val = headers.get(name);
-    return typeof val === 'string' ? val : null;
+    return Boolean(isMounted());
   } catch {
-    return null;
+    return false;
   }
 }
 
-async function readBoundedJsonResponse(res: Response): Promise<unknown> {
-  const contentType = readSafeHeader(res, 'content-type');
-  if (
-    contentType &&
-    !/\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType)
-  ) {
+function safeInvoke(fn: unknown): void {
+  if (typeof fn !== 'function') return;
+  try {
+    (fn as () => void)();
+  } catch {
+    // Ignore callback errors so request teardown and lock release still complete.
+  }
+}
+
+function safeInvokeResult(fn: unknown, result: SubmitResult): void {
+  if (typeof fn !== 'function') return;
+  try {
+    (fn as (value: SubmitResult) => void)(result);
+  } catch {
+    // Ignore callback errors so request teardown and lock release still complete.
+  }
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+async function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  if (signal.aborted) {
+    promise.then(noop, noop);
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof ABORTED_SENTINEL>((resolve) => {
+    onAbort = () => resolve(ABORTED_SENTINEL);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  promise.then(noop, noop);
+  try {
+    const raced = await Promise.race([promise, abortPromise]);
+    if (raced === ABORTED_SENTINEL || signal.aborted) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+function readSafeHeader(
+  res: Response,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    const headers = (
+      res as { headers?: { get?: (k: string) => string | null } | null }
+    ).headers;
+    if (headers == null) {
+      return { ok: true, value: null };
+    }
+    if (typeof headers.get !== 'function') {
+      return { ok: false };
+    }
+    const val = headers.get(name);
+    if (val === null || val === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof val === 'string' ? { ok: true, value: val } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function readBoundedJsonResponse(
+  res: Response,
+  signal?: AbortSignal
+): Promise<unknown> {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return null;
+  }
+  if (signal?.aborted) {
     cancelUnreadResponseBody(res);
     return null;
   }
-  const contentLength = readSafeHeader(res, 'content-length');
-  if (contentLength) {
-    const parsedLength = Number(contentLength.trim());
+
+  const contentTypeHeader = readSafeHeader(res, 'content-type');
+  if (!contentTypeHeader.ok) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (contentTypeHeader.value !== null) {
+    const rawType = contentTypeHeader.value;
+    const mime = rawType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
     if (
-      Number.isFinite(parsedLength) &&
-      parsedLength > MAX_INGEST_RESPONSE_BYTES
+      rawType.length === 0 ||
+      rawType.length > MAX_CONTENT_TYPE_LENGTH ||
+      rawType.includes(',') ||
+      CONTROL_CHAR_TEST_RE.test(rawType) ||
+      LONE_SURROGATE_TEST_RE.test(rawType) ||
+      !JSON_MEDIA_TYPE_RE.test(mime)
     ) {
       cancelUnreadResponseBody(res);
       return null;
     }
   }
-  if (typeof res.text === 'function') {
+
+  const contentLengthHeader = readSafeHeader(res, 'content-length');
+  if (!contentLengthHeader.ok) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (contentLengthHeader.value !== null) {
+    const trimmedLength = contentLengthHeader.value.trim();
+    if (trimmedLength !== '') {
+      if (!STRICT_CONTENT_LENGTH_RE.test(trimmedLength)) {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      const parsedLength = Number(trimmedLength);
+      if (
+        !Number.isSafeInteger(parsedLength) ||
+        parsedLength > MAX_INGEST_RESPONSE_BYTES
+      ) {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+    }
+  }
+
+  let capturedBody: ReadableStream<Uint8Array> | null | undefined;
+  let hasReadableBody = false;
+  try {
+    capturedBody = res.body;
+    hasReadableBody =
+      capturedBody != null && typeof capturedBody.getReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  if (hasReadableBody && capturedBody != null) {
+    const bounded = await readBoundedJsonStreamResponse(
+      { body: capturedBody } as unknown as Response,
+      MAX_INGEST_RESPONSE_BYTES,
+      signal
+    );
+    return bounded.ok ? bounded.value : null;
+  }
+
+  let textFn: (() => unknown) | null = null;
+  let jsonFn: (() => unknown) | null = null;
+  try {
+    textFn = typeof res.text === 'function' ? res.text : null;
+    jsonFn = typeof res.json === 'function' ? res.json : null;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  if (textFn) {
     try {
-      const rawText = await res.text();
+      const raced = await raceWithSignal(
+        Promise.resolve(textFn.call(res)),
+        signal
+      );
+      if (raced.aborted) {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      const rawText = raced.value;
       if (
         typeof rawText !== 'string' ||
         rawText.length === 0 ||
-        rawText.length > MAX_INGEST_RESPONSE_BYTES
+        rawText.length > MAX_INGEST_RESPONSE_BYTES ||
+        utf8ByteLength(rawText) > MAX_INGEST_RESPONSE_BYTES
       ) {
         return null;
       }
-      return JSON.parse(rawText);
+      return JSON.parse(rawText) as unknown;
     } catch {
       return null;
     }
   }
-  if (typeof res.json === 'function') {
+
+  if (jsonFn) {
     try {
-      return await res.json();
+      const raced = await raceWithSignal(
+        Promise.resolve(jsonFn.call(res)),
+        signal
+      );
+      if (raced.aborted) {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      return raced.value;
     } catch {
       return null;
     }
   }
+
+  cancelUnreadResponseBody(res);
   return null;
 }
 
 /**
  * Submits a community quarantine payload with redirect error mode,
- * unmount-safe abort tracking, and unread stream cancellation.
+ * synchronous in-flight double-submit lock, unmount-safe abort tracking,
+ * bounded streaming JSON parsing, and unread stream cancellation.
  */
 export async function submitCommunityQuarantine(
   payload: QuarantineIngestPayload,
   submitAbortRef: { current: AbortController | null },
-  callbacks: QuarantineSubmitCallbacks
+  callbacks: QuarantineSubmitCallbacks,
+  inFlightRef?: { current: boolean }
 ): Promise<void> {
-  submitAbortRef.current?.abort();
-  const controller = new AbortController();
-  submitAbortRef.current = controller;
+  if (inFlightRef?.current) {
+    return;
+  }
+  if (!safeIsMounted(callbacks?.isMounted)) {
+    return;
+  }
+  if (inFlightRef) {
+    inFlightRef.current = true;
+  }
 
-  const isCurrent = () =>
-    (callbacks.isMounted ? callbacks.isMounted() : true) &&
-    !controller.signal.aborted &&
-    submitAbortRef.current === controller;
-
+  let ownedController: AbortController | null = null;
   try {
-    const res = await fetch('/api/v1/rate/extension/ingest', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      redirect: 'error',
-      signal: controller.signal,
-      body: JSON.stringify(payload),
-    });
+    try {
+      submitAbortRef.current?.abort();
+    } catch {
+      // Ignore abort errors from a previous controller.
+    }
+    const controller = new AbortController();
+    ownedController = controller;
+    submitAbortRef.current = controller;
+
+    const isCurrent = (): boolean =>
+      safeIsMounted(callbacks?.isMounted) &&
+      !controller.signal.aborted &&
+      submitAbortRef.current === controller;
+
+    const fetchPromise = Promise.resolve(
+      fetch('/api/v1/rate/extension/ingest', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        redirect: 'error',
+        signal: controller.signal,
+        body: JSON.stringify(payload),
+      })
+    );
+    const racedFetch = await raceWithSignal(fetchPromise, controller.signal);
+    if (racedFetch.aborted) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noop);
+      return;
+    }
+    const res = racedFetch.value;
     if (!isCurrent()) {
       cancelUnreadResponseBody(res);
       return;
     }
-    if (!res.ok) {
+    if (res === null || res === undefined || typeof res !== 'object') {
+      safeInvokeResult(callbacks?.onResult, makeFailedResult());
+      return;
+    }
+
+    let resType: unknown;
+    let resOk: unknown;
+    let resStatus: unknown;
+    try {
+      resType = res.type;
+      resOk = res.ok;
+      resStatus = res.status;
+    } catch {
       cancelUnreadResponseBody(res);
-      callbacks.onResult({
+      safeInvokeResult(callbacks?.onResult, makeFailedResult());
+      return;
+    }
+
+    if (
+      resType !== undefined &&
+      (typeof resType !== 'string' ||
+        (resType !== 'basic' && resType !== 'cors' && resType !== 'default'))
+    ) {
+      cancelUnreadResponseBody(res);
+      safeInvokeResult(callbacks?.onResult, makeFailedResult());
+      return;
+    }
+
+    if (
+      typeof resOk !== 'boolean' ||
+      typeof resStatus !== 'number' ||
+      !Number.isInteger(resStatus) ||
+      resStatus < 100 ||
+      resStatus >= 600
+    ) {
+      cancelUnreadResponseBody(res);
+      safeInvokeResult(callbacks?.onResult, makeFailedResult());
+      return;
+    }
+
+    if (!resOk) {
+      cancelUnreadResponseBody(res);
+      safeInvokeResult(callbacks?.onResult, {
         accepted: false,
         outcome:
-          res.status === 429
+          resStatus === 429
             ? 'rateLimited'
-            : res.status === 400
+            : resStatus === 400
               ? 'invalidInput'
               : 'failed',
         jobId: null,
       });
       return;
     }
-    const body = await readBoundedJsonResponse(res);
+
+    if (
+      resStatus === 204 ||
+      resStatus === 205 ||
+      resStatus < 200 ||
+      resStatus >= 300
+    ) {
+      cancelUnreadResponseBody(res);
+      safeInvokeResult(callbacks?.onResult, makeFailedResult());
+      return;
+    }
+
+    const body = await readBoundedJsonResponse(res, controller.signal);
     if (!isCurrent()) {
       return;
     }
-    callbacks.onResult(parseQuarantineIngestResponse(body));
+    safeInvokeResult(callbacks?.onResult, parseQuarantineIngestResponse(body));
   } catch (err) {
     if (
-      (callbacks.isMounted && !callbacks.isMounted()) ||
-      controller.signal.aborted ||
+      !safeIsMounted(callbacks?.isMounted) ||
+      ownedController === null ||
+      ownedController.signal.aborted ||
       isSubmitAbortError(err) ||
-      submitAbortRef.current !== controller
+      submitAbortRef.current !== ownedController
     ) {
       return;
     }
-    callbacks.onResult({ accepted: false, outcome: 'failed', jobId: null });
+    safeInvokeResult(callbacks?.onResult, makeFailedResult());
   } finally {
-    if (submitAbortRef.current === controller) {
+    const isOwner =
+      ownedController !== null && submitAbortRef.current === ownedController;
+    if (isOwner) {
       submitAbortRef.current = null;
-      if (!callbacks.isMounted || callbacks.isMounted()) {
-        callbacks.onClearSubmitting();
-      }
+    }
+    if (
+      inFlightRef &&
+      (isOwner ||
+        ownedController === null ||
+        (ownedController.signal.aborted && submitAbortRef.current === null))
+    ) {
+      inFlightRef.current = false;
+    }
+    if (
+      (isOwner || ownedController === null) &&
+      safeIsMounted(callbacks?.isMounted)
+    ) {
+      safeInvoke(callbacks?.onClearSubmitting);
     }
   }
 }
@@ -376,6 +655,7 @@ export default function CommunityQuarantineSubmitForm() {
   const [result, setResult] = useState<SubmitResult | null>(null);
   const mountedRef = useRef(true);
   const submitAbortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -383,14 +663,13 @@ export default function CommunityQuarantineSubmitForm() {
       mountedRef.current = false;
       submitAbortRef.current?.abort();
       submitAbortRef.current = null;
+      inFlightRef.current = false;
     };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
-    setIsSubmitting(true);
-    setResult(null);
+    if (!mountedRef.current || inFlightRef.current || isSubmitting) return;
 
     const safeUrl = sanitizeQuarantineUrl(url, 1024);
     const safeTitle = sanitizeQuarantineTextField(title, 320);
@@ -412,7 +691,6 @@ export default function CommunityQuarantineSubmitForm() {
               : 'invalidInput',
         jobId: null,
       });
-      setIsSubmitting(false);
       return;
     }
 
@@ -422,9 +700,11 @@ export default function CommunityQuarantineSubmitForm() {
         outcome: 'invalidPrice',
         jobId: null,
       });
-      setIsSubmitting(false);
       return;
     }
+
+    setIsSubmitting(true);
+    setResult(null);
 
     await submitCommunityQuarantine(
       {
@@ -440,7 +720,8 @@ export default function CommunityQuarantineSubmitForm() {
         isMounted: () => mountedRef.current,
         onResult: setResult,
         onClearSubmitting: () => setIsSubmitting(false),
-      }
+      },
+      inFlightRef
     );
   };
 
