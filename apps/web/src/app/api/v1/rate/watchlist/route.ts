@@ -8,7 +8,7 @@ import {
   getMasterProductOffersBatch,
   getRateClient,
 } from '@/server/rate';
-import { resolveWatchlistSlug } from '@/server/rate/item-compare';
+import { resolveWatchlistSlugResult } from '@/server/rate/item-compare';
 import { getCachedCategorySlugById } from '@/server/rate/item-route';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import {
@@ -218,17 +218,30 @@ function tryReadOwnProp(
   }
 }
 
-function parseEnvelopeHttpStatus(raw: unknown): number {
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : 0;
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (/^\d{3}$/.test(trimmed)) {
-      return Number(trimmed);
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
     }
+    return { ok: false, status: null };
   }
-  return 0;
+  return { ok: false, status: null };
 }
 
 function parseCategoryLookupEnvelope(
@@ -253,10 +266,18 @@ function parseCategoryLookupEnvelope(
   if (!hasDataOrError) {
     return { ok: false };
   }
-  if (errorProp.value) {
+  const parsedStatus = parseEnvelopeHttpStatus(statusProp.value);
+  if (!parsedStatus.ok) {
     return { ok: false };
   }
-  if (parseEnvelopeHttpStatus(statusProp.value) >= 500) {
+  const status = parsedStatus.status;
+  if (status !== null && status >= 500) {
+    return { ok: false };
+  }
+  if (errorProp.value !== null && errorProp.value !== undefined) {
+    return { ok: false };
+  }
+  if (status !== null && status >= 400) {
     return { ok: false };
   }
   const data = dataProp.value;
@@ -488,9 +509,12 @@ export async function GET(request: NextRequest) {
         sizeRequired: boolean;
       }
     >();
+    let slugResolutionDegraded = false;
     const masterEntries = await Promise.all(
       slugs.map(async (slug) => {
-        const target = await resolveWatchlistSlug(slug);
+        const slugResult = await resolveWatchlistSlugResult(slug);
+        if (slugResult.degraded) slugResolutionDegraded = true;
+        const target = slugResult.target;
         if (target) itemTargets.set(slug, target);
         const master = await getCachedMasterProductBySlug(
           target?.variantSlug ?? slug
@@ -525,7 +549,8 @@ export async function GET(request: NextRequest) {
       resolveWatchlistItemCategorySlugs(itemCategoryIds),
     ]);
     const itemCategorySlugs = itemCategorySlugsResult.slugs;
-    const isDegraded = itemCategorySlugsResult.degraded;
+    const isDegraded =
+      slugResolutionDegraded || itemCategorySlugsResult.degraded;
 
     const entries = validMasterEntries.map(([slug, master]) => {
       const target = itemTargets.get(slug);
@@ -779,7 +804,18 @@ export async function POST(request: NextRequest) {
 
     // RATE_ITEM_MODEL on: alerts stay per size (Q5). An Item with several
     // sizes needs one chosen first (DOS/Rate#1156); off: the slug as sent.
-    const itemTarget = await resolveWatchlistSlug(requestedSlug);
+    const itemTargetResult = await resolveWatchlistSlugResult(requestedSlug);
+    if (itemTargetResult.degraded) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Product lookup is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        { status: 503, headers: WATCHLIST_POST_HEADERS }
+      );
+    }
+    const itemTarget = itemTargetResult.target;
     if (itemTarget?.sizeRequired) {
       return NextResponse.json(
         {
