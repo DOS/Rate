@@ -94,6 +94,7 @@ import {
 } from '@/server/rate/item-compare';
 import { getCachedCategorySlugById } from '@/server/rate/item-route';
 import {
+  HAS_CONTROL_CHAR_RE,
   isPlainRecord,
   safeIsArray,
   setSafeOwnProperty,
@@ -108,6 +109,7 @@ const MAX_SAFE_STRING_LENGTH = 8_192;
 const MAX_SAFE_URL_LENGTH = 2_048;
 const MAX_SAFE_NAME_LENGTH = 512;
 const MAX_SAFE_ID_LENGTH = 256;
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -752,19 +754,32 @@ export interface ComboCartDataReaders {
 function tryReadOwnProp(
   obj: unknown,
   key: string
-): { ok: true; value: unknown } | { ok: false } {
-  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+): { ok: true; present: boolean; value: unknown } | { ok: false } {
+  if (
+    !obj ||
+    typeof obj !== 'object' ||
+    safeIsArray(obj) ||
+    isUnsafeObjectKey(key)
+  ) {
     return { ok: false };
   }
   try {
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
-      value: Object.hasOwn(obj, key)
-        ? (obj as Record<string, unknown>)[key]
-        : undefined,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
     };
   } catch {
     return { ok: false };
+  }
+}
+
+function hasOwnProtoKey(obj: Record<string, unknown>): boolean | null {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, '__proto__');
+  } catch {
+    return null;
   }
 }
 
@@ -776,22 +791,38 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: null };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: null };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: null };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
     }
     return { ok: false, status: null };
   }
   return { ok: false, status: null };
+}
+
+function isFailureEnvelopeHttpStatus(status: number | null): status is number {
+  return (
+    status !== null &&
+    (status < 200 || status === 204 || status === 205 || status >= 300)
+  );
 }
 
 async function defaultGetCategorySlugByIdUncached(
@@ -845,6 +876,12 @@ async function defaultGetCategorySlugByIdUncached(
       message: 'Malformed category query response envelope',
     });
   }
+  const envelopeHasProto = hasOwnProtoKey(rawResponse);
+  if (envelopeHasProto === null || envelopeHasProto) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Malformed category query response envelope',
+    });
+  }
   const statusProp = tryReadOwnProp(rawResponse, 'status');
   const errorProp = tryReadOwnProp(rawResponse, 'error');
   const dataProp = tryReadOwnProp(rawResponse, 'data');
@@ -853,16 +890,8 @@ async function defaultGetCategorySlugByIdUncached(
       message: 'Unreadable category query response envelope',
     });
   }
-  let hasData = false;
-  let hasError = false;
-  try {
-    hasData = Object.hasOwn(rawResponse, 'data');
-    hasError = Object.hasOwn(rawResponse, 'error');
-  } catch {
-    throw new RateDataUnavailableError('categories', {
-      message: 'Unreadable category query response envelope',
-    });
-  }
+  const hasData = dataProp.present;
+  const hasError = errorProp.present;
   if (!hasData && !hasError) {
     throw new RateDataUnavailableError('categories', {
       message: 'Empty category query response envelope',
@@ -885,12 +914,7 @@ async function defaultGetCategorySlugByIdUncached(
       message: 'Category query failed',
     });
   }
-  if (status === 204) {
-    throw new RateDataUnavailableError('categories', {
-      message: 'HTTP 204',
-    });
-  }
-  if (status !== null && status >= 400) {
+  if (isFailureEnvelopeHttpStatus(status)) {
     throw new RateDataUnavailableError('categories', {
       message: `HTTP ${status}`,
     });
@@ -901,24 +925,52 @@ async function defaultGetCategorySlugByIdUncached(
     });
   }
   const data = dataProp.value;
-  if (data === null || data === undefined) {
+  if (data === null) {
     return undefined;
   }
-  if (!isPlainRecord(data)) {
+  if (data === undefined || !isPlainRecord(data)) {
     throw new RateDataUnavailableError('categories', {
-      message: 'Unexpected non-record category payload',
+      message: 'Unexpected category query payload',
+    });
+  }
+  const rowHasProto = hasOwnProtoKey(data);
+  if (rowHasProto === null || rowHasProto) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Malformed category row payload',
     });
   }
   const slugProp = tryReadOwnProp(data, 'slug');
-  if (!slugProp.ok) {
+  if (!slugProp.ok || !slugProp.present) {
     throw new RateDataUnavailableError('categories', {
-      message: 'Unreadable category slug property',
+      message: 'Malformed category row: missing slug',
     });
   }
   const rawSlug = slugProp.value;
-  return typeof rawSlug === 'string' && !isUnsafeObjectKey(rawSlug.trim())
-    ? rawSlug
-    : undefined;
+  if (
+    typeof rawSlug !== 'string' ||
+    rawSlug.length === 0 ||
+    rawSlug.length > MAX_SAFE_ID_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(rawSlug) ||
+    HAS_CONTROL_CHAR_RE.test(rawSlug)
+  ) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Malformed category row: invalid slug',
+    });
+  }
+  const trimmedSlug = rawSlug.trim();
+  if (
+    trimmedSlug.length === 0 ||
+    isUnsafeObjectKey(trimmedSlug) ||
+    UNSAFE_SLUG_TOKENS.has(trimmedSlug.toLowerCase()) ||
+    !VALID_ITEM_SLUG_REGEX.test(trimmedSlug) ||
+    trimmedSlug.includes('..') ||
+    trimmedSlug.endsWith('.')
+  ) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Malformed category row: unsafe or empty slug',
+    });
+  }
+  return trimmedSlug;
 }
 
 async function resolveItemCategorySlugs(
@@ -2370,7 +2422,6 @@ export async function executeComboCartOptimization(
     ),
   ]);
   const itemCategorySlugs = itemCategorySlugsResult.slugs;
-  const degraded = itemResolutionDegraded || itemCategorySlugsResult.degraded;
   const offersByMaster = normalizeOffersByMasterMap(rawOffersByMaster);
 
   const resolvedCategorySlugById = new Map<string, string>();
@@ -2711,16 +2762,24 @@ export async function executeComboCartOptimization(
     .map((key) => merchantAuditByInternalKey.get(key))
     .filter((agg): agg is AggregatedMerchantAudit => Boolean(agg));
 
+  let merchantProfileDegraded = false;
   const merchantProfiles = await Promise.all(
     referencedAudits.map((agg) =>
       agg.merchantId
         ? Promise.resolve()
             .then(() => getMerchantProfileFn(agg.merchantId!))
             .then((rawProfile) => normalizeProfileListings(rawProfile))
-            .catch(() => null)
+            .catch(() => {
+              merchantProfileDegraded = true;
+              return null;
+            })
         : Promise.resolve(null)
     )
   );
+  const degraded =
+    itemResolutionDegraded ||
+    itemCategorySlugsResult.degraded ||
+    merchantProfileDegraded;
 
   const badgesByInternalKey = new Map<string, ComboCartApiMerchantBadge>();
   const merchantBadges: ComboCartApiMerchantBadge[] = [];

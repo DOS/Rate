@@ -12,7 +12,13 @@ import {
   type AuthenticatedRateRequest,
   type RejectedRateRequest,
 } from '@/server/rate/request-auth';
-import { isPlainRecord } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsArray,
+  safeIsError,
+} from '@/lib/client-guards';
 import {
   cancelStreamReaderBestEffort,
   releaseStreamReaderLockBestEffort,
@@ -50,11 +56,11 @@ export const ONBOARDING_WELCOME_HEADERS: Record<string, string> = {
 
 const MAX_WELCOME_BODY_BYTES = 4_096;
 const BODY_READ_TIMEOUT_MS = 5_000;
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DIGITS_ONLY_RE = /^\d{1,10}$/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const HTTP_STATUS_STRING_RE = /^ *[1-5]\d{2} *$/;
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 const MISSING_SCHEMA_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -166,86 +172,339 @@ function readEnvString(
   return raw.trim();
 }
 
-function readOwnProperty(
-  record: Record<string, unknown>,
-  key: string
-): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+export type ParsedEnvelopeHttpStatus =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false };
+
+type OwnPropReadResult =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
   try {
-    return Object.hasOwn(record, key) ? record[key] : undefined;
+    const ownKeys = Reflect.ownKeys(value);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      if (ownKeys[i] === '__proto__') {
+        return false;
+      }
+    }
+    return true;
   } catch {
-    return undefined;
+    return false;
+  }
+}
+
+function tryReadOwnProperty(record: unknown, key: string): OwnPropReadResult {
+  if (record === null || typeof record !== 'object' || UNSAFE_KEYS.has(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.hasOwn(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (record as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function ensurePrivateNoStoreResponse(response: NextResponse): NextResponse {
+  try {
+    if (response.headers.get('cache-control') === 'private, no-store') {
+      return response;
+    }
+    response.headers.set('Cache-Control', 'private, no-store');
+    return response;
+  } catch {
+    const headers = new Headers();
+    try {
+      response.headers.forEach((value, key) => {
+        headers.set(key, value);
+      });
+    } catch {
+      // Ignore unreadable source headers and fall back to Cache-Control only.
+    }
+    headers.set('Cache-Control', 'private, no-store');
+    let rawStatus = 401;
+    try {
+      if (
+        typeof response.status === 'number' &&
+        Number.isInteger(response.status) &&
+        response.status >= 200 &&
+        response.status <= 599
+      ) {
+        rawStatus = response.status;
+      }
+    } catch {
+      rawStatus = 401;
+    }
+    const isNullBodyStatus =
+      rawStatus === 204 || rawStatus === 205 || rawStatus === 304;
+    let responseBody: BodyInit | null = null;
+    if (!isNullBodyStatus) {
+      try {
+        responseBody = response.body;
+      } catch {
+        responseBody = null;
+      }
+    }
+    return new NextResponse(responseBody, {
+      status: rawStatus,
+      headers,
+    });
   }
 }
 
 function normalizeRpcErrorCode(error: unknown): string {
-  if (!error || typeof error !== 'object') return '';
-  let raw: unknown;
-  try {
-    raw = Object.hasOwn(error, 'code')
-      ? (error as Record<string, unknown>).code
-      : undefined;
-  } catch {
+  if (!isSafePlainRecord(error) && !safeIsError(error)) return '';
+  const codeProp = tryReadOwnProperty(error, 'code');
+  if (!codeProp.ok || !codeProp.present) return '';
+  const raw = codeProp.value;
+  if (
+    typeof raw !== 'string' ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
     return '';
   }
-  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
-  return raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toUpperCase()
-    .slice(0, 64);
+  return raw.trim().toUpperCase().slice(0, 64);
 }
 
-function readResponseHttpStatus(value: unknown): number | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  try {
-    const raw = Object.hasOwn(value, 'status')
-      ? (value as Record<string, unknown>).status
-      : undefined;
-    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
-  } catch {
-    return undefined;
+function parseHttpStatusValue(raw: unknown): ParsedEnvelopeHttpStatus {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
   }
+  if (typeof raw === 'number') {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw > 599
+    ) {
+      return { ok: false };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false };
+    }
+    if (HTTP_STATUS_STRING_RE.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
+    }
+    return { ok: false };
+  }
+  return { ok: false };
 }
 
-function isHttp5xxStatus(status: number | undefined): status is number {
-  return status !== undefined && status >= 500;
+/**
+ * Parses an HTTP `status` field from a PostgREST envelope or error object.
+ * Accepts omitted/`undefined` status and integer HTTP statuses `100..599`
+ * (including clean 3-digit ASCII strings); rejects `-0`, `0`, floats,
+ * out-of-range numbers, control chars, lone surrogates, `null`, and throwing
+ * `status` getters.
+ *
+ * @internal Exported for unit tests.
+ */
+export function readResponseHttpStatus(
+  value: unknown
+): ParsedEnvelopeHttpStatus {
+  if (value === undefined || value === null) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof value !== 'object' || safeIsArray(value)) {
+    return { ok: false };
+  }
+  const statusProp = tryReadOwnProperty(value, 'status');
+  if (!statusProp.ok) {
+    return { ok: false };
+  }
+  if (!statusProp.present) {
+    if (safeIsError(value)) {
+      try {
+        let proto: unknown = Object.getPrototypeOf(value);
+        let depth = 0;
+        while (
+          proto !== null &&
+          typeof proto === 'object' &&
+          proto !== Error.prototype &&
+          proto !== Object.prototype &&
+          depth < 8
+        ) {
+          if (Object.hasOwn(proto, 'status')) {
+            return parseHttpStatusValue(
+              (value as unknown as Record<string, unknown>).status
+            );
+          }
+          proto = Object.getPrototypeOf(proto);
+          depth += 1;
+        }
+      } catch {
+        return { ok: false };
+      }
+    }
+    return { ok: true, status: undefined };
+  }
+  return parseHttpStatusValue(statusProp.value);
 }
 
-function isMissingSchemaError(
+function isHealthyPostgrestSuccessStatus(status: number | undefined): boolean {
+  return (
+    status === undefined ||
+    (status >= 200 && status < 300 && status !== 204 && status !== 205)
+  );
+}
+
+function isAllowedMissingSchemaHttpStatus(
+  parsed: ParsedEnvelopeHttpStatus
+): boolean {
+  if (!parsed.ok) return false;
+  return (
+    parsed.status === undefined ||
+    parsed.status === 400 ||
+    parsed.status === 404
+  );
+}
+
+/**
+ * Restricts fail-open missing-schema RPC classification to `PGRST202`,
+ * `PGRST205`, `42883`, and `42P01` paired exclusively with HTTP status
+ * `undefined`, `400`, or `404` on both the envelope and error object.
+ *
+ * @internal Exported for unit tests.
+ */
+export function isMissingSchemaError(
   code: string,
   error?: unknown,
-  responseStatus?: number
+  responseStatus?: ParsedEnvelopeHttpStatus | number
 ): boolean {
-  if (
-    isHttp5xxStatus(readResponseHttpStatus(error)) ||
-    isHttp5xxStatus(responseStatus)
-  ) {
+  if (!code || !MISSING_SCHEMA_ERROR_CODES.has(code)) {
     return false;
   }
-  return Boolean(code) && MISSING_SCHEMA_ERROR_CODES.has(code);
+  if (responseStatus !== undefined) {
+    const parsedResStatus: ParsedEnvelopeHttpStatus =
+      typeof responseStatus === 'number'
+        ? parseHttpStatusValue(responseStatus)
+        : responseStatus;
+    if (!isAllowedMissingSchemaHttpStatus(parsedResStatus)) {
+      return false;
+    }
+  }
+  if (error !== undefined) {
+    if (!isSafePlainRecord(error) && !safeIsError(error)) {
+      return false;
+    }
+    const parsedErrorStatus = readResponseHttpStatus(error);
+    if (!isAllowedMissingSchemaHttpStatus(parsedErrorStatus)) {
+      return false;
+    }
+  }
+  return true;
 }
 
-function parseClaimRow(data: unknown): OnboardingEmailClaimRow | null {
+/**
+ * Parses and validates the `claim_onboarding_email` RPC payload.
+ * Requires either a single plain-record row or a 1-element dense `Array`
+ * containing a plain-record row, strict boolean `claimed`, safe property reads
+ * (rejecting throwing getters), and a valid UUID `claim_nonce` whenever
+ * `claimed === true` (or whenever a non-nullish `claim_nonce` is present).
+ *
+ * @internal Exported for unit tests.
+ */
+export function parseClaimRow(data: unknown): OnboardingEmailClaimRow | null {
   let row: unknown = data;
-  if (Array.isArray(data)) {
-    row = data.length > 0 ? data[0] : null;
+  if (safeIsArray(data)) {
+    let len: number;
+    try {
+      if (
+        Object.getPrototypeOf(data) !== Array.prototype ||
+        Object.hasOwn(data, '__proto__')
+      ) {
+        return null;
+      }
+      len = data.length;
+    } catch {
+      return null;
+    }
+    if (len !== 1) {
+      return null;
+    }
+    const firstProp = tryReadOwnProperty(data, '0');
+    if (!firstProp.ok || !firstProp.present) {
+      return null;
+    }
+    row = firstProp.value;
   }
-  if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+
+  if (!isSafePlainRecord(row)) {
     return null;
   }
-  const rec = row as Record<string, unknown>;
-  const claimed = Object.hasOwn(rec, 'claimed') ? rec.claimed === true : false;
-  const rawNonce = Object.hasOwn(rec, 'claim_nonce') ? rec.claim_nonce : null;
-  const claim_nonce =
-    typeof rawNonce === 'string' && UUID_RE.test(rawNonce.trim())
-      ? rawNonce.trim().toLowerCase()
-      : null;
-  const rawStatus = Object.hasOwn(rec, 'status') ? rec.status : null;
-  const status =
-    typeof rawStatus === 'string' && VALID_CLAIM_STATUSES.has(rawStatus.trim())
-      ? rawStatus.trim()
-      : null;
+
+  const claimedProp = tryReadOwnProperty(row, 'claimed');
+  if (
+    !claimedProp.ok ||
+    !claimedProp.present ||
+    typeof claimedProp.value !== 'boolean'
+  ) {
+    return null;
+  }
+  const claimed = claimedProp.value;
+
+  const nonceProp = tryReadOwnProperty(row, 'claim_nonce');
+  if (!nonceProp.ok) {
+    return null;
+  }
+  let claim_nonce: string | null = null;
+  if (
+    nonceProp.present &&
+    nonceProp.value !== null &&
+    nonceProp.value !== undefined
+  ) {
+    if (
+      typeof nonceProp.value !== 'string' ||
+      HAS_CONTROL_CHAR_RE.test(nonceProp.value) ||
+      HAS_LONE_SURROGATE_RE.test(nonceProp.value)
+    ) {
+      return null;
+    }
+    const trimmedNonce = nonceProp.value.trim();
+    if (!UUID_RE.test(trimmedNonce)) {
+      return null;
+    }
+    claim_nonce = trimmedNonce.toLowerCase();
+  }
+
+  if (claimed && !claim_nonce) {
+    return null;
+  }
+
+  const statusProp = tryReadOwnProperty(row, 'status');
+  if (!statusProp.ok) {
+    return null;
+  }
+  let status: string | null = null;
+  if (
+    statusProp.present &&
+    typeof statusProp.value === 'string' &&
+    !HAS_CONTROL_CHAR_RE.test(statusProp.value) &&
+    !HAS_LONE_SURROGATE_RE.test(statusProp.value)
+  ) {
+    const trimmedStatus = statusProp.value.trim();
+    if (VALID_CLAIM_STATUSES.has(trimmedStatus)) {
+      status = trimmedStatus;
+    }
+  }
+
   return { claimed, claim_nonce, status };
 }
 
@@ -421,7 +680,7 @@ export async function handleOnboardingWelcomePost(
     ONBOARDING_WELCOME_HEADERS
   );
   if (!auth.ok) {
-    return auth.response;
+    return ensurePrivateNoStoreResponse(auth.response);
   }
 
   const envSource = deps?.env ?? process.env;
@@ -536,7 +795,7 @@ export async function handleOnboardingWelcomePost(
     });
   }
 
-  if (!isPlainRecord(claimRes)) {
+  if (!isSafePlainRecord(claimRes)) {
     log.warn('Onboarding claim RPC returned malformed response (fail-open)', {
       locale,
     });
@@ -547,11 +806,43 @@ export async function handleOnboardingWelcomePost(
     });
   }
 
-  const claimStatus = readResponseHttpStatus(claimRes);
-  const claimError = readOwnProperty(claimRes, 'error');
-  if (claimError) {
+  const statusProp = tryReadOwnProperty(claimRes, 'status');
+  const errorProp = tryReadOwnProperty(claimRes, 'error');
+  const dataProp = tryReadOwnProperty(claimRes, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    log.warn('Onboarding claim RPC envelope property read threw (fail-open)', {
+      locale,
+    });
+    return jsonPrivateNoStore(202, {
+      ok: true,
+      status: 'deferred',
+      reason: 'claim_error',
+    });
+  }
+
+  const hasError =
+    errorProp.present &&
+    errorProp.value !== null &&
+    errorProp.value !== undefined;
+  if (!dataProp.present && !hasError) {
+    log.warn('Onboarding claim RPC returned empty envelope (fail-open)', {
+      locale,
+    });
+    return jsonPrivateNoStore(202, {
+      ok: true,
+      status: 'deferred',
+      reason: 'claim_error',
+    });
+  }
+
+  const parsedStatus: ParsedEnvelopeHttpStatus = statusProp.present
+    ? parseHttpStatusValue(statusProp.value)
+    : { ok: true, status: undefined };
+
+  if (hasError) {
+    const claimError = errorProp.value;
     const code = normalizeRpcErrorCode(claimError);
-    if (isMissingSchemaError(code, claimError, claimStatus)) {
+    if (isMissingSchemaError(code, claimError, parsedStatus)) {
       log.warn('Onboarding claim RPC unavailable (fail-open)', {
         code,
         locale,
@@ -564,7 +855,9 @@ export async function handleOnboardingWelcomePost(
     }
     log.warn('Onboarding claim RPC returned error (fail-open)', {
       code: code || 'RPC_ERROR',
-      ...(claimStatus !== undefined ? { status: claimStatus } : {}),
+      ...(parsedStatus.ok && parsedStatus.status !== undefined
+        ? { status: parsedStatus.status }
+        : {}),
       locale,
     });
     return jsonPrivateNoStore(202, {
@@ -574,9 +867,14 @@ export async function handleOnboardingWelcomePost(
     });
   }
 
-  if (isHttp5xxStatus(claimStatus)) {
-    log.warn('Onboarding claim RPC returned error-less 5xx (fail-open)', {
-      status: claimStatus,
+  if (
+    !parsedStatus.ok ||
+    !isHealthyPostgrestSuccessStatus(parsedStatus.status)
+  ) {
+    log.warn('Onboarding claim RPC returned unhealthy status (fail-open)', {
+      ...(parsedStatus.ok && parsedStatus.status !== undefined
+        ? { status: parsedStatus.status }
+        : { code: 'INVALID_STATUS' }),
       locale,
     });
     return jsonPrivateNoStore(202, {
@@ -586,12 +884,32 @@ export async function handleOnboardingWelcomePost(
     });
   }
 
-  const claim = parseClaimRow(readOwnProperty(claimRes, 'data'));
-  if (!claim || !claim.claimed || !claim.claim_nonce) {
+  const claim = parseClaimRow(dataProp.value);
+  if (!claim) {
+    log.warn('Onboarding claim RPC returned malformed data (fail-open)', {
+      locale,
+    });
+    return jsonPrivateNoStore(202, {
+      ok: true,
+      status: 'deferred',
+      reason: 'claim_error',
+    });
+  }
+  if (!claim.claimed) {
     return jsonPrivateNoStore(200, {
       ok: true,
-      status: claim?.status ?? 'skipped',
+      status: claim.status ?? 'skipped',
       claimed: false,
+    });
+  }
+  if (!claim.claim_nonce) {
+    log.warn('Onboarding claim RPC missing claim_nonce (fail-open)', {
+      locale,
+    });
+    return jsonPrivateNoStore(202, {
+      ok: true,
+      status: 'deferred',
+      reason: 'claim_error',
     });
   }
 
@@ -709,23 +1027,65 @@ async function completeClaimSafely(
 ): Promise<void> {
   try {
     const res = await rpcClient.rpc('complete_onboarding_email', args);
-    if (!isPlainRecord(res)) {
+    if (!isSafePlainRecord(res)) {
       log.warn('Onboarding complete RPC returned malformed response', {
         status: args.p_status,
         code: 'COMPLETE_RPC_MALFORMED_RESPONSE',
       });
       return;
     }
-    const resStatus = readResponseHttpStatus(res);
-    const resError = readOwnProperty(res, 'error');
-    if (resError || isHttp5xxStatus(resStatus)) {
+    const statusProp = tryReadOwnProperty(res, 'status');
+    const errorProp = tryReadOwnProperty(res, 'error');
+    const dataProp = tryReadOwnProperty(res, 'data');
+    if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+      log.warn('Onboarding complete RPC envelope property read threw', {
+        status: args.p_status,
+        code: 'COMPLETE_RPC_MALFORMED_RESPONSE',
+      });
+      return;
+    }
+    const parsedStatus: ParsedEnvelopeHttpStatus = statusProp.present
+      ? parseHttpStatusValue(statusProp.value)
+      : { ok: true, status: undefined };
+    const hasError =
+      errorProp.present &&
+      errorProp.value !== null &&
+      errorProp.value !== undefined;
+    if (hasError) {
+      const errorCode = normalizeRpcErrorCode(errorProp.value);
+      const fallbackCode = !parsedStatus.ok
+        ? 'COMPLETE_RPC_INVALID_STATUS'
+        : !isHealthyPostgrestSuccessStatus(parsedStatus.status) &&
+            parsedStatus.status !== undefined
+          ? `HTTP_${parsedStatus.status}`
+          : 'COMPLETE_RPC_ERROR';
       log.warn('Onboarding complete RPC returned error', {
         status: args.p_status,
-        code:
-          normalizeRpcErrorCode(resError) ||
-          (isHttp5xxStatus(resStatus)
-            ? `HTTP_${Math.trunc(resStatus)}`
-            : 'COMPLETE_RPC_ERROR'),
+        code: errorCode || fallbackCode,
+      });
+      return;
+    }
+    if (!dataProp.present || !errorProp.present) {
+      log.warn('Onboarding complete RPC returned incomplete envelope', {
+        status: args.p_status,
+        code: 'COMPLETE_RPC_MALFORMED_RESPONSE',
+      });
+      return;
+    }
+    if (!parsedStatus.ok) {
+      log.warn('Onboarding complete RPC returned invalid status', {
+        status: args.p_status,
+        code: 'COMPLETE_RPC_INVALID_STATUS',
+      });
+      return;
+    }
+    if (
+      !isHealthyPostgrestSuccessStatus(parsedStatus.status) &&
+      parsedStatus.status !== undefined
+    ) {
+      log.warn('Onboarding complete RPC returned error', {
+        status: args.p_status,
+        code: `HTTP_${parsedStatus.status}`,
       });
     }
   } catch (err: unknown) {
