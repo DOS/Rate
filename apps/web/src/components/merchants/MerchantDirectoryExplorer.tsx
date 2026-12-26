@@ -11,6 +11,7 @@ import {
 import { useSearchParams } from 'next/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import { readBoundedJsonResponse } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import type { MerchantSummary } from '@/lib/rate-domain';
@@ -1417,12 +1418,199 @@ export function getMerchantDirectoryStatusCounts(options: {
 
 export { cancelUnreadResponseBody };
 
+export const MAX_DIRECTORY_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_DIRECTORY_CONTENT_TYPE_LENGTH = 512;
+const DIRECTORY_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_DIRECTORY_CONTENT_LENGTH_RE = /^\d+$/;
+const ABORTED_DIRECTORY_RACE = Symbol('aborted_directory_race');
+
+function noopDirectory(): void {}
+
+function createDirectoryAbortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function isDirectorySignalAborted(
+  signal: AbortSignal | null | undefined
+): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+export function isDirectoryAbortError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') {
+    return false;
+  }
+  try {
+    return (err as { name?: unknown }).name === 'AbortError';
+  } catch {
+    return false;
+  }
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function hasUnsafeOwnDirectoryKey(obj: Record<string, unknown>): boolean {
+  try {
+    return (
+      Object.hasOwn(obj, '__proto__') ||
+      Object.hasOwn(obj, 'constructor') ||
+      Object.hasOwn(obj, 'prototype')
+    );
+  } catch {
+    return true;
+  }
+}
+
+async function raceDirectoryPromiseWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | null | undefined
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  promise.then(noopDirectory, noopDirectory);
+  if (isDirectorySignalAborted(signal)) {
+    // Keep `promise` first so an already-settled response can still be
+    // cancelled synchronously before rejecting with AbortError.
+    const raced = await Promise.race([
+      promise,
+      Promise.resolve(ABORTED_DIRECTORY_RACE),
+    ]);
+    if (raced === ABORTED_DIRECTORY_RACE) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof ABORTED_DIRECTORY_RACE>((resolve) => {
+    onAbort = () => resolve(ABORTED_DIRECTORY_RACE);
+    try {
+      signal.addEventListener('abort', onAbort, { once: true });
+    } catch {
+      resolve(ABORTED_DIRECTORY_RACE);
+    }
+  });
+  try {
+    const raced = await Promise.race([promise, abortPromise]);
+    if (raced === ABORTED_DIRECTORY_RACE) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore listener teardown failures on custom signals.
+      }
+    }
+  }
+}
+
+function readDirectoryHeaderSafe(
+  res: unknown,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    const headers = (res as { headers?: unknown }).headers;
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { ok: false };
+    }
+    const raw = (headers as { get: (headerName: string) => unknown }).get(name);
+    if (raw === null || raw === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof raw === 'string' ? { ok: true, value: raw } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function hasExplicitNonJsonContentType(res: unknown): boolean {
+  const header = readDirectoryHeaderSafe(res, 'content-type');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_DIRECTORY_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return false;
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !DIRECTORY_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function isDirectoryBoundedContentLength(
+  res: unknown,
+  maxBytes: number
+): boolean {
+  const header = readDirectoryHeaderSafe(res, 'content-length');
+  if (!header.ok) return false;
+  if (header.value === null) return true;
+  if (
+    HAS_CONTROL_CHAR_RE.test(header.value) ||
+    HAS_LONE_SURROGATE_RE.test(header.value)
+  ) {
+    return false;
+  }
+  const trimmed = header.value.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_DIRECTORY_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+export function parseMerchantDirectoryPageEnvelope(
+  body: unknown
+): MerchantDirectoryExplorerPage | null {
+  if (!isPlainRecord(body) || hasUnsafeOwnDirectoryKey(body)) {
+    return null;
+  }
+  if (readSafeOwnProp(body, 'ok') !== true) {
+    return null;
+  }
+  const data = readSafeOwnProp(body, 'data');
+  if (!isPlainRecord(data) || hasUnsafeOwnDirectoryKey(data)) {
+    return null;
+  }
+  if (!safeIsArray(readSafeOwnProp(data, 'items'))) {
+    return null;
+  }
+  return sanitizeMerchantDirectoryPage(data);
+}
+
 export async function fetchDirectoryPage(
   filters: MerchantDirectoryFilters,
   offset: number,
   limit: number,
   signal?: AbortSignal
 ): Promise<MerchantDirectoryExplorerPage> {
+  if (isDirectorySignalAborted(signal)) {
+    throw createDirectoryAbortError();
+  }
   const params = merchantDirectoryFilterParams(filters);
   const safeOffset = sanitizeMerchantDirectoryCount(offset);
   const safeLimit = Math.max(
@@ -1431,20 +1619,528 @@ export async function fetchDirectoryPage(
   );
   params.set('offset', String(safeOffset));
   params.set('limit', String(safeLimit));
-  const resp = await fetch(`/api/v1/rate/merchants/directory?${params}`, {
-    signal,
-    redirect: 'error',
-  });
-  if (!resp.ok) {
-    cancelUnreadResponseBody(resp);
-    throw new Error(`merchant directory HTTP ${resp.status}`);
+  const fetchPromise = Promise.resolve(
+    fetch(`/api/v1/rate/merchants/directory?${params}`, {
+      signal,
+      redirect: 'error',
+    })
+  );
+  let racedFetch:
+    | { readonly aborted: true }
+    | { readonly aborted: false; readonly value: Response };
+  try {
+    racedFetch = await raceDirectoryPromiseWithSignal(fetchPromise, signal);
+  } catch (err) {
+    if (isDirectorySignalAborted(signal) || isDirectoryAbortError(err)) {
+      throw createDirectoryAbortError();
+    }
+    throw err;
   }
-  if (signal?.aborted) {
-    cancelUnreadResponseBody(resp);
-    throw new DOMException('The operation was aborted.', 'AbortError');
+  if (racedFetch.aborted) {
+    fetchPromise.then((lateResp) => {
+      cancelUnreadResponseBody(lateResp);
+    }, noopDirectory);
+    throw createDirectoryAbortError();
   }
-  const body: unknown = await resp.json();
-  return sanitizeMerchantDirectoryPage(readSafeOwnProp(body, 'data'));
+
+  const resp = racedFetch.value as Response | null | undefined;
+  if (resp === null || resp === undefined || typeof resp !== 'object') {
+    throw new Error('merchant directory invalid response');
+  }
+  if (isDirectorySignalAborted(signal)) {
+    cancelUnreadResponseBody(resp);
+    throw createDirectoryAbortError();
+  }
+
+  let resType: unknown;
+  let resRedirected: unknown;
+  let resOk: unknown;
+  let resStatus: unknown;
+  try {
+    resType = (resp as { type?: unknown }).type;
+    resRedirected = (resp as { redirected?: unknown }).redirected;
+    resOk = (resp as { ok?: unknown }).ok;
+    resStatus = (resp as { status?: unknown }).status;
+  } catch {
+    cancelUnreadResponseBody(resp);
+    throw new Error('merchant directory invalid response');
+  }
+
+  if (resType !== undefined) {
+    if (typeof resType !== 'string') {
+      cancelUnreadResponseBody(resp);
+      throw new Error('merchant directory invalid response type');
+    }
+    const normalizedType = resType.trim().toLowerCase();
+    if (
+      normalizedType !== 'basic' &&
+      normalizedType !== 'cors' &&
+      normalizedType !== 'default'
+    ) {
+      cancelUnreadResponseBody(resp);
+      throw new Error(
+        `merchant directory unsupported response type ${normalizedType}`
+      );
+    }
+  }
+
+  if (resRedirected === true) {
+    cancelUnreadResponseBody(resp);
+    throw new Error('merchant directory redirected response');
+  }
+  if (resRedirected !== undefined && typeof resRedirected !== 'boolean') {
+    cancelUnreadResponseBody(resp);
+    throw new Error('merchant directory invalid redirected flag');
+  }
+
+  if (
+    typeof resOk !== 'boolean' ||
+    typeof resStatus !== 'number' ||
+    !Number.isInteger(resStatus) ||
+    resStatus < 100 ||
+    resStatus > 599
+  ) {
+    cancelUnreadResponseBody(resp);
+    throw new Error('merchant directory invalid response status');
+  }
+
+  if (!resOk || resStatus < 200 || resStatus >= 300) {
+    cancelUnreadResponseBody(resp);
+    throw new Error(`merchant directory HTTP ${resStatus}`);
+  }
+
+  if (resStatus === 204 || resStatus === 205) {
+    cancelUnreadResponseBody(resp);
+    throw new Error(`merchant directory HTTP ${resStatus} empty body`);
+  }
+
+  if (hasExplicitNonJsonContentType(resp)) {
+    cancelUnreadResponseBody(resp);
+    throw new Error('merchant directory non-JSON response');
+  }
+
+  if (!isDirectoryBoundedContentLength(resp, MAX_DIRECTORY_RESPONSE_BYTES)) {
+    cancelUnreadResponseBody(resp);
+    throw new Error('merchant directory response too large');
+  }
+
+  if (isDirectorySignalAborted(signal)) {
+    cancelUnreadResponseBody(resp);
+    throw createDirectoryAbortError();
+  }
+
+  let hasReadableBody = false;
+  try {
+    const streamBody = (resp as { body?: { getReader?: unknown } | null }).body;
+    hasReadableBody = typeof streamBody?.getReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(resp);
+    throw new Error('merchant directory unreadable response');
+  }
+
+  let body: unknown;
+  if (hasReadableBody) {
+    const bounded = await readBoundedJsonResponse(
+      resp,
+      MAX_DIRECTORY_RESPONSE_BYTES,
+      signal
+    );
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(resp);
+      if (bounded.aborted || isDirectorySignalAborted(signal)) {
+        throw createDirectoryAbortError();
+      }
+      if (bounded.reason === 'too_large') {
+        throw new Error('merchant directory response too large');
+      }
+      if (bounded.reason === 'invalid_json') {
+        throw new Error('merchant directory invalid JSON');
+      }
+      throw new Error('merchant directory stream error');
+    }
+    body = bounded.value;
+  } else {
+    let textFn: (() => Promise<string>) | null = null;
+    let jsonFn: (() => Promise<unknown>) | null = null;
+    try {
+      const candidateText = (resp as { text?: unknown }).text;
+      const candidateJson = (resp as { json?: unknown }).json;
+      textFn =
+        typeof candidateText === 'function'
+          ? (candidateText as () => Promise<string>)
+          : null;
+      jsonFn =
+        typeof candidateJson === 'function'
+          ? (candidateJson as () => Promise<unknown>)
+          : null;
+    } catch {
+      cancelUnreadResponseBody(resp);
+      throw new Error('merchant directory unreadable response');
+    }
+
+    if (textFn) {
+      try {
+        const textPromise = Promise.resolve().then(() => textFn.call(resp));
+        const racedText = await raceDirectoryPromiseWithSignal(
+          textPromise,
+          signal
+        );
+        if (racedText.aborted || isDirectorySignalAborted(signal)) {
+          throw createDirectoryAbortError();
+        }
+        const rawText = racedText.value;
+        if (
+          typeof rawText !== 'string' ||
+          rawText.length > MAX_DIRECTORY_RESPONSE_BYTES ||
+          utf8ByteLength(rawText) > MAX_DIRECTORY_RESPONSE_BYTES
+        ) {
+          throw new Error('merchant directory response too large');
+        }
+        if (rawText.trim().length === 0) {
+          throw new Error('merchant directory invalid JSON');
+        }
+        body = JSON.parse(rawText) as unknown;
+      } catch (err) {
+        cancelUnreadResponseBody(resp);
+        if (isDirectorySignalAborted(signal) || isDirectoryAbortError(err)) {
+          throw createDirectoryAbortError();
+        }
+        throw err instanceof Error
+          ? err
+          : new Error('merchant directory invalid JSON');
+      }
+    } else if (jsonFn) {
+      try {
+        const jsonPromise = Promise.resolve().then(() => jsonFn.call(resp));
+        const racedJson = await raceDirectoryPromiseWithSignal(
+          jsonPromise,
+          signal
+        );
+        if (racedJson.aborted || isDirectorySignalAborted(signal)) {
+          throw createDirectoryAbortError();
+        }
+        body = racedJson.value;
+      } catch (err) {
+        cancelUnreadResponseBody(resp);
+        if (isDirectorySignalAborted(signal) || isDirectoryAbortError(err)) {
+          throw createDirectoryAbortError();
+        }
+        throw err instanceof Error
+          ? err
+          : new Error('merchant directory invalid JSON');
+      }
+    } else {
+      cancelUnreadResponseBody(resp);
+      throw new Error('merchant directory unreadable response');
+    }
+  }
+
+  if (isDirectorySignalAborted(signal)) {
+    throw createDirectoryAbortError();
+  }
+
+  const parsedPage = parseMerchantDirectoryPageEnvelope(body);
+  if (!parsedPage) {
+    throw new Error('merchant directory invalid envelope');
+  }
+  return parsedPage;
+}
+
+export type MerchantDirectoryLoadErrorKind = 'filter' | 'show_more';
+
+export interface MerchantDirectoryLoadError {
+  readonly kind: MerchantDirectoryLoadErrorKind;
+  readonly message: string;
+}
+
+export interface MerchantDirectoryPageState {
+  readonly key: string;
+  readonly items: MerchantDirectoryExplorerItem[];
+  readonly matched: number;
+}
+
+export interface MerchantDirectoryLifecycleRefs {
+  readonly mountedRef: { current: boolean };
+  readonly loadingMoreRef: { current: boolean };
+  readonly filterAbortRef: { current: AbortController | null };
+  readonly showMoreAbortRef: { current: AbortController | null };
+  readonly filterGenerationRef: { current: number };
+  readonly showMoreGenerationRef: { current: number };
+}
+
+export function createMerchantDirectoryLifecycleRefs(): MerchantDirectoryLifecycleRefs {
+  return {
+    mountedRef: { current: true },
+    loadingMoreRef: { current: false },
+    filterAbortRef: { current: null },
+    showMoreAbortRef: { current: null },
+    filterGenerationRef: { current: 0 },
+    showMoreGenerationRef: { current: 0 },
+  };
+}
+
+export function abortMerchantDirectoryShowMore(
+  refs: MerchantDirectoryLifecycleRefs,
+  setLoadingMore?: (loading: boolean) => void
+): void {
+  refs.showMoreGenerationRef.current += 1;
+  const active = refs.showMoreAbortRef.current;
+  refs.showMoreAbortRef.current = null;
+  refs.loadingMoreRef.current = false;
+  if (active) {
+    try {
+      active.abort();
+    } catch {
+      // Ignore abort errors on already-finalized controllers.
+    }
+  }
+  if (refs.mountedRef.current && setLoadingMore) {
+    setLoadingMore(false);
+  }
+}
+
+export function teardownMerchantDirectoryLifecycle(
+  refs: MerchantDirectoryLifecycleRefs
+): void {
+  refs.mountedRef.current = false;
+  refs.filterGenerationRef.current += 1;
+  refs.showMoreGenerationRef.current += 1;
+  refs.loadingMoreRef.current = false;
+  const filterController = refs.filterAbortRef.current;
+  refs.filterAbortRef.current = null;
+  if (filterController) {
+    try {
+      filterController.abort();
+    } catch {
+      // Ignore abort errors during unmount cleanup.
+    }
+  }
+  const showMoreController = refs.showMoreAbortRef.current;
+  refs.showMoreAbortRef.current = null;
+  if (showMoreController) {
+    try {
+      showMoreController.abort();
+    } catch {
+      // Ignore abort errors during unmount cleanup.
+    }
+  }
+}
+
+export interface PreparedMerchantDirectoryFilterFetch {
+  readonly generation: number;
+  readonly controller: AbortController;
+  readonly cancel: () => void;
+}
+
+export function prepareMerchantDirectoryFilterFetch(
+  refs: MerchantDirectoryLifecycleRefs,
+  options: {
+    readonly setLoadingMore?: (loading: boolean) => void;
+    readonly setLoadError?: (error: MerchantDirectoryLoadError | null) => void;
+  } = {}
+): PreparedMerchantDirectoryFilterFetch {
+  abortMerchantDirectoryShowMore(refs, options.setLoadingMore);
+
+  const prevFilterController = refs.filterAbortRef.current;
+  refs.filterAbortRef.current = null;
+  if (prevFilterController) {
+    try {
+      prevFilterController.abort();
+    } catch {
+      // Ignore abort errors on already-finalized filter controllers.
+    }
+  }
+
+  const generation = refs.filterGenerationRef.current + 1;
+  refs.filterGenerationRef.current = generation;
+  const controller = new AbortController();
+  refs.filterAbortRef.current = controller;
+
+  if (refs.mountedRef.current && options.setLoadError) {
+    options.setLoadError(null);
+  }
+
+  return {
+    generation,
+    controller,
+    cancel: () => {
+      if (refs.filterGenerationRef.current === generation) {
+        refs.filterGenerationRef.current += 1;
+      }
+      if (refs.filterAbortRef.current === controller) {
+        refs.filterAbortRef.current = null;
+      }
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors on already-finalized filter controllers.
+      }
+    },
+  };
+}
+
+export interface RunMerchantDirectoryFilterFetchParams {
+  readonly refs: MerchantDirectoryLifecycleRefs;
+  readonly generation: number;
+  readonly controller: AbortController;
+  readonly filters: MerchantDirectoryFilters;
+  readonly filterKey: string;
+  readonly pageSize?: number;
+  readonly setPageState: (next: MerchantDirectoryPageState) => void;
+  readonly setLoadingMore?: (loading: boolean) => void;
+  readonly setLoadError: (error: MerchantDirectoryLoadError | null) => void;
+  readonly fetchPage?: typeof fetchDirectoryPage;
+}
+
+export async function runMerchantDirectoryFilterFetch({
+  refs,
+  generation,
+  controller,
+  filters,
+  filterKey,
+  pageSize = MERCHANT_PAGE_SIZE,
+  setPageState,
+  setLoadingMore,
+  setLoadError,
+  fetchPage = fetchDirectoryPage,
+}: RunMerchantDirectoryFilterFetchParams): Promise<boolean> {
+  const isStale = (): boolean =>
+    !refs.mountedRef.current ||
+    refs.filterGenerationRef.current !== generation ||
+    isDirectorySignalAborted(controller.signal);
+
+  if (isStale()) {
+    return false;
+  }
+
+  try {
+    const page = await fetchPage(filters, 0, pageSize, controller.signal);
+    if (isStale()) return false;
+    abortMerchantDirectoryShowMore(refs, setLoadingMore);
+    setPageState({
+      key: filterKey,
+      items: page.items,
+      matched: page.matched,
+    });
+    setLoadError(null);
+    return true;
+  } catch (err) {
+    if (isStale() || isDirectoryAbortError(err)) {
+      return false;
+    }
+    setLoadError({
+      kind: 'filter',
+      message:
+        err instanceof Error && err.message
+          ? err.message
+          : 'merchant directory fetch failed',
+    });
+    return false;
+  } finally {
+    if (refs.filterAbortRef.current === controller) {
+      refs.filterAbortRef.current = null;
+    }
+  }
+}
+
+export interface RunMerchantDirectoryShowMoreParams {
+  readonly refs: MerchantDirectoryLifecycleRefs;
+  readonly filters: MerchantDirectoryFilters;
+  readonly filterKey: string;
+  readonly offset: number;
+  readonly pageSize?: number;
+  readonly setPageState: (
+    updater: (prev: MerchantDirectoryPageState) => MerchantDirectoryPageState
+  ) => void;
+  readonly setLoadingMore: (loading: boolean) => void;
+  readonly setLoadError: (error: MerchantDirectoryLoadError | null) => void;
+  readonly fetchPage?: typeof fetchDirectoryPage;
+}
+
+export async function runMerchantDirectoryShowMore({
+  refs,
+  filters,
+  filterKey,
+  offset,
+  pageSize = MERCHANT_PAGE_SIZE,
+  setPageState,
+  setLoadingMore,
+  setLoadError,
+  fetchPage = fetchDirectoryPage,
+}: RunMerchantDirectoryShowMoreParams): Promise<boolean> {
+  if (!refs.mountedRef.current || refs.loadingMoreRef.current) {
+    return false;
+  }
+  refs.loadingMoreRef.current = true;
+  const filterGeneration = refs.filterGenerationRef.current;
+  const showMoreGeneration = refs.showMoreGenerationRef.current + 1;
+  refs.showMoreGenerationRef.current = showMoreGeneration;
+  const controller = new AbortController();
+  refs.showMoreAbortRef.current = controller;
+
+  setLoadingMore(true);
+  setLoadError(null);
+
+  const isStale = (): boolean =>
+    !refs.mountedRef.current ||
+    refs.showMoreGenerationRef.current !== showMoreGeneration ||
+    refs.filterGenerationRef.current !== filterGeneration ||
+    isDirectorySignalAborted(controller.signal);
+
+  try {
+    const page = await fetchPage(filters, offset, pageSize, controller.signal);
+    if (isStale()) return false;
+    setPageState((prev) => {
+      if (isStale()) return prev;
+      // Only append to the list this page continues (same filters, same
+      // length); skip ids already shown if the order shifted meanwhile.
+      if (prev.key !== filterKey || prev.items.length !== offset) return prev;
+      const shown = new Set(prev.items.map((m) => m.id));
+      return {
+        key: prev.key,
+        items: [...prev.items, ...page.items.filter((m) => !shown.has(m.id))],
+        matched: page.matched,
+      };
+    });
+    if (!isStale()) {
+      setLoadError(null);
+    }
+    return true;
+  } catch (err) {
+    if (isStale() || isDirectoryAbortError(err)) {
+      return false;
+    }
+    setLoadError({
+      kind: 'show_more',
+      message:
+        err instanceof Error && err.message
+          ? err.message
+          : 'merchant directory pagination failed',
+    });
+    return false;
+  } finally {
+    if (
+      refs.showMoreGenerationRef.current === showMoreGeneration &&
+      refs.showMoreAbortRef.current === controller
+    ) {
+      refs.showMoreAbortRef.current = null;
+      refs.loadingMoreRef.current = false;
+      if (refs.mountedRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }
+}
+
+export function shouldRetryFilterFetchOnReset(params: {
+  readonly loadError: MerchantDirectoryLoadError | null;
+  readonly pageStateKey: string;
+  readonly filterKey: string;
+}): boolean {
+  return (
+    params.loadError?.kind === 'filter' ||
+    params.pageStateKey !== params.filterKey
+  );
 }
 
 /**
@@ -1480,6 +2176,7 @@ export default function MerchantDirectoryExplorer({
   initialBrowseAll = false,
 }: MerchantDirectoryExplorerProps) {
   const t = useTranslations('merchants');
+  const tErrors = useTranslations('errors.global');
   const locale = useLocale();
   const [query, setQuery] = useState(() =>
     sanitizeLiveSearchInput(initialQuery)
@@ -1523,12 +2220,28 @@ export default function MerchantDirectoryExplorer({
     [summary]
   );
   const mountedRef = useRef(true);
+  const loadingMoreRef = useRef(false);
+  const filterAbortRef = useRef<AbortController | null>(null);
+  const showMoreAbortRef = useRef<AbortController | null>(null);
+  const filterGenerationRef = useRef(0);
+  const showMoreGenerationRef = useRef(0);
+  const lifecycleRefs = useMemo<MerchantDirectoryLifecycleRefs>(
+    () => ({
+      mountedRef,
+      loadingMoreRef,
+      filterAbortRef,
+      showMoreAbortRef,
+      filterGenerationRef,
+      showMoreGenerationRef,
+    }),
+    []
+  );
   useEffect(() => {
-    mountedRef.current = true;
+    lifecycleRefs.mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
+      teardownMerchantDirectoryLifecycle(lifecycleRefs);
     };
-  }, []);
+  }, [lifecycleRefs]);
   const [openSafeDetailsIds, setOpenSafeDetailsIds] = useState<Set<string>>(
     () => new Set<string>()
   );
@@ -1540,12 +2253,18 @@ export default function MerchantDirectoryExplorer({
   );
   // JSON, not a joined string: a query containing the separator cannot collide.
   const filterKey = JSON.stringify(filters);
-  const [pageState, setPageState] = useState(() => ({
-    key: filterKey,
-    items: safeInitialPage.items,
-    matched: safeInitialPage.matched,
-  }));
+  const [pageState, setPageState] = useState<MerchantDirectoryPageState>(
+    () => ({
+      key: filterKey,
+      items: safeInitialPage.items,
+      matched: safeInitialPage.matched,
+    })
+  );
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState<MerchantDirectoryLoadError | null>(
+    null
+  );
+  const [filterRetryNonce, setFilterRetryNonce] = useState(0);
   const firstRender = useRef(true);
   const lastQuery = useRef(query);
   useEffect(() => {
@@ -1556,62 +2275,57 @@ export default function MerchantDirectoryExplorer({
     // Typing waits for a pause; other filter changes apply at once.
     const delay = filters.query !== lastQuery.current ? 250 : 0;
     lastQuery.current = filters.query;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      try {
-        const page = await fetchDirectoryPage(
-          filters,
-          0,
-          MERCHANT_PAGE_SIZE,
-          controller.signal
-        );
-        if (controller.signal.aborted) return;
-        setPageState({
-          key: filterKey,
-          items: page.items,
-          matched: page.matched,
-        });
-      } catch {
-        // Aborted or offline: keep the current results.
-      }
+    const prepared = prepareMerchantDirectoryFilterFetch(lifecycleRefs, {
+      setLoadingMore,
+      setLoadError,
+    });
+    const timer = setTimeout(() => {
+      void runMerchantDirectoryFilterFetch({
+        refs: lifecycleRefs,
+        generation: prepared.generation,
+        controller: prepared.controller,
+        filters,
+        filterKey,
+        pageSize: MERCHANT_PAGE_SIZE,
+        setPageState,
+        setLoadingMore,
+        setLoadError,
+      });
     }, delay);
     return () => {
       clearTimeout(timer);
-      controller.abort();
+      prepared.cancel();
     };
-  }, [filterKey, filters]);
+  }, [filterKey, filters, filterRetryNonce, lifecycleRefs]);
   const visibleMerchants = pageState.items;
   const matchedCount = pageState.matched;
-  const handleShowMore = async () => {
-    if (loadingMore) return;
-    setLoadingMore(true);
-    const offset = visibleMerchants.length;
-    try {
-      const page = await fetchDirectoryPage(
-        filters,
-        offset,
-        MERCHANT_PAGE_SIZE
-      );
-      setPageState((prev) => {
-        if (!mountedRef.current) return prev;
-        // Only append to the list this page continues (same filters, same
-        // length); skip ids already shown if the order shifted meanwhile.
-        if (prev.key !== filterKey || prev.items.length !== offset) return prev;
-        const shown = new Set(prev.items.map((m) => m.id));
-        return {
-          key: prev.key,
-          items: [...prev.items, ...page.items.filter((m) => !shown.has(m.id))],
-          matched: page.matched,
-        };
-      });
-    } catch {
-      // Keep what is shown; the button stays available to retry.
-    } finally {
-      if (mountedRef.current) {
-        setLoadingMore(false);
-      }
+  const handleShowMore = useCallback(() => {
+    if (pageState.key !== filterKey) return Promise.resolve(false);
+    return runMerchantDirectoryShowMore({
+      refs: lifecycleRefs,
+      filters,
+      filterKey,
+      offset: pageState.items.length,
+      pageSize: MERCHANT_PAGE_SIZE,
+      setPageState,
+      setLoadingMore,
+      setLoadError,
+    });
+  }, [
+    lifecycleRefs,
+    filters,
+    filterKey,
+    pageState.key,
+    pageState.items.length,
+  ]);
+  const handleRetryLoad = useCallback(() => {
+    if (!loadError) return;
+    if (loadError.kind === 'show_more') {
+      void handleShowMore();
+      return;
     }
-  };
+    setFilterRetryNonce((n) => n + 1);
+  }, [loadError, handleShowMore]);
   const radarPayload = useDealRadarPayload(initialRadarPayload);
 
   const badgeByMerchantId = useMemo(() => {
@@ -1848,13 +2562,25 @@ export default function MerchantDirectoryExplorer({
   const handleReset = () => {
     applyUrlFilters(DEFAULT_MERCHANT_DIRECTORY_URL_STATE);
     setBrowseAll(false);
+    if (
+      shouldRetryFilterFetchOnReset({
+        loadError,
+        pageStateKey: pageState.key,
+        filterKey,
+      })
+    ) {
+      setFilterRetryNonce((n) => n + 1);
+    } else {
+      setLoadError(null);
+    }
   };
 
   const handleBrowseAll = () => {
     setBrowseAll(true);
     if (
       visibleMerchants.length < Math.min(MERCHANT_PAGE_SIZE, matchedCount) &&
-      !loadingMore
+      !loadingMore &&
+      !loadingMoreRef.current
     ) {
       void handleShowMore();
     }
@@ -2155,6 +2881,35 @@ export default function MerchantDirectoryExplorer({
           )}
         </div>
       </div>
+
+      {loadError && (
+        <div
+          role="alert"
+          data-testid="merchant-directory-load-error"
+          className="mb-[16px] flex flex-wrap items-center justify-between gap-[10px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-status-bad-bg px-[14px] py-[10px] text-[13px] text-status-bad-fg"
+        >
+          <span className="flex items-center gap-[8px]">
+            <MerchantDirectoryIcon
+              name="shieldExclamation"
+              className="shrink-0"
+            />
+            <span>{tErrors('somethingWentWrong')}</span>
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            wrap
+            className="min-h-[44px] shrink-0 sm:min-h-9"
+            onClick={handleRetryLoad}
+            disabled={loadingMore}
+            data-testid="merchant-directory-retry-btn"
+          >
+            <MerchantDirectoryIcon name="arrowCounterclockwise" />
+            {tErrors('tryAgain')}
+          </Button>
+        </div>
+      )}
 
       {/* Results Grid */}
       {displayedMatchedCount === 0 ? (
