@@ -45,7 +45,11 @@ import {
 } from '@repo/shared-data';
 import { RATING_DEVICE_CATEGORIES, foreignBranchLabelInBrand } from '@repo/shared-data/rules';
 import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-seed-data.js';
-import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
+import {
+  MAX_FETCH_ALL_PAGES_CEILING,
+  PAGE_ROWS,
+  resolveBackfillSupabaseTarget,
+} from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import { onlyHint } from '../only-filter.js';
 import { findRenamedKeys, listKeysWithRenames } from '../renamed-keys.js';
@@ -96,6 +100,7 @@ const MAX_CLI_ARG_LENGTH = 65_536;
 const MAX_SAFE_URL_LENGTH = 2048;
 const MAX_TEXT_FIELD_LENGTH = 1024;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
@@ -144,6 +149,31 @@ function normalizeZero(value: number): number {
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
     return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
   } catch {
     return false;
   }
@@ -345,12 +375,6 @@ function readStrictBoundedArray(
   return { ok: true, items };
 }
 
-function sanitizePlainRows<T>(rows: unknown): T[] {
-  return denseArrayElements(rows, MAX_CATALOG_ARRAY_ITEMS, true).filter(
-    isPlainRecord
-  ) as unknown as T[];
-}
-
 function copyOwnPlainTree(
   value: unknown,
   depth = 0,
@@ -427,19 +451,39 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
-async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) {
-    return await value;
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
+  if (safeInstanceOfPromise(value)) {
+    return { raw: await value };
+  }
+  if (typeof value === 'object' && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return { raw: MALFORMED_ENVELOPE };
+    }
   }
   const thenFn = resolveObjectMethod<
     (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
   >(value, 'then');
   if (!thenFn) {
-    return value;
+    if (typeof value === 'object' && value !== null) {
+      try {
+        if (Object.hasOwn(value, 'then')) {
+          const desc = Object.getOwnPropertyDescriptor(value, 'then');
+          if (desc && ('get' in desc || 'set' in desc)) {
+            return { raw: MALFORMED_ENVELOPE };
+          }
+        }
+      } catch {
+        return { raw: MALFORMED_ENVELOPE };
+      }
+    }
+    return { raw: value };
   }
-  return await new Promise<unknown>((resolve, reject) => {
+  const resolved = await new Promise<unknown>((resolve, reject) => {
     thenFn(resolve, reject);
   });
+  return { raw: resolved };
 }
 
 function cleanErrorText(text: string): string {
@@ -453,17 +497,49 @@ function cleanErrorText(text: string): string {
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
-  if (rawError === undefined || rawError === null || rawError === false) return null;
-  if (rawError === OWN_PROP_THREW) return 'unknown error';
+  if (rawError === undefined || rawError === null) return null;
+  if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
   if (typeof rawError === 'string') {
     return cleanErrorText(rawError);
   }
   if (typeof rawError !== 'object' || safeIsArray(rawError)) {
-    return 'unknown error';
+    return 'PostgREST returned unexpected error value';
   }
-  const msg = readOwnPropStrict(rawError, 'message');
-  if (typeof msg === 'string') {
-    return cleanErrorText(msg);
+  const rawMessage = readOwnPropStrict(rawError, 'message');
+  const rawStatus = readOwnPropStrict(rawError, 'status');
+  const rawDetails = readOwnPropStrict(rawError, 'details');
+  const rawHint = readOwnPropStrict(rawError, 'hint');
+  if (
+    rawMessage === OWN_PROP_THREW ||
+    rawStatus === OWN_PROP_THREW ||
+    rawDetails === OWN_PROP_THREW ||
+    rawHint === OWN_PROP_THREW
+  ) {
+    return 'PostgREST error property getter threw';
+  }
+  const message =
+    typeof rawMessage === 'string' && rawMessage.trim().length > 0
+      ? cleanErrorText(rawMessage)
+      : '';
+  const statusText =
+    typeof rawStatus === 'number'
+      ? Number.isInteger(rawStatus) && !Object.is(rawStatus, -0)
+        ? `HTTP status ${rawStatus}`
+        : `invalid HTTP status (${Object.is(rawStatus, -0) ? '-0' : String(rawStatus)})`
+      : rawStatus !== undefined && rawStatus !== null
+        ? `invalid HTTP status (${typeof rawStatus})`
+        : '';
+  const details =
+    typeof rawDetails === 'string' && rawDetails.trim().length > 0
+      ? `details: ${cleanErrorText(rawDetails)}`
+      : '';
+  const hint =
+    typeof rawHint === 'string' && rawHint.trim().length > 0
+      ? `hint: ${cleanErrorText(rawHint)}`
+      : '';
+  const parts = [message, statusText, details, hint].filter(Boolean);
+  if (parts.length > 0) {
+    return cleanErrorText(parts.join('; '));
   }
   return 'unknown error';
 }
@@ -485,24 +561,284 @@ function readSupabaseErrorCode(rawError: unknown): string | null {
   return trimmed || null;
 }
 
-function readSupabaseResponse(raw: unknown): {
+type PostgrestStatusValidation =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePostgrestStatus(
+  envelope: Record<string, unknown>,
+  allowNoContent: boolean
+): PostgrestStatusValidation {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) {
+    return { ok: true, status: undefined };
+  }
+  const rawStatus = readOwnPropStrict(envelope, 'status');
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
+    const described = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (
+    rawStatus < 200 ||
+    rawStatus >= 300 ||
+    rawStatus === 205 ||
+    (rawStatus === 204 && !allowNoContent)
+  ) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${rawStatus}` };
+  }
+  return { ok: true, status: rawStatus };
+}
+
+interface ReadSupabaseResponseOptions {
+  readonly allowNoContent?: boolean;
+}
+
+function readSupabaseResponse(
+  raw: unknown,
+  options: ReadSupabaseResponseOptions = {}
+): {
   data: unknown;
   errorCode: string | null;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorCode: null, errorMessage: null };
+  const allowNoContent = ownProp(options, 'allowNoContent') === true;
+  if (!isPlainEnvelope(raw)) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
   }
-  const rawError = readOwnPropStrict(raw, 'error');
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned an unreadable response envelope',
+    };
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
   const errorMessage = readSupabaseErrorMessage(rawError);
-  const errorCode = errorMessage !== null ? readSupabaseErrorCode(rawError) : null;
-  const rawData = readOwnPropStrict(raw, 'data');
-  const data = rawData === OWN_PROP_THREW || rawData === undefined ? null : rawData;
+  if (errorMessage !== null) {
+    return {
+      data: null,
+      errorCode: readSupabaseErrorCode(rawError),
+      errorMessage,
+    };
+  }
+
+  const statusResult = validatePostgrestStatus(raw, allowNoContent);
+  if (!statusResult.ok) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: statusResult.problem,
+    };
+  }
+
+  if (!hasData && !hasError) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+
+  if (rawError === undefined && rawData === undefined) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  if (statusResult.status === 204 && rawData !== null && rawData !== undefined) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned HTTP status 204 with unexpected data',
+    };
+  }
+
+  if (!allowNoContent && (!hasData || rawData === undefined)) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned a response without data',
+    };
+  }
+
   return {
-    data,
-    errorCode,
-    errorMessage,
+    data: rawData === undefined ? null : rawData,
+    errorCode: null,
+    errorMessage: null,
   };
+}
+
+function readPageArrayElements(rawData: unknown, table: string): unknown[] {
+  if (!safeIsArray(rawData)) {
+    const dataDesc = rawData === null ? 'null' : typeof rawData;
+    throw new Error(`Failed to fetch ${table}: PostgREST returned non-array data (${dataDesc})`);
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = rawData.length;
+  } catch {
+    throw new Error(`Failed to fetch ${table}: PostgREST returned unreadable array data`);
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    throw new Error(`Failed to fetch ${table}: PostgREST returned unreadable array data`);
+  }
+  if (rawLength > MAX_CATALOG_ARRAY_ITEMS) {
+    throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+  }
+  if (rawLength === 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(rawData);
+  } catch {
+    throw new Error(`Failed to fetch ${table}: PostgREST returned unreadable array data`);
+  }
+  const indices: number[] = [];
+  let isSorted = true;
+  let prevIdx = -1;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isArrayIndexKey(key, rawLength)) continue;
+    const idx = Number(key);
+    if (idx < prevIdx) isSorted = false;
+    prevIdx = idx;
+    appendItem(indices, idx);
+  }
+  if (!isSorted) {
+    indices.sort((a, b) => a - b);
+  }
+  const out: unknown[] = [];
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
+    const key = String(idx);
+    let hasOwnIndex: boolean;
+    try {
+      hasOwnIndex = Object.hasOwn(rawData, key);
+    } catch {
+      throw new Error(
+        `Failed to fetch ${table}: PostgREST returned unreadable row at index ${key}`
+      );
+    }
+    if (!hasOwnIndex) continue;
+    let item: unknown;
+    try {
+      item = rawData[idx];
+    } catch {
+      throw new Error(
+        `Failed to fetch ${table}: PostgREST returned unreadable row at index ${key}`
+      );
+    }
+    appendItem(out, item);
+  }
+  return out;
+}
+
+function verifyPublishedUpdateRow(
+  rawData: unknown,
+  targetId: string,
+  modelKey: string,
+  publishedBefore: number
+): Record<string, unknown> {
+  if (!safeIsArray(rawData)) {
+    const dataDesc = rawData === null ? 'null' : typeof rawData;
+    throw new Error(
+      `Failed to publish ${modelKey}: PostgREST returned malformed non-array update response (${dataDesc}) (${publishedBefore} published before it)`
+    );
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = rawData.length;
+  } catch {
+    throw new Error(
+      `Failed to publish ${modelKey}: PostgREST returned unreadable update response (${publishedBefore} published before it)`
+    );
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    throw new Error(
+      `Failed to publish ${modelKey}: PostgREST returned unreadable update response (${publishedBefore} published before it)`
+    );
+  }
+  if (rawLength !== 1) {
+    throw new Error(
+      `Publishing ${modelKey} touched ${rawLength} rows, not 1: its status, slug or thumbnail changed after the plan (${publishedBefore} published before it)`
+    );
+  }
+  let hasZero: boolean;
+  try {
+    hasZero = Object.hasOwn(rawData, '0');
+  } catch {
+    throw new Error(
+      `Failed to publish ${modelKey}: PostgREST returned unreadable update row (${publishedBefore} published before it)`
+    );
+  }
+  if (!hasZero) {
+    throw new Error(
+      `Failed to publish ${modelKey}: PostgREST returned sparse update response (${publishedBefore} published before it)`
+    );
+  }
+  let updatedRow: unknown;
+  try {
+    updatedRow = rawData[0];
+  } catch {
+    throw new Error(
+      `Failed to publish ${modelKey}: PostgREST returned unreadable update row (${publishedBefore} published before it)`
+    );
+  }
+  if (!isPlainEnvelope(updatedRow)) {
+    throw new Error(
+      `Failed to publish ${modelKey}: PostgREST returned malformed update row (${publishedBefore} published before it)`
+    );
+  }
+  const rawReturnedId = readOwnPropStrict(updatedRow, 'id');
+  if (rawReturnedId === OWN_PROP_THREW || rawReturnedId !== targetId) {
+    const returnedDesc =
+      rawReturnedId === OWN_PROP_THREW ? 'throwing getter' : JSON.stringify(rawReturnedId);
+    throw new Error(
+      `Failed to publish ${modelKey}: PostgREST update returned mismatched row id ${returnedDesc}, expected ${JSON.stringify(targetId)} (${publishedBefore} published before it)`
+    );
+  }
+  return updatedRow;
 }
 
 export const CORE_TECH_CATEGORY_SLUGS: ReadonlySet<string> = new Set(RATING_DEVICE_CATEGORIES);
@@ -922,8 +1258,21 @@ export async function refreshItemRollupAfterPublish(
     'rpc'
   );
   if (!rpcFn) return false;
-  const rpcRes = await awaitQueryResult(rpcFn('refresh_item_stats', { p_item_id: itemId }));
-  const { errorCode, errorMessage } = readSupabaseResponse(rpcRes);
+  let rpcRes: unknown;
+  try {
+    const awaited = await awaitQueryResult(rpcFn('refresh_item_stats', { p_item_id: itemId }));
+    rpcRes = awaited.raw;
+  } catch (err: unknown) {
+    const safeModelKey = typeof modelKey === 'string' ? cleanErrorText(modelKey) : '(unknown)';
+    const msg = cleanErrorText(err instanceof Error ? err.message : String(err));
+    logger.warn(
+      'publish.item_stats_rpc_warn',
+      `${safeModelKey}: published, but refresh_item_stats failed for Item ${itemId}: ${msg}`,
+      { modelKey: safeModelKey, itemId }
+    );
+    return false;
+  }
+  const { errorCode, errorMessage } = readSupabaseResponse(rpcRes, { allowNoContent: true });
   if (errorMessage !== null) {
     const safeModelKey = typeof modelKey === 'string' ? cleanErrorText(modelKey) : '(unknown)';
     logger.warn(
@@ -975,11 +1324,17 @@ export async function publishSeedMastersWith(
     const catSel = callClientMethod(catTable, 'select', 'id');
     const catEq = callClientMethod(catSel, 'eq', 'slug', slug);
     const catMaybe = callClientMethod(catEq, 'maybeSingle');
-    const catRes = await awaitQueryResult(catMaybe);
+    const { raw: catRes } = await awaitQueryResult(catMaybe);
     const { data, errorMessage } = readSupabaseResponse(catRes);
     if (errorMessage !== null)
       throw new Error(`Failed to look up category ${slug}: ${errorMessage}`);
-    const id = isPlainRecord(data) ? readOwnNonEmptyId(data, 'id') : null;
+    if (data !== null && !isPlainEnvelope(data)) {
+      throw new Error(`Failed to look up category ${slug}: malformed category response data`);
+    }
+    if (data !== null && readOwnPropStrict(data, 'id') === OWN_PROP_THREW) {
+      throw new Error(`Failed to look up category ${slug}: malformed category response data`);
+    }
+    const id = data !== null ? readOwnNonEmptyId(data, 'id') : null;
     categoryIds.set(slug, id);
   }
 
@@ -1014,12 +1369,17 @@ export async function publishSeedMastersWith(
     );
     const mpEq = callClientMethod(mpSel, 'eq', 'model_key', modelKey);
     const mpMaybe = callClientMethod(mpEq, 'maybeSingle');
-    const mpRes = await awaitQueryResult(mpMaybe);
+    const { raw: mpRes } = await awaitQueryResult(mpMaybe);
     const { data, errorMessage } = readSupabaseResponse(mpRes);
     if (errorMessage !== null) throw new Error(`Failed to look up ${modelKey}: ${errorMessage}`);
-    if (!isPlainRecord(data)) {
+    if (data === null) {
       failures.push(`${modelKey}: no master row`);
       continue;
+    }
+    if (!isPlainEnvelope(data)) {
+      throw new Error(
+        `Failed to look up ${modelKey}: malformed master_products data (no master row)`
+      );
     }
     const row = data as unknown as MasterRow;
     const rowStatus = ownProp(row, 'status');
@@ -1094,21 +1454,16 @@ export async function publishSeedMastersWith(
     const mpEqSlug = callClientMethod(mpEqStatus, 'eq', 'slug', slug);
     const mpEqThumb = callClientMethod(mpEqSlug, 'eq', 'thumbnail', thumbnail);
     const mpSel = callClientMethod(mpEqThumb, 'select', 'id, item_id');
-    const upRes = await awaitQueryResult(mpSel);
+    const { raw: upRes } = await awaitQueryResult(mpSel);
     const { data, errorMessage } = readSupabaseResponse(upRes);
     if (errorMessage !== null) throw new Error(`Failed to publish ${modelKey}: ${errorMessage}`);
-    const updatedRows = sanitizePlainRows<{ item_id?: unknown }>(data);
-    if (updatedRows.length !== 1) {
-      throw new Error(
-        `Publishing ${modelKey} touched ${updatedRows.length} rows, not 1: its status, slug or thumbnail changed after the plan (${published} published before it)`
-      );
-    }
+    const updatedRow = verifyPublishedUpdateRow(data, id, modelKey, published);
     published++;
     logger.info('publish.published', `${modelKey} (${id}): published`, {
       modelKey,
       id,
     });
-    await refreshItemRollupAfterPublish(supabase, ownProp(updatedRows[0], 'item_id'), modelKey);
+    await refreshItemRollupAfterPublish(supabase, ownProp(updatedRow, 'item_id'), modelKey);
   }
   return { planned: plannedKeys, alreadyPublished, published };
 }
@@ -1698,6 +2053,96 @@ function chunks<T>(items: readonly T[], size = IN_CHUNK_SIZE): T[][] {
   return out;
 }
 
+interface FetchPagedByKeyOptions {
+  readonly applyFilter?: (query: unknown) => unknown;
+  /**
+   * Stops pagination when a page has fewer than `PAGE_ROWS` (1000) items.
+   * Used ONLY for `categories` so unmodified legacy single-page category mocks
+   * that ignore `.gt()` stay compatible while still paginating past Supabase's
+   * default 1000-row PostgREST limit. Larger tables (`master_products`,
+   * `products`, `place_details`) keep `stopOnShortPage: false` so lowered
+   * PostgREST `max-rows` caps (e.g. 500) never silently truncate rows.
+   */
+  readonly stopOnShortPage?: boolean;
+}
+
+async function fetchPagedByKey<T>(
+  supabase: RateSupabaseClient,
+  table: string,
+  columns: string,
+  keyColumn: string,
+  options: FetchPagedByKeyOptions = {}
+): Promise<T[]> {
+  const applyFilter = options.applyFilter;
+  const stopOnShortPage = options.stopOnShortPage === true;
+  const rows: T[] = [];
+  const seenCursors = new Set<string>();
+  let last: string | null = null;
+  let nonEmptyPages = 0;
+
+  for (;;) {
+    const tableBuilder = callClientMethod(supabase, 'from', table);
+    let query = callClientMethod(tableBuilder, 'select', columns);
+    if (applyFilter) {
+      query = applyFilter(query);
+    }
+    if (last !== null) {
+      query = callClientMethod(query, 'gt', keyColumn, last);
+    }
+    query = callClientMethod(query, 'order', keyColumn);
+    query = callClientMethod(query, 'limit', PAGE_ROWS);
+    const { raw: pageRes } = await awaitQueryResult(query);
+    const { data: rawData, errorMessage } = readSupabaseResponse(pageRes);
+    if (errorMessage !== null) {
+      throw new Error(`Failed to fetch ${table}: ${errorMessage}`);
+    }
+    const densePage = readPageArrayElements(rawData, table);
+    if (densePage.length === 0) return rows;
+    nonEmptyPages += 1;
+    if (nonEmptyPages > MAX_FETCH_ALL_PAGES_CEILING) {
+      throw new Error(
+        `Failed to fetch ${table}: exceeded maxPages (${MAX_FETCH_ALL_PAGES_CEILING})`
+      );
+    }
+    for (const item of densePage) {
+      if (rows.length >= MAX_CATALOG_ARRAY_ITEMS) {
+        throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+      }
+      if (isPlainRecord(item)) {
+        rows.push(item as unknown as T);
+      }
+    }
+    if (stopOnShortPage && densePage.length < PAGE_ROWS) {
+      return rows;
+    }
+    const tail = densePage[densePage.length - 1];
+    const rawCursor = isPlainRecord(tail) ? readOwnPropStrict(tail, keyColumn) : undefined;
+    const nextCursor =
+      rawCursor === OWN_PROP_THREW
+        ? ''
+        : typeof rawCursor === 'string'
+          ? rawCursor
+          : typeof rawCursor === 'number' && Number.isFinite(rawCursor)
+            ? String(Object.is(rawCursor, -0) ? 0 : rawCursor)
+            : '';
+    if (
+      !nextCursor ||
+      !nextCursor.trim() ||
+      /\p{Cc}/u.test(nextCursor) ||
+      hasLoneSurrogate(nextCursor)
+    ) {
+      throw new Error(`Failed to fetch ${table}: missing key "${keyColumn}" on page tail row`);
+    }
+    if (seenCursors.has(nextCursor)) {
+      throw new Error(
+        `Failed to fetch ${table}: keyset cursor "${keyColumn}" did not advance past "${nextCursor}"`
+      );
+    }
+    seenCursors.add(nextCursor);
+    last = nextCursor;
+  }
+}
+
 async function selectInByKey<T>(
   supabase: RateSupabaseClient,
   table: string,
@@ -1713,16 +2158,15 @@ async function selectInByKey<T>(
   if (uniqueValues.length === 0) return [];
   const rows: T[] = [];
   for (const part of chunks(uniqueValues, IN_CHUNK_SIZE)) {
-    const fetched = await fetchByKey<T>(supabase, table, columns, keyColumn, query =>
-      query.in(filterColumn, part)
-    );
-    for (const row of denseArrayElements<T>(fetched, MAX_CATALOG_ARRAY_ITEMS, true)) {
+    const fetched = await fetchPagedByKey<T>(supabase, table, columns, keyColumn, {
+      applyFilter: query => callClientMethod(query, 'in', filterColumn, part),
+      stopOnShortPage: false,
+    });
+    for (const row of fetched) {
       if (rows.length >= MAX_CATALOG_ARRAY_ITEMS) {
         throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
       }
-      if (isPlainRecord(row)) {
-        rows.push(row);
-      }
+      rows.push(row);
     }
   }
   return rows;
@@ -1837,17 +2281,22 @@ export async function runCrawledPublish(
   const cfg = normalizeCrawledOptions(options);
   const requestedCategorySet = new Set<string>(cfg.categories);
 
-  const catTable = callClientMethod(supabase, 'from', 'categories');
-  const catOp = callClientMethod(catTable, 'select', 'id, slug');
-  const catRes = await awaitQueryResult(catOp);
-  const { data: rawCategories, errorMessage: catErr } = readSupabaseResponse(catRes);
-  if (catErr !== null) {
-    throw new Error(`Failed to fetch categories: ${catErr}`);
-  }
-  const categories = sanitizePlainRows<{ id?: unknown; slug?: unknown }>(rawCategories);
+  const categories = await fetchPagedByKey<{ id?: unknown; slug?: unknown }>(
+    supabase,
+    'categories',
+    'id, slug',
+    'id',
+    { stopOnShortPage: true }
+  );
   const categoryIdBySlug = new Map<string, string>();
   const categorySlugById = new Map<string, string>();
   for (const cat of categories) {
+    if (
+      readOwnPropStrict(cat, 'slug') === OWN_PROP_THREW ||
+      readOwnPropStrict(cat, 'id') === OWN_PROP_THREW
+    ) {
+      throw new Error('Failed to fetch categories: unreadable category row');
+    }
     const rawSlug = readOwnString(cat, 'slug');
     const rawId = readOwnString(cat, 'id');
     const slug = rawSlug !== null && !/\p{Cc}/u.test(rawSlug) ? rawSlug.trim().toLowerCase() : '';
@@ -2167,28 +2616,19 @@ export async function runCrawledPublish(
       updateQuery = callClientMethod(updateQuery, 'eq', 'thumbnail', item.thumbnail);
     }
     const mpSel = callClientMethod(updateQuery, 'select', 'id, item_id');
-    const updateRes = await awaitQueryResult(mpSel);
+    const { raw: updateRes } = await awaitQueryResult(mpSel);
     const { data, errorMessage } = readSupabaseResponse(updateRes);
     if (errorMessage !== null) {
       throw new Error(`Failed to publish ${item.model_key}: ${errorMessage}`);
     }
-    const updatedRows = sanitizePlainRows<{ item_id?: unknown }>(data);
-    if (updatedRows.length !== 1) {
-      throw new Error(
-        `Publishing ${item.model_key} touched ${updatedRows.length} rows, not 1: its status, slug or thumbnail changed after the plan (${published} published before it)`
-      );
-    }
+    const updatedRow = verifyPublishedUpdateRow(data, item.id, item.model_key, published);
     published++;
     logger.info('publish.crawled_published', `${item.model_key} (${item.id}): published`, {
       modelKey: item.model_key,
       id: item.id,
       categorySlug: item.categorySlug,
     });
-    await refreshItemRollupAfterPublish(
-      supabase,
-      ownProp(updatedRows[0], 'item_id'),
-      item.model_key
-    );
+    await refreshItemRollupAfterPublish(supabase, ownProp(updatedRow, 'item_id'), item.model_key);
   }
 
   return {
