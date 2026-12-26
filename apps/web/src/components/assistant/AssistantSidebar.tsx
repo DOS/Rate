@@ -44,7 +44,11 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { inertOutside, tabbableIn, wrapFocusTarget } from '@/lib/focus-trap';
 import {
   canonicalVersusOrder,
@@ -2160,7 +2164,10 @@ export async function sendAssistantChatMessage(
       body: JSON.stringify({ pageContext: freshContext }),
       signal: controller.signal,
     });
-    if (isStale()) return null;
+    if (isStale()) {
+      cancelUnreadResponseBody(sessionRes);
+      return null;
+    }
     if (!sessionRes.ok) {
       const errBody = await sessionRes.json().catch(() => null);
       if (isStale()) return null;
@@ -2218,7 +2225,10 @@ export async function sendAssistantChatMessage(
     }
 
     let msgRes = await postAssistantMessage(sid);
-    if (isStale()) return;
+    if (isStale()) {
+      cancelUnreadResponseBody(msgRes);
+      return;
+    }
 
     if (usedCachedSession && (msgRes.status === 403 || msgRes.status === 404)) {
       cancelUnreadResponseBody(msgRes);
@@ -2228,7 +2238,10 @@ export async function sendAssistantChatMessage(
       sid = await createFreshSession();
       if (!sid || isStale()) return;
       msgRes = await postAssistantMessage(sid);
-      if (isStale()) return;
+      if (isStale()) {
+        cancelUnreadResponseBody(msgRes);
+        return;
+      }
     }
 
     if (!msgRes.ok) {
@@ -2280,34 +2293,55 @@ export async function sendAssistantChatMessage(
       tier: callerTierRef.current,
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (isStale()) {
-        void reader.cancel().catch(() => {});
-        return;
+    let readerCancelled = false;
+    const cancelReaderOnce = (): void => {
+      if (readerCancelled) return;
+      readerCancelled = true;
+      cancelStreamReaderBestEffort(reader);
+    };
+
+    try {
+      while (true) {
+        if (isStale()) {
+          cancelReaderOnce();
+          return;
+        }
+        const { value, done } = await reader.read();
+        if (isStale()) {
+          cancelReaderOnce();
+          return;
+        }
+        if (done) break;
+        sseBuffer += decoder.decode(value, { stream: true });
+        const { events, rest } = parseAssistantSseChunk(sseBuffer);
+        sseBuffer = rest;
+        for (const ev of events) {
+          reducerState = reduceAssistantSseEvent(
+            {
+              ...reducerState,
+              tier: callerTierRef.current ?? reducerState.tier,
+            },
+            ev
+          );
+          if (reducerState.runId !== undefined) {
+            activeRunIdRef.current = reducerState.runId;
+          }
+          if (reducerState.content) {
+            updateAssistantMessage(
+              reducerState.content,
+              reducerState.citations
+            );
+          }
+          if (reducerState.errorKind) {
+            setNotice(reducerState.errorKind);
+          }
+        }
       }
-      if (done) break;
-      sseBuffer += decoder.decode(value, { stream: true });
-      const { events, rest } = parseAssistantSseChunk(sseBuffer);
-      sseBuffer = rest;
-      for (const ev of events) {
-        reducerState = reduceAssistantSseEvent(
-          {
-            ...reducerState,
-            tier: callerTierRef.current ?? reducerState.tier,
-          },
-          ev
-        );
-        if (reducerState.runId !== undefined) {
-          activeRunIdRef.current = reducerState.runId;
-        }
-        if (reducerState.content) {
-          updateAssistantMessage(reducerState.content, reducerState.citations);
-        }
-        if (reducerState.errorKind) {
-          setNotice(reducerState.errorKind);
-        }
-      }
+    } catch (readErr: unknown) {
+      cancelReaderOnce();
+      throw readErr;
+    } finally {
+      releaseStreamReaderLockBestEffort(reader);
     }
 
     sseBuffer += decoder.decode();
@@ -2519,8 +2553,12 @@ export default function AssistantSidebar({
             signal: controller.signal,
           }
         );
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) {
+          cancelUnreadResponseBody(res);
+          return;
+        }
         if (res.status === 400 || res.status === 403 || res.status === 404) {
+          cancelUnreadResponseBody(res);
           if (sessionIdRef.current === saved) {
             sessionIdRef.current = null;
             callerTierRef.current = null;
@@ -2533,7 +2571,10 @@ export default function AssistantSidebar({
           }
           return;
         }
-        if (!res.ok) return;
+        if (!res.ok) {
+          cancelUnreadResponseBody(res);
+          return;
+        }
         const payload: unknown = await res.json().catch(() => null);
         if (controller.signal.aborted || sessionIdRef.current !== saved) return;
         const restoredTier = extractAssistantCallerTier(payload);

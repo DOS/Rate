@@ -60,6 +60,11 @@ import {
   type ReviewItem,
   type UrlInspectionResult,
 } from '@/lib/rate-api';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import {
@@ -4283,6 +4288,67 @@ async function resolveDynamicMerchantResourceRead(
   };
 }
 
+function applyBusinessResourcePartialDegradationNotice(
+  markdown: string,
+  flags: {
+    readonly detailDegraded: boolean;
+    readonly hasListings: boolean;
+    readonly orgRatingDegraded: boolean;
+  }
+): string {
+  if (!flags.detailDegraded && !flags.orgRatingDegraded) {
+    return markdown;
+  }
+  const degradedParts: string[] = [];
+  if (flags.detailDegraded) {
+    degradedParts.push(
+      flags.hasListings
+        ? 'approved listing details (ratings, prices)'
+        : 'approved listings'
+    );
+  }
+  if (flags.orgRatingDegraded) degradedParts.push('aggregate buyer rating');
+
+  let next = markdown;
+  if (flags.detailDegraded && !flags.hasListings) {
+    next = next.replace(
+      /\nApproved Listings: 0\n/,
+      '\nApproved Listings: Unavailable (partial outage)\n'
+    );
+    next = next.replace(
+      'No approved listings published for this business yet.',
+      'Approved listings are temporarily unavailable due to a partial upstream outage (do not treat as zero listings).'
+    );
+  }
+  if (flags.orgRatingDegraded) {
+    if (next.includes('- Aggregate Buyer Rating: N/A (0 verified reviews)')) {
+      next = next.replace(
+        '- Aggregate Buyer Rating: N/A (0 verified reviews)',
+        '- Aggregate Buyer Rating: Temporarily unavailable due to a partial upstream outage (do not treat as zero reviews).'
+      );
+    } else {
+      next = next.replace(
+        /^- Aggregate Buyer Rating: .+$/m,
+        (line) => `${line} (partial data, may be incomplete)`
+      );
+    }
+  }
+
+  const noticeBlock = [
+    'Data Completeness: Partial (degraded)',
+    '',
+    '## Partial Data Notice (Degraded)',
+    '',
+    `> Partial upstream outage: ${degradedParts.join(' and ')} data could not be fully loaded for this snapshot. Missing, empty, or partial values for those fields must not be treated as authoritative complete counts.`,
+  ].join('\n');
+
+  const observedLineRe = /^Observed At: .+$/m;
+  if (observedLineRe.test(next)) {
+    return next.replace(observedLineRe, (match) => `${match}\n${noticeBlock}`);
+  }
+  return `${noticeBlock}\n\n${next}`;
+}
+
 async function resolveDynamicBusinessResourceRead(
   rawUri: string,
   segments: readonly string[],
@@ -4319,6 +4385,7 @@ async function resolveDynamicBusinessResourceRead(
   if (detailStatus !== 'ok') {
     return { kind: 'not_found', uri: rawUri };
   }
+  const detailDegraded = safeGetOwn(detailResult, 'degraded') === true;
   const detail = safeGetOwn(detailResult, 'detail');
   if (!isPlainRecord(detail)) {
     return { kind: 'not_found', uri: rawUri };
@@ -4345,8 +4412,14 @@ async function resolveDynamicBusinessResourceRead(
   const orgRatingResult = await readOrgRatingResult(safeDetail.business).catch(
     () => ({ rating: null, degraded: true })
   );
-  const orgRating = isPlainRecord(orgRatingResult)
-    ? ((safeGetOwn(orgRatingResult, 'rating') as
+  const orgRatingRecord = isPlainRecord(orgRatingResult)
+    ? orgRatingResult
+    : null;
+  const orgRatingDegraded =
+    orgRatingRecord !== null &&
+    safeGetOwn(orgRatingRecord, 'degraded') === true;
+  const orgRating = orgRatingRecord
+    ? ((safeGetOwn(orgRatingRecord, 'rating') as
         AggregateRatingJsonLdNode | null | undefined) ?? null)
     : null;
   const observedAt =
@@ -4354,12 +4427,17 @@ async function resolveDynamicBusinessResourceRead(
     safeDetail.business.verified_at ||
     snapshotAt;
 
-  const markdown = renderBusinessDetailMarkdown({
+  const baseMarkdown = renderBusinessDetailMarkdown({
     locale: 'en',
     observedAt,
     canonicalPath: `/businesses/${safeDetail.business.slug}`,
     detail: safeDetail,
     organizationRating: orgRating,
+  });
+  const markdown = applyBusinessResourcePartialDegradationNotice(baseMarkdown, {
+    detailDegraded,
+    hasListings: safeDetail.listings.length > 0,
+    orgRatingDegraded,
   });
 
   return {
@@ -12732,25 +12810,6 @@ type ReadMcpBodyOutcome =
   | { kind: 'guard_error'; rpcCode: number; message: string }
   | { kind: 'ok'; value: unknown; unsafeNumericId: boolean };
 
-function cancelMcpBodyReaderBestEffort(
-  reader: ReadableStreamDefaultReader<Uint8Array>
-): void {
-  try {
-    if (typeof reader.cancel !== 'function') return;
-    const cancelResult: unknown = reader.cancel();
-    if (
-      cancelResult !== null &&
-      (typeof cancelResult === 'object' ||
-        typeof cancelResult === 'function') &&
-      typeof (cancelResult as PromiseLike<unknown>).then === 'function'
-    ) {
-      void Promise.resolve(cancelResult).catch(() => undefined);
-    }
-  } catch {
-    // Ignore synchronous cancel() errors so stalled or broken streams never block teardown.
-  }
-}
-
 async function readBoundedMcpJsonBody(
   request: Request,
   maxBytes = MAX_MCP_BODY_BYTES
@@ -12765,13 +12824,16 @@ async function readBoundedMcpJsonBody(
   if (rawContentLength !== null) {
     const trimmed = rawContentLength.trim();
     if (!/^\d+$/.test(trimmed)) {
+      cancelUnreadResponseBody(request);
       return { kind: 'invalid_content_length' };
     }
     const declared = Number(trimmed);
     if (!Number.isSafeInteger(declared)) {
+      cancelUnreadResponseBody(request);
       return { kind: 'invalid_content_length' };
     }
     if (declared > safeMaxBytes) {
+      cancelUnreadResponseBody(request);
       return { kind: 'too_large' };
     }
   }
@@ -12793,6 +12855,7 @@ async function readBoundedMcpJsonBody(
   try {
     reader = requestBody.getReader();
   } catch {
+    cancelUnreadResponseBody(request);
     return {
       kind: 'parse_error',
       message: 'Parse error: unreadable request body stream',
@@ -12806,7 +12869,7 @@ async function readBoundedMcpJsonBody(
       const { done, value } = await reader.read();
       if (done) break;
       if (!(value instanceof Uint8Array)) {
-        cancelMcpBodyReaderBestEffort(reader);
+        cancelStreamReaderBestEffort(reader);
         return {
           kind: 'parse_error',
           message: 'Parse error: unreadable or aborted request body',
@@ -12814,25 +12877,19 @@ async function readBoundedMcpJsonBody(
       }
       size += value.byteLength;
       if (size > safeMaxBytes) {
-        cancelMcpBodyReaderBestEffort(reader);
+        cancelStreamReaderBestEffort(reader);
         return { kind: 'too_large' };
       }
       chunks.push(value);
     }
   } catch {
-    cancelMcpBodyReaderBestEffort(reader);
+    cancelStreamReaderBestEffort(reader);
     return {
       kind: 'parse_error',
       message: 'Parse error: unreadable or aborted request body',
     };
   } finally {
-    try {
-      if (typeof reader.releaseLock === 'function') {
-        reader.releaseLock();
-      }
-    } catch {
-      // Ignore releaseLock errors if the reader was already detached or broken.
-    }
+    releaseStreamReaderLockBestEffort(reader);
   }
 
   if (size === 0) {
