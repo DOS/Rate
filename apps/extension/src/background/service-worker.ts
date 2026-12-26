@@ -2103,8 +2103,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             });
             return;
           }
-          const responseOk = res.ok === true;
+          const rawResponseOk = res.ok === true;
           const responseStatus = safeHttpStatus(res.status) ?? 0;
+          const responseOk =
+            rawResponseOk && responseStatus >= 200 && responseStatus < 300;
           const rawJson = await readBoundedJsonResponse(
             res,
             MAX_SUBMIT_RESPONSE_BYTES,
@@ -2124,9 +2126,24 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           }
           const parsed = isPlainRecord(rawJson) ? rawJson : null;
           const rawCode = parsed ? safeGetOwn(parsed, 'code') : undefined;
-          const code = typeof rawCode === 'string' ? rawCode : '';
+          const code = sanitizeBoundedText(rawCode, 100);
+          const envelopeOk =
+            responseOk && parsed !== null && safeGetOwn(parsed, 'ok') === true;
+          if (responseOk && !envelopeOk) {
+            const rawError = parsed ? safeGetOwn(parsed, 'error') : undefined;
+            sendOnce({
+              ok: false,
+              status: responseStatus,
+              code: code || 'INVALID_RESPONSE',
+              error:
+                sanitizeBoundedText(rawError, 300) ||
+                'Invalid bait report response',
+              data: null,
+            });
+            return;
+          }
           sendOnce({
-            ok: responseOk,
+            ok: envelopeOk,
             status: responseStatus,
             code,
             data: parsed ? (safeGetOwn(parsed, 'data') ?? null) : null,
@@ -2242,8 +2259,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             });
             return;
           }
-          const responseOk = res.ok === true;
+          const rawResponseOk = res.ok === true;
           const responseStatus = safeHttpStatus(res.status) ?? 0;
+          const responseOk =
+            rawResponseOk && responseStatus >= 200 && responseStatus < 300;
           const rawJson = await readBoundedJsonResponse(
             res,
             MAX_SUBMIT_RESPONSE_BYTES,
@@ -2263,9 +2282,24 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           }
           const parsed = isPlainRecord(rawJson) ? rawJson : null;
           const rawCode = parsed ? safeGetOwn(parsed, 'code') : undefined;
-          const code = typeof rawCode === 'string' ? rawCode : '';
+          const code = sanitizeBoundedText(rawCode, 100);
+          const envelopeOk =
+            responseOk && parsed !== null && safeGetOwn(parsed, 'ok') === true;
+          if (responseOk && !envelopeOk) {
+            const rawError = parsed ? safeGetOwn(parsed, 'error') : undefined;
+            sendOnce({
+              ok: false,
+              status: responseStatus,
+              code: code || 'INVALID_RESPONSE',
+              error:
+                sanitizeBoundedText(rawError, 300) ||
+                'Invalid social link response',
+              data: null,
+            });
+            return;
+          }
           sendOnce({
-            ok: responseOk,
+            ok: envelopeOk,
             status: responseStatus,
             code,
             data: parsed ? (safeGetOwn(parsed, 'data') ?? null) : null,

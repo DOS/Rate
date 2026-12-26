@@ -1308,7 +1308,7 @@ describe('products/[slug]/social-link/route.ts hardening (DOS/Rate#4083)', () =>
       ),
       { params: Promise.resolve({ slug: PRODUCT_ID }) }
     );
-    assert.ok(getRes.status === 200 || getRes.status === 500);
+    assert.equal(getRes.status, 503);
     assertPrivateNoStore(getRes, 'social-link GET upstream failure');
     assert.equal(
       getRes.headers.get('access-control-allow-origin'),
@@ -1338,7 +1338,7 @@ describe('products/[slug]/social-link/route.ts hardening (DOS/Rate#4083)', () =>
       ),
       { params: Promise.resolve({ slug: PRODUCT_ID }) }
     );
-    assert.ok(retractRes.status === 409 || retractRes.status === 500);
+    assert.equal(retractRes.status, 503);
     assertPrivateNoStore(retractRes, 'social-link POST retract upstream error');
     assert.equal(
       retractRes.headers.get('access-control-allow-origin'),
@@ -1367,7 +1367,7 @@ describe('products/[slug]/social-link/route.ts hardening (DOS/Rate#4083)', () =>
       ),
       { params: Promise.resolve({ slug: PRODUCT_ID }) }
     );
-    assert.ok(submitRes.status === 400 || submitRes.status === 500);
+    assert.equal(submitRes.status, 503);
     assertPrivateNoStore(submitRes, 'social-link POST submit upstream error');
     assert.equal(
       submitRes.headers.get('access-control-allow-origin'),

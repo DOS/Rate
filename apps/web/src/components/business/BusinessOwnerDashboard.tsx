@@ -87,6 +87,27 @@ export interface BusinessWorkspaceApiPayload extends ApiErrorPayload {
   };
 }
 
+export interface BusinessListingsApiPayload extends ApiErrorPayload {
+  readonly data?: {
+    readonly listings?: OwnerBusinessListing[];
+  };
+}
+
+export type BusinessDashboardAuthState =
+  | 'loading'
+  | 'unauthenticated'
+  | 'schema_unavailable'
+  | 'listings_truncated'
+  | 'memberships_truncated'
+  | 'load_error'
+  | 'authenticated';
+
+export interface BusinessDashboardNotice {
+  readonly kind: 'success' | 'error' | 'info';
+  readonly message: string;
+  readonly retryAction?: 'workspace' | 'listings';
+}
+
 export type BusinessWorkspaceResponseOutcome =
   | { readonly kind: 'unauthenticated' }
   | { readonly kind: 'listings_truncated' }
@@ -142,11 +163,331 @@ export function resolveBusinessWorkspaceResponse(
   };
 }
 
+export type BusinessWorkspaceFetchEvent =
+  | {
+      readonly kind: 'response';
+      readonly outcome: BusinessWorkspaceResponseOutcome;
+      readonly errorMessage: string;
+    }
+  | {
+      readonly kind: 'network_error';
+      readonly errorMessage: string;
+    };
+
+export type BusinessWorkspaceTransitionResult =
+  | {
+      readonly nextAuthState: 'authenticated';
+      readonly preserveWorkspaceData: false;
+      readonly businesses: readonly OwnerBusinessSummary[];
+      readonly legacyClaims: readonly OwnerLegacyClaim[];
+      readonly reviews: readonly OwnerBusinessReviewItem[];
+      readonly reviewsDegraded: boolean;
+      readonly loadErrorMessage: null;
+      readonly notice: null;
+      readonly clearErrorNotice: true;
+    }
+  | {
+      readonly nextAuthState: 'authenticated';
+      readonly preserveWorkspaceData: true;
+      readonly loadErrorMessage: null;
+      readonly notice: BusinessDashboardNotice;
+      readonly clearErrorNotice: false;
+    }
+  | {
+      readonly nextAuthState: 'load_error';
+      readonly preserveWorkspaceData: false;
+      readonly reviewsDegraded: false;
+      readonly loadErrorMessage: string;
+      readonly notice: null;
+      readonly clearErrorNotice: true;
+    }
+  | {
+      readonly nextAuthState:
+        | 'unauthenticated'
+        | 'schema_unavailable'
+        | 'listings_truncated'
+        | 'memberships_truncated';
+      readonly preserveWorkspaceData: false;
+      readonly reviewsDegraded: false;
+      readonly loadErrorMessage: null;
+      readonly notice: null;
+      readonly clearErrorNotice: true;
+    };
+
+export function resolveBusinessWorkspaceStateTransition(
+  currentAuthState: BusinessDashboardAuthState,
+  event: BusinessWorkspaceFetchEvent
+): BusinessWorkspaceTransitionResult {
+  if (event.kind === 'network_error') {
+    if (currentAuthState === 'authenticated') {
+      return {
+        nextAuthState: 'authenticated',
+        preserveWorkspaceData: true,
+        loadErrorMessage: null,
+        notice: {
+          kind: 'error',
+          message: event.errorMessage,
+          retryAction: 'workspace',
+        },
+        clearErrorNotice: false,
+      };
+    }
+    return {
+      nextAuthState: 'load_error',
+      preserveWorkspaceData: false,
+      reviewsDegraded: false,
+      loadErrorMessage: event.errorMessage,
+      notice: null,
+      clearErrorNotice: true,
+    };
+  }
+
+  const { outcome } = event;
+
+  if (outcome.kind === 'unauthenticated') {
+    return {
+      nextAuthState: 'unauthenticated',
+      preserveWorkspaceData: false,
+      reviewsDegraded: false,
+      loadErrorMessage: null,
+      notice: null,
+      clearErrorNotice: true,
+    };
+  }
+  if (outcome.kind === 'listings_truncated') {
+    return {
+      nextAuthState: 'listings_truncated',
+      preserveWorkspaceData: false,
+      reviewsDegraded: false,
+      loadErrorMessage: null,
+      notice: null,
+      clearErrorNotice: true,
+    };
+  }
+  if (outcome.kind === 'memberships_truncated') {
+    return {
+      nextAuthState: 'memberships_truncated',
+      preserveWorkspaceData: false,
+      reviewsDegraded: false,
+      loadErrorMessage: null,
+      notice: null,
+      clearErrorNotice: true,
+    };
+  }
+  if (outcome.kind === 'schema_unavailable') {
+    if (currentAuthState === 'authenticated') {
+      return {
+        nextAuthState: 'authenticated',
+        preserveWorkspaceData: true,
+        loadErrorMessage: null,
+        notice: {
+          kind: 'error',
+          message: event.errorMessage,
+          retryAction: 'workspace',
+        },
+        clearErrorNotice: false,
+      };
+    }
+    return {
+      nextAuthState: 'schema_unavailable',
+      preserveWorkspaceData: false,
+      reviewsDegraded: false,
+      loadErrorMessage: null,
+      notice: null,
+      clearErrorNotice: true,
+    };
+  }
+  if (outcome.kind === 'error') {
+    if (currentAuthState === 'authenticated') {
+      return {
+        nextAuthState: 'authenticated',
+        preserveWorkspaceData: true,
+        loadErrorMessage: null,
+        notice: {
+          kind: 'error',
+          message: event.errorMessage,
+          retryAction: 'workspace',
+        },
+        clearErrorNotice: false,
+      };
+    }
+    return {
+      nextAuthState: 'load_error',
+      preserveWorkspaceData: false,
+      reviewsDegraded: false,
+      loadErrorMessage: event.errorMessage,
+      notice: null,
+      clearErrorNotice: true,
+    };
+  }
+
+  return {
+    nextAuthState: 'authenticated',
+    preserveWorkspaceData: false,
+    businesses: outcome.businesses,
+    legacyClaims: outcome.legacyClaims,
+    reviews: outcome.reviews,
+    reviewsDegraded: outcome.reviewsDegraded,
+    loadErrorMessage: null,
+    notice: null,
+    clearErrorNotice: true,
+  };
+}
+
+type ReadableFetchResponse = Pick<Response, 'json'> & {
+  readonly headers?: Pick<Headers, 'get'> | null;
+  readonly body?: { cancel?: () => unknown } | null;
+};
+
+function hasNonJsonContentType(res: ReadableFetchResponse): boolean {
+  const contentType = res.headers?.get?.('content-type');
+  if (typeof contentType !== 'string' || contentType.trim() === '') {
+    return false;
+  }
+  return !/(?:application|text)\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType);
+}
+
+export async function readJsonPayloadSafely<T>(
+  res: ReadableFetchResponse
+): Promise<T | null> {
+  if (hasNonJsonContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  try {
+    const parsed: unknown = await res.json();
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return null;
+    }
+    return parsed as T;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+}
+
+export type BusinessListingsFetchOutcome =
+  | { readonly kind: 'ok'; readonly listings: readonly OwnerBusinessListing[] }
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'stale' }
+  | {
+      readonly kind: 'error';
+      readonly status: number;
+      readonly payload: ApiErrorPayload | null;
+      readonly preserveListings: true;
+    };
+
+export async function executeBusinessListingsFetch(params: {
+  readonly businessId: string;
+  readonly statusFilter: ListingStatusFilter;
+  readonly controller: AbortController;
+  readonly isStale: () => boolean;
+  readonly fetchFn?: typeof fetch;
+}): Promise<BusinessListingsFetchOutcome> {
+  const searchParams = new URLSearchParams();
+  searchParams.set('business_id', params.businessId);
+  if (params.statusFilter !== 'all') {
+    searchParams.set('status', params.statusFilter);
+  }
+  const url = `/api/v1/rate/business/listings?${searchParams.toString()}`;
+
+  try {
+    const res = params.fetchFn
+      ? await params.fetchFn(url, {
+          method: 'GET',
+          cache: 'no-store',
+          redirect: 'error',
+          signal: params.controller.signal,
+        })
+      : await fetch(url, {
+          method: 'GET',
+          cache: 'no-store',
+          redirect: 'error',
+          signal: params.controller.signal,
+        });
+
+    if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'stale' };
+    }
+
+    if (res.status === 401) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'unauthenticated' };
+    }
+
+    const json = await readJsonPayloadSafely<BusinessListingsApiPayload>(res);
+
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+
+    if (!res.ok || !json?.ok || !Array.isArray(json.data?.listings)) {
+      cancelUnreadResponseBody(res);
+      return {
+        kind: 'error',
+        status: res.status,
+        payload: json,
+        preserveListings: true,
+      };
+    }
+
+    return {
+      kind: 'ok',
+      listings: json.data.listings,
+    };
+  } catch {
+    if (params.isStale() || params.controller.signal.aborted) {
+      return { kind: 'stale' };
+    }
+    return {
+      kind: 'error',
+      status: 0,
+      payload: null,
+      preserveListings: true,
+    };
+  }
+}
+
+export type BusinessMutationResponseOutcome<T extends ApiErrorPayload> =
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'ok'; readonly payload: T }
+  | {
+      readonly kind: 'error';
+      readonly status: number;
+      readonly payload: T | null;
+    };
+
+export async function parseBusinessMutationResponse<
+  T extends ApiErrorPayload = ApiErrorPayload,
+>(
+  res: Pick<Response, 'ok' | 'status' | 'json'> & {
+    readonly headers?: Pick<Headers, 'get'> | null;
+    readonly body?: { cancel?: () => unknown } | null;
+  }
+): Promise<BusinessMutationResponseOutcome<T>> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'unauthenticated' };
+  }
+  const json = await readJsonPayloadSafely<T>(res);
+  if (!res.ok || !json?.ok) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', status: res.status, payload: json };
+  }
+  return { kind: 'ok', payload: json };
+}
+
 interface DashboardCopy {
   readonly eyebrow: string;
   readonly pageTitle: string;
   readonly pageSubtitle: string;
   readonly refreshButton: string;
+  readonly retryButton: string;
   readonly loadingWorkspace: string;
   readonly unauthTitle: string;
   readonly unauthSubtitle: string;
@@ -159,6 +500,8 @@ interface DashboardCopy {
   readonly directoryCta: string;
   readonly schemaUnavailableTitle: string;
   readonly schemaUnavailableDescription: string;
+  readonly loadErrorTitle: string;
+  readonly loadErrorDescription: string;
   readonly listingsTruncatedTitle: string;
   readonly listingsTruncatedDescription: string;
   readonly membershipsTruncatedTitle: string;
@@ -272,6 +615,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     pageSubtitle:
       'Một doanh nghiệp có thể sở hữu và liên kết nhiều sản phẩm, dịch vụ, địa điểm với nhiều vai trò linh hoạt (hãng sản xuất, đại lý, nhà phân phối, đơn vị vận hành).',
     refreshButton: 'Làm mới',
+    retryButton: 'Thử lại',
     loadingWorkspace: 'Đang tải không gian làm việc doanh nghiệp...',
     unauthTitle: 'Đăng nhập để quản trị hồ sơ doanh nghiệp trên Rate',
     unauthSubtitle:
@@ -299,6 +643,9 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     schemaUnavailableTitle: 'Dịch vụ Cổng Doanh nghiệp đang được đồng bộ',
     schemaUnavailableDescription:
       'Cơ sở dữ liệu doanh nghiệp đang hoàn tất triển khai. Vui lòng thử lại sau ít phút.',
+    loadErrorTitle: 'Không thể tải không gian làm việc doanh nghiệp',
+    loadErrorDescription:
+      'Đã xảy ra lỗi tạm thời khi kết nối tới máy chủ Rate. Hồ sơ doanh nghiệp của bạn không bị ảnh hưởng. Vui lòng thử lại.',
     listingsTruncatedTitle:
       'Số lượng mục vượt quá giới hạn tải của bảng điều khiển',
     listingsTruncatedDescription:
@@ -431,6 +778,7 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     pageSubtitle:
       'One business workspace can own and link multiple products, services, and places across hybrid roles (manufacturer, brand, authorized seller, distributor, operator).',
     refreshButton: 'Refresh',
+    retryButton: 'Try again',
     loadingWorkspace: 'Loading your business workspace...',
     unauthTitle: 'Sign in to manage your business profile on Rate',
     unauthSubtitle:
@@ -458,6 +806,9 @@ const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
     schemaUnavailableTitle: 'Business Portal is being synced',
     schemaUnavailableDescription:
       'The business directory database schema is still rolling out. Please try again in a few minutes.',
+    loadErrorTitle: 'Could not load your business workspace',
+    loadErrorDescription:
+      'A temporary error occurred while connecting to Rate. Your business profile is unaffected. Please try again.',
     listingsTruncatedTitle: 'Workspace listing limit reached',
     listingsTruncatedDescription:
       'This business workspace exceeds the current dashboard pagination cap, so partial listing counts were withheld. Try refreshing or contact Rate support for high-volume workspace assistance.',
@@ -618,6 +969,77 @@ function isSafeExternalHttpUrl(url: string | null): url is string {
   return trimmed.startsWith('https://') || trimmed.startsWith('http://');
 }
 
+export interface BusinessWorkspaceRecoveryCardProps {
+  readonly locale: string;
+  readonly kind: 'schema_unavailable' | 'load_error';
+  readonly detailMessage?: string | null;
+  readonly onRetry: () => void;
+}
+
+export function BusinessWorkspaceRecoveryCard({
+  locale,
+  kind,
+  detailMessage,
+  onRetry,
+}: BusinessWorkspaceRecoveryCardProps) {
+  const uiLocale = normalizeBusinessUiLocale(locale);
+  const copy = COPY_BY_LOCALE[uiLocale];
+  const isSchemaUnavailable = kind === 'schema_unavailable';
+  const title = isSchemaUnavailable
+    ? copy.schemaUnavailableTitle
+    : copy.loadErrorTitle;
+  const description = isSchemaUnavailable
+    ? copy.schemaUnavailableDescription
+    : detailMessage && detailMessage !== copy.genericError
+      ? detailMessage
+      : copy.loadErrorDescription;
+  const buttonLabel = isSchemaUnavailable
+    ? copy.refreshButton
+    : copy.retryButton;
+
+  return (
+    <Card
+      role="alert"
+      data-testid={
+        isSchemaUnavailable
+          ? 'business-schema-unavailable-card'
+          : 'business-load-error-card'
+      }
+    >
+      <CardContent className="flex flex-col items-center gap-[12px] py-[40px] text-center">
+        <BusinessIcon
+          name="exclamationTriangle"
+          aria-hidden="true"
+          size={28}
+          className={
+            isSchemaUnavailable ? 'text-status-warn-fg' : 'text-status-bad-fg'
+          }
+        />
+        <h2 className="m-[0px]! text-[18px]! font-bold! text-fg-primary!">
+          {title}
+        </h2>
+        <p className="m-[0px]! max-w-[540px] text-[14px]! leading-[1.55]! text-fg-secondary!">
+          {description}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onRetry}
+          data-testid={
+            isSchemaUnavailable
+              ? 'business-schema-unavailable-retry-btn'
+              : 'business-load-error-retry-btn'
+          }
+        >
+          <BusinessIcon name="arrowClockwise" aria-hidden="true" />
+          <span>{buttonLabel}</span>
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function BusinessOwnerDashboard({
   locale,
 }: BusinessOwnerDashboardProps) {
@@ -629,15 +1051,15 @@ export default function BusinessOwnerDashboard({
   const listingsTabRef = useRef<HTMLButtonElement | null>(null);
   const claimsTabRef = useRef<HTMLButtonElement | null>(null);
   const reviewsTabRef = useRef<HTMLButtonElement | null>(null);
+  const authStateRef = useRef<BusinessDashboardAuthState>('loading');
+  const workspaceReqSeqRef = useRef(0);
+  const workspaceAbortRef = useRef<AbortController | null>(null);
+  const listingsReqSeqRef = useRef(0);
+  const listingsAbortRef = useRef<AbortController | null>(null);
 
-  const [authState, setAuthState] = useState<
-    | 'loading'
-    | 'unauthenticated'
-    | 'schema_unavailable'
-    | 'listings_truncated'
-    | 'memberships_truncated'
-    | 'authenticated'
-  >('loading');
+  const [authState, setAuthState] =
+    useState<BusinessDashboardAuthState>('loading');
+  const [loadErrorMessage, setLoadErrorMessage] = useState<string | null>(null);
   const [businesses, setBusinesses] = useState<readonly OwnerBusinessSummary[]>(
     []
   );
@@ -662,10 +1084,7 @@ export default function BusinessOwnerDashboard({
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [replyBusyId, setReplyBusyId] = useState<string | null>(null);
 
-  const [notice, setNotice] = useState<{
-    readonly kind: 'success' | 'error' | 'info';
-    readonly message: string;
-  } | null>(null);
+  const [notice, setNotice] = useState<BusinessDashboardNotice | null>(null);
 
   // Business Create/Edit Dialog state
   const [businessDialogMode, setBusinessDialogMode] = useState<
@@ -724,6 +1143,44 @@ export default function BusinessOwnerDashboard({
     return reviews.filter((rev) => rev.business_id === selectedBusiness.id);
   }, [reviews, selectedBusiness]);
 
+  const selectedBusinessListings = useMemo(() => {
+    if (!selectedBusiness) return [];
+    return listings.filter(
+      (listing) => listing.business_id === selectedBusiness.id
+    );
+  }, [listings, selectedBusiness]);
+
+  const updateAuthState = useCallback((next: BusinessDashboardAuthState) => {
+    authStateRef.current = next;
+    setAuthState(next);
+  }, []);
+
+  const handleSessionExpired = useCallback(() => {
+    workspaceAbortRef.current?.abort();
+    workspaceAbortRef.current = null;
+    workspaceReqSeqRef.current += 1;
+    listingsAbortRef.current?.abort();
+    listingsAbortRef.current = null;
+    listingsReqSeqRef.current += 1;
+    setBusinesses([]);
+    setLegacyClaims([]);
+    setReviews([]);
+    setListings([]);
+    setSelectedBusinessId(null);
+    setReplyDrafts({});
+    setLoadingListings(false);
+    setBusinessDialogMode(null);
+    setListingDialogMode(null);
+    setLinkDialogOpen(false);
+    setBizDialogError(null);
+    setListingDialogError(null);
+    setLinkDialogError(null);
+    setReviewsDegraded(false);
+    setLoadErrorMessage(null);
+    setNotice(null);
+    updateAuthState('unauthenticated');
+  }, [updateAuthState]);
+
   const canManageBusiness =
     selectedBusiness !== null &&
     (selectedBusiness.member_role === 'owner' ||
@@ -778,22 +1235,36 @@ export default function BusinessOwnerDashboard({
 
   const fetchWorkspace = useCallback(
     async (preferBusinessId?: string | null) => {
+      workspaceAbortRef.current?.abort();
+      const controller = new AbortController();
+      workspaceAbortRef.current = controller;
+      const seq = (workspaceReqSeqRef.current += 1);
+
       try {
         const res = await fetch('/api/v1/rate/business', {
           method: 'GET',
           cache: 'no-store',
           redirect: 'error',
+          signal: controller.signal,
         });
 
-        if (res.status === 401) {
+        if (workspaceReqSeqRef.current !== seq || controller.signal.aborted) {
           cancelUnreadResponseBody(res);
-          setAuthState('unauthenticated');
           return;
         }
 
-        const json = (await res
-          .json()
-          .catch(() => null)) as BusinessWorkspaceApiPayload | null;
+        if (res.status === 401) {
+          cancelUnreadResponseBody(res);
+          handleSessionExpired();
+          return;
+        }
+
+        const json =
+          await readJsonPayloadSafely<BusinessWorkspaceApiPayload>(res);
+
+        if (workspaceReqSeqRef.current !== seq || controller.signal.aborted) {
+          return;
+        }
 
         const outcome = resolveBusinessWorkspaceResponse(
           res.status,
@@ -802,123 +1273,198 @@ export default function BusinessOwnerDashboard({
         );
 
         if (outcome.kind === 'unauthenticated') {
-          setAuthState('unauthenticated');
+          handleSessionExpired();
           return;
         }
-        if (outcome.kind === 'listings_truncated') {
-          setReviewsDegraded(false);
-          setAuthState('listings_truncated');
+
+        const errorMessage =
+          outcome.kind === 'schema_unavailable'
+            ? json?.error || copy.schemaUnavailableDescription
+            : outcome.kind === 'error'
+              ? mapApiError(outcome.status, outcome.payload)
+              : copy.genericError;
+
+        const transition = resolveBusinessWorkspaceStateTransition(
+          authStateRef.current,
+          {
+            kind: 'response',
+            outcome,
+            errorMessage,
+          }
+        );
+
+        if (transition.nextAuthState === 'unauthenticated') {
+          handleSessionExpired();
           return;
         }
-        if (outcome.kind === 'memberships_truncated') {
-          setReviewsDegraded(false);
-          setAuthState('memberships_truncated');
+
+        if (transition.nextAuthState === 'authenticated') {
+          if (transition.preserveWorkspaceData) {
+            setNotice(transition.notice);
+            return;
+          }
+
+          setBusinesses(transition.businesses);
+          setLegacyClaims(transition.legacyClaims);
+          setReviews(transition.reviews);
+          setReviewsDegraded(transition.reviewsDegraded);
+          setLoadErrorMessage(null);
+          setNotice((prev) =>
+            prev?.kind === 'error' && prev.retryAction !== 'listings'
+              ? null
+              : prev
+          );
+          updateAuthState('authenticated');
+
+          setSelectedBusinessId((current) => {
+            if (
+              preferBusinessId &&
+              transition.businesses.some((b) => b.id === preferBusinessId)
+            ) {
+              return preferBusinessId;
+            }
+            if (
+              current &&
+              transition.businesses.some((b) => b.id === current)
+            ) {
+              return current;
+            }
+            return transition.businesses[0]?.id ?? null;
+          });
           return;
         }
-        if (outcome.kind === 'schema_unavailable') {
+
+        if (transition.nextAuthState === 'load_error') {
           setReviewsDegraded(false);
-          setAuthState('schema_unavailable');
+          setLoadErrorMessage(transition.loadErrorMessage);
+          setNotice((prev) => (prev?.kind === 'error' ? null : prev));
+          updateAuthState('load_error');
+          return;
+        }
+
+        setReviewsDegraded(false);
+        setLoadErrorMessage(null);
+        setNotice((prev) => (prev?.kind === 'error' ? null : prev));
+        updateAuthState(transition.nextAuthState);
+      } catch {
+        if (workspaceReqSeqRef.current !== seq || controller.signal.aborted) {
+          return;
+        }
+        const transition = resolveBusinessWorkspaceStateTransition(
+          authStateRef.current,
+          {
+            kind: 'network_error',
+            errorMessage: copy.genericError,
+          }
+        );
+        if (
+          transition.nextAuthState === 'authenticated' &&
+          transition.preserveWorkspaceData
+        ) {
+          setNotice(transition.notice);
+          return;
+        }
+        if (transition.nextAuthState === 'load_error') {
+          setReviewsDegraded(false);
+          setLoadErrorMessage(transition.loadErrorMessage);
+          setNotice((prev) => (prev?.kind === 'error' ? null : prev));
+          updateAuthState('load_error');
+        }
+      } finally {
+        if (workspaceAbortRef.current === controller) {
+          workspaceAbortRef.current = null;
+        }
+      }
+    },
+    [
+      copy.genericError,
+      copy.schemaUnavailableDescription,
+      handleSessionExpired,
+      mapApiError,
+      updateAuthState,
+    ]
+  );
+
+  const fetchListingsForBusiness = useCallback(
+    async (businessId: string, statusFilter: ListingStatusFilter) => {
+      listingsAbortRef.current?.abort();
+      const controller = new AbortController();
+      listingsAbortRef.current = controller;
+      const seq = (listingsReqSeqRef.current += 1);
+      setLoadingListings(true);
+
+      try {
+        const outcome = await executeBusinessListingsFetch({
+          businessId,
+          statusFilter,
+          controller,
+          isStale: () => listingsReqSeqRef.current !== seq,
+        });
+
+        if (outcome.kind === 'stale') {
+          return;
+        }
+        if (outcome.kind === 'unauthenticated') {
+          handleSessionExpired();
           return;
         }
         if (outcome.kind === 'error') {
           setNotice({
             kind: 'error',
-            message: mapApiError(outcome.status, outcome.payload),
+            message:
+              outcome.status === 0
+                ? copy.genericError
+                : mapApiError(outcome.status, outcome.payload),
+            retryAction: 'listings',
           });
-          setAuthState('authenticated');
           return;
         }
 
-        setBusinesses(outcome.businesses);
-        setLegacyClaims(outcome.legacyClaims);
-        setReviews(outcome.reviews);
-        setReviewsDegraded(outcome.reviewsDegraded);
-        setAuthState('authenticated');
-
-        setSelectedBusinessId((current) => {
-          if (
-            preferBusinessId &&
-            outcome.businesses.some((b) => b.id === preferBusinessId)
-          ) {
-            return preferBusinessId;
-          }
-          if (current && outcome.businesses.some((b) => b.id === current)) {
-            return current;
-          }
-          return outcome.businesses[0]?.id ?? null;
-        });
-      } catch {
-        setNotice({ kind: 'error', message: copy.genericError });
-        setAuthState('authenticated');
-      }
-    },
-    [copy.genericError, mapApiError]
-  );
-
-  const fetchListingsForBusiness = useCallback(
-    async (businessId: string, statusFilter: ListingStatusFilter) => {
-      setLoadingListings(true);
-      try {
-        const params = new URLSearchParams();
-        params.set('business_id', businessId);
-        if (statusFilter !== 'all') {
-          params.set('status', statusFilter);
-        }
-
-        const res = await fetch(
-          `/api/v1/rate/business/listings?${params.toString()}`,
-          {
-            method: 'GET',
-            cache: 'no-store',
-            redirect: 'error',
-          }
+        setListings(outcome.listings);
+        setNotice((prev) =>
+          prev?.kind === 'error' && prev.retryAction === 'listings'
+            ? null
+            : prev
         );
-
-        if (res.status === 401) {
-          cancelUnreadResponseBody(res);
-          setAuthState('unauthenticated');
-          return;
-        }
-
-        const json = (await res.json().catch(() => null)) as
-          | ({
-              readonly ok?: boolean;
-              readonly data?: { readonly listings?: OwnerBusinessListing[] };
-            } & ApiErrorPayload)
-          | null;
-
-        if (!res.ok || !json?.ok) {
-          setNotice({
-            kind: 'error',
-            message: mapApiError(res.status, json),
-          });
-          setListings([]);
-          return;
-        }
-
-        setListings(
-          Array.isArray(json.data?.listings) ? json.data.listings : []
-        );
-      } catch {
-        setNotice({ kind: 'error', message: copy.genericError });
       } finally {
-        setLoadingListings(false);
+        if (listingsAbortRef.current === controller) {
+          listingsAbortRef.current = null;
+        }
+        if (listingsReqSeqRef.current === seq) {
+          setLoadingListings(false);
+        }
       }
     },
-    [copy.genericError, mapApiError]
+    [copy.genericError, handleSessionExpired, mapApiError]
   );
 
   useEffect(() => {
     void fetchWorkspace();
+    return () => {
+      workspaceAbortRef.current?.abort();
+    };
   }, [fetchWorkspace]);
 
   useEffect(() => {
-    if (authState !== 'authenticated') return;
+    if (authState !== 'authenticated') {
+      listingsAbortRef.current?.abort();
+      listingsAbortRef.current = null;
+      listingsReqSeqRef.current += 1;
+      setLoadingListings(false);
+      return;
+    }
     if (!selectedBusiness) {
+      listingsAbortRef.current?.abort();
+      listingsAbortRef.current = null;
+      listingsReqSeqRef.current += 1;
       setListings([]);
+      setLoadingListings(false);
       return;
     }
     void fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter);
+    return () => {
+      listingsAbortRef.current?.abort();
+    };
   }, [
     authState,
     fetchListingsForBusiness,
@@ -1020,19 +1566,24 @@ export default function BusinessOwnerDashboard({
         body: JSON.stringify(payload),
       });
 
-      const json = (await res.json().catch(() => null)) as
-        | ({
-            readonly ok?: boolean;
-            readonly data?: { readonly business?: { readonly id?: string } };
-          } & ApiErrorPayload)
-        | null;
+      const outcome = await parseBusinessMutationResponse<
+        {
+          readonly ok?: boolean;
+          readonly data?: { readonly business?: { readonly id?: string } };
+        } & ApiErrorPayload
+      >(res);
 
-      if (!res.ok || !json?.ok) {
-        setBizDialogError(mapApiError(res.status, json));
+      if (outcome.kind === 'unauthenticated') {
+        handleSessionExpired();
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setBizDialogError(mapApiError(outcome.status, outcome.payload));
         return;
       }
 
-      const nextId = json.data?.business?.id ?? selectedBusiness?.id ?? null;
+      const nextId =
+        outcome.payload.data?.business?.id ?? selectedBusiness?.id ?? null;
       setBusinessDialogMode(null);
       setNotice({
         kind: 'success',
@@ -1126,11 +1677,13 @@ export default function BusinessOwnerDashboard({
           }),
         });
 
-        const json = (await res
-          .json()
-          .catch(() => null)) as ApiErrorPayload | null;
-        if (!res.ok || !json?.ok) {
-          setListingDialogError(mapApiError(res.status, json));
+        const outcome = await parseBusinessMutationResponse(res);
+        if (outcome.kind === 'unauthenticated') {
+          handleSessionExpired();
+          return;
+        }
+        if (outcome.kind === 'error') {
+          setListingDialogError(mapApiError(outcome.status, outcome.payload));
           return;
         }
 
@@ -1169,11 +1722,13 @@ export default function BusinessOwnerDashboard({
         }),
       });
 
-      const json = (await res
-        .json()
-        .catch(() => null)) as ApiErrorPayload | null;
-      if (!res.ok || !json?.ok) {
-        setListingDialogError(mapApiError(res.status, json));
+      const outcome = await parseBusinessMutationResponse(res);
+      if (outcome.kind === 'unauthenticated') {
+        handleSessionExpired();
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setListingDialogError(mapApiError(outcome.status, outcome.payload));
         return;
       }
 
@@ -1232,11 +1787,13 @@ export default function BusinessOwnerDashboard({
         body: JSON.stringify(body),
       });
 
-      const json = (await res
-        .json()
-        .catch(() => null)) as ApiErrorPayload | null;
-      if (!res.ok || !json?.ok) {
-        setLinkDialogError(mapApiError(res.status, json));
+      const outcome = await parseBusinessMutationResponse(res);
+      if (outcome.kind === 'unauthenticated') {
+        handleSessionExpired();
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setLinkDialogError(mapApiError(outcome.status, outcome.payload));
         return;
       }
 
@@ -1275,11 +1832,16 @@ export default function BusinessOwnerDashboard({
         }),
       });
 
-      const json = (await res
-        .json()
-        .catch(() => null)) as ApiErrorPayload | null;
-      if (!res.ok || !json?.ok) {
-        setNotice({ kind: 'error', message: mapApiError(res.status, json) });
+      const outcome = await parseBusinessMutationResponse(res);
+      if (outcome.kind === 'unauthenticated') {
+        handleSessionExpired();
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setNotice({
+          kind: 'error',
+          message: mapApiError(outcome.status, outcome.payload),
+        });
         return;
       }
 
@@ -1329,11 +1891,16 @@ export default function BusinessOwnerDashboard({
         }
       );
 
-      const json = (await res
-        .json()
-        .catch(() => null)) as ApiErrorPayload | null;
-      if (!res.ok || !json?.ok) {
-        setNotice({ kind: 'error', message: mapApiError(res.status, json) });
+      const outcome = await parseBusinessMutationResponse(res);
+      if (outcome.kind === 'unauthenticated') {
+        handleSessionExpired();
+        return;
+      }
+      if (outcome.kind === 'error') {
+        setNotice({
+          kind: 'error',
+          message: mapApiError(outcome.status, outcome.payload),
+        });
         return;
       }
 
@@ -1427,13 +1994,34 @@ export default function BusinessOwnerDashboard({
           data-testid="business-status-notice"
           className={
             notice.kind === 'error'
-              ? 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[14px] py-[10px] text-[13px] font-medium text-status-bad-fg'
+              ? 'mb-[16px] flex flex-wrap items-center justify-between gap-[10px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[14px] py-[10px] text-[13px] font-medium text-status-bad-fg'
               : notice.kind === 'success'
                 ? 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[14px] py-[10px] text-[13px] font-medium text-status-good-fg'
                 : 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-info-fg/35 bg-status-info-bg px-[14px] py-[10px] text-[13px] font-medium text-status-info-fg'
           }
         >
-          {notice.message}
+          <span>{notice.message}</span>
+          {notice.kind === 'error' && notice.retryAction && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (notice.retryAction === 'listings' && selectedBusiness) {
+                  void fetchListingsForBusiness(
+                    selectedBusiness.id,
+                    listingStatusFilter
+                  );
+                } else {
+                  void fetchWorkspace(selectedBusiness?.id ?? null);
+                }
+              }}
+              data-testid="business-notice-retry-btn"
+            >
+              <BusinessIcon name="arrowClockwise" aria-hidden="true" />
+              <span>{copy.retryButton}</span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -1446,22 +2034,20 @@ export default function BusinessOwnerDashboard({
       )}
 
       {authState === 'schema_unavailable' && (
-        <Card data-testid="business-schema-unavailable-card">
-          <CardContent className="flex flex-col items-center gap-[10px] py-[40px] text-center">
-            <BusinessIcon
-              name="exclamationTriangle"
-              aria-hidden="true"
-              size={28}
-              className="text-status-warn-fg"
-            />
-            <h2 className="m-[0px]! text-[18px]! font-bold! text-fg-primary!">
-              {copy.schemaUnavailableTitle}
-            </h2>
-            <p className="m-[0px]! max-w-[520px] text-[14px]! text-fg-secondary!">
-              {copy.schemaUnavailableDescription}
-            </p>
-          </CardContent>
-        </Card>
+        <BusinessWorkspaceRecoveryCard
+          locale={uiLocale}
+          kind="schema_unavailable"
+          onRetry={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+        />
+      )}
+
+      {authState === 'load_error' && (
+        <BusinessWorkspaceRecoveryCard
+          locale={uiLocale}
+          kind="load_error"
+          detailMessage={loadErrorMessage}
+          onRetry={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+        />
       )}
 
       {authState === 'listings_truncated' && (
@@ -1777,7 +2363,9 @@ export default function BusinessOwnerDashboard({
             >
               <BusinessIcon name="layers" aria-hidden="true" />
               <span>{copy.tabListings}</span>
-              <Badge variant="secondary">{listings.length}</Badge>
+              <Badge variant="secondary">
+                {selectedBusinessListings.length}
+              </Badge>
             </TabsTrigger>
             <TabsTrigger
               ref={claimsTabRef}
@@ -1872,7 +2460,7 @@ export default function BusinessOwnerDashboard({
                   {copy.loadingListings}
                 </CardContent>
               </Card>
-            ) : listings.length === 0 ? (
+            ) : selectedBusinessListings.length === 0 ? (
               <Card>
                 <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
                   {copy.emptyListings}
@@ -1880,7 +2468,7 @@ export default function BusinessOwnerDashboard({
               </Card>
             ) : (
               <div className="flex flex-col gap-[12px]">
-                {listings.map((listing) => {
+                {selectedBusinessListings.map((listing) => {
                   const isBusy = listingBusyId === listing.id;
                   const canEdit =
                     canManageListings &&

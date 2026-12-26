@@ -54,6 +54,7 @@ import { runServiceWorkerAbortWave121Tests } from './background/service-worker-a
 import { runContentScriptRecoveryWave126Tests } from './content/content-script-recovery-wave126.test.js';
 import { runExtensionBoundedTimeoutWave124Tests } from './extension-bounded-timeout-wave124.test.js';
 import { runExtensionSubmitTimeoutWave125Tests } from './extension-submit-timeout-wave125.test.js';
+import { runExtensionSubmitEnvelopeWave127Tests } from './extension-submit-envelope-wave127.test.js';
 import {
   buildPillAriaLabel,
   resolveActionBadge,
@@ -3688,9 +3689,11 @@ async function testIssue4926HostAndFetchResilienceGuards(): Promise<void> {
       },
       privilegedSender
     );
-    assert.equal(oversizedClBaitRes.ok, true);
+    assert.equal(oversizedClBaitRes.ok, false);
     assert.equal(oversizedClBaitRes.status, 200);
-    assert.equal(oversizedClBaitRes.code, '');
+    assert.equal(oversizedClBaitRes.code, 'INVALID_RESPONSE');
+    assert.equal(typeof oversizedClBaitRes.error, 'string');
+    assert.ok(String(oversizedClBaitRes.error).length > 0);
     assert.equal(oversizedClBaitRes.data, null);
     assert.equal(clGetReaderCalls, 0);
     assert.equal(clCancelCalls, 1);
@@ -3724,9 +3727,11 @@ async function testIssue4926HostAndFetchResilienceGuards(): Promise<void> {
       },
       privilegedSender
     );
-    assert.equal(oversizedStreamSocialRes.ok, true);
+    assert.equal(oversizedStreamSocialRes.ok, false);
     assert.equal(oversizedStreamSocialRes.status, 200);
-    assert.equal(oversizedStreamSocialRes.code, '');
+    assert.equal(oversizedStreamSocialRes.code, 'INVALID_RESPONSE');
+    assert.equal(typeof oversizedStreamSocialRes.error, 'string');
+    assert.ok(String(oversizedStreamSocialRes.error).length > 0);
     assert.equal(oversizedStreamSocialRes.data, null);
     assert.equal(streamCancelled, true);
     assert.ok(
@@ -3756,8 +3761,11 @@ async function testIssue4926HostAndFetchResilienceGuards(): Promise<void> {
       },
       privilegedSender
     );
-    assert.equal(malformedBaitRes.ok, true);
-    assert.equal(malformedBaitRes.code, '');
+    assert.equal(malformedBaitRes.ok, false);
+    assert.equal(malformedBaitRes.status, 200);
+    assert.equal(malformedBaitRes.code, 'INVALID_RESPONSE');
+    assert.equal(typeof malformedBaitRes.error, 'string');
+    assert.ok(String(malformedBaitRes.error).length > 0);
     assert.equal(malformedBaitRes.data, null);
     assert.equal(malformedCancelCalls, 1);
   } finally {
@@ -5165,8 +5173,9 @@ async function main(): Promise<void> {
   await runExtensionBoundedTimeoutWave124Tests();
   await runExtensionSubmitTimeoutWave125Tests();
   await runContentScriptRecoveryWave126Tests();
+  await runExtensionSubmitEnvelopeWave127Tests();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (18 modules).\n'
+    'All extension-runtime-guards tests passed (19 modules).\n'
   );
 }
 

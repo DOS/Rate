@@ -80,6 +80,16 @@ const MAX_JSON_RESPONSE_BYTES = 512 * 1024;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SOCIAL_ELIGIBILITY_ERROR_CODES = new Set([
+  'ACCOUNT_ANONYMOUS',
+  'ACCOUNT_UNCONFIRMED',
+  'ACCOUNT_TOO_NEW',
+  'ACCOUNT_INELIGIBLE',
+]);
+const BAIT_REPORT_ELIGIBILITY_ERROR_CODES = new Set([
+  'REPORTER_NOT_ELIGIBLE',
+  ...SOCIAL_ELIGIBILITY_ERROR_CODES,
+]);
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -1985,10 +1995,14 @@ function renderPanelContent(
               return;
             }
             feedbackEl.style.color = '#f87171';
-            const errCode = rec ? String(safeGetOwn(rec, 'code') ?? '') : '';
+            const rawCode = rec ? safeGetOwn(rec, 'code') : '';
+            const errCode = typeof rawCode === 'string' ? rawCode.trim() : '';
             if (status === 403 && errCode === 'REPORT_DISMISSED') {
               feedbackEl.textContent = t('baitReportDismissedErr');
-            } else if (status === 403) {
+            } else if (
+              status === 403 &&
+              BAIT_REPORT_ELIGIBILITY_ERROR_CODES.has(errCode)
+            ) {
               feedbackEl.textContent = t('baitReportEligibilityErr');
             } else if (status === 429) {
               feedbackEl.textContent = t('baitReportRateLimitErr');
@@ -2071,8 +2085,13 @@ function renderPanelContent(
             });
             const rec = isPlainRecord(resp) ? resp : null;
             const ok = rec ? safeGetOwn(rec, 'ok') === true : false;
-            const status = rec ? Number(safeGetOwn(rec, 'status') ?? 0) : 0;
-            const errCode = rec ? String(safeGetOwn(rec, 'code') ?? '') : '';
+            const rawStatus = rec ? safeGetOwn(rec, 'status') : 0;
+            const status =
+              typeof rawStatus === 'number' && Number.isSafeInteger(rawStatus)
+                ? rawStatus
+                : 0;
+            const rawCode = rec ? safeGetOwn(rec, 'code') : '';
+            const errCode = typeof rawCode === 'string' ? rawCode.trim() : '';
 
             if (ok) {
               socialInput.value = '';
@@ -2107,10 +2126,15 @@ function renderPanelContent(
               socialFeedbackEl.textContent = t('socialLinkDuplicate');
             } else if (status === 429) {
               socialFeedbackEl.textContent = t('socialLinkRateLimited');
-            } else if (status === 0) {
-              socialFeedbackEl.textContent = t('socialLinkNetworkError');
-            } else {
+            } else if (
+              status === 403 &&
+              SOCIAL_ELIGIBILITY_ERROR_CODES.has(errCode)
+            ) {
+              socialFeedbackEl.textContent = t('baitReportEligibilityErr');
+            } else if (status === 400) {
               socialFeedbackEl.textContent = t('socialLinkInvalidUrl');
+            } else {
+              socialFeedbackEl.textContent = t('socialLinkNetworkError');
             }
           } catch {
             socialFeedbackEl.style.color = '#f87171';
