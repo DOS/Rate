@@ -112,6 +112,7 @@ export default async function BusinessesDirectoryPage({
     typeof directory?.total === 'number' && Number.isFinite(directory.total)
       ? directory.total
       : businesses.length;
+  const initialDegraded = directory?.degraded === true;
 
   let businessesStructuredData: Record<string, unknown> | null = null;
   if (!isNoIndexView) {
@@ -219,6 +220,7 @@ export default async function BusinessesDirectoryPage({
         initialTotal={initialTotal}
         initialQuery={initialUrlState.q}
         initialRoleGroup={initialUrlState.role}
+        initialDegraded={initialDegraded}
         ssrFallback={
           <BusinessDirectorySsrFacade
             locale={lang}
@@ -226,6 +228,7 @@ export default async function BusinessesDirectoryPage({
             initialTotal={initialTotal}
             initialQuery={initialUrlState.q}
             initialRoleGroup={initialUrlState.role}
+            initialDegraded={initialDegraded}
           />
         }
       />
