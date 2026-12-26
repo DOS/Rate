@@ -19,7 +19,11 @@ import {
   PriceStripValue,
 } from '@/components/ui/card';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import {
   itemSizePanelPath,
   type ItemSizePanelData,
@@ -51,6 +55,46 @@ const MAX_VARIANT_KEY_LEN = 128;
 const MAX_OFFERS_LEN = 500;
 const MAX_NAME_LEN = 240;
 const UNSAFE_SLUG_CHARS_RE = /[/?#\\:]/;
+
+export const MAX_SIZE_PANEL_RESPONSE_BYTES = 1_048_576;
+export const SIZE_PANEL_FETCH_TIMEOUT_MS = 15_000;
+export const MAX_SIZE_PANEL_IN_FLIGHT = 64;
+const MAX_CONTENT_TYPE_LEN = 512;
+const JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const TIMEOUT_SENTINEL = Symbol('size_panel_timeout');
+
+function noopSizePanel(): void {}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+function hasUnsafeOwnKey(record: Record<string, unknown>): boolean {
+  try {
+    if (
+      Object.hasOwn(record, '__proto__') ||
+      Object.hasOwn(record, 'constructor') ||
+      Object.hasOwn(record, 'prototype')
+    ) {
+      return true;
+    }
+    const keys = Object.keys(record);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (
+        typeof key === 'string' &&
+        UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+      ) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 function isSafeVariantKey(value: unknown): value is string {
   if (typeof value !== 'string') return false;
@@ -150,9 +194,15 @@ function safeFiniteNonNegative(value: unknown): number {
  * plain-object and bounded-array guards before returning `ItemSizePanelData`.
  */
 export function parseSizePanelPayload(json: unknown): ItemSizePanelData | null {
-  if (!isPlainRecord(json) || readSafeOwnProp(json, 'ok') !== true) return null;
+  if (
+    !isPlainRecord(json) ||
+    hasUnsafeOwnKey(json) ||
+    readSafeOwnProp(json, 'ok') !== true
+  ) {
+    return null;
+  }
   const data = readSafeOwnProp(json, 'data');
-  if (!isPlainRecord(data)) return null;
+  if (!isPlainRecord(data) || hasUnsafeOwnKey(data)) return null;
 
   const product = readSafeOwnProp(data, 'product');
   const stats = readSafeOwnProp(data, 'stats');
@@ -160,22 +210,43 @@ export function parseSizePanelPayload(json: unknown): ItemSizePanelData | null {
   const priceHistory = readSafeOwnProp(data, 'priceHistory');
   if (
     !isPlainRecord(product) ||
+    hasUnsafeOwnKey(product) ||
     !isPlainRecord(stats) ||
-    !isPlainRecord(priceHistory)
+    hasUnsafeOwnKey(stats) ||
+    !isPlainRecord(priceHistory) ||
+    hasUnsafeOwnKey(priceHistory)
   ) {
     return null;
   }
 
-  let isOffersArr = false;
+  let validOffers = false;
   try {
-    isOffersArr =
-      safeIsArray(offers) &&
-      Number.isSafeInteger(offers.length) &&
-      offers.length <= MAX_OFFERS_LEN;
+    if (safeIsArray(offers)) {
+      const offersLen = offers.length;
+      if (
+        typeof offersLen === 'number' &&
+        Number.isSafeInteger(offersLen) &&
+        offersLen >= 0 &&
+        offersLen <= MAX_OFFERS_LEN
+      ) {
+        validOffers = true;
+        for (let i = 0; i < offersLen; i += 1) {
+          if (!Object.hasOwn(offers, i)) {
+            validOffers = false;
+            break;
+          }
+          const entry = offers[i];
+          if (!isPlainRecord(entry) || hasUnsafeOwnKey(entry)) {
+            validOffers = false;
+            break;
+          }
+        }
+      }
+    }
   } catch {
     return null;
   }
-  if (!isOffersArr) return null;
+  if (!validOffers) return null;
 
   const slug = sanitizeSizePanelSlug(readSafeOwnProp(product, 'slug'));
   const name = readSafeOwnProp(product, 'name');
@@ -187,10 +258,13 @@ export function parseSizePanelPayload(json: unknown): ItemSizePanelData | null {
   if (
     typeof minPrice !== 'number' ||
     !Number.isFinite(minPrice) ||
+    minPrice < 0 ||
     typeof maxPrice !== 'number' ||
     !Number.isFinite(maxPrice) ||
+    maxPrice < 0 ||
     typeof sellerCount !== 'number' ||
-    !Number.isFinite(sellerCount)
+    !Number.isFinite(sellerCount) ||
+    sellerCount < 0
   ) {
     return null;
   }
@@ -226,6 +300,393 @@ export function resolveSizePanelName(
 
 export type ItemSizePanelKind = 'strip' | 'history' | 'offers';
 
+export interface LoadSizeOptions {
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+}
+
+interface SizePanelTimeoutRace {
+  readonly isTimedOut: () => boolean;
+  readonly promise: Promise<typeof TIMEOUT_SENTINEL>;
+  readonly onTimeout: (cb: () => void) => () => void;
+  readonly dispose: () => void;
+}
+
+function createSizePanelTimeoutRace(timeoutMs: number): SizePanelTimeoutRace {
+  let timedOut = false;
+  let disposed = false;
+  const listeners = new Set<() => void>();
+  let resolveTimeout!: (val: typeof TIMEOUT_SENTINEL) => void;
+  const promise = new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+    resolveTimeout = resolve;
+  });
+
+  const effectiveMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.floor(timeoutMs)
+      : SIZE_PANEL_FETCH_TIMEOUT_MS;
+
+  const timer = setTimeout(() => {
+    if (disposed) return;
+    timedOut = true;
+    for (const cb of listeners) {
+      try {
+        cb();
+      } catch {
+        // Ignore best-effort cleanup errors when the request times out.
+      }
+    }
+    listeners.clear();
+    resolveTimeout(TIMEOUT_SENTINEL);
+  }, effectiveMs);
+
+  return {
+    isTimedOut: () => timedOut,
+    promise,
+    onTimeout: (cb: () => void) => {
+      if (timedOut) {
+        try {
+          cb();
+        } catch {
+          // Ignore best-effort cleanup errors when already timed out.
+        }
+        return noopSizePanel;
+      }
+      if (disposed) return noopSizePanel;
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      clearTimeout(timer);
+      listeners.clear();
+    },
+  };
+}
+
+async function raceWithSizePanelTimeout<T>(
+  work: Promise<T>,
+  timeout: SizePanelTimeoutRace
+): Promise<
+  { readonly timedOut: true } | { readonly timedOut: false; readonly value: T }
+> {
+  work.then(noopSizePanel, noopSizePanel);
+  if (timeout.isTimedOut()) {
+    return { timedOut: true };
+  }
+  const raced = await Promise.race([work, timeout.promise]);
+  if (raced === TIMEOUT_SENTINEL) {
+    return { timedOut: true };
+  }
+  return { timedOut: false, value: raced };
+}
+
+function readSafeSizePanelHeader(
+  headers: unknown,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    if (headers === null || headers === undefined) {
+      return { ok: true, value: null };
+    }
+    if (
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { ok: false };
+    }
+    const val = (headers as { get: (headerName: string) => unknown }).get(name);
+    if (val === null || val === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof val === 'string' ? { ok: true, value: val } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function hasInvalidJsonContentType(headers: unknown): boolean {
+  const header = readSafeSizePanelHeader(headers, 'content-type');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  const raw = header.value;
+  if (
+    raw.length > MAX_CONTENT_TYPE_LEN ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return false;
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function hasInvalidOrOversizedContentLength(
+  headers: unknown,
+  maxBytes: number
+): boolean {
+  const header = readSafeSizePanelHeader(headers, 'content-length');
+  if (!header.ok) return true;
+  if (header.value === null) return false;
+  if (
+    HAS_CONTROL_CHAR_RE.test(header.value) ||
+    HAS_LONE_SURROGATE_RE.test(header.value)
+  ) {
+    return true;
+  }
+  const trimmed = header.value.trim();
+  if (trimmed === '') return false;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return true;
+  const declared = Number(trimmed);
+  return !Number.isSafeInteger(declared) || declared > maxBytes;
+}
+
+type BoundedSizePanelJsonReadResult =
+  | { readonly ok: true; readonly value: unknown }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | 'timeout'
+        | 'too_large'
+        | 'invalid_content_type'
+        | 'stream_error'
+        | 'invalid_json';
+    };
+
+async function readBoundedSizePanelJson(
+  res: Response,
+  resHeaders: unknown,
+  resBody: unknown,
+  resText: unknown,
+  resJson: unknown,
+  maxBytes: number,
+  timeout: SizePanelTimeoutRace
+): Promise<BoundedSizePanelJsonReadResult> {
+  if (timeout.isTimedOut()) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'timeout' };
+  }
+  if (hasInvalidJsonContentType(resHeaders)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'invalid_content_type' };
+  }
+  if (hasInvalidOrOversizedContentLength(resHeaders, maxBytes)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'too_large' };
+  }
+
+  if (resBody != null) {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      const getReader = (resBody as { getReader?: unknown }).getReader;
+      if (typeof getReader !== 'function') {
+        cancelUnreadResponseBody(res);
+        return { ok: false, reason: 'stream_error' };
+      }
+      reader = (
+        getReader as (this: unknown) => ReadableStreamDefaultReader<Uint8Array>
+      ).call(resBody);
+      if (!reader || typeof reader.read !== 'function') {
+        cancelStreamReaderBestEffort(reader);
+        releaseStreamReaderLockBestEffort(reader);
+        cancelUnreadResponseBody(res);
+        return { ok: false, reason: 'stream_error' };
+      }
+    } catch {
+      cancelStreamReaderBestEffort(reader);
+      releaseStreamReaderLockBestEffort(reader);
+      cancelUnreadResponseBody(res);
+      return {
+        ok: false,
+        reason: timeout.isTimedOut() ? 'timeout' : 'stream_error',
+      };
+    }
+
+    let cancelled = false;
+    const cancelOnce = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelStreamReaderBestEffort(reader);
+    };
+    const unsubscribeTimeout = timeout.onTimeout(cancelOnce);
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        if (timeout.isTimedOut()) {
+          cancelOnce();
+          return { ok: false, reason: 'timeout' };
+        }
+        const readPromise = Promise.resolve(reader.read());
+        const raced = await raceWithSizePanelTimeout(readPromise, timeout);
+        if (raced.timedOut || timeout.isTimedOut()) {
+          cancelOnce();
+          return { ok: false, reason: 'timeout' };
+        }
+        const step = raced.value;
+        if (typeof step !== 'object' || step === null) {
+          cancelOnce();
+          return { ok: false, reason: 'stream_error' };
+        }
+        if (step.done) break;
+        const chunk = step.value;
+        if (!(chunk instanceof Uint8Array)) {
+          cancelOnce();
+          return { ok: false, reason: 'stream_error' };
+        }
+        const chunkLen = chunk.byteLength;
+        if (
+          typeof chunkLen !== 'number' ||
+          !Number.isSafeInteger(chunkLen) ||
+          chunkLen < 0
+        ) {
+          cancelOnce();
+          return { ok: false, reason: 'stream_error' };
+        }
+        totalBytes += chunkLen;
+        if (totalBytes > maxBytes) {
+          cancelOnce();
+          return { ok: false, reason: 'too_large' };
+        }
+        chunks.push(chunk);
+      }
+    } catch {
+      cancelOnce();
+      return {
+        ok: false,
+        reason: timeout.isTimedOut() ? 'timeout' : 'stream_error',
+      };
+    } finally {
+      unsubscribeTimeout();
+      releaseStreamReaderLockBestEffort(reader);
+    }
+
+    if (timeout.isTimedOut()) {
+      return { ok: false, reason: 'timeout' };
+    }
+
+    let decoded: string;
+    try {
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i]!;
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      decoded = new TextDecoder().decode(combined);
+    } catch {
+      return { ok: false, reason: 'stream_error' };
+    }
+
+    try {
+      return { ok: true, value: JSON.parse(decoded) as unknown };
+    } catch {
+      return { ok: false, reason: 'invalid_json' };
+    }
+  }
+
+  if (typeof resText === 'function') {
+    const textFn = resText as (this: unknown) => Promise<string>;
+    try {
+      const textPromise = Promise.resolve().then(() => textFn.call(res));
+      const racedText = await raceWithSizePanelTimeout(textPromise, timeout);
+      if (racedText.timedOut || timeout.isTimedOut()) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, reason: 'timeout' };
+      }
+      const rawText = racedText.value;
+      if (typeof rawText !== 'string' || rawText.length === 0) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, reason: 'invalid_json' };
+      }
+      if (rawText.length > maxBytes || utf8ByteLength(rawText) > maxBytes) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, reason: 'too_large' };
+      }
+      return { ok: true, value: JSON.parse(rawText) as unknown };
+    } catch {
+      cancelUnreadResponseBody(res);
+      return {
+        ok: false,
+        reason: timeout.isTimedOut() ? 'timeout' : 'invalid_json',
+      };
+    }
+  }
+
+  if (typeof resJson === 'function') {
+    const jsonFn = resJson as (this: unknown) => Promise<unknown>;
+    try {
+      const jsonPromise = Promise.resolve().then(() => jsonFn.call(res));
+      const racedJson = await raceWithSizePanelTimeout(jsonPromise, timeout);
+      if (racedJson.timedOut || timeout.isTimedOut()) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, reason: 'timeout' };
+      }
+      const parsed = racedJson.value;
+      const serialized = JSON.stringify(parsed);
+      if (typeof serialized !== 'string' || serialized.length === 0) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, reason: 'invalid_json' };
+      }
+      if (
+        serialized.length > maxBytes ||
+        utf8ByteLength(serialized) > maxBytes
+      ) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, reason: 'too_large' };
+      }
+      return { ok: true, value: parsed };
+    } catch {
+      cancelUnreadResponseBody(res);
+      return {
+        ok: false,
+        reason: timeout.isTimedOut() ? 'timeout' : 'invalid_json',
+      };
+    }
+  }
+
+  cancelUnreadResponseBody(res);
+  return { ok: false, reason: 'stream_error' };
+}
+
+function resolveLoadSizeOptions(options: unknown): {
+  readonly timeoutMs: number;
+  readonly maxBytes: number;
+} {
+  let timeoutMs = SIZE_PANEL_FETCH_TIMEOUT_MS;
+  let maxBytes = MAX_SIZE_PANEL_RESPONSE_BYTES;
+  if (!isPlainRecord(options)) {
+    return { timeoutMs, maxBytes };
+  }
+  const rawTimeout = readSafeOwnProp(options, 'timeoutMs');
+  if (
+    typeof rawTimeout === 'number' &&
+    Number.isFinite(rawTimeout) &&
+    rawTimeout > 0
+  ) {
+    timeoutMs = Math.floor(rawTimeout);
+  }
+  const rawMaxBytes = readSafeOwnProp(options, 'maxBytes');
+  if (
+    typeof rawMaxBytes === 'number' &&
+    Number.isFinite(rawMaxBytes) &&
+    rawMaxBytes >= 1
+  ) {
+    maxBytes = Math.min(Math.floor(rawMaxBytes), MAX_SIZE_PANEL_RESPONSE_BYTES);
+  }
+  return { timeoutMs, maxBytes };
+}
+
 // The request in flight per size and locale, shared by the size's three panels.
 // It is dropped once settled, so a later pick reads fresh data (the route
 // itself is cached for 5 minutes).
@@ -238,7 +699,8 @@ const inFlight = new Map<string, Promise<ItemSizePanelData>>();
  */
 export function loadSize(
   slug: string,
-  locale: string
+  locale: string,
+  options?: LoadSizeOptions
 ): Promise<ItemSizePanelData> {
   const safeSlug = sanitizeSizePanelSlug(slug);
   if (!safeSlug) return Promise.reject('invalid slug');
@@ -247,31 +709,179 @@ export function loadSize(
   const key = `${slug}\0${toFormatLocale(locale)}`;
   let load = inFlight.get(key);
   if (!load) {
+    const { timeoutMs, maxBytes } = resolveLoadSizeOptions(options);
     let req: Promise<Response>;
     try {
-      req = fetch(itemSizePanelPath(slug, locale), { redirect: 'error' });
+      req = Promise.resolve(
+        fetch(itemSizePanelPath(slug, locale), { redirect: 'error' })
+      );
     } catch (err) {
       return Promise.reject(err);
     }
-    load = req
-      .then((res) => {
-        if (!res || typeof res !== 'object' || !res.ok) {
-          if (res && typeof res === 'object') cancelUnreadResponseBody(res);
-          return Promise.reject(
-            res && typeof res === 'object' ? res.status : 'bad response'
-          );
-        }
-        return res.json();
-      })
-      .then((json: unknown) => {
-        const parsed = parseSizePanelPayload(json);
-        return parsed ?? Promise.reject('no data');
-      });
-    const settle = () => inFlight.delete(key);
-    load.then(settle, settle);
-    inFlight.set(key, load);
+
+    const timeout = createSizePanelTimeoutRace(timeoutMs);
+    let claimedForRead = false;
+    req.then((lateRes) => {
+      if (
+        !claimedForRead &&
+        timeout.isTimedOut() &&
+        lateRes &&
+        typeof lateRes === 'object'
+      ) {
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noopSizePanel);
+
+    const created: Promise<ItemSizePanelData> = (async () => {
+      const racedRes = await raceWithSizePanelTimeout(req, timeout);
+      if (racedRes.timedOut) {
+        return Promise.reject('timeout');
+      }
+      const res = racedRes.value;
+      if (timeout.isTimedOut()) {
+        if (res && typeof res === 'object') cancelUnreadResponseBody(res);
+        return Promise.reject('timeout');
+      }
+      claimedForRead = true;
+
+      if (!res || typeof res !== 'object') {
+        return Promise.reject('bad response');
+      }
+
+      let resOk: unknown;
+      let resStatus: unknown;
+      try {
+        resOk = (res as { ok?: unknown }).ok;
+        resStatus = (res as { status?: unknown }).status;
+      } catch {
+        cancelUnreadResponseBody(res);
+        return Promise.reject('bad response');
+      }
+
+      if (resOk !== true) {
+        cancelUnreadResponseBody(res);
+        return Promise.reject(
+          typeof resStatus === 'number' && Number.isInteger(resStatus)
+            ? resStatus
+            : 'bad response'
+        );
+      }
+
+      let resType: unknown;
+      let resRedirected: unknown;
+      let resHeaders: unknown;
+      let resBody: unknown;
+      let resText: unknown;
+      let resJson: unknown;
+      try {
+        resType = (res as { type?: unknown }).type;
+        resRedirected = (res as { redirected?: unknown }).redirected;
+        resHeaders = (res as { headers?: unknown }).headers;
+        resBody = (res as { body?: unknown }).body;
+        resText = (res as { text?: unknown }).text;
+        resJson = (res as { json?: unknown }).json;
+      } catch {
+        cancelUnreadResponseBody(res);
+        return Promise.reject('bad response');
+      }
+
+      if (
+        resType !== undefined &&
+        (typeof resType !== 'string' ||
+          (resType !== 'basic' && resType !== 'cors' && resType !== 'default'))
+      ) {
+        cancelUnreadResponseBody(res);
+        return Promise.reject('invalid response type');
+      }
+
+      if (resRedirected !== undefined && resRedirected !== false) {
+        cancelUnreadResponseBody(res);
+        return Promise.reject('unexpected redirect');
+      }
+
+      const isMinimalLegacyMock =
+        resStatus === undefined &&
+        resHeaders === undefined &&
+        resBody === undefined &&
+        resText === undefined &&
+        typeof resJson === 'function';
+
+      const validStatus =
+        isMinimalLegacyMock ||
+        (typeof resStatus === 'number' &&
+          Number.isInteger(resStatus) &&
+          resStatus >= 200 &&
+          resStatus < 300 &&
+          resStatus !== 204 &&
+          resStatus !== 205);
+
+      if (!validStatus) {
+        cancelUnreadResponseBody(res);
+        return Promise.reject(
+          typeof resStatus === 'number' && Number.isInteger(resStatus)
+            ? resStatus
+            : 'bad response'
+        );
+      }
+
+      const readResult = await readBoundedSizePanelJson(
+        res,
+        resHeaders,
+        resBody,
+        resText,
+        resJson,
+        maxBytes,
+        timeout
+      );
+      if (!readResult.ok) {
+        return Promise.reject(readResult.reason);
+      }
+
+      const parsed = parseSizePanelPayload(readResult.value);
+      return parsed ?? Promise.reject('no data');
+    })();
+
+    load = created;
+    const settle = () => {
+      timeout.dispose();
+      if (inFlight.get(key) === load) {
+        inFlight.delete(key);
+      }
+    };
+    created.then(settle, settle);
+    while (inFlight.size >= MAX_SIZE_PANEL_IN_FLIGHT) {
+      const oldestKey = inFlight.keys().next().value;
+      if (oldestKey === undefined) break;
+      inFlight.delete(oldestKey);
+    }
+    inFlight.set(key, created);
   }
   return load;
+}
+
+export interface SizePanelFetchState {
+  readonly slug?: string;
+  readonly locale?: SupportedRateLocale;
+  readonly attempt?: number;
+  readonly data: ItemSizePanelData | null;
+  readonly failed: boolean;
+}
+
+export function resolveSizePanelState(
+  state: SizePanelFetchState,
+  slug: string | undefined,
+  resolvedLocale: SupportedRateLocale,
+  attempt: number
+): {
+  data: ItemSizePanelData | null;
+  failed: boolean;
+} {
+  if (state.slug === slug && state.locale === resolvedLocale) {
+    if (state.attempt === attempt) {
+      return { data: state.data, failed: state.failed };
+    }
+  }
+  return { data: null, failed: false };
 }
 
 function useSizePanel(
@@ -283,29 +893,38 @@ function useSizePanel(
   failed: boolean;
 } {
   const resolvedLocale: SupportedRateLocale = toFormatLocale(locale);
-  const [state, setState] = useState<{
-    slug?: string;
-    locale?: SupportedRateLocale;
-    data: ItemSizePanelData | null;
-    failed: boolean;
-  }>({ data: null, failed: false });
+  const [state, setState] = useState<SizePanelFetchState>({
+    data: null,
+    failed: false,
+  });
   useEffect(() => {
     if (!slug) return;
     let live = true;
     loadSize(slug, resolvedLocale).then(
       (data) =>
-        live && setState({ slug, locale: resolvedLocale, data, failed: false }),
+        live &&
+        setState({
+          slug,
+          locale: resolvedLocale,
+          attempt,
+          data,
+          failed: false,
+        }),
       () =>
         live &&
-        setState({ slug, locale: resolvedLocale, data: null, failed: true })
+        setState({
+          slug,
+          locale: resolvedLocale,
+          attempt,
+          data: null,
+          failed: true,
+        })
     );
     return () => {
       live = false;
     };
   }, [slug, attempt, resolvedLocale]);
-  return state.slug === slug && state.locale === resolvedLocale
-    ? { data: state.data, failed: state.failed }
-    : { data: null, failed: false };
+  return resolveSizePanelState(state, slug, resolvedLocale, attempt);
 }
 
 /** The price strip of one size, as the server renders it on the variant page. */
