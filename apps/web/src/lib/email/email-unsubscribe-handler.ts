@@ -11,7 +11,11 @@ export {
   type WebhookDnsLookupAllFn,
   type WebhookDnsLookupAllFn as DnsLookupFn,
 };
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -377,7 +381,7 @@ async function readBoundedRawBody(
     (resolve) => {
       timerId = setTimeout(() => {
         timedOut = true;
-        void reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         resolve({ done: true, value: undefined });
       }, BODY_READ_TIMEOUT_MS);
     }
@@ -394,21 +398,22 @@ async function readBoundedRawBody(
       }
       if (done) break;
       if (!(value instanceof Uint8Array)) {
-        await reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
       }
       size += value.byteLength;
       if (size > maxBytes) {
-        await reader.cancel().catch(() => undefined);
+        cancelStreamReaderBestEffort(reader);
         return { kind: 'too_large' };
       }
       chunks.push(value);
     }
   } catch {
-    await reader.cancel().catch(() => undefined);
+    cancelStreamReaderBestEffort(reader);
     return { kind: 'malformed' };
   } finally {
     if (timerId !== undefined) clearTimeout(timerId);
+    releaseStreamReaderLockBestEffort(reader);
   }
 
   const combined = new Uint8Array(size);
