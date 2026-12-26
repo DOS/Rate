@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { NextRequest } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { isPlainRecord } from '@/lib/client-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   PLACE_PHOTO_STORAGE_BUCKET,
@@ -232,14 +233,13 @@ export async function batchLookupPlaceSummaries(
       }
 
       for (const raw of envelope.data) {
-        if (!raw || typeof raw !== 'object') continue;
-        const rec = raw as Record<string, unknown>;
-        const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+        if (!isSafePlainRecord(raw)) continue;
+        const id = typeof raw.id === 'string' ? raw.id.trim() : '';
         if (!id) continue;
 
         summaries.set(id.toLowerCase(), {
-          place_title: sanitizeCatalogMetadataText(rec.name),
-          place_slug: sanitizeCatalogMetadataText(rec.slug),
+          place_title: sanitizeCatalogMetadataText(raw.name),
+          place_slug: sanitizeCatalogMetadataText(raw.slug),
         });
       }
     } catch (error) {
@@ -363,15 +363,17 @@ export function verifyPlacePhotoAdminSecret(request: NextRequest): {
 }
 
 export function isLegacyApiKeyDisabledError(error: unknown): boolean {
-  const msg =
-    typeof error === 'string'
-      ? error.toLowerCase()
-      : error &&
-          typeof error === 'object' &&
-          typeof (error as Record<string, unknown>).message === 'string'
-        ? ((error as Record<string, unknown>).message as string).toLowerCase()
-        : '';
-  return msg.includes('legacy api keys are disabled');
+  if (typeof error === 'string') {
+    return error.toLowerCase().includes('legacy api keys are disabled');
+  }
+  if (!error || typeof error !== 'object') return false;
+  try {
+    const rawMsg = (error as Record<string, unknown>).message;
+    const msg = typeof rawMsg === 'string' ? rawMsg.toLowerCase() : '';
+    return msg.includes('legacy api keys are disabled');
+  } catch {
+    return false;
+  }
 }
 
 const SCHEMA_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
@@ -381,15 +383,6 @@ const SCHEMA_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
   'PGRST204',
   'PGRST202',
 ]);
-
-function safeReadProp(obj: unknown, key: string): unknown {
-  if (!obj || typeof obj !== 'object') return undefined;
-  try {
-    return (obj as Record<string, unknown>)[key];
-  } catch {
-    return undefined;
-  }
-}
 
 export type PlacePhotoPostgrestEnvelopeValidation<
   TData,
@@ -419,6 +412,58 @@ function safeCheckEnvelopeArray(
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function validatePlainRecordArray(
+  raw: unknown
+):
+  | { readonly ok: true; readonly rows: Record<string, unknown>[] }
+  | { readonly ok: false } {
+  const arrCheck = safeCheckEnvelopeArray(raw);
+  if (!arrCheck.ok || !arrCheck.isArray) {
+    return { ok: false };
+  }
+  const arr = raw as readonly unknown[];
+  let length: number;
+  try {
+    const rawLen = arr.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false };
+    }
+    length = rawLen;
+  } catch {
+    return { ok: false };
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const key = String(i);
+    let present: boolean;
+    let entry: unknown;
+    try {
+      present = Object.hasOwn(arr, key);
+      entry = present ? arr[i] : undefined;
+    } catch {
+      return { ok: false };
+    }
+    if (!present || !isSafePlainRecord(entry)) {
+      return { ok: false };
+    }
+    rows.push(entry);
+  }
+  return { ok: true, rows };
+}
+
 function safeReadOwnEnvelopeProp(
   obj: object,
   key: string
@@ -426,7 +471,7 @@ function safeReadOwnEnvelopeProp(
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
   try {
-    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
       present,
@@ -445,6 +490,9 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: null };
   }
   if (typeof raw === 'number') {
+    if (Object.is(raw, -0)) {
+      return { ok: false, status: null };
+    }
     if (raw === 0) {
       return { ok: true, status: 0 };
     }
@@ -469,14 +517,123 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   return { ok: false, status: null };
 }
 
+function parseEnvelopeCount(
+  present: boolean,
+  value: unknown,
+  required: true
+): { readonly ok: true; readonly count: number } | { readonly ok: false };
+function parseEnvelopeCount(
+  present: boolean,
+  value: unknown,
+  required: false
+):
+  { readonly ok: true; readonly count: number | null } | { readonly ok: false };
+function parseEnvelopeCount(
+  present: boolean,
+  value: unknown,
+  required: boolean
+):
+  | { readonly ok: true; readonly count: number | null }
+  | { readonly ok: false } {
+  if (!present || value === null || value === undefined) {
+    return required ? { ok: false } : { ok: true, count: null };
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    return { ok: false };
+  }
+  return { ok: true, count: Object.is(value, -0) ? 0 : value };
+}
+
+function parseSchemaCheckStatus(
+  raw: unknown
+):
+  | { readonly valid: true; readonly status: number | null }
+  | { readonly valid: false } {
+  if (raw === undefined || raw === null) {
+    return { valid: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
+      return { valid: false };
+    }
+    return { valid: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '0' || trimmed === '-0') {
+      return { valid: false };
+    }
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed < 100 || parsed >= 600) {
+        return { valid: false };
+      }
+      return { valid: true, status: parsed };
+    }
+  }
+  return { valid: true, status: null };
+}
+
+function isNonSchemaHttpStatus(status: number): boolean {
+  return (
+    status === 0 ||
+    status < 200 ||
+    status === 204 ||
+    status === 205 ||
+    (status >= 300 && status < 400) ||
+    status === 429 ||
+    status >= 500
+  );
+}
+
+function hasSchemaUnavailableSignature(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const errArrCheck = safeCheckEnvelopeArray(error);
+  if (!errArrCheck.ok) return true;
+  if (errArrCheck.isArray) return false;
+  try {
+    const rec = error as Record<string, unknown>;
+    const rawCode = rec.code;
+    const code =
+      typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+    if (code.length > 0) {
+      return SCHEMA_UNAVAILABLE_CODES.has(code);
+    }
+    const parsedErrStatus = parseSchemaCheckStatus(rec.status);
+    if (parsedErrStatus.valid && parsedErrStatus.status === 404) {
+      return true;
+    }
+    const rawMsg = rec.message;
+    const msg = typeof rawMsg === 'string' ? rawMsg.toLowerCase() : '';
+    return (
+      msg.includes('could not find the table') ||
+      msg.includes('could not find the function') ||
+      ((msg.includes('relation') ||
+        msg.includes('table') ||
+        msg.includes('column') ||
+        msg.includes('function')) &&
+        msg.includes('does not exist'))
+    );
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Self-contained PostgREST envelope validator for place-photo queries.
- * Rejects non-object envelopes, unreadable/throwing getters, revoked proxies,
- * invalid or non-finite HTTP statuses, transport-failure `status: 0` (even
- * when `error` is null), HTTP >= 500 (even when `error` is null), HTTP 204
- * empty-body responses on read/returning/count queries, HTTP 429 rate-limit
- * outages, non-null `error`, error-less non-2xx statuses, and unexpected
- * `data` or `count` shapes.
+ * Rejects non-plain envelopes and rows, unreadable/throwing getters, revoked
+ * proxies, sparse arrays, invalid or non-finite HTTP statuses (including `-0`),
+ * transport-failure `status: 0` (even when `error` is null), HTTP `1xx`
+ * (`< 200`), HTTP `205` Reset Content, HTTP `3xx` (`300-399`), HTTP >= 500
+ * (even when `error` is null), HTTP 204 empty-body responses on
+ * read/returning/count queries or error-bearing void writes, HTTP 429
+ * rate-limit outages, non-null `error`, error-less non-2xx statuses, invalid
+ * `count` values, and unexpected `data` shapes.
  */
 export function validatePlacePhotoPostgrestEnvelope(
   raw: unknown,
@@ -504,17 +661,7 @@ export function validatePlacePhotoPostgrestEnvelope(
   unknown[] | Record<string, unknown> | null,
   number | null
 > {
-  if (!raw || typeof raw !== 'object') {
-    return {
-      ok: false,
-      error: new Error('Malformed PostgREST response envelope.'),
-      status: null,
-      malformed: true,
-      errorLessNon2xx: false,
-    };
-  }
-  const rawArrayCheck = safeCheckEnvelopeArray(raw);
-  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
@@ -563,6 +710,7 @@ export function validatePlacePhotoPostgrestEnvelope(
 
   const status = parsedStatus.status;
   const rawError = errorProp.present ? errorProp.value : null;
+  const hasError = rawError !== null && rawError !== undefined;
   const isExpectCount =
     'expectCount' in options && options.expectCount === true;
   const expectArray = 'expectArray' in options ? options.expectArray : null;
@@ -571,74 +719,94 @@ export function validatePlacePhotoPostgrestEnvelope(
     return {
       ok: false,
       error:
-        rawError !== null &&
-        rawError !== undefined &&
-        !isSchemaUnavailableError(rawError)
+        hasError && !hasSchemaUnavailableSignature(rawError)
           ? rawError
           : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       malformed: false,
-      errorLessNon2xx: rawError === null || rawError === undefined,
+      errorLessNon2xx: !hasError,
     };
   }
 
   if (status === 0) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isSchemaUnavailableError(rawError)
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status: 0,
-        malformed: false,
-        errorLessNon2xx: false,
-      };
-    }
     return {
       ok: false,
-      error: new Error('PostgREST transport failure (HTTP 0).'),
+      error:
+        hasError && !hasSchemaUnavailableSignature(rawError)
+          ? rawError
+          : new Error('PostgREST transport failure (HTTP 0).'),
       status: 0,
       malformed: false,
-      errorLessNon2xx: true,
+      errorLessNon2xx: !hasError,
     };
   }
 
-  if (status === 204 && (isExpectCount || expectArray !== null)) {
+  if (status !== null && status < 200) {
     return {
       ok: false,
-      error: new Error('PostgREST upstream returned HTTP 204.'),
+      error:
+        hasError && !hasSchemaUnavailableSignature(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status === 204 && (isExpectCount || expectArray !== null || hasError)) {
+    return {
+      ok: false,
+      error:
+        hasError && !hasSchemaUnavailableSignature(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 204.'),
       status: 204,
       malformed: false,
-      errorLessNon2xx: true,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status === 205) {
+    return {
+      ok: false,
+      error:
+        hasError && !hasSchemaUnavailableSignature(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 205.'),
+      status: 205,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status !== null && status >= 300 && status < 400) {
+    return {
+      ok: false,
+      error:
+        hasError && !hasSchemaUnavailableSignature(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
     };
   }
 
   if (status === 429) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isSchemaUnavailableError(rawError)
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status: 429,
-        malformed: false,
-        errorLessNon2xx: false,
-      };
-    }
     return {
       ok: false,
-      error: new Error('PostgREST upstream returned HTTP 429.'),
+      error:
+        hasError && !hasSchemaUnavailableSignature(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 429.'),
       status: 429,
       malformed: false,
-      errorLessNon2xx: true,
+      errorLessNon2xx: !hasError,
     };
   }
 
-  if (rawError !== null && rawError !== undefined) {
+  if (hasError) {
     return {
       ok: false,
       error: rawError,
@@ -659,12 +827,12 @@ export function validatePlacePhotoPostgrestEnvelope(
   }
 
   if (isExpectCount) {
-    const rawCount = countProp.present ? countProp.value : null;
-    if (
-      typeof rawCount !== 'number' ||
-      !Number.isSafeInteger(rawCount) ||
-      rawCount < 0
-    ) {
+    const parsedCount = parseEnvelopeCount(
+      countProp.present,
+      countProp.value,
+      true
+    );
+    if (!parsedCount.ok) {
       return {
         ok: false,
         error: new Error('Invalid count in PostgREST response envelope.'),
@@ -674,8 +842,8 @@ export function validatePlacePhotoPostgrestEnvelope(
       };
     }
     if (dataProp.present && dataProp.value !== null) {
-      const countDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-      if (!countDataArrayCheck.ok || !countDataArrayCheck.isArray) {
+      const validatedCountRows = validatePlainRecordArray(dataProp.value);
+      if (!validatedCountRows.ok) {
         return {
           ok: false,
           error: new Error(
@@ -690,16 +858,26 @@ export function validatePlacePhotoPostgrestEnvelope(
     return {
       ok: true,
       data: null,
-      count: rawCount === 0 ? 0 : rawCount,
+      count: parsedCount.count,
       status,
     };
   }
 
-  const rawCount = countProp.present ? countProp.value : null;
-  const count =
-    typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
-      ? rawCount
-      : null;
+  const parsedCount = parseEnvelopeCount(
+    countProp.present,
+    countProp.value,
+    false
+  );
+  if (!parsedCount.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid count in PostgREST response envelope.'),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+  const count = parsedCount.count;
 
   if (!dataProp.present) {
     // Allow `{ error: null }` on void writes (`expectArray: null`), which
@@ -722,8 +900,8 @@ export function validatePlacePhotoPostgrestEnvelope(
   }
 
   if (expectArray === true) {
-    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+    const validatedRows = validatePlainRecordArray(dataProp.value);
+    if (!validatedRows.ok) {
       return {
         ok: false,
         error: new Error('Expected array data in PostgREST response envelope.'),
@@ -734,7 +912,7 @@ export function validatePlacePhotoPostgrestEnvelope(
     }
     return {
       ok: true,
-      data: dataProp.value as unknown[],
+      data: validatedRows.rows,
       count,
       status,
     };
@@ -749,40 +927,59 @@ export function validatePlacePhotoPostgrestEnvelope(
     };
   }
 
-  if (typeof dataProp.value !== 'object') {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-      malformed: true,
-      errorLessNon2xx: false,
-    };
-  }
-  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-  if (!singleDataArrayCheck.ok) {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-      malformed: true,
-      errorLessNon2xx: false,
-    };
-  }
   if (expectArray === null) {
+    const arrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!arrayCheck.ok) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    if (arrayCheck.isArray) {
+      const validatedRows = validatePlainRecordArray(dataProp.value);
+      if (!validatedRows.ok) {
+        return {
+          ok: false,
+          error: new Error(
+            'Expected array of plain records in PostgREST response envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+      return {
+        ok: true,
+        data: validatedRows.rows,
+        count,
+        status,
+      };
+    }
+    if (!isSafePlainRecord(dataProp.value)) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
     return {
       ok: true,
-      data: singleDataArrayCheck.isArray
-        ? (dataProp.value as unknown[])
-        : (dataProp.value as Record<string, unknown>),
+      data: dataProp.value,
       count,
       status,
     };
   }
-  if (singleDataArrayCheck.isArray) {
+
+  if (!isSafePlainRecord(dataProp.value)) {
     return {
       ok: false,
       error: new Error(
@@ -796,10 +993,31 @@ export function validatePlacePhotoPostgrestEnvelope(
 
   return {
     ok: true,
-    data: dataProp.value as Record<string, unknown>,
+    data: dataProp.value,
     count,
     status,
   };
+}
+
+function isPlacePhotoEnvelopeOutageFailure(
+  envelope: Extract<
+    PlacePhotoPostgrestEnvelopeValidation<unknown, number | null>,
+    { readonly ok: false }
+  >
+): boolean {
+  return (
+    envelope.malformed ||
+    envelope.errorLessNon2xx ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 205 ||
+    envelope.status === 429 ||
+    (envelope.status !== null &&
+      (!Number.isFinite(envelope.status) ||
+        envelope.status < 200 ||
+        (envelope.status >= 300 && envelope.status < 400) ||
+        envelope.status >= 500))
+  );
 }
 
 export function isSchemaUnavailablePlacePhotoFailure(
@@ -808,17 +1026,7 @@ export function isSchemaUnavailablePlacePhotoFailure(
     { readonly ok: false }
   >
 ): boolean {
-  if (
-    envelope.malformed ||
-    envelope.errorLessNon2xx ||
-    envelope.status === 0 ||
-    envelope.status === 204 ||
-    envelope.status === 429 ||
-    (envelope.status !== null &&
-      (envelope.status < 200 ||
-        envelope.status >= 500 ||
-        (envelope.status >= 300 && envelope.status < 400)))
-  ) {
+  if (isPlacePhotoEnvelopeOutageFailure(envelope)) {
     return false;
   }
   return isSchemaUnavailableError(envelope.error, envelope.status);
@@ -830,14 +1038,7 @@ export function placePhotoPostgrestFailureStatus(
     { readonly ok: false }
   >
 ): 500 | 503 {
-  if (
-    envelope.malformed ||
-    envelope.errorLessNon2xx ||
-    envelope.status === 0 ||
-    envelope.status === 204 ||
-    envelope.status === 429 ||
-    (envelope.status !== null && envelope.status >= 500)
-  ) {
+  if (isPlacePhotoEnvelopeOutageFailure(envelope)) {
     return 503;
   }
   return 500;
@@ -848,18 +1049,36 @@ export function isSchemaUnavailableError(
   responseStatus?: unknown
 ): boolean {
   if (!error || typeof error !== 'object') return false;
-  const errStatus = safeReadProp(error, 'status');
-  const errNum =
-    typeof errStatus === 'number' && Number.isFinite(errStatus) ? errStatus : 0;
-  const resNum =
-    typeof responseStatus === 'number' && Number.isFinite(responseStatus)
-      ? responseStatus
-      : 0;
-  if (errNum >= 500 || resNum >= 500) {
+  const errArrCheck = safeCheckEnvelopeArray(error);
+  if (!errArrCheck.ok || errArrCheck.isArray) return false;
+
+  let errStatusRaw: unknown;
+  let rawCode: unknown;
+  let rawMsg: unknown;
+  try {
+    const rec = error as Record<string, unknown>;
+    errStatusRaw = rec.status;
+    rawCode = rec.code;
+    rawMsg = rec.message;
+  } catch {
     return false;
   }
-  const effectiveStatus = errNum > 0 ? errNum : resNum;
-  const rawCode = safeReadProp(error, 'code');
+
+  const parsedErrStatus = parseSchemaCheckStatus(errStatusRaw);
+  const parsedResStatus = parseSchemaCheckStatus(responseStatus);
+  if (!parsedErrStatus.valid || !parsedResStatus.valid) {
+    return false;
+  }
+  if (
+    (parsedErrStatus.status !== null &&
+      isNonSchemaHttpStatus(parsedErrStatus.status)) ||
+    (parsedResStatus.status !== null &&
+      isNonSchemaHttpStatus(parsedResStatus.status))
+  ) {
+    return false;
+  }
+
+  const effectiveStatus = parsedErrStatus.status ?? parsedResStatus.status ?? 0;
   const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
   if (code.length > 0) {
     return SCHEMA_UNAVAILABLE_CODES.has(code);
@@ -867,7 +1086,6 @@ export function isSchemaUnavailableError(
   if (effectiveStatus === 404) {
     return true;
   }
-  const rawMsg = safeReadProp(error, 'message');
   const msg = typeof rawMsg === 'string' ? rawMsg.toLowerCase() : '';
   return (
     msg.includes('could not find the table') ||
@@ -1131,15 +1349,108 @@ export function getPlacePhotosAdminClient(options?: {
   return cachedAdminClient;
 }
 
+function isValidAuthEnvelopeResponse(value: unknown): value is NextResponse {
+  if (!value || typeof value !== 'object') return false;
+  try {
+    return value instanceof Response;
+  } catch {
+    return false;
+  }
+}
+
+function normalizePlacePhotoAuthResult(
+  raw: unknown,
+  headers: Record<string, string>
+): AuthenticatedRateRequest | RejectedRateRequest {
+  const unavailable = (): RejectedRateRequest => ({
+    ok: false,
+    response: NextResponse.json(
+      {
+        ok: false,
+        error: 'Authentication service is temporarily unavailable.',
+        code: 'AUTH_UNAVAILABLE',
+      },
+      {
+        status: 503,
+        headers: {
+          ...headers,
+          'Cache-Control': 'private, no-store',
+        },
+      }
+    ),
+  });
+
+  if (!isSafePlainRecord(raw)) {
+    return unavailable();
+  }
+
+  const okProp = safeReadOwnEnvelopeProp(raw, 'ok');
+  if (!okProp.ok || typeof okProp.value !== 'boolean') {
+    return unavailable();
+  }
+
+  if (okProp.value === true) {
+    const userIdProp = safeReadOwnEnvelopeProp(raw, 'userId');
+    if (
+      !userIdProp.ok ||
+      typeof userIdProp.value !== 'string' ||
+      userIdProp.value.trim().length === 0
+    ) {
+      return unavailable();
+    }
+    const emailProp = safeReadOwnEnvelopeProp(raw, 'email');
+    if (
+      !emailProp.ok ||
+      (emailProp.present &&
+        emailProp.value !== null &&
+        emailProp.value !== undefined &&
+        typeof emailProp.value !== 'string')
+    ) {
+      return unavailable();
+    }
+    const userProp = safeReadOwnEnvelopeProp(raw, 'user');
+    if (
+      !userProp.ok ||
+      (userProp.present &&
+        userProp.value !== null &&
+        userProp.value !== undefined &&
+        !isSafePlainRecord(userProp.value))
+    ) {
+      return unavailable();
+    }
+    const rateClientProp = safeReadOwnEnvelopeProp(raw, 'rateClient');
+    if (!rateClientProp.ok) {
+      return unavailable();
+    }
+    return {
+      ok: true,
+      userId: userIdProp.value.trim(),
+      email: typeof emailProp.value === 'string' ? emailProp.value : null,
+      user: userProp.value as AuthenticatedRateRequest['user'],
+      rateClient:
+        rateClientProp.value as AuthenticatedRateRequest['rateClient'],
+    };
+  }
+
+  const responseProp = safeReadOwnEnvelopeProp(raw, 'response');
+  if (!responseProp.ok || !isValidAuthEnvelopeResponse(responseProp.value)) {
+    return unavailable();
+  }
+  return {
+    ok: false,
+    response: responseProp.value,
+  };
+}
+
 export async function authenticatePlacePhotoUser(
   request: Request,
   action: string,
   headers: Record<string, string>
 ): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
-  if (testOverrides?.authenticate) {
-    return testOverrides.authenticate(request, action, headers);
-  }
-  return authenticateRateRequest(request, action, headers);
+  const rawResult: unknown = testOverrides?.authenticate
+    ? await testOverrides.authenticate(request, action, headers)
+    : await authenticateRateRequest(request, action, headers);
+  return normalizePlacePhotoAuthResult(rawResult, headers);
 }
 
 export async function tryAuthenticateOptionalPlacePhotoUser(
@@ -1156,7 +1467,13 @@ export async function tryAuthenticateOptionalPlacePhotoUser(
     'view own place photos',
     headers
   );
-  return result.ok ? result : null;
+  if (!isSafePlainRecord(result)) {
+    return null;
+  }
+  const okProp = safeReadOwnEnvelopeProp(result, 'ok');
+  return okProp.ok && okProp.value === true
+    ? (result as AuthenticatedRateRequest)
+    : null;
 }
 
 export async function resolvePlaceItemId(
