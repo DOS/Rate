@@ -584,13 +584,27 @@ test('the Supabase store: reads only the allow-listed columns, conditions every 
   assert.equal(update.table, 'expert_citations');
 });
 
-test('the Supabase store: zero or several changed rows is not a success', async () => {
+test('the Supabase store: zero changed rows returns false; multi-row or null data fails closed', async () => {
   const target = URL_TARGETS[1] as UrlTarget;
-  for (const data of [[], [{ id: ID(1) }, { id: ID(2) }], null]) {
-    const { client } = fakeSupabase(() => ({ data, error: null }));
+  {
+    const { client } = fakeSupabase(() => ({ data: [], error: null }));
     assert.equal(
       await createSupabaseStripStore(client).updateUrl(target, ID(1), own('/vi/x'), own('/x')),
       false
+    );
+  }
+  {
+    const { client } = fakeSupabase(() => ({ data: [{ id: ID(1) }, { id: ID(2) }], error: null }));
+    await assert.rejects(
+      createSupabaseStripStore(client).updateUrl(target, ID(1), own('/vi/x'), own('/x')),
+      /update item_relations .*updated 2 rows/
+    );
+  }
+  {
+    const { client } = fakeSupabase(() => ({ data: null, error: null }));
+    await assert.rejects(
+      createSupabaseStripStore(client).updateUrl(target, ID(1), own('/vi/x'), own('/x')),
+      /update item_relations .*non-array data/
     );
   }
   const { client } = fakeSupabase(() => ({
