@@ -7627,7 +7627,7 @@ function buildBaseRateOpenApiSpec(
             },
             '401': errorResponse('Authentication required.'),
             '503': errorResponse(
-              'Business profiles schema unavailable or workspace membership/listing cap exceeded.'
+              'Business profiles schema unavailable, workspace membership/listing cap exceeded, or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504).'
             ),
           },
         },
@@ -7671,6 +7671,12 @@ function buildBaseRateOpenApiSpec(
                     contact_phone: { type: ['string', 'null'], maxLength: 40 },
                     tax_id: { type: ['string', 'null'], maxLength: 64 },
                     description: { type: ['string', 'null'], maxLength: 2000 },
+                    logo_url: {
+                      type: ['string', 'null'],
+                      maxLength: 500,
+                      description:
+                        'Optional HTTPS logo image URL (max 500 characters).',
+                    },
                   },
                 },
               },
@@ -7698,11 +7704,23 @@ function buildBaseRateOpenApiSpec(
             },
             '400': errorResponse('Invalid business profile input.'),
             '401': errorResponse('Authentication required.'),
+            '403': errorResponse(
+              'Cross-origin browser request from an untrusted Origin (`code: "ORIGIN_NOT_ALLOWED"`).'
+            ),
             '409': errorResponse(
               'Verified business already exists for this domain.'
             ),
-            '429': errorResponse('Business mutation rate limit exceeded.'),
-            '503': errorResponse('Business profiles schema unavailable.'),
+            '413': errorResponse(
+              'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'Business mutation rate limit exceeded (15 requests per 10 minutes per user across POST and PATCH).',
+              60,
+              60
+            ),
+            '503': errorResponse(
+              'Business profiles schema unavailable or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504).'
+            ),
           },
         },
         patch: {
@@ -7734,6 +7752,12 @@ function buildBaseRateOpenApiSpec(
                     contact_phone: { type: ['string', 'null'], maxLength: 40 },
                     tax_id: { type: ['string', 'null'], maxLength: 64 },
                     description: { type: ['string', 'null'], maxLength: 2000 },
+                    logo_url: {
+                      type: ['string', 'null'],
+                      maxLength: 500,
+                      description:
+                        'Optional HTTPS logo image URL (max 500 characters; pass null or empty string to clear).',
+                    },
                   },
                 },
               },
@@ -7761,12 +7785,24 @@ function buildBaseRateOpenApiSpec(
             },
             '400': errorResponse('Invalid update payload.'),
             '401': errorResponse('Authentication required.'),
-            '403': errorResponse('Owner or admin role required.'),
+            '403': errorResponse(
+              'Owner or admin role required (`code: "BUSINESS_FORBIDDEN"`), or cross-origin browser request from an untrusted Origin (`code: "ORIGIN_NOT_ALLOWED"`).'
+            ),
             '404': errorResponse('Business not found.'),
             '409': errorResponse(
               'Domain already verified by another business.'
             ),
-            '503': errorResponse('Business profiles schema unavailable.'),
+            '413': errorResponse(
+              'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'Business mutation rate limit exceeded (15 requests per 10 minutes per user across POST and PATCH).',
+              60,
+              60
+            ),
+            '503': errorResponse(
+              'Business profiles schema unavailable or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504).'
+            ),
           },
         },
       },
@@ -8145,7 +8181,9 @@ function buildBaseRateOpenApiSpec(
             },
             '400': errorResponse('Invalid entity or status filter.'),
             '401': errorResponse('Unauthorized moderation token.'),
-            '503': errorResponse('Moderation secret not configured.'),
+            '503': errorResponse(
+              'Moderation secret not configured (`code: "MODERATION_NOT_CONFIGURED"`), or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504; `code: "ADMIN_BUSINESSES_QUERY_FAILED"` or `"ADMIN_LISTINGS_QUERY_FAILED"`).'
+            ),
           },
         },
         patch: {

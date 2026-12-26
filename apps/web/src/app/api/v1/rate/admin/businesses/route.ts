@@ -141,7 +141,7 @@ async function handleGet(request: NextRequest) {
       limit,
     });
     if (!result.ok) {
-      if (result.status === 503) {
+      if (result.status === 503 && result.code === 'schema_unavailable') {
         return NextResponse.json(
           { ok: true, data: { businesses: [] } },
           { status: 200, headers }
@@ -179,7 +179,7 @@ async function handleGet(request: NextRequest) {
     limit,
   });
   if (!result.ok) {
-    if (result.status === 503) {
+    if (result.status === 503 && result.code === 'schema_unavailable') {
       return NextResponse.json(
         { ok: true, data: { listings: [] } },
         { status: 200, headers }
