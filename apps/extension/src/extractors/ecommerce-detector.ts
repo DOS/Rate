@@ -2352,18 +2352,37 @@ function tiktokSkuIdOf(sku: Record<string, unknown>): string | null {
   );
 }
 
+/** Variant words with "256G", "256GB" and "256" read as the same capacity. */
+function variantWords(text: string): string[] {
+  return tokenizeVariantText(text).map((tok) =>
+    tok.replace(/^(\d+)gb?$/, '$1')
+  );
+}
+
 /**
- * Whether a JSON-LD offer label (sku or name) names an SSR SKU other than
- * `sku`: by id, by best label match, or by a word such as "256GB" that another
- * SKU's label has and this one's lacks.
+ * Whether a JSON-LD offer label (sku or name) names, or may name, an SSR SKU
+ * other than `sku`: by id, by best label match, or by a word such as "256GB"
+ * that another SKU's label has and this one's lacks. Fails closed: a label too
+ * long to read in full, or an id JSON.parse rounded, counts as another SKU,
+ * and so does a shared everyday word. No price is better than a wrong one.
  */
 function labelNamesAnotherTiktokSku(
   rawLabel: unknown,
   sku: Record<string, unknown>,
   skuRecords: readonly Record<string, unknown>[]
 ): boolean {
+  if (typeof rawLabel === 'number' && !Number.isSafeInteger(rawLabel)) {
+    return true;
+  }
   const label = typeof rawLabel === 'number' ? String(rawLabel) : rawLabel;
   if (typeof label !== 'string' || !label.trim()) return false;
+  const labelWords = new Set(variantWords(label));
+  if (
+    label.length > MAX_VARIANT_INPUT_LENGTH ||
+    tokenizeVariantText(label).length >= MAX_VARIANT_TOKENS
+  ) {
+    return true;
+  }
   const others = skuRecords.filter((rec) => rec !== sku);
   const labelId = extractSkuId('tiktok', '', label);
   if (labelId !== null && others.some((o) => tiktokSkuIdOf(o) === labelId)) {
@@ -2371,13 +2390,12 @@ function labelNamesAnotherTiktokSku(
   }
   const best = matchTiktokSkuByVariant(skuRecords, label);
   if (best !== null && best !== sku) return true;
-  const labelTokens = new Set(tokenizeVariantText(label));
-  const ownTokens = new Set(
-    tokenizeVariantText(extractTiktokVariantFromSku(sku) ?? '')
+  const ownWords = new Set(
+    variantWords(extractTiktokVariantFromSku(sku) ?? '')
   );
   return others.some((o) =>
-    tokenizeVariantText(extractTiktokVariantFromSku(o) ?? '').some(
-      (tok) => labelTokens.has(tok) && !ownTokens.has(tok)
+    variantWords(extractTiktokVariantFromSku(o) ?? '').some(
+      (word) => labelWords.has(word) && !ownWords.has(word)
     )
   );
 }

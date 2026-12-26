@@ -26427,6 +26427,32 @@ async function runTests() {
         },
       ],
       [
+        'a capacity spelled differently',
+        {
+          offers: named('iPhone 16 Pro Max 256GB'),
+          variant: 'Đen - 512G',
+          sku256: props('Đen', '256G'),
+          sku512: props('Đen', '512G'),
+        },
+      ],
+      [
+        'a RAM size spelled differently',
+        {
+          offers: named('Redmi 8GB/256GB'),
+          variant: '12+256GB',
+          sku256: props('8+256GB'),
+          sku512: props('12+256GB'),
+        },
+      ],
+      [
+        'a name too long to read in full',
+        { offers: named(`${'mới '.repeat(40)}256GB`), ...blackSkus },
+      ],
+      [
+        'a sku number JSON.parse rounded',
+        { offers: { ...unlabelled, sku: 2 ** 60 } },
+      ],
+      [
         'a numeric sku of another variant',
         { offers: { ...unlabelled, sku: '1001' }, ...numericSkus },
       ],
