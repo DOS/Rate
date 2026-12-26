@@ -32,8 +32,16 @@ import {
 } from '@/lib/rating-score-resolvers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { isPlainRecord } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  readSafeOwnProp,
+} from '@/lib/client-guards';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import {
   Dialog,
@@ -285,6 +293,54 @@ export type BusinessWorkspaceResponseOutcome =
       readonly reviewsDegraded: boolean;
     };
 
+export const MAX_BUSINESS_JSON_BYTES = 1_048_576;
+const MAX_BUSINESS_CONTENT_TYPE_LENGTH = 512;
+const ABORTED_BUSINESS_READ = Symbol('aborted_business_read');
+
+function noopBusiness(): void {}
+
+function hasOwnProtoKey(value: object): boolean {
+  try {
+    return Object.hasOwn(value, '__proto__');
+  } catch {
+    return true;
+  }
+}
+
+function isPlainJsonRecord(value: unknown): value is Record<string, unknown> {
+  return isPlainRecord(value) && !hasOwnProtoKey(value);
+}
+
+export function createTrackedMutationController(
+  registry: Set<AbortController>
+): {
+  readonly controller: AbortController;
+  readonly release: () => void;
+} {
+  const controller = new AbortController();
+  registry.add(controller);
+  return {
+    controller,
+    release: () => {
+      registry.delete(controller);
+    },
+  };
+}
+
+export function abortTrackedMutationControllers(
+  registry: Set<AbortController>
+): void {
+  const pending = [...registry];
+  registry.clear();
+  for (const controller of pending) {
+    try {
+      controller.abort();
+    } catch {
+      // Ignore abort errors during teardown.
+    }
+  }
+}
+
 export function resolveBusinessWorkspaceResponse(
   status: number,
   ok: boolean,
@@ -293,41 +349,71 @@ export function resolveBusinessWorkspaceResponse(
   if (status === 401) {
     return { kind: 'unauthenticated' };
   }
+  if (status === 204 || status === 205) {
+    return { kind: 'error', status, payload: null };
+  }
+  const safePayload = isPlainJsonRecord(payload) ? payload : null;
   // Check BUSINESS_LISTINGS_TRUNCATED and WORKSPACE_MEMBERSHIPS_TRUNCATED
   // before the generic HTTP 503 schema-rollout fallback so owners hitting a
   // workspace pagination cap receive a clear, actionable error instead of a
   // misleading database rollout message.
-  if (payload?.code === 'BUSINESS_LISTINGS_TRUNCATED') {
+  if (
+    safePayload !== null &&
+    Object.hasOwn(safePayload, 'code') &&
+    payload?.code === 'BUSINESS_LISTINGS_TRUNCATED'
+  ) {
     return { kind: 'listings_truncated' };
   }
-  if (payload?.code === 'WORKSPACE_MEMBERSHIPS_TRUNCATED') {
+  if (
+    safePayload !== null &&
+    Object.hasOwn(safePayload, 'code') &&
+    payload?.code === 'WORKSPACE_MEMBERSHIPS_TRUNCATED'
+  ) {
     return { kind: 'memberships_truncated' };
   }
   if (status === 503) {
     return { kind: 'schema_unavailable' };
   }
-  if (!ok || !payload?.ok) {
-    return { kind: 'error', status, payload };
-  }
-  const data: unknown = payload.data;
   if (
-    !isPlainRecord(data) ||
-    !Array.isArray(data.businesses) ||
-    (data.legacy_claims !== undefined && !Array.isArray(data.legacy_claims)) ||
-    (data.reviews !== undefined && !Array.isArray(data.reviews))
+    !ok ||
+    safePayload === null ||
+    !Object.hasOwn(safePayload, 'ok') ||
+    safePayload.ok !== true
   ) {
     return { kind: 'error', status, payload };
   }
+  const data: unknown = Object.hasOwn(safePayload, 'data')
+    ? safePayload.data
+    : undefined;
+  if (
+    !isPlainJsonRecord(data) ||
+    !Object.hasOwn(data, 'businesses') ||
+    !Array.isArray(data.businesses) ||
+    (Object.hasOwn(data, 'legacy_claims') &&
+      data.legacy_claims !== undefined &&
+      !Array.isArray(data.legacy_claims)) ||
+    (Object.hasOwn(data, 'reviews') &&
+      data.reviews !== undefined &&
+      !Array.isArray(data.reviews))
+  ) {
+    return { kind: 'error', status, payload };
+  }
+  const legacyClaims =
+    Object.hasOwn(data, 'legacy_claims') && Array.isArray(data.legacy_claims)
+      ? (data.legacy_claims as readonly OwnerLegacyClaim[])
+      : [];
+  const reviews =
+    Object.hasOwn(data, 'reviews') && Array.isArray(data.reviews)
+      ? (data.reviews as readonly OwnerBusinessReviewItem[])
+      : [];
+  const reviewsDegraded =
+    Object.hasOwn(data, 'reviews_degraded') && data.reviews_degraded === true;
   return {
     kind: 'authenticated',
     businesses: data.businesses as readonly OwnerBusinessSummary[],
-    legacyClaims: Array.isArray(data.legacy_claims)
-      ? (data.legacy_claims as readonly OwnerLegacyClaim[])
-      : [],
-    reviews: Array.isArray(data.reviews)
-      ? (data.reviews as readonly OwnerBusinessReviewItem[])
-      : [],
-    reviewsDegraded: data.reviews_degraded === true,
+    legacyClaims,
+    reviews,
+    reviewsDegraded,
   };
 }
 
@@ -503,39 +589,234 @@ export function resolveBusinessWorkspaceStateTransition(
 }
 
 type ReadableFetchResponse = Pick<Response, 'json'> & {
+  readonly status?: number;
   readonly headers?: Pick<Headers, 'get'> | null;
-  readonly body?: { cancel?: () => unknown } | null;
+  readonly body?: {
+    readonly cancel?: () => unknown;
+    readonly getReader?: () => ReadableStreamDefaultReader<Uint8Array>;
+  } | null;
+  readonly text?: () => Promise<string>;
 };
 
 function hasNonJsonContentType(res: ReadableFetchResponse): boolean {
-  const contentType = res.headers?.get?.('content-type');
-  if (typeof contentType !== 'string' || contentType.trim() === '') {
+  let contentType: string | null | undefined;
+  try {
+    contentType = res.headers?.get?.('content-type');
+  } catch {
+    return true;
+  }
+  if (contentType === null || contentType === undefined) {
     return false;
   }
-  return !/(?:application|text)\/(?:[a-z0-9.+-]+\+)?json\b/i.test(contentType);
+  if (typeof contentType !== 'string') {
+    return true;
+  }
+  const trimmed = contentType.trim();
+  if (trimmed === '') {
+    return false;
+  }
+  if (
+    trimmed.length > MAX_BUSINESS_CONTENT_TYPE_LENGTH ||
+    trimmed.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(trimmed) ||
+    HAS_LONE_SURROGATE_RE.test(trimmed)
+  ) {
+    return true;
+  }
+  const mediaType = trimmed.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return !/^(?:application|text)\/(?:[a-z0-9.+-]+\+)?json$/i.test(mediaType);
+}
+
+function hasOversizedContentLength(
+  res: ReadableFetchResponse,
+  maxBytes: number
+): boolean {
+  let rawContentLength: string | null | undefined;
+  try {
+    rawContentLength = res.headers?.get?.('content-length');
+  } catch {
+    return true;
+  }
+  if (rawContentLength === null || rawContentLength === undefined) {
+    return false;
+  }
+  if (typeof rawContentLength !== 'string') {
+    return true;
+  }
+  const trimmed = rawContentLength.trim();
+  if (trimmed === '') {
+    return false;
+  }
+  const parts = trimmed.split(',');
+  for (const part of parts) {
+    const value = part.trim();
+    if (!/^\d+$/.test(value)) {
+      return true;
+    }
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed > maxBytes) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (signal?.aborted) {
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_BUSINESS_READ> | null = signal
+    ? new Promise<typeof ABORTED_BUSINESS_READ>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_BUSINESS_READ);
+          return;
+        }
+        onAbort = () => {
+          resolve(ABORTED_BUSINESS_READ);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+
+  try {
+    const workPromise = Promise.resolve(work());
+    if (abortPromise) {
+      workPromise.then(noopBusiness, noopBusiness);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_BUSINESS_READ || signal?.aborted) {
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (signal?.aborted) {
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
 }
 
 export async function readJsonPayloadSafely<T>(
-  res: ReadableFetchResponse
+  res: ReadableFetchResponse,
+  signal?: AbortSignal,
+  maxBytes: number = MAX_BUSINESS_JSON_BYTES
 ): Promise<T | null> {
-  if (hasNonJsonContentType(res)) {
+  if (!res) {
+    return null;
+  }
+  if (signal?.aborted) {
     cancelUnreadResponseBody(res);
     return null;
   }
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let status: unknown;
   try {
-    const parsed: unknown = await res.json();
-    if (
-      typeof parsed !== 'object' ||
-      parsed === null ||
-      Array.isArray(parsed)
-    ) {
-      return null;
-    }
-    return parsed as T;
+    status = res.status;
   } catch {
     cancelUnreadResponseBody(res);
     return null;
   }
+  if (status === 204 || status === 205 || status === 304) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  if (hasNonJsonContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (hasOversizedContentLength(res, maxBytes)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let hasStreamBody = false;
+  let bodyIsNullish = false;
+  try {
+    const body = res.body;
+    bodyIsNullish = body == null;
+    hasStreamBody = !bodyIsNullish && typeof body?.getReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+
+  let hasTextMethod = false;
+  if (bodyIsNullish) {
+    try {
+      hasTextMethod = typeof res.text === 'function';
+    } catch {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+  }
+
+  let parsed: unknown;
+  if (hasStreamBody || (bodyIsNullish && hasTextMethod)) {
+    const bounded = await readBoundedJsonResponse(
+      res as unknown as Response,
+      maxBytes,
+      signal
+    );
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+    parsed = bounded.value;
+  } else {
+    let jsonFn: unknown;
+    try {
+      jsonFn = res.json;
+    } catch {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+    if (typeof jsonFn !== 'function') {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (jsonFn as (this: unknown) => Promise<unknown>).call(res),
+        signal
+      );
+      if (raced.aborted) {
+        cancelUnreadResponseBody(res);
+        return null;
+      }
+      parsed = raced.value;
+    } catch {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+  }
+
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  if (!isPlainJsonRecord(parsed)) {
+    return null;
+  }
+  return parsed as T;
 }
 
 export type BusinessListingsFetchOutcome =
@@ -588,13 +869,38 @@ export async function executeBusinessListingsFetch(params: {
       return { kind: 'unauthenticated' };
     }
 
-    const json = await readJsonPayloadSafely<BusinessListingsApiPayload>(res);
+    if (res.status === 204 || res.status === 205) {
+      cancelUnreadResponseBody(res);
+      return {
+        kind: 'error',
+        status: res.status,
+        payload: null,
+        preserveListings: true,
+      };
+    }
+
+    const json = await readJsonPayloadSafely<BusinessListingsApiPayload>(
+      res,
+      params.controller.signal
+    );
 
     if (params.isStale() || params.controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
       return { kind: 'stale' };
     }
 
-    if (!res.ok || !json?.ok || !Array.isArray(json.data?.listings)) {
+    const listingsData =
+      isPlainJsonRecord(json) &&
+      Object.hasOwn(json, 'ok') &&
+      json.ok === true &&
+      Object.hasOwn(json, 'data') &&
+      isPlainJsonRecord(json.data) &&
+      Object.hasOwn(json.data, 'listings') &&
+      Array.isArray(json.data.listings)
+        ? (json.data.listings as readonly OwnerBusinessListing[])
+        : null;
+
+    if (!res.ok || listingsData === null) {
       cancelUnreadResponseBody(res);
       return {
         kind: 'error',
@@ -606,7 +912,7 @@ export async function executeBusinessListingsFetch(params: {
 
     return {
       kind: 'ok',
-      listings: json.data.listings,
+      listings: listingsData,
     };
   } catch {
     if (params.isStale() || params.controller.signal.aborted) {
@@ -622,6 +928,7 @@ export async function executeBusinessListingsFetch(params: {
 }
 
 export type BusinessMutationResponseOutcome<T extends ApiErrorPayload> =
+  | { readonly kind: 'aborted' }
   | { readonly kind: 'unauthenticated' }
   | { readonly kind: 'ok'; readonly payload: T }
   | {
@@ -635,15 +942,37 @@ export async function parseBusinessMutationResponse<
 >(
   res: Pick<Response, 'ok' | 'status' | 'json'> & {
     readonly headers?: Pick<Headers, 'get'> | null;
-    readonly body?: { cancel?: () => unknown } | null;
-  }
+    readonly body?: {
+      readonly cancel?: () => unknown;
+      readonly getReader?: () => ReadableStreamDefaultReader<Uint8Array>;
+    } | null;
+    readonly text?: () => Promise<string>;
+  },
+  signal?: AbortSignal
 ): Promise<BusinessMutationResponseOutcome<T>> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'aborted' };
+  }
   if (res.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'unauthenticated' };
   }
-  const json = await readJsonPayloadSafely<T>(res);
-  if (!res.ok || !json?.ok) {
+  if (res.status === 204 || res.status === 205) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', status: res.status, payload: null };
+  }
+  const json = await readJsonPayloadSafely<T>(res, signal);
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'aborted' };
+  }
+  if (
+    !res.ok ||
+    !isPlainJsonRecord(json) ||
+    !Object.hasOwn(json, 'ok') ||
+    json.ok !== true
+  ) {
     cancelUnreadResponseBody(res);
     return { kind: 'error', status: res.status, payload: json };
   }
@@ -1383,12 +1712,19 @@ export default function BusinessOwnerDashboard({
   const listingsTabRef = useRef<HTMLButtonElement | null>(null);
   const claimsTabRef = useRef<HTMLButtonElement | null>(null);
   const reviewsTabRef = useRef<HTMLButtonElement | null>(null);
+  const mountedRef = useRef(true);
   const authStateRef = useRef<BusinessDashboardAuthState>('loading');
   const workspaceReqSeqRef = useRef(0);
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const listingsReqSeqRef = useRef(0);
   const listingsAbortRef = useRef<AbortController | null>(null);
   const activeListingsScopeRef = useRef<BusinessListingsScope | null>(null);
+  const mutationAbortControllersRef = useRef<Set<AbortController>>(new Set());
+  const bizSubmittingRef = useRef(false);
+  const listingSubmittingRef = useRef(false);
+  const linkSubmittingRef = useRef(false);
+  const listingActionBusyRef = useRef(false);
+  const replySubmittingRef = useRef(false);
 
   const [authState, setAuthState] =
     useState<BusinessDashboardAuthState>('loading');
@@ -1535,7 +1871,9 @@ export default function BusinessOwnerDashboard({
     listingsAbortRef.current?.abort();
     listingsAbortRef.current = null;
     listingsReqSeqRef.current += 1;
+    abortTrackedMutationControllers(mutationAbortControllersRef.current);
     activeListingsScopeRef.current = null;
+    if (!mountedRef.current) return;
     setBusinesses([]);
     setLegacyClaims([]);
     setReviews([]);
@@ -1579,7 +1917,11 @@ export default function BusinessOwnerDashboard({
 
   const mapApiError = useCallback(
     (status: number, payload: ApiErrorPayload | null): string => {
-      const code = payload?.code;
+      const safePayload = isPlainJsonRecord(payload) ? payload : null;
+      const rawCode = safePayload
+        ? readSafeOwnProp(safePayload, 'code')
+        : undefined;
+      const code = typeof rawCode === 'string' ? rawCode : undefined;
       if (status === 409) {
         if (code === 'DOMAIN_ALREADY_VERIFIED') {
           return copy.domainConflictError;
@@ -1600,7 +1942,14 @@ export default function BusinessOwnerDashboard({
       if (status === 404 && code === 'ITEM_NOT_FOUND') {
         return copy.itemNotFoundError;
       }
-      return payload?.error || copy.genericError;
+      const rawError = safePayload
+        ? readSafeOwnProp(safePayload, 'error')
+        : undefined;
+      const errorText =
+        typeof rawError === 'string' && rawError.trim().length > 0
+          ? rawError
+          : '';
+      return errorText || copy.genericError;
     },
     [
       copy.domainConflictError,
@@ -1618,6 +1967,7 @@ export default function BusinessOwnerDashboard({
       preferBusinessId?: string | null,
       preservedSuccessMessage?: string | null
     ) => {
+      if (!mountedRef.current) return;
       workspaceAbortRef.current?.abort();
       const controller = new AbortController();
       workspaceAbortRef.current = controller;
@@ -1631,7 +1981,11 @@ export default function BusinessOwnerDashboard({
           signal: controller.signal,
         });
 
-        if (workspaceReqSeqRef.current !== seq || controller.signal.aborted) {
+        if (
+          !mountedRef.current ||
+          workspaceReqSeqRef.current !== seq ||
+          controller.signal.aborted
+        ) {
           cancelUnreadResponseBody(res);
           return;
         }
@@ -1642,10 +1996,22 @@ export default function BusinessOwnerDashboard({
           return;
         }
 
-        const json =
-          await readJsonPayloadSafely<BusinessWorkspaceApiPayload>(res);
+        let json: BusinessWorkspaceApiPayload | null = null;
+        if (res.status === 204 || res.status === 205) {
+          cancelUnreadResponseBody(res);
+        } else {
+          json = await readJsonPayloadSafely<BusinessWorkspaceApiPayload>(
+            res,
+            controller.signal
+          );
+        }
 
-        if (workspaceReqSeqRef.current !== seq || controller.signal.aborted) {
+        if (
+          !mountedRef.current ||
+          workspaceReqSeqRef.current !== seq ||
+          controller.signal.aborted
+        ) {
+          cancelUnreadResponseBody(res);
           return;
         }
 
@@ -1660,9 +2026,16 @@ export default function BusinessOwnerDashboard({
           return;
         }
 
+        const rawSchemaError = isPlainJsonRecord(json)
+          ? readSafeOwnProp(json, 'error')
+          : undefined;
+        const schemaErrorMessage =
+          typeof rawSchemaError === 'string' && rawSchemaError.trim().length > 0
+            ? rawSchemaError
+            : copy.schemaUnavailableDescription;
         const errorMessage =
           outcome.kind === 'schema_unavailable'
-            ? json?.error || copy.schemaUnavailableDescription
+            ? schemaErrorMessage
             : outcome.kind === 'error'
               ? mapApiError(outcome.status, outcome.payload)
               : copy.genericError;
@@ -1738,7 +2111,11 @@ export default function BusinessOwnerDashboard({
         );
         updateAuthState(transition.nextAuthState);
       } catch {
-        if (workspaceReqSeqRef.current !== seq || controller.signal.aborted) {
+        if (
+          !mountedRef.current ||
+          workspaceReqSeqRef.current !== seq ||
+          controller.signal.aborted
+        ) {
           return;
         }
         const transition = resolveBusinessWorkspaceStateTransition(
@@ -1793,6 +2170,7 @@ export default function BusinessOwnerDashboard({
       statusFilter: ListingStatusFilter,
       preservedSuccessMessage?: string | null
     ) => {
+      if (!mountedRef.current) return;
       listingsAbortRef.current?.abort();
       const controller = new AbortController();
       listingsAbortRef.current = controller;
@@ -1806,10 +2184,11 @@ export default function BusinessOwnerDashboard({
           businessId,
           statusFilter,
           controller,
-          isStale: () => listingsReqSeqRef.current !== seq,
+          isStale: () =>
+            !mountedRef.current || listingsReqSeqRef.current !== seq,
         });
 
-        if (outcome.kind === 'stale') {
+        if (!mountedRef.current || outcome.kind === 'stale') {
           return;
         }
         if (outcome.kind === 'unauthenticated') {
@@ -1852,7 +2231,7 @@ export default function BusinessOwnerDashboard({
         if (listingsAbortRef.current === controller) {
           listingsAbortRef.current = null;
         }
-        if (listingsReqSeqRef.current === seq) {
+        if (mountedRef.current && listingsReqSeqRef.current === seq) {
           setLoadingListings(false);
         }
       }
@@ -1862,6 +2241,7 @@ export default function BusinessOwnerDashboard({
 
   const refetchActiveListings = useCallback(
     async (preservedSuccessMessage?: string | null) => {
+      if (!mountedRef.current) return;
       await executePostMutationListingsRefresh({
         getActiveScope: () => activeListingsScopeRef.current,
         fetchListings: fetchListingsForBusiness,
@@ -1874,6 +2254,17 @@ export default function BusinessOwnerDashboard({
   useEffect(() => {
     activeListingsScopeRef.current = activeListingsScope;
   }, [activeListingsScope]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const trackedMutations = mutationAbortControllersRef.current;
+    return () => {
+      mountedRef.current = false;
+      workspaceAbortRef.current?.abort();
+      listingsAbortRef.current?.abort();
+      abortTrackedMutationControllers(trackedMutations);
+    };
+  }, []);
 
   useEffect(() => {
     void fetchWorkspace();
@@ -1974,9 +2365,15 @@ export default function BusinessOwnerDashboard({
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
-    if (bizSubmitting || !businessDialogMode) return;
+    if (bizSubmittingRef.current || bizSubmitting || !businessDialogMode) {
+      return;
+    }
+    bizSubmittingRef.current = true;
     setBizSubmitting(true);
     setBizDialogError(null);
+    const { controller, release } = createTrackedMutationController(
+      mutationAbortControllersRef.current
+    );
 
     try {
       const normalizedRoles = bizRoles.includes(bizPrimaryType)
@@ -2005,19 +2402,32 @@ export default function BusinessOwnerDashboard({
         method: isEdit ? 'PATCH' : 'POST',
         cache: 'no-store',
         redirect: 'error',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(payload),
       });
 
+      if (!mountedRef.current || controller.signal.aborted) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
+
       const outcome = await parseBusinessMutationResponse<
         {
           readonly ok?: boolean;
           readonly data?: { readonly business?: { readonly id?: string } };
         } & ApiErrorPayload
-      >(res);
+      >(res, controller.signal);
 
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        outcome.kind === 'aborted'
+      ) {
+        return;
+      }
       if (outcome.kind === 'unauthenticated') {
         handleSessionExpired();
         return;
@@ -2027,9 +2437,18 @@ export default function BusinessOwnerDashboard({
         return;
       }
 
+      const rawData = readSafeOwnProp(outcome.payload, 'data');
+      const rawBusiness = isPlainJsonRecord(rawData)
+        ? readSafeOwnProp(rawData, 'business')
+        : undefined;
+      const rawCreatedId = isPlainJsonRecord(rawBusiness)
+        ? readSafeOwnProp(rawBusiness, 'id')
+        : undefined;
       const createdBusinessId = isEdit
         ? null
-        : (outcome.payload.data?.business?.id ?? null);
+        : typeof rawCreatedId === 'string' && rawCreatedId.length > 0
+          ? rawCreatedId
+          : null;
       const successMessage = isEdit
         ? copy.businessUpdatedSuccess
         : copy.businessCreatedSuccess;
@@ -2039,11 +2458,19 @@ export default function BusinessOwnerDashboard({
         kind: 'success',
         message: successMessage,
       });
+      if (!mountedRef.current) return;
       await fetchWorkspace(createdBusinessId, successMessage);
     } catch {
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
       setBizDialogError(copy.genericError);
     } finally {
-      setBizSubmitting(false);
+      release();
+      bizSubmittingRef.current = false;
+      if (mountedRef.current) {
+        setBizSubmitting(false);
+      }
     }
   };
 
@@ -2091,11 +2518,21 @@ export default function BusinessOwnerDashboard({
   };
 
   const submitListingModal = async (submitForReview: boolean) => {
-    if (listingSubmitting || !listingDialogMode) return;
+    if (
+      listingSubmittingRef.current ||
+      listingSubmitting ||
+      !listingDialogMode
+    ) {
+      return;
+    }
     if (listingDialogMode === 'create' && !listingDialogBusinessId) return;
     if (listingDialogMode === 'edit' && !editingListingId) return;
+    listingSubmittingRef.current = true;
     setListingSubmitting(true);
     setListingDialogError(null);
+    const { controller, release } = createTrackedMutationController(
+      mutationAbortControllersRef.current
+    );
 
     try {
       const parsedPrice =
@@ -2108,6 +2545,7 @@ export default function BusinessOwnerDashboard({
           method: 'POST',
           cache: 'no-store',
           redirect: 'error',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
           },
@@ -2129,7 +2567,22 @@ export default function BusinessOwnerDashboard({
           }),
         });
 
-        const outcome = await parseBusinessMutationResponse(res);
+        if (!mountedRef.current || controller.signal.aborted) {
+          cancelUnreadResponseBody(res);
+          return;
+        }
+
+        const outcome = await parseBusinessMutationResponse(
+          res,
+          controller.signal
+        );
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          outcome.kind === 'aborted'
+        ) {
+          return;
+        }
         if (outcome.kind === 'unauthenticated') {
           handleSessionExpired();
           return;
@@ -2142,6 +2595,7 @@ export default function BusinessOwnerDashboard({
         setListingDialogMode(null);
         setListingDialogBusinessId(null);
         setNotice({ kind: 'success', message: copy.listingCreatedSuccess });
+        if (!mountedRef.current) return;
         await Promise.all([
           fetchWorkspace(null, copy.listingCreatedSuccess),
           refetchActiveListings(copy.listingCreatedSuccess),
@@ -2153,6 +2607,7 @@ export default function BusinessOwnerDashboard({
         method: 'PATCH',
         cache: 'no-store',
         redirect: 'error',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
         },
@@ -2174,7 +2629,22 @@ export default function BusinessOwnerDashboard({
         }),
       });
 
-      const outcome = await parseBusinessMutationResponse(res);
+      if (!mountedRef.current || controller.signal.aborted) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
+
+      const outcome = await parseBusinessMutationResponse(
+        res,
+        controller.signal
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        outcome.kind === 'aborted'
+      ) {
+        return;
+      }
       if (outcome.kind === 'unauthenticated') {
         handleSessionExpired();
         return;
@@ -2187,11 +2657,19 @@ export default function BusinessOwnerDashboard({
       setListingDialogMode(null);
       setListingDialogBusinessId(null);
       setNotice({ kind: 'success', message: copy.listingUpdatedSuccess });
+      if (!mountedRef.current) return;
       await refetchActiveListings(copy.listingUpdatedSuccess);
     } catch {
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
       setListingDialogError(copy.genericError);
     } finally {
-      setListingSubmitting(false);
+      release();
+      listingSubmittingRef.current = false;
+      if (mountedRef.current) {
+        setListingSubmitting(false);
+      }
     }
   };
 
@@ -2211,9 +2689,15 @@ export default function BusinessOwnerDashboard({
     event: React.FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
-    if (!linkDialogBusinessId || linkSubmitting) return;
+    if (!linkDialogBusinessId || linkSubmittingRef.current || linkSubmitting) {
+      return;
+    }
+    linkSubmittingRef.current = true;
     setLinkSubmitting(true);
     setLinkDialogError(null);
+    const { controller, release } = createTrackedMutationController(
+      mutationAbortControllersRef.current
+    );
 
     try {
       const cleaned = linkItemInput.trim();
@@ -2235,13 +2719,29 @@ export default function BusinessOwnerDashboard({
         method: 'POST',
         cache: 'no-store',
         redirect: 'error',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
       });
 
-      const outcome = await parseBusinessMutationResponse(res);
+      if (!mountedRef.current || controller.signal.aborted) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
+
+      const outcome = await parseBusinessMutationResponse(
+        res,
+        controller.signal
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        outcome.kind === 'aborted'
+      ) {
+        return;
+      }
       if (outcome.kind === 'unauthenticated') {
         handleSessionExpired();
         return;
@@ -2254,14 +2754,22 @@ export default function BusinessOwnerDashboard({
       setLinkDialogOpen(false);
       setLinkDialogBusinessId(null);
       setNotice({ kind: 'success', message: copy.listingCreatedSuccess });
+      if (!mountedRef.current) return;
       await Promise.all([
         fetchWorkspace(null, copy.listingCreatedSuccess),
         refetchActiveListings(copy.listingCreatedSuccess),
       ]);
     } catch {
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
       setLinkDialogError(copy.genericError);
     } finally {
-      setLinkSubmitting(false);
+      release();
+      linkSubmittingRef.current = false;
+      if (mountedRef.current) {
+        setLinkSubmitting(false);
+      }
     }
   };
 
@@ -2269,15 +2777,22 @@ export default function BusinessOwnerDashboard({
     listing: OwnerBusinessListing,
     action: 'submit' | 'archive'
   ) => {
-    if (!selectedBusiness || listingBusyId) return;
+    if (!selectedBusiness || listingActionBusyRef.current || listingBusyId) {
+      return;
+    }
+    listingActionBusyRef.current = true;
     setListingBusyId(listing.id);
     setNotice(null);
+    const { controller, release } = createTrackedMutationController(
+      mutationAbortControllersRef.current
+    );
 
     try {
       const res = await fetch('/api/v1/rate/business/listings', {
         method: 'PATCH',
         cache: 'no-store',
         redirect: 'error',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
         },
@@ -2287,7 +2802,22 @@ export default function BusinessOwnerDashboard({
         }),
       });
 
-      const outcome = await parseBusinessMutationResponse(res);
+      if (!mountedRef.current || controller.signal.aborted) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
+
+      const outcome = await parseBusinessMutationResponse(
+        res,
+        controller.signal
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        outcome.kind === 'aborted'
+      ) {
+        return;
+      }
       if (outcome.kind === 'unauthenticated') {
         handleSessionExpired();
         return;
@@ -2308,27 +2838,39 @@ export default function BusinessOwnerDashboard({
         kind: 'success',
         message: successMessage,
       });
+      if (!mountedRef.current) return;
       await Promise.all([
         fetchWorkspace(null, successMessage),
         refetchActiveListings(successMessage),
       ]);
     } catch {
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
       setNotice({ kind: 'error', message: copy.genericError });
     } finally {
-      setListingBusyId(null);
+      release();
+      listingActionBusyRef.current = false;
+      if (mountedRef.current) {
+        setListingBusyId(null);
+      }
     }
   };
 
   const handleSubmitReviewReply = async (review: OwnerBusinessReviewItem) => {
-    if (!selectedBusiness || replyBusyId) return;
+    if (!selectedBusiness || replySubmittingRef.current || replyBusyId) return;
     const draft = (replyDrafts[review.id] ?? review.seller_reply ?? '').trim();
     if (draft.length < SELLER_REPLY_MIN) {
       setNotice({ kind: 'error', message: copy.replyTooShortError });
       return;
     }
 
+    replySubmittingRef.current = true;
     setReplyBusyId(review.id);
     setNotice(null);
+    const { controller, release } = createTrackedMutationController(
+      mutationAbortControllersRef.current
+    );
 
     try {
       const res = await fetch(
@@ -2337,6 +2879,7 @@ export default function BusinessOwnerDashboard({
           method: 'POST',
           cache: 'no-store',
           redirect: 'error',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
           },
@@ -2347,7 +2890,22 @@ export default function BusinessOwnerDashboard({
         }
       );
 
-      const outcome = await parseBusinessMutationResponse(res);
+      if (!mountedRef.current || controller.signal.aborted) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
+
+      const outcome = await parseBusinessMutationResponse(
+        res,
+        controller.signal
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        outcome.kind === 'aborted'
+      ) {
+        return;
+      }
       if (outcome.kind === 'unauthenticated') {
         handleSessionExpired();
         return;
@@ -2361,11 +2919,19 @@ export default function BusinessOwnerDashboard({
       }
 
       setNotice({ kind: 'success', message: copy.replySavedSuccess });
+      if (!mountedRef.current) return;
       await fetchWorkspace(null, copy.replySavedSuccess);
     } catch {
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
       setNotice({ kind: 'error', message: copy.genericError });
     } finally {
-      setReplyBusyId(null);
+      release();
+      replySubmittingRef.current = false;
+      if (mountedRef.current) {
+        setReplyBusyId(null);
+      }
     }
   };
 
