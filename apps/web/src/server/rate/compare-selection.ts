@@ -21,7 +21,12 @@ import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
 import { resolveCompareTargets } from './item-compare';
 import { groupCatalogRowsByItem, whenItemModel } from './item-directory';
 import { ITEM_VARIANT_SLUG_SUFFIX } from './item-model';
-import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsArray,
+} from '@/lib/client-guards';
 
 type CompareSearchParams = Record<string, string | string[] | undefined>;
 
@@ -31,7 +36,9 @@ const MAX_OBJECT_KEYS = 256;
 const MAX_ID_LENGTH = 256;
 const MAX_TEXT_LENGTH = 2048;
 const MAX_CSV_LENGTH = 4096;
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
 const ARRAY_INDEX_REGEX = /^(?:0|[1-9]\d{0,9})$/;
+const DB_MASTER_SLUG_RE = /^[a-z0-9._-]+$/;
 const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -314,36 +321,185 @@ function safeReadOwnEnvelopeProp(
   }
 }
 
-function parseEnvelopeHttpStatus(raw: unknown): {
-  readonly ok: boolean;
-  readonly status: number | null;
-} {
+export type ParsedEnvelopeHttpStatus =
+  | { readonly kind: 'absent'; readonly status: null }
+  | { readonly kind: 'transport_zero'; readonly status: 0 }
+  | { readonly kind: 'http'; readonly status: number }
+  | { readonly kind: 'invalid'; readonly status: null };
+
+/**
+ * Parses a PostgREST envelope HTTP `status` field.
+ *
+ * Rejects `-0`, control characters, lone UTF-16 surrogates, unbounded strings,
+ * and non-ASCII whitespace before trimming, and classifies `+0` / `'0'` as
+ * `transport_zero` distinctly from valid HTTP status codes (`100..599`).
+ *
+ * @internal Exported for unit tests.
+ */
+export function parseEnvelopeHttpStatus(
+  raw: unknown
+): ParsedEnvelopeHttpStatus {
   if (raw === undefined) {
-    return { ok: true, status: null };
+    return { kind: 'absent', status: null };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
-      return { ok: false, status: null };
+    if (Object.is(raw, -0)) {
+      return { kind: 'invalid', status: null };
     }
-    return { ok: true, status: raw };
+    if (raw === 0) {
+      return { kind: 'transport_zero', status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { kind: 'invalid', status: null };
+    }
+    return { kind: 'http', status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { kind: 'invalid', status: null };
+    }
+    if (/^ *0 *$/.test(raw)) {
+      return { kind: 'transport_zero', status: 0 };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { kind: 'http', status: Number(raw.trim()) };
+    }
+    return { kind: 'invalid', status: null };
+  }
+  return { kind: 'invalid', status: null };
+}
+
+function isFailureHttpStatus(status: number | null): status is number {
+  return (
+    status !== null &&
+    (status < 200 || status === 204 || status === 205 || status >= 300)
+  );
+}
+
+function resolveEnvelopeEffectiveStatus(
+  envStatus: number | null,
+  errStatus: number | null
+): number | null {
+  if (envStatus === null) return errStatus;
+  if (errStatus === null) return envStatus;
+  if (envStatus === 0 || errStatus === 0) return 0;
+  if (errStatus >= 500 && envStatus < 500) return errStatus;
+  if (isFailureHttpStatus(errStatus) && !isFailureHttpStatus(envStatus)) {
+    return errStatus;
+  }
+  return envStatus;
+}
+
+type InspectedEnvelopeError =
+  | {
+      readonly ok: true;
+      readonly message: string | null;
+      readonly parsedStatus: ParsedEnvelopeHttpStatus;
+    }
+  | {
+      readonly ok: false;
+    };
+
+function inspectEnvelopeError(rawError: unknown): InspectedEnvelopeError {
+  if (typeof rawError === 'string') {
+    const trimmed = rawError.trim();
+    return {
+      ok: true,
+      message: trimmed.length > 0 ? sanitizeText(trimmed) : null,
+      parsedStatus: { kind: 'absent', status: null },
+    };
+  }
+  if (typeof rawError !== 'object' && typeof rawError !== 'function') {
+    return {
+      ok: true,
+      message: null,
+      parsedStatus: { kind: 'absent', status: null },
+    };
+  }
+  if (rawError === null) {
+    return {
+      ok: true,
+      message: null,
+      parsedStatus: { kind: 'absent', status: null },
+    };
+  }
+  let ownKeys: Array<string | symbol>;
+  try {
+    Object.getPrototypeOf(rawError);
+    ownKeys = Reflect.ownKeys(rawError);
+  } catch {
+    return { ok: false };
+  }
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    if (ownKeys[i] === '__proto__') {
+      return { ok: false };
+    }
+  }
+
+  let message: string | null = null;
+  if (isErrorInstance(rawError)) {
+    let rawMessage: unknown;
+    try {
+      rawMessage = rawError.message;
+    } catch {
+      return { ok: false };
+    }
+    if (typeof rawMessage === 'string') {
+      const trimmed = rawMessage.trim();
+      if (trimmed.length > 0) {
+        message = sanitizeText(trimmed);
       }
     }
-    return { ok: false, status: null };
+  } else {
+    const messageProp = safeReadOwnEnvelopeProp(
+      rawError as Record<string, unknown>,
+      'message'
+    );
+    if (!messageProp.ok) {
+      return { ok: false };
+    }
+    if (messageProp.present && typeof messageProp.value === 'string') {
+      const trimmed = messageProp.value.trim();
+      if (trimmed.length > 0) {
+        message = sanitizeText(trimmed);
+      }
+    }
   }
-  return { ok: false, status: null };
+
+  const statusProp = safeReadOwnEnvelopeProp(
+    rawError as Record<string, unknown>,
+    'status'
+  );
+  if (!statusProp.ok) {
+    return { ok: false };
+  }
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (parsedStatus.kind === 'invalid') {
+    return { ok: false };
+  }
+  return { ok: true, message, parsedStatus };
 }
+
+const INVALID_DB_RESULT = {
+  ok: false,
+  data: undefined,
+  error: undefined,
+  count: undefined,
+  status: null,
+} as const;
 
 /**
  * Parses a PostgREST envelope while preserving envelope validity (`ok`) and
  * parsed HTTP `status` so callers fail closed on malformed envelopes, throwing
- * getters, empty envelopes, and invalid HTTP status values.
+ * getters, empty envelopes, own `__proto__` envelopes, missing `data` when
+ * `error` is null, and invalid HTTP status values.
  *
  * @internal Exported for unit tests.
  */
@@ -355,66 +511,55 @@ export function readDbResult(raw: unknown): {
   status: number | null;
 } {
   if (!isPlainRecord(raw)) {
-    return {
-      ok: false,
-      data: undefined,
-      error: undefined,
-      count: undefined,
-      status: null,
-    };
+    return { ...INVALID_DB_RESULT };
+  }
+  let ownKeys: Array<string | symbol>;
+  try {
+    ownKeys = Reflect.ownKeys(raw);
+  } catch {
+    return { ...INVALID_DB_RESULT };
+  }
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    if (ownKeys[i] === '__proto__') {
+      return { ...INVALID_DB_RESULT };
+    }
   }
   const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
   const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
   const countProp = safeReadOwnEnvelopeProp(raw, 'count');
   const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
   if (!dataProp.ok || !errorProp.ok || !countProp.ok || !statusProp.ok) {
-    return {
-      ok: false,
-      data: undefined,
-      error: undefined,
-      count: undefined,
-      status: null,
-    };
+    return { ...INVALID_DB_RESULT };
   }
-  if (!dataProp.present && !errorProp.present) {
-    return {
-      ok: false,
-      data: undefined,
-      error: undefined,
-      count: undefined,
-      status: null,
-    };
-  }
-  const rawStatus = statusProp.present ? statusProp.value : undefined;
   const hasError =
     errorProp.present &&
     errorProp.value !== null &&
     errorProp.value !== undefined;
-  if (rawStatus === 0 && hasError) {
-    return {
-      ok: true,
-      data: dataProp.value,
-      error: errorProp.value,
-      count: countProp.value,
-      status: 0,
-    };
+  if (!dataProp.present && !hasError) {
+    return { ...INVALID_DB_RESULT };
   }
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
   const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
-  if (!parsedStatus.ok) {
-    return {
-      ok: false,
-      data: undefined,
-      error: undefined,
-      count: undefined,
-      status: null,
-    };
+  if (parsedStatus.kind === 'invalid') {
+    return { ...INVALID_DB_RESULT };
+  }
+  if (parsedStatus.kind === 'transport_zero' && !hasError) {
+    return { ...INVALID_DB_RESULT };
+  }
+  let errorStatus: number | null = null;
+  if (hasError) {
+    const inspectedError = inspectEnvelopeError(errorProp.value);
+    if (!inspectedError.ok) {
+      return { ...INVALID_DB_RESULT };
+    }
+    errorStatus = inspectedError.parsedStatus.status;
   }
   return {
     ok: true,
     data: dataProp.value,
     error: errorProp.value,
     count: countProp.value,
-    status: parsedStatus.status,
+    status: resolveEnvelopeEffectiveStatus(parsedStatus.status, errorStatus),
   };
 }
 
@@ -428,27 +573,32 @@ function assertValidCompareDbListResult(
       message: 'Malformed database response envelope',
     });
   }
-  if (status === 0 || status === 204 || (status !== null && status >= 500)) {
-    const cause =
-      error !== null && error !== undefined
-        ? (error as { message?: string })
-        : {
-            message:
-              status === 0
-                ? 'PostgREST transport failure (HTTP 0).'
-                : `PostgREST upstream returned HTTP ${status}.`,
-          };
-    throw new RateDataUnavailableError(what, cause);
-  }
   if (error !== null && error !== undefined) {
-    throw new RateDataUnavailableError(
-      what,
-      error as { message?: string } | null
+    const inspectedError = inspectEnvelopeError(error);
+    if (!inspectedError.ok) {
+      throw new RateDataUnavailableError(what, {
+        message: 'Malformed database response envelope',
+      });
+    }
+    const effectiveStatus = resolveEnvelopeEffectiveStatus(
+      status,
+      inspectedError.parsedStatus.status
     );
+    const causeMessage =
+      inspectedError.message ??
+      (effectiveStatus === 0
+        ? 'PostgREST transport failure (HTTP 0).'
+        : effectiveStatus !== null
+          ? `PostgREST upstream returned HTTP ${effectiveStatus}.`
+          : 'Database query returned an error.');
+    throw new RateDataUnavailableError(what, { message: causeMessage });
   }
-  if (status !== null && status >= 400) {
+  if (isFailureHttpStatus(status)) {
     throw new RateDataUnavailableError(what, {
-      message: `PostgREST upstream returned HTTP ${status}.`,
+      message:
+        status === 0
+          ? 'PostgREST transport failure (HTTP 0).'
+          : `PostgREST upstream returned HTTP ${status}.`,
     });
   }
   if (!safeIsArray(data)) {
@@ -457,6 +607,223 @@ function assertValidCompareDbListResult(
     });
   }
   return { data, count };
+}
+
+function isSafePlainRowRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    const ownKeys = Reflect.ownKeys(value);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      if (ownKeys[i] === '__proto__') return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function validateStrictCompareRows(
+  what: string,
+  rawData: unknown
+): readonly Record<string, unknown>[] {
+  if (!safeIsArray(rawData)) {
+    throw new RateDataUnavailableError(what, {
+      message: 'PostgREST response data is not an array.',
+    });
+  }
+  let dataLen: number;
+  let ownNames: string[];
+  let keys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(rawData) !== Array.prototype ||
+      Object.prototype.hasOwnProperty.call(rawData, '__proto__')
+    ) {
+      throw new RateDataUnavailableError(what, {
+        message: 'PostgREST response data is not a plain array.',
+      });
+    }
+    const rawLen: unknown = rawData.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > MAX_ARRAY_ELEMENTS
+    ) {
+      throw new RateDataUnavailableError(what, {
+        message: 'PostgREST response array length is invalid.',
+      });
+    }
+    dataLen = rawLen;
+    ownNames = Object.getOwnPropertyNames(rawData);
+    keys = Object.keys(rawData);
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) throw err;
+    throw new RateDataUnavailableError(what, {
+      message: 'PostgREST response array is unreadable.',
+    });
+  }
+  if (dataLen === 0) {
+    for (let i = 0; i < ownNames.length; i += 1) {
+      if (ARRAY_INDEX_REGEX.test(ownNames[i]!)) {
+        throw new RateDataUnavailableError(what, {
+          message: 'PostgREST response array contains out-of-range indices.',
+        });
+      }
+    }
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_REGEX.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= dataLen) {
+      throw new RateDataUnavailableError(what, {
+        message: 'PostgREST response array contains invalid indices.',
+      });
+    }
+    indices.push(index);
+  }
+  if (indices.length !== dataLen) {
+    throw new RateDataUnavailableError(what, {
+      message: 'PostgREST response array contains sparse holes.',
+    });
+  }
+  indices.sort((a, b) => a - b);
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i]!;
+    if (idx !== i) {
+      throw new RateDataUnavailableError(what, {
+        message: 'PostgREST response array contains sparse holes.',
+      });
+    }
+    let item: unknown;
+    try {
+      item = rawData[idx];
+    } catch {
+      throw new RateDataUnavailableError(what, {
+        message: 'PostgREST response row getter threw.',
+      });
+    }
+    if (!isSafePlainRowRecord(item)) {
+      throw new RateDataUnavailableError(what, {
+        message: 'PostgREST response contains a non-plain row.',
+      });
+    }
+    rows.push(item);
+  }
+  return rows;
+}
+
+function assertValidExactCount(
+  what: string,
+  count: unknown,
+  rowCount: number
+): number {
+  if (
+    typeof count !== 'number' ||
+    Object.is(count, -0) ||
+    !Number.isSafeInteger(count) ||
+    count < 0
+  ) {
+    throw new RateDataUnavailableError(what, {
+      message: 'PostgREST response exact count is invalid.',
+    });
+  }
+  if (count === 0) {
+    if (rowCount !== 0) {
+      throw new RateDataUnavailableError(what, {
+        message: 'PostgREST response exact count conflicts with returned rows.',
+      });
+    }
+    return 0;
+  }
+  if (rowCount === 0 || rowCount > count) {
+    throw new RateDataUnavailableError(what, {
+      message: 'PostgREST response exact count conflicts with returned rows.',
+    });
+  }
+  return count;
+}
+
+function isValidDbMasterSlug(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_ID_LENGTH &&
+    !HAS_CONTROL_CHAR_RE.test(value) &&
+    !HAS_LONE_SURROGATE_RE.test(value) &&
+    !isUnsafeObjectKey(value) &&
+    DB_MASTER_SLUG_RE.test(value) &&
+    /[a-z0-9]/.test(value) &&
+    !value.startsWith('.') &&
+    !value.endsWith('.') &&
+    !value.includes('..')
+  );
+}
+
+function isValidDbModelKey(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_TEXT_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(value) ||
+    HAS_LONE_SURROGATE_RE.test(value)
+  ) {
+    return false;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed !== value) {
+    return false;
+  }
+  const [brand] = value.split(':', 2);
+  return typeof brand === 'string' && brand.trim().length > 0;
+}
+
+function readValidatedAliasRow(row: Record<string, unknown>): {
+  readonly slug: string;
+  readonly modelKey: string;
+} {
+  const slugProp = safeReadOwnEnvelopeProp(row, 'slug');
+  const modelKeyProp = safeReadOwnEnvelopeProp(row, 'model_key');
+  if (
+    !slugProp.ok ||
+    !modelKeyProp.ok ||
+    !slugProp.present ||
+    !modelKeyProp.present ||
+    !isValidDbMasterSlug(slugProp.value) ||
+    !isValidDbModelKey(modelKeyProp.value)
+  ) {
+    throw new RateDataUnavailableError('compare alias', {
+      message: 'PostgREST compare alias row is malformed.',
+    });
+  }
+  return {
+    slug: slugProp.value,
+    modelKey: modelKeyProp.value,
+  };
+}
+
+function assertValidSiblingRows(
+  rows: readonly Record<string, unknown>[]
+): void {
+  for (let i = 0; i < rows.length; i += 1) {
+    const slugProp = safeReadOwnEnvelopeProp(rows[i]!, 'slug');
+    if (
+      !slugProp.ok ||
+      !slugProp.present ||
+      !isValidDbMasterSlug(slugProp.value)
+    ) {
+      throw new RateDataUnavailableError('compare siblings', {
+        message: 'PostgREST compare sibling row is malformed.',
+      });
+    }
+  }
 }
 
 function filterSafeMasterProducts(value: unknown): MasterProduct[] {
@@ -587,25 +954,31 @@ export async function readUniqueCompareMaster(
     'compare alias',
     rawAliasResult
   );
-  const candidates = denseArrayElements(data);
-  const candidate = candidates.length > 0 ? candidates[0] : undefined;
-  if (!isPlainRecord(candidate)) return null;
-  const candidateSlug = ownProp(candidate, 'slug');
-  const candidateModelKey = ownProp(candidate, 'model_key');
-  if (
-    count !== 1 ||
-    typeof candidateSlug !== 'string' ||
-    candidateSlug === alias ||
-    !validMasterSlug(candidateSlug) ||
-    typeof candidateModelKey !== 'string'
-  ) {
+  const aliasRows = validateStrictCompareRows('compare alias', data);
+  const exactCount = assertValidExactCount(
+    'compare alias',
+    count,
+    aliasRows.length
+  );
+  const validatedAliasRows = aliasRows.map(readValidatedAliasRow);
+  if (exactCount !== 1) {
+    return null;
+  }
+  const candidate = validatedAliasRows[0]!;
+  const candidateSlug = candidate.slug;
+  const candidateModelKey = candidate.modelKey;
+  if (candidateSlug === alias || !validMasterSlug(candidateSlug)) {
     return null;
   }
 
   // M1 groups by the first two model_key segments. A missing segment is
   // empty, including on legacy keys with no colons. A retail slug can differ.
   const [brand, model] = candidateModelKey.split(':', 2);
-  if (!brand) return null;
+  if (!brand) {
+    throw new RateDataUnavailableError('compare alias', {
+      message: 'PostgREST compare alias row is malformed.',
+    });
+  }
   const family = model
     ? `^${regexLiteral(brand + ':' + model)}(:|$)`
     : `^${regexLiteral(brand)}($|:$|::)`;
@@ -620,7 +993,9 @@ export async function readUniqueCompareMaster(
     'compare siblings',
     rawSiblingResult
   );
-  return denseArrayElements(siblings).length === 0 ? candidateSlug : null;
+  const siblingRows = validateStrictCompareRows('compare siblings', siblings);
+  assertValidSiblingRows(siblingRows);
+  return siblingRows.length === 0 ? candidateSlug : null;
 }
 
 const getUniqueCompareMaster = cache(
