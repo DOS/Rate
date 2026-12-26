@@ -450,6 +450,12 @@ async function runPart08() {
         );
         if (
           url.includes('/rest/v1/products') &&
+          url.includes('cluster_id=is.null')
+        ) {
+          return json([]);
+        }
+        if (
+          url.includes('/rest/v1/products') &&
           url.includes('platform_item_id=in.') &&
           url.includes('769000')
         ) {
