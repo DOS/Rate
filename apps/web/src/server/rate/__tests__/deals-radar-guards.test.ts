@@ -1212,18 +1212,23 @@ test('getCrossPlatformDealRadar hardens deps, DB/RPC responses, class-prototype 
         RateDataUnavailableError
       );
 
-      // Malformed non-plain DB response { data } does not inherit Object.prototype.error/data
+      // Malformed non-plain DB response fails closed without inheriting Object.prototype.error/data
       const nonPlainDbClient: DealRadarSupabaseClient = {
         rpc: async () => [],
         from: () => ({
           select: async () => new Date(),
         }),
       };
-      const emptyFromBadDb = await getCrossPlatformDealRadar(
-        { limit: 10 },
-        { client: nonPlainDbClient }
+      await assert.rejects(
+        () =>
+          getCrossPlatformDealRadar(
+            { limit: 10 },
+            { client: nonPlainDbClient }
+          ),
+        (err: unknown) =>
+          err instanceof RateDataUnavailableError &&
+          !err.message.includes('polluted')
       );
-      assert.equal(emptyFromBadDb.totalClustersAnalyzed, 0);
 
       // Empty error {} must not inherit Object.prototype.code/message
       const emptyErrClient: DealRadarSupabaseClient = {

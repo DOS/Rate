@@ -256,44 +256,188 @@ function isMissingProductPointsSchemaError(
   return isItemRelationsMissingSchemaError(error, responseStatus);
 }
 
+function safeReadOwnEnvelopeProp(
+  record: Record<string, unknown>,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (!isPlainRecord(record)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(record, key);
+    return {
+      ok: true,
+      present,
+      value: present ? record[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
 function readDbResponse(raw: unknown): {
   data: unknown;
+  hasData: boolean;
   error: unknown;
-  status: number | undefined;
+  status: number | null;
   hasError: boolean;
+  isServerStatusFailure: boolean;
   count: number | null;
 } {
   if (!isPlainRecord(raw)) {
     return {
       data: null,
+      hasData: false,
       error: { message: 'Malformed database response envelope' },
-      status: undefined,
+      status: null,
       hasError: true,
+      isServerStatusFailure: true,
       count: null,
     };
   }
-  const rawError = ownProp(raw, 'error');
-  const rawStatus = ownProp(raw, 'status');
-  const status =
-    typeof rawStatus === 'number' && Number.isFinite(rawStatus)
-      ? rawStatus
-      : undefined;
-  const isErrorless5xx = !rawError && status !== undefined && status >= 500;
-  const hasError = Boolean(rawError) || isErrorless5xx;
-  const rawCount = ownProp(raw, 'count');
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  const countProp = safeReadOwnEnvelopeProp(raw, 'count');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !countProp.ok) {
+    return {
+      data: null,
+      hasData: false,
+      error: { message: 'Unreadable database response envelope' },
+      status: null,
+      hasError: true,
+      isServerStatusFailure: true,
+      count: null,
+    };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      data: null,
+      hasData: false,
+      error: { message: 'Empty database response envelope' },
+      status: null,
+      hasError: true,
+      isServerStatusFailure: true,
+      count: null,
+    };
+  }
+  const rawError = errorProp.present ? errorProp.value : null;
+  const rawStatus = statusProp.present ? statusProp.value : undefined;
+  if (rawStatus === 0 && rawError !== null && rawError !== undefined) {
+    return {
+      data: null,
+      hasData: dataProp.present,
+      error: rawError,
+      status: 0,
+      hasError: true,
+      isServerStatusFailure: true,
+      count: null,
+    };
+  }
+  const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedStatus.ok) {
+    return {
+      data: null,
+      hasData: dataProp.present,
+      error: { message: 'Invalid database HTTP status' },
+      status: null,
+      hasError: true,
+      isServerStatusFailure: true,
+      count: null,
+    };
+  }
+  const status = parsedStatus.status;
+  if (status !== null && status >= 500) {
+    return {
+      data: null,
+      hasData: dataProp.present,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+      count: null,
+    };
+  }
+  if (rawError !== null && rawError !== undefined) {
+    let errIsServerStatus = false;
+    if (isPlainRecord(rawError)) {
+      const errStatusProp = safeReadOwnEnvelopeProp(rawError, 'status');
+      if (!errStatusProp.ok) {
+        errIsServerStatus = true;
+      } else if (errStatusProp.present) {
+        const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
+        if (
+          !parsedErrStatus.ok ||
+          (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
+        ) {
+          errIsServerStatus = true;
+        }
+      }
+    }
+    return {
+      data: null,
+      hasData: dataProp.present,
+      error: rawError,
+      status,
+      hasError: true,
+      isServerStatusFailure: errIsServerStatus,
+      count: null,
+    };
+  }
+  if (status !== null && status >= 400) {
+    return {
+      data: null,
+      hasData: dataProp.present,
+      error: { status, message: `HTTP ${status}` },
+      status,
+      hasError: true,
+      isServerStatusFailure: true,
+      count: null,
+    };
+  }
+  const rawCount = countProp.present ? countProp.value : null;
   const count =
     typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
       ? Math.min(MAX_SAFE_COUNT, Math.trunc(normalizeZero(rawCount)))
       : null;
   return {
-    data: ownProp(raw, 'data'),
-    error: rawError
-      ? rawError
-      : isErrorless5xx
-        ? { status, message: `HTTP ${status}` }
-        : null,
+    data: dataProp.present ? dataProp.value : undefined,
+    hasData: dataProp.present,
+    error: null,
     status,
-    hasError,
+    hasError: false,
+    isServerStatusFailure: false,
     count,
   };
 }
@@ -306,39 +450,56 @@ function normalizePagedDbResponse<T>(
   error: { message: string; code?: string } | null;
   count?: number | null;
 } {
-  const { data, error, status, hasError, count } = readDbResponse(raw);
+  const {
+    data,
+    hasData,
+    error,
+    status,
+    hasError,
+    isServerStatusFailure,
+    count,
+  } = readDbResponse(raw);
   if (hasError) {
     if (
+      !isServerStatusFailure &&
       options.ignoreMissingSchema &&
       isMissingProductPointsSchemaError(error, status)
     ) {
       return { data: [], error: null, count: 0 };
     }
     const { code, message, status: errStatus } = readErrorDetails(error);
-    const errStatusNum =
-      typeof errStatus === 'number' && Number.isFinite(errStatus)
-        ? errStatus
-        : undefined;
+    const parsedErrStatus = parseEnvelopeHttpStatus(errStatus);
+    const errStatusNum = parsedErrStatus.ok ? parsedErrStatus.status : null;
     const effective5xx =
-      status !== undefined && status >= 500
+      status !== null && status >= 500
         ? status
-        : errStatusNum !== undefined && errStatusNum >= 500
+        : errStatusNum !== null && errStatusNum >= 500
           ? errStatusNum
           : undefined;
-    // Never forward PGRST103 on HTTP 5xx, which would otherwise short-circuit
-    // fetchAllRows pagination on from > 0 as a clean end-of-range.
+    // Never forward PGRST103 on HTTP 5xx or envelope/server failures, which
+    // would otherwise short-circuit fetchAllRows pagination on from > 0 as a
+    // clean end-of-range.
     const safeCode =
       effective5xx !== undefined
         ? `HTTP_${Math.trunc(effective5xx)}`
-        : typeof code === 'string'
-          ? code
-          : undefined;
+        : isServerStatusFailure
+          ? 'ENVELOPE_ERROR'
+          : typeof code === 'string'
+            ? code
+            : undefined;
     return {
       data: null,
       error: {
         message: message ?? 'unknown error',
         ...(safeCode ? { code: safeCode } : {}),
       },
+      count: null,
+    };
+  }
+  if (!hasData || !safeIsArray(data)) {
+    return {
+      data: null,
+      error: { message: 'Malformed database response data' },
       count: null,
     };
   }
@@ -1027,6 +1188,7 @@ export async function getMasterProductPoints(
     const masterItemRes = readDbResponse(rawMasterItemRow);
     if (masterItemRes.hasError) {
       if (
+        masterItemRes.isServerStatusFailure ||
         !isMissingProductPointsSchemaError(
           masterItemRes.error,
           masterItemRes.status
@@ -1038,6 +1200,11 @@ export async function getMasterProductPoints(
           message !== undefined ? { message } : null
         );
       }
+    } else if (!masterItemRes.hasData) {
+      throw new RateDataUnavailableError(
+        `product_points master item lookup for ${cleanId}`,
+        { message: 'Malformed database response data' }
+      );
     } else if (isPlainRecord(masterItemRes.data)) {
       parentItemId = sanitizeRelationUuid(
         ownProp(masterItemRes.data, 'item_id')
