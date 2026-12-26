@@ -24,7 +24,10 @@ import {
   resolveInspectDiscountBadgeTone,
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import {
   evaluateOmnibusPriceAudit,
   formatOmnibusAuditCopy,
@@ -49,8 +52,11 @@ import { TableContainer } from '@/components/ui/table';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import MerchantAvatar from '@/components/merchants/MerchantAvatar';
 import {
+  HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
+  isPlainRecord,
+  readSafeOwnProp,
   safeIsArray,
   sanitizeInlineText,
   sliceUtf16Safe,
@@ -2019,18 +2025,321 @@ export interface DeepInspectionCallbacks {
   readonly onClearLoading: () => void;
 }
 
-function isInspectAbortError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    'name' in err &&
-    (err as { name?: unknown }).name === 'AbortError'
+export const MAX_DEEP_INSPECT_RESPONSE_BYTES = 1_048_576;
+export const DEEP_INSPECT_CLIPBOARD_RESET_MS = 2500;
+const MAX_DEEP_INSPECT_CONTENT_TYPE_LENGTH = 512;
+const DEEP_INSPECT_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const DEEP_INSPECT_ABORTED_SENTINEL = Symbol('deep_inspect_aborted');
+
+function noop(): void {}
+
+function hasUnsafeOwnProto(record: Record<string, unknown>): boolean {
+  try {
+    return Object.hasOwn(record, '__proto__');
+  } catch {
+    return true;
+  }
+}
+
+function safeIsMounted(isMounted?: () => boolean): boolean {
+  if (typeof isMounted !== 'function') return true;
+  try {
+    return Boolean(isMounted());
+  } catch {
+    return false;
+  }
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+async function raceInspectWithSignal<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (!signal) {
+    return { aborted: false, value: await promise };
+  }
+  if (signal.aborted) {
+    promise.then(noop, noop);
+    return { aborted: true };
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof DEEP_INSPECT_ABORTED_SENTINEL>(
+    (resolve) => {
+      onAbort = () => resolve(DEEP_INSPECT_ABORTED_SENTINEL);
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
   );
+  promise.then(noop, noop);
+  try {
+    const raced = await Promise.race([promise, abortPromise]);
+    if (raced === DEEP_INSPECT_ABORTED_SENTINEL || signal.aborted) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+function readSafeInspectHeader(
+  res: Response,
+  name: string
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  try {
+    const headers = (
+      res as { headers?: { get?: (k: string) => string | null } | null }
+    ).headers;
+    if (headers == null) {
+      return { ok: true, value: null };
+    }
+    if (typeof headers.get !== 'function') {
+      return { ok: false };
+    }
+    const val = headers.get(name);
+    if (val === null || val === undefined) {
+      return { ok: true, value: null };
+    }
+    return typeof val === 'string' ? { ok: true, value: val } : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function isInspectAbortError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  try {
+    return (err as { name?: unknown }).name === 'AbortError';
+  } catch {
+    return false;
+  }
+}
+
+export function extractDeepInspectPayloadData(
+  payload: unknown
+): UrlInspectionResult | null {
+  if (!isPlainRecord(payload) || hasUnsafeOwnProto(payload)) {
+    return null;
+  }
+  if (readSafeOwnProp(payload, 'ok') !== true) {
+    return null;
+  }
+  const data = readSafeOwnProp(payload, 'data');
+  if (!isPlainRecord(data) || hasUnsafeOwnProto(data)) {
+    return null;
+  }
+  return data as unknown as UrlInspectionResult;
+}
+
+type InspectJsonReadOutcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean };
+
+export async function readBoundedInspectJsonResponse(
+  res: Response,
+  signal?: AbortSignal,
+  maxBytes = MAX_DEEP_INSPECT_RESPONSE_BYTES
+): Promise<InspectJsonReadOutcome> {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return { ok: false, aborted: false };
+  }
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: true };
+  }
+
+  const safeMax =
+    typeof maxBytes === 'number' &&
+    Number.isFinite(maxBytes) &&
+    Number.isSafeInteger(maxBytes) &&
+    maxBytes > 0
+      ? maxBytes
+      : MAX_DEEP_INSPECT_RESPONSE_BYTES;
+
+  const contentTypeHeader = readSafeInspectHeader(res, 'content-type');
+  if (!contentTypeHeader.ok) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+  if (contentTypeHeader.value !== null) {
+    const rawType = contentTypeHeader.value;
+    const mime = rawType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    if (
+      rawType.length === 0 ||
+      rawType.length > MAX_DEEP_INSPECT_CONTENT_TYPE_LENGTH ||
+      rawType.includes(',') ||
+      HAS_CONTROL_CHAR_RE.test(rawType) ||
+      HAS_LONE_SURROGATE_RE.test(rawType) ||
+      !DEEP_INSPECT_JSON_MEDIA_TYPE_RE.test(mime)
+    ) {
+      cancelUnreadResponseBody(res);
+      return { ok: false, aborted: false };
+    }
+  }
+
+  const contentLengthHeader = readSafeInspectHeader(res, 'content-length');
+  if (!contentLengthHeader.ok) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+  if (contentLengthHeader.value !== null) {
+    const trimmedLength = contentLengthHeader.value.trim();
+    if (trimmedLength !== '') {
+      if (!STRICT_CONTENT_LENGTH_RE.test(trimmedLength)) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: false };
+      }
+      const parsedLength = Number(trimmedLength);
+      if (!Number.isSafeInteger(parsedLength) || parsedLength > safeMax) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: false };
+      }
+    }
+  }
+
+  let capturedBody: ReadableStream<Uint8Array> | null | undefined;
+  let hasReadableBody = false;
+  try {
+    capturedBody = res.body;
+    hasReadableBody =
+      capturedBody != null && typeof capturedBody.getReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+
+  if (hasReadableBody && capturedBody != null) {
+    const bounded = await readBoundedJsonResponse(
+      { body: capturedBody } as unknown as Response,
+      safeMax,
+      signal
+    );
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(res);
+      return { ok: false, aborted: bounded.aborted };
+    }
+    return { ok: true, value: bounded.value };
+  }
+
+  let textFn: (() => unknown) | null = null;
+  let jsonFn: (() => unknown) | null = null;
+  try {
+    textFn = typeof res.text === 'function' ? res.text : null;
+    jsonFn = typeof res.json === 'function' ? res.json : null;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+
+  if (textFn) {
+    try {
+      const raced = await raceInspectWithSignal(
+        Promise.resolve(textFn.call(res)),
+        signal
+      );
+      if (raced.aborted) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: true };
+      }
+      const rawText = raced.value;
+      if (
+        typeof rawText !== 'string' ||
+        rawText.length === 0 ||
+        rawText.length > safeMax ||
+        utf8ByteLength(rawText) > safeMax
+      ) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: false };
+      }
+      return { ok: true, value: JSON.parse(rawText) as unknown };
+    } catch (err) {
+      cancelUnreadResponseBody(res);
+      const aborted = Boolean(signal?.aborted) || isInspectAbortError(err);
+      return { ok: false, aborted };
+    }
+  }
+
+  if (jsonFn) {
+    try {
+      const raced = await raceInspectWithSignal(
+        Promise.resolve(jsonFn.call(res)),
+        signal
+      );
+      if (raced.aborted) {
+        cancelUnreadResponseBody(res);
+        return { ok: false, aborted: true };
+      }
+      return { ok: true, value: raced.value };
+    } catch (err) {
+      cancelUnreadResponseBody(res);
+      const aborted = Boolean(signal?.aborted) || isInspectAbortError(err);
+      return { ok: false, aborted };
+    }
+  }
+
+  cancelUnreadResponseBody(res);
+  return { ok: false, aborted: false };
+}
+
+export function clearInspectTimer(
+  timerRef: { current: ReturnType<typeof setTimeout> | null },
+  clearTimerFn: (id: ReturnType<typeof setTimeout>) => void = clearTimeout
+): void {
+  const existing = timerRef.current;
+  if (existing !== null) {
+    timerRef.current = null;
+    try {
+      clearTimerFn(existing);
+    } catch {
+      // Ignore timer cancellation errors on teardown.
+    }
+  }
+}
+
+export function scheduleInspectClipboardReset(
+  timerRef: { current: ReturnType<typeof setTimeout> | null },
+  mountedRef: { readonly current: boolean },
+  setFlag: (value: boolean) => void,
+  delayMs = DEEP_INSPECT_CLIPBOARD_RESET_MS,
+  setTimerFn: (
+    fn: () => void,
+    ms: number
+  ) => ReturnType<typeof setTimeout> = setTimeout,
+  clearTimerFn: (id: ReturnType<typeof setTimeout>) => void = clearTimeout
+): void {
+  clearInspectTimer(timerRef, clearTimerFn);
+  if (!mountedRef.current) return;
+  setFlag(true);
+  let fired = false;
+  let handle: ReturnType<typeof setTimeout> | null = null;
+  handle = setTimerFn(() => {
+    fired = true;
+    if (handle !== null && timerRef.current === handle) {
+      timerRef.current = null;
+    }
+    if (mountedRef.current) {
+      setFlag(false);
+    }
+  }, delayMs);
+  if (!fired) {
+    timerRef.current = handle;
+  }
 }
 
 /**
  * Fetches URL inspection results with redirect error mode, abort tracking,
- * unread non-OK/aborted stream cancellation, and stale-request guards.
+ * unread non-OK/aborted stream cancellation, bounded JSON parsing, strict
+ * envelope validation, and stale-request guards.
  */
 export async function startDeepInspectionFetch(
   clean: string,
@@ -2038,12 +2347,16 @@ export async function startDeepInspectionFetch(
   inspectAbortRef: { current: AbortController | null },
   callbacks: DeepInspectionCallbacks
 ): Promise<void> {
-  inspectAbortRef.current?.abort();
+  try {
+    inspectAbortRef.current?.abort();
+  } catch {
+    // Ignore abort errors from a previous controller.
+  }
   const controller = new AbortController();
   inspectAbortRef.current = controller;
 
   const isCurrent = () =>
-    (callbacks.isMounted ? callbacks.isMounted() : true) &&
+    safeIsMounted(callbacks.isMounted) &&
     !controller.signal.aborted &&
     inspectAbortRef.current === controller;
 
@@ -2058,27 +2371,85 @@ export async function startDeepInspectionFetch(
       cancelUnreadResponseBody(res);
       return;
     }
-    if (!res.ok) {
+    if (res === null || res === undefined || typeof res !== 'object') {
+      callbacks.onInspectError();
+      return;
+    }
+
+    let resType: unknown;
+    let resRedirected: unknown;
+    let resOk: unknown;
+    let resStatus: unknown;
+    try {
+      resType = res.type;
+      resRedirected = res.redirected;
+      resOk = res.ok;
+      resStatus = res.status;
+    } catch {
       cancelUnreadResponseBody(res);
       callbacks.onInspectError();
       return;
     }
-    const payload = (await res.json()) as {
-      ok?: boolean;
-      data?: UrlInspectionResult;
-      error?: string;
-    };
+
+    if (
+      resType !== undefined &&
+      (typeof resType !== 'string' ||
+        (resType !== 'basic' && resType !== 'cors' && resType !== 'default'))
+    ) {
+      cancelUnreadResponseBody(res);
+      callbacks.onInspectError();
+      return;
+    }
+
+    if (resRedirected !== undefined && resRedirected !== false) {
+      cancelUnreadResponseBody(res);
+      callbacks.onInspectError();
+      return;
+    }
+
+    if (resOk !== true) {
+      cancelUnreadResponseBody(res);
+      callbacks.onInspectError();
+      return;
+    }
+
+    if (
+      resStatus !== undefined &&
+      (typeof resStatus !== 'number' ||
+        !Number.isInteger(resStatus) ||
+        resStatus < 200 ||
+        resStatus >= 300 ||
+        resStatus === 204 ||
+        resStatus === 205)
+    ) {
+      cancelUnreadResponseBody(res);
+      callbacks.onInspectError();
+      return;
+    }
+
+    const readOutcome = await readBoundedInspectJsonResponse(
+      res,
+      controller.signal
+    );
     if (!isCurrent()) {
       return;
     }
-    if (!payload.ok || !payload.data) {
+    if (!readOutcome.ok) {
+      if (!readOutcome.aborted) {
+        callbacks.onInspectError();
+      }
+      return;
+    }
+
+    const data = extractDeepInspectPayloadData(readOutcome.value);
+    if (!data) {
       callbacks.onInspectError();
     } else {
-      callbacks.onSuccess(payload.data);
+      callbacks.onSuccess(data);
     }
   } catch (err) {
     if (
-      (callbacks.isMounted && !callbacks.isMounted()) ||
+      !safeIsMounted(callbacks.isMounted) ||
       controller.signal.aborted ||
       isInspectAbortError(err) ||
       inspectAbortRef.current !== controller
@@ -2089,7 +2460,7 @@ export async function startDeepInspectionFetch(
   } finally {
     if (inspectAbortRef.current === controller) {
       inspectAbortRef.current = null;
-      if (!callbacks.isMounted || callbacks.isMounted()) {
+      if (safeIsMounted(callbacks.isMounted)) {
         callbacks.onClearLoading();
       }
     }
@@ -2207,6 +2578,8 @@ export default function DeepInspectWorkspace({
   const radarIndex = useDealRadarIndex();
   const mountedRef = useRef(true);
   const inspectAbortRef = useRef<AbortController | null>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inspectRequestSeqRef = useRef(0);
   const committedQueryRef = useRef(initialCleanQuery);
   const pendingLiveSyncRef = useRef(false);
@@ -2217,7 +2590,11 @@ export default function DeepInspectWorkspace({
 
   const abortActiveInspection = useCallback(() => {
     inspectRequestSeqRef.current += 1;
-    inspectAbortRef.current?.abort();
+    try {
+      inspectAbortRef.current?.abort();
+    } catch {
+      // Ignore abort errors from an active controller.
+    }
     inspectAbortRef.current = null;
   }, []);
 
@@ -2225,6 +2602,8 @@ export default function DeepInspectWorkspace({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearInspectTimer(copiedTimerRef);
+      clearInspectTimer(copiedMdTimerRef);
       abortActiveInspection();
     };
   }, [abortActiveInspection]);
@@ -2539,8 +2918,7 @@ export default function DeepInspectWorkspace({
     );
     try {
       await navigator.clipboard.writeText(shareUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      scheduleInspectClipboardReset(copiedTimerRef, mountedRef, setCopied);
     } catch {
       // Ignore clipboard permission errors
     }
@@ -3044,8 +3422,7 @@ export default function DeepInspectWorkspace({
         suppressRetailPriceVerdict: suppressRetailPriceAudit,
       });
       await navigator.clipboard.writeText(md);
-      setCopiedMd(true);
-      setTimeout(() => setCopiedMd(false), 2500);
+      scheduleInspectClipboardReset(copiedMdTimerRef, mountedRef, setCopiedMd);
     } catch {
       // Ignore clipboard permission errors
     }
