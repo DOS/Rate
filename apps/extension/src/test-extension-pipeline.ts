@@ -26303,6 +26303,7 @@ async function runTests() {
     const unpricedSkuSignal = (opts: {
       offers: unknown;
       productSku?: string;
+      productName?: string;
       variant?: string;
       domPrice?: string;
       sku256?: Record<string, unknown>;
@@ -26314,7 +26315,7 @@ async function runTests() {
           jsonLd: [
             JSON.stringify({
               '@type': 'Product',
-              name: 'iPhone 16 Pro Max VN/A',
+              name: opts.productName ?? 'iPhone 16 Pro Max VN/A',
               sku: opts.productSku,
               offers: opts.offers,
             }),
@@ -26407,6 +26408,12 @@ async function runTests() {
     for (const input of [
       { offers: [named('256GB'), named('512GB')] },
       { offers: named('iPhone 16 Pro Max 512GB'), ...blackSkus },
+      { offers: unlabelled, productName: 'iPhone 16 Pro Max 512GB' },
+      {
+        offers: unlabelled,
+        productName: 'iPhone 16 Pro Max 256GB/512GB',
+        ...blackSkus,
+      },
       { offers: { ...unlabelled, sku: 1002 }, ...numericSkus },
     ]) {
       assert.equal(unpricedSkuSignal(input).price, 34_990_000);
@@ -26424,6 +26431,38 @@ async function runTests() {
           variant: 'Bản 512GB',
           sku256: props('Bản 256GB'),
           sku512: props('Bản 512GB'),
+        },
+      ],
+      [
+        'a product name of another variant',
+        { offers: unlabelled, productName: 'iPhone 16 Pro Max 256GB' },
+      ],
+      [
+        'a product name of another multi-attribute variant',
+        {
+          offers: unlabelled,
+          productName: 'iPhone 16 Pro Max 256GB Đen',
+          ...blackSkus,
+        },
+      ],
+      [
+        'a product sku of another variant under an aggregate',
+        {
+          offers: {
+            '@type': 'AggregateOffer',
+            availability: 'https://schema.org/InStock',
+            offers: [unlabelled],
+          },
+          productSku: 'sku-256',
+        },
+      ],
+      [
+        'a terabyte size spelled differently',
+        {
+          offers: named('iPhone 16 Pro Max 1TB'),
+          variant: '512G',
+          sku256: props('1T'),
+          sku512: props('512G'),
         },
       ],
       [

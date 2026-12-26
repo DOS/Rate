@@ -2352,10 +2352,10 @@ function tiktokSkuIdOf(sku: Record<string, unknown>): string | null {
   );
 }
 
-/** Variant words with "256G", "256GB" and "256" read as the same capacity. */
+/** Variant words with "256G", "256GB" and "256" (or "1T" and "1TB") as one. */
 function variantWords(text: string): string[] {
   return tokenizeVariantText(text).map((tok) =>
-    tok.replace(/^(\d+)gb?$/, '$1')
+    tok.replace(/^(\d+)gb?$/, '$1').replace(/^(\d+)t$/, '$1tb')
   );
 }
 
@@ -2365,11 +2365,14 @@ function variantWords(text: string): string[] {
  * that another SKU's label has and this one's lacks. Fails closed: a label too
  * long to read in full, or an id JSON.parse rounded, counts as another SKU,
  * and so does a shared everyday word. No price is better than a wrong one.
+ * With `mayListVariants` (a product name), naming another SKU is fine when the
+ * label also names what sets `sku` apart from it, as in "256GB/512GB".
  */
 function labelNamesAnotherTiktokSku(
   rawLabel: unknown,
   sku: Record<string, unknown>,
-  skuRecords: readonly Record<string, unknown>[]
+  skuRecords: readonly Record<string, unknown>[],
+  mayListVariants = false
 ): boolean {
   if (typeof rawLabel === 'number' && !Number.isSafeInteger(rawLabel)) {
     return true;
@@ -2393,11 +2396,18 @@ function labelNamesAnotherTiktokSku(
   const ownWords = new Set(
     variantWords(extractTiktokVariantFromSku(sku) ?? '')
   );
-  return others.some((o) =>
-    variantWords(extractTiktokVariantFromSku(o) ?? '').some(
-      (word) => labelWords.has(word) && !ownWords.has(word)
-    )
-  );
+  return others.some((o) => {
+    const words = new Set(variantWords(extractTiktokVariantFromSku(o) ?? ''));
+    if (![...words].some((w) => labelWords.has(w) && !ownWords.has(w))) {
+      return false;
+    }
+    const apart = [...ownWords].filter((w) => !words.has(w));
+    return !(
+      mayListVariants &&
+      apart.length > 0 &&
+      apart.every((w) => labelWords.has(w))
+    );
+  });
 }
 
 /** Whether an offer, or a price specification in it, is in another currency. */
@@ -2443,7 +2453,7 @@ function isJsonLdAggregateOffer(offer: Record<string, unknown>): boolean {
  */
 function jsonLdPriceForTiktokSku(
   offers: readonly Record<string, unknown>[],
-  productSku: unknown,
+  product: { sku: unknown; name: unknown },
   match: NonNullable<TiktokRehydrationProductData['unpricedSkuMatch']>,
   selectedVariant: string | null
 ): { price: number | null; originalPrice: number | null } {
@@ -2462,12 +2472,25 @@ function jsonLdPriceForTiktokSku(
       : pickVariantOffer(variantOffers, selectedVariant);
   if (offer === null || hasForeignJsonLdCurrency(offer)) return none;
   if (sameId.length !== 1) {
-    const offerSku =
-      safeGetOwn(offer, 'sku') ?? (offers.length <= 1 ? productSku : null);
-    for (const label of [offerSku, safeGetOwn(offer, 'name')]) {
+    const lone = variantOffers.length <= 1;
+    const offerName = safeGetOwn(offer, 'name') ?? null;
+    const offerSku = safeGetOwn(offer, 'sku') ?? (lone ? product.sku : null);
+    for (const label of [offerSku, offerName]) {
       if (labelNamesAnotherTiktokSku(label, match.sku, match.skuRecords)) {
         return none;
       }
+    }
+    if (
+      lone &&
+      offerName === null &&
+      labelNamesAnotherTiktokSku(
+        product.name,
+        match.sku,
+        match.skuRecords,
+        true
+      )
+    ) {
+      return none;
     }
   }
   return extractPriceFromJsonLdOffers(offer);
@@ -3310,6 +3333,7 @@ export function extractProductSignalFromDom(
   // The first JSON-LD product's offers and sku (DOS/Rate#1606).
   let productOffers: Record<string, unknown>[] | null = null;
   let productSku: unknown = null;
+  let productName: unknown = null;
   let priceFromJsonLd = false;
   let originalFromDom = false;
 
@@ -3342,6 +3366,7 @@ export function extractProductSignalFromDom(
           if (productOffers === null) {
             productOffers = jsonLdOfferList(itemOffers);
             productSku = safeGetOwn(item, 'sku') ?? null;
+            productName = itemName ?? null;
           }
           if (!price || !originalPrice) {
             const offerPrices = extractPriceFromJsonLdOffers(itemOffers);
@@ -3403,7 +3428,7 @@ export function extractProductSignalFromDom(
       if (tiktokRehydration.unpricedSkuMatch) {
         matchedSkuJsonLd = jsonLdPriceForTiktokSku(
           productOffers ?? [],
-          productSku,
+          { sku: productSku, name: productName },
           tiktokRehydration.unpricedSkuMatch,
           domSelectedVariant ?? tiktokRehydration.selectedVariant
         );
