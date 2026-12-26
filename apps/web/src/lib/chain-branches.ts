@@ -39,6 +39,7 @@ import {
   isPlainRecord,
   normalizeZero,
   safeIsArray,
+  safeIsError,
   setOwnProperty,
 } from './client-guards';
 
@@ -81,6 +82,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HTTP_STATUS_STRING_RE = /^ *[1-5]\d{2} *$/;
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const CONTROL_CHAR_REPLACE_RE = /\p{Cc}+/gu;
 // Unpaired UTF-16 surrogate halves (stateless regex for .test(), /g strictly for .replace()).
@@ -168,6 +170,19 @@ function safeErrorMessage(err: unknown): string {
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.hasOwn(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function safeReadOwnEnvelopeProp(
   record: Record<string, unknown>,
   key: string
@@ -189,6 +204,43 @@ function safeReadOwnEnvelopeProp(
   }
 }
 
+function safeReadErrorProp(
+  error: unknown,
+  key: 'status' | 'code' | 'message'
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isPlainRecord(error)) {
+    return safeReadOwnEnvelopeProp(error, key);
+  }
+  if (!safeIsError(error)) {
+    return { ok: true, present: false, value: undefined };
+  }
+  try {
+    let cur: object | null = error;
+    let depth = 0;
+    while (
+      cur &&
+      cur !== Error.prototype &&
+      cur !== Object.prototype &&
+      depth < 16
+    ) {
+      if (Object.hasOwn(cur, key)) {
+        return {
+          ok: true,
+          present: true,
+          value: (error as unknown as Record<string, unknown>)[key],
+        };
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+    return { ok: true, present: false, value: undefined };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function parseEnvelopeHttpStatus(raw: unknown): {
   readonly ok: boolean;
   readonly status: number | undefined;
@@ -197,30 +249,50 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: undefined };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: undefined };
+    }
+    if (HTTP_STATUS_STRING_RE.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
     }
     return { ok: false, status: undefined };
   }
   return { ok: false, status: undefined };
 }
 
-function coerceStatusCode(raw: unknown): number {
-  const parsed = parseEnvelopeHttpStatus(raw);
-  if (parsed.ok && parsed.status !== undefined) {
-    return parsed.status;
-  }
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+function isNonActionablePostgrestStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
+function isHealthyPostgrestSuccessStatus(status: number | undefined): boolean {
+  return (
+    status === undefined ||
+    (status >= 200 && status < 300 && status !== 204 && status !== 205)
+  );
 }
 
 function readDbResponse(
@@ -233,7 +305,7 @@ function readDbResponse(
   status: number | undefined;
   hasError: boolean;
 } {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     log.error('malformed database response envelope', {
       subject: errorSubject,
     });
@@ -265,7 +337,10 @@ function readDbResponse(
   const rawStatus = statusProp.present ? statusProp.value : undefined;
   const hasExplicitError = rawError !== null && rawError !== undefined;
 
-  if (rawStatus === 0 && hasExplicitError) {
+  if (
+    (Object.is(rawStatus, 0) || Object.is(rawStatus, -0)) &&
+    hasExplicitError
+  ) {
     const { code, message } = readErrorDetails(rawError);
     log.error('database transport error response', {
       subject: errorSubject,
@@ -275,7 +350,7 @@ function readDbResponse(
     });
     throw new RateDataUnavailableError(
       errorSubject,
-      message !== undefined
+      message !== undefined && message.length > 0
         ? { message }
         : { message: 'Invalid database response HTTP status' }
     );
@@ -292,34 +367,114 @@ function readDbResponse(
   }
 
   const status = parsedStatus.status;
-  if (status !== undefined && status >= 500) {
+  if (isNonActionablePostgrestStatus(status)) {
     const { code, message } = hasExplicitError
       ? readErrorDetails(rawError)
       : { code: undefined, message: undefined };
-    log.error('database upstream 5xx response', {
+    log.error('database upstream non-actionable HTTP response', {
       subject: errorSubject,
       code,
       status,
       message,
     });
     throw new RateDataUnavailableError(errorSubject, {
-      message: message ?? `HTTP ${status}`,
+      message:
+        message !== undefined && message.length > 0
+          ? message
+          : `HTTP ${status}`,
     });
   }
 
-  // postgrest-js converts an empty-body HTTP 404 into { data: null, error: null, status: 204 }.
-  if (status === 204) {
-    log.error('database upstream 204 empty response', {
-      subject: errorSubject,
+  if (hasExplicitError) {
+    if (isPlainRecord(rawError) && !isSafePlainRecord(rawError)) {
+      log.error('unsafe database error payload', {
+        subject: errorSubject,
+        ...(status !== undefined ? { status } : {}),
+      });
+      throw new RateDataUnavailableError(errorSubject, {
+        message: 'Malformed database error payload',
+      });
+    }
+
+    const errorStatusProp = safeReadErrorProp(rawError, 'status');
+    const errorCodeProp = safeReadErrorProp(rawError, 'code');
+    const errorMessageProp = safeReadErrorProp(rawError, 'message');
+    if (!errorStatusProp.ok || !errorCodeProp.ok || !errorMessageProp.ok) {
+      const { code, message } = readErrorDetails(rawError);
+      log.error('unreadable database error payload', {
+        subject: errorSubject,
+        code,
+        ...(status !== undefined ? { status } : {}),
+        message,
+      });
+      throw new RateDataUnavailableError(
+        errorSubject,
+        message !== undefined && message.length > 0
+          ? { message }
+          : { message: 'Unreadable database error payload' }
+      );
+    }
+
+    if (errorStatusProp.present) {
+      const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+      if (
+        !parsedErrorStatus.ok ||
+        isNonActionablePostgrestStatus(parsedErrorStatus.status)
+      ) {
+        const { code, message } = readErrorDetails(rawError);
+        const failStatus = parsedErrorStatus.status;
+        log.error(
+          'database error carries non-actionable or invalid HTTP status',
+          {
+            subject: errorSubject,
+            code,
+            ...(failStatus !== undefined ? { status: failStatus } : {}),
+            message,
+          }
+        );
+        throw new RateDataUnavailableError(errorSubject, {
+          message:
+            message !== undefined && message.length > 0
+              ? message
+              : failStatus !== undefined
+                ? `HTTP ${failStatus}`
+                : 'Invalid database error HTTP status',
+        });
+      }
+    }
+
+    if (
+      errorCodeProp.present &&
+      typeof errorCodeProp.value === 'string' &&
+      (CONTROL_CHAR_RE.test(errorCodeProp.value) ||
+        HAS_LONE_SURROGATE_RE.test(errorCodeProp.value))
+    ) {
+      const { message } = readErrorDetails(rawError);
+      log.error('invalid database error code', {
+        subject: errorSubject,
+        ...(status !== undefined ? { status } : {}),
+        message,
+      });
+      throw new RateDataUnavailableError(
+        errorSubject,
+        message !== undefined && message.length > 0
+          ? { message }
+          : { message: 'Invalid database error code' }
+      );
+    }
+
+    return {
+      data: dataProp.present ? dataProp.value : undefined,
+      error: rawError,
       status,
-    });
-    throw new RateDataUnavailableError(errorSubject, {
-      message: 'HTTP 204',
-    });
+      hasError: true,
+    };
   }
 
-  if (!hasExplicitError && status !== undefined && status >= 400) {
-    log.error('database upstream error-less 4xx response', {
+  // Reject error-less non-2xx statuses (1xx, 204, 205, 3xx, 4xx, 5xx) so
+  // gateway redirects, resets, and error pages never poison the Data Cache.
+  if (!isHealthyPostgrestSuccessStatus(status)) {
+    log.error('database upstream error-less non-2xx response', {
       subject: errorSubject,
       status,
     });
@@ -328,7 +483,7 @@ function readDbResponse(
     });
   }
 
-  if (!hasExplicitError && !dataProp.present) {
+  if (!dataProp.present) {
     log.error('malformed database response envelope', {
       subject: errorSubject,
     });
@@ -337,13 +492,10 @@ function readDbResponse(
     });
   }
 
-  const rawData = dataProp.present ? dataProp.value : undefined;
+  const rawData = dataProp.value;
   // postgrest-js leaves data=null on an empty-body HTTP 200; reject null/undefined
   // payloads unless the caller explicitly allows nullable .maybeSingle() rows.
-  if (
-    !hasExplicitError &&
-    (rawData === undefined || (rawData === null && !options?.allowNullData))
-  ) {
+  if (rawData === undefined || (rawData === null && !options?.allowNullData)) {
     log.error('empty database response payload', {
       subject: errorSubject,
       ...(status !== undefined ? { status } : {}),
@@ -355,9 +507,9 @@ function readDbResponse(
 
   return {
     data: rawData,
-    error: hasExplicitError ? rawError : null,
+    error: null,
     status,
-    hasError: hasExplicitError,
+    hasError: false,
   };
 }
 
@@ -365,14 +517,39 @@ function isOptionalChainRelationPermissionDenied(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!isPlainRecord(error)) return false;
-  const errNum = coerceStatusCode(ownProp(error, 'status'));
-  const resNum = coerceStatusCode(responseStatus);
-  if (errNum >= 500 || resNum >= 500) return false;
-  const rawCode = ownProp(error, 'code');
-  return (
-    typeof rawCode === 'string' && rawCode.trim().toUpperCase() === '42501'
-  );
+  if (!isSafePlainRecord(error)) return false;
+
+  const parsedResponseStatus = parseEnvelopeHttpStatus(responseStatus);
+  if (
+    !parsedResponseStatus.ok ||
+    isNonActionablePostgrestStatus(parsedResponseStatus.status)
+  ) {
+    return false;
+  }
+
+  const errorStatusProp = safeReadOwnEnvelopeProp(error, 'status');
+  if (!errorStatusProp.ok) return false;
+  if (errorStatusProp.present) {
+    const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+    if (
+      !parsedErrorStatus.ok ||
+      isNonActionablePostgrestStatus(parsedErrorStatus.status)
+    ) {
+      return false;
+    }
+  }
+
+  const codeProp = safeReadOwnEnvelopeProp(error, 'code');
+  if (!codeProp.ok || !codeProp.present || typeof codeProp.value !== 'string') {
+    return false;
+  }
+  if (
+    CONTROL_CHAR_RE.test(codeProp.value) ||
+    HAS_LONE_SURROGATE_RE.test(codeProp.value)
+  ) {
+    return false;
+  }
+  return codeProp.value.trim().toUpperCase() === '42501';
 }
 
 function readErrorDetails(error: unknown): {
@@ -402,23 +579,10 @@ function readErrorDetails(error: unknown): {
       message: clean.length > 0 ? clean : undefined,
     };
   }
-  let isErrorInstance = false;
-  try {
-    isErrorInstance = error instanceof Error;
-  } catch {
-    isErrorInstance = false;
-  }
-  if (isErrorInstance) {
-    const errObj = error as Error;
-    let code: unknown;
-    try {
-      code = Object.hasOwn(errObj, 'code')
-        ? (errObj as unknown as Record<string, unknown>).code
-        : undefined;
-    } catch {
-      code = undefined;
-    }
-    const msg = safeErrorMessage(errObj);
+  if (safeIsError(error)) {
+    const codeProp = safeReadErrorProp(error, 'code');
+    const code = codeProp.ok && codeProp.present ? codeProp.value : undefined;
+    const msg = safeErrorMessage(error);
     return {
       code,
       message: msg.length > 0 ? msg : undefined,
@@ -1329,7 +1493,8 @@ export async function getChainBranchCountsBatch(
   const allSourceIds = new Set<string>();
   for (let i = 0; i < itemIds.length; i += BRANCH_COUNT_CHUNK_SIZE) {
     const chunk = itemIds.slice(i, i + BRANCH_COUNT_CHUNK_SIZE);
-    for (let page = 0; page < BRANCH_REL_MAX_PAGES; page++) {
+    let pageCompleted = false;
+    for (let page = 0; page < BRANCH_REL_MAX_PAGES; page += 1) {
       const from = page * BRANCH_REL_PAGE_SIZE;
       const to = from + BRANCH_REL_PAGE_SIZE - 1;
       const { data, error, status, hasError } = readDbResponse(
@@ -1381,7 +1546,21 @@ export async function getChainBranchCountsBatch(
         allSourceIds.add(sourceId);
       }
 
-      if (rows.length < BRANCH_REL_PAGE_SIZE) break;
+      if (rows.length < BRANCH_REL_PAGE_SIZE) {
+        pageCompleted = true;
+        break;
+      }
+    }
+
+    if (!pageCompleted) {
+      log.error('chain branch count relations exceeded page bound', {
+        chunkSize: chunk.length,
+        maxPages: BRANCH_REL_MAX_PAGES,
+        pageSize: BRANCH_REL_PAGE_SIZE,
+      });
+      throw new RateDataUnavailableError('chain branch counts', {
+        message: `Chain branch relations pagination exceeded ${BRANCH_REL_MAX_PAGES} pages`,
+      });
     }
   }
 
