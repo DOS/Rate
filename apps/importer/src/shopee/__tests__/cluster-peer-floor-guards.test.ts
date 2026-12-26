@@ -339,20 +339,32 @@ test('resolveClusterPeerFloorPrice rejects NaN, Infinity, non-positive, and over
   );
 });
 
-test('resolveClusterPeerFloorPrice caps scan at MAX_CLUSTER_PEER_ROWS and handles real floor scenarios', () => {
-  const rowsAtLimit = new Array<ClusterPeerPriceCandidate>(MAX_CLUSTER_PEER_ROWS + 2);
-  rowsAtLimit[MAX_CLUSTER_PEER_ROWS - 1] = {
+test('resolveClusterPeerFloorPrice enforces MAX_CLUSTER_PEER_ROWS fail-closed and handles real floor scenarios', () => {
+  assert.equal(MAX_CLUSTER_PEER_ROWS, 2_000_000);
+
+  const rowsAtExactLimit = new Array<ClusterPeerPriceCandidate>(MAX_CLUSTER_PEER_ROWS);
+  rowsAtExactLimit[MAX_CLUSTER_PEER_ROWS - 1] = {
     id: 'peer-within-limit',
     price_current: 19_990_000,
     merchants: { is_official: false },
   };
-  rowsAtLimit[MAX_CLUSTER_PEER_ROWS] = {
+  assert.equal(resolveClusterPeerFloorPrice(rowsAtExactLimit, 'self'), 19_990_000);
+
+  const rowsPastLimit = new Array<ClusterPeerPriceCandidate>(MAX_CLUSTER_PEER_ROWS + 1);
+  rowsPastLimit[MAX_CLUSTER_PEER_ROWS - 1] = {
+    id: 'peer-within-limit',
+    price_current: 19_990_000,
+    merchants: { is_official: false },
+  };
+  rowsPastLimit[MAX_CLUSTER_PEER_ROWS] = {
     id: 'peer-past-limit',
     price_current: 12_000_000,
     merchants: { is_official: true },
   };
-
-  assert.equal(resolveClusterPeerFloorPrice(rowsAtLimit, 'self'), 19_990_000);
+  assert.throws(
+    () => resolveClusterPeerFloorPrice(rowsPastLimit, 'self'),
+    /Cluster peer array exceeds maximum length 2000000/
+  );
 
   const realPeers: ClusterPeerPriceCandidate[] = [
     {
