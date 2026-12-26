@@ -834,18 +834,17 @@ export async function getCategoryDirectoryFacets(
     sanitizeBoundedText(categorySlug, 64).toLowerCase() || 'smartphones';
   const supabase = getRateClient();
 
-  const { data: catRows, error: catErr } = await supabase
+  const catRes: unknown = await supabase
     .from('categories')
     .select('id, parent_id, name, slug, icon, display_order')
     .order('display_order', { ascending: true });
 
-  if (catErr) {
+  const catRows = assertRateQueryOk(catRes, 'categories', 'list', (err) => {
     log.error('category directory lookup failed', {
       categorySlug: cleanCategorySlug,
-      message: catErr.message,
+      message: err.message,
     });
-    throw new RateDataUnavailableError('categories', catErr);
-  }
+  });
 
   const categories = denseArrayValues<RateCategoryItem>(catRows);
   const currentCategory =
@@ -905,13 +904,18 @@ export async function getCategoryDirectoryFacets(
 
   // Audit C1: Prefer server-side GROUP BY brand RPC `get_category_brand_facets`
   {
-    const { data: facetRows, error: facetErr } = await supabase.rpc(
-      'get_category_brand_facets',
-      { p_category_id: currentCategory.id }
-    );
-    if (!facetErr && Array.isArray(facetRows)) {
+    const facetRes: unknown = await supabase.rpc('get_category_brand_facets', {
+      p_category_id: currentCategory.id,
+    });
+    const facetParsed = parseRateQueryEnvelope(facetRes);
+    if (
+      facetParsed.ok &&
+      !facetParsed.error &&
+      facetParsed.status < 500 &&
+      safeIsArray(facetParsed.data)
+    ) {
       const brands = aggregateBrandFacets(
-        facetRows as { brand: string; count: number }[]
+        facetParsed.data as { brand: string; count: number }[]
       );
       const totalUnfiltered = brands.reduce((acc, b) => acc + b.count, 0);
       return {
@@ -923,23 +927,28 @@ export async function getCategoryDirectoryFacets(
     }
   }
 
-  const { data: prodRows, error: prodErr } = await supabase
+  const prodRes: unknown = await supabase
     .from('master_products')
     .select('brand, category_id')
     .eq('status', 'published')
     .eq('category_id', currentCategory.id)
     .limit(500);
 
-  if (prodErr) {
-    log.error('category brand facets fallback failed', {
-      categorySlug,
-      message: prodErr.message,
-    });
-    throw new RateDataUnavailableError('category brand facets', prodErr);
-  }
+  const prodRows = assertRateQueryOk(
+    prodRes,
+    'category brand facets',
+    'list',
+    (err) => {
+      log.error('category brand facets fallback failed', {
+        categorySlug,
+        message: err.message,
+      });
+    }
+  );
 
-  const rows =
-    (prodRows as { brand: string; category_id: string | null }[]) || [];
+  const rows = denseArrayValues<{ brand: string; category_id: string | null }>(
+    prodRows
+  );
   const brands = aggregateBrandFacets(rows);
 
   return {
@@ -968,7 +977,7 @@ export async function getMasterProducts(
   ).toLowerCase();
 
   if (cleanCategorySlug && cleanCategorySlug !== 'all') {
-    const { data: catRow, error: catErr } = await timeStep('category', () =>
+    const catRes: unknown = await timeStep('category', () =>
       supabase
         .from('categories')
         .select('id')
@@ -976,18 +985,23 @@ export async function getMasterProducts(
         .maybeSingle()
     );
 
-    if (catErr) {
-      log.error('category slug lookup failed', {
-        categorySlug: cleanCategorySlug,
-        message: catErr.message,
-      });
-      throw new RateDataUnavailableError('category lookup', catErr);
-    }
+    const catRow = assertRateQueryOk(
+      catRes,
+      'category lookup',
+      'maybeSingle',
+      (err) => {
+        log.error('category slug lookup failed', {
+          categorySlug: cleanCategorySlug,
+          message: err.message,
+        });
+      }
+    );
 
-    if (!catRow?.id) {
+    const catId = catRow ? safeGetOwn(catRow, 'id') : undefined;
+    if (typeof catId !== 'string' || !catId) {
       return [];
     }
-    resolvedCategoryId = catRow.id;
+    resolvedCategoryId = catId;
   }
 
   const sanitizeBrandToken = (raw: unknown): string =>
@@ -1159,20 +1173,55 @@ export async function getMasterProducts(
         ? buildAlphanumericSearchVariants(cleanSearch)
         : [];
     let rpcFailureError: { message?: string; code?: string } | null = null;
+    const extractValidRpcRows = (
+      rawRes: unknown
+    ):
+      | { readonly ok: true; readonly rows: readonly unknown[] }
+      | {
+          readonly ok: false;
+          readonly failure: { message?: string; code?: string };
+        } => {
+      const parsed = parseRateQueryEnvelope(rawRes);
+      if (!parsed.ok) {
+        return { ok: false, failure: { message: parsed.reason } };
+      }
+      if (parsed.error) {
+        const msgProp = tryReadOwnErrorProp(parsed.error, 'message');
+        const codeProp = tryReadOwnErrorProp(parsed.error, 'code');
+        const message =
+          typeof parsed.error === 'string'
+            ? parsed.error
+            : msgProp.ok && typeof msgProp.value === 'string'
+              ? msgProp.value
+              : 'RPC error';
+        const code =
+          codeProp.ok && typeof codeProp.value === 'string'
+            ? codeProp.value
+            : undefined;
+        return { ok: false, failure: { message, code } };
+      }
+      if (parsed.status >= 500) {
+        return { ok: false, failure: { message: `HTTP ${parsed.status}` } };
+      }
+      if (!safeIsArray(parsed.data)) {
+        return { ok: false, failure: { message: 'no rows array' } };
+      }
+      return { ok: true, rows: parsed.data };
+    };
 
     if (searchVariants.length <= 1) {
-      const { data: rpcRows, error: rpcErr } = await timeStep(
-        'search-rpc',
-        () => runSearchRpc(cleanSearch || undefined)
+      const rpcRes: unknown = await timeStep('search-rpc', () =>
+        runSearchRpc(cleanSearch || undefined)
       );
-      if (!rpcErr && safeIsArray(rpcRows)) {
+      const rpcCheck = extractValidRpcRows(rpcRes);
+      if (rpcCheck.ok) {
         const categorySlugById = await categorySlugMapRead;
-        const normalized = denseArrayValues<MasterProduct>(rpcRows).map((r) =>
-          normalizeMasterProductRow(r, categoryHint, categorySlugById)
+        const normalized = denseArrayValues<MasterProduct>(rpcCheck.rows).map(
+          (r) => normalizeMasterProductRow(r, categoryHint, categorySlugById)
         );
         return attachMasterProductsExpertScoreOrigins(normalized);
       }
-      rpcFailureError = rpcErr;
+      rpcFailureError = rpcCheck.failure;
     } else {
       // Bound multi-variant search to ONE shared candidate window (300 total
       // rows materialized across all variants combined - smaller than a single
@@ -1206,16 +1255,17 @@ export async function getMasterProducts(
             1,
             Math.ceil(remainingWindowBudget / variantsLeft)
           );
-          const { data: pageData, error: pageErr } = await runSearchRpc(
+          const pageRes: unknown = await runSearchRpc(
             searchVariants[variantIndex],
             perVariantLimit,
             0
           );
-          if (pageErr || !safeIsArray(pageData)) {
-            variantRpcFailed = pageErr ?? { message: 'no rows array' };
+          const pageCheck = extractValidRpcRows(pageRes);
+          if (!pageCheck.ok) {
+            variantRpcFailed = pageCheck.failure;
             return;
           }
-          const chunk = denseArrayValues<MasterProduct>(pageData).slice(
+          const chunk = denseArrayValues<MasterProduct>(pageCheck.rows).slice(
             0,
             perVariantLimit
           );
@@ -1239,19 +1289,19 @@ export async function getMasterProducts(
           const outcome = variantOutcomes[outcomeIdx]!;
           if (!outcome.saturated) continue;
           const topUpLimit = remainingWindowBudget;
-          const { data: topUpData, error: topUpErr } = await runSearchRpc(
+          const topUpRes: unknown = await runSearchRpc(
             searchVariants[outcome.variantIndex],
             topUpLimit,
             outcome.nextOffset
           );
-          if (topUpErr || !safeIsArray(topUpData)) {
-            variantRpcFailed = topUpErr ?? { message: 'no rows array' };
+          const topUpCheck = extractValidRpcRows(topUpRes);
+          if (!topUpCheck.ok) {
+            variantRpcFailed = topUpCheck.failure;
             return;
           }
-          const topUpChunk = denseArrayValues<MasterProduct>(topUpData).slice(
-            0,
-            topUpLimit
-          );
+          const topUpChunk = denseArrayValues<MasterProduct>(
+            topUpCheck.rows
+          ).slice(0, topUpLimit);
           remainingWindowBudget = Math.max(
             0,
             remainingWindowBudget - topUpChunk.length
@@ -2163,15 +2213,12 @@ async function sellerExtrasForTrustViewRows(
   const supabase = getRateClient();
   for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK_SIZE) {
     const chunk = ids.slice(i, i + IN_FILTER_CHUNK_SIZE);
-    let data: unknown = null;
-    let error: { message?: string; code?: string } | null = null;
+    let rawRes: unknown;
     try {
-      const res = await supabase
+      rawRes = await supabase
         .from('merchants')
         .select('id, follower_count, metadata')
         .in('id', chunk);
-      data = res.data;
-      error = res.error;
     } catch (err) {
       log.error('merchant pricing metadata lookup threw', {
         count: chunk.length,
@@ -2182,26 +2229,34 @@ async function sellerExtrasForTrustViewRows(
         err instanceof Error ? err : { message: String(err) }
       );
     }
-    if (error) {
-      log.error('merchant pricing metadata lookup failed', {
-        count: chunk.length,
-        message: error.message,
-      });
-      throw new RateDataUnavailableError('merchant pricing metadata', error);
-    }
-    if (!data) continue;
-    for (const m of data as unknown as Array<{
-      id: string;
-      follower_count: number | string | null;
-      metadata?: unknown;
-    }>) {
+    const data = assertRateQueryOk(
+      rawRes,
+      'merchant pricing metadata',
+      'list',
+      (err) => {
+        log.error('merchant pricing metadata lookup failed', {
+          count: chunk.length,
+          message: err.message,
+        });
+      }
+    );
+    for (const rawMerchant of denseArrayValues<unknown>(data)) {
+      if (!isPlainOrDelegatedRecord(rawMerchant)) continue;
+      const merchantId = safeGetOwn(rawMerchant, 'id');
+      if (typeof merchantId !== 'string' || !merchantId) continue;
       extras.followerCounts.set(
-        m.id,
-        toSafeNonNegativeVoteCount(m.follower_count, 100_000_000)
+        merchantId,
+        toSafeNonNegativeVoteCount(
+          safeGetOwn(rawMerchant, 'follower_count') as
+            number | string | null | undefined,
+          100_000_000
+        )
       );
-      const safeMeta = cloneSafePlainRecord(m.metadata);
+      const safeMeta = cloneSafePlainRecord(
+        safeGetOwn(rawMerchant, 'metadata')
+      );
       if (safeMeta) {
-        extras.metadataByMerchantId.set(m.id, safeMeta);
+        extras.metadataByMerchantId.set(merchantId, safeMeta);
       }
     }
   }
@@ -2966,9 +3021,21 @@ function assertRateQueryOk(
 function assertRateQueryOk(
   raw: unknown,
   what: string,
-  mode: 'list' | 'maybeSingle',
+  mode: 'listOrSingle',
   onError?: (err: RateDataUnavailableError) => void
-): readonly unknown[] | Record<string, unknown> | null {
+): readonly unknown[];
+function assertRateQueryOk(
+  raw: unknown,
+  what: string,
+  mode: 'head',
+  onError?: (err: RateDataUnavailableError) => void
+): number | null;
+function assertRateQueryOk(
+  raw: unknown,
+  what: string,
+  mode: 'list' | 'maybeSingle' | 'listOrSingle' | 'head',
+  onError?: (err: RateDataUnavailableError) => void
+): readonly unknown[] | Record<string, unknown> | number | null {
   const parsed = parseRateQueryEnvelope(raw);
   if (!parsed.ok) {
     return failRateQuery(what, { message: parsed.reason }, onError);
@@ -2983,6 +3050,23 @@ function assertRateQueryOk(
   if (parsed.status >= 500) {
     return failRateQuery(what, { message: `HTTP ${parsed.status}` }, onError);
   }
+  if (mode === 'head') {
+    if (parsed.count === null) {
+      return null;
+    }
+    if (
+      typeof parsed.count !== 'number' ||
+      !Number.isFinite(parsed.count) ||
+      parsed.count < 0
+    ) {
+      return failRateQuery(
+        what,
+        { message: 'Unexpected non-finite count query payload' },
+        onError
+      );
+    }
+    return parsed.count === 0 ? 0 : parsed.count;
+  }
   if (mode === 'list') {
     if (!safeIsArray(parsed.data)) {
       return failRateQuery(
@@ -2992,6 +3076,22 @@ function assertRateQueryOk(
       );
     }
     return parsed.data;
+  }
+  if (mode === 'listOrSingle') {
+    if (safeIsArray(parsed.data)) {
+      return parsed.data;
+    }
+    if (parsed.data === null) {
+      return [];
+    }
+    if (isPlainOrDelegatedRecord(parsed.data)) {
+      return [parsed.data];
+    }
+    return failRateQuery(
+      what,
+      { message: 'Unexpected query payload' },
+      onError
+    );
   }
   if (parsed.data === null) {
     return null;
@@ -5484,12 +5584,15 @@ export async function getSitemapRows(): Promise<SitemapRows> {
     ),
     supabase.from('categories').select('id, slug'),
   ]);
-  if (catsRes.error) {
-    throw new RateDataUnavailableError('sitemap categories', catsRes.error);
-  }
+  const catRows = assertRateQueryOk(catsRes, 'sitemap categories', 'list');
   const categorySlugById = new Map<string, string>();
-  for (const c of (catsRes.data || []) as Array<{ id: string; slug: string }>) {
-    categorySlugById.set(c.id, c.slug);
+  for (const rawCat of denseArrayValues<unknown>(catRows)) {
+    if (!isPlainOrDelegatedRecord(rawCat)) continue;
+    const id = safeGetOwn(rawCat, 'id');
+    const slug = safeGetOwn(rawCat, 'slug');
+    if (typeof id === 'string' && typeof slug === 'string') {
+      categorySlugById.set(id, slug);
+    }
   }
   const products = productRows.map((row) => ({
     ...row,
@@ -7443,21 +7546,45 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
       ),
   ]);
   // Zero counters would otherwise be cached as the platform's real totals.
-  const statsError =
-    catsRes.error ??
-    prodsCountRes.error ??
-    merchantsRes.error ??
-    priceHistCountRes.error ??
-    reviewsCountRes.error ??
-    reviewIdsRes.error ??
-    unanalyzedCountRes.error ??
-    filteredExplicitCountRes.error ??
-    filteredDerivedCountRes.error;
-  if (statsError) {
-    throw new RateDataUnavailableError('platform stats', statsError);
-  }
+  const catRows = assertRateQueryOk(catsRes, 'platform stats', 'list');
+  const prodsCount = assertRateQueryOk(prodsCountRes, 'platform stats', 'head');
+  const merchantsCount = assertRateQueryOk(
+    merchantsRes,
+    'platform stats',
+    'head'
+  );
+  const priceHistCount = assertRateQueryOk(
+    priceHistCountRes,
+    'platform stats',
+    'head'
+  );
+  const reviewsCount = assertRateQueryOk(
+    reviewsCountRes,
+    'platform stats',
+    'head'
+  );
+  const reviewIdRows = assertRateQueryOk(
+    reviewIdsRes,
+    'platform stats',
+    'list'
+  );
+  const unanalyzedCount = assertRateQueryOk(
+    unanalyzedCountRes,
+    'platform stats',
+    'head'
+  );
+  const filteredExplicitCount = assertRateQueryOk(
+    filteredExplicitCountRes,
+    'platform stats',
+    'head'
+  );
+  const filteredDerivedCount = assertRateQueryOk(
+    filteredDerivedCountRes,
+    'platform stats',
+    'head'
+  );
 
-  const categories = (catsRes.data as RateCategoryItem[]) || [];
+  const categories = denseArrayValues<RateCategoryItem>(catRows);
   const masterRows =
     (masterRes.data as Array<{
       id: string;
@@ -7476,7 +7603,7 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
 
   const seenReviewIds = new Set<string>();
   const reviewIds: string[] = [];
-  for (const row of denseArrayValues<{ id?: unknown }>(reviewIdsRes.data)) {
+  for (const row of denseArrayValues<{ id?: unknown }>(reviewIdRows)) {
     const id = isPlainOrDelegatedRecord(row)
       ? safeGetOwn(row, 'id')
       : undefined;
@@ -7493,13 +7620,11 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
   type SampleReviewRow = RawReviewRow & { product_id: string };
   const rawReviews: SampleReviewRow[] = [];
   if (reviewIds.length > 0) {
-    const { data: reviewRows, error: reviewsErr } = await supabase
+    const reviewsRes: unknown = await supabase
       .from('reviews')
       .select(REVIEW_SELECT)
       .in('id', reviewIds);
-    if (reviewsErr) {
-      throw new RateDataUnavailableError('platform stats', reviewsErr);
-    }
+    const reviewRows = assertRateQueryOk(reviewsRes, 'platform stats', 'list');
     const reviewById = new Map<string, SampleReviewRow>();
     for (const row of denseArrayValues<SampleReviewRow>(reviewRows)) {
       const id = isPlainOrDelegatedRecord(row)
@@ -7525,19 +7650,20 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     cluster_id: string | null;
   }> = [];
   if (sampleProductIds.length > 0) {
-    const { data: sampleProds, error: sampleProdsErr } = await supabase
+    const sampleProdsRes: unknown = await supabase
       .from('products')
       .select('id, title, cluster_id')
       .in('id', sampleProductIds);
-    if (sampleProdsErr) {
-      throw new RateDataUnavailableError('platform stats', sampleProdsErr);
-    }
-    prodRows =
-      (sampleProds as Array<{
-        id: string;
-        title: string;
-        cluster_id: string | null;
-      }>) || [];
+    const sampleProds = assertRateQueryOk(
+      sampleProdsRes,
+      'platform stats',
+      'list'
+    );
+    prodRows = denseArrayValues<{
+      id: string;
+      title: string;
+      cluster_id: string | null;
+    }>(sampleProds);
   }
 
   const catSlugById = new Map<string, string>();
@@ -7749,14 +7875,13 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
       return item;
     });
 
-  const totalRev = reviewsCountRes.count ?? mappedReviews.length;
+  const totalRev = reviewsCount ?? mappedReviews.length;
   const filteredCount =
-    (filteredExplicitCountRes.count ?? 0) +
-    (filteredDerivedCountRes.count ?? 0);
+    (filteredExplicitCount ?? 0) + (filteredDerivedCount ?? 0);
   // Pending community reviews are neither authentic nor filtered yet.
   const authenticCount = Math.max(
     0,
-    totalRev - (unanalyzedCountRes.count ?? 0) - filteredCount
+    totalRev - (unanalyzedCount ?? 0) - filteredCount
   );
   const analyzedRev = authenticCount + filteredCount;
   const authenticRatioPct =
@@ -7766,9 +7891,9 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
 
   return {
     masterProductsCount: masterRows.length,
-    listingsCount: prodsCountRes.count ?? prodRows.length,
-    merchantsCount: merchantsRes.count ?? 0,
-    priceObservationsCount: priceHistCountRes.count ?? 0,
+    listingsCount: prodsCount ?? prodRows.length,
+    merchantsCount: merchantsCount ?? 0,
+    priceObservationsCount: priceHistCount ?? 0,
     totalReviewsCount: totalRev,
     authenticReviewsCount: authenticCount,
     filteredSeedingCount: filteredCount,
@@ -8089,20 +8214,16 @@ export async function inspectProductOrShopUrl(
       if (parsedUrl.platform && parsedUrl.platform !== 'rate') {
         prodQuery = prodQuery.eq('platform', parsedUrl.platform);
       }
-      const { data: prodData, error: prodErr } = await prodQuery.limit(10);
+      const prodRes: unknown = await prodQuery.limit(10);
+      const prodData = assertRateQueryOk(
+        prodRes,
+        'URL product listing lookup',
+        'listOrSingle'
+      );
 
-      if (prodErr) {
-        throw new RateDataUnavailableError(
-          'URL product listing lookup',
-          prodErr
-        );
-      }
-
-      const rawProdRows: ListingLookupRow[] = Array.isArray(prodData)
-        ? (prodData as ListingLookupRow[])
-        : prodData
-          ? [prodData as ListingLookupRow]
-          : [];
+      const rawProdRows = denseArrayValues<ListingLookupRow>(prodData).filter(
+        (row): row is ListingLookupRow => isPlainOrDelegatedRecord(row)
+      );
       const scopedProdRows = rawProdRows
         .filter(
           (r) =>
@@ -8125,23 +8246,22 @@ export async function inspectProductOrShopUrl(
     if (matchedProd?.cluster_id) {
       // A draft master has no product page (DOS/Rate#769). The listing is
       // then known to be that model, so only the shop lookup below applies.
-      const { data: masterData, error: masterErr } = await supabase
+      const masterRes: unknown = await supabase
         .from('master_products')
         .select('*')
         .eq('id', matchedProd.cluster_id)
         .eq('status', 'published')
         .maybeSingle();
 
-      if (masterErr) {
-        throw new RateDataUnavailableError(
-          'URL master product lookup',
-          masterErr
-        );
-      }
+      const masterData = assertRateQueryOk(
+        masterRes,
+        'URL master product lookup',
+        'maybeSingle'
+      );
 
       const normalizedMaster = masterData
         ? normalizeMasterProductRow(
-            masterData as MasterProduct,
+            masterData as unknown as MasterProduct,
             null,
             await getCategorySlugMap()
           )
