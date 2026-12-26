@@ -1095,7 +1095,9 @@ const MONITOR_BUILT_IN_CAMERA_ALLOW_RE =
 const MONITOR_NON_BUILT_IN_CAMERA_RE =
   /(?<![\p{L}\d])camera[\s-]{0,2}(?:hành[\s-]{0,2}trình|hanh[\s-]{0,2}trinh|an[\s-]{0,2}ninh|giám[\s-]{0,2}sát|giam[\s-]{0,2}sat|wifi|wi-fi|ip|quan[\s-]{0,2}sát|quan[\s-]{0,2}sat|ngoài[\s-]{0,2}trời|ngoai[\s-]{0,2}troi|trong[\s-]{0,2}nhà|trong[\s-]{0,2}nha|lùi|lui|ô[\s-]{0,2}tô|o[\s-]{0,2}to|nội[\s-]{0,2}soi|noi[\s-]{0,2}soi|hành[\s-]{0,2}động|hanh[\s-]{0,2}dong|thể[\s-]{0,2}thao|the[\s-]{0,2}thao|360)(?![\p{L}\d])/iu;
 const MONITOR_CABLE_RE =
-  /(?<![\p{L}\d])(?:cáp|cap)[\s-]{0,2}(?:hdmi|displayport|vga)(?![\p{L}\d])/giu;
+  /(?<![\p{L}\d])(?:cáp|cap)[\s-]{0,2}(?:hdmi|displayport|vga|usb[\s-]{0,2}c|type[\s-]{0,2}c|thunderbolt)(?![\p{L}\d])/giu;
+const MONITOR_COMPAT_CLAUSE_RE =
+  /(?:^|[\s,;|/(-])(?:tương[\s-]{0,2}thích(?:[\s-]{1,2}với)?|tuong[\s-]{0,2}thich(?:[\s-]{1,2}voi)?|compatible[\s-]{1,2}with|works[\s-]{1,2}with|dùng[\s-]{1,2}cho|dung[\s-]{1,2}cho)(?![\p{L}\d])/iu;
 const INCLUDED_CABLE_PREFIX_RE =
   /(?:^|[\s([/+,-])(?:có|co|kèm(?:[\s-]{1,2}theo)?|kem(?:[\s-]{1,2}theo)?|tặng|tang|hỗ[\s-]{0,2}trợ|ho[\s-]{0,2}tro|cổng|cong|gồm|gom|kết[\s-]{0,2}nối|ket[\s-]{0,2}noi)[\s-]{1,2}$/iu;
 const LAPTOP_WORD_RE = /(?<![\p{L}\d])laptop(?![\p{L}\d])/giu;
@@ -1472,21 +1474,37 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
   }
   // Wave E6 monitors run before laptops so TUF Gaming VG / ROG Strix XG / Predator XB /
   // Legion R monitor models do not collide with laptop series names (DOS/Rate#1976).
+  // Strip trailing compatibility clauses ("Tương thích với iPad, Điện thoại...", "Compatible
+  // with...", "Works with...", "Dùng cho...") before monitor checks only when the prefix
+  // before the clause explicitly names a portable monitor (PORTABLE_MONITOR_CUE_RE), so
+  // portable monitors do not trip non-monitor device guards while bare replacement screens
+  // ("Màn hình OLED dùng cho iPhone 15") and accessories stay excluded (DOS/Rate#4974).
   // All repetitions are strictly bounded to prevent polynomial ReDoS (CodeQL).
+  const monitorCompatMatch = MONITOR_COMPAT_CLAUSE_RE.exec(t);
+  const beforeMonitorCompat =
+    monitorCompatMatch && monitorCompatMatch.index > 0
+      ? t.slice(0, monitorCompatMatch.index)
+      : t;
+  const tForMonitorCheck =
+    monitorCompatMatch &&
+    monitorCompatMatch.index > 0 &&
+    PORTABLE_MONITOR_CUE_RE.test(beforeMonitorCompat)
+      ? beforeMonitorCompat
+      : t;
   const isNonMonitorItem =
     /(?<![\p{L}\d])(?:điện[\s-]{0,2}thoại|dien[\s-]{0,2}thoai|smartphone|iphone|ipad|macbook|máy[\s-]{0,2}tính[\s-]{0,2}(?:xách[\s-]{0,2}tay|bảng)|may[\s-]{0,2}tinh[\s-]{0,2}(?:xach[\s-]{0,2}tay|bang)|ultrabook|tablet|rog[\s-]{0,2}(?:zephyrus|flow|strix(?![\s-]{0,2}(?:(?:oled|qd[\s-]{0,2}oled)[\s-]{0,2})?xg))|tuf[\s-]{0,2}(?:gaming[\s-]{0,2}(?:a\d{2}|f\d{2}|dash)|dash[\s-]{0,2}f\d{2})|legion[\s-]{0,2}(?:[579]i?|pro|slim|go|s\d{1,2}i?|[ry][79]\d{3}[a-z]?)|predator[\s-]{0,2}(?:helios|triton)|nitro[\s-]{0,2}(?:5|16|17|v(?![a-z])(?:[\s-]{0,2}\d{1,2})?)|xps[\s-]{0,2}\d{2}|(?<!rog[\s-])swift[\s-]{0,2}(?:go|edge|x[\s-]{0,2}1[46]|(?:1|3|5|7|14|16)(?![\p{L}\d]|"|''))|proart[\s-]{0,2}(?:p\d{2}|px\d{2}|pz\d{2}|studiobook)|omen[\s-]{0,2}1[4-7][a-z]?|zenbook|vivo[\s-]{0,2}book|thinkpad|ideapad|inspiron|latitude|vostro|pavilion|envy|elitebook|probook|victus|katana|cyborg|stealth|raider|razer[\s-]{0,2}blade|lg[\s-]{0,2}gram(?![\s-]{0,2}\+view)|surface[\s-]{0,2}(?:laptop|pro|book|go)|ryzen[\s-]{0,2}ai|core[\s-]{0,2}i[3579]|core[\s-]{0,2}ultra|geforce[\s-]{0,2}rtx|rtx[\s-]{0,2}\d{4}|máy[\s-]{0,2}lọc[\s-]{0,2}(?:không[\s-]{0,2})?khí|may[\s-]{0,2}loc[\s-]{0,2}(?:khong[\s-]{0,2})?khi|air[\s-]{0,2}purifier|máy[\s-]{0,2}giặt|may[\s-]{0,2}giat|tủ[\s-]{0,2}lạnh|tu[\s-]{0,2}lanh|điều[\s-]{0,2}hòa|điều[\s-]{0,2}hoà|dieu[\s-]{0,2}hoa|máy[\s-]{0,2}lạnh|may[\s-]{0,2}lanh|tivi|smart[\s-]{0,2}tv|google[\s-]{0,2}tv|android[\s-]{0,2}tv|4k[\s-]{0,2}tv|8k[\s-]{0,2}tv|uhd[\s-]{0,2}tv|mini[\s-]{0,2}led[\s-]{0,2}tv|oled[\s-]{0,2}tv|qled[\s-]{0,2}tv|bravia|galaxy[\s-]{0,2}(?:s\d{1,3}|z[\s-]{0,2}fold|z[\s-]{0,2}flip|z[\s-]{0,2}\d|a\d{1,3}|m\d{1,3}|tab|watch|buds)|xiaomi[\s-]{0,2}1\d[a-z]?(?![\s-]{0,2}(?:inch|in(?![\p{L}\d])|"|''|″))|redmi|poco|oneplus|pixel[\s-]{0,2}\d|honor[\s-]{0,2}magic|honor[\s-]{0,2}(?:magic[\s-]{0,2})?pad|oppo|vivo(?![\s-]{0,2}(?:view|display))|realme|matepad|xiaomi[\s-]{0,2}pad|redmi[\s-]{0,2}pad|garmin|apple[\s-]{0,2}watch|galaxy[\s-]{0,2}watch|amazfit|jbl[\s-]{0,2}tour|smartwatch|đồng[\s-]{0,2}hồ|tai[\s-]{0,2}nghe|airpods|earbuds?|sạc[\s-]{0,2}dự[\s-]{0,2}phòng|sac[\s-]{0,2}du[\s-]{0,2}phong|pin[\s-]{0,2}dự[\s-]{0,2}phòng|pin[\s-]{0,2}du[\s-]{0,2}phong|power[\s-]{0,2}bank|màn[\s-]{0,2}hình[\s-]{0,2}android|man[\s-]{0,2}hinh[\s-]{0,2}android|dvd[\s-]{0,2}android|carplay|zestech|gotech|oledpro|bravigo|máy[\s-]{0,2}ảnh|may[\s-]{0,2}anh|ô[\s-]{0,2}tô|o[\s-]{0,2}to|xe[\s-]{0,2}hơi|xe[\s-]{0,2}hoi|android[\s-]{0,2}box|thay[\s-]{0,2}màn[\s-]{0,2}hình|thay[\s-]{0,2}man[\s-]{0,2}hinh|màn[\s-]{0,2}hình[\s-]{0,2}(?:thay[\s-]{0,2}thế|thay[\s-]{0,2}the|zin|bóc[\s-]{0,2}máy|boc[\s-]{0,2}may|linh[\s-]{0,2}kiện|linh[\s-]{0,2}kien|điện[\s-]{0,2}thoại|dien[\s-]{0,2}thoai|laptop|iphone|ipad)|man[\s-]{0,2}hinh[\s-]{0,2}(?:thay[\s-]{0,2}the|zin|boc[\s-]{0,2}may|linh[\s-]{0,2}kien|dien[\s-]{0,2}thoai|laptop|iphone|ipad)|ép[\s-]{0,2}kính|ep[\s-]{0,2}kinh|giá[\s-]{0,2}treo|gia[\s-]{0,2}treo|tay[\s-]{0,2}(?:đỡ|do|nâng|nang)|arm[\s-]{0,2}màn[\s-]{0,2}hình|arm[\s-]{0,2}man[\s-]{0,2}hinh|chân[\s-]{0,2}đế[\s-]{0,2}rời|chan[\s-]{0,2}de[\s-]{0,2}roi|dán[\s-]{0,2}màn[\s-]{0,2}hình|dan[\s-]{0,2}man[\s-]{0,2}hinh|kính[\s-]{0,2}cường[\s-]{0,2}lực|kinh[\s-]{0,2}cuong[\s-]{0,2}luc|miếng[\s-]{0,2}dán|mieng[\s-]{0,2}dan|tấm[\s-]{0,2}bảo[\s-]{0,2}vệ|tam[\s-]{0,2}bao[\s-]{0,2}ve|đèn[\s-]{0,2}treo[\s-]{0,2}màn[\s-]{0,2}hình|den[\s-]{0,2}treo[\s-]{0,2}man[\s-]{0,2}hinh|monitor[\s-]{0,2}(?:arm|mount|stand|light[\s-]{0,2}bar|riser|hood|protector|cable)|screen[\s-]{0,2}protectors?|baby[\s-]{0,2}monitor|blood[\s-]{0,2}pressure[\s-]{0,2}monitor|heart[\s-]{0,2}rate[\s-]{0,2}monitor|máy[\s-]{0,2}đo[\s-]{0,2}huyết[\s-]{0,2}áp|may[\s-]{0,2}do[\s-]{0,2}huyet[\s-]{0,2}ap)(?![\p{L}\d])/iu.test(
-      t
+      tForMonitorCheck
     ) ||
-    hasNonMonitorCameraMention(t) ||
-    hasStandaloneMonitorCable(t) ||
-    hasNonMonitorLaptopMention(t);
+    hasNonMonitorCameraMention(tForMonitorCheck) ||
+    hasStandaloneMonitorCable(tForMonitorCheck) ||
+    hasNonMonitorLaptopMention(tForMonitorCheck);
   if (
     !isNonMonitorItem &&
     (/(?<![\p{L}\d])(?:màn[\s-]{0,2}hình[\s-]{0,2}(?:máy[\s-]{0,2}tính|pc|gaming|đồ[\s-]{0,2}họa|đồ[\s-]{0,2}hoạ|chuyên[\s-]{0,2}đồ[\s-]{0,2}họa|văn[\s-]{0,2}phòng|rời|di[\s-]{0,2}động|chơi[\s-]{0,2}game|ultrawide|tương[\s-]{0,2}tác)|man[\s-]{0,2}hinh[\s-]{0,2}(?:may[\s-]{0,2}tinh|pc|gaming|do[\s-]{0,2}hoa|chuyen[\s-]{0,2}do[\s-]{0,2}hoa|van[\s-]{0,2}phong|roi|di[\s-]{0,2}dong|choi[\s-]{0,2}game|ultrawide|tuong[\s-]{0,2}tac)|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|fhd|full[\s-]{0,2}hd|qhd|wqhd|uhd|portable|ips|led|lcd|va|tn|\d{2,3}[\s-]{0,2}hz)[\s-]{0,2}monitors?|apple[\s-]{0,2}(?:studio[\s-]{0,2}display|pro[\s-]{0,2}display[\s-]{0,2}xdr)|ultrasharp|zenscreen|odyssey[\s-]{0,2}(?:g\d[a-z0-9-]{0,12}|neo|oled|ark)|proart(?:[\s-]{0,2}display|[\s-]{0,2}pa(?:2[2-9]|3[0-9])[a-z0-9-]{1,13})|tuf[\s-]{0,2}gaming[\s-]{0,2}vg\d[a-z0-9-]{0,12}|rog[\s-]{0,2}(?:strix|swift)[\s-]{0,2}(?:(?:oled|qd[\s-]{0,2}oled)[\s-]{0,2})?(?:xg|pg)\d[a-z0-9-]{0,12}|ultragear|benq[\s-]{0,2}(?:mobiuz|(?:pd|sw|gw|ex)\d[a-z0-9-]{0,12}|zowie[\s-]{0,2}xl\d[a-z0-9-]{0,12})|zowie[\s-]{0,2}xl\d[a-z0-9-]{0,12}|viewsonic[\s-]{0,2}(?:vx|vg|va|vp|xg|omni)\d[a-z0-9-]{0,12}|aoc[\s-]{0,2}(?:(?:24g|27g|q27g|cu34|c24g|c27g|ag|24b|27b)[a-z0-9-]{0,12}|agon)|msi[\s-]{0,2}(?:optix|modern[\s-]{0,2}md\d[a-z0-9-]{0,12}|pro[\s-]{0,2}mp\d[a-z0-9-]{0,12}|g(?:2[4-9]|3[0-9])\d{0,2}[a-z][a-z0-9-]{0,12}|(?:mpg|mag)[\s-]{0,2}(?:(?:2[4-9]|3[0-9]|4[0-9])\d[a-z0-9-]{0,12}|artymis|qd[\s-]{0,2}oled|qr[a-z0-9-]{0,10}|cq[a-z0-9-]{0,10}|curv[a-z0-9-]{0,10}))|gigabyte[\s-]{0,2}(?:m27|m28|m32|g24|g27|g32|gs27|gs32|fo\d|fi\d|aorus[\s-]{0,2}(?:fo|fi|fv|co))[a-z0-9-]{0,12}|dell[\s-]{0,2}(?:ultrasharp|u|p|s|e|g|se|aw)(?:19|2[0-9]|3[0-9]|4[0-9])\d{2}[a-z0-9-]{0,12}|alienware[\s-]{0,2}aw\d{4}[a-z0-9-]{0,12}|lg[\s-]{0,2}(?:(?:2[2-9]|3[0-8])(?:up|uk|ul|un|uq)[a-z0-9-]{0,12}|(?:2[2-9]|3[0-9]|4[0-9])(?:gp|gn|gr|gs|gq|gl|gx|mr|mp|mn|ba|bp|bq|wq|wn|wp|sr|bn)[a-z0-9-]{0,12}|dualup|ergo)|philips[\s-]{0,2}(?:evnia|(?:2[2-9]|3[0-9]|4[0-9])[a-z]\d[a-z0-9-]{0,12})|hkc[\s-]{0,2}(?:mg|mb|ant|gs|g\d)[a-z0-9-]{0,12}|ktc[\s-]{0,2}(?:h|m|g)\d{2}[a-z0-9-]{0,12}|acer[\s-]{0,2}(?:nitro[\s-]{0,2}(?:vg|xv|kg|ed|qg|xf)|predator[\s-]{0,2}(?:xb|x(?:2[4-9]|3[0-9]|4[0-9])|cg)|(?:aspire[\s-]{0,2})?s2[0-9]\d|(?:ka|ek|sa)\d{3})[a-z0-9-]{0,12}|lenovo[\s-]{0,2}(?:thinkvision|legion[\s-]{0,2}(?:r|y|g)(?:2[4-9]|3[0-9]|4[0-9])[a-z][a-z0-9-]{0,12}|loq[\s-]{0,2}(?:2[2-9]|3[0-9])[a-z0-9-]{0,12})|loq[\s-]{0,2}(?:2[2-9]|3[0-9])(?:g\d{1,2}[a-z]?|-\d{1,2})[a-z0-9-]{0,8}|hp[\s-]{0,2}(?:omen[\s-]{0,2}(?:2[4-9]|3[0-9])[a-z][a-z0-9-]{0,12}|(?:e|m|z)(?:2[2-9]|3[0-9])[a-z0-9-]{0,10})|xiaomi[\s-]{0,2}(?:mi[\s-]{0,2})?(?:desktop[\s-]{0,2}monitor|gaming[\s-]{0,2}monitor|curved[\s-]{0,2}gaming[\s-]{0,2}monitor|(?:g24|g27|a24|a27|p27)[a-z0-9-]{0,12}))(?![\p{L}\d])/iu.test(
-      t
+      tForMonitorCheck
     ) ||
       /^\s{0,4}(?:(?:\[[^\]]{0,40}\]|\([^)]{0,40}\)|【[^】]{0,40}】)\s{0,4}){0,3}(?:màn[\s-]{0,2}hình|man[\s-]{0,2}hinh)(?![\p{L}\d])/iu.test(
-        t
+        tForMonitorCheck
       ))
   ) {
     return 'monitors';
@@ -3437,6 +3455,7 @@ const BRAND_LINES: Readonly<Record<string, readonly string[]>> = {
   Xiaomi: ['redmi', 'poco'],
   Nothing: ['cmf'],
   Anker: ['soundcore'],
+  Nubia: ['red magic', 'redmagic'],
 };
 // Bounded one-token-at-a-time earbud category/descriptor prefixes stripped before brand
 // detection and model cleanup so "Tai nghe Bluetooth True Wireless JBL Live Beam 4" keys
@@ -3502,7 +3521,7 @@ const BRAND_STRIP_ALIASES: Readonly<Record<string, string>> = {
   Beats: 'beats(?:\\s{1,2}by\\s{1,2}dr\\.?\\s{0,2}dre)?',
 };
 const BRAND_HEAD_PREFIX_RE =
-  /^(?:(?:điện thoại(?: thông minh| di động)?|smartphone|máy tính bảng|tablet|laptop|đồng hồ(?: thông minh)?|tai nghe) )?(?:(?:hàng )?chính hãng )?/iu;
+  /^(?:(?:điện thoại(?: thông minh| di động| gaming)?|smartphone(?: gaming)?|máy tính bảng|tablet|laptop|đồng hồ(?: thông minh)?|tai nghe) )?(?:(?:hàng )?chính hãng )?/iu;
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const brandStripPattern = (brand: string): string =>
   Object.hasOwn(BRAND_STRIP_ALIASES, brand) ? BRAND_STRIP_ALIASES[brand]! : escapeRegExp(brand);
@@ -3632,6 +3651,9 @@ const APPLIANCE_BRAND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bdairry\b/i, 'Dairry'],
   // DOS/Rate#3493: Roler air purifiers (Mediamart) fell through to the 'Khác' fallback.
   [/\broler\b/i, 'Roler'],
+  // DOS/Rate#4974: UVGREEN air purifiers and ICONIX washing machines (TikTok Shop).
+  [/\buvgreen\b/i, 'UVGREEN'],
+  [/\biconix\b/i, 'ICONIX'],
 ];
 
 /**
@@ -9087,6 +9109,8 @@ export class ProductNormalizer {
             return 'Lenovo';
           if (/\bxiaomi\b|\bredmi\b/i.test(src)) return 'Xiaomi';
           if (/\bapple\b|studio\s*display|pro\s*display\s*xdr/i.test(src)) return 'Apple';
+          if (/\be[\s-]?dra\b/i.test(src)) return 'E-DRA';
+          if (/\barzopa\b/i.test(src)) return 'ARZOPA';
         } else if (categorySlug === 'cameras') {
           if (/\bcanon\b|\beos\b|\bpowershot\b|\bixus\b/i.test(src)) return 'Canon';
           if (/\bnikon\b|\bcoolpix\b/i.test(src)) return 'Nikon';
@@ -9402,6 +9426,7 @@ export class ProductNormalizer {
       // the Honor (DOS/Rate#1446).
       else if (NOTHING_BRAND.test(ownProductPart(identityTitle))) brand = 'Nothing';
       else if (/\bhonor\b|magicbook/i.test(identityTitle)) brand = 'Honor';
+      else if (/\bnubia\b|\bred\s{0,2}magic\b/i.test(ownProductPart(identityTitle))) brand = 'Nubia';
       else {
         const ownIdentity = ownProductPart(identityTitle);
         const audioMatch =
@@ -9969,6 +9994,7 @@ export class ProductNormalizer {
       if (brand !== 'Khác') {
         brandAliases.push(brand);
         if (brand === 'Fujifilm') brandAliases.push('Fuji');
+        if (brand === 'E-DRA') brandAliases.push('EDRA', 'E DRA');
         const foldedBrand = foldAccentsPreservingCase(brand);
         if (foldedBrand && foldedBrand !== brand) brandAliases.push(foldedBrand);
       }
@@ -10137,7 +10163,11 @@ export class ProductNormalizer {
                 /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|led|wled|lcd|hdmi|displayport|type-?c|usb-?c|đen|trắng|bạc|xám|chính|bảo|tặng|kèm|\+|\(|\[|\||-)$/iu.test(
                   normTok.replace(/^[([]+|[)\],;]+$/g, '') || normTok
                 ) ||
-                (/^mini$/iu.test(normTok) && /^led$/iu.test(rawTokens[idx + 1] ?? ''))
+                (/^mini$/iu.test(normTok) && /^led$/iu.test(rawTokens[idx + 1] ?? '')) ||
+                (/^m[aà]n$/iu.test(normTok) &&
+                  /^h[iì]nh[,;.)\]]*$/iu.test((rawTokens[idx + 1] ?? '').normalize('NFC'))) ||
+                (/^portable$/iu.test(normTok) &&
+                  /^monitors?[,;.)\]]*$/iu.test((rawTokens[idx + 1] ?? '').normalize('NFC')))
               ) {
                 break;
               }
@@ -10401,7 +10431,7 @@ export class ProductNormalizer {
       const rawCleaned = withoutLeadingEarbud
         .replace(
           new RegExp(
-            `^(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?(?:(?:Điện\\s+thoại(?:\\s+thông\\s+minh|\\s+di\\s+động)?|Smartphone|Máy\\s+tính\\s+bảng|Tablet|Laptop(?:\\s+(?:Gaming|AI))?|Máy\\s+tính\\s+xách\\s+tay(?:\\s+(?:Gaming|AI))?|Đồng\\s+hồ(?:\\s+đeo\\s+tay)?(?:\\s+thông\\s+minh)?|Vòng\\s+đeo\\s+tay(?:\\s+thông\\s+minh)?|Vòng\\s+tay\\s+thông\\s+minh|Smartwatch|Tai\\s+nghe(?:\\s+Bluetooth|\\s+chống\\s+ồn|\\s+không\\s+dây)?|Earbuds|(?:Máy|Thiết\\s+bị)\\s+định\\s+vị(?:\\s+GPS(?=\\s+(?:cầm\\s+tay\\s+)?(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?(?:\\s+cầm\\s+tay)?(?:\\s+GPS(?=\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?)\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?)?(?:${brandStrip}\\b\\s*)?`,
+            `^(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?(?:(?:Điện\\s+thoại(?:\\s+thông\\s+minh|\\s+di\\s+động|\\s+gaming)?|Smartphone(?:\\s+Gaming)?|Máy\\s+tính\\s+bảng|Tablet|Laptop(?:\\s+(?:Gaming|AI))?|Máy\\s+tính\\s+xách\\s+tay(?:\\s+(?:Gaming|AI))?|Đồng\\s+hồ(?:\\s+đeo\\s+tay)?(?:\\s+thông\\s+minh)?|Vòng\\s+đeo\\s+tay(?:\\s+thông\\s+minh)?|Vòng\\s+tay\\s+thông\\s+minh|Smartwatch|Tai\\s+nghe(?:\\s+Bluetooth|\\s+chống\\s+ồn|\\s+không\\s+dây)?|Earbuds|(?:Máy|Thiết\\s+bị)\\s+định\\s+vị(?:\\s+GPS(?=\\s+(?:cầm\\s+tay\\s+)?(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?(?:\\s+cầm\\s+tay)?(?:\\s+GPS(?=\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?)\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?)?(?:${brandStrip}\\b\\s*)?`,
             'iu'
           ),
           ''
