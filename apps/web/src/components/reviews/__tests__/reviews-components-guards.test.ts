@@ -395,13 +395,13 @@ describe('ReviewFormV2 submission response and error parsing guards', () => {
     } as unknown as Response;
     assert.deepEqual(await readReviewSubmitResponse(nonJsonRes), {
       ok: false,
-      code: undefined,
       fieldErrors: [],
     });
 
     const mismatchRes = {
       ok: false,
       status: 500,
+      headers: new Headers({ 'content-type': 'application/json' }),
       async json() {
         return { ok: true, review: { id: 'rev-1' } };
       },
@@ -414,6 +414,7 @@ describe('ReviewFormV2 submission response and error parsing guards', () => {
     const okRes = {
       ok: true,
       status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
       async json() {
         return { ok: true, review: { id: 'rev-1' } };
       },

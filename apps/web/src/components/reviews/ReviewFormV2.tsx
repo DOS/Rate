@@ -36,6 +36,8 @@ import {
 } from '@/lib/review-form-v2';
 import {
   CONTROL_CHARS_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   isPlainRecord,
   normalizeZero,
   readSafeOwnProp,
@@ -199,14 +201,131 @@ export type ParsedReviewSubmitPayload =
   | { ok: true; review: ReviewItem }
   | { ok: false; code?: string; fieldErrors: ReviewV2Error[] };
 
-/** Safely parses a review submit/edit JSON payload against throwing getters and revoked proxies. */
+const MAX_REVIEW_SUBMIT_CONTENT_TYPE_LENGTH = 512;
+const REVIEW_SUBMIT_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const INVALID_JSON_READ = Symbol('invalid_json_read');
+
+function noop(): void {}
+
+function isAbortError(err: unknown): boolean {
+  try {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return true;
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      return true;
+    }
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      (err as { name?: unknown }).name === 'AbortError'
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return signal.aborted === true;
+  } catch {
+    return true;
+  }
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function readSafeHttpStatus(res: Response | null | undefined): number | null {
+  try {
+    const status = res?.status;
+    if (
+      typeof status !== 'number' ||
+      !Number.isInteger(status) ||
+      status < 100 ||
+      status > 599
+    ) {
+      return null;
+    }
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+function isSuccessReviewSubmitStatus(
+  res: Response | null | undefined,
+  status: number | null
+): boolean {
+  if (status === null || status < 200 || status > 299) {
+    return false;
+  }
+  if (status === 204 || status === 205) {
+    return false;
+  }
+  try {
+    return res?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates that a review submit/edit Response declares a single JSON media type
+ * (`application/json` or `application/*+json`). Fails closed on missing, empty,
+ * overlong, comma-joined, control-char, lone-surrogate, or throwing headers.
+ */
+export function isReviewSubmitJsonContentType(
+  res: Pick<Response, 'headers'> | null | undefined
+): boolean {
+  let raw: string | null | undefined;
+  try {
+    raw = res?.headers?.get?.('content-type');
+  } catch {
+    return false;
+  }
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_REVIEW_SUBMIT_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return REVIEW_SUBMIT_JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+/** Safely parses a review submit/edit JSON payload against non-plain envelopes, throwing getters, and revoked proxies. */
 export function parseReviewSubmitPayload(
   payload: unknown
 ): ParsedReviewSubmitPayload {
+  if (!isStrictPlainRecord(payload)) {
+    return { ok: false, code: undefined, fieldErrors: [] };
+  }
   const ok = readSafeOwnProp(payload, 'ok') === true;
   const review = readSafeOwnProp(payload, 'review');
-  if (ok && isPlainRecord(review)) {
-    return { ok: true, review: review as unknown as ReviewItem };
+  if (ok && isStrictPlainRecord(review)) {
+    const rawId = readSafeOwnProp(review, 'id');
+    const cleanId =
+      typeof rawId === 'string' ? sanitizeReviewText(rawId).trim() : '';
+    if (cleanId.length > 0 && !UNSAFE_OBJECT_KEYS.has(cleanId.toLowerCase())) {
+      return { ok: true, review: review as unknown as ReviewItem };
+    }
   }
   const rawCode = readSafeOwnProp(payload, 'code');
   return {
@@ -216,21 +335,260 @@ export function parseReviewSubmitPayload(
   };
 }
 
-/** Reads and parses a review submit/edit Response safely, handling non-JSON bodies. */
-export async function readReviewSubmitResponse(
-  res: Response
-): Promise<ParsedReviewSubmitPayload> {
-  let raw: unknown = null;
+async function readReviewSubmitJsonOrCancel(
+  res: Response,
+  signal?: AbortSignal
+): Promise<unknown> {
+  if (isSignalAborted(signal)) {
+    cancelUnreadResponseBody(res);
+    return ABORTED_JSON_READ;
+  }
+  let jsonFn: unknown;
   try {
-    raw = await res.json();
+    jsonFn = res.json;
   } catch {
-    raw = null;
+    cancelUnreadResponseBody(res);
+    return INVALID_JSON_READ;
+  }
+  if (typeof jsonFn !== 'function') {
+    cancelUnreadResponseBody(res);
+    return INVALID_JSON_READ;
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (isSignalAborted(signal)) {
+          cancelUnreadResponseBody(res);
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          cancelUnreadResponseBody(res);
+          resolve(ABORTED_JSON_READ);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+        } catch {
+          cancelUnreadResponseBody(res);
+          resolve(ABORTED_JSON_READ);
+        }
+      })
+    : null;
+
+  try {
+    const jsonPromise = Promise.resolve().then(() =>
+      (jsonFn as (this: Response) => Promise<unknown>).call(res)
+    );
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+      return await Promise.race([jsonPromise, abortPromise]);
+    }
+    return await jsonPromise;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return isSignalAborted(signal) ? ABORTED_JSON_READ : INVALID_JSON_READ;
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore teardown failures on synthetic AbortSignal objects.
+      }
+    }
+  }
+}
+
+/**
+ * Reads and validates a review submit/edit Response safely:
+ * - Rejects 204/205, invalid statuses, and non-JSON Content-Type while cancelling unread bodies.
+ * - On non-2xx JSON responses, preserves `code` and `fieldErrors` while forcing `ok: false`.
+ * - Cancels unread bodies if `signal` aborts before or during JSON parsing.
+ */
+export async function readReviewSubmitResponse(
+  res: Response,
+  signal?: AbortSignal
+): Promise<ParsedReviewSubmitPayload> {
+  if (isSignalAborted(signal)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, fieldErrors: [] };
+  }
+  const status = readSafeHttpStatus(res);
+  if (
+    status === null ||
+    status === 204 ||
+    status === 205 ||
+    !isReviewSubmitJsonContentType(res)
+  ) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, fieldErrors: [] };
+  }
+  const raw = await readReviewSubmitJsonOrCancel(res, signal);
+  if (
+    raw === ABORTED_JSON_READ ||
+    raw === INVALID_JSON_READ ||
+    isSignalAborted(signal)
+  ) {
+    return { ok: false, fieldErrors: [] };
   }
   const parsed = parseReviewSubmitPayload(raw);
-  if (!res.ok) {
-    return parsed.ok ? { ok: false, fieldErrors: [] } : parsed;
+  if (!isSuccessReviewSubmitStatus(res, status)) {
+    if (parsed.ok) {
+      const rawCode = readSafeOwnProp(raw, 'code');
+      const code =
+        typeof rawCode === 'string' ? sanitizeReviewText(rawCode) : undefined;
+      const fieldErrors = apiFieldErrors(readSafeOwnProp(raw, 'fieldErrors'));
+      return code !== undefined
+        ? { ok: false, code, fieldErrors }
+        : { ok: false, fieldErrors };
+    }
+    return parsed;
   }
   return parsed;
+}
+
+export type ReviewSubmitMutationRequest =
+  | {
+      readonly mode: 'edit';
+      readonly reviewId: string;
+      readonly body: string;
+    }
+  | {
+      readonly mode: 'create';
+      readonly body: string;
+    };
+
+export type ReviewSubmitMutationOutcome =
+  'ok' | 'auth' | 'error' | 'aborted' | 'locked';
+
+export interface SubmitReviewMutationParams {
+  readonly request: ReviewSubmitMutationRequest;
+  readonly refs: {
+    readonly submittingRef: { current: boolean };
+    readonly submitAbortRef: { current: AbortController | null };
+    readonly mountedRef: { current: boolean };
+  };
+  readonly callbacks: {
+    readonly setSubmitting: (submitting: boolean) => void;
+    readonly setServerErrors: (errors: ReviewV2Error[]) => void;
+    readonly setSubmitError: (message: string | null) => void;
+    readonly onSuccess: (review: ReviewItem) => void;
+  };
+  readonly messages: {
+    readonly loginRequired: string;
+    readonly networkFailed: string;
+    readonly resolveSubmitError: (code: string | undefined) => string;
+  };
+  readonly getHeaders?: () => Promise<HeadersInit>;
+}
+
+/**
+ * Executes a community review POST/PATCH mutation with a synchronous double-submit
+ * lock, pre-dispatch AbortController cancellation, unread-body cleanup, and
+ * unmount-safe local state updates while still delivering committed results.
+ */
+export async function submitReviewMutation({
+  request,
+  refs,
+  callbacks,
+  messages,
+  getHeaders = jsonWriteHeaders,
+}: SubmitReviewMutationParams): Promise<ReviewSubmitMutationOutcome> {
+  if (refs.submittingRef.current || !refs.mountedRef.current) {
+    return 'locked';
+  }
+  refs.submittingRef.current = true;
+  refs.submitAbortRef.current?.abort();
+  const controller = new AbortController();
+  refs.submitAbortRef.current = controller;
+
+  const setSubmitting = (value: boolean) => {
+    if (refs.mountedRef.current) {
+      callbacks.setSubmitting(value);
+    }
+  };
+  const setServerErrors = (errors: ReviewV2Error[]) => {
+    if (refs.mountedRef.current) {
+      callbacks.setServerErrors(errors);
+    }
+  };
+  const setSubmitError = (message: string | null) => {
+    if (refs.mountedRef.current) {
+      callbacks.setSubmitError(message);
+    }
+  };
+  setSubmitting(true);
+
+  let res: Response | null = null;
+  let responseHandedToReader = false;
+  try {
+    const headers = await getHeaders();
+    if (controller.signal.aborted || !refs.mountedRef.current) {
+      return 'aborted';
+    }
+    // Detach before dispatching the write: the reviews API routes do not honor
+    // request.signal, so aborting on form unmount would silently discard a
+    // committed create/edit and leave stale drafts behind.
+    if (refs.submitAbortRef.current === controller) {
+      refs.submitAbortRef.current = null;
+    }
+    if (request.mode === 'edit') {
+      res = await fetch(
+        `/api/v1/rate/reviews/${encodeURIComponent(request.reviewId)}`,
+        {
+          method: 'PATCH',
+          headers,
+          redirect: 'error',
+          signal: controller.signal,
+          body: request.body,
+        }
+      );
+    } else {
+      res = await fetch('/api/v1/rate/reviews', {
+        method: 'POST',
+        headers,
+        redirect: 'error',
+        signal: controller.signal,
+        body: request.body,
+      });
+    }
+    if (controller.signal.aborted) {
+      cancelUnreadResponseBody(res);
+      return 'aborted';
+    }
+    if (res.status === 401) {
+      cancelUnreadResponseBody(res);
+      setSubmitError(messages.loginRequired);
+      return 'auth';
+    }
+    responseHandedToReader = true;
+    const parsed = await readReviewSubmitResponse(res, controller.signal);
+    if (controller.signal.aborted) {
+      return 'aborted';
+    }
+    if (!parsed.ok) {
+      setServerErrors(parsed.fieldErrors);
+      setSubmitError(messages.resolveSubmitError(parsed.code));
+      return 'error';
+    }
+    callbacks.onSuccess(parsed.review);
+    return 'ok';
+  } catch (err) {
+    if (res && !responseHandedToReader) {
+      cancelUnreadResponseBody(res);
+    }
+    if (controller.signal.aborted || isAbortError(err)) {
+      return 'aborted';
+    }
+    setSubmitError(messages.networkFailed);
+    return 'error';
+  } finally {
+    refs.submittingRef.current = false;
+    if (refs.submitAbortRef.current === controller) {
+      refs.submitAbortRef.current = null;
+    }
+    setSubmitting(false);
+  }
 }
 
 /**
@@ -537,6 +895,18 @@ export default function ReviewFormV2({
   const [serverErrors, setServerErrors] = useState<ReviewV2Error[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const submitAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitAbortRef.current?.abort();
+      submitAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!draftKey) return;
@@ -605,6 +975,7 @@ export default function ReviewFormV2({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submittingRef.current || !mountedRef.current) return;
     setSubmitError(null);
     setAttempted(true);
     if (!masterProductId) {
@@ -615,106 +986,103 @@ export default function ReviewFormV2({
       setSubmitError(t('v2ErrInvalid'));
       return;
     }
-    setSubmitting(true);
-    try {
-      let res: Response;
-      if (editingReview) {
-        const hadVariation = Boolean(editingReview.variation?.trim());
-        const trimmedVariation = sanitizeReviewText(variation).trim();
-        const hadDistinctComment = Boolean(
-          editingReview.comment &&
-          editingReview.comment.trim() !==
-            (editingReview.writer_verdict ?? '').trim()
-        );
-        const trimmedComment = sanitizeReviewText(draft.comment, true).trim();
-        const hadPoints = Boolean(
-          editingReview.writer_criterion_points &&
-          Object.keys(editingReview.writer_criterion_points).length > 0
-        );
-        const hasNextPoints = Boolean(
-          input.criterionPoints && Object.keys(input.criterionPoints).length > 0
-        );
 
-        const patchBody: Record<string, unknown> = {
+    let request: ReviewSubmitMutationRequest;
+    if (editingReview) {
+      const hadVariation = Boolean(editingReview.variation?.trim());
+      const trimmedVariation = sanitizeReviewText(variation).trim();
+      const hadDistinctComment = Boolean(
+        editingReview.comment &&
+        editingReview.comment.trim() !==
+          (editingReview.writer_verdict ?? '').trim()
+      );
+      const trimmedComment = sanitizeReviewText(draft.comment, true).trim();
+      const hadPoints = Boolean(
+        editingReview.writer_criterion_points &&
+        Object.keys(editingReview.writer_criterion_points).length > 0
+      );
+      const hasNextPoints = Boolean(
+        input.criterionPoints && Object.keys(input.criterionPoints).length > 0
+      );
+
+      const patchBody: Record<string, unknown> = {
+        masterProductId,
+        formVersion: REVIEW_FORM_VERSION,
+        criteriaRatings: input.criteriaRatings,
+        verdict: input.verdict,
+        pros: input.pros,
+        cons: input.cons,
+        ...(trimmedVariation
+          ? { variation: trimmedVariation }
+          : hadVariation
+            ? { variation: '' }
+            : {}),
+        ...(trimmedComment
+          ? { comment: trimmedComment }
+          : hadDistinctComment
+            ? { comment: '' }
+            : {}),
+        ...(hasNextPoints
+          ? { criterionPoints: input.criterionPoints }
+          : hadPoints
+            ? { criterionPoints: {} }
+            : {}),
+      };
+      request = {
+        mode: 'edit',
+        reviewId: editingReview.id,
+        body: JSON.stringify(patchBody),
+      };
+    } else {
+      request = {
+        mode: 'create',
+        body: JSON.stringify({
           masterProductId,
           formVersion: REVIEW_FORM_VERSION,
-          criteriaRatings: input.criteriaRatings,
-          verdict: input.verdict,
-          pros: input.pros,
-          cons: input.cons,
-          ...(trimmedVariation
-            ? { variation: trimmedVariation }
-            : hadVariation
-              ? { variation: '' }
-              : {}),
-          ...(trimmedComment
-            ? { comment: trimmedComment }
-            : hadDistinctComment
-              ? { comment: '' }
-              : {}),
-          ...(hasNextPoints
-            ? { criterionPoints: input.criterionPoints }
-            : hadPoints
-              ? { criterionPoints: {} }
-              : {}),
-        };
-        res = await fetch(`/api/v1/rate/reviews/${editingReview.id}`, {
-          method: 'PATCH',
-          headers: await jsonWriteHeaders(),
-          redirect: 'error',
-          body: JSON.stringify(patchBody),
-        });
-      } else {
-        res = await fetch('/api/v1/rate/reviews', {
-          method: 'POST',
-          headers: await jsonWriteHeaders(),
-          redirect: 'error',
-          body: JSON.stringify({
-            masterProductId,
-            formVersion: REVIEW_FORM_VERSION,
-            authorName:
-              sanitizeReviewText(authorName).trim() ||
-              sanitizeReviewText(defaultAuthorName).trim(),
-            variation: sanitizeReviewText(variation).trim() || undefined,
-            comment:
-              sanitizeReviewText(draft.comment, true).trim() || undefined,
-            ...input,
-          }),
-        });
-      }
-      if (res.status === 401) {
-        cancelUnreadResponseBody(res);
-        setSubmitError(t('errLoginRequired'));
-        return;
-      }
-      const parsed = await readReviewSubmitResponse(res);
-      if (!parsed.ok) {
-        setServerErrors(parsed.fieldErrors);
-        setSubmitError(
+          authorName:
+            sanitizeReviewText(authorName).trim() ||
+            sanitizeReviewText(defaultAuthorName).trim(),
+          variation: sanitizeReviewText(variation).trim() || undefined,
+          comment: sanitizeReviewText(draft.comment, true).trim() || undefined,
+          ...input,
+        }),
+      };
+    }
+
+    await submitReviewMutation({
+      request,
+      refs: { submittingRef, submitAbortRef, mountedRef },
+      callbacks: {
+        setSubmitting,
+        setServerErrors,
+        setSubmitError,
+        onSuccess: (review) => {
+          if (!isEditMode) {
+            try {
+              if (draftKey) window.localStorage.removeItem(draftKey);
+            } catch {
+              // Nothing to clear when storage is blocked.
+            }
+            if (mountedRef.current) {
+              setDraft(emptyReviewV2Draft());
+              setAttempted(false);
+            }
+          }
+          onStored(review);
+        },
+      },
+      messages: {
+        loginRequired: t('errLoginRequired'),
+        networkFailed: t('errNetworkFailed'),
+        resolveSubmitError: (code) =>
           t(
             submitErrorKey(
-              parsed.code,
+              code,
               isEditMode ? 'errEditFailed' : 'errSubmitFailed'
             )
-          )
-        );
-        return;
-      }
-      if (!isEditMode) {
-        try {
-          if (draftKey) window.localStorage.removeItem(draftKey);
-        } catch {
-          // Nothing to clear when storage is blocked.
-        }
-        setDraft(emptyReviewV2Draft());
-        setAttempted(false);
-      }
-      onStored(parsed.review);
-    } catch {
-      setSubmitError(t('errNetworkFailed'));
-    } finally {
-      setSubmitting(false);
-    }
+          ),
+      },
+    });
   }
 
   const skippedError = errorFor('criteria');
