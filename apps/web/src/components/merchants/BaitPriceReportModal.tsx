@@ -497,6 +497,9 @@ function BaitPriceReportDialogCore({
       setExisting(null);
       setFeedback(null);
       setSubmitting(false);
+      setReason('messaged_out_of_stock');
+      setQuotedPriceInput('');
+      setNote('');
     }
 
     const isStale = () =>

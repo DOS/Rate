@@ -934,6 +934,9 @@ describe('BaitPriceReportModal fetch options, body cancellation, and race isolat
       "cache: 'no-store'",
       "credentials: 'include'",
       "redirect: 'error'",
+      "setReason('messaged_out_of_stock')",
+      "setQuotedPriceInput('')",
+      "setNote('')",
     ]) {
       assert.ok(
         source.includes(token),
