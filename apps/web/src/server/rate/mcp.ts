@@ -280,9 +280,14 @@ import {
 } from './item-route';
 import {
   getPublicBusinessDetail,
+  getPublicBusinessDetailResult,
   getPublicBusinessOrganizationRating,
+  getPublicBusinessOrganizationRatingResult,
   listPublicBusinesses,
   type ListPublicBusinessesOptions,
+  type ListPublicBusinessesResult,
+  type PublicBusinessDetailResult,
+  type PublicBusinessOrganizationRatingResult,
 } from './businesses';
 import {
   getPublicReviewerProfile,
@@ -4298,10 +4303,23 @@ async function resolveDynamicBusinessResourceRead(
     };
   }
 
-  const readBusinessDetail =
-    readers.getPublicBusinessDetail ??
-    DEFAULT_MCP_READERS.getPublicBusinessDetail!;
-  const detail = await readBusinessDetail(slug);
+  const readBusinessDetailResult =
+    readers.getPublicBusinessDetailResult ??
+    DEFAULT_MCP_READERS.getPublicBusinessDetailResult!;
+  const detailResult = await readBusinessDetailResult(slug);
+  if (!isPlainRecord(detailResult)) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+  const detailStatus = safeGetOwn(detailResult, 'status');
+  if (detailStatus === 'degraded') {
+    throw new RateDataUnavailableError('businesses', {
+      message: 'Verified business profile lookup degraded',
+    });
+  }
+  if (detailStatus !== 'ok') {
+    return { kind: 'not_found', uri: rawUri };
+  }
+  const detail = safeGetOwn(detailResult, 'detail');
   if (!isPlainRecord(detail)) {
     return { kind: 'not_found', uri: rawUri };
   }
@@ -4321,10 +4339,16 @@ async function resolveDynamicBusinessResourceRead(
     return { kind: 'not_found', uri: rawUri };
   }
 
-  const readOrgRating =
-    readers.getPublicBusinessOrganizationRating ??
-    DEFAULT_MCP_READERS.getPublicBusinessOrganizationRating!;
-  const orgRating = await readOrgRating(safeDetail.business).catch(() => null);
+  const readOrgRatingResult =
+    readers.getPublicBusinessOrganizationRatingResult ??
+    DEFAULT_MCP_READERS.getPublicBusinessOrganizationRatingResult!;
+  const orgRatingResult = await readOrgRatingResult(safeDetail.business).catch(
+    () => ({ rating: null, degraded: true })
+  );
+  const orgRating = isPlainRecord(orgRatingResult)
+    ? ((safeGetOwn(orgRatingResult, 'rating') as
+        AggregateRatingJsonLdNode | null | undefined) ?? null)
+    : null;
   const observedAt =
     safeDetail.business.updated_at ||
     safeDetail.business.verified_at ||
@@ -5378,16 +5402,21 @@ export interface McpDataReaders {
   ) => Promise<PlaceLocationFacetsPayload>;
   getCachedItemBySlug?: (slug: string) => Promise<RateItem | null>;
   getCachedItemRelations?: (itemId: string) => Promise<ItemRelationsPayload>;
-  listPublicBusinesses?: (options?: ListPublicBusinessesOptions) => Promise<{
-    readonly businesses: readonly PublicBusinessProfile[];
-    readonly total: number;
-  }>;
+  listPublicBusinesses?: (
+    options?: ListPublicBusinessesOptions
+  ) => Promise<ListPublicBusinessesResult>;
   getPublicBusinessDetail?: (
     slugOrDomain: string
   ) => Promise<PublicBusinessDetail | null>;
+  getPublicBusinessDetailResult?: (
+    slugOrDomain: string
+  ) => Promise<PublicBusinessDetailResult>;
   getPublicBusinessOrganizationRating?: (
     business: PublicBusinessProfile
   ) => Promise<AggregateRatingJsonLdNode | null>;
+  getPublicBusinessOrganizationRatingResult?: (
+    business: PublicBusinessProfile
+  ) => Promise<PublicBusinessOrganizationRatingResult>;
   getPublicReviewerProfile?: (
     slug: string
   ) => Promise<PublicReviewerProfile | null>;
@@ -5878,7 +5907,9 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getCachedItemRelations,
   listPublicBusinesses,
   getPublicBusinessDetail,
+  getPublicBusinessDetailResult,
   getPublicBusinessOrganizationRating,
+  getPublicBusinessOrganizationRatingResult,
   getPublicReviewerProfile,
   getCachedMasterProductPoints,
   lookupMasterProductByGtin: (rawGtin: string) =>
@@ -10779,6 +10810,7 @@ async function executeSearchVerifiedBusinesses(
   let upstreamTotal = 0;
   let droppedCount = 0;
   let exhausted = false;
+  let degraded = false;
 
   for (let page = 0; page < maxPages; page += 1) {
     const offset = page * fetchLimit;
@@ -10789,10 +10821,23 @@ async function executeSearchVerifiedBusinesses(
       offset,
     });
     const resultRecord = safePlainRecordOrEmpty(rawResult);
+    const pageDegraded = safeGetOwn(resultRecord, 'degraded') === true;
     const rawList = denseArrayElements<unknown>(
       safeGetOwn(resultRecord, 'businesses'),
       fetchLimit
     );
+    if (pageDegraded) {
+      if (rawList.length === 0) {
+        if (sanitized.length === 0) {
+          throw new RateDataUnavailableError('businesses', {
+            message: 'Verified business directory query degraded',
+          });
+        }
+        degraded = true;
+        break;
+      }
+      degraded = true;
+    }
     if (page === 0) {
       upstreamTotal = toSafeNonNegativeInt(
         safeGetOwn(resultRecord, 'total'),
@@ -10842,7 +10887,8 @@ async function executeSearchVerifiedBusinesses(
     : hasCountryFilter
       ? null
       : Math.max(bounded.length, upstreamTotal - droppedCount);
-  const totalIsExact = exhausted || (!hasCountryFilter && droppedCount === 0);
+  const totalIsExact =
+    !degraded && (exhausted || (!hasCountryFilter && droppedCount === 0));
   const hasMore = exhausted
     ? sanitized.length > bounded.length
     : hasCountryFilter
@@ -10863,6 +10909,7 @@ async function executeSearchVerifiedBusinesses(
     total_is_exact: totalIsExact,
     scan_truncated: scanTruncated,
     has_more: hasMore,
+    ...(degraded ? { degraded: true } : {}),
     businesses: bounded,
     canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/businesses`,
     observed_at: snapshotAt,
@@ -10874,10 +10921,26 @@ async function executeGetBusinessProfile(
   readers: McpDataReaders
 ): Promise<McpToolCallResult> {
   const snapshotAt = safeNowIso(readers);
-  const readBusinessDetail =
-    readers.getPublicBusinessDetail ??
-    DEFAULT_MCP_READERS.getPublicBusinessDetail!;
-  const detail = await readBusinessDetail(rawArgs.slug);
+  const readBusinessDetailResult =
+    readers.getPublicBusinessDetailResult ??
+    DEFAULT_MCP_READERS.getPublicBusinessDetailResult!;
+  const detailResult = await readBusinessDetailResult(rawArgs.slug);
+  const detailResultRecord = isPlainRecord(detailResult) ? detailResult : null;
+  const detailStatus = detailResultRecord
+    ? safeGetOwn(detailResultRecord, 'status')
+    : null;
+  if (detailStatus === 'degraded') {
+    throw new RateDataUnavailableError('businesses', {
+      message: 'Verified business profile lookup degraded',
+    });
+  }
+  const detailDegraded =
+    detailResultRecord !== null &&
+    safeGetOwn(detailResultRecord, 'degraded') === true;
+  const detail =
+    detailStatus === 'ok' && detailResultRecord
+      ? safeGetOwn(detailResultRecord, 'detail')
+      : null;
   const detailRecord = isPlainRecord(detail) ? detail : null;
   const businessRec = detailRecord
     ? safeGetOwn(detailRecord, 'business')
@@ -10912,10 +10975,22 @@ async function executeGetBusinessProfile(
     ? safeDetail.business
     : (businessRec as unknown as PublicBusinessProfile);
 
-  const readOrgRating =
-    readers.getPublicBusinessOrganizationRating ??
-    DEFAULT_MCP_READERS.getPublicBusinessOrganizationRating!;
-  const orgRating = await readOrgRating(businessProfile).catch(() => null);
+  const readOrgRatingResult =
+    readers.getPublicBusinessOrganizationRatingResult ??
+    DEFAULT_MCP_READERS.getPublicBusinessOrganizationRatingResult!;
+  const orgRatingResult = await readOrgRatingResult(businessProfile).catch(
+    () => ({ rating: null, degraded: true })
+  );
+  const orgRatingRecord = isPlainRecord(orgRatingResult)
+    ? orgRatingResult
+    : null;
+  const orgRatingDegraded =
+    orgRatingRecord !== null &&
+    safeGetOwn(orgRatingRecord, 'degraded') === true;
+  const orgRating = orgRatingRecord
+    ? ((safeGetOwn(orgRatingRecord, 'rating') as
+        AggregateRatingJsonLdNode | null | undefined) ?? null)
+    : null;
   const fallbackRating = computeBusinessAggregateRating(
     approvedRawListings,
     businessProfile
@@ -11030,6 +11105,7 @@ async function executeGetBusinessProfile(
     approved_listing_count: approvedCount,
     approved_listings_returned: approvedListings.length,
     approved_listings: approvedListings,
+    ...(detailDegraded || orgRatingDegraded ? { degraded: true } : {}),
     canonical_citation_url: safeGetOwn(
       formattedBusiness,
       'canonical_citation_url'
@@ -13173,7 +13249,9 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'getCachedItemRelations',
     'listPublicBusinesses',
     'getPublicBusinessDetail',
+    'getPublicBusinessDetailResult',
     'getPublicBusinessOrganizationRating',
+    'getPublicBusinessOrganizationRatingResult',
     'getPublicReviewerProfile',
     'getCachedMasterProductPoints',
     'lookupMasterProductByGtin',
@@ -13333,22 +13411,86 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
         total: 0,
       }));
     }
-    if (
-      typeof safeGetOwn(customReaders, 'getPublicBusinessDetail') !== 'function'
-    ) {
+    const customBusinessDetail = safeGetOwn(
+      customReaders,
+      'getPublicBusinessDetail'
+    );
+    if (typeof customBusinessDetail !== 'function') {
       setOwnProperty(readers, 'getPublicBusinessDetail', async () => null);
     }
     if (
-      typeof safeGetOwn(
-        customReaders,
-        'getPublicBusinessOrganizationRating'
-      ) !== 'function'
+      typeof safeGetOwn(customReaders, 'getPublicBusinessDetailResult') !==
+      'function'
     ) {
+      if (typeof customBusinessDetail === 'function') {
+        const detailReader = customBusinessDetail as NonNullable<
+          McpDataReaders['getPublicBusinessDetail']
+        >;
+        setOwnProperty(
+          readers,
+          'getPublicBusinessDetailResult',
+          async (slugOrDomain: string): Promise<PublicBusinessDetailResult> => {
+            const detail = await detailReader(slugOrDomain);
+            if (!isPlainRecord(detail)) {
+              return { status: 'not_found' };
+            }
+            return {
+              status: 'ok',
+              detail: detail as unknown as PublicBusinessDetail,
+            };
+          }
+        );
+      } else {
+        setOwnProperty(
+          readers,
+          'getPublicBusinessDetailResult',
+          async (): Promise<PublicBusinessDetailResult> => ({
+            status: 'not_found',
+          })
+        );
+      }
+    }
+    const customBusinessOrgRating = safeGetOwn(
+      customReaders,
+      'getPublicBusinessOrganizationRating'
+    );
+    if (typeof customBusinessOrgRating !== 'function') {
       setOwnProperty(
         readers,
         'getPublicBusinessOrganizationRating',
         async () => null
       );
+    }
+    if (
+      typeof safeGetOwn(
+        customReaders,
+        'getPublicBusinessOrganizationRatingResult'
+      ) !== 'function'
+    ) {
+      if (typeof customBusinessOrgRating === 'function') {
+        const orgRatingReader = customBusinessOrgRating as NonNullable<
+          McpDataReaders['getPublicBusinessOrganizationRating']
+        >;
+        setOwnProperty(
+          readers,
+          'getPublicBusinessOrganizationRatingResult',
+          async (
+            business: PublicBusinessProfile
+          ): Promise<PublicBusinessOrganizationRatingResult> => ({
+            rating: await orgRatingReader(business),
+            degraded: false,
+          })
+        );
+      } else {
+        setOwnProperty(
+          readers,
+          'getPublicBusinessOrganizationRatingResult',
+          async (): Promise<PublicBusinessOrganizationRatingResult> => ({
+            rating: null,
+            degraded: false,
+          })
+        );
+      }
     }
     if (
       typeof safeGetOwn(customReaders, 'getPublicReviewerProfile') !==
