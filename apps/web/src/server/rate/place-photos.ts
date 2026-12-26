@@ -36,6 +36,8 @@ export type PlacePhotoReportReason =
 export const PLACE_PHOTO_REPORT_NOTE_MAX = 280;
 export const PLACE_PHOTO_MODERATION_REASON_MAX = 500;
 export const PLACE_PHOTO_BUCKET = PLACE_PHOTO_STORAGE_BUCKET;
+export const PLACE_PHOTO_UPLOAD_RATE_LIMIT = 20;
+export const PLACE_PHOTO_REPORT_RATE_LIMIT = 15;
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -213,20 +215,23 @@ export async function batchLookupPlaceSummaries(
         continue;
       }
 
-      const { data, error } = outcome.res;
-      if (error) {
+      const envelope = validatePlacePhotoPostgrestEnvelope(outcome.res, {
+        expectArray: true,
+      });
+      if (!envelope.ok) {
         placeLookupLog.warn(
           'soft lookup failed while enriching admin queue with place metadata',
           {
             table,
             idCount: chunk.length,
-            error: serializeError(error),
+            ...(envelope.status !== null ? { status: envelope.status } : {}),
+            error: serializeError(envelope.error),
           }
         );
         continue;
       }
 
-      for (const raw of Array.isArray(data) ? data : []) {
+      for (const raw of envelope.data) {
         if (!raw || typeof raw !== 'object') continue;
         const rec = raw as Record<string, unknown>;
         const id = typeof rec.id === 'string' ? rec.id.trim() : '';
@@ -386,8 +391,456 @@ function safeReadProp(obj: unknown, key: string): unknown {
   }
 }
 
-function isHttp5xxStatus(status: unknown): boolean {
-  return typeof status === 'number' && Number.isFinite(status) && status >= 500;
+export type PlacePhotoPostgrestEnvelopeValidation<
+  TData,
+  TCount extends number | null = number | null,
+> =
+  | {
+      readonly ok: true;
+      readonly data: TData;
+      readonly count: TCount;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly status: number | null;
+      readonly malformed: boolean;
+      readonly errorLessNon2xx: boolean;
+    };
+
+function safeCheckEnvelopeArray(
+  value: unknown
+): { readonly ok: true; readonly isArray: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, isArray: Array.isArray(value) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  obj: object,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '0') {
+      return { ok: true, status: 0 };
+    }
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+/**
+ * Self-contained PostgREST envelope validator for place-photo queries.
+ * Rejects non-object envelopes, unreadable/throwing getters, revoked proxies,
+ * invalid or non-finite HTTP statuses, transport-failure `status: 0` (even
+ * when `error` is null), HTTP >= 500 (even when `error` is null), HTTP 204
+ * empty-body responses on read/returning/count queries, HTTP 429 rate-limit
+ * outages, non-null `error`, error-less non-2xx statuses, and unexpected
+ * `data` or `count` shapes.
+ */
+export function validatePlacePhotoPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: true }
+): PlacePhotoPostgrestEnvelopeValidation<unknown[]>;
+export function validatePlacePhotoPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: false }
+): PlacePhotoPostgrestEnvelopeValidation<Record<string, unknown> | null>;
+export function validatePlacePhotoPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: null }
+): PlacePhotoPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null
+>;
+export function validatePlacePhotoPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectCount: true }
+): PlacePhotoPostgrestEnvelopeValidation<null, number>;
+export function validatePlacePhotoPostgrestEnvelope(
+  raw: unknown,
+  options:
+    { readonly expectArray: boolean | null } | { readonly expectCount: true }
+): PlacePhotoPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null,
+  number | null
+> {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+  const rawArrayCheck = safeCheckEnvelopeArray(raw);
+  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  const countProp = safeReadOwnEnvelopeProp(raw, 'count');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !countProp.ok) {
+    return {
+      ok: false,
+      error: new Error('Unreadable PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (!dataProp.present && !errorProp.present && !countProp.present) {
+    return {
+      ok: false,
+      error: new Error('Empty PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid PostgREST HTTP status.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+  const isExpectCount =
+    'expectCount' in options && options.expectCount === true;
+  const expectArray = 'expectArray' in options ? options.expectArray : null;
+
+  if (status !== null && status >= 500) {
+    return {
+      ok: false,
+      error:
+        rawError !== null &&
+        rawError !== undefined &&
+        !isSchemaUnavailableError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: rawError === null || rawError === undefined,
+    };
+  }
+
+  if (status === 0) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isSchemaUnavailableError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 0,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST transport failure (HTTP 0).'),
+      status: 0,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  if (status === 204 && (isExpectCount || expectArray !== null)) {
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 204.'),
+      status: 204,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  if (status === 429) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isSchemaUnavailableError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 429,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 429.'),
+      status: 429,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  if (rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      error: rawError,
+      status,
+      malformed: false,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (status !== null && (status < 200 || status >= 300)) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  if (isExpectCount) {
+    const rawCount = countProp.present ? countProp.value : null;
+    if (
+      typeof rawCount !== 'number' ||
+      !Number.isSafeInteger(rawCount) ||
+      rawCount < 0
+    ) {
+      return {
+        ok: false,
+        error: new Error('Invalid count in PostgREST response envelope.'),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    if (dataProp.present && dataProp.value !== null) {
+      const countDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+      if (!countDataArrayCheck.ok || !countDataArrayCheck.isArray) {
+        return {
+          ok: false,
+          error: new Error(
+            'Unexpected data shape in PostgREST count envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+    }
+    return {
+      ok: true,
+      data: null,
+      count: rawCount === 0 ? 0 : rawCount,
+      status,
+    };
+  }
+
+  const rawCount = countProp.present ? countProp.value : null;
+  const count =
+    typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+      ? rawCount
+      : null;
+
+  if (!dataProp.present) {
+    // Allow `{ error: null }` on void writes (`expectArray: null`), which
+    // PostgREST / supabase-js mocks may emit without a `data` key.
+    if (expectArray === null && errorProp.present) {
+      return {
+        ok: true,
+        data: null,
+        count,
+        status,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('Missing data field in PostgREST response envelope.'),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (expectArray === true) {
+    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+      return {
+        ok: false,
+        error: new Error('Expected array data in PostgREST response envelope.'),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: true,
+      data: dataProp.value as unknown[],
+      count,
+      status,
+    };
+  }
+
+  if (dataProp.value === null) {
+    return {
+      ok: true,
+      data: null,
+      count,
+      status,
+    };
+  }
+
+  if (typeof dataProp.value !== 'object') {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+  if (!singleDataArrayCheck.ok) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+  if (expectArray === null) {
+    return {
+      ok: true,
+      data: singleDataArrayCheck.isArray
+        ? (dataProp.value as unknown[])
+        : (dataProp.value as Record<string, unknown>),
+      count,
+      status,
+    };
+  }
+  if (singleDataArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  return {
+    ok: true,
+    data: dataProp.value as Record<string, unknown>,
+    count,
+    status,
+  };
+}
+
+export function isSchemaUnavailablePlacePhotoFailure(
+  envelope: Extract<
+    PlacePhotoPostgrestEnvelopeValidation<unknown, number | null>,
+    { readonly ok: false }
+  >
+): boolean {
+  if (
+    envelope.malformed ||
+    envelope.errorLessNon2xx ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429 ||
+    (envelope.status !== null &&
+      (envelope.status < 200 ||
+        envelope.status >= 500 ||
+        (envelope.status >= 300 && envelope.status < 400)))
+  ) {
+    return false;
+  }
+  return isSchemaUnavailableError(envelope.error, envelope.status);
+}
+
+export function placePhotoPostgrestFailureStatus(
+  envelope: Extract<
+    PlacePhotoPostgrestEnvelopeValidation<unknown, number | null>,
+    { readonly ok: false }
+  >
+): 500 | 503 {
+  if (
+    envelope.malformed ||
+    envelope.errorLessNon2xx ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429 ||
+    (envelope.status !== null && envelope.status >= 500)
+  ) {
+    return 503;
+  }
+  return 500;
 }
 
 export function isSchemaUnavailableError(
@@ -556,7 +1009,7 @@ let cachedReadClient: PlacePhotosAdminClient | null = null;
 function createUploadLimiter() {
   return new BoundedSlidingWindowRateLimiter({
     windowMs: 10 * 60_000,
-    maxRequests: 20,
+    maxRequests: PLACE_PHOTO_UPLOAD_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
@@ -564,7 +1017,7 @@ function createUploadLimiter() {
 function createReportLimiter() {
   return new BoundedSlidingWindowRateLimiter({
     windowMs: 10 * 60_000,
-    maxRequests: 15,
+    maxRequests: PLACE_PHOTO_REPORT_RATE_LIMIT,
     maxBuckets: 5_000,
   });
 }
@@ -574,21 +1027,35 @@ let reportRateLimiter = createReportLimiter();
 
 export function checkPlacePhotoUploadRateLimit(userId: string): {
   allowed: boolean;
+  limit: number;
+  remaining: number;
+  resetSeconds: number;
   retryAfterSeconds: number;
 } {
+  const result = uploadRateLimiter.check(`place-photo-upload:${userId}`);
   return {
-    allowed: uploadRateLimiter.allow(`place-photo-upload:${userId}`),
-    retryAfterSeconds: 60,
+    allowed: result.allowed,
+    limit: result.limit,
+    remaining: result.remaining,
+    resetSeconds: result.resetSeconds,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
 export function checkPlacePhotoReportRateLimit(userId: string): {
   allowed: boolean;
+  limit: number;
+  remaining: number;
+  resetSeconds: number;
   retryAfterSeconds: number;
 } {
+  const result = reportRateLimiter.check(`place-photo-report:${userId}`);
   return {
-    allowed: reportRateLimiter.allow(`place-photo-report:${userId}`),
-    retryAfterSeconds: 60,
+    allowed: result.allowed,
+    limit: result.limit,
+    remaining: result.remaining,
+    resetSeconds: result.resetSeconds,
+    retryAfterSeconds: result.resetSeconds,
   };
 }
 
@@ -697,19 +1164,22 @@ export async function resolvePlaceItemId(
   placeId: string
 ): Promise<string> {
   try {
-    const { data, error } = await client
-      .schema('rate')
-      .from('master_products')
-      .select('item_id')
-      .eq('id', placeId)
-      .maybeSingle();
+    const envelope = validatePlacePhotoPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('master_products')
+        .select('item_id')
+        .eq('id', placeId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
     if (
-      !error &&
-      data &&
-      typeof data.item_id === 'string' &&
-      isValidUuid(data.item_id)
+      envelope.ok &&
+      envelope.data &&
+      typeof envelope.data.item_id === 'string' &&
+      isValidUuid(envelope.data.item_id)
     ) {
-      return data.item_id.trim();
+      return envelope.data.item_id.trim();
     }
   } catch {
     // Fall back to placeId if lookup fails.
@@ -717,28 +1187,128 @@ export async function resolvePlaceItemId(
   return placeId;
 }
 
+export type PlaceOwnerVerificationResult =
+  | { readonly ok: true; readonly isOwner: boolean }
+  | {
+      readonly ok: false;
+      readonly status: 500 | 503;
+      readonly code: string;
+      readonly error: string;
+    };
+
+export async function verifyVerifiedPlaceOwner(
+  client: PlacePhotosAdminClient,
+  placeId: string,
+  userId: string
+): Promise<PlaceOwnerVerificationResult> {
+  try {
+    const mpEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('master_products')
+        .select('item_id')
+        .eq('id', placeId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
+    if (!mpEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(mpEnvelope)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Master products schema is not available yet',
+        };
+      }
+      placeLookupLog.error(
+        'failed to resolve place item_id for owner verification',
+        {
+          placeId,
+          ...(mpEnvelope.status !== null ? { status: mpEnvelope.status } : {}),
+          error: serializeError(mpEnvelope.error),
+        }
+      );
+      return {
+        ok: false,
+        status: placePhotoPostgrestFailureStatus(mpEnvelope),
+        code: 'QUERY_FAILED',
+        error: 'Could not verify place ownership.',
+      };
+    }
+
+    const resolvedItemId =
+      mpEnvelope.data &&
+      typeof mpEnvelope.data.item_id === 'string' &&
+      isValidUuid(mpEnvelope.data.item_id)
+        ? mpEnvelope.data.item_id.trim()
+        : placeId;
+
+    const claimsEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('business_claims')
+        .select('id')
+        .eq('item_id', resolvedItemId)
+        .eq('claimant_user_id', userId)
+        .eq('status', 'verified')
+        .limit(1),
+      { expectArray: true }
+    );
+    if (!claimsEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(claimsEnvelope)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business claims schema is not available yet',
+        };
+      }
+      placeLookupLog.error('failed to verify business owner claim', {
+        placeId,
+        resolvedItemId,
+        ...(claimsEnvelope.status !== null
+          ? { status: claimsEnvelope.status }
+          : {}),
+        error: serializeError(claimsEnvelope.error),
+      });
+      return {
+        ok: false,
+        status: placePhotoPostgrestFailureStatus(claimsEnvelope),
+        code: 'QUERY_FAILED',
+        error: 'Could not verify place ownership.',
+      };
+    }
+
+    return { ok: true, isOwner: claimsEnvelope.data.length > 0 };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business claims schema is not available yet',
+      };
+    }
+    placeLookupLog.error('unexpected error verifying place owner', {
+      placeId,
+      error: serializeError(error),
+    });
+    return {
+      ok: false,
+      status: 500,
+      code: 'QUERY_FAILED',
+      error: 'Could not verify place ownership.',
+    };
+  }
+}
+
 export async function isVerifiedPlaceOwner(
   client: PlacePhotosAdminClient,
   placeId: string,
   userId: string
 ): Promise<boolean> {
-  try {
-    const resolvedItemId = await resolvePlaceItemId(client, placeId);
-    const { data, error } = await client
-      .schema('rate')
-      .from('business_claims')
-      .select('id')
-      .eq('item_id', resolvedItemId)
-      .eq('claimant_user_id', userId)
-      .eq('status', 'verified')
-      .limit(1);
-    if (error || !Array.isArray(data) || data.length === 0) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  const result = await verifyVerifiedPlaceOwner(client, placeId, userId);
+  return result.ok && result.isOwner;
 }
 
 function matchesUuid(candidate: unknown, expected: string): boolean {
@@ -761,17 +1331,21 @@ async function lookupPlaceItemIdStrict(
       readonly status: 500 | 503;
       readonly code: string;
       readonly error: string;
+      readonly transientOutage?: boolean;
     }
 > {
-  const { data, error, status } = await client
-    .schema('rate')
-    .from('master_products')
-    .select('item_id')
-    .eq('id', placeId)
-    .maybeSingle();
+  const envelope = validatePlacePhotoPostgrestEnvelope(
+    await client
+      .schema('rate')
+      .from('master_products')
+      .select('item_id')
+      .eq('id', placeId)
+      .maybeSingle(),
+    { expectArray: false }
+  );
 
-  if (error || isHttp5xxStatus(status)) {
-    if (error && isSchemaUnavailableError(error, status)) {
+  if (!envelope.ok) {
+    if (isSchemaUnavailablePlacePhotoFailure(envelope)) {
       return {
         ok: false,
         status: 503,
@@ -779,13 +1353,14 @@ async function lookupPlaceItemIdStrict(
         error: 'Master products schema is not available yet',
       };
     }
+    const transientOutage = placePhotoPostgrestFailureStatus(envelope) === 503;
     placeLookupLog.error(
       'failed to resolve place item_id for review verification',
       {
         placeId,
         reviewId,
-        ...(isHttp5xxStatus(status) ? { status } : {}),
-        error: serializeError(error ?? new Error(`HTTP ${status}`)),
+        ...(envelope.status !== null ? { status: envelope.status } : {}),
+        error: serializeError(envelope.error),
       }
     );
     return {
@@ -793,12 +1368,15 @@ async function lookupPlaceItemIdStrict(
       status: 500,
       code: 'REVIEW_VERIFICATION_FAILED',
       error: 'Could not verify review place.',
+      ...(transientOutage ? { transientOutage: true } : {}),
     };
   }
 
   const itemId =
-    data && typeof data.item_id === 'string' && isValidUuid(data.item_id)
-      ? data.item_id.trim()
+    envelope.data &&
+    typeof envelope.data.item_id === 'string' &&
+    isValidUuid(envelope.data.item_id)
+      ? envelope.data.item_id.trim()
       : null;
 
   return { ok: true, itemId };
@@ -816,22 +1394,22 @@ export async function verifyReviewForPlaceAndAuthor(
       readonly status: 403 | 404 | 500 | 503;
       readonly code: string;
       readonly error: string;
+      readonly transientOutage?: boolean;
     }
 > {
   try {
-    const {
-      data: review,
-      error: reviewError,
-      status: reviewStatus,
-    } = await client
-      .schema('rate')
-      .from('reviews')
-      .select('id, item_id, product_id')
-      .eq('id', reviewId)
-      .maybeSingle();
+    const reviewEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('reviews')
+        .select('id, item_id, product_id')
+        .eq('id', reviewId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (reviewError || isHttp5xxStatus(reviewStatus)) {
-      if (reviewError && isSchemaUnavailableError(reviewError, reviewStatus)) {
+    if (!reviewEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(reviewEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -839,15 +1417,17 @@ export async function verifyReviewForPlaceAndAuthor(
           error: 'Reviews schema is not available yet',
         };
       }
+      const transientOutage =
+        placePhotoPostgrestFailureStatus(reviewEnvelope) === 503;
       placeLookupLog.error(
         'failed to load review for place photo verification',
         {
           placeId,
           reviewId,
-          ...(isHttp5xxStatus(reviewStatus) ? { status: reviewStatus } : {}),
-          error: serializeError(
-            reviewError ?? new Error(`HTTP ${reviewStatus}`)
-          ),
+          ...(reviewEnvelope.status !== null
+            ? { status: reviewEnvelope.status }
+            : {}),
+          error: serializeError(reviewEnvelope.error),
         }
       );
       return {
@@ -855,9 +1435,11 @@ export async function verifyReviewForPlaceAndAuthor(
         status: 500,
         code: 'REVIEW_VERIFICATION_FAILED',
         error: 'Could not verify review.',
+        ...(transientOutage ? { transientOutage: true } : {}),
       };
     }
 
+    const review = reviewEnvelope.data;
     if (!review) {
       return {
         ok: false,
@@ -888,22 +1470,18 @@ export async function verifyReviewForPlaceAndAuthor(
       isValidUuid(review.product_id)
     ) {
       const reviewProductId = review.product_id.trim();
-      const {
-        data: productRow,
-        error: productError,
-        status: productStatus,
-      } = await client
-        .schema('rate')
-        .from('products')
-        .select('cluster_id, item_id')
-        .eq('id', reviewProductId)
-        .maybeSingle();
+      const productEnvelope = validatePlacePhotoPostgrestEnvelope(
+        await client
+          .schema('rate')
+          .from('products')
+          .select('cluster_id, item_id')
+          .eq('id', reviewProductId)
+          .maybeSingle(),
+        { expectArray: false }
+      );
 
-      if (productError || isHttp5xxStatus(productStatus)) {
-        if (
-          productError &&
-          isSchemaUnavailableError(productError, productStatus)
-        ) {
+      if (!productEnvelope.ok) {
+        if (isSchemaUnavailablePlacePhotoFailure(productEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -911,18 +1489,18 @@ export async function verifyReviewForPlaceAndAuthor(
             error: 'Products schema is not available yet',
           };
         }
+        const transientOutage =
+          placePhotoPostgrestFailureStatus(productEnvelope) === 503;
         placeLookupLog.error(
           'failed to resolve product cluster for review verification',
           {
             placeId,
             reviewId,
             productId: reviewProductId,
-            ...(isHttp5xxStatus(productStatus)
-              ? { status: productStatus }
+            ...(productEnvelope.status !== null
+              ? { status: productEnvelope.status }
               : {}),
-            error: serializeError(
-              productError ?? new Error(`HTTP ${productStatus}`)
-            ),
+            error: serializeError(productEnvelope.error),
           }
         );
         return {
@@ -930,9 +1508,11 @@ export async function verifyReviewForPlaceAndAuthor(
           status: 500,
           code: 'REVIEW_VERIFICATION_FAILED',
           error: 'Could not verify review place.',
+          ...(transientOutage ? { transientOutage: true } : {}),
         };
       }
 
+      const productRow = productEnvelope.data;
       if (
         productRow &&
         (matchesUuid(productRow.cluster_id, placeId) ||
@@ -952,19 +1532,18 @@ export async function verifyReviewForPlaceAndAuthor(
       };
     }
 
-    const {
-      data: authorRow,
-      error: authorError,
-      status: authorStatus,
-    } = await client
-      .schema('rate')
-      .from('review_authors')
-      .select('author_user_id')
-      .eq('review_id', reviewId)
-      .maybeSingle();
+    const authorEnvelope = validatePlacePhotoPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('review_authors')
+        .select('author_user_id')
+        .eq('review_id', reviewId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
 
-    if (authorError || isHttp5xxStatus(authorStatus)) {
-      if (authorError && isSchemaUnavailableError(authorError, authorStatus)) {
+    if (!authorEnvelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(authorEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -972,20 +1551,26 @@ export async function verifyReviewForPlaceAndAuthor(
           error: 'Review authors schema is not available yet',
         };
       }
+      const transientOutage =
+        placePhotoPostgrestFailureStatus(authorEnvelope) === 503;
       placeLookupLog.error('failed to verify review author', {
         placeId,
         reviewId,
-        ...(isHttp5xxStatus(authorStatus) ? { status: authorStatus } : {}),
-        error: serializeError(authorError ?? new Error(`HTTP ${authorStatus}`)),
+        ...(authorEnvelope.status !== null
+          ? { status: authorEnvelope.status }
+          : {}),
+        error: serializeError(authorEnvelope.error),
       });
       return {
         ok: false,
         status: 500,
         code: 'REVIEW_VERIFICATION_FAILED',
         error: 'Could not verify review ownership.',
+        ...(transientOutage ? { transientOutage: true } : {}),
       };
     }
 
+    const authorRow = authorEnvelope.data;
     if (!authorRow || !matchesUuid(authorRow.author_user_id, userId)) {
       return {
         ok: false,
@@ -1028,14 +1613,17 @@ export async function checkPlaceExists(
   lookupFailed?: boolean;
 }> {
   try {
-    const { data, error, status } = await client
-      .schema('rate')
-      .from('place_details')
-      .select('master_id')
-      .eq('master_id', placeId)
-      .maybeSingle();
-    if (error || isHttp5xxStatus(status)) {
-      if (error && isSchemaUnavailableError(error, status)) {
+    const envelope = validatePlacePhotoPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('place_details')
+        .select('master_id')
+        .eq('master_id', placeId)
+        .maybeSingle(),
+      { expectArray: false }
+    );
+    if (!envelope.ok) {
+      if (isSchemaUnavailablePlacePhotoFailure(envelope)) {
         return {
           exists: false,
           schemaUnavailable: true,
@@ -1043,8 +1631,8 @@ export async function checkPlaceExists(
       }
       placeLookupLog.error('failed to verify place existence', {
         placeId,
-        ...(isHttp5xxStatus(status) ? { status } : {}),
-        error: serializeError(error ?? new Error(`HTTP ${status}`)),
+        ...(envelope.status !== null ? { status: envelope.status } : {}),
+        error: serializeError(envelope.error),
       });
       return {
         exists: false,
@@ -1052,7 +1640,7 @@ export async function checkPlaceExists(
         lookupFailed: true,
       };
     }
-    return { exists: Boolean(data), schemaUnavailable: false };
+    return { exists: Boolean(envelope.data), schemaUnavailable: false };
   } catch (error) {
     if (isSchemaUnavailableError(error)) {
       return {
