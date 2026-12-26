@@ -5,6 +5,7 @@ import {
 } from '@repo/shared-data/rules';
 import {
   MAX_VALID_VND_PRICE,
+  RateDataUnavailableError,
   normalizeOfferOriginalPrice,
   type MasterProduct,
   type MerchantOffer,
@@ -745,6 +746,38 @@ export interface ComboCartDataReaders {
   ) => Promise<string | undefined>;
 }
 
+function tryReadOwnProp(
+  obj: unknown,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(obj, key)
+        ? (obj as Record<string, unknown>)[key]
+        : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
 async function defaultGetCategorySlugByIdUncached(
   categoryId: string
 ): Promise<string | undefined> {
@@ -755,32 +788,96 @@ async function defaultGetCategorySlugByIdUncached(
     client,
     'from'
   );
-  if (!fromFn) return undefined;
+  if (!fromFn) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Categories client is unavailable',
+    });
+  }
   const tableQuery = fromFn('categories');
   const selectFn = resolveObjectMethod<(cols: string) => unknown>(
     tableQuery,
     'select'
   );
-  if (!selectFn) return undefined;
+  if (!selectFn) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Categories query builder is invalid',
+    });
+  }
   const eqTarget = selectFn('slug');
   const eqFn = resolveObjectMethod<(col: string, val: string) => unknown>(
     eqTarget,
     'eq'
   );
-  if (!eqFn) return undefined;
+  if (!eqFn) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Categories query builder is invalid',
+    });
+  }
   const maybeTarget = eqFn('id', cleanCategoryId);
   const maybeSingleFn = resolveObjectMethod<() => Promise<unknown>>(
     maybeTarget,
     'maybeSingle'
   );
-  if (!maybeSingleFn) return undefined;
+  if (!maybeSingleFn) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Categories query builder is invalid',
+    });
+  }
   const rawResponse = await maybeSingleFn();
-  if (!isPlainRecord(rawResponse) || ownProp(rawResponse, 'error')) {
+  if (!isPlainRecord(rawResponse)) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Malformed category query response envelope',
+    });
+  }
+  const statusProp = tryReadOwnProp(rawResponse, 'status');
+  const errorProp = tryReadOwnProp(rawResponse, 'error');
+  const dataProp = tryReadOwnProp(rawResponse, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Unreadable category query response envelope',
+    });
+  }
+  let hasDataOrError = false;
+  try {
+    hasDataOrError =
+      Object.hasOwn(rawResponse, 'data') || Object.hasOwn(rawResponse, 'error');
+  } catch {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Unreadable category query response envelope',
+    });
+  }
+  if (!hasDataOrError) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Empty category query response envelope',
+    });
+  }
+  const status = parseEnvelopeHttpStatus(statusProp.value);
+  if (errorProp.value) {
+    throw new RateDataUnavailableError('categories', {
+      message: status >= 500 ? `HTTP ${status}` : 'Category query failed',
+    });
+  }
+  if (status >= 500) {
+    throw new RateDataUnavailableError('categories', {
+      message: `HTTP ${status}`,
+    });
+  }
+  const data = dataProp.value;
+  if (data === null || data === undefined) {
     return undefined;
   }
-  const data = ownProp(rawResponse, 'data');
-  if (!isPlainRecord(data)) return undefined;
-  const rawSlug = ownProp(data, 'slug');
+  if (!isPlainRecord(data)) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Unexpected non-record category payload',
+    });
+  }
+  const slugProp = tryReadOwnProp(data, 'slug');
+  if (!slugProp.ok) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Unreadable category slug property',
+    });
+  }
+  const rawSlug = slugProp.value;
   return typeof rawSlug === 'string' && !isUnsafeObjectKey(rawSlug.trim())
     ? rawSlug
     : undefined;
@@ -790,9 +887,13 @@ async function resolveItemCategorySlugs(
   categoryIds: readonly string[],
   getCached: () => Promise<ReadonlyMap<string, string>>,
   getUncached: (categoryId: string) => Promise<string | undefined>
-): Promise<Map<string, CanonicalCategorySlug | false>> {
+): Promise<{
+  slugs: Map<string, CanonicalCategorySlug | false>;
+  degraded: boolean;
+}> {
   const out = new Map<string, CanonicalCategorySlug | false>();
-  if (categoryIds.length === 0) return out;
+  if (categoryIds.length === 0) return { slugs: out, degraded: false };
+  let degraded = false;
   let cachedById: ReadonlyMap<string, string>;
   try {
     const rawMap = await getCached();
@@ -802,10 +903,15 @@ async function resolveItemCategorySlugs(
     } catch {
       isMap = false;
     }
-    cachedById = isMap ? rawMap : new Map<string, string>();
+    if (!isMap) {
+      degraded = true;
+      cachedById = new Map<string, string>();
+    } else {
+      cachedById = rawMap;
+    }
   } catch {
     for (const id of categoryIds) out.set(id, false);
-    return out;
+    return { slugs: out, degraded: true };
   }
   await Promise.all(
     categoryIds.map(async (id) => {
@@ -813,12 +919,14 @@ async function resolveItemCategorySlugs(
       try {
         rawSlug = cachedById.get(id);
       } catch {
+        degraded = true;
         rawSlug = undefined;
       }
       if (rawSlug === undefined) {
         try {
           rawSlug = await getUncached(id);
         } catch {
+          degraded = true;
           out.set(id, false);
           return;
         }
@@ -838,7 +946,7 @@ async function resolveItemCategorySlugs(
       );
     })
   );
-  return out;
+  return { slugs: out, degraded };
 }
 
 function resolveComboItemHref(
@@ -1582,6 +1690,7 @@ export type ComboCartOrchestrationResult =
   | {
       ok: true;
       data: ComboCartOrchestrationData;
+      degraded?: boolean;
       masterUpdatedAtById: Record<string, string | null>;
       offerObservedAtByAllocationKey?: Record<string, string | null>;
       itemOfferPriceObservedAtBySlug?: Record<string, string | null>;
@@ -2123,7 +2232,7 @@ export async function executeComboCartOptimization(
     )
   );
 
-  const [rawOffersByMaster, itemCategorySlugs] = await Promise.all([
+  const [rawOffersByMaster, itemCategorySlugsResult] = await Promise.all([
     validMasters.length > 0
       ? getOffersBatchFn(validMasters.map((m) => m.id))
       : Promise.resolve(new Map<string, MerchantOffer[]>()),
@@ -2133,6 +2242,8 @@ export async function executeComboCartOptimization(
       getCategorySlugUncachedFn
     ),
   ]);
+  const itemCategorySlugs = itemCategorySlugsResult.slugs;
+  const degraded = itemCategorySlugsResult.degraded;
   const offersByMaster = normalizeOffersByMasterMap(rawOffersByMaster);
 
   const resolvedCategorySlugById = new Map<string, string>();
@@ -2580,6 +2691,7 @@ export async function executeComboCartOptimization(
 
   return {
     ok: true,
+    degraded,
     masterUpdatedAtById,
     offerObservedAtByAllocationKey,
     itemOfferPriceObservedAtBySlug,

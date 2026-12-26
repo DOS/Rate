@@ -290,6 +290,8 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const isDegraded = safeGetOwn(result, 'degraded') === true;
+
     return NextResponse.json(
       {
         ok: true,
@@ -300,7 +302,9 @@ export async function GET(request: NextRequest) {
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
           ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
-          'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+          'Cache-Control': isDegraded
+            ? 'no-store'
+            : 'public, s-maxage=60, stale-while-revalidate=300',
         },
       }
     );

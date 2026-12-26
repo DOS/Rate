@@ -199,41 +199,140 @@ function isResolvableWatchlistItemSlug(slug: unknown): slug is string {
   );
 }
 
+function tryReadOwnProp(
+  obj: unknown,
+  key: string
+): { ok: true; value: unknown } | { ok: false } {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+    return { ok: false };
+  }
+  try {
+    return {
+      ok: true,
+      value: Object.hasOwn(obj, key)
+        ? (obj as Record<string, unknown>)[key]
+        : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
+  return 0;
+}
+
+function parseCategoryLookupEnvelope(
+  rawResponse: unknown
+): { ok: true; slug: string | undefined } | { ok: false } {
+  if (!isPlainRecord(rawResponse)) {
+    return { ok: false };
+  }
+  const statusProp = tryReadOwnProp(rawResponse, 'status');
+  const errorProp = tryReadOwnProp(rawResponse, 'error');
+  const dataProp = tryReadOwnProp(rawResponse, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return { ok: false };
+  }
+  let hasDataOrError = false;
+  try {
+    hasDataOrError =
+      Object.hasOwn(rawResponse, 'data') || Object.hasOwn(rawResponse, 'error');
+  } catch {
+    return { ok: false };
+  }
+  if (!hasDataOrError) {
+    return { ok: false };
+  }
+  if (errorProp.value) {
+    return { ok: false };
+  }
+  if (parseEnvelopeHttpStatus(statusProp.value) >= 500) {
+    return { ok: false };
+  }
+  const data = dataProp.value;
+  if (data === null || data === undefined) {
+    return { ok: true, slug: undefined };
+  }
+  if (!isPlainRecord(data)) {
+    return { ok: false };
+  }
+  const slugProp = tryReadOwnProp(data, 'slug');
+  if (!slugProp.ok) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    slug: typeof slugProp.value === 'string' ? slugProp.value : undefined,
+  };
+}
+
 async function resolveWatchlistItemCategorySlugs(
   categoryIds: readonly string[]
-): Promise<Map<string, CanonicalCategorySlug | false>> {
+): Promise<{
+  slugs: Map<string, CanonicalCategorySlug | false>;
+  degraded: boolean;
+}> {
   const out = new Map<string, CanonicalCategorySlug | false>();
   const denseIds = readOwnDenseElements<string>(categoryIds);
-  if (denseIds.length === 0) return out;
+  if (denseIds.length === 0) return { slugs: out, degraded: false };
+  let degraded = false;
   let cachedById: ReadonlyMap<string, string>;
   try {
-    cachedById = await getCachedCategorySlugById();
+    const rawMap = await getCachedCategorySlugById();
+    let isMap = false;
+    try {
+      isMap = rawMap instanceof Map;
+    } catch {
+      isMap = false;
+    }
+    if (!isMap) {
+      degraded = true;
+      cachedById = new Map<string, string>();
+    } else {
+      cachedById = rawMap;
+    }
   } catch {
     for (const id of denseIds) {
       if (typeof id === 'string') out.set(id, false);
     }
-    return out;
+    return { slugs: out, degraded: true };
   }
   await Promise.all(
     denseIds.map(async (id) => {
       if (typeof id !== 'string') return;
-      let rawSlug = cachedById.get(id);
+      let rawSlug: unknown;
+      try {
+        rawSlug = cachedById.get(id);
+      } catch {
+        degraded = true;
+        rawSlug = undefined;
+      }
       if (rawSlug === undefined) {
         try {
-          const { data, error } = await getRateClient()
+          const rawResponse: unknown = await getRateClient()
             .from('categories')
             .select('slug')
             .eq('id', id)
             .maybeSingle();
-          if (error) {
+          const parsed = parseCategoryLookupEnvelope(rawResponse);
+          if (!parsed.ok) {
+            degraded = true;
             out.set(id, false);
             return;
           }
-          const slugProp = isPlainRecord(data)
-            ? readOwnProperty(data, 'slug')
-            : undefined;
-          rawSlug = typeof slugProp === 'string' ? slugProp : undefined;
+          rawSlug = parsed.slug;
         } catch {
+          degraded = true;
           out.set(id, false);
           return;
         }
@@ -248,7 +347,7 @@ async function resolveWatchlistItemCategorySlugs(
       out.set(id, isCanonicalCategorySlug(norm) ? norm : false);
     })
   );
-  return out;
+  return { slugs: out, degraded };
 }
 
 const WATCHLIST_CORS_HEADERS: Record<string, string> = {
@@ -419,12 +518,14 @@ export async function GET(request: NextRequest) {
           )
       )
       .map(([, master]) => master.id);
-    const [offersByMaster, itemCategorySlugs] = await Promise.all([
+    const [offersByMaster, itemCategorySlugsResult] = await Promise.all([
       retailMasterIds.length > 0
         ? getMasterProductOffersBatch(retailMasterIds)
         : Promise.resolve(new Map<string, MerchantOffer[]>()),
       resolveWatchlistItemCategorySlugs(itemCategoryIds),
     ]);
+    const itemCategorySlugs = itemCategorySlugsResult.slugs;
+    const isDegraded = itemCategorySlugsResult.degraded;
 
     const entries = validMasterEntries.map(([slug, master]) => {
       const target = itemTargets.get(slug);
@@ -538,6 +639,16 @@ export async function GET(request: NextRequest) {
       itemCount += 1;
     }
 
+    const headers: Record<string, string> = isDegraded
+      ? {
+          ...WATCHLIST_CORS_HEADERS,
+          'Cache-Control': 'no-store',
+        }
+      : {
+          ...WATCHLIST_CORS_HEADERS,
+          'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
+        };
+
     return NextResponse.json(
       {
         ok: true,
@@ -546,10 +657,7 @@ export async function GET(request: NextRequest) {
       },
       {
         status: 200,
-        headers: {
-          ...WATCHLIST_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
-        },
+        headers,
       }
     );
   } catch (error) {
