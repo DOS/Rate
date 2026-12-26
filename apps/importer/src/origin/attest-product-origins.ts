@@ -3749,8 +3749,9 @@ async function readRelayerJsonBounded(
       readerCancelled = true;
       try {
         if (typeof reader.cancel === 'function') {
+          const cancelResult = reader.cancel(reason);
           usedReaderCancel = true;
-          void Promise.resolve(reader.cancel(reason)).catch(() => {});
+          void Promise.resolve(cancelResult).catch(() => {});
         }
       } catch {
         // Ignore stream cancel errors during cleanup.
@@ -3786,8 +3787,11 @@ async function readRelayerJsonBounded(
         }
         if (typeof step !== 'object' || step === null || Array.isArray(step)) {
           malformedStep = true;
-          cancelReaderBestEffort();
-          break;
+          const malformedErr = new Error(
+            `DOS Chain relayer stream returned malformed chunk step on ${action}`
+          );
+          cancelReaderBestEffort(malformedErr);
+          throw malformedErr;
         }
         if (step.done) break;
         const rawChunk = step.value;

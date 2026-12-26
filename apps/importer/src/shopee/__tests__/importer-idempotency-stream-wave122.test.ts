@@ -313,12 +313,11 @@ describe('ai-spec-enricher stream reader cancel-before-releaseLock and fallback 
         },
       } as unknown as Response;
 
-      const text = await readResponseTextBounded(mockResponse, 1024);
-      assert.equal(text, '');
+      await assert.rejects(readResponseTextBounded(mockResponse, 1024), /malformed step/);
       assert.deepEqual(events, ['reader.cancel', 'reader.releaseLock']);
     }
 
-    // 4. readResponseJsonBounded on malformed step fails with SyntaxError, not TypeError
+    // 4. readResponseJsonBounded on malformed step fails with descriptive Error, not TypeError
     {
       const events: string[] = [];
       const mockResponse = {
@@ -340,7 +339,11 @@ describe('ai-spec-enricher stream reader cancel-before-releaseLock and fallback 
         },
       } as unknown as Response;
 
-      await assert.rejects(readResponseJsonBounded(mockResponse, 1024), SyntaxError);
+      await assert.rejects(
+        readResponseJsonBounded(mockResponse, 1024),
+        (err: unknown) =>
+          err instanceof Error && !(err instanceof TypeError) && /malformed step/.test(err.message)
+      );
       assert.deepEqual(events, ['reader.cancel', 'reader.releaseLock']);
     }
 
@@ -502,11 +505,10 @@ describe('ai-spec-enricher stream reader cancel-before-releaseLock and fallback 
             },
           },
         } as unknown as Response;
-        const emptyText = await raceWithDeadline(
-          readResponseTextBounded(malformedRes, 100),
-          'enricher malformed cancel'
+        await assert.rejects(
+          raceWithDeadline(readResponseTextBounded(malformedRes, 100), 'enricher malformed cancel'),
+          /malformed step/
         );
-        assert.equal(emptyText, '');
       }
 
       await new Promise(resolve => setTimeout(resolve, 10));
@@ -665,7 +667,10 @@ describe('attest-product-origins readRelayerJsonBounded stream ordering and fall
           apply: true,
           fetchImpl: (async () => mockRes as unknown as Response) as unknown as typeof fetch,
         });
-        await assert.rejects(transport.attest(SAMPLE_ATTEST_REQUEST), /returned invalid JSON/);
+        await assert.rejects(
+          transport.attest(SAMPLE_ATTEST_REQUEST),
+          /malformed chunk step on attest/
+        );
         assert.deepEqual(events, ['reader.cancel', 'reader.releaseLock']);
       }
 
@@ -785,7 +790,7 @@ describe('attest-product-origins readRelayerJsonBounded stream ordering and fall
               malformedTransport.attest(SAMPLE_ATTEST_REQUEST),
               'relayer malformed step non-blocking cancel'
             ),
-            /returned invalid JSON/
+            /malformed chunk step on attest/
           );
         }
       });
