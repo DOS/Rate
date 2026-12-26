@@ -1121,16 +1121,22 @@ describe('Wave 130: community review write RPC status & envelope hardening (DOS/
       seenRpcNames = [];
       const res = await reviewsRoute.POST(makePostRequest(listinglessV2Body));
       assert.equal(
-        seenRpcNames.includes('submit_community_review_v2'),
-        false,
-        `master_products ${label} must not route to v2`
+        seenRpcNames.length,
+        0,
+        `master_products ${label} must not invoke any review submission RPC`
       );
       assert.equal(
         res.status,
-        400,
-        `master_products ${label} falls through to v1 validation (400 INVALID_BODY)`
+        503,
+        `master_products ${label} fails closed with 503 SERVICE_UNAVAILABLE`
       );
       assertPrivateNoStore(res, `master_products ${label}`);
+      const masterErrBody = (await res.json()) as {
+        ok?: boolean;
+        code?: string;
+      };
+      assert.equal(masterErrBody.ok, false);
+      assert.equal(masterErrBody.code, 'SERVICE_UNAVAILABLE');
     }
 
     // Failing products count envelopes must fail closed (do NOT route to v2)
@@ -1203,12 +1209,18 @@ describe('Wave 130: community review write RPC status & envelope hardening (DOS/
       seenRpcNames = [];
       const res = await reviewsRoute.POST(makePostRequest(listinglessV2Body));
       assert.equal(
-        seenRpcNames.includes('submit_community_review_v2'),
-        false,
-        `products count ${label} must not route to v2`
+        seenRpcNames.length,
+        0,
+        `products count ${label} must not invoke any review submission RPC`
       );
-      assert.equal(res.status, 400);
+      assert.equal(res.status, 503);
       assertPrivateNoStore(res, `products count ${label}`);
+      const countErrBody = (await res.json()) as {
+        ok?: boolean;
+        code?: string;
+      };
+      assert.equal(countErrBody.ok, false);
+      assert.equal(countErrBody.code, 'SERVICE_UNAVAILABLE');
     }
 
     // Object.prototype.count = 0 must not cause misrouting when own count is missing
@@ -1230,8 +1242,15 @@ describe('Wave 130: community review write RPC status & envelope hardening (DOS/
       };
       seenRpcNames = [];
       const res = await reviewsRoute.POST(makePostRequest(listinglessV2Body));
-      assert.equal(seenRpcNames.includes('submit_community_review_v2'), false);
-      assert.equal(res.status, 400);
+      assert.equal(seenRpcNames.length, 0);
+      assert.equal(res.status, 503);
+      assertPrivateNoStore(res, 'products count polluted prototype');
+      const pollutedBody = (await res.json()) as {
+        ok?: boolean;
+        code?: string;
+      };
+      assert.equal(pollutedBody.ok, false);
+      assert.equal(pollutedBody.code, 'SERVICE_UNAVAILABLE');
     });
   });
 
