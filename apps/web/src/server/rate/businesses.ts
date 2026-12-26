@@ -459,6 +459,242 @@ interface EnrichedItemMeta {
 
 const BUSINESS_IN_FILTER_CHUNK_SIZE = 100;
 
+export type BusinessPostgrestEnvelopeValidation<TData> =
+  | {
+      readonly ok: true;
+      readonly data: TData;
+      readonly count: number | null;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly status: number | null;
+    };
+
+function safeCheckEnvelopeArray(
+  value: unknown
+): { readonly ok: true; readonly isArray: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, isArray: Array.isArray(value) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  obj: object,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+/**
+ * Self-contained PostgREST envelope validator for business queries.
+ * Rejects non-object envelopes, unreadable/throwing getters, revoked proxies,
+ * invalid or non-finite HTTP statuses, HTTP >= 500 (even when `error` is null),
+ * non-null `error`, and unexpected `data` shapes.
+ *
+ * @internal Exported for unit tests.
+ */
+export function validateBusinessPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: true }
+): BusinessPostgrestEnvelopeValidation<unknown[]>;
+export function validateBusinessPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: false }
+): BusinessPostgrestEnvelopeValidation<Record<string, unknown> | null>;
+export function validateBusinessPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: boolean }
+): BusinessPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null
+> {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+    };
+  }
+  const rawArrayCheck = safeCheckEnvelopeArray(raw);
+  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+    };
+  }
+
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  const countProp = safeReadOwnEnvelopeProp(raw, 'count');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !countProp.ok) {
+    return {
+      ok: false,
+      error: new Error('Unreadable PostgREST response envelope.'),
+      status: null,
+    };
+  }
+
+  if (!dataProp.present && !errorProp.present) {
+    return {
+      ok: false,
+      error: new Error('Empty PostgREST response envelope.'),
+      status: null,
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid PostgREST HTTP status.'),
+      status: null,
+    };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+
+  // Reject HTTP 5xx before inspecting error codes so a 503 outage cannot be
+  // misclassified downstream as a missing-schema error or empty result.
+  if (status !== null && status >= 500) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+    };
+  }
+
+  if (rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      error: rawError,
+      status,
+    };
+  }
+
+  // Reject error-less 4xx responses (e.g. HTTP 429 rate limits or gateway 403)
+  // after preserving real 4xx `error` payloads above so genuine schema-missing
+  // error codes keep their metadata while error-less 4xx never poisons caches.
+  if (status !== null && status >= 400) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+    };
+  }
+
+  if (!dataProp.present) {
+    return {
+      ok: false,
+      error: new Error('Missing data field in PostgREST response envelope.'),
+      status,
+    };
+  }
+
+  const rawCount = countProp.present ? countProp.value : null;
+  const count =
+    typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
+      ? rawCount
+      : null;
+
+  if (options.expectArray) {
+    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+      return {
+        ok: false,
+        error: new Error('Expected array data in PostgREST response envelope.'),
+        status,
+      };
+    }
+    return {
+      ok: true,
+      data: dataProp.value as unknown[],
+      count,
+      status,
+    };
+  }
+
+  if (dataProp.value === null) {
+    return {
+      ok: true,
+      data: null,
+      count,
+      status,
+    };
+  }
+
+  if (typeof dataProp.value !== 'object') {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+    };
+  }
+  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+  if (!singleDataArrayCheck.ok || singleDataArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+    };
+  }
+
+  return {
+    ok: true,
+    data: dataProp.value as Record<string, unknown>,
+    count,
+    status,
+  };
+}
+
 function chunkArray<T>(
   items: readonly T[],
   chunkSize: number = BUSINESS_IN_FILTER_CHUNK_SIZE
@@ -500,17 +736,20 @@ export async function fetchEnrichedItemMetaMap(
 
   for (const itemChunk of chunkArray(cleanItemIds)) {
     try {
-      const { data, error } = await client
-        .schema('rate')
-        .from('items')
-        .select(
-          'id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
-        )
-        .in('id', itemChunk);
-      if (error || !Array.isArray(data)) {
+      const itemsEnvelope = validateBusinessPostgrestEnvelope(
+        await client
+          .schema('rate')
+          .from('items')
+          .select(
+            'id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
+          )
+          .in('id', itemChunk),
+        { expectArray: true }
+      );
+      if (!itemsEnvelope.ok) {
         degraded = true;
       } else {
-        for (const row of data) {
+        for (const row of itemsEnvelope.data) {
           if (row && typeof row === 'object') {
             const rec = row as Record<string, unknown>;
             rawItems.push(rec);
@@ -528,17 +767,20 @@ export async function fetchEnrichedItemMetaMap(
 
   for (const masterChunk of chunkArray(cleanMasterIds)) {
     try {
-      const { data, error } = await client
-        .schema('rate')
-        .from('master_products')
-        .select(
-          'id, item_id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
-        )
-        .in('id', masterChunk);
-      if (error || !Array.isArray(data)) {
+      const mastersEnvelope = validateBusinessPostgrestEnvelope(
+        await client
+          .schema('rate')
+          .from('master_products')
+          .select(
+            'id, item_id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
+          )
+          .in('id', masterChunk),
+        { expectArray: true }
+      );
+      if (!mastersEnvelope.ok) {
         degraded = true;
       } else {
-        for (const row of data) {
+        for (const row of mastersEnvelope.data) {
           if (row && typeof row === 'object') {
             const rec = row as Record<string, unknown>;
             rawMasters.push(rec);
@@ -557,15 +799,18 @@ export async function fetchEnrichedItemMetaMap(
   const categorySlugById = new Map<string, string>();
   for (const categoryChunk of chunkArray(Array.from(categoryIds))) {
     try {
-      const { data, error } = await client
-        .schema('rate')
-        .from('categories')
-        .select('id, slug')
-        .in('id', categoryChunk);
-      if (error || !Array.isArray(data)) {
+      const categoriesEnvelope = validateBusinessPostgrestEnvelope(
+        await client
+          .schema('rate')
+          .from('categories')
+          .select('id, slug')
+          .in('id', categoryChunk),
+        { expectArray: true }
+      );
+      if (!categoriesEnvelope.ok) {
         degraded = true;
       } else {
-        for (const row of data) {
+        for (const row of categoriesEnvelope.data) {
           if (
             row &&
             typeof row === 'object' &&
@@ -893,20 +1138,17 @@ async function fetchAllOwnerBusinessMembers(
     if (lastBusinessId !== null) {
       query = query.gt('business_id', lastBusinessId);
     }
-    const { data, error } = await query
-      .order('business_id', { ascending: true })
-      .limit(BUSINESS_MEMBERS_PAGE_SIZE);
+    const membersEnvelope = validateBusinessPostgrestEnvelope(
+      await query
+        .order('business_id', { ascending: true })
+        .limit(BUSINESS_MEMBERS_PAGE_SIZE),
+      { expectArray: true }
+    );
 
-    if (error) {
-      return { rows, error, truncated: false };
+    if (!membersEnvelope.ok) {
+      return { rows, error: membersEnvelope.error, truncated: false };
     }
-    if (!Array.isArray(data)) {
-      return {
-        rows,
-        error: new Error('Unexpected non-array business_members response.'),
-        truncated: false,
-      };
-    }
+    const data = membersEnvelope.data;
 
     let pageLastBusinessId: string | null = null;
     for (const row of data) {
@@ -958,24 +1200,21 @@ async function fetchOwnerBusinessesByIds(
   const seenIds = new Set<string>();
 
   for (const businessIdChunk of chunks) {
-    const { data, error } = await adminClient
-      .schema('rate')
-      .from('businesses')
-      .select(OWNER_BUSINESS_COLUMNS)
-      .in('id', businessIdChunk)
-      .order('created_at', { ascending: false });
+    const businessesEnvelope = validateBusinessPostgrestEnvelope(
+      await adminClient
+        .schema('rate')
+        .from('businesses')
+        .select(OWNER_BUSINESS_COLUMNS)
+        .in('id', businessIdChunk)
+        .order('created_at', { ascending: false }),
+      { expectArray: true }
+    );
 
-    if (error) {
-      return { rows, error };
-    }
-    if (!Array.isArray(data)) {
-      return {
-        rows,
-        error: new Error('Unexpected non-array businesses response.'),
-      };
+    if (!businessesEnvelope.ok) {
+      return { rows, error: businessesEnvelope.error };
     }
 
-    for (const row of data) {
+    for (const row of businessesEnvelope.data) {
       if (!row || typeof row !== 'object') continue;
       const rec = row as Record<string, unknown>;
       const id = asString(rec.id);
@@ -1031,20 +1270,17 @@ async function fetchAllOwnerWorkspaceListings(
       if (lastId !== null) {
         query = query.gt('id', lastId);
       }
-      const { data, error } = await query
-        .order('id', { ascending: true })
-        .limit(BUSINESS_LISTINGS_PAGE_SIZE);
+      const listingsEnvelope = validateBusinessPostgrestEnvelope(
+        await query
+          .order('id', { ascending: true })
+          .limit(BUSINESS_LISTINGS_PAGE_SIZE),
+        { expectArray: true }
+      );
 
-      if (error) {
-        return { rows, error, truncated: false };
+      if (!listingsEnvelope.ok) {
+        return { rows, error: listingsEnvelope.error, truncated: false };
       }
-      if (!Array.isArray(data)) {
-        return {
-          rows,
-          error: new Error('Unexpected non-array business_listings response.'),
-          truncated: false,
-        };
-      }
+      const data = listingsEnvelope.data;
 
       let pageLastId: string | null = null;
       for (const row of data) {
@@ -1142,14 +1378,18 @@ async function loadPublicBusinessesUncached(
       }
     }
 
-    const { data, count, error } = await query
-      .order('verified_at', { ascending: false, nullsFirst: false })
-      .order('created_at', { ascending: false })
-      .range(offset, offset + limit - 1);
+    const businessesEnvelope = validateBusinessPostgrestEnvelope(
+      await query
+        .order('verified_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false })
+        .range(offset, offset + limit - 1),
+      { expectArray: true }
+    );
 
-    if (error || !Array.isArray(data)) {
+    if (!businessesEnvelope.ok) {
       return { businesses: [], total: 0, degraded: true };
     }
+    const { data, count } = businessesEnvelope;
 
     const rows = (data as unknown[]).filter(
       (row): row is Record<string, unknown> =>
@@ -1183,14 +1423,18 @@ async function loadPublicBusinessesUncached(
             if (lastListingId !== null) {
               listingQuery = listingQuery.gt('id', lastListingId);
             }
-            const { data: listingRows, error: listingErr } = await listingQuery
-              .order('id', { ascending: true })
-              .limit(BUSINESS_LISTINGS_PAGE_SIZE);
+            const listingRowsEnvelope = validateBusinessPostgrestEnvelope(
+              await listingQuery
+                .order('id', { ascending: true })
+                .limit(BUSINESS_LISTINGS_PAGE_SIZE),
+              { expectArray: true }
+            );
 
-            if (listingErr || !Array.isArray(listingRows)) {
+            if (!listingRowsEnvelope.ok) {
               listingCountDegraded = true;
               break;
             }
+            const listingRows = listingRowsEnvelope.data;
 
             let pageLastId: string | null = null;
             for (const row of listingRows) {
@@ -1394,31 +1638,29 @@ export async function listPublicBusinessSitemapRows(
     ) {
       const pageLimit = Math.min(PAGE_SIZE, boundedLimit - offset);
       pagesFetched += 1;
-      const { data, error } = await readClient
-        .schema('rate')
-        .from('businesses')
-        .select('slug, updated_at, logo_url')
-        .eq('verification_status', 'verified')
-        .order('verified_at', { ascending: false, nullsFirst: false })
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: true })
-        .range(offset, offset + pageLimit - 1);
+      const sitemapEnvelope = validateBusinessPostgrestEnvelope(
+        await readClient
+          .schema('rate')
+          .from('businesses')
+          .select('slug, updated_at, logo_url')
+          .eq('verification_status', 'verified')
+          .order('verified_at', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(offset, offset + pageLimit - 1),
+        { expectArray: true }
+      );
 
-      if (error) {
-        if (isMissingSchemaTableError(error) || !failClosed) {
+      if (!sitemapEnvelope.ok) {
+        if (isMissingSchemaTableError(sitemapEnvelope.error) || !failClosed) {
           return offset === 0 ? [] : rows;
         }
-        throw toRuntimeRateDataUnavailableError('business sitemap rows', error);
+        throw toRuntimeRateDataUnavailableError(
+          'business sitemap rows',
+          sitemapEnvelope.error
+        );
       }
-
-      if (!Array.isArray(data)) {
-        if (!failClosed) {
-          return offset === 0 ? [] : rows;
-        }
-        throw toRuntimeRateDataUnavailableError('business sitemap rows', {
-          message: 'malformed non-array response',
-        });
-      }
+      const data = sitemapEnvelope.data;
 
       const dataLen = data.length;
       const ownKeys = Object.getOwnPropertyNames(data);
@@ -1528,32 +1770,38 @@ async function loadPublicBusinessDetailResultUncached(
     let queryErrored = false;
 
     if (isValidPublicBusinessSlug(normalizedSlug)) {
-      const { data, error } = await readClient
-        .schema('rate')
-        .from('businesses')
-        .select(PUBLIC_BUSINESS_COLUMNS)
-        .eq('verification_status', 'verified')
-        .eq('slug', normalizedSlug)
-        .maybeSingle();
-      if (error) {
+      const slugEnvelope = validateBusinessPostgrestEnvelope(
+        await readClient
+          .schema('rate')
+          .from('businesses')
+          .select(PUBLIC_BUSINESS_COLUMNS)
+          .eq('verification_status', 'verified')
+          .eq('slug', normalizedSlug)
+          .maybeSingle(),
+        { expectArray: false }
+      );
+      if (!slugEnvelope.ok) {
         queryErrored = true;
-      } else if (data && typeof data === 'object') {
-        businessRow = data as Record<string, unknown>;
+      } else if (slugEnvelope.data) {
+        businessRow = slugEnvelope.data;
       }
     }
 
     if (!businessRow && normalizedDomain) {
-      const { data, error } = await readClient
-        .schema('rate')
-        .from('businesses')
-        .select(PUBLIC_BUSINESS_COLUMNS)
-        .eq('verification_status', 'verified')
-        .eq('primary_domain', normalizedDomain)
-        .maybeSingle();
-      if (error) {
+      const domainEnvelope = validateBusinessPostgrestEnvelope(
+        await readClient
+          .schema('rate')
+          .from('businesses')
+          .select(PUBLIC_BUSINESS_COLUMNS)
+          .eq('verification_status', 'verified')
+          .eq('primary_domain', normalizedDomain)
+          .maybeSingle(),
+        { expectArray: false }
+      );
+      if (!domainEnvelope.ok) {
         queryErrored = true;
-      } else if (data && typeof data === 'object') {
-        businessRow = data as Record<string, unknown>;
+      } else if (domainEnvelope.data) {
+        businessRow = domainEnvelope.data;
       }
     }
 
@@ -1565,23 +1813,24 @@ async function loadPublicBusinessDetailResultUncached(
       return { status: 'not_found' };
     }
 
-    const {
-      data: rawListings,
-      count: rawListingsCount,
-      error: listingsError,
-    } = await readClient
-      .schema('rate')
-      .from('business_listings')
-      .select(PUBLIC_LISTING_COLUMNS, { count: 'exact' })
-      .eq('business_id', businessId)
-      .eq('status', 'approved')
-      .order('created_at', { ascending: false })
-      .limit(100);
+    const listingsEnvelope = validateBusinessPostgrestEnvelope(
+      await readClient
+        .schema('rate')
+        .from('business_listings')
+        .select(PUBLIC_LISTING_COLUMNS, { count: 'exact' })
+        .eq('business_id', businessId)
+        .eq('status', 'approved')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      { expectArray: true }
+    );
 
-    const listingsDegraded =
-      Boolean(listingsError) || !Array.isArray(rawListings);
-    const listingRecords = !listingsDegraded
-      ? (rawListings as unknown[]).filter(
+    const listingsDegraded = !listingsEnvelope.ok;
+    const rawListingsCount = listingsEnvelope.ok
+      ? listingsEnvelope.count
+      : null;
+    const listingRecords = listingsEnvelope.ok
+      ? listingsEnvelope.data.filter(
           (row): row is Record<string, unknown> =>
             Boolean(row) && typeof row === 'object'
         )
@@ -1733,21 +1982,25 @@ async function loadPublicBusinessOrganizationRatingUncached(
     ) {
       const pageLimit = Math.min(PAGE_SIZE, MAX_ORG_LISTINGS - offset);
       pagesFetched += 1;
-      const { data, error } = await readClient
-        .schema('rate')
-        .from('business_listings')
-        .select(PUBLIC_LISTING_COLUMNS)
-        .eq('business_id', business.id)
-        .eq('status', 'approved')
-        .eq('listing_kind', 'organization')
-        .eq('relationship_role', 'owner')
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: true })
-        .range(offset, offset + pageLimit - 1);
+      const orgListingsEnvelope = validateBusinessPostgrestEnvelope(
+        await readClient
+          .schema('rate')
+          .from('business_listings')
+          .select(PUBLIC_LISTING_COLUMNS)
+          .eq('business_id', business.id)
+          .eq('status', 'approved')
+          .eq('listing_kind', 'organization')
+          .eq('relationship_role', 'owner')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(offset, offset + pageLimit - 1),
+        { expectArray: true }
+      );
 
-      if (error || !Array.isArray(data)) {
+      if (!orgListingsEnvelope.ok) {
         return { rating: null, degraded: true };
       }
+      const data = orgListingsEnvelope.data;
 
       for (const row of data) {
         if (listingRecords.length >= MAX_ORG_LISTINGS) break;
@@ -2288,19 +2541,22 @@ export async function getOwnerBusinessWorkspace(
         }> => {
           for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
-              const { data: reviewRows, error: revErr } = await adminClient
-                .schema('rate')
-                .from('reviews')
-                .select(
-                  'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
-                )
-                .in('item_id', [...chunk])
-                .order('created_at', { ascending: false, nullsFirst: false })
-                .order('id', { ascending: false })
-                .limit(OWNER_INBOX_REVIEW_LIMIT);
+              const reviewsEnvelope = validateBusinessPostgrestEnvelope(
+                await adminClient
+                  .schema('rate')
+                  .from('reviews')
+                  .select(
+                    'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
+                  )
+                  .in('item_id', [...chunk])
+                  .order('created_at', { ascending: false, nullsFirst: false })
+                  .order('id', { ascending: false })
+                  .limit(OWNER_INBOX_REVIEW_LIMIT),
+                { expectArray: true }
+              );
 
-              if (!revErr && Array.isArray(reviewRows)) {
-                return { ok: true, rows: reviewRows };
+              if (reviewsEnvelope.ok) {
+                return { ok: true, rows: reviewsEnvelope.data };
               }
             } catch {
               // Retry once on transient chunk failure

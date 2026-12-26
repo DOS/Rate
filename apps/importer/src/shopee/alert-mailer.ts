@@ -58,6 +58,7 @@ export interface SendPriceAlertEmailInput extends RenderPriceAlertEmailInput {
   readonly toEmail: string;
   readonly fromEmail: string;
   readonly resendApiKey: string;
+  readonly idempotencyKey?: string;
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
@@ -899,7 +900,8 @@ function normalizeThrownFetchError(err: unknown, fallbackMessage: string): Error
 async function readResendResponseBody(
   response: unknown,
   endpointLabel: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: { readonly allowPost2xxBodyFailure?: boolean } = {}
 ): Promise<{ readonly status: number; readonly rawBody: string }> {
   if (typeof response !== 'object' || response === null || safeIsArray(response)) {
     throw new Error(`Resend ${endpointLabel} returned non-object HTTP response.`);
@@ -936,7 +938,7 @@ async function readResendResponseBody(
       rawErrBody = maybeText.slice(0, 2048);
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) {
-        throw err;
+        throw normalizeThrownFetchError(err, `Resend ${endpointLabel} request aborted.`);
       }
       rawErrBody = '';
     }
@@ -953,6 +955,10 @@ async function readResendResponseBody(
       signal,
     });
   } catch (err) {
+    if (options.allowPost2xxBodyFailure) {
+      releaseResponseBody(response);
+      return { status, rawBody: '' };
+    }
     if (err instanceof BoundedBodyLimitError) {
       throw new Error(`Resend ${endpointLabel} response body exceeds maximum allowed size.`);
     }
@@ -963,12 +969,16 @@ async function readResendResponseBody(
       throw new Error(`Resend ${endpointLabel} response text() must return a string.`);
     }
     if (isAbortError(err) || signal?.aborted) {
-      throw err;
+      throw normalizeThrownFetchError(err, `Resend ${endpointLabel} request aborted.`);
     }
     throw new Error(`Resend ${endpointLabel} response body could not be read.`);
   }
 
   if (rawBody.length > MAX_RESEND_RESPONSE_CHARS) {
+    if (options.allowPost2xxBodyFailure) {
+      releaseResponseBody(response);
+      return { status, rawBody: '' };
+    }
     throw new Error(`Resend ${endpointLabel} response body exceeds maximum allowed size.`);
   }
   return { status, rawBody };
@@ -1103,6 +1113,9 @@ export async function sendPriceAlertEmail(
     throw new Error('fetch implementation must be a function.');
   }
   const timeoutMs = clampTimeoutMs(ownProp(input, 'timeoutMs'));
+  const rawIdempotencyKey = ownProp(input, 'idempotencyKey');
+  const idempotencyKey =
+    typeof rawIdempotencyKey === 'string' ? stripHeaderCrLf(rawIdempotencyKey, 256) : '';
 
   const toList = [to];
   Object.defineProperty(toList, 'toJSON', {
@@ -1111,6 +1124,14 @@ export async function sendPriceAlertEmail(
     writable: true,
     enumerable: false,
   });
+
+  const requestHeaders: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+  };
+  if (idempotencyKey) {
+    requestHeaders['Idempotency-Key'] = idempotencyKey;
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1121,10 +1142,7 @@ export async function sendPriceAlertEmail(
     try {
       response = await fetchFn(`${RESEND_API_BASE_URL}/emails`, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-        },
+        headers: requestHeaders,
         body: JSON.stringify(
           Object.assign(Object.create(null), {
             from,
@@ -1142,7 +1160,9 @@ export async function sendPriceAlertEmail(
       throw normalizeThrownFetchError(err, 'Resend POST /emails request failed.');
     }
 
-    const readResult = await readResendResponseBody(response, 'POST /emails', controller.signal);
+    const readResult = await readResendResponseBody(response, 'POST /emails', controller.signal, {
+      allowPost2xxBodyFailure: true,
+    });
     status = readResult.status;
     rawBody = readResult.rawBody;
   } finally {

@@ -294,6 +294,7 @@ import {
   GTIN_IDENTIFIER_TYPES,
   computeGtinCheckDigit,
   getProductOriginProfile,
+  getProductOriginProfileResult,
   isOriginSchemaMissingError,
   lookupMasterProductByGtin,
   normalizeGtinQuery,
@@ -11955,6 +11956,36 @@ function buildOriginProductSummary(
   };
 }
 
+async function readOriginProfileAllowingMissingSchema(
+  readers: McpDataReaders,
+  params: {
+    readonly masterProductId?: string | null;
+    readonly itemId?: string | null;
+  }
+): Promise<ProductOriginProfile | null> {
+  try {
+    const customReader = readers.getProductOriginProfile;
+    if (
+      !customReader ||
+      customReader === DEFAULT_MCP_READERS.getProductOriginProfile
+    ) {
+      const result = await getProductOriginProfileResult(params);
+      if (result.degraded) {
+        throw new RateDataUnavailableError('product_origin_profiles', {
+          message: 'Origin profile lookup degraded during verification',
+        });
+      }
+      return result.profile;
+    }
+    return await customReader(params);
+  } catch (error) {
+    if (isOriginSchemaMissingError(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function executeVerifyProductOrigin(
   rawArgs: z.infer<typeof VerifyProductOriginInputSchema>,
   readers: McpDataReaders
@@ -11981,10 +12012,6 @@ async function executeVerifyProductOrigin(
       true
     );
   }
-
-  const readOriginProfile =
-    readers.getProductOriginProfile ??
-    DEFAULT_MCP_READERS.getProductOriginProfile!;
 
   // 2. DOS Chain attestation UID (0x<64-hex> with optional .json)
   const attestationUid = parseOriginEvidenceUidParam(trimmedCode);
@@ -12048,10 +12075,10 @@ async function executeVerifyProductOrigin(
     const mp = uidResult.masterProduct;
 
     const itemId = safeStringOrNull(safeGetOwn(mp, 'item_id'));
-    const fullProfile = await readOriginProfile({
+    const fullProfile = await readOriginProfileAllowingMissingSchema(readers, {
       masterProductId: mp.id,
       itemId,
-    }).catch(() => null);
+    });
     const effectiveProfile: ProductOriginProfile = fullProfile ?? {
       identifiers: [],
       certifications: [],
@@ -12135,7 +12162,14 @@ async function executeVerifyProductOrigin(
     const readByGtin =
       readers.lookupMasterProductByGtin ??
       DEFAULT_MCP_READERS.lookupMasterProductByGtin!;
-    const lookupRes = await readByGtin(validation.normalized).catch(() => null);
+    let lookupRes: GtinCatalogLookupResult | null = null;
+    try {
+      lookupRes = await readByGtin(validation.normalized);
+    } catch (error) {
+      if (!isOriginSchemaMissingError(error)) {
+        throw error;
+      }
+    }
 
     if (!lookupRes || !lookupRes.matched || !lookupRes.match) {
       const inspectCodeUrl = `${inspectUrl}?tab=origin&q=${encodeURIComponent(validation.normalized)}`;
@@ -12164,10 +12198,13 @@ async function executeVerifyProductOrigin(
     }
 
     const match = lookupRes.match;
-    const loadedProfile = await readOriginProfile({
-      masterProductId: match.masterProductId,
-      itemId: match.matchedIdentifier.itemId,
-    }).catch(() => null);
+    const loadedProfile = await readOriginProfileAllowingMissingSchema(
+      readers,
+      {
+        masterProductId: match.masterProductId,
+        itemId: match.matchedIdentifier.itemId,
+      }
+    );
 
     const mergedIdentifiers =
       loadedProfile && loadedProfile.identifiers.length > 0
@@ -12405,10 +12442,10 @@ async function executeVerifyProductOrigin(
   }
 
   const itemId = safeStringOrNull(safeGetOwn(matchedProduct, 'item_id'));
-  const loadedProfile = await readOriginProfile({
+  const loadedProfile = await readOriginProfileAllowingMissingSchema(readers, {
     masterProductId: matchedProduct.id,
     itemId,
-  }).catch(() => null);
+  });
   const identifiers =
     loadedProfile && loadedProfile.identifiers.length > 0
       ? loadedProfile.identifiers
@@ -12619,6 +12656,25 @@ type ReadMcpBodyOutcome =
   | { kind: 'guard_error'; rpcCode: number; message: string }
   | { kind: 'ok'; value: unknown; unsafeNumericId: boolean };
 
+function cancelMcpBodyReaderBestEffort(
+  reader: ReadableStreamDefaultReader<Uint8Array>
+): void {
+  try {
+    if (typeof reader.cancel !== 'function') return;
+    const cancelResult: unknown = reader.cancel();
+    if (
+      cancelResult !== null &&
+      (typeof cancelResult === 'object' ||
+        typeof cancelResult === 'function') &&
+      typeof (cancelResult as PromiseLike<unknown>).then === 'function'
+    ) {
+      void Promise.resolve(cancelResult).catch(() => undefined);
+    }
+  } catch {
+    // Ignore synchronous cancel() errors so stalled or broken streams never block teardown.
+  }
+}
+
 async function readBoundedMcpJsonBody(
   request: Request,
   maxBytes = MAX_MCP_BODY_BYTES
@@ -12674,7 +12730,7 @@ async function readBoundedMcpJsonBody(
       const { done, value } = await reader.read();
       if (done) break;
       if (!(value instanceof Uint8Array)) {
-        await reader.cancel().catch(() => undefined);
+        cancelMcpBodyReaderBestEffort(reader);
         return {
           kind: 'parse_error',
           message: 'Parse error: unreadable or aborted request body',
@@ -12682,17 +12738,25 @@ async function readBoundedMcpJsonBody(
       }
       size += value.byteLength;
       if (size > safeMaxBytes) {
-        await reader.cancel().catch(() => undefined);
+        cancelMcpBodyReaderBestEffort(reader);
         return { kind: 'too_large' };
       }
       chunks.push(value);
     }
   } catch {
-    await reader.cancel().catch(() => undefined);
+    cancelMcpBodyReaderBestEffort(reader);
     return {
       kind: 'parse_error',
       message: 'Parse error: unreadable or aborted request body',
     };
+  } finally {
+    try {
+      if (typeof reader.releaseLock === 'function') {
+        reader.releaseLock();
+      }
+    } catch {
+      // Ignore releaseLock errors if the reader was already detached or broken.
+    }
   }
 
   if (size === 0) {

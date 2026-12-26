@@ -445,7 +445,7 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       provenance: 'open_catalog',
     };
 
-    // Case 1: loadedProfile throws (null), match.displayOrigin is present (conflicted) -> prefers match.displayOrigin
+    // Case 1: loadedProfile throws missing-schema error (degrades to null), match.displayOrigin is present (conflicted) -> prefers match.displayOrigin
     const conflictedFallbackRes = await callVerifyOrigin(
       { code: VALID_VN_EAN13 },
       {
@@ -493,7 +493,11 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
           },
         }),
         getProductOriginProfile: async () => {
-          throw new Error('transient profile read failure');
+          throw {
+            code: 'PGRST205',
+            status: 404,
+            message: 'Could not find the table',
+          };
         },
       }
     );
@@ -1029,12 +1033,16 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.ok(inspectMd.includes('Zero-PII'));
   });
 
-  test('verify_product_origin degrades gracefully when readByGtin throws and aligns schema description to brand_mpn/sku (DOS/Rate#4514)', async () => {
+  test('verify_product_origin degrades gracefully when readByGtin reports missing schema and aligns schema description to brand_mpn/sku (DOS/Rate#4514, #4984)', async () => {
     const { status, json } = await callVerifyOrigin(
       { code: VALID_VN_EAN13, locale: 'en' },
       {
         lookupMasterProductByGtin: async () => {
-          throw new Error('simulated transient DB outage');
+          throw {
+            code: 'PGRST205',
+            status: 404,
+            message: 'Could not find the table',
+          };
         },
       }
     );
