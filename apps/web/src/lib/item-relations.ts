@@ -36,6 +36,7 @@ import {
   isPlainRecord,
   normalizeZero,
   safeIsArray,
+  safeIsError,
 } from './client-guards';
 
 export {
@@ -72,7 +73,9 @@ const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_CHAR_REGEX = /\p{Cc}/u;
 const CONTROL_CHAR_REPLACE_RE = /\p{Cc}+/gu;
+const STRICT_HTTP_STATUS_STRING_RE = /^[1-5]\d{2}$/;
 
 function ownProp(obj: unknown, key: string): unknown {
   if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
@@ -178,6 +181,82 @@ function safeErrorMessage(err: unknown): string {
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    const ownKeys = Reflect.ownKeys(value);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      if (ownKeys[i] === '__proto__') {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidDenseArray(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) return false;
+  let len: number;
+  try {
+    const rawLen = value.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return false;
+    }
+    len = rawLen;
+  } catch {
+    return false;
+  }
+  let ownKeys: Array<string | symbol>;
+  try {
+    ownKeys = Reflect.ownKeys(value);
+  } catch {
+    return false;
+  }
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    if (ownKeys[i] === '__proto__') {
+      return false;
+    }
+  }
+  let enumerableKeys: string[];
+  try {
+    enumerableKeys = Object.keys(value);
+  } catch {
+    return false;
+  }
+  // Reject sparse arrays and non-enumerable index slots before touching indices
+  // so huge sparse arrays fail in O(present keys) without probing holes.
+  if (enumerableKeys.length < len) {
+    return false;
+  }
+  let indexCount = 0;
+  for (let i = 0; i < enumerableKeys.length; i += 1) {
+    if (isArrayIndexKey(enumerableKeys[i]!, len)) {
+      indexCount += 1;
+    }
+  }
+  if (indexCount !== len) {
+    return false;
+  }
+  for (let i = 0; i < len; i += 1) {
+    try {
+      if (!Object.hasOwn(value, i)) {
+        return false;
+      }
+      // Access slot to surface throwing element getters.
+      void value[i];
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 function safeReadOwnEnvelopeProp(
   record: Record<string, unknown>,
   key: string
@@ -199,6 +278,43 @@ function safeReadOwnEnvelopeProp(
   }
 }
 
+function safeReadErrorProp(
+  error: unknown,
+  key: 'status' | 'code' | 'message'
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (isPlainRecord(error)) {
+    return safeReadOwnEnvelopeProp(error, key);
+  }
+  if (!safeIsError(error)) {
+    return { ok: true, present: false, value: undefined };
+  }
+  try {
+    let cur: object | null = error;
+    let depth = 0;
+    while (
+      cur &&
+      cur !== Error.prototype &&
+      cur !== Object.prototype &&
+      depth < 16
+    ) {
+      if (Object.hasOwn(cur, key)) {
+        return {
+          ok: true,
+          present: true,
+          value: (error as unknown as Record<string, unknown>)[key],
+        };
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+    return { ok: true, present: false, value: undefined };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function parseEnvelopeHttpStatus(raw: unknown): {
   readonly ok: boolean;
   readonly status: number | undefined;
@@ -207,42 +323,77 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
       return { ok: false, status: undefined };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (
+      raw.length !== 3 ||
+      CONTROL_CHAR_REGEX.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw) ||
+      !STRICT_HTTP_STATUS_STRING_RE.test(raw)
+    ) {
+      return { ok: false, status: undefined };
     }
-    return { ok: false, status: undefined };
+    return { ok: true, status: Number(raw) };
   }
   return { ok: false, status: undefined };
 }
 
-function coerceStatusCode(raw: unknown): number {
-  const parsed = parseEnvelopeHttpStatus(raw);
-  if (parsed.ok && parsed.status !== undefined) {
-    return parsed.status;
+function isAcceptedSuccessHttpStatus(status: number | undefined): boolean {
+  return status === undefined || status === 200 || status === 206;
+}
+
+function isActionableErrorHttpStatus(status: number | undefined): boolean {
+  return (
+    status === undefined || (status >= 400 && status < 500 && status !== 429)
+  );
+}
+
+interface ReadDbResponseOptions {
+  readonly expectShape: 'record' | 'array';
+}
+
+async function runDbQuery(
+  query: PromiseLike<unknown>,
+  errorSubject: string
+): Promise<unknown> {
+  try {
+    return await query;
+  } catch (err) {
+    if (err instanceof RateDataUnavailableError) {
+      throw err;
+    }
+    const message = safeErrorMessage(err);
+    log.error('database query threw unexpectedly', {
+      subject: errorSubject,
+      ...(message.length > 0 ? { message } : {}),
+    });
+    throw new RateDataUnavailableError(
+      errorSubject,
+      message.length > 0 ? { message } : { message: 'Database query failed' }
+    );
   }
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 }
 
 function readDbResponse(
   raw: unknown,
-  errorSubject: string
+  errorSubject: string,
+  options: ReadDbResponseOptions
 ): {
   data: unknown;
   error: unknown;
   status: number | undefined;
   hasError: boolean;
 } {
-  if (!isPlainRecord(raw)) {
+  if (!isSafePlainRecord(raw)) {
     log.error('malformed database response envelope', {
       subject: errorSubject,
     });
@@ -274,7 +425,10 @@ function readDbResponse(
   const rawStatus = statusProp.present ? statusProp.value : undefined;
   const hasExplicitError = rawError !== null && rawError !== undefined;
 
-  if (rawStatus === 0 && hasExplicitError) {
+  if (
+    (Object.is(rawStatus, 0) || Object.is(rawStatus, -0)) &&
+    hasExplicitError
+  ) {
     const { code, message } = readErrorDetails(rawError);
     log.error('database transport error response', {
       subject: errorSubject,
@@ -284,7 +438,7 @@ function readDbResponse(
     });
     throw new RateDataUnavailableError(
       errorSubject,
-      message !== undefined
+      message !== undefined && message.length > 0
         ? { message }
         : { message: 'Invalid database response HTTP status' }
     );
@@ -301,34 +455,114 @@ function readDbResponse(
   }
 
   const status = parsedStatus.status;
-  if (status !== undefined && status >= 500) {
-    const { code, message } = hasExplicitError
-      ? readErrorDetails(rawError)
-      : { code: undefined, message: undefined };
-    log.error('database upstream 5xx response', {
-      subject: errorSubject,
-      code,
+
+  if (hasExplicitError) {
+    if (!isActionableErrorHttpStatus(status)) {
+      const { code, message } = readErrorDetails(rawError);
+      log.error('database upstream non-actionable error response', {
+        subject: errorSubject,
+        code,
+        status,
+        message,
+      });
+      throw new RateDataUnavailableError(errorSubject, {
+        message:
+          message !== undefined && message.length > 0
+            ? message
+            : `HTTP ${status}`,
+      });
+    }
+
+    if (isPlainRecord(rawError) && !isSafePlainRecord(rawError)) {
+      log.error('unsafe database error payload', {
+        subject: errorSubject,
+        ...(status !== undefined ? { status } : {}),
+      });
+      throw new RateDataUnavailableError(errorSubject, {
+        message: 'Malformed database error payload',
+      });
+    }
+
+    const errorStatusProp = safeReadErrorProp(rawError, 'status');
+    const errorCodeProp = safeReadErrorProp(rawError, 'code');
+    const errorMessageProp = safeReadErrorProp(rawError, 'message');
+    if (!errorStatusProp.ok || !errorCodeProp.ok || !errorMessageProp.ok) {
+      const { code, message } = readErrorDetails(rawError);
+      log.error('unreadable database error payload', {
+        subject: errorSubject,
+        code,
+        ...(status !== undefined ? { status } : {}),
+        message,
+      });
+      throw new RateDataUnavailableError(
+        errorSubject,
+        message !== undefined && message.length > 0
+          ? { message }
+          : { message: 'Unreadable database error payload' }
+      );
+    }
+
+    if (errorStatusProp.present) {
+      const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+      if (
+        !parsedErrorStatus.ok ||
+        !isActionableErrorHttpStatus(parsedErrorStatus.status)
+      ) {
+        const { code, message } = readErrorDetails(rawError);
+        const failStatus = parsedErrorStatus.status;
+        log.error(
+          'database error carries non-actionable or invalid HTTP status',
+          {
+            subject: errorSubject,
+            code,
+            ...(failStatus !== undefined ? { status: failStatus } : {}),
+            message,
+          }
+        );
+        throw new RateDataUnavailableError(errorSubject, {
+          message:
+            message !== undefined && message.length > 0
+              ? message
+              : failStatus !== undefined
+                ? `HTTP ${failStatus}`
+                : 'Invalid database error HTTP status',
+        });
+      }
+    }
+
+    if (
+      errorCodeProp.present &&
+      typeof errorCodeProp.value === 'string' &&
+      (CONTROL_CHAR_REGEX.test(errorCodeProp.value) ||
+        HAS_LONE_SURROGATE_RE.test(errorCodeProp.value))
+    ) {
+      const { message } = readErrorDetails(rawError);
+      log.error('invalid database error code', {
+        subject: errorSubject,
+        ...(status !== undefined ? { status } : {}),
+        message,
+      });
+      throw new RateDataUnavailableError(
+        errorSubject,
+        message !== undefined && message.length > 0
+          ? { message }
+          : { message: 'Invalid database error code' }
+      );
+    }
+
+    return {
+      data: dataProp.present ? dataProp.value : undefined,
+      error: rawError,
       status,
-      message,
-    });
-    throw new RateDataUnavailableError(errorSubject, {
-      message: message ?? `HTTP ${status}`,
-    });
+      hasError: true,
+    };
   }
 
-  // postgrest-js converts an empty-body HTTP 404 into { data: null, error: null, status: 204 }.
-  if (status === 204) {
-    log.error('database upstream 204 empty response', {
-      subject: errorSubject,
-      status,
-    });
-    throw new RateDataUnavailableError(errorSubject, {
-      message: 'HTTP 204',
-    });
-  }
-
-  if (!hasExplicitError && status !== undefined && status >= 400) {
-    log.error('database upstream error-less 4xx response', {
+  // Only accept HTTP 200, 206, or omitted status on success; reject 1xx,
+  // 201-205, 207-299, 3xx, error-less 4xx (including 429), and 5xx so proxy
+  // anomalies never poison the 30m Data Cache.
+  if (!isAcceptedSuccessHttpStatus(status)) {
+    log.error('database upstream non-200/206 success response', {
       subject: errorSubject,
       status,
     });
@@ -337,7 +571,7 @@ function readDbResponse(
     });
   }
 
-  if (!hasExplicitError && !dataProp.present) {
+  if (!dataProp.present) {
     log.error('malformed database response envelope', {
       subject: errorSubject,
     });
@@ -346,10 +580,10 @@ function readDbResponse(
     });
   }
 
-  const rawData = dataProp.present ? dataProp.value : undefined;
+  const rawData = dataProp.value;
   // postgrest-js leaves data=null on an empty-body HTTP 200; reject null/undefined
   // payloads so empty-body gateway responses never poison the 30m Data Cache.
-  if (!hasExplicitError && (rawData === null || rawData === undefined)) {
+  if (rawData === null || rawData === undefined) {
     log.error('empty database response payload', {
       subject: errorSubject,
       ...(status !== undefined ? { status } : {}),
@@ -359,12 +593,77 @@ function readDbResponse(
     });
   }
 
+  if (options.expectShape === 'record') {
+    if (!isSafePlainRecord(rawData)) {
+      log.error(
+        'unexpected database response payload shape (expected record)',
+        {
+          subject: errorSubject,
+          ...(status !== undefined ? { status } : {}),
+        }
+      );
+      throw new RateDataUnavailableError(errorSubject, {
+        message: 'Unexpected database response payload shape',
+      });
+    }
+  } else if (!isValidDenseArray(rawData)) {
+    log.error('unexpected database response payload shape (expected array)', {
+      subject: errorSubject,
+      ...(status !== undefined ? { status } : {}),
+    });
+    throw new RateDataUnavailableError(errorSubject, {
+      message: 'Unexpected database response payload shape',
+    });
+  }
+
   return {
     data: rawData,
-    error: hasExplicitError ? rawError : null,
+    error: null,
     status,
-    hasError: hasExplicitError,
+    hasError: false,
   };
+}
+
+function assertValidItemRelationsRecord(
+  raw: unknown
+): asserts raw is Record<string, unknown> {
+  if (!isSafePlainRecord(raw)) {
+    log.error('malformed item relations payload', {
+      subject: 'item relations',
+    });
+    throw new RateDataUnavailableError('item relations', {
+      message: 'Malformed item relations payload',
+    });
+  }
+  const forwardProp = safeReadOwnEnvelopeProp(raw, 'forward');
+  const reverseProp = safeReadOwnEnvelopeProp(raw, 'reverse');
+  const statsProp = safeReadOwnEnvelopeProp(raw, 'reverse_stats');
+  if (!forwardProp.ok || !reverseProp.ok || !statsProp.ok) {
+    log.error('unreadable item relations payload', {
+      subject: 'item relations',
+    });
+    throw new RateDataUnavailableError('item relations', {
+      message: 'Unreadable item relations payload',
+    });
+  }
+  if (!forwardProp.present && !reverseProp.present && !statsProp.present) {
+    log.error('empty item relations payload record', {
+      subject: 'item relations',
+    });
+    throw new RateDataUnavailableError('item relations', {
+      message: 'Malformed item relations payload',
+    });
+  }
+  for (const prop of [forwardProp, reverseProp, statsProp]) {
+    if (prop.present && !isValidDenseArray(prop.value)) {
+      log.error('invalid item relations collection field', {
+        subject: 'item relations',
+      });
+      throw new RateDataUnavailableError('item relations', {
+        message: 'Malformed item relations payload',
+      });
+    }
+  }
 }
 
 function readErrorDetails(error: unknown): {
@@ -373,15 +672,16 @@ function readErrorDetails(error: unknown): {
 } {
   if (isPlainRecord(error)) {
     const rawMessage = ownProp(error, 'message');
+    const clean =
+      typeof rawMessage === 'string'
+        ? truncateUtf16Safe(
+            rawMessage.replace(LONE_SURROGATE_RE, ''),
+            MAX_ERROR_MESSAGE_LEN
+          )
+        : '';
     return {
       code: ownProp(error, 'code'),
-      message:
-        typeof rawMessage === 'string'
-          ? truncateUtf16Safe(
-              rawMessage.replace(LONE_SURROGATE_RE, ''),
-              MAX_ERROR_MESSAGE_LEN
-            )
-          : undefined,
+      message: clean.length > 0 ? clean : undefined,
     };
   }
   if (typeof error === 'string') {
@@ -394,23 +694,10 @@ function readErrorDetails(error: unknown): {
       message: clean.length > 0 ? clean : undefined,
     };
   }
-  let isErrorInstance = false;
-  try {
-    isErrorInstance = error instanceof Error;
-  } catch {
-    isErrorInstance = false;
-  }
-  if (isErrorInstance) {
-    const errObj = error as Error;
-    let code: unknown;
-    try {
-      code = Object.hasOwn(errObj, 'code')
-        ? (errObj as unknown as Record<string, unknown>).code
-        : undefined;
-    } catch {
-      code = undefined;
-    }
-    const msg = safeErrorMessage(errObj);
+  if (safeIsError(error)) {
+    const codeProp = safeReadErrorProp(error, 'code');
+    const code = codeProp.ok && codeProp.present ? codeProp.value : undefined;
+    const msg = safeErrorMessage(error);
     return {
       code,
       message: msg.length > 0 ? msg : undefined,
@@ -419,28 +706,63 @@ function readErrorDetails(error: unknown): {
   return { code: undefined, message: undefined };
 }
 
-function resolveEffectiveStatus(
+function isValidActionableErrorEnvelope(
   error: unknown,
   responseStatus?: unknown
-): number {
-  const errStatus = isPlainRecord(error) ? ownProp(error, 'status') : undefined;
-  const errNum = coerceStatusCode(errStatus);
-  const resNum = coerceStatusCode(responseStatus);
-  if (errNum >= 500) return errNum;
-  if (resNum >= 500) return resNum;
-  return errNum > 0 ? errNum : resNum;
+): error is Record<string, unknown> {
+  if (!isSafePlainRecord(error)) return false;
+
+  // Callers such as product-points.ts pass `null` when an envelope omitted
+  // HTTP status (after already rejecting explicit invalid envelope statuses).
+  // Keep explicit `error.status: null` strictly rejected below.
+  const normalizedResponseStatus =
+    responseStatus === null ? undefined : responseStatus;
+  const parsedResponseStatus = parseEnvelopeHttpStatus(
+    normalizedResponseStatus
+  );
+  if (
+    !parsedResponseStatus.ok ||
+    !isActionableErrorHttpStatus(parsedResponseStatus.status)
+  ) {
+    return false;
+  }
+
+  const errorStatusProp = safeReadOwnEnvelopeProp(error, 'status');
+  if (!errorStatusProp.ok) return false;
+  if (errorStatusProp.present) {
+    const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+    if (
+      !parsedErrorStatus.ok ||
+      !isActionableErrorHttpStatus(parsedErrorStatus.status)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readNormalizedErrorCode(error: Record<string, unknown>): string {
+  const codeProp = safeReadOwnEnvelopeProp(error, 'code');
+  if (!codeProp.ok || !codeProp.present || typeof codeProp.value !== 'string') {
+    return '';
+  }
+  if (
+    CONTROL_CHAR_REGEX.test(codeProp.value) ||
+    HAS_LONE_SURROGATE_RE.test(codeProp.value)
+  ) {
+    return '';
+  }
+  return codeProp.value.trim().toUpperCase();
 }
 
 export function isItemRelationsMissingSchemaError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!isPlainRecord(error)) return false;
-  if (resolveEffectiveStatus(error, responseStatus) >= 500) {
+  if (!isValidActionableErrorEnvelope(error, responseStatus)) {
     return false;
   }
-  const rawCode = ownProp(error, 'code');
-  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  const code = readNormalizedErrorCode(error);
   return code.length > 0 && ITEM_RELATIONS_MISSING_SCHEMA_CODES.has(code);
 }
 
@@ -448,14 +770,10 @@ function isOptionalRelationPermissionDenied(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  if (!isPlainRecord(error)) return false;
-  if (resolveEffectiveStatus(error, responseStatus) >= 500) {
+  if (!isValidActionableErrorEnvelope(error, responseStatus)) {
     return false;
   }
-  const rawCode = ownProp(error, 'code');
-  return (
-    typeof rawCode === 'string' && rawCode.trim().toUpperCase() === '42501'
-  );
+  return readNormalizedErrorCode(error) === '42501';
 }
 
 export const EMPTY_ITEM_RELATIONS: ItemRelationsPayload = Object.freeze({
@@ -464,7 +782,6 @@ export const EMPTY_ITEM_RELATIONS: ItemRelationsPayload = Object.freeze({
   reverse_stats: [],
 });
 
-const CONTROL_CHAR_REGEX = /\p{Cc}/u;
 const VALID_ENTITY_TYPES: ReadonlySet<EntityType> = new Set([
   'product',
   'service',
@@ -920,10 +1237,14 @@ async function getItemRelations(itemId: string): Promise<ItemRelationsPayload> {
   if (!cleanItemId) return EMPTY_ITEM_RELATIONS;
 
   const { data, error, status, hasError } = readDbResponse(
-    await getUntypedRelationClient().rpc('get_item_relations', {
-      p_item_id: cleanItemId,
-    }),
-    'item relations'
+    await runDbQuery(
+      getUntypedRelationClient().rpc('get_item_relations', {
+        p_item_id: cleanItemId,
+      }),
+      'item relations'
+    ),
+    'item relations',
+    { expectShape: 'record' }
   );
 
   if (hasError) {
@@ -949,6 +1270,7 @@ async function getItemRelations(itemId: string): Promise<ItemRelationsPayload> {
     );
   }
 
+  assertValidItemRelationsRecord(data);
   const normalized = normalizeItemRelationsPayload(data);
   const scoredItemIds = new Set<string>();
   for (const rel of normalized.forward) {
@@ -1041,10 +1363,14 @@ async function getCategoryRelationFacets(
   if (!cleanSlug) return [];
 
   const { data, error, status, hasError } = readDbResponse(
-    await getUntypedRelationClient().rpc('get_category_relation_facets', {
-      p_category_slug: cleanSlug,
-    }),
-    'category relation facets'
+    await runDbQuery(
+      getUntypedRelationClient().rpc('get_category_relation_facets', {
+        p_category_slug: cleanSlug,
+      }),
+      'category relation facets'
+    ),
+    'category relation facets',
+    { expectShape: 'array' }
   );
 
   if (hasError) {
@@ -1164,8 +1490,12 @@ export async function getItemIdsByRelationFilters(
     for (let i = 0; i < slugList.length; i += RELATION_QUERY_CHUNK_SIZE) {
       const chunk = slugList.slice(i, i + RELATION_QUERY_CHUNK_SIZE);
       const { data, error, status, hasError } = readDbResponse(
-        await db.from('items').select('id, slug').in('slug', chunk),
-        'relation filter targets'
+        await runDbQuery(
+          db.from('items').select('id, slug').in('slug', chunk),
+          'relation filter targets'
+        ),
+        'relation filter targets',
+        { expectShape: 'array' }
       );
       if (hasError) {
         if (isItemRelationsMissingSchemaError(error, status)) {
@@ -1213,19 +1543,25 @@ export async function getItemIdsByRelationFilters(
     const matchedForType = new Set<string>();
     for (let i = 0; i < targetIds.length; i += RELATION_QUERY_CHUNK_SIZE) {
       const chunk = targetIds.slice(i, i + RELATION_QUERY_CHUNK_SIZE);
+      let pageCompleted = false;
       for (let page = 0; page < RELATION_MAX_PAGES; page++) {
         const from = page * RELATION_PAGE_SIZE;
         const to = from + RELATION_PAGE_SIZE - 1;
         const { data, error, status, hasError } = readDbResponse(
-          await db
-            .from('item_relations')
-            .select('source_item_id')
-            .eq('status', 'published')
-            .eq('relation_type', entry.relationType)
-            .in('target_item_id', chunk)
-            .order('source_item_id', { ascending: true })
-            .range(from, to),
-          'item_relations filter'
+          await runDbQuery(
+            db
+              .from('item_relations')
+              .select('source_item_id')
+              .eq('status', 'published')
+              .eq('relation_type', entry.relationType)
+              .in('target_item_id', chunk)
+              .order('source_item_id', { ascending: true })
+              .order('target_item_id', { ascending: true })
+              .range(from, to),
+            'item_relations filter'
+          ),
+          'item_relations filter',
+          { expectShape: 'array' }
         );
 
         if (hasError) {
@@ -1258,7 +1594,22 @@ export async function getItemIdsByRelationFilters(
           const sid = sanitizeRelationUuid(ownProp(row, 'source_item_id'));
           if (sid) matchedForType.add(sid);
         }
-        if (rows.length < RELATION_PAGE_SIZE) break;
+        if (rows.length < RELATION_PAGE_SIZE) {
+          pageCompleted = true;
+          break;
+        }
+      }
+
+      if (!pageCompleted) {
+        log.error('item_relations filter exceeded pagination cap', {
+          relationType: entry.relationType,
+          chunkSize: chunk.length,
+          maxPages: RELATION_MAX_PAGES,
+          pageSize: RELATION_PAGE_SIZE,
+        });
+        throw new RateDataUnavailableError('item_relations filter', {
+          message: `Relation filter pagination exceeded ${RELATION_MAX_PAGES} pages`,
+        });
       }
     }
 
