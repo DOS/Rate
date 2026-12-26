@@ -52,6 +52,7 @@ import {
 } from './background/observation-client.js';
 import { runServiceWorkerAbortWave121Tests } from './background/service-worker-abort-wave121.test.js';
 import { runExtensionBoundedTimeoutWave124Tests } from './extension-bounded-timeout-wave124.test.js';
+import { runExtensionSubmitTimeoutWave125Tests } from './extension-submit-timeout-wave125.test.js';
 import {
   buildPillAriaLabel,
   resolveActionBadge,
@@ -5161,8 +5162,9 @@ async function main(): Promise<void> {
   await testIssue4986BoundedJsonCancelAndSignalGuards();
   await runServiceWorkerAbortWave121Tests();
   await runExtensionBoundedTimeoutWave124Tests();
+  await runExtensionSubmitTimeoutWave125Tests();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (16 modules).\n'
+    'All extension-runtime-guards tests passed (17 modules).\n'
   );
 }
 

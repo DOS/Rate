@@ -626,7 +626,7 @@ async function fetchAndRenderDealRadar(
                   ${escapeHtml(platformText)} - ${escapeHtml(t('radarTrapMarkup', [formatSafeNumber(fakeMarkupPct, { min: 0, max: 10000 }, uiLocale), formatPrice(priceOriginal, itemCurrency, uiLocale)]))}
                 </div>
               </div>
-              <span class="offer-price" style="color:#f87171;">${formatPrice(priceCurrent, itemCurrency, uiLocale)}</span>
+              <span class="offer-price" style="color:#f87171;">${escapeHtml(formatPrice(priceCurrent, itemCurrency, uiLocale))}</span>
             </div>
           `;
           })
@@ -929,35 +929,29 @@ async function refreshPinnedAlertsLivePrices(
     const batchUpdates = new Map<string, number | null>();
     await Promise.allSettled(
       chunks.map(async (chunk) => {
-        const controller =
-          typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timer = controller
-          ? setTimeout(() => {
-              try {
-                controller.abort();
-              } catch {
-                // Ignore abort errors on closed controllers.
-              }
-            }, 8_000)
-          : null;
+        const { signal, cleanup } = createBoundedTimeoutSignal(8_000);
+        let res: Response | undefined;
         try {
           const query = chunk
             .map((s) => encodeSurrogateSafeUriComponent(s, 200))
             .join(',');
-          const res = await fetch(
+          res = await fetch(
             `${apiBaseAtStart}/api/v1/rate/watchlist?slugs=${query}`,
-            controller
-              ? { redirect: 'error', signal: controller.signal }
-              : { redirect: 'error' }
+            signal ? { redirect: 'error', signal } : { redirect: 'error' }
           );
-          if (!res || !res.ok) {
+          if (!res) return;
+          let responseOk = false;
+          try {
+            responseOk = res.ok === true;
+          } catch {
             releaseResponseBody(res);
             return;
           }
-          const json: unknown = await readJsonResponseSafely(
-            res,
-            controller?.signal
-          );
+          if (!responseOk) {
+            releaseResponseBody(res);
+            return;
+          }
+          const json: unknown = await readJsonResponseSafely(res, signal);
           const extracted = extractLivePricesFromWatchlistResponse(json);
           for (const [slugLower, price] of extracted) {
             const safeSlugLower = cleanUrlSegment(slugLower, 200).toLowerCase();
@@ -966,11 +960,12 @@ async function refreshPinnedAlertsLivePrices(
             batchUpdates.set(safeSlugLower, safePrice);
           }
         } catch {
+          if (res) {
+            releaseResponseBody(res);
+          }
           // Isolate per-chunk transient fetch failures so surviving chunks still update.
         } finally {
-          if (timer !== null) {
-            clearTimeout(timer);
-          }
+          cleanup();
         }
       })
     );
@@ -1527,11 +1522,11 @@ function renderPanelContent(
         <div class="stats-grid">
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('historyLow'))}</div>
-            <div class="stat-val" style="color: #34d399;">${formatPrice(historyLow, lookupCurrency, uiLocale)}</div>
+            <div class="stat-val" style="color: #34d399;">${escapeHtml(formatPrice(historyLow, lookupCurrency, uiLocale))}</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('historyHigh'))}</div>
-            <div class="stat-val">${formatPrice(historyHigh, lookupCurrency, uiLocale)}</div>
+            <div class="stat-val">${escapeHtml(formatPrice(historyHigh, lookupCurrency, uiLocale))}</div>
           </div>
         </div>
       </div>
@@ -1817,11 +1812,11 @@ function renderPanelContent(
       <div class="stats-grid">
         <div class="stat-box">
           <div class="stat-label">${escapeHtml(t('observedPrice'))}</div>
-          <div class="stat-val">${formatPrice(assessmentObservedPrice ?? signalPrice, lookupCurrency, uiLocale)}</div>
+          <div class="stat-val">${escapeHtml(formatPrice(assessmentObservedPrice ?? signalPrice, lookupCurrency, uiLocale))}</div>
         </div>
         <div class="stat-box">
           <div class="stat-label">${escapeHtml(t('marketMedian'))}</div>
-          <div class="stat-val">${formatPrice(assessmentMedianPrice, lookupCurrency, uiLocale)}</div>
+          <div class="stat-val">${escapeHtml(formatPrice(assessmentMedianPrice, lookupCurrency, uiLocale))}</div>
         </div>
       </div>
       ${renderActionRowsHtml(actionLinks)}
