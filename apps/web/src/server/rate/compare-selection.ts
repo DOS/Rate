@@ -428,7 +428,7 @@ function assertValidCompareDbListResult(
       message: 'Malformed database response envelope',
     });
   }
-  if (status === 0 || (status !== null && status >= 500)) {
+  if (status === 0 || status === 204 || (status !== null && status >= 500)) {
     const cause =
       error !== null && error !== undefined
         ? (error as { message?: string })

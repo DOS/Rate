@@ -345,6 +345,27 @@ function resolveObjectMethod<T extends AnyFn>(
   return null;
 }
 
+function safeReadOwnObjectProp(
+  target: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (!target || typeof target !== 'object' || safeIsArray(target)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(target, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (target as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function safeReadOwnEnvelopeProp(
   record: Record<string, unknown>,
   key: string
@@ -354,16 +375,7 @@ function safeReadOwnEnvelopeProp(
   if (!isPlainRecord(record)) {
     return { ok: false };
   }
-  try {
-    const present = Object.prototype.hasOwnProperty.call(record, key);
-    return {
-      ok: true,
-      present,
-      value: present ? record[key] : undefined,
-    };
-  } catch {
-    return { ok: false };
-  }
+  return safeReadOwnObjectProp(record, key);
 }
 
 function parseEnvelopeHttpStatus(raw: unknown): {
@@ -431,10 +443,13 @@ function readDbResponse(raw: unknown): {
   }
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0 && rawError !== null && rawError !== undefined) {
+  if (rawStatus === 0) {
     return {
       data: null,
-      error: rawError,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : { status: 0, message: 'PostgREST transport failure (HTTP 0).' },
       status: 0,
       hasError: true,
       isServerStatusFailure: true,
@@ -451,7 +466,7 @@ function readDbResponse(raw: unknown): {
     };
   }
   const status = parsedStatus.status;
-  if (status !== null && status >= 500) {
+  if (status === 204 || (status !== null && status >= 500)) {
     return {
       data: null,
       error:
@@ -465,17 +480,22 @@ function readDbResponse(raw: unknown): {
   }
   if (rawError !== null && rawError !== undefined) {
     let errIsServerStatus = false;
-    if (isPlainRecord(rawError)) {
-      const errStatusProp = safeReadOwnEnvelopeProp(rawError, 'status');
+    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
+      const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
       if (!errStatusProp.ok) {
         errIsServerStatus = true;
       } else if (errStatusProp.present) {
-        const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
-        if (
-          !parsedErrStatus.ok ||
-          (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
-        ) {
+        if (errStatusProp.value === 0) {
           errIsServerStatus = true;
+        } else {
+          const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
+          if (
+            !parsedErrStatus.ok ||
+            parsedErrStatus.status === 204 ||
+            (parsedErrStatus.status !== null && parsedErrStatus.status >= 500)
+          ) {
+            errIsServerStatus = true;
+          }
         }
       }
     }
@@ -2749,12 +2769,17 @@ function isItemLinksSchemaMissingError(error: unknown): boolean {
       return false;
     }
   }
-  if (isPlainRecord(error)) {
-    const statusProp = safeReadOwnEnvelopeProp(error, 'status');
+  if (error && typeof error === 'object' && !safeIsArray(error)) {
+    const statusProp = safeReadOwnObjectProp(error, 'status');
     if (!statusProp.ok) return false;
     if (statusProp.present) {
+      if (statusProp.value === 0) return false;
       const parsed = parseEnvelopeHttpStatus(statusProp.value);
-      if (!parsed.ok || (parsed.status !== null && parsed.status >= 500)) {
+      if (
+        !parsed.ok ||
+        parsed.status === 204 ||
+        (parsed.status !== null && parsed.status >= 500)
+      ) {
         return false;
       }
     }

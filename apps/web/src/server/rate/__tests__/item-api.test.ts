@@ -1083,8 +1083,18 @@ async function testPrototypePollutionResistance(): Promise<void> {
       // 5. resolveListingItemContext ignores sparse platformItemIds and polluted DB responses
       const sparseIds: string[] = [];
       sparseIds[1] = 'p-real';
+      // Empty envelope `{}` fails closed instead of inheriting polluted Object.prototype.data/error
+      await assert.rejects(
+        () =>
+          resolveListingItemContext(sparseIds, 'shopee', {
+            client: makeStubClient(async () => ({})),
+            getItemById: async () => item,
+            getItemVariants: async () => [v128],
+          }),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
       const listing = await resolveListingItemContext(sparseIds, 'shopee', {
-        client: makeStubClient(async () => ({})), // missing data & error
+        client: makeStubClient(async () => ({ data: [] })),
         getItemById: async () => item,
         getItemVariants: async () => [v128],
       });
@@ -1113,11 +1123,20 @@ async function testPrototypePollutionResistance(): Promise<void> {
       // 6. listApiItems ignores Object.prototype on DB response, params, and sparse arrays
       let observedSearch: string | undefined;
       let observedBrands: readonly string[] | undefined;
+      await assert.rejects(
+        () =>
+          listApiItems('smartphones', {} as { limit: number; offset: number }, {
+            client: makeStubClient(async () => ({})),
+            listItems: async () => [],
+            getItemVariantsBatch: async () => new Map(),
+          }),
+        (err: unknown) => err instanceof RateDataUnavailableError
+      );
       const listRes = await listApiItems(
         'smartphones',
         {} as { limit: number; offset: number },
         {
-          client: makeStubClient(async () => ({})),
+          client: makeStubClient(async () => ({ data: null })),
           listItems: async (p) => {
             observedSearch = p.search;
             observedBrands = p.brands;

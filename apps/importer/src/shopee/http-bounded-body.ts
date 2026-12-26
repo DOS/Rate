@@ -619,7 +619,10 @@ export async function readBoundedJsonValue(
     } catch {
       throw new SyntaxError('HTTP response JSON payload could not be serialized.');
     }
-    if (typeof serialized === 'string' && Buffer.byteLength(serialized, 'utf8') > byteLimit) {
+    if (typeof serialized !== 'string') {
+      throw new SyntaxError('HTTP response JSON payload could not be serialized.');
+    }
+    if (Buffer.byteLength(serialized, 'utf8') > byteLimit) {
       throw new BoundedBodyLimitError(byteLimit);
     }
     return parsed;
