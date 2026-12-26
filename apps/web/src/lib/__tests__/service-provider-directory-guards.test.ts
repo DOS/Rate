@@ -218,44 +218,27 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
       assert.deepEqual(normalizeHostingProviderTypeFacets(bad), []);
       assert.deepEqual(normalizeTelecomProviderTypeFacets(bad), []);
 
-      // Null/undefined RPC data payloads (e.g. postgrest-js empty-body HTTP 200)
-      // fail closed with RateDataUnavailableError (#5029); other non-plain payloads
-      // normalize safely to [].
+      // Non-array RPC data payloads (including null/undefined, primitives,
+      // built-ins, class instances, custom protos, and revoked Proxies) fail
+      // closed with RateDataUnavailableError (#5029, #5412).
       const badDataClient = createStubClient({
         rpc: async () => ({ data: bad, error: null }),
       });
-      if (bad === null || bad === undefined) {
-        await assert.rejects(
-          () => getHostingProviderTypeFacets({ client: badDataClient }),
-          RateDataUnavailableError
-        );
-        await assert.rejects(
-          () => getTelecomProviderTypeFacets({ client: badDataClient }),
-          RateDataUnavailableError
-        );
-        await assert.rejects(
-          () =>
-            getTelecomProviderItemIdsByType('full_service_carrier', {
-              client: badDataClient,
-            }),
-          RateDataUnavailableError
-        );
-      } else {
-        assert.deepEqual(
-          await getHostingProviderTypeFacets({ client: badDataClient }),
-          []
-        );
-        assert.deepEqual(
-          await getTelecomProviderTypeFacets({ client: badDataClient }),
-          []
-        );
-        assert.deepEqual(
-          await getTelecomProviderItemIdsByType('full_service_carrier', {
+      await assert.rejects(
+        () => getHostingProviderTypeFacets({ client: badDataClient }),
+        RateDataUnavailableError
+      );
+      await assert.rejects(
+        () => getTelecomProviderTypeFacets({ client: badDataClient }),
+        RateDataUnavailableError
+      );
+      await assert.rejects(
+        () =>
+          getTelecomProviderItemIdsByType('full_service_carrier', {
             client: badDataClient,
           }),
-          []
-        );
-      }
+        RateDataUnavailableError
+      );
 
       // Non-plain RPC response wrapper fails closed with RateDataUnavailableError (#4937)
       // (excluding revoked Proxy, which JS Promise resolution rejects on .then lookup)
@@ -299,23 +282,14 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
       const badArrClient = createStubClient({
         rpc: async () => ({ data: badArr, error: null }),
       });
-      if (badArr === null) {
-        // postgrest-js leaves data=null on empty-body HTTP 200; must fail closed (#5029)
-        await assert.rejects(
-          () =>
-            getHostingProviderItemIdsByType('vn_hosting_vps', {
-              client: badArrClient,
-            }),
-          RateDataUnavailableError
-        );
-      } else {
-        assert.deepEqual(
-          await getHostingProviderItemIdsByType('vn_hosting_vps', {
+      // Non-array and revoked-Proxy RPC data payloads must fail closed (#5029, #5412)
+      await assert.rejects(
+        () =>
+          getHostingProviderItemIdsByType('vn_hosting_vps', {
             client: badArrClient,
           }),
-          []
-        );
-      }
+        RateDataUnavailableError
+      );
       const counts = await getProviderServiceCountsBatch(
         'hosting-providers',
         badArr as unknown as readonly string[],
@@ -414,11 +388,14 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
         return { data: [throwingUuidRow, TELECOM_ITEM_ID], error: null };
       },
     });
-    assert.deepEqual(
-      await getHostingProviderItemIdsByType('vn_hosting_vps', {
-        client: throwingRpcClient,
-      }),
-      [HOSTING_ITEM_ID]
+    // Throwing element getters on RPC data arrays fail closed (#5412),
+    // while dense arrays containing records with throwing properties skip bad rows safely.
+    await assert.rejects(
+      () =>
+        getHostingProviderItemIdsByType('vn_hosting_vps', {
+          client: throwingRpcClient,
+        }),
+      RateDataUnavailableError
     );
     assert.deepEqual(
       await getTelecomProviderItemIdsByType('full_service_carrier', {
@@ -441,7 +418,8 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
       RateDataUnavailableError
     );
 
-    // Throwing slot in providerSlugs and DB result arrays
+    // Throwing slot in caller providerSlugs still survives cleanly,
+    // while throwing element getters on DB result arrays fail closed (#5412).
     const throwingSlugs = makeThrowingSlotArray('vinahost') as string[];
     const throwingBatchClient = createStubClient({
       from: (table) =>
@@ -483,10 +461,53 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
           return { data: [], error: null };
         }),
     });
+    await assert.rejects(
+      () =>
+        getProviderServiceCountsBatch('hosting-providers', throwingSlugs, {
+          client: throwingBatchClient,
+        }),
+      RateDataUnavailableError
+    );
+
+    // Caller-supplied providerSlugs with a throwing slot still works against healthy DB arrays
+    const healthyBatchClient = createStubClient({
+      from: (table) =>
+        makeStubQuery(async (state) => {
+          if (table === 'categories') {
+            return {
+              data: [
+                makeThrowingRecord(['id', 'slug']),
+                { id: CAT_HOSTING_ID, slug: 'hosting-providers' },
+                { id: CAT_VPS_ID, slug: 'vps-hosting' },
+              ],
+              error: null,
+            };
+          }
+          if (table === 'items' && state.eqs.category_id === CAT_HOSTING_ID) {
+            return {
+              data: [{ id: ORG_ID, slug: 'vinahost' }],
+              error: null,
+            };
+          }
+          if (table === 'item_relations') {
+            return {
+              data: [{ target_item_id: ORG_ID, source_item_id: PLAN_ID_1 }],
+              error: null,
+            };
+          }
+          if (table === 'items' && state.eqs.category_id === CAT_VPS_ID) {
+            return {
+              data: [{ id: PLAN_ID_1, category_id: CAT_VPS_ID }],
+              error: null,
+            };
+          }
+          return { data: [], error: null };
+        }),
+    });
     const counts = await getProviderServiceCountsBatch(
       'hosting-providers',
       throwingSlugs,
-      { client: throwingBatchClient }
+      { client: healthyBatchClient }
     );
     assert.equal(counts.vinahost, 1);
   });
@@ -751,16 +772,57 @@ describe('service-provider-directory prototype and filter guards (DOS/Rate#3120)
     assert.deepEqual(normalizeTelecomProviderTypeFacets(hugeTelecomFacets), [
       { telecom_provider_type: 'fixed_isp', provider_count: 2 },
     ]);
-    assert.deepEqual(
-      await getHostingProviderItemIdsByType('vn_hosting_vps', {
-        client: sparseClient,
-      }),
-      [HOSTING_ITEM_ID]
+    // Sparse PostgREST data arrays fail closed in O(present keys) without scanning holes (#5412),
+    // while pure normalizers and caller-supplied sparse providerSlugs remain sparse-safe.
+    await assert.rejects(
+      () =>
+        getHostingProviderItemIdsByType('vn_hosting_vps', {
+          client: sparseClient,
+        }),
+      RateDataUnavailableError
     );
+    await assert.rejects(
+      () =>
+        getProviderServiceCountsBatch('hosting-providers', hugeSlugs, {
+          client: sparseClient,
+        }),
+      RateDataUnavailableError
+    );
+
+    const denseCountsClient = createStubClient({
+      from: (table) =>
+        makeStubQuery(async (state) => {
+          if (table === 'categories') {
+            return {
+              data: [
+                { id: CAT_HOSTING_ID, slug: 'hosting-providers' },
+                { id: CAT_VPS_ID, slug: 'vps-hosting' },
+              ],
+              error: null,
+            };
+          }
+          if (table === 'items' && state.eqs.category_id === CAT_HOSTING_ID) {
+            return { data: [{ id: ORG_ID, slug: 'vinahost' }], error: null };
+          }
+          if (table === 'item_relations') {
+            return {
+              data: [{ target_item_id: ORG_ID, source_item_id: PLAN_ID_1 }],
+              error: null,
+            };
+          }
+          if (table === 'items' && state.eqs.category_id === CAT_VPS_ID) {
+            return {
+              data: [{ id: PLAN_ID_1, category_id: CAT_VPS_ID }],
+              error: null,
+            };
+          }
+          return { data: [], error: null };
+        }),
+    });
     const counts = await getProviderServiceCountsBatch(
       'hosting-providers',
       hugeSlugs,
-      { client: sparseClient }
+      { client: denseCountsClient }
     );
     assert.equal(counts.vinahost, 1);
 

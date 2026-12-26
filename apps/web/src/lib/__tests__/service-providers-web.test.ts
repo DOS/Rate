@@ -794,9 +794,9 @@ async function main() {
     },
   });
 
-  assert.deepEqual(
-    await getHostingProviderTypeFacets({ client: malformedRpcClient }),
-    []
+  await assert.rejects(
+    () => getHostingProviderTypeFacets({ client: malformedRpcClient }),
+    RateDataUnavailableError
   );
   assert.deepEqual(
     await getTelecomProviderTypeFacets({ client: malformedRpcClient }),
