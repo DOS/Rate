@@ -443,6 +443,9 @@ interface ModerationCopy {
   readonly revokeConfirmButton: string;
   readonly emptyPhotos: string;
   readonly emptyClaims: string;
+  readonly queueLoadErrorTitle: string;
+  readonly queueLoadErrorDescription: string;
+  readonly retryQueueButton: string;
   readonly loadingQueue: string;
   readonly secretRequiredError: string;
   readonly unauthorizedError: string;
@@ -633,6 +636,10 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
     revokeConfirmButton: 'Thu hồi ngay',
     emptyPhotos: 'Không có ảnh nào trong bộ lọc hiện tại.',
     emptyClaims: 'Không có yêu cầu xác minh nào trong bộ lọc hiện tại.',
+    queueLoadErrorTitle: 'Không thể tải hàng đợi kiểm duyệt',
+    queueLoadErrorDescription:
+      'Dịch vụ kiểm duyệt đang tạm thời gián đoạn. Phiên kiểm duyệt vẫn được giữ mở - vui lòng thử tải lại.',
+    retryQueueButton: 'Thử tải lại',
     loadingQueue: 'Đang tải dữ liệu hàng đợi...',
     secretRequiredError: 'Vui lòng nhập mã bí mật kiểm duyệt.',
     unauthorizedError:
@@ -838,6 +845,10 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ModerationCopy> = {
     revokeConfirmButton: 'Revoke claim',
     emptyPhotos: 'No place photos match this filter.',
     emptyClaims: 'No owner claims match this filter.',
+    queueLoadErrorTitle: 'Could not load moderation queue',
+    queueLoadErrorDescription:
+      'The moderation service is temporarily unavailable. Your session remains unlocked - please retry loading this queue.',
+    retryQueueButton: 'Retry',
     loadingQueue: 'Loading moderation queue...',
     secretRequiredError: 'Please enter the moderation secret.',
     unauthorizedError:
@@ -1000,6 +1011,84 @@ const EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE: Record<ModerationQueueScope, boolean> = {
   businesses: false,
   listings: false,
 };
+
+const EMPTY_QUEUE_LOAD_ERROR_MESSAGE_BY_SCOPE: Record<
+  ModerationQueueScope,
+  string | null
+> = {
+  photos: null,
+  claims: null,
+  businesses: null,
+  listings: null,
+};
+
+export type ModerationQueueViewState =
+  'loading' | 'load_error' | 'empty' | 'search_empty' | 'ready';
+
+export function resolveModerationQueueViewState(params: {
+  readonly loading: boolean;
+  readonly hasLoadError: boolean;
+  readonly totalCount: number;
+  readonly filteredCount: number;
+}): ModerationQueueViewState {
+  if (params.loading) return 'loading';
+  if (params.hasLoadError) return 'load_error';
+  if (params.totalCount === 0) return 'empty';
+  if (params.filteredCount === 0) return 'search_empty';
+  return 'ready';
+}
+
+export interface ModerationQueueLoadErrorCardProps {
+  readonly scope: ModerationQueueScope;
+  readonly title: string;
+  readonly description: string;
+  readonly retryLabel: string;
+  readonly disabled?: boolean;
+  readonly onRetry: () => void;
+}
+
+export function ModerationQueueLoadErrorCard({
+  scope,
+  title,
+  description,
+  retryLabel,
+  disabled = false,
+  onRetry,
+}: ModerationQueueLoadErrorCardProps) {
+  return (
+    <Card
+      role="alert"
+      data-testid={`moderation-queue-error-${scope}`}
+      className="rounded-[14px] bg-surface"
+    >
+      <CardContent className="flex flex-col items-center gap-[10px] py-[32px] text-center">
+        <RouteUiIcon
+          name="exclamationTriangle"
+          size={24}
+          aria-hidden="true"
+          className="text-status-warn-fg"
+        />
+        <h3 className="m-[0px]! text-[15px]! font-bold! text-fg-primary!">
+          {title}
+        </h3>
+        <p className="m-[0px]! max-w-[460px] text-[13px]! leading-[1.55]! text-fg-secondary!">
+          {description}
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={onRetry}
+          data-testid={`moderation-queue-retry-${scope}`}
+        >
+          <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
+          <span>{retryLabel}</span>
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
 
 export function normalizeModerationSearchText(value: string): string {
   return value
@@ -1587,6 +1676,10 @@ export default function PlaceModerationConsole({
   const [queueLoadErrorByScope, setQueueLoadErrorByScope] = useState<
     Record<ModerationQueueScope, boolean>
   >(EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE);
+  const [queueLoadErrorMessageByScope, setQueueLoadErrorMessageByScope] =
+    useState<Record<ModerationQueueScope, string | null>>(
+      EMPTY_QUEUE_LOAD_ERROR_MESSAGE_BY_SCOPE
+    );
   const [pendingBatch, setPendingBatch] = useState<PendingBatchRequest | null>(
     null
   );
@@ -1660,6 +1753,8 @@ export default function PlaceModerationConsole({
     setSearchQuery('');
     setSelectedIdsByScope(EMPTY_SELECTION_BY_SCOPE);
     setQueueLoadErrorByScope(EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE);
+    setQueueLoadErrorMessageByScope(EMPTY_QUEUE_LOAD_ERROR_MESSAGE_BY_SCOPE);
+    setReviewQueueCount(null);
     setPendingBatch(null);
     setBatchNoteInput('');
     setBatchRunning(false);
@@ -1688,6 +1783,9 @@ export default function PlaceModerationConsole({
       setLoadingPhotos(true);
       setQueueLoadErrorByScope((prev) =>
         prev.photos ? { ...prev, photos: false } : prev
+      );
+      setQueueLoadErrorMessageByScope((prev) =>
+        prev.photos !== null ? { ...prev, photos: null } : prev
       );
       try {
         const res = await fetch(
@@ -1734,6 +1832,10 @@ export default function PlaceModerationConsole({
 
         if (outcome.kind === 'queue_error') {
           setQueueLoadErrorByScope((prev) => ({ ...prev, photos: true }));
+          setQueueLoadErrorMessageByScope((prev) => ({
+            ...prev,
+            photos: outcome.error,
+          }));
           setStatusNotice({
             kind: 'error',
             message: outcome.error,
@@ -1744,6 +1846,7 @@ export default function PlaceModerationConsole({
         const list = outcome.items;
         setPhotos(list);
         setQueueLoadErrorByScope((prev) => ({ ...prev, photos: false }));
+        setQueueLoadErrorMessageByScope((prev) => ({ ...prev, photos: null }));
         setSelectedIdsByScope((prev) => ({
           ...prev,
           photos: pruneSelectionIds(
@@ -1760,6 +1863,10 @@ export default function PlaceModerationConsole({
           return 'stale';
         }
         setQueueLoadErrorByScope((prev) => ({ ...prev, photos: true }));
+        setQueueLoadErrorMessageByScope((prev) => ({
+          ...prev,
+          photos: copy.genericError,
+        }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return 'queue_error';
       } finally {
@@ -1789,6 +1896,9 @@ export default function PlaceModerationConsole({
       setLoadingClaims(true);
       setQueueLoadErrorByScope((prev) =>
         prev.claims ? { ...prev, claims: false } : prev
+      );
+      setQueueLoadErrorMessageByScope((prev) =>
+        prev.claims !== null ? { ...prev, claims: null } : prev
       );
       try {
         const res = await fetch(
@@ -1835,6 +1945,10 @@ export default function PlaceModerationConsole({
 
         if (outcome.kind === 'queue_error') {
           setQueueLoadErrorByScope((prev) => ({ ...prev, claims: true }));
+          setQueueLoadErrorMessageByScope((prev) => ({
+            ...prev,
+            claims: outcome.error,
+          }));
           setStatusNotice({
             kind: 'error',
             message: outcome.error,
@@ -1845,6 +1959,7 @@ export default function PlaceModerationConsole({
         const list = outcome.items;
         setClaims(list);
         setQueueLoadErrorByScope((prev) => ({ ...prev, claims: false }));
+        setQueueLoadErrorMessageByScope((prev) => ({ ...prev, claims: null }));
         setSelectedIdsByScope((prev) => ({
           ...prev,
           claims: pruneSelectionIds(
@@ -1861,6 +1976,10 @@ export default function PlaceModerationConsole({
           return 'stale';
         }
         setQueueLoadErrorByScope((prev) => ({ ...prev, claims: true }));
+        setQueueLoadErrorMessageByScope((prev) => ({
+          ...prev,
+          claims: copy.genericError,
+        }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return 'queue_error';
       } finally {
@@ -1890,6 +2009,9 @@ export default function PlaceModerationConsole({
       setLoadingBusinesses(true);
       setQueueLoadErrorByScope((prev) =>
         prev.businesses ? { ...prev, businesses: false } : prev
+      );
+      setQueueLoadErrorMessageByScope((prev) =>
+        prev.businesses !== null ? { ...prev, businesses: null } : prev
       );
       try {
         const res = await fetch(
@@ -1936,6 +2058,10 @@ export default function PlaceModerationConsole({
 
         if (outcome.kind === 'queue_error') {
           setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
+          setQueueLoadErrorMessageByScope((prev) => ({
+            ...prev,
+            businesses: outcome.error,
+          }));
           setStatusNotice({
             kind: 'error',
             message: outcome.error,
@@ -1946,6 +2072,10 @@ export default function PlaceModerationConsole({
         const list = outcome.items;
         setAdminBusinesses(list);
         setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: false }));
+        setQueueLoadErrorMessageByScope((prev) => ({
+          ...prev,
+          businesses: null,
+        }));
         setSelectedIdsByScope((prev) => ({
           ...prev,
           businesses: pruneSelectionIds(
@@ -1962,6 +2092,10 @@ export default function PlaceModerationConsole({
           return 'stale';
         }
         setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
+        setQueueLoadErrorMessageByScope((prev) => ({
+          ...prev,
+          businesses: copy.genericError,
+        }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return 'queue_error';
       } finally {
@@ -1991,6 +2125,9 @@ export default function PlaceModerationConsole({
       setLoadingBusinessListings(true);
       setQueueLoadErrorByScope((prev) =>
         prev.listings ? { ...prev, listings: false } : prev
+      );
+      setQueueLoadErrorMessageByScope((prev) =>
+        prev.listings !== null ? { ...prev, listings: null } : prev
       );
       try {
         const res = await fetch(
@@ -2037,6 +2174,10 @@ export default function PlaceModerationConsole({
 
         if (outcome.kind === 'queue_error') {
           setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
+          setQueueLoadErrorMessageByScope((prev) => ({
+            ...prev,
+            listings: outcome.error,
+          }));
           setStatusNotice({
             kind: 'error',
             message: outcome.error,
@@ -2047,6 +2188,10 @@ export default function PlaceModerationConsole({
         const list = outcome.items;
         setAdminBusinessListings(list);
         setQueueLoadErrorByScope((prev) => ({ ...prev, listings: false }));
+        setQueueLoadErrorMessageByScope((prev) => ({
+          ...prev,
+          listings: null,
+        }));
         setSelectedIdsByScope((prev) => ({
           ...prev,
           listings: pruneSelectionIds(
@@ -2063,6 +2208,10 @@ export default function PlaceModerationConsole({
           return 'stale';
         }
         setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
+        setQueueLoadErrorMessageByScope((prev) => ({
+          ...prev,
+          listings: copy.genericError,
+        }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return 'queue_error';
       } finally {
@@ -3232,11 +3381,13 @@ export default function PlaceModerationConsole({
             >
               <RouteUiIcon name="image" aria-hidden="true" />
               <span>{copy.tabPhotos}</span>
-              <Badge variant="secondary">
-                {hasSearchQuery
-                  ? `${filteredPhotos.length}/${photos.length}`
-                  : photos.length}
-              </Badge>
+              {!queueLoadErrorByScope.photos && (
+                <Badge variant="secondary">
+                  {hasSearchQuery
+                    ? `${filteredPhotos.length}/${photos.length}`
+                    : photos.length}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger
               ref={claimsTabRef}
@@ -3248,11 +3399,13 @@ export default function PlaceModerationConsole({
             >
               <RouteUiIcon name="patchCheck" aria-hidden="true" />
               <span>{copy.tabClaims}</span>
-              <Badge variant="secondary">
-                {hasSearchQuery
-                  ? `${filteredClaims.length}/${claims.length}`
-                  : claims.length}
-              </Badge>
+              {!queueLoadErrorByScope.claims && (
+                <Badge variant="secondary">
+                  {hasSearchQuery
+                    ? `${filteredClaims.length}/${claims.length}`
+                    : claims.length}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger
               ref={businessesTabRef}
@@ -3264,11 +3417,14 @@ export default function PlaceModerationConsole({
             >
               <RouteUiIcon name="building" aria-hidden="true" />
               <span>{copy.tabBusinesses}</span>
-              <Badge variant="secondary">
-                {hasSearchQuery
-                  ? `${filteredBusinesses.length + filteredBusinessListings.length}/${adminBusinesses.length + adminBusinessListings.length}`
-                  : adminBusinesses.length + adminBusinessListings.length}
-              </Badge>
+              {!queueLoadErrorByScope.businesses &&
+                !queueLoadErrorByScope.listings && (
+                  <Badge variant="secondary">
+                    {hasSearchQuery
+                      ? `${filteredBusinesses.length + filteredBusinessListings.length}/${adminBusinesses.length + adminBusinessListings.length}`
+                      : adminBusinesses.length + adminBusinessListings.length}
+                  </Badge>
+                )}
             </TabsTrigger>
             <TabsTrigger
               ref={reviewsTabRef}
@@ -3342,19 +3498,21 @@ export default function PlaceModerationConsole({
                       <span>{copy.searchClearButton}</span>
                     </Button>
                   )}
-                  <span role="status" aria-live="polite" aria-atomic="true">
-                    <Badge
-                      variant="secondary"
-                      data-testid="moderation-search-count"
-                    >
-                      {hasSearchQuery
-                        ? copy.searchMatchCount(
-                            activeFilteredCount,
-                            activeTotalCount
-                          )
-                        : copy.countLabel(activeTotalCount)}
-                    </Badge>
-                  </span>
+                  {!queueLoadErrorByScope[activeScope] && (
+                    <span role="status" aria-live="polite" aria-atomic="true">
+                      <Badge
+                        variant="secondary"
+                        data-testid="moderation-search-count"
+                      >
+                        {hasSearchQuery
+                          ? copy.searchMatchCount(
+                              activeFilteredCount,
+                              activeTotalCount
+                            )
+                          : copy.countLabel(activeTotalCount)}
+                      </Badge>
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -3538,11 +3696,16 @@ export default function PlaceModerationConsole({
                   </Button>
                 ))}
               </div>
-              <Badge variant="secondary">
-                {hasSearchQuery
-                  ? copy.searchMatchCount(filteredPhotos.length, photos.length)
-                  : copy.countLabel(photos.length)}
-              </Badge>
+              {!queueLoadErrorByScope.photos && (
+                <Badge variant="secondary">
+                  {hasSearchQuery
+                    ? copy.searchMatchCount(
+                        filteredPhotos.length,
+                        photos.length
+                      )
+                    : copy.countLabel(photos.length)}
+                </Badge>
+              )}
             </div>
 
             {loadingPhotos ? (
@@ -3551,6 +3714,23 @@ export default function PlaceModerationConsole({
                   {copy.loadingQueue}
                 </CardContent>
               </Card>
+            ) : queueLoadErrorByScope.photos ? (
+              <ModerationQueueLoadErrorCard
+                scope="photos"
+                title={copy.queueLoadErrorTitle}
+                description={
+                  queueLoadErrorMessageByScope.photos ??
+                  copy.queueLoadErrorDescription
+                }
+                retryLabel={copy.retryQueueButton}
+                disabled={batchRunning}
+                onRetry={() => {
+                  if (activeSecret && !batchRunning) {
+                    setStatusNotice(null);
+                    void fetchPhotosQueue(activeSecret, photoFilter);
+                  }
+                }}
+              />
             ) : photos.length === 0 ? (
               <Card>
                 <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
@@ -3818,11 +3998,16 @@ export default function PlaceModerationConsole({
                   </Button>
                 ))}
               </div>
-              <Badge variant="secondary">
-                {hasSearchQuery
-                  ? copy.searchMatchCount(filteredClaims.length, claims.length)
-                  : copy.countLabel(claims.length)}
-              </Badge>
+              {!queueLoadErrorByScope.claims && (
+                <Badge variant="secondary">
+                  {hasSearchQuery
+                    ? copy.searchMatchCount(
+                        filteredClaims.length,
+                        claims.length
+                      )
+                    : copy.countLabel(claims.length)}
+                </Badge>
+              )}
             </div>
 
             {loadingClaims ? (
@@ -3831,6 +4016,23 @@ export default function PlaceModerationConsole({
                   {copy.loadingQueue}
                 </CardContent>
               </Card>
+            ) : queueLoadErrorByScope.claims ? (
+              <ModerationQueueLoadErrorCard
+                scope="claims"
+                title={copy.queueLoadErrorTitle}
+                description={
+                  queueLoadErrorMessageByScope.claims ??
+                  copy.queueLoadErrorDescription
+                }
+                retryLabel={copy.retryQueueButton}
+                disabled={batchRunning}
+                onRetry={() => {
+                  if (activeSecret && !batchRunning) {
+                    setStatusNotice(null);
+                    void fetchClaimsQueue(activeSecret, claimFilter);
+                  }
+                }}
+              />
             ) : claims.length === 0 ? (
               <Card>
                 <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
@@ -4139,11 +4341,13 @@ export default function PlaceModerationConsole({
               >
                 <RouteUiIcon name="building" aria-hidden="true" />
                 <span>
-                  {copy.businessSubTabBusinesses} (
-                  {hasSearchQuery
-                    ? `${filteredBusinesses.length}/${adminBusinesses.length}`
-                    : adminBusinesses.length}
-                  )
+                  {copy.businessSubTabBusinesses}
+                  {!queueLoadErrorByScope.businesses &&
+                    ` (${
+                      hasSearchQuery
+                        ? `${filteredBusinesses.length}/${adminBusinesses.length}`
+                        : adminBusinesses.length
+                    })`}
                 </span>
               </Button>
               <Button
@@ -4156,11 +4360,13 @@ export default function PlaceModerationConsole({
                 data-testid="moderation-subtab-listings"
               >
                 <span>
-                  {copy.businessSubTabListings} (
-                  {hasSearchQuery
-                    ? `${filteredBusinessListings.length}/${adminBusinessListings.length}`
-                    : adminBusinessListings.length}
-                  )
+                  {copy.businessSubTabListings}
+                  {!queueLoadErrorByScope.listings &&
+                    ` (${
+                      hasSearchQuery
+                        ? `${filteredBusinessListings.length}/${adminBusinessListings.length}`
+                        : adminBusinessListings.length
+                    })`}
                 </span>
               </Button>
             </div>
@@ -4188,14 +4394,16 @@ export default function PlaceModerationConsole({
                       </Button>
                     ))}
                   </div>
-                  <Badge variant="secondary">
-                    {hasSearchQuery
-                      ? copy.searchMatchCount(
-                          filteredBusinesses.length,
-                          adminBusinesses.length
-                        )
-                      : copy.countLabel(adminBusinesses.length)}
-                  </Badge>
+                  {!queueLoadErrorByScope.businesses && (
+                    <Badge variant="secondary">
+                      {hasSearchQuery
+                        ? copy.searchMatchCount(
+                            filteredBusinesses.length,
+                            adminBusinesses.length
+                          )
+                        : copy.countLabel(adminBusinesses.length)}
+                    </Badge>
+                  )}
                 </div>
 
                 {loadingBusinesses ? (
@@ -4204,6 +4412,23 @@ export default function PlaceModerationConsole({
                       {copy.loadingQueue}
                     </CardContent>
                   </Card>
+                ) : queueLoadErrorByScope.businesses ? (
+                  <ModerationQueueLoadErrorCard
+                    scope="businesses"
+                    title={copy.queueLoadErrorTitle}
+                    description={
+                      queueLoadErrorMessageByScope.businesses ??
+                      copy.queueLoadErrorDescription
+                    }
+                    retryLabel={copy.retryQueueButton}
+                    disabled={batchRunning}
+                    onRetry={() => {
+                      if (activeSecret && !batchRunning) {
+                        setStatusNotice(null);
+                        void fetchBusinessesQueue(activeSecret, businessFilter);
+                      }
+                    }}
+                  />
                 ) : adminBusinesses.length === 0 ? (
                   <Card>
                     <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
@@ -4456,14 +4681,16 @@ export default function PlaceModerationConsole({
                       </Button>
                     ))}
                   </div>
-                  <Badge variant="secondary">
-                    {hasSearchQuery
-                      ? copy.searchMatchCount(
-                          filteredBusinessListings.length,
-                          adminBusinessListings.length
-                        )
-                      : copy.countLabel(adminBusinessListings.length)}
-                  </Badge>
+                  {!queueLoadErrorByScope.listings && (
+                    <Badge variant="secondary">
+                      {hasSearchQuery
+                        ? copy.searchMatchCount(
+                            filteredBusinessListings.length,
+                            adminBusinessListings.length
+                          )
+                        : copy.countLabel(adminBusinessListings.length)}
+                    </Badge>
+                  )}
                 </div>
 
                 {loadingBusinessListings ? (
@@ -4472,6 +4699,26 @@ export default function PlaceModerationConsole({
                       {copy.loadingQueue}
                     </CardContent>
                   </Card>
+                ) : queueLoadErrorByScope.listings ? (
+                  <ModerationQueueLoadErrorCard
+                    scope="listings"
+                    title={copy.queueLoadErrorTitle}
+                    description={
+                      queueLoadErrorMessageByScope.listings ??
+                      copy.queueLoadErrorDescription
+                    }
+                    retryLabel={copy.retryQueueButton}
+                    disabled={batchRunning}
+                    onRetry={() => {
+                      if (activeSecret && !batchRunning) {
+                        setStatusNotice(null);
+                        void fetchBusinessListingsQueue(
+                          activeSecret,
+                          businessListingFilter
+                        );
+                      }
+                    }}
+                  />
                 ) : adminBusinessListings.length === 0 ? (
                   <Card>
                     <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">

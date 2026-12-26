@@ -76,6 +76,9 @@ interface ReviewModerationCopy {
   readonly staleNotice: string;
   readonly genericError: string;
   readonly unauthorizedError: string;
+  readonly notConfiguredError: string;
+  readonly loadErrorTitle: string;
+  readonly retryButton: string;
   readonly generationLabel: string;
   readonly editedLabel: string;
   readonly verdictLabel: string;
@@ -112,6 +115,10 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ReviewModerationCopy> = {
       'Đánh giá vừa được chỉnh sửa hoặc đã có người duyệt trước đó. Danh sách đã được tải lại.',
     genericError: 'Không thể xử lý yêu cầu kiểm duyệt đánh giá lúc này.',
     unauthorizedError: 'Mã kiểm duyệt không hợp lệ hoặc đã hết hạn.',
+    notConfiguredError:
+      'Hệ thống chưa cấu hình mã bí mật kiểm duyệt trên máy chủ (503).',
+    loadErrorTitle: 'Không thể tải hàng đợi đánh giá cộng đồng',
+    retryButton: 'Thử tải lại',
     generationLabel: 'Phiên bản',
     editedLabel: 'Đã chỉnh sửa',
     verdictLabel: 'Nhận định',
@@ -146,6 +153,10 @@ const COPY_BY_LOCALE: Record<'vi' | 'en', ReviewModerationCopy> = {
       'This review was edited or moderated concurrently. The queue has been refreshed.',
     genericError: 'Could not complete review moderation right now.',
     unauthorizedError: 'Invalid or expired moderation secret.',
+    notConfiguredError:
+      'Moderation secret is not configured on the server (503).',
+    loadErrorTitle: 'Could not load community reviews queue',
+    retryButton: 'Retry',
     generationLabel: 'Gen',
     editedLabel: 'Edited',
     verdictLabel: 'Summary',
@@ -157,7 +168,97 @@ export interface ReviewModerationConsoleProps {
   readonly locale: 'vi' | 'en';
   readonly secret: string;
   readonly onAuthLocked?: (message: string) => void;
-  readonly onCountChange?: (count: number) => void;
+  readonly onCountChange?: (count: number | null) => void;
+}
+
+export function isReviewModerationNotConfiguredResponse(
+  status: number,
+  code: unknown
+): boolean {
+  return status === 503 && code === 'MODERATION_NOT_CONFIGURED';
+}
+
+export type AdminReviewsQueueFetchOutcome =
+  | { readonly kind: 'ok'; readonly reviews: readonly AdminCommunityReview[] }
+  | { readonly kind: 'auth_locked'; readonly error: string }
+  | { readonly kind: 'queue_error'; readonly error: string };
+
+export type AdminReviewsMutationOutcome =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'auth_locked'; readonly error: string }
+  | { readonly kind: 'stale'; readonly message: string }
+  | { readonly kind: 'error'; readonly error: string };
+
+export async function parseAdminReviewsQueueResponse(
+  res: Pick<Response, 'ok' | 'status' | 'json'>,
+  messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly genericError: string;
+  }
+): Promise<AdminReviewsQueueFetchOutcome> {
+  if (res.status === 401) {
+    return { kind: 'auth_locked', error: messages.unauthorizedError };
+  }
+
+  const json = (await res.json().catch(() => null)) as {
+    readonly ok?: boolean;
+    readonly data?: { readonly reviews?: AdminCommunityReview[] };
+    readonly error?: string;
+    readonly code?: string;
+  } | null;
+
+  if (isReviewModerationNotConfiguredResponse(res.status, json?.code)) {
+    return { kind: 'auth_locked', error: messages.notConfiguredError };
+  }
+
+  if (!res.ok || !json?.ok) {
+    return {
+      kind: 'queue_error',
+      error: json?.error || messages.genericError,
+    };
+  }
+
+  return {
+    kind: 'ok',
+    reviews: Array.isArray(json.data?.reviews) ? json.data.reviews : [],
+  };
+}
+
+export async function parseAdminReviewsMutationResponse(
+  res: Pick<Response, 'ok' | 'status' | 'json'>,
+  messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly staleNotice: string;
+    readonly genericError: string;
+  }
+): Promise<AdminReviewsMutationOutcome> {
+  if (res.status === 401) {
+    return { kind: 'auth_locked', error: messages.unauthorizedError };
+  }
+  if (res.status === 409) {
+    return { kind: 'stale', message: messages.staleNotice };
+  }
+
+  const json = (await res.json().catch(() => null)) as {
+    readonly ok?: boolean;
+    readonly error?: string;
+    readonly code?: string;
+  } | null;
+
+  if (isReviewModerationNotConfiguredResponse(res.status, json?.code)) {
+    return { kind: 'auth_locked', error: messages.notConfiguredError };
+  }
+
+  if (!res.ok || !json?.ok) {
+    return {
+      kind: 'error',
+      error: json?.error || messages.genericError,
+    };
+  }
+
+  return { kind: 'ok' };
 }
 
 export default function ReviewModerationConsole({
@@ -173,6 +274,7 @@ export default function ReviewModerationConsole({
   statusFilterRef.current = statusFilter;
   const [reviews, setReviews] = useState<readonly AdminCommunityReview[]>([]);
   const [loading, setLoading] = useState(false);
+  const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [categories, setCategories] = useState<
     Record<string, RejectionCategory>
@@ -192,6 +294,8 @@ export default function ReviewModerationConsole({
       const reqSeq = ++requestSeqRef.current;
 
       setLoading(true);
+      setQueueLoadError(null);
+      setNotice((prev) => (prev?.kind === 'error' ? null : prev));
       try {
         const res = await fetch(
           `/api/v1/rate/admin/reviews?status=${encodeURIComponent(filter)}&limit=50`,
@@ -206,31 +310,33 @@ export default function ReviewModerationConsole({
           }
         );
         if (reqSeq !== requestSeqRef.current) return;
-        if (res.status === 401) {
-          onAuthLocked?.(copy.unauthorizedError);
+        const outcome = await parseAdminReviewsQueueResponse(res, {
+          unauthorizedError: copy.unauthorizedError,
+          notConfiguredError: copy.notConfiguredError,
+          genericError: copy.genericError,
+        });
+        if (reqSeq !== requestSeqRef.current) return;
+        if (outcome.kind === 'auth_locked') {
+          onAuthLocked?.(outcome.error);
           return;
         }
-        const json = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          data?: { reviews?: AdminCommunityReview[] };
-          error?: string;
-        } | null;
-        if (reqSeq !== requestSeqRef.current) return;
-        if (!res.ok || !json?.ok) {
+        if (outcome.kind === 'queue_error') {
           setReviews([]);
+          setQueueLoadError(outcome.error);
+          if (filter === 'pending') {
+            onCountChange?.(null);
+          }
           setNotice({
             kind: 'error',
-            message: json?.error || copy.genericError,
+            message: outcome.error,
           });
           return;
         }
+        setQueueLoadError(null);
         setNotice((prev) => (prev?.kind === 'error' ? null : prev));
-        const nextList = Array.isArray(json.data?.reviews)
-          ? json.data.reviews
-          : [];
-        setReviews(nextList);
+        setReviews(outcome.reviews);
         if (filter === 'pending') {
-          onCountChange?.(nextList.length);
+          onCountChange?.(outcome.reviews.length);
         }
       } catch (err) {
         if (
@@ -241,6 +347,10 @@ export default function ReviewModerationConsole({
           return;
         }
         setReviews([]);
+        setQueueLoadError(copy.genericError);
+        if (filter === 'pending') {
+          onCountChange?.(null);
+        }
         setNotice({ kind: 'error', message: copy.genericError });
       } finally {
         if (reqSeq === requestSeqRef.current) {
@@ -250,6 +360,7 @@ export default function ReviewModerationConsole({
     },
     [
       copy.genericError,
+      copy.notConfiguredError,
       copy.unauthorizedError,
       onAuthLocked,
       onCountChange,
@@ -277,6 +388,7 @@ export default function ReviewModerationConsole({
           : undefined;
       const res = await fetch('/api/v1/rate/admin/reviews', {
         method: 'PATCH',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           'X-Rate-Moderation-Secret': secret,
@@ -290,23 +402,25 @@ export default function ReviewModerationConsole({
           ...(flagCategory ? { flagCategory } : {}),
         }),
       });
-      if (res.status === 401) {
-        onAuthLocked?.(copy.unauthorizedError);
+      const outcome = await parseAdminReviewsMutationResponse(res, {
+        unauthorizedError: copy.unauthorizedError,
+        notConfiguredError: copy.notConfiguredError,
+        staleNotice: copy.staleNotice,
+        genericError: copy.genericError,
+      });
+      if (outcome.kind === 'auth_locked') {
+        onAuthLocked?.(outcome.error);
         return;
       }
-      if (res.status === 409) {
-        setNotice({ kind: 'info', message: copy.staleNotice });
+      if (outcome.kind === 'stale') {
+        setNotice({ kind: 'info', message: outcome.message });
         await fetchReviews(statusFilterRef.current);
         return;
       }
-      const json = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        error?: string;
-      } | null;
-      if (!res.ok || !json?.ok) {
+      if (outcome.kind === 'error') {
         setNotice({
           kind: 'error',
-          message: json?.error || copy.genericError,
+          message: outcome.error,
         });
         return;
       }
@@ -361,9 +475,9 @@ export default function ReviewModerationConsole({
         </Button>
       </div>
 
-      {notice && (
+      {notice && !queueLoadError && (
         <div
-          role="status"
+          role={notice.kind === 'error' ? 'alert' : 'status'}
           className={`rounded-[10px] border-[1px] border-solid px-[14px] py-[10px] text-[13px] font-medium ${
             notice.kind === 'error'
               ? 'border-destructive/40 bg-destructive/10 text-destructive'
@@ -382,14 +496,40 @@ export default function ReviewModerationConsole({
             {copy.loadingLabel}
           </CardContent>
         </Card>
+      ) : queueLoadError !== null ? (
+        <Card role="alert" data-testid="review-queue-error-card">
+          <CardContent className="flex flex-col items-center gap-[10px] py-[28px] text-center">
+            <RouteUiIcon
+              name="exclamationTriangle"
+              size={22}
+              aria-hidden="true"
+              className="text-status-warn-fg"
+            />
+            <p className="m-[0px]! text-[14px] font-semibold text-fg-primary">
+              {copy.loadErrorTitle}
+            </p>
+            <p className="m-[0px]! max-w-[460px] text-[13px] text-fg-secondary">
+              {queueLoadError}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading}
+              onClick={() => void fetchReviews(statusFilter)}
+              data-testid="review-queue-retry"
+            >
+              <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
+              <span>{copy.retryButton}</span>
+            </Button>
+          </CardContent>
+        </Card>
       ) : reviews.length === 0 ? (
-        notice?.kind === 'error' ? null : (
-          <Card>
-            <CardContent className="py-[28px] text-center text-[14px] text-fg-muted">
-              {copy.emptyQueue}
-            </CardContent>
-          </Card>
-        )
+        <Card>
+          <CardContent className="py-[28px] text-center text-[14px] text-fg-muted">
+            {copy.emptyQueue}
+          </CardContent>
+        </Card>
       ) : (
         <div className="flex flex-col gap-[12px]">
           {reviews.map((review) => {
