@@ -853,16 +853,17 @@ async function defaultGetCategorySlugByIdUncached(
       message: 'Unreadable category query response envelope',
     });
   }
-  let hasDataOrError = false;
+  let hasData = false;
+  let hasError = false;
   try {
-    hasDataOrError =
-      Object.hasOwn(rawResponse, 'data') || Object.hasOwn(rawResponse, 'error');
+    hasData = Object.hasOwn(rawResponse, 'data');
+    hasError = Object.hasOwn(rawResponse, 'error');
   } catch {
     throw new RateDataUnavailableError('categories', {
       message: 'Unreadable category query response envelope',
     });
   }
-  if (!hasDataOrError) {
+  if (!hasData && !hasError) {
     throw new RateDataUnavailableError('categories', {
       message: 'Empty category query response envelope',
     });
@@ -884,9 +885,19 @@ async function defaultGetCategorySlugByIdUncached(
       message: 'Category query failed',
     });
   }
+  if (status === 204) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'HTTP 204',
+    });
+  }
   if (status !== null && status >= 400) {
     throw new RateDataUnavailableError('categories', {
       message: `HTTP ${status}`,
+    });
+  }
+  if (!hasData) {
+    throw new RateDataUnavailableError('categories', {
+      message: 'Malformed category query response envelope',
     });
   }
   const data = dataProp.value;

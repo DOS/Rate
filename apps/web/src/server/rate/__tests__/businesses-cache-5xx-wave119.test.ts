@@ -1022,7 +1022,7 @@ describe('fetchEnrichedItemMetaMap, owner helpers, and sitemap 5xx guards (DOS/R
     const biz5xxRes = await getOwnerBusinessWorkspace(biz5xxClient, USER_ID);
     assert.equal(biz5xxRes.ok, false);
     if (!biz5xxRes.ok) {
-      assert.equal(biz5xxRes.status, 500);
+      assert.equal(biz5xxRes.status, 503);
       assert.equal(biz5xxRes.code, 'BUSINESS_QUERY_FAILED');
     }
 
@@ -1048,7 +1048,7 @@ describe('fetchEnrichedItemMetaMap, owner helpers, and sitemap 5xx guards (DOS/R
     );
     assert.equal(listings5xxRes.ok, false);
     if (!listings5xxRes.ok) {
-      assert.equal(listings5xxRes.status, 500);
+      assert.equal(listings5xxRes.status, 503);
       assert.equal(listings5xxRes.code, 'BUSINESS_LISTINGS_QUERY_FAILED');
     }
 
@@ -1064,7 +1064,7 @@ describe('fetchEnrichedItemMetaMap, owner helpers, and sitemap 5xx guards (DOS/R
     );
     assert.equal(members5xxRes.ok, false);
     if (!members5xxRes.ok) {
-      assert.equal(members5xxRes.status, 500);
+      assert.equal(members5xxRes.status, 503);
       assert.equal(members5xxRes.code, 'WORKSPACE_QUERY_FAILED');
     }
 
@@ -1091,7 +1091,7 @@ describe('fetchEnrichedItemMetaMap, owner helpers, and sitemap 5xx guards (DOS/R
     );
     assert.equal(pgrst205Res.ok, false);
     if (!pgrst205Res.ok) {
-      assert.equal(pgrst205Res.status, 500);
+      assert.equal(pgrst205Res.status, 503);
       assert.equal(pgrst205Res.code, 'BUSINESS_QUERY_FAILED');
     }
 

@@ -121,17 +121,30 @@ function hashesMatchConstantTime(
   return timingSafeEqual(a, b);
 }
 
-function parseEvidenceQueryHttpStatus(raw: unknown): number {
+function parseEvidenceQueryHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | undefined;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) ? raw : 0;
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: undefined };
+    }
+    return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (/^\d{3}$/.test(trimmed)) {
-      return Number(trimmed);
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
     }
+    return { ok: false, status: undefined };
   }
-  return 0;
+  return { ok: false, status: undefined };
 }
 
 function tryReadEvidenceOwnProp(
@@ -265,18 +278,25 @@ export async function GET(
     const statusProp = tryReadEvidenceOwnProp(rawRes, 'status');
     const errorProp = tryReadEvidenceOwnProp(rawRes, 'error');
     const dataProp = tryReadEvidenceOwnProp(rawRes, 'data');
-    let hasDataOrError = false;
+    let hasData = false;
+    let hasError = false;
     if (statusProp.ok && errorProp.ok && dataProp.ok) {
       try {
-        hasDataOrError =
-          Object.hasOwn(rawRes as object, 'data') ||
-          Object.hasOwn(rawRes as object, 'error');
+        hasData = Object.hasOwn(rawRes as object, 'data');
+        hasError = Object.hasOwn(rawRes as object, 'error');
       } catch {
-        hasDataOrError = false;
+        hasData = false;
+        hasError = false;
       }
     }
 
-    if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !hasDataOrError) {
+    if (
+      !isPlainRecord(rawRes) ||
+      !statusProp.ok ||
+      !errorProp.ok ||
+      !dataProp.ok ||
+      (!hasData && !hasError)
+    ) {
       log.error('origin-evidence query returned malformed response envelope', {
         chainId,
         attestationUid: normalizedUid,
@@ -293,11 +313,47 @@ export async function GET(
     }
 
     const error = errorProp.value;
+    const hasExplicitError = error !== null && error !== undefined;
     const rawStatus = statusProp.value;
-    const status = parseEvidenceQueryHttpStatus(rawStatus);
+    const parsedStatus = parseEvidenceQueryHttpStatus(rawStatus);
 
-    if (error) {
-      if (isOriginSchemaMissingError(error, rawStatus)) {
+    if (
+      rawStatus === 0 ||
+      !parsedStatus.ok ||
+      (parsedStatus.status !== undefined && parsedStatus.status >= 500)
+    ) {
+      const loggedStatus =
+        rawStatus === 0
+          ? 0
+          : parsedStatus.status !== undefined
+            ? parsedStatus.status
+            : typeof rawStatus === 'number' || typeof rawStatus === 'string'
+              ? rawStatus
+              : typeof rawStatus;
+      log.error(
+        'origin-evidence query failed with invalid or HTTP 5xx status',
+        {
+          chainId,
+          attestationUid: normalizedUid,
+          status: loggedStatus,
+          ...(hasExplicitError ? { error: serializeError(error) } : {}),
+        }
+      );
+      return jsonApiError(
+        500,
+        'Failed to load attestation evidence',
+        safeIsError(error) ? error : undefined,
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
+      );
+    }
+
+    const status = parsedStatus.status;
+
+    if (hasExplicitError) {
+      if (isOriginSchemaMissingError(error, status)) {
         return buildNotFoundResponse(rateLimitCheck.limit);
       }
       log.error('origin-evidence query failed', {
@@ -317,8 +373,28 @@ export async function GET(
       );
     }
 
-    if (status >= 500) {
-      log.error('origin-evidence query returned HTTP 5xx without error body', {
+    if (status === 204 || (status !== undefined && status >= 400)) {
+      log.error(
+        'origin-evidence query returned error-less failure HTTP status',
+        {
+          chainId,
+          attestationUid: normalizedUid,
+          status,
+        }
+      );
+      return jsonApiError(
+        500,
+        'Failed to load attestation evidence',
+        undefined,
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
+      );
+    }
+
+    if (!hasData) {
+      log.error('origin-evidence query envelope missing data property', {
         chainId,
         attestationUid: normalizedUid,
         status,
