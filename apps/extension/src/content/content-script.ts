@@ -855,6 +855,7 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
   if (!localCheckoutGuardEnabled) {
     ++checkoutGeneration;
     lastCheckoutSignature = '';
+    lastRenderedCheckoutWarnings = null;
     removeCheckoutGuardHost();
     return;
   }
@@ -950,6 +951,7 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
   } catch {
     if (generation === checkoutGeneration) {
       lastCheckoutSignature = '';
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
     }
   }
@@ -996,6 +998,7 @@ async function inspectCurrentPage(): Promise<void> {
           const shouldNotifyCleared = hasDetectedProduct;
           hasDetectedProduct = false;
           lastProcessedSignature = '';
+          lastRenderedPillData = null;
           rateLimitRetry.track('');
           removeTrustPillHost();
           if (shouldNotifyCleared) {
@@ -1008,6 +1011,7 @@ async function inspectCurrentPage(): Promise<void> {
           } else {
             ++checkoutGeneration;
             lastCheckoutSignature = '';
+            lastRenderedCheckoutWarnings = null;
             removeCheckoutGuardHost();
           }
           return;
@@ -1015,6 +1019,7 @@ async function inspectCurrentPage(): Promise<void> {
 
         ++checkoutGeneration;
         lastCheckoutSignature = '';
+        lastRenderedCheckoutWarnings = null;
         removeCheckoutGuardHost();
 
         const signature = buildProductSignalSignature(signal);
@@ -1037,18 +1042,21 @@ async function inspectCurrentPage(): Promise<void> {
           if (generation !== detectGeneration) return;
           if (!isPlainRecord(rawResponse)) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
             return;
           }
           if (safeGetOwn(rawResponse, 'stale') === true) return;
           if (sanitizeProductUrl(safeLocationHref()) !== signal.canonicalUrl) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             void inspectCurrentPage();
             return;
           }
           const ok = safeGetOwn(rawResponse, 'ok');
           if (typeof ok !== 'boolean') {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
             return;
           }
@@ -1059,6 +1067,7 @@ async function inspectCurrentPage(): Promise<void> {
           );
           if (ok === false && rawStatus === undefined) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             hasDetectedProduct = false;
             removeTrustPillHost();
             return;
@@ -1070,6 +1079,7 @@ async function inspectCurrentPage(): Promise<void> {
             status === null
           ) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
             return;
           }
@@ -1081,6 +1091,7 @@ async function inspectCurrentPage(): Promise<void> {
             !isPlainRecord(responseData)
           ) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
             return;
           }
@@ -1131,6 +1142,7 @@ async function inspectCurrentPage(): Promise<void> {
           // retry the lookup (DOS/Rate#1300, #5083).
           if (generation === detectGeneration) {
             lastProcessedSignature = '';
+            lastRenderedPillData = null;
             removeTrustPillHost();
           }
         }

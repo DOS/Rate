@@ -12396,6 +12396,8 @@ async function runTests() {
         assert.ok(shadowHtml1839.includes('(-1.500.000 ₫)'));
 
         activeLocale1839 = 'en';
+        const { saveUiLocale: saveUiLocale1839 } = await import('./i18n.js');
+        await saveUiLocale1839('en');
         h1Title1839 = 'iPhone 16 Pro 512GB';
         mutCb1839!();
         while (timers1839.length) timers1839.shift()!();
@@ -12678,9 +12680,11 @@ async function runTests() {
 
         // Switch across vi and en: dot-grouped VND in vi, comma-grouped in en,
         // scores take the locale's decimal sign (comma in vi, dot in en; DOS/Rate#2425).
+        const { setUiLocale: setUiLocale1839Panel } = await import('./i18n.js');
         for (const loc of ['vi', 'en'] as const) {
           const dec = (n: string) => (loc === 'vi' ? n.replace('.', ',') : n);
           activePanelLocale = loc;
+          setUiLocale1839Panel(loc);
           storageListeners1839.at(-1)!(
             { lookup_tab_latest: { newValue: loc } },
             'session'
@@ -12705,6 +12709,8 @@ async function runTests() {
         '  ✅ [Locale VND grouping & decimal formatting across pill and sidepanel (#1839)] Verified'
       );
     } finally {
+      const { setUiLocale: resetUiLocale1839 } = await import('./i18n.js');
+      resetUiLocale1839(null);
       for (const [key, desc] of savedGlobals1839) {
         if (desc) Object.defineProperty(g, key, desc);
         else delete g[key];
@@ -26408,10 +26414,7 @@ async function runTests() {
       onboardingV211Html,
       /<details[\s\S]*?data-i18n="onboardingOptInBody"[\s\S]*?<\/details>/
     );
-      assert.equal(
-        onboardingV211Html.includes('v2.1.1'),
-        true
-      );
+    assert.equal(onboardingV211Html.includes('v2.1.1'), true);
 
     // Behavioral check: onboarding step nav + error status survives VI/EN switch
     const savedOnbDesc = ['chrome', 'document'].map(

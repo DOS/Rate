@@ -2543,6 +2543,8 @@ function renderLookupError(
   retry: () => void,
   retryAfterSeconds?: number | null
 ): void {
+  currentRenderedSignal = null;
+  currentRenderedLookup = null;
   const safeStatus = safeHttpStatus(status);
   const safeTitle =
     typeof productTitle === 'string'
@@ -2671,7 +2673,10 @@ document.addEventListener('DOMContentLoaded', () => {
   void hydrateUiLocale('vi').then((locale) => {
     if (locale !== getUiLocale()) {
       syncSidepanelLangUi(locale);
-      rerenderForLocale();
+      renderPinnedAlertsSlot();
+      if (currentRenderedSignal && currentRenderedLookup) {
+        rerenderForLocale();
+      }
     }
   });
   const btnRefresh = document.getElementById('btn-refresh');

@@ -353,6 +353,9 @@
           background 0.15s ease,
           border-color 0.15s ease;
       }
+      #btn-no:hover {
+        background: var(--card-soft);
+      }
       #btn-no.primary {
         background: var(--card-soft);
         border-color: var(--text);
@@ -426,7 +429,8 @@
         .choices {
           flex-direction: column-reverse;
         }
-        .choices .btn {
+        .choices .btn,
+        .choices #btn-no {
           width: 100%;
         }
       }
