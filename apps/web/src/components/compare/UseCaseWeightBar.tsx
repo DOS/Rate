@@ -18,7 +18,7 @@ import {
   normalizeCategoryWeights,
   type ActiveWeightMode,
   type CategoryCriterionWeights,
-} from '@/lib/use-case-weights';
+} from '@/lib/use-case-weights-core';
 
 export interface UseCaseWeightBarCopy {
   readonly groupLabel: string;
