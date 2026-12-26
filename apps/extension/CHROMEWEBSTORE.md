@@ -1,6 +1,6 @@
 # Chrome Web Store Listing & Compliance - Rate Browser Extension (MV3)
 
-- **Last Updated:** 2026-12-25
+- **Last Updated:** 2026-12-26
 - **Current Version:** 2.1.0
 - **Category:** Shopping
 
@@ -16,16 +16,28 @@ Rate - So Sánh Giá, Lịch Sử Giá & Lọc Đánh Giá Ảo AI
 
 Xem lịch sử giá 90 ngày, phát hiện giảm giá ảo, tìm nơi bán rẻ hơn, lọc đánh giá ảo bằng AI trên 22 sàn và chuỗi bán lẻ Việt Nam.
 
-### Detailed Description
+### Detailed Description (Vietnamese - `vi`)
 
-Rate giúp người tiêu dùng mua sắm đồ công nghệ minh bạch và tiết kiệm hơn ngay khi đang xem sản phẩm trên Shopee, Lazada, Tiki, TikTok Shop, CellphoneS, Thế Giới Di Động, Điện Máy Xanh, TopZone, FPT Shop, Hoàng Hà Mobile, Di Động Việt, Phong Vũ, GearVN, Nguyễn Kim, ShopDunk, HACOM, Clickbuy, Viettel Store, Pico, MediaMart, MemoryZone và An Phát Computer:
+> Policy note (`Yellow Argon` / Chrome Web Store Spam & Metadata): Never paste a comma-separated list of all 22 store/brand names into the Store Description field; Chrome Web Store's automated review flags it under `Yellow Argon` (excessive keywords). Keep store coverage phrased naturally.
 
-- Phát hiện Giảm Giá Ảo: Tự động đối chiếu mức giá hiện tại và mức giá gạch ngang với lịch sử giá đã xác minh để nhận diện khuyến mãi thật hay nâng giá gốc rồi giảm ảo.
-- So Sánh Giá Đa Sàn Tức Thì: Hiển thị ngay các gian hàng chính hãng khác đang bán cùng mẫu điện thoại, máy tính bảng, laptop với mức giá thấp hơn.
-- Điểm Đánh Giá Đã Lọc Seeding AI: Xem điểm chất lượng thực tế sau khi loại bỏ các bình luận spam cày xu và đánh giá ảo, kèm tóm tắt ưu nhược điểm rõ ràng.
-- Hồ Sơ Rủi Ro Gian Hàng Kép: Kiểm tra mức độ uy tín của người bán kết hợp giữa dữ liệu bảo mật DOSafe và chất lượng đánh giá thực tế.
-- So Sánh Thông Số 10 Nhóm: Mở nhanh bảng đối chiếu chi tiết cấu hình trên Rate chỉ với 1 cú nhấp chuột.
-- Đóng Góp Link Đánh Giá Cộng Đồng: Khi thấy video hoặc bài đánh giá thực tế trên mạng xã hội hay diễn đàn công khai, bạn có thể gửi trực tiếp đường dẫn ngay trong thanh bên để AI chấm điểm và tổng hợp cho cộng đồng.
+Rate giúp người tiêu dùng mua sắm đồ công nghệ minh bạch và tiết kiệm hơn ngay khi đang xem sản phẩm trên các sàn thương mại điện tử và chuỗi bán lẻ lớn tại Việt Nam:
+
+- Phát hiện giảm giá ảo: Tự động đối chiếu mức giá hiện tại và giá niêm yết với lịch sử giá đã xác minh để nhận diện khuyến mãi thật hay nâng giá gốc rồi giảm ảo.
+- So sánh giá tức thì: Hiển thị ngay các gian hàng chính hãng khác đang bán cùng mẫu sản phẩm với mức giá tốt hơn.
+- Điểm đánh giá đã lọc seeding bằng AI: Xem điểm chất lượng thực tế sau khi loại bỏ các bình luận spam cày xu và đánh giá ảo, kèm tóm tắt ưu nhược điểm rõ ràng.
+- Hồ sơ rủi ro gian hàng: Kiểm tra mức độ uy tín của người bán kết hợp giữa dữ liệu bảo mật DOSafe và chất lượng đánh giá thực tế.
+- So sánh thông số chi tiết: Mở nhanh bảng đối chiếu cấu hình đầy đủ trên Rate chỉ với một cú nhấp chuột.
+- Đóng góp liên kết đánh giá cộng đồng: Gửi trực tiếp đường dẫn video hoặc bài đánh giá công khai ngay trong thanh bên để AI chấm điểm và tổng hợp cho cộng đồng.
+
+### Detailed Description (English - `en`)
+
+Rate helps shoppers buy tech transparently and save money while browsing major Vietnamese e-commerce marketplaces and electronics retail chains:
+
+- Fake Discount Detector: Compares current and listed prices against verified 90-day price history to distinguish genuine deals from inflated markups.
+- Instant Multi-Store Price Comparison: Surfaces cheaper verified listings for the same product across major Vietnamese online stores.
+- AI-Filtered Review Scores: Strips out spam and seeded comments to show trustworthy ratings with concise pros and cons.
+- Seller Risk Profile: Combines DOSafe security checks with real review quality to highlight seller reliability.
+- Community Review Link Submission: Share public review videos or forum threads directly from the Side Panel for AI scoring and blending.
 
 ---
 
