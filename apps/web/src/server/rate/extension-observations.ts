@@ -84,19 +84,34 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
+type OwnPropRead =
+  | { readonly state: 'present'; readonly value: unknown }
+  | { readonly state: 'absent' }
+  | { readonly state: 'threw' };
+
+function readOwnPropState(
+  record: Record<string, unknown>,
+  key: string
+): OwnPropRead {
+  if (isUnsafeObjectKey(key)) return { state: 'absent' };
+  try {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      return { state: 'absent' };
+    }
+    return { state: 'present', value: record[key] };
+  } catch {
+    return { state: 'threw' };
+  }
+}
+
 function tryReadOwnProp(
   record: Record<string, unknown>,
   key: string
 ): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
-  if (isUnsafeObjectKey(key)) return { ok: false };
-  try {
-    if (!Object.prototype.hasOwnProperty.call(record, key)) {
-      return { ok: false };
-    }
-    return { ok: true, value: record[key] };
-  } catch {
-    return { ok: false };
-  }
+  const read = readOwnPropState(record, key);
+  return read.state === 'present'
+    ? { ok: true, value: read.value }
+    : { ok: false };
 }
 
 function ownProp(record: Record<string, unknown>, key: string): unknown {
@@ -517,7 +532,50 @@ export interface LooseRpcClient {
   ) => PromiseLike<{
     data: unknown;
     error: ObservationRpcError | null;
+    status?: number;
   }>;
+}
+
+function validateObservationRpcStatus(
+  rawStatus: unknown
+): ObservationRpcError | null {
+  if (rawStatus === undefined) {
+    return null;
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isInteger(rawStatus) ||
+    Object.is(rawStatus, -0)
+  ) {
+    return {
+      code: 'RPC_BAD_STATUS',
+      message: 'Invalid observation RPC status.',
+    };
+  }
+  if (rawStatus < 0 || rawStatus > 599) {
+    return {
+      code: 'RPC_BAD_STATUS',
+      message: 'Invalid observation RPC status.',
+    };
+  }
+  if (rawStatus < 200 || rawStatus >= 300) {
+    return {
+      code: 'RPC_BAD_STATUS',
+      message: 'Observation RPC returned an unsuccessful status.',
+      status: rawStatus,
+    };
+  }
+  // All three observation RPCs return data (uuid, jsonb object, or integer count).
+  // Reject 204/205 unconditionally: @supabase/postgrest-js also rewrites an
+  // upstream HTTP 404 with an empty body into status 204 with error: null.
+  if (rawStatus === 204 || rawStatus === 205) {
+    return {
+      code: 'RPC_BAD_STATUS',
+      message: 'Observation RPC returned an empty status.',
+      status: rawStatus,
+    };
+  }
+  return null;
 }
 
 function resolveClientRpcMethod(
@@ -687,17 +745,60 @@ export async function callObservationRpc(
     };
   }
 
-  const rawError = ownProp(rawResult, 'error');
-  const rawData = ownProp(rawResult, 'data');
+  const errorRead = readOwnPropState(rawResult, 'error');
+  const dataRead = readOwnPropState(rawResult, 'data');
+  const statusRead = readOwnPropState(rawResult, 'status');
+  if (
+    errorRead.state === 'threw' ||
+    dataRead.state === 'threw' ||
+    statusRead.state === 'threw'
+  ) {
+    return {
+      data: null,
+      error: {
+        code: 'INVALID_RPC_RESPONSE',
+        message: 'Invalid observation RPC response.',
+      },
+    };
+  }
+
+  const rawError = errorRead.state === 'present' ? errorRead.value : undefined;
+  const rawData = dataRead.state === 'present' ? dataRead.value : undefined;
+  const rawStatus =
+    statusRead.state === 'present' ? statusRead.value : undefined;
 
   if (rawError !== undefined && rawError !== null) {
     const safeError = extractSafeRpcError(rawError);
+    if (!safeError) {
+      return {
+        data: null,
+        error: {
+          code: 'INVALID_RPC_ERROR',
+          message: 'Invalid observation RPC error.',
+        },
+      };
+    }
+    if (
+      safeError.status === undefined &&
+      typeof rawStatus === 'number' &&
+      Number.isInteger(rawStatus) &&
+      !Object.is(rawStatus, -0) &&
+      rawStatus >= 0 &&
+      rawStatus <= 599
+    ) {
+      safeError.status = rawStatus;
+    }
     return {
       data: null,
-      error: safeError ?? {
-        code: 'INVALID_RPC_ERROR',
-        message: 'Invalid observation RPC error.',
-      },
+      error: safeError,
+    };
+  }
+
+  const statusError = validateObservationRpcStatus(rawStatus);
+  if (statusError) {
+    return {
+      data: null,
+      error: statusError,
     };
   }
 
