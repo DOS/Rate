@@ -328,6 +328,152 @@ describe('shared http-bounded-body helpers (DOS/Rate#4967)', () => {
       clearTimeout(timer);
     }
   });
+
+  it('does not hang on never-settling ReadableStream cancel() during stalled abort, oversize, or truncation (DOS/Rate#4979)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    const raceWithDeadline = async <T>(promise: Promise<T>, label: string): Promise<T> => {
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise<never>((_, reject) => {
+            deadlineTimer = setTimeout(() => {
+              reject(new Error(`${label} hung waiting for reader.cancel()`));
+            }, 500);
+          }),
+        ]);
+      } finally {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+      }
+    };
+
+    try {
+      // 1. Stalled-stream abort (30ms AbortController timeout) with never-settling cancel().
+      let stalledCancelCalls = 0;
+      const stalledStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"partial":'));
+        },
+        cancel() {
+          stalledCancelCalls += 1;
+          return new Promise<void>(() => {});
+        },
+      });
+      const abortController = new AbortController();
+      const abortTimer = setTimeout(() => abortController.abort(), 30);
+      try {
+        await assert.rejects(
+          raceWithDeadline(
+            readBoundedResponseText(new Response(stalledStream, { status: 200 }), {
+              maxBytes: 1024,
+              signal: abortController.signal,
+            }),
+            'stalled-stream abort'
+          ),
+          (err: unknown) => err instanceof Error && err.name === 'AbortError'
+        );
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      assert.equal(stalledCancelCalls, 1);
+
+      // 2. Oversized-stream abort with never-settling cancel().
+      let oversizedCancelCalls = 0;
+      let oversizedChunks = 0;
+      const chunk100 = new Uint8Array(100).fill(0x61);
+      const oversizedStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (oversizedChunks >= 50) {
+            controller.close();
+            return;
+          }
+          oversizedChunks += 1;
+          controller.enqueue(chunk100);
+        },
+        cancel() {
+          oversizedCancelCalls += 1;
+          return new Promise<void>(() => {});
+        },
+      });
+      await assert.rejects(
+        raceWithDeadline(
+          readBoundedResponseText(new Response(oversizedStream, { status: 200 }), {
+            maxBytes: 250,
+          }),
+          'oversized-stream abort'
+        ),
+        BoundedBodyLimitError
+      );
+      assert.equal(oversizedCancelCalls, 1);
+      assert.ok(oversizedChunks <= 4, `expected bounded chunks, got ${oversizedChunks}`);
+
+      // 3. Truncated-stream read (truncateOnLimit: true) with never-settling cancel().
+      let truncatedCancelCalls = 0;
+      let truncatedChunks = 0;
+      const truncatedStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (truncatedChunks >= 40) {
+            controller.close();
+            return;
+          }
+          truncatedChunks += 1;
+          controller.enqueue(chunk100);
+        },
+        cancel() {
+          truncatedCancelCalls += 1;
+          return new Promise<void>(() => {});
+        },
+      });
+      const snippet = await raceWithDeadline(
+        readBoundedResponseText(new Response(truncatedStream, { status: 502 }), {
+          maxBytes: 250,
+          truncateOnLimit: true,
+        }),
+        'truncated-stream read'
+      );
+      assert.equal(snippet, 'a'.repeat(250));
+      assert.equal(truncatedCancelCalls, 1);
+      assert.ok(truncatedChunks <= 4, `expected bounded chunks, got ${truncatedChunks}`);
+
+      // 4. Rejecting cancel() must not surface as an unhandledRejection.
+      let rejectingCancelCalls = 0;
+      let rejectingChunks = 0;
+      const rejectingStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (rejectingChunks >= 20) {
+            controller.close();
+            return;
+          }
+          rejectingChunks += 1;
+          controller.enqueue(chunk100);
+        },
+        cancel() {
+          rejectingCancelCalls += 1;
+          return Promise.reject(new Error('transport cancel failed'));
+        },
+      });
+      await assert.rejects(
+        raceWithDeadline(
+          readBoundedResponseText(new Response(rejectingStream, { status: 200 }), {
+            maxBytes: 150,
+          }),
+          'rejecting cancel oversized-stream abort'
+        ),
+        BoundedBodyLimitError
+      );
+      assert.equal(rejectingCancelCalls, 1);
+
+      await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(unhandled.length, 0, 'non-blocking cancel() must not emit unhandledRejection');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
 
 describe('refresh-google-place-ids bounded reads, timeouts, and null-JSON guards (DOS/Rate#4967)', () => {
