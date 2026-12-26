@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
+import { safeIsError } from '@/lib/client-guards';
 import {
   lookupMasterProductByGtin,
   normalizeGtinQuery,
@@ -277,19 +279,28 @@ export async function GET(request: NextRequest | Request) {
       }
     );
   } catch (error) {
+    const errorHeaders = {
+      ...PUBLIC_API_ERROR_HEADERS,
+      ...(rateLimitCheck
+        ? buildRateLimitHeaders(rateLimitCheck)
+        : buildPublicPolicyRateLimitHeaders(
+            bypassEdgeCache ? FRESH_ORIGIN_LOOKUP_MAX_REQUESTS : 30,
+            60
+          )),
+    };
+    if (isRateDataUnavailableError(error)) {
+      return jsonApiError(
+        503,
+        'Product origin lookup is temporarily unavailable',
+        error,
+        errorHeaders
+      );
+    }
     return jsonApiError(
       500,
       'Failed to look up product origin identifier',
-      error instanceof Error ? error : undefined,
-      {
-        ...PUBLIC_API_ERROR_HEADERS,
-        ...(rateLimitCheck
-          ? buildRateLimitHeaders(rateLimitCheck)
-          : buildPublicPolicyRateLimitHeaders(
-              bypassEdgeCache ? FRESH_ORIGIN_LOOKUP_MAX_REQUESTS : 30,
-              60
-            )),
-      }
+      safeIsError(error) ? error : undefined,
+      errorHeaders
     );
   }
 }
