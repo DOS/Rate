@@ -40,10 +40,12 @@ import {
 } from '@/lib/rate-domain-core';
 import type { FilteredReviewCountsByMaster } from '@/lib/leaderboard-engine';
 import {
+  HAS_CONTROL_CHAR_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
   safeIsArray,
+  safeIsError,
   setOwnProperty,
 } from '@/lib/client-guards';
 
@@ -775,22 +777,71 @@ class MissingCategoryViewCountsRpcError extends Error {
   }
 }
 
-function readSafeErrorOwnProp(error: unknown, key: string): unknown {
-  if (!error || typeof error !== 'object') return undefined;
+type SafeOwnPropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function safeReadOwnObjectProp(target: unknown, key: string): SafeOwnPropRead {
+  if (!target || typeof target !== 'object' || safeIsArray(target)) {
+    return { ok: false };
+  }
   try {
-    return Object.prototype.hasOwnProperty.call(error, key)
-      ? (error as Record<string, unknown>)[key]
-      : undefined;
+    const present = Object.prototype.hasOwnProperty.call(target, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (target as Record<string, unknown>)[key] : undefined,
+    };
   } catch {
-    return undefined;
+    return { ok: false };
+  }
+}
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isReadableRpcErrorObject(
+  value: unknown
+): value is Record<string, unknown> | Error {
+  if (!value || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  if (!safeIsError(value) && !isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    if (Object.prototype.hasOwnProperty.call(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
   }
 }
 
 function isPermissionDeniedErrorCode(error: unknown): boolean {
-  const rawCode = readSafeErrorOwnProp(error, 'code');
-  return (
-    typeof rawCode === 'string' && rawCode.trim().toUpperCase() === '42501'
-  );
+  const codeProp = safeReadOwnObjectProp(error, 'code');
+  if (!codeProp.ok || !codeProp.present || typeof codeProp.value !== 'string') {
+    return false;
+  }
+  if (
+    HAS_CONTROL_CHAR_RE.test(codeProp.value) ||
+    HAS_LONE_SURROGATE_RE.test(codeProp.value)
+  ) {
+    return false;
+  }
+  return codeProp.value.trim().toUpperCase() === '42501';
 }
 
 function readSafeErrorMessage(error: unknown): string {
@@ -802,31 +853,144 @@ function readSafeErrorMessage(error: unknown): string {
   } catch {
     return '';
   }
-  const ownMsg = readSafeErrorOwnProp(error, 'message');
-  if (typeof ownMsg === 'string') return ownMsg;
+  const ownMsg = safeReadOwnObjectProp(error, 'message');
+  if (ownMsg.ok && ownMsg.present && typeof ownMsg.value === 'string') {
+    return ownMsg.value;
+  }
   return '';
 }
 
-function readPositiveHttpStatus(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? value
-    : 0;
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (
+      Object.is(raw, -0) ||
+      !Number.isInteger(raw) ||
+      raw < 100 ||
+      raw >= 600
+    ) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: null };
+    }
+    if (/^ *[1-5][0-9]{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+function isNonActionableRpcStatus(status: number | null): boolean {
+  return (
+    status !== null &&
+    (status < 200 ||
+      status === 204 ||
+      status === 205 ||
+      (status >= 300 && status < 400) ||
+      status === 429 ||
+      status >= 500)
+  );
+}
+
+function isHealthyRpcSuccessStatus(status: number | null): boolean {
+  return (
+    status === null ||
+    (status >= 200 && status < 300 && status !== 204 && status !== 205)
+  );
+}
+
+function readValidatedRpcDataRows(
+  rawData: unknown,
+  limit: number
+): unknown[] | null {
+  if (!safeIsArray(rawData)) {
+    return null;
+  }
+  try {
+    if (Object.getPrototypeOf(rawData) !== Array.prototype) {
+      return null;
+    }
+    if (Object.prototype.hasOwnProperty.call(rawData, '__proto__')) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = rawData.length;
+  } catch {
+    return null;
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    Object.is(rawLength, -0) ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0
+  ) {
+    return null;
+  }
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(rawData);
+    Object.keys(rawData);
+  } catch {
+    return null;
+  }
+  const out: unknown[] = [];
+  if (rawLength === 0) {
+    for (let i = 0; i < ownNames.length; i += 1) {
+      if (ARRAY_INDEX_RE.test(ownNames[i]!)) {
+        return null;
+      }
+    }
+    return out;
+  }
+  const maxRows =
+    typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+      ? Math.min(Math.trunc(limit), MAX_ARRAY_ELEMENTS)
+      : 0;
+  for (let i = 0; i < ownNames.length && out.length < maxRows; i += 1) {
+    const key = ownNames[i]!;
+    if (!isArrayIndexKey(key, rawLength)) continue;
+    try {
+      if (!Object.hasOwn(rawData, key)) continue;
+      appendItem(out, rawData[Number(key)]);
+    } catch {
+      return null;
+    }
+  }
+  return out;
 }
 
 function isMissingViewCountsRpcError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
-  try {
-    if (error instanceof MissingCategoryViewCountsRpcError) return true;
-  } catch {
+  const parsedEnvelopeStatus = parseEnvelopeHttpStatus(responseStatus);
+  if (
+    !parsedEnvelopeStatus.ok ||
+    isNonActionableRpcStatus(parsedEnvelopeStatus.status)
+  ) {
     return false;
   }
-  if (!error || typeof error !== 'object') return false;
-  if (
-    readSafeErrorOwnProp(error, 'name') === 'MissingCategoryViewCountsRpcError'
-  ) {
-    return true;
+  if (!isReadableRpcErrorObject(error)) {
+    return false;
   }
   // An explicit RateDataUnavailableError was already classified as a runtime
   // outage (stripping its original Postgres/PostgREST code and HTTP status);
@@ -834,27 +998,84 @@ function isMissingViewCountsRpcError(
   if (isRateDataUnavailableError(error)) {
     return false;
   }
-  const errorStatus = readPositiveHttpStatus(
-    readSafeErrorOwnProp(error, 'status')
-  );
-  const envelopeStatus = readPositiveHttpStatus(responseStatus);
-  // HTTP 5xx on either the error object or response envelope indicates a
-  // backend/gateway outage and must fail closed even when paired with a
-  // misleading missing-RPC error code or message (DOS/Rate#4952).
-  if (errorStatus >= 500 || envelopeStatus >= 500) {
+  const nameProp = safeReadOwnObjectProp(error, 'name');
+  const statusProp = safeReadOwnObjectProp(error, 'status');
+  const codeProp = safeReadOwnObjectProp(error, 'code');
+  const messageProp = safeReadOwnObjectProp(error, 'message');
+  if (!nameProp.ok || !statusProp.ok || !codeProp.ok || !messageProp.ok) {
     return false;
   }
-  const rawCode = readSafeErrorOwnProp(error, 'code');
-  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
-  if (code) {
-    return MISSING_VIEW_COUNTS_RPC_CODES.has(code);
+  let errorInstanceName: unknown = undefined;
+  let errorInstanceMessage: unknown = undefined;
+  if (safeIsError(error)) {
+    try {
+      errorInstanceName = error.name;
+      errorInstanceMessage = error.message;
+    } catch {
+      return false;
+    }
   }
-  const status = errorStatus || envelopeStatus;
+  if (
+    nameProp.value === 'RateDataUnavailableError' ||
+    errorInstanceName === 'RateDataUnavailableError'
+  ) {
+    return false;
+  }
+  const parsedErrorStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  // Transport/outage/non-actionable HTTP statuses (0, -0, invalid, 1xx, 204,
+  // 205, 3xx, 429, 5xx, string "503") on either the error object or response
+  // envelope must fail closed even when paired with a misleading missing-RPC
+  // error code or message (DOS/Rate#4952, #5282).
+  if (
+    !parsedErrorStatus.ok ||
+    isNonActionableRpcStatus(parsedErrorStatus.status)
+  ) {
+    return false;
+  }
+  try {
+    if (error instanceof MissingCategoryViewCountsRpcError) return true;
+  } catch {
+    return false;
+  }
+  if (
+    nameProp.present &&
+    nameProp.value === 'MissingCategoryViewCountsRpcError'
+  ) {
+    return true;
+  }
+  if (
+    codeProp.present &&
+    codeProp.value !== undefined &&
+    codeProp.value !== null
+  ) {
+    if (typeof codeProp.value !== 'string') {
+      return false;
+    }
+    if (
+      HAS_CONTROL_CHAR_RE.test(codeProp.value) ||
+      HAS_LONE_SURROGATE_RE.test(codeProp.value)
+    ) {
+      return false;
+    }
+    const code = codeProp.value.trim().toUpperCase();
+    if (code) {
+      return MISSING_VIEW_COUNTS_RPC_CODES.has(code);
+    }
+  }
+  const status = parsedErrorStatus.status ?? parsedEnvelopeStatus.status;
   if (status === 404) return true;
   if (isMissingSchemaTableError(error)) {
     return true;
   }
-  const message = readSafeErrorMessage(error).toLowerCase();
+  const rawMessage =
+    typeof errorInstanceMessage === 'string'
+      ? errorInstanceMessage
+      : messageProp.present && typeof messageProp.value === 'string'
+        ? messageProp.value
+        : '';
+  const message = rawMessage.toLowerCase();
   return (
     message.includes('could not find the function') ||
     (message.includes('function') && message.includes('does not exist'))
@@ -866,28 +1087,57 @@ async function fetchLeaderboardCategoryViewCountsStrict(
   limit: number,
   client: ViewCountsRpcClient | null | undefined
 ): Promise<Record<string, number>> {
-  if (!client || typeof client.rpc !== 'function') {
+  let rpcFn: ViewCountsRpcClient['rpc'];
+  try {
+    rpcFn = client && typeof client === 'object' ? client.rpc : undefined;
+  } catch {
     throw new RateDataUnavailableError('leaderboard category view counts', {
       message: 'rate client rpc unavailable',
     });
   }
-  const result = await client.rpc('get_most_viewed_categories', {
+  if (typeof rpcFn !== 'function') {
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: 'rate client rpc unavailable',
+    });
+  }
+  const result = await rpcFn.call(client, 'get_most_viewed_categories', {
     p_days: days,
     p_limit: limit,
   });
-  if (!isPlainRecord(result)) {
+  if (!isSafePlainRecord(result)) {
     throw new RateDataUnavailableError('leaderboard category view counts', {
       message: 'get_most_viewed_categories returned malformed envelope',
     });
   }
-  const envelopeStatus = readPositiveHttpStatus(
-    readSafeErrorOwnProp(result, 'status')
-  );
-  const rpcError = readSafeErrorOwnProp(result, 'error');
-  if (rpcError) {
+  const statusProp = safeReadOwnObjectProp(result, 'status');
+  const errorProp = safeReadOwnObjectProp(result, 'error');
+  const dataProp = safeReadOwnObjectProp(result, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: 'get_most_viewed_categories returned unreadable envelope',
+    });
+  }
+  if (!errorProp.present && !dataProp.present) {
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: 'get_most_viewed_categories returned empty envelope',
+    });
+  }
+  const rawEnvelopeStatus = statusProp.present ? statusProp.value : undefined;
+  const parsedEnvelopeStatus = parseEnvelopeHttpStatus(rawEnvelopeStatus);
+  if (!parsedEnvelopeStatus.ok) {
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: 'get_most_viewed_categories returned invalid HTTP status',
+    });
+  }
+  const envelopeStatus = parsedEnvelopeStatus.status;
+  const rpcError = errorProp.present ? errorProp.value : null;
+  if (rpcError !== null && rpcError !== undefined) {
     const errMsg =
       readSafeErrorMessage(rpcError) || 'get_most_viewed_categories rpc failed';
-    if (isMissingViewCountsRpcError(rpcError, envelopeStatus)) {
+    if (
+      !isNonActionableRpcStatus(envelopeStatus) &&
+      isMissingViewCountsRpcError(rpcError, rawEnvelopeStatus)
+    ) {
       if (isPermissionDeniedErrorCode(rpcError)) {
         log.warn(
           'leaderboard category view counts RPC permission denied (42501)',
@@ -903,20 +1153,25 @@ async function fetchLeaderboardCategoryViewCountsStrict(
       message: errMsg,
     });
   }
-  if (envelopeStatus >= 500) {
+  if (!isHealthyRpcSuccessStatus(envelopeStatus)) {
     throw new RateDataUnavailableError('leaderboard category view counts', {
       message: `get_most_viewed_categories returned HTTP ${envelopeStatus}`,
     });
   }
-  const rpcData = readSafeErrorOwnProp(result, 'data');
-  if (!safeIsArray(rpcData)) {
+  if (!dataProp.present) {
+    throw new RateDataUnavailableError('leaderboard category view counts', {
+      message: 'get_most_viewed_categories returned missing data',
+    });
+  }
+  const rows = readValidatedRpcDataRows(dataProp.value, limit);
+  if (!rows) {
     throw new RateDataUnavailableError('leaderboard category view counts', {
       message: 'get_most_viewed_categories returned malformed data',
     });
   }
   const counts: Record<string, number> = {};
-  for (const row of denseArrayElements(rpcData, limit)) {
-    if (!isPlainRecord(row)) continue;
+  for (const row of rows) {
+    if (!isSafePlainRecord(row)) continue;
     const rawSlug = safeGetOwn(row, 'category_slug') ?? safeGetOwn(row, 'slug');
     const slug = parseLeaderboardCategory(
       typeof rawSlug === 'string' ? rawSlug : null
