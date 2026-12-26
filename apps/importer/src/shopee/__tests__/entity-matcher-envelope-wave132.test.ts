@@ -189,13 +189,26 @@ const shaped = (shapes: typeof NON_ROWS) =>
   shapes.map(([name, data]) => [`${name} data`, ok(data)] as const);
 
 const BAD_ROW_READS = [...BAD_READ_ENVELOPES, ...shaped(NON_ROWS)];
-const BAD_LIST_READS = [...BAD_READ_ENVELOPES, ...shaped(NON_LISTS)];
+const BAD_LIST_READS = [
+  ...BAD_READ_ENVELOPES,
+  ...shaped(NON_LISTS),
+  // Valid list data, so only the status check can refuse these.
+  ...[0, 204, 302, 503].map(
+    value =>
+      [`status ${value} with a list`, () => ({ data: [], error: null, status: value })] as const
+  ),
+];
+/** A row that exists but has no usable id is not "not found". */
+const ROWS_WITHOUT_ID = [
+  ['row without id', ok({})],
+  ['row with a non-string id', ok({ id: {} })],
+] as const;
 
 const resolveMaster = (m: EntityMatcher) => m.resolveOrCreateMasterProduct(candidate());
 const resolveItem = (m: EntityMatcher) => m.resolveItemAndVariant(candidate());
 
 test('a failed Tier 1 or Tier 2 lookup never falls through to a new master', async () => {
-  for (const [name, respond] of BAD_ROW_READS) {
+  for (const [name, respond] of [...BAD_ROW_READS, ...ROWS_WITHOUT_ID]) {
     const { matcher, calls } = matcherFor({ [TIER1]: respond });
     await assert.rejects(resolveMaster(matcher), /Tier 1 exact lookup failed: ./, name);
     assert.deepEqual(calls, [TIER1], name);
@@ -221,8 +234,13 @@ test('a failed master upsert or race-winner lookup throws', async () => {
 
 test('failed Item lookups never create an Item or variant', async () => {
   const cases = [
-    [FIND_ITEM, BAD_ROW_READS, /Item lookup by item_key .* failed/, {}],
-    [VARIANTS, BAD_LIST_READS, /Variant lookup for Item item-1 failed/, {}],
+    [FIND_ITEM, [...BAD_ROW_READS, ...ROWS_WITHOUT_ID], /Item lookup by item_key .* failed/, {}],
+    [
+      VARIANTS,
+      [...BAD_LIST_READS, ['null row', ok([null])], ['row without id', ok([{}])]],
+      /Variant lookup for Item item-1 failed/,
+      {},
+    ],
     [PARENT_ITEM, BAD_ROW_READS, /Item profile lookup for item-1 failed/, {}],
     ['rpc.match_item', BAD_LIST_READS, /Item Tier 2 fuzzy match failed/, { [FIND_ITEM]: ok(null) }],
   ] as const;

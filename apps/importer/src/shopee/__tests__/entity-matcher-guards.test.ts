@@ -505,7 +505,9 @@ test('EntityMatcher supports class-based SupabaseClient and Enricher under Objec
             return { data: [{ id: 'created-class-master' }], error: null };
           }
           if (call.table === 'master_products' && call.op === 'select') {
-            return { data: { item_id: 'created-class-item' }, error: null };
+            // Only the item_id lookup has a row; the Tier 1 model_key lookup finds none
+            const found = call.selectCols === 'item_id';
+            return { data: found ? { item_id: 'created-class-item' } : null, error: null };
           }
           return { data: null, error: null };
         },

@@ -1124,6 +1124,11 @@ export class EntityMatcher {
     }
     const row = expectSingleRow(data, `[EntityMatcher] Item lookup by ${column} ${value} failed`);
     const id = row ? sanitizeMatcherEntityId(ownProp(row, 'id'), 128) : '';
+    if (row && !id) {
+      throw new Error(
+        `[EntityMatcher] Item lookup by ${column} ${value} failed: PostgREST returned a row without a valid id`
+      );
+    }
     const rawItemKey = row ? ownProp(row, 'item_key') : undefined;
     const rawCategoryId = row ? ownProp(row, 'category_id') : undefined;
     const rawBrand = row ? ownProp(row, 'brand') : undefined;
@@ -1356,10 +1361,15 @@ export class EntityMatcher {
       `[EntityMatcher] Variant lookup for Item ${itemId} failed`
     );
     return denseArrayElements(variantRows).flatMap(rawRow => {
-      if (!isPlainRecord(rawRow)) return [];
       const id = sanitizeMatcherEntityId(ownProp(rawRow, 'id'), 128);
+      // Dropping an unreadable row would make its variant look missing and create it again.
+      if (!isPlainRecord(rawRow) || !id) {
+        throw new Error(
+          `[EntityMatcher] Variant lookup for Item ${itemId} failed: PostgREST returned a malformed row`
+        );
+      }
       const variantKey = ownProp(rawRow, 'variant_key');
-      if (!id || typeof variantKey !== 'string') return [];
+      if (typeof variantKey !== 'string') return [];
       const rawSortOrder = ownProp(rawRow, 'sort_order');
       const parsedSortOrder =
         typeof rawSortOrder === 'number' ||
@@ -1641,6 +1651,11 @@ export class EntityMatcher {
 
     const exactMatch = expectSingleRow(exactMatchRaw, '[EntityMatcher] Tier 1 exact lookup failed');
     const exactMatchId = exactMatch ? sanitizeMatcherEntityId(ownProp(exactMatch, 'id'), 128) : '';
+    if (exactMatch && !exactMatchId) {
+      throw new Error(
+        '[EntityMatcher] Tier 1 exact lookup failed: PostgREST returned a row without a valid id'
+      );
+    }
     if (exactMatch && exactMatchId) {
       const rawExactName = ownProp(exactMatch, 'name');
       const rawExactKey = ownProp(exactMatch, 'model_key');
