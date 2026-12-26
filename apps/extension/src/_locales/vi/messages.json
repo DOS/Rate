@@ -903,6 +903,21 @@
   "langToggleAria": {
     "message": "Chọn ngôn ngữ giao diện"
   },
+  "onboardingStep1Badge": {
+    "message": "Chào mừng đến với Rate"
+  },
+  "onboardingStep2Badge": {
+    "message": "Độ tin cậy AI"
+  },
+  "onboardingStep3Badge": {
+    "message": "Bắt đầu nhanh"
+  },
+  "onboardingStep4Badge": {
+    "message": "Cộng đồng"
+  },
+  "onboardingStepsAria": {
+    "message": "Các bước giới thiệu"
+  },
   "onboardingTitle": {
     "message": "Chào mừng đến với Rate"
   },
@@ -1008,7 +1023,7 @@
     "message": "Cập nhật giá thật và cảnh báo giảm giá ảo sớm hơn cho cộng đồng."
   },
   "onboardingBenefit2": {
-    "message": "Ẩn danh 100%: không thu thập tài khoản, tên, email hay cookie."
+    "message": "Không thu thập tài khoản, tên, email hay cookie; chỉ dùng một mã ngẫu nhiên cho lượt cài này và mã băm dải mạng trong 28 ngày."
   },
   "onboardingBenefit3": {
     "message": "Tắt bất cứ lúc nào trong Side Panel để xóa toàn bộ dữ liệu đã gửi."
@@ -1038,7 +1053,7 @@
     "message": "Chính sách bảo mật"
   },
   "onboardingOptInBody": {
-    "message": "Nếu bạn chọn \"Có\", mỗi tin bán bạn mở còn được gửi vào hàng đợi kiểm duyệt của Rate với: sàn, mã sản phẩm, mã gian hàng, URL đã cắt tham số theo dõi, mã SKU của phân loại, phiên bản đang chọn, giá bán, giá gốc, tình trạng và số lượng còn hàng, thời điểm bạn thấy giá, phiên bản tiện ích, kèm một mã người đóng góp ngẫu nhiên của lượt cài này. Máy chủ tính và giữ mã băm dải mạng của bạn (không phải IP) trong 28 ngày, giữ tin đã gửi 180 ngày, và có thể kiểm tra lại tin bán đó trên sàn. Tắt đóng góp là xóa mã đó và mọi tin đã gửi. Không kèm tài khoản, tên, email hay cookie."
+    "message": "Nếu bạn chọn \"Bật đóng góp & Bắt đầu dùng Rate\", mỗi tin bán bạn mở còn được gửi vào hàng đợi kiểm duyệt của Rate với: sàn, mã sản phẩm, mã gian hàng, URL đã cắt tham số theo dõi, mã SKU của phân loại, phiên bản đang chọn, giá bán, giá gốc, tình trạng và số lượng còn hàng, thời điểm bạn thấy giá, phiên bản tiện ích, kèm một mã người đóng góp ngẫu nhiên của lượt cài này. Máy chủ tính và giữ mã băm dải mạng của bạn (không phải IP) trong 28 ngày, giữ tin đã gửi 180 ngày, và có thể kiểm tra lại tin bán đó trên sàn. Tắt đóng góp là xóa mã đó và mọi tin đã gửi. Không kèm tài khoản, tên, email hay cookie."
   },
   "observationFieldSku": {
     "message": "mã SKU của phân loại"

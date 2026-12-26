@@ -17,6 +17,7 @@ import {
   stripLoneSurrogates,
 } from '../security-guards.js';
 import {
+  getUiLocale,
   hydrateUiLocale,
   isForeignVietnamese,
   parseUiLocale,
@@ -477,12 +478,21 @@ function sendRuntimeMessageFireAndForget(
 // ignored (DOS/Rate#1300, #1809).
 let detectGeneration = 0;
 let lastProcessedSignature = '';
+let lastRenderedPillData: {
+  data: ExtensionLookupData;
+  canonicalUrl: string;
+  signature: string;
+} | null = null;
 let dismissedTrustPillSignature = '';
 const dismissedTrustPillSignatures = new Set<string>();
 let hasDetectedProduct = false;
 let prerenderListenerAttached = false;
 let checkoutGeneration = 0;
 let lastCheckoutSignature = '';
+let lastRenderedCheckoutWarnings: {
+  warnings: readonly CheckoutPriceTrapWarning[];
+  signature: string;
+} | null = null;
 let dismissedCheckoutSignature = '';
 let localCheckoutGuardEnabled = true;
 // After a rate limit the same product is looked up again once the wait is over
@@ -922,12 +932,19 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
     const rawWarnings = safeGetOwn(response, 'warnings');
     const safeWarnings = collectSafeCheckoutWarnings(rawWarnings);
     if (ok === true && safeWarnings.length > 0) {
+      const typedWarnings =
+        safeWarnings as unknown as readonly CheckoutPriceTrapWarning[];
+      lastRenderedCheckoutWarnings = {
+        warnings: typedWarnings,
+        signature,
+      };
       renderShadowCheckoutGuardBanner(
-        safeWarnings as unknown as readonly CheckoutPriceTrapWarning[],
+        typedWarnings,
         generation,
         signature
       );
     } else {
+      lastRenderedCheckoutWarnings = null;
       removeCheckoutGuardHost();
     }
   } catch {
@@ -1086,11 +1103,17 @@ async function inspectCurrentPage(): Promise<void> {
             void inspectCurrentPage();
           });
           if (ok === true && isPlainRecord(responseData)) {
+            const lookupData = responseData as unknown as ExtensionLookupData;
+            lastRenderedPillData = {
+              data: lookupData,
+              canonicalUrl: signal.canonicalUrl,
+              signature,
+            };
             if (isTrustPillSignatureDismissed(signature)) {
               removeTrustPillHost();
             } else {
               renderShadowTrustPill(
-                responseData as unknown as ExtensionLookupData,
+                lookupData,
                 generation,
                 signal.canonicalUrl,
                 signature
@@ -1099,6 +1122,7 @@ async function inspectCurrentPage(): Promise<void> {
           } else {
             // Nothing matched or the lookup failed: never leave the previous
             // product's pill on a single-page shop (DOS/Rate#1300).
+            lastRenderedPillData = null;
             removeTrustPillHost();
           }
         } catch {
@@ -1202,10 +1226,34 @@ if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
 }
 
 if (typeof chrome !== 'undefined') {
+  const rerenderContentOverlaysForLocale = () => {
+    if (
+      lastRenderedPillData &&
+      !isTrustPillSignatureDismissed(lastRenderedPillData.signature)
+    ) {
+      renderShadowTrustPill(
+        lastRenderedPillData.data,
+        detectGeneration,
+        lastRenderedPillData.canonicalUrl,
+        lastRenderedPillData.signature
+      );
+    }
+    if (
+      localCheckoutGuardEnabled &&
+      lastRenderedCheckoutWarnings &&
+      lastRenderedCheckoutWarnings.signature !== dismissedCheckoutSignature
+    ) {
+      renderShadowCheckoutGuardBanner(
+        lastRenderedCheckoutWarnings.warnings,
+        checkoutGeneration,
+        lastRenderedCheckoutWarnings.signature
+      );
+    }
+  };
   setUiLocale('vi');
   void hydrateUiLocale('vi').then((locale) => {
     if (locale !== 'vi') {
-      void inspectCurrentPage();
+      rerenderContentOverlaysForLocale();
     }
   });
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
@@ -1213,9 +1261,9 @@ if (typeof chrome !== 'undefined') {
     const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
     if (isPlainRecord(localeChange)) {
       const nextLocale = parseUiLocale(safeGetOwn(localeChange, 'newValue'));
-      if (nextLocale) {
+      if (nextLocale && nextLocale !== getUiLocale()) {
         setUiLocale(nextLocale);
-        void inspectCurrentPage();
+        rerenderContentOverlaysForLocale();
       }
     }
     const change = safeGetOwn(changes, 'checkoutGuardEnabled');

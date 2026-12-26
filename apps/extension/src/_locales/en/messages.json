@@ -903,6 +903,21 @@
   "langToggleAria": {
     "message": "Switch interface language"
   },
+  "onboardingStep1Badge": {
+    "message": "Welcome to Rate"
+  },
+  "onboardingStep2Badge": {
+    "message": "AI Trust"
+  },
+  "onboardingStep3Badge": {
+    "message": "Quick Start"
+  },
+  "onboardingStep4Badge": {
+    "message": "Community"
+  },
+  "onboardingStepsAria": {
+    "message": "Onboarding steps"
+  },
   "onboardingTitle": {
     "message": "Welcome to Rate"
   },
@@ -1008,7 +1023,7 @@
     "message": "Fresher real prices and earlier fake-discount alerts for the community."
   },
   "onboardingBenefit2": {
-    "message": "100% anonymous: no account, name, email, or cookies included."
+    "message": "No account, name, email, or cookies; uses only a random ID for this install and a 28-day network-range hash."
   },
   "onboardingBenefit3": {
     "message": "Turn it off anytime in the Side Panel to delete all contributed data."
@@ -1038,7 +1053,7 @@
     "message": "Privacy policy"
   },
   "onboardingOptInBody": {
-    "message": "If you choose \"Yes\", every listing you open is also sent to the Rate review queue with: store, product ID, shop ID, URL with tracking parameters removed, variant ID (SKU), selected variant, price, original price, stock status and quantity, the time you saw the price, the extension version, plus a random contributor ID for this install. The server derives and keeps a hash of your network range (not your IP) for 28 days, keeps what you sent for 180 days, and may re-check that listing on the store. Turning it off deletes that ID and everything sent with it. No account, name, email or cookies are included."
+    "message": "If you choose \"Enable & Start using Rate\", every listing you open is also sent to the Rate review queue with: store, product ID, shop ID, URL with tracking parameters removed, variant ID (SKU), selected variant, price, original price, stock status and quantity, the time you saw the price, the extension version, plus a random contributor ID for this install. The server derives and keeps a hash of your network range (not your IP) for 28 days, keeps what you sent for 180 days, and may re-check that listing on the store. Turning it off deletes that ID and everything sent with it. No account, name, email or cookies are included."
   },
   "observationFieldSku": {
     "message": "variant ID (SKU)"

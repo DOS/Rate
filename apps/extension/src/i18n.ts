@@ -13,6 +13,7 @@ export type ExtensionUiLocale = 'vi' | 'en';
 export const UI_LOCALE_STORAGE_KEY = 'uiLocale';
 
 let activeUiLocale: ExtensionUiLocale | null = null;
+let uiLocaleRevision = 0;
 
 export function parseUiLocale(raw: unknown): ExtensionUiLocale | null {
   if (raw === 'vi' || raw === 'en') return raw;
@@ -20,6 +21,7 @@ export function parseUiLocale(raw: unknown): ExtensionUiLocale | null {
 }
 
 export function setUiLocale(locale: ExtensionUiLocale | null): void {
+  uiLocaleRevision += 1;
   activeUiLocale = locale === 'vi' || locale === 'en' ? locale : null;
 }
 
@@ -32,6 +34,7 @@ export async function hydrateUiLocale(
 ): Promise<ExtensionUiLocale> {
   const safeDefault: ExtensionUiLocale =
     defaultLocale === 'en' ? 'en' : 'vi';
+  const revisionAtStart = uiLocaleRevision;
   let resolved: ExtensionUiLocale = safeDefault;
   try {
     if (typeof chrome !== 'undefined') {
@@ -52,12 +55,16 @@ export async function hydrateUiLocale(
   } catch {
     resolved = safeDefault;
   }
+  if (uiLocaleRevision !== revisionAtStart) {
+    return activeUiLocale ?? resolved;
+  }
   activeUiLocale = resolved;
   return resolved;
 }
 
 export async function saveUiLocale(locale: ExtensionUiLocale): Promise<void> {
   const safeLocale: ExtensionUiLocale = locale === 'en' ? 'en' : 'vi';
+  uiLocaleRevision += 1;
   activeUiLocale = safeLocale;
   try {
     if (typeof chrome !== 'undefined') {

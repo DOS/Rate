@@ -9662,6 +9662,8 @@ async function runTests() {
         '  ✅ [Variant switch/checkbox exclusion, onboarding hydration, pill stale/VND & quick-query bare URLs (#1734)] Verified'
       );
     } finally {
+      const { setUiLocale: resetUiLocale1734 } = await import('./i18n.js');
+      resetUiLocale1734(null);
       for (const [key, desc] of saved) {
         if (desc) Object.defineProperty(g, key, desc);
         else delete g[key];
@@ -9940,6 +9942,8 @@ async function runTests() {
       await flushContent();
       assert.ok(pillHost, 'pill renders after prerender activation');
     } finally {
+      const { setUiLocale: resetUiLocale1734 } = await import('./i18n.js');
+      resetUiLocale1734(null);
       for (const [key, desc] of saved) {
         if (desc) Object.defineProperty(g, key, desc);
         else delete g[key];
@@ -26390,11 +26394,143 @@ async function runTests() {
     }
     assert.ok(onboardingV211Html.includes('id="btn-lang-vi"'));
     assert.ok(onboardingV211Html.includes('id="btn-lang-en"'));
+    assert.ok(onboardingV211Html.includes('data-i18n="onboardingStep2Badge"'));
+    assert.ok(onboardingV211Html.includes('data-i18n="onboardingStep3Badge"'));
+    assert.ok(onboardingV211Html.includes('data-i18n="onboardingStep4Badge"'));
+    assert.ok(
+      onboardingV211Html.includes('data-i18n-aria-label="onboardingStepsAria"')
+    );
+    assert.ok(
+      !onboardingV211Html.includes('role="tablist"'),
+      'step dots nav must not misuse role="tablist"'
+    );
     assert.match(
       onboardingV211Html,
       /<details[\s\S]*?data-i18n="onboardingOptInBody"[\s\S]*?<\/details>/
     );
-    assert.ok(onboardingV211Html.includes('v2.1.1'));
+      assert.equal(
+        onboardingV211Html.includes('v2.1.1'),
+        true
+      );
+
+    // Behavioral check: onboarding step nav + error status survives VI/EN switch
+    const savedOnbDesc = ['chrome', 'document'].map(
+      (k) =>
+        [
+          k,
+          Object.getOwnPropertyDescriptor(
+            globalThis as Record<string, unknown>,
+            k
+          ),
+        ] as const
+    );
+    try {
+      const panels = [1, 2, 3, 4].map((n) => ({
+        hidden: n !== 1,
+        getAttribute: (a: string) => (a === 'data-step' ? String(n) : null),
+      }));
+      const dots = [1, 2, 3, 4].map((n) => ({
+        attrs: new Map<string, string>(
+          n === 1 ? [['aria-current', 'step']] : []
+        ),
+        classes: new Set<string>(n === 1 ? ['active'] : []),
+        clicks: [] as Array<() => void>,
+        getAttribute(a: string) {
+          return a === 'data-step-dot' ? String(n) : (this.attrs.get(a) ?? null);
+        },
+        setAttribute(a: string, v: string) {
+          this.attrs.set(a, v);
+        },
+        removeAttribute(a: string) {
+          this.attrs.delete(a);
+        },
+        classList: {
+          toggle(c: string, force?: boolean) {
+            void c;
+            return Boolean(force);
+          },
+        },
+        addEventListener(ev: string, cb: () => void) {
+          if (ev === 'click') this.clicks.push(cb);
+        },
+      }));
+      const mkBtn = () => ({
+        hidden: false,
+        disabled: false,
+        attrs: new Map<string, string>(),
+        clicks: [] as Array<() => void>,
+        setAttribute(a: string, v: string) {
+          this.attrs.set(a, v);
+        },
+        classList: { toggle: () => false },
+        addEventListener(ev: string, cb: () => void) {
+          if (ev === 'click') this.clicks.push(cb);
+        },
+      });
+      const elMap: Record<string, ReturnType<typeof mkBtn> & { textContent?: string }> = {
+        'btn-no': mkBtn(),
+        'btn-yes': mkBtn(),
+        'btn-next': mkBtn(),
+        'btn-prev': mkBtn(),
+        'btn-skip': mkBtn(),
+        'btn-lang-vi': mkBtn(),
+        'btn-lang-en': mkBtn(),
+        'step-counter': Object.assign(mkBtn(), { textContent: '' }),
+        status: Object.assign(mkBtn(), { textContent: '' }),
+      };
+      let onReady5184: (() => void) | undefined;
+      (globalThis as Record<string, unknown>).document = {
+        documentElement: { lang: '' },
+        title: '',
+        querySelectorAll: (sel: string) =>
+          sel === '[data-step]'
+            ? panels
+            : sel === '[data-step-dot]'
+              ? dots
+              : [],
+        getElementById: (id: string) => elMap[id] ?? null,
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'DOMContentLoaded') onReady5184 = cb;
+        },
+      };
+      (globalThis as Record<string, unknown>).chrome = {
+        runtime: { sendMessage: async () => ({ ok: false }) },
+        storage: {
+          local: {
+            get: async () => ({
+              crowdContributeOptIn: false,
+              crowdConsentVersion: 0,
+            }),
+            set: async () => undefined,
+          },
+          onChanged: { addListener: () => undefined },
+        },
+      };
+      await import(
+        new URL('./onboarding/onboarding.js?case=5184', import.meta.url).href
+      );
+      onReady5184!();
+      assert.equal(panels[0]?.hidden, false);
+      assert.equal(panels[1]?.hidden, true);
+      elMap['btn-next']!.clicks[0]!();
+      assert.equal(panels[0]?.hidden, true);
+      assert.equal(panels[1]?.hidden, false);
+      assert.equal(elMap['step-counter']!.textContent, 'Bước 2/4');
+
+      // Failed save status stays an error message (never flips to "saved") on VI -> EN switch
+      elMap['btn-yes']!.clicks[0]!();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.match(elMap.status!.textContent ?? '', /Chưa lưu được/);
+      elMap['btn-lang-en']!.clicks[0]!();
+      assert.equal(elMap['step-counter']!.textContent, 'Step 2 of 4');
+      assert.match(elMap.status!.textContent ?? '', /Not saved/);
+    } finally {
+      setUiLocale(null);
+      for (const [k, desc] of savedOnbDesc) {
+        if (desc) Object.defineProperty(globalThis, k, desc);
+        else delete (globalThis as Record<string, unknown>)[k];
+      }
+    }
 
     console.log(
       '  ✅ [DOS/Rate#4941/#5184: Extension v2.1.1 TikTok Shop extractor, 4-step onboarding & default Vietnamese UI] Verified'

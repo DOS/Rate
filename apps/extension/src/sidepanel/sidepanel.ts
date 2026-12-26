@@ -32,6 +32,7 @@ import {
   applyDocumentMessages,
   contentLangAttr,
   contentTextHtml,
+  getUiLocale,
   hydrateUiLocale,
   parseUiLocale,
   resolveExtensionMasterDisplayName,
@@ -2629,10 +2630,25 @@ async function runQuickQuery(query: string): Promise<void> {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  setUiLocale('vi');
-  applyDocumentMessages(document);
   const btnLangVi = document.getElementById('btn-lang-vi');
   const btnLangEn = document.getElementById('btn-lang-en');
+  const rerenderForLocale = () => {
+    renderPinnedAlertsSlot();
+    const root = safeGetElementById('panel-root');
+    if (root && currentRenderedSignal && currentRenderedLookup) {
+      renderPanelContent(
+        root,
+        currentRenderedSignal,
+        currentRenderedLookup,
+        currentRenderedSettings,
+        (variantLabel) => {
+          void loadSidePanel(variantLabel);
+        }
+      );
+      return;
+    }
+    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+  };
   const syncSidepanelLangUi = (locale: ExtensionUiLocale) => {
     setUiLocale(locale);
     btnLangVi?.setAttribute('aria-pressed', String(locale === 'vi'));
@@ -2641,22 +2657,21 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   syncSidepanelLangUi('vi');
   btnLangVi?.addEventListener('click', () => {
+    if (getUiLocale() === 'vi') return;
     syncSidepanelLangUi('vi');
     void saveUiLocale('vi');
-    renderPinnedAlertsSlot();
-    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+    rerenderForLocale();
   });
   btnLangEn?.addEventListener('click', () => {
+    if (getUiLocale() === 'en') return;
     syncSidepanelLangUi('en');
     void saveUiLocale('en');
-    renderPinnedAlertsSlot();
-    void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+    rerenderForLocale();
   });
   void hydrateUiLocale('vi').then((locale) => {
-    if (locale !== 'vi') {
+    if (locale !== getUiLocale()) {
       syncSidepanelLangUi(locale);
-      renderPinnedAlertsSlot();
-      void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+      rerenderForLocale();
     }
   });
   const btnRefresh = document.getElementById('btn-refresh');
@@ -2905,10 +2920,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
     if (localeChange !== undefined) {
       const nextLocale = parseUiLocale(safeGetOwn(localeChange, 'newValue'));
-      if (nextLocale) {
+      if (nextLocale && nextLocale !== getUiLocale()) {
         syncSidepanelLangUi(nextLocale);
-        renderPinnedAlertsSlot();
-        void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
+        rerenderForLocale();
       }
     }
 

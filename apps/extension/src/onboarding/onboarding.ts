@@ -249,6 +249,8 @@ let storedOptIn = false;
 let storedConsentVersion = 0;
 let currentStep = 1;
 const TOTAL_STEPS = 4;
+let lastStatusKind: 'none' | 'saved' | 'error' = 'none';
+let sawUiLocaleChange = false;
 let bufferedHydrationUpdate: {
   hasOptIn: boolean;
   optIn: boolean;
@@ -279,6 +281,11 @@ function setStatusText(text: string): void {
   } catch {
     // Ignore malformed/revoked status elements.
   }
+}
+
+function setStatusState(kind: 'none' | 'saved' | 'error', text: string): void {
+  lastStatusKind = kind;
+  setStatusText(text);
 }
 
 function hasStatusText(): boolean {
@@ -322,7 +329,7 @@ async function choose(optIn: boolean): Promise<void> {
   busy = true;
   const mutationAtStart = consentMutationVersion;
   // Cleared first, so the same choice made twice is announced again.
-  setStatusText('');
+  setStatusState('none', '');
   try {
     const sendMessage =
       typeof chrome !== 'undefined' ? chrome?.runtime?.sendMessage : undefined;
@@ -342,13 +349,16 @@ async function choose(optIn: boolean): Promise<void> {
       storedOptIn = optIn;
       storedConsentVersion = optIn ? OPT_IN_CONSENT_VERSION : 0;
       markChoice(optIn);
-      setStatusText(t(optIn ? 'onboardingSavedYes' : 'onboardingSavedNo'));
+      setStatusState(
+        'saved',
+        t(optIn ? 'onboardingSavedYes' : 'onboardingSavedNo')
+      );
     }
   } catch {
     if (hydrated) {
       markChoice(isEffectiveOptIn());
     }
-    setStatusText(t('onboardingSaveFailed'));
+    setStatusState('error', t('onboardingSaveFailed'));
   } finally {
     busy = false;
   }
@@ -392,6 +402,11 @@ function updateStepUi(step: number): void {
         const dotNum = Number(dot.getAttribute?.('data-step-dot'));
         dot.classList?.toggle?.('active', dotNum === clamped);
         dot.classList?.toggle?.('done', dotNum < clamped);
+        if (dotNum === clamped) {
+          dot.setAttribute?.('aria-current', 'step');
+        } else {
+          dot.removeAttribute?.('aria-current');
+        }
       }
     }
   } catch {
@@ -447,7 +462,9 @@ function applyLocalizedOnboarding(locale: ExtensionUiLocale): void {
   }
   updateLangButtons(locale);
   updateStepUi(currentStep);
-  if (hasStatusText()) {
+  if (lastStatusKind === 'error') {
+    setStatusText(t('onboardingSaveFailed'));
+  } else if (lastStatusKind === 'saved' || hasStatusText()) {
     setStatusText(
       t(isEffectiveOptIn() ? 'onboardingSavedYes' : 'onboardingSavedNo')
     );
@@ -489,10 +506,12 @@ function onDomContentLoaded(): void {
       updateStepUi(TOTAL_STEPS)
     );
     safeGetElementById('btn-lang-vi')?.addEventListener?.('click', () => {
+      sawUiLocaleChange = true;
       applyLocalizedOnboarding('vi');
       void saveUiLocale('vi');
     });
     safeGetElementById('btn-lang-en')?.addEventListener?.('click', () => {
+      sawUiLocaleChange = true;
       applyLocalizedOnboarding('en');
       void saveUiLocale('en');
     });
@@ -518,7 +537,7 @@ function onDomContentLoaded(): void {
   if (typeof chrome === 'undefined' || chrome === null) return;
   const finishHydration = (stored: unknown) => {
     if (hydrated) return;
-    if (isPlainRecord(stored)) {
+    if (!sawUiLocaleChange && isPlainRecord(stored)) {
       const savedLocale = parseUiLocale(ownProp(stored, UI_LOCALE_STORAGE_KEY));
       if (savedLocale && savedLocale !== 'vi') {
         applyLocalizedOnboarding(savedLocale);
@@ -550,7 +569,8 @@ function onDomContentLoaded(): void {
         nextOptIn !== baseEffectiveOptIn ||
         hasStatusText()
       ) {
-        setStatusText(
+        setStatusState(
+          'saved',
           t(nextOptIn ? 'onboardingSavedYes' : 'onboardingSavedNo')
         );
       }
@@ -597,6 +617,7 @@ function onDomContentLoaded(): void {
                 ? parseUiLocale(ownProp(rawLocaleChange, 'newValue'))
                 : null;
               if (nextLocale) {
+                sawUiLocaleChange = true;
                 applyLocalizedOnboarding(nextLocale);
               }
             }
@@ -631,7 +652,8 @@ function onDomContentLoaded(): void {
         const nextOptIn = isEffectiveOptIn();
         markChoice(nextOptIn);
         if (hasOptIn || busy || nextOptIn !== prevOptIn || hasStatusText()) {
-          setStatusText(
+          setStatusState(
+            'saved',
             t(nextOptIn ? 'onboardingSavedYes' : 'onboardingSavedNo')
           );
         }
