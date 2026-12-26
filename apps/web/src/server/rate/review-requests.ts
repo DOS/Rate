@@ -320,8 +320,16 @@ function safeReadErrorProp(error: unknown, key: string): unknown {
   }
 }
 
-function isHttp5xx(status: unknown): boolean {
-  return typeof status === 'number' && Number.isFinite(status) && status >= 500;
+function isOutageHttpStatus(raw: unknown): boolean {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return false;
+  return (
+    raw === 0 ||
+    raw === 204 ||
+    raw === 429 ||
+    raw < 200 ||
+    raw >= 500 ||
+    (raw >= 300 && raw < 400)
+  );
 }
 
 function resolveCombinedHttpStatus(
@@ -341,15 +349,531 @@ function resolveCombinedHttpStatus(
   return errNum > 0 ? errNum : resNum;
 }
 
+export type ReviewRequestPostgrestEnvelopeValidation<
+  TData = unknown,
+  TCount extends number | null = number | null,
+> =
+  | {
+      readonly ok: true;
+      readonly data: TData;
+      readonly count: TCount;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly error: unknown;
+      readonly status: number | null;
+      readonly malformed: boolean;
+      readonly errorLessNon2xx: boolean;
+    };
+
+type ReviewRequestPostgrestEnvelopeFailure = Extract<
+  ReviewRequestPostgrestEnvelopeValidation<unknown, number | null>,
+  { readonly ok: false }
+>;
+
+function safeCheckEnvelopeArray(
+  value: unknown
+): { readonly ok: true; readonly isArray: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, isArray: Array.isArray(value) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  obj: object,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function safeReadRowStringProp(
+  row: Record<string, unknown>,
+  key: string
+): { readonly ok: true; readonly value: string } | { readonly ok: false } {
+  const prop = safeReadOwnEnvelopeProp(row, key);
+  if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+    return { ok: false };
+  }
+  const trimmed = prop.value.trim();
+  if (!trimmed) {
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function parseEnvelopeHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '0') {
+      return { ok: true, status: 0 };
+    }
+    if (/^\d{3}$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (parsed >= 100 && parsed < 600) {
+        return { ok: true, status: parsed };
+      }
+    }
+    return { ok: false, status: null };
+  }
+  return { ok: false, status: null };
+}
+
+/**
+ * Self-contained PostgREST envelope validator for review-request queries and
+ * mutations. Preserves compatibility when `status` is `undefined` in unit-test
+ * mocks, rejects non-object/array/unreadable envelopes, invalid/non-integer/NaN
+ * statuses, transport-failure `status: 0`, HTTP `204` on reads/returning/count
+ * queries (allowing `204` only on non-returning `.delete()`/`.insert()`
+ * mutations with `expectArray: null`), HTTP `429`, `<200`, `>=300` (including
+ * error-less `4xx`/`5xx`), non-null `error`, and malformed `data`/`count`
+ * shapes.
+ */
+export function validateReviewRequestPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: true }
+): ReviewRequestPostgrestEnvelopeValidation<unknown[]>;
+export function validateReviewRequestPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: false }
+): ReviewRequestPostgrestEnvelopeValidation<Record<string, unknown> | null>;
+export function validateReviewRequestPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectArray: null }
+): ReviewRequestPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null
+>;
+export function validateReviewRequestPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectCount: true }
+): ReviewRequestPostgrestEnvelopeValidation<null, number>;
+export function validateReviewRequestPostgrestEnvelope(
+  raw: unknown,
+  options:
+    { readonly expectArray: boolean | null } | { readonly expectCount: true }
+): ReviewRequestPostgrestEnvelopeValidation<
+  unknown[] | Record<string, unknown> | null,
+  number | null
+> {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+  const rawArrayCheck = safeCheckEnvelopeArray(raw);
+  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error('Malformed PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  const countProp = safeReadOwnEnvelopeProp(raw, 'count');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok || !countProp.ok) {
+    return {
+      ok: false,
+      error: new Error('Unreadable PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (!dataProp.present && !errorProp.present && !countProp.present) {
+    return {
+      ok: false,
+      error: new Error('Empty PostgREST response envelope.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const parsedStatus = parseEnvelopeHttpStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return {
+      ok: false,
+      error: new Error('Invalid PostgREST HTTP status.'),
+      status: null,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+  const isExpectCount =
+    'expectCount' in options && options.expectCount === true;
+  const expectArray = 'expectArray' in options ? options.expectArray : null;
+
+  if (status !== null && status >= 500) {
+    return {
+      ok: false,
+      error:
+        rawError !== null &&
+        rawError !== undefined &&
+        !isMissingReviewRequestsSchemaError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: rawError === null || rawError === undefined,
+    };
+  }
+
+  if (status === 0) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isMissingReviewRequestsSchemaError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 0,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST transport failure (HTTP 0).'),
+      status: 0,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  if (status === 204 && (isExpectCount || expectArray !== null)) {
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 204.'),
+      status: 204,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  if (status === 429) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isMissingReviewRequestsSchemaError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 429,
+        malformed: false,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST upstream returned HTTP 429.'),
+      status: 429,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  if (rawError !== null && rawError !== undefined) {
+    return {
+      ok: false,
+      error: rawError,
+      status,
+      malformed: false,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (status !== null && (status < 200 || status >= 300)) {
+    return {
+      ok: false,
+      error: new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: true,
+    };
+  }
+
+  if (isExpectCount) {
+    const rawCount = countProp.present ? countProp.value : null;
+    if (
+      typeof rawCount !== 'number' ||
+      !Number.isSafeInteger(rawCount) ||
+      rawCount < 0
+    ) {
+      return {
+        ok: false,
+        error: new Error('Invalid count in PostgREST response envelope.'),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    if (dataProp.present && dataProp.value !== null) {
+      const countDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+      if (!countDataArrayCheck.ok || !countDataArrayCheck.isArray) {
+        return {
+          ok: false,
+          error: new Error(
+            'Unexpected data shape in PostgREST count envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+    }
+    return {
+      ok: true,
+      data: null,
+      count: rawCount === 0 ? 0 : rawCount,
+      status,
+    };
+  }
+
+  let count: number | null = null;
+  if (
+    countProp.present &&
+    countProp.value !== null &&
+    countProp.value !== undefined
+  ) {
+    if (
+      typeof countProp.value !== 'number' ||
+      !Number.isSafeInteger(countProp.value) ||
+      countProp.value < 0
+    ) {
+      return {
+        ok: false,
+        error: new Error('Invalid count in PostgREST response envelope.'),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    count = countProp.value === 0 ? 0 : countProp.value;
+  }
+
+  if (!dataProp.present) {
+    // Allow `{ error: null }` on non-returning mutations (`expectArray: null`),
+    // which PostgREST / supabase-js mocks may emit without a `data` key.
+    if (expectArray === null && errorProp.present) {
+      return {
+        ok: true,
+        data: null,
+        count,
+        status,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('Missing data field in PostgREST response envelope.'),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  if (expectArray === true) {
+    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+      return {
+        ok: false,
+        error: new Error('Expected array data in PostgREST response envelope.'),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    return {
+      ok: true,
+      data: dataProp.value as unknown[],
+      count,
+      status,
+    };
+  }
+
+  if (dataProp.value === null) {
+    return {
+      ok: true,
+      data: null,
+      count,
+      status,
+    };
+  }
+
+  if (typeof dataProp.value !== 'object') {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+  if (!singleDataArrayCheck.ok) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+  if (expectArray === null) {
+    return {
+      ok: true,
+      data: singleDataArrayCheck.isArray
+        ? (dataProp.value as unknown[])
+        : (dataProp.value as Record<string, unknown>),
+      count,
+      status,
+    };
+  }
+  if (singleDataArrayCheck.isArray) {
+    return {
+      ok: false,
+      error: new Error(
+        'Expected object or null data in PostgREST response envelope.'
+      ),
+      status,
+      malformed: true,
+      errorLessNon2xx: false,
+    };
+  }
+
+  return {
+    ok: true,
+    data: dataProp.value as Record<string, unknown>,
+    count,
+    status,
+  };
+}
+
+function isOutageEnvelopeFailure(
+  envelope: ReviewRequestPostgrestEnvelopeFailure
+): boolean {
+  return (
+    envelope.malformed ||
+    envelope.errorLessNon2xx ||
+    envelope.status === 0 ||
+    envelope.status === 204 ||
+    envelope.status === 429 ||
+    (envelope.status !== null &&
+      (envelope.status < 200 ||
+        envelope.status >= 500 ||
+        (envelope.status >= 300 && envelope.status < 400)))
+  );
+}
+
+function isMissingReviewRequestsSchemaEnvelopeFailure(
+  envelope: ReviewRequestPostgrestEnvelopeFailure
+): boolean {
+  if (isOutageEnvelopeFailure(envelope)) {
+    return false;
+  }
+  return isMissingReviewRequestsSchemaError(envelope.error, envelope.status);
+}
+
+function isUniqueViolationEnvelopeFailure(
+  envelope: ReviewRequestPostgrestEnvelopeFailure
+): boolean {
+  if (isOutageEnvelopeFailure(envelope)) {
+    return false;
+  }
+  return isUniqueViolationError(envelope.error);
+}
+
+function isForeignKeyViolationEnvelopeFailure(
+  envelope: ReviewRequestPostgrestEnvelopeFailure
+): boolean {
+  if (isOutageEnvelopeFailure(envelope)) {
+    return false;
+  }
+  return isForeignKeyViolationError(envelope.error);
+}
+
+function buildEnvelopeFailureLogMeta(
+  envelope: ReviewRequestPostgrestEnvelopeFailure
+): Record<string, unknown> {
+  const code = safeReadErrorProp(envelope.error, 'code');
+  const meta: Record<string, unknown> = {};
+  if (code !== undefined) {
+    meta.code = code;
+  }
+  if (envelope.status !== null) {
+    meta.status = envelope.status;
+  }
+  if (envelope.malformed) {
+    meta.malformed = true;
+  }
+  if (code === 'AUX_QUERY_THREW') {
+    const msg = safeReadErrorProp(envelope.error, 'message');
+    if (typeof msg === 'string') {
+      meta.error = msg;
+    }
+  }
+  return meta;
+}
+
 function isNonOutageWriteCapabilityProbeError(
   error: unknown,
   responseStatus?: unknown
 ): boolean {
   if (!error || typeof error !== 'object') return false;
-  const status = resolveCombinedHttpStatus(
-    safeReadErrorProp(error, 'status'),
-    responseStatus
-  );
+  const errStatus = safeReadErrorProp(error, 'status');
+  if (isOutageHttpStatus(errStatus) || isOutageHttpStatus(responseStatus)) {
+    return false;
+  }
+  const status = resolveCombinedHttpStatus(errStatus, responseStatus);
   if (status >= 500) {
     return false;
   }
@@ -412,12 +936,10 @@ export async function getReviewRequestsWriteAvailabilityResult(deps?: {
       .from('reviewer_profile_bindings')
       .select('profile_id')
       .limit(1);
-    if (
-      res &&
-      !res.error &&
-      !isHttp5xx(res.status) &&
-      Array.isArray(res.data)
-    ) {
+    const envelope = validateReviewRequestPostgrestEnvelope(res, {
+      expectArray: true,
+    });
+    if (envelope.ok) {
       if (canUseCache) {
         writeCapabilityCache = {
           enabled: true,
@@ -427,8 +949,8 @@ export async function getReviewRequestsWriteAvailabilityResult(deps?: {
       return { enabled: true, degraded: false };
     }
     if (
-      res?.error &&
-      isNonOutageWriteCapabilityProbeError(res.error, res.status)
+      !isOutageEnvelopeFailure(envelope) &&
+      isNonOutageWriteCapabilityProbeError(envelope.error, envelope.status)
     ) {
       if (canUseCache) {
         writeCapabilityCache = {
@@ -687,11 +1209,11 @@ async function resolveCallerProfileId(
       .eq('user_id', normalizedUserId)
       .maybeSingle();
 
-    if (bindingRes.error || isHttp5xx(bindingRes.status)) {
-      if (
-        bindingRes.error &&
-        isMissingReviewRequestsSchemaError(bindingRes.error, bindingRes.status)
-      ) {
+    const bindingEnvelope = validateReviewRequestPostgrestEnvelope(bindingRes, {
+      expectArray: false,
+    });
+    if (!bindingEnvelope.ok) {
+      if (isMissingReviewRequestsSchemaEnvelopeFailure(bindingEnvelope)) {
         return {
           kind: 'error',
           response: {
@@ -703,10 +1225,10 @@ async function resolveCallerProfileId(
           },
         };
       }
-      log.warn('resolveCallerProfileId lookup error', {
-        code: bindingRes.error?.code,
-        ...(isHttp5xx(bindingRes.status) ? { status: bindingRes.status } : {}),
-      });
+      log.warn(
+        'resolveCallerProfileId lookup error',
+        buildEnvelopeFailureLogMeta(bindingEnvelope)
+      );
       return {
         kind: 'error',
         response: {
@@ -719,18 +1241,30 @@ async function resolveCallerProfileId(
       };
     }
 
-    const rawProfileId =
-      bindingRes.data &&
-      typeof bindingRes.data === 'object' &&
-      'profile_id' in bindingRes.data
-        ? (bindingRes.data as Record<string, unknown>).profile_id
-        : null;
-    const profileId =
-      typeof rawProfileId === 'string' ? rawProfileId.trim() : '';
-    if (profileId) {
-      return { kind: 'found', profileId };
+    if (bindingEnvelope.data === null) {
+      return { kind: 'missing' };
     }
-    return { kind: 'missing' };
+
+    const profileIdProp = safeReadRowStringProp(
+      bindingEnvelope.data,
+      'profile_id'
+    );
+    if (!profileIdProp.ok) {
+      log.warn('resolveCallerProfileId malformed binding row', {
+        malformed: true,
+      });
+      return {
+        kind: 'error',
+        response: {
+          ok: false,
+          status: 503,
+          code: 'WRITE_UNAVAILABLE',
+          error:
+            'Unable to verify reviewer profile right now. Please try again.',
+        },
+      };
+    }
+    return { kind: 'found', profileId: profileIdProp.value };
   };
 
   const existing = await lookupExistingBinding();
@@ -767,14 +1301,14 @@ async function resolveCallerProfileId(
       .select('id')
       .single();
 
-    if (profileRes.error || isHttp5xx(profileRes.status)) {
-      if (profileRes.error && isUniqueViolationError(profileRes.error)) {
+    const profileEnvelope = validateReviewRequestPostgrestEnvelope(profileRes, {
+      expectArray: false,
+    });
+    if (!profileEnvelope.ok) {
+      if (isUniqueViolationEnvelopeFailure(profileEnvelope)) {
         continue;
       }
-      if (
-        profileRes.error &&
-        isMissingReviewRequestsSchemaError(profileRes.error, profileRes.status)
-      ) {
+      if (isMissingReviewRequestsSchemaEnvelopeFailure(profileEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -783,10 +1317,10 @@ async function resolveCallerProfileId(
             'Review requests are temporarily unavailable while database migration is rolling out.',
         };
       }
-      log.warn('resolveCallerProfileId profile provision error', {
-        code: profileRes.error?.code,
-        ...(isHttp5xx(profileRes.status) ? { status: profileRes.status } : {}),
-      });
+      log.warn(
+        'resolveCallerProfileId profile provision error',
+        buildEnvelopeFailureLogMeta(profileEnvelope)
+      );
       return {
         ok: false,
         status: 503,
@@ -796,14 +1330,11 @@ async function resolveCallerProfileId(
       };
     }
 
-    const rawId =
-      profileRes.data &&
-      typeof profileRes.data === 'object' &&
-      'id' in profileRes.data
-        ? (profileRes.data as Record<string, unknown>).id
-        : null;
-    if (typeof rawId === 'string' && rawId.trim()) {
-      createdProfileId = rawId.trim();
+    if (profileEnvelope.data !== null) {
+      const idProp = safeReadRowStringProp(profileEnvelope.data, 'id');
+      if (idProp.ok) {
+        createdProfileId = idProp.value;
+      }
     }
     break;
   }
@@ -824,10 +1355,15 @@ async function resolveCallerProfileId(
         .from('reviewer_profiles')
         .delete()
         .eq('id', createdProfileId);
-      if (cleanupRes.error) {
-        log.warn('resolveCallerProfileId orphan profile cleanup failed', {
-          code: cleanupRes.error.code,
-        });
+      const cleanupEnvelope = validateReviewRequestPostgrestEnvelope(
+        cleanupRes,
+        { expectArray: null }
+      );
+      if (!cleanupEnvelope.ok) {
+        log.warn(
+          'resolveCallerProfileId orphan profile cleanup failed',
+          buildEnvelopeFailureLogMeta(cleanupEnvelope)
+        );
       }
     } catch {
       log.warn('resolveCallerProfileId orphan profile cleanup threw');
@@ -847,7 +1383,8 @@ async function resolveCallerProfileId(
 
   const resolveBindingInsertFailure = async (
     failure: unknown,
-    failureStatus?: unknown
+    failureStatus?: unknown,
+    outageFailure = false
   ): Promise<ResolveCallerProfileResult> => {
     // Both thrown transport errors and resolved PostgREST fetch failures
     // (`{ error, status: 0 }`) can occur AFTER PostgreSQL already committed.
@@ -864,7 +1401,10 @@ async function resolveCallerProfileId(
       }
       if (verify.kind === 'missing') {
         await cleanupOrphanProfile();
-        if (isMissingReviewRequestsSchemaError(failure, failureStatus)) {
+        if (
+          !outageFailure &&
+          isMissingReviewRequestsSchemaError(failure, failureStatus)
+        ) {
           return {
             ok: false,
             status: 503,
@@ -873,13 +1413,10 @@ async function resolveCallerProfileId(
               'Review requests are temporarily unavailable while database migration is rolling out.',
           };
         }
-        if (
-          typeof failure === 'object' &&
-          failure !== null &&
-          'code' in failure
-        ) {
+        const failureCode = safeReadErrorProp(failure, 'code');
+        if (failureCode !== undefined) {
           log.warn('resolveCallerProfileId binding insert error', {
-            code: (failure as PostgrestLikeError).code,
+            code: failureCode,
           });
         } else {
           log.warn('resolveCallerProfileId binding insert failed');
@@ -908,7 +1445,7 @@ async function resolveCallerProfileId(
     }
   };
 
-  let bindRes: PostgrestLikeResult;
+  let bindRes: unknown;
   try {
     bindRes = await adminClient
       .from('reviewer_profile_bindings')
@@ -919,16 +1456,33 @@ async function resolveCallerProfileId(
     return resolveBindingInsertFailure(err);
   }
 
-  if (!bindRes.error && !isHttp5xx(bindRes.status)) {
-    return { ok: true, profileId: createdProfileId };
+  const bindEnvelope = validateReviewRequestPostgrestEnvelope(bindRes, {
+    expectArray: false,
+  });
+  if (bindEnvelope.ok && bindEnvelope.data !== null) {
+    const boundProp = safeReadRowStringProp(bindEnvelope.data, 'profile_id');
+    if (boundProp.ok && boundProp.value === createdProfileId) {
+      return { ok: true, profileId: createdProfileId };
+    }
+    return resolveBindingInsertFailure(
+      new Error('Malformed reviewer_profile_bindings insert response.'),
+      bindEnvelope.status ?? undefined,
+      true
+    );
+  }
+
+  if (bindEnvelope.ok) {
+    return resolveBindingInsertFailure(
+      new Error('Empty reviewer_profile_bindings insert response.'),
+      bindEnvelope.status ?? undefined,
+      true
+    );
   }
 
   return resolveBindingInsertFailure(
-    bindRes.error ?? {
-      status: bindRes.status,
-      message: `HTTP ${bindRes.status}`,
-    },
-    bindRes.status
+    bindEnvelope.error,
+    bindEnvelope.status ?? undefined,
+    isOutageEnvelopeFailure(bindEnvelope)
   );
 }
 
@@ -965,10 +1519,11 @@ export function isMissingReviewRequestsSchemaError(
   httpStatus?: unknown
 ): boolean {
   const isObj = typeof error === 'object' && error !== null;
-  const status = resolveCombinedHttpStatus(
-    isObj ? safeReadErrorProp(error, 'status') : undefined,
-    httpStatus
-  );
+  const errStatus = isObj ? safeReadErrorProp(error, 'status') : undefined;
+  if (isOutageHttpStatus(errStatus) || isOutageHttpStatus(httpStatus)) {
+    return false;
+  }
+  const status = resolveCombinedHttpStatus(errStatus, httpStatus);
   if (status >= 500) {
     return false;
   }
@@ -1211,14 +1766,11 @@ export async function listReviewRequests(
         })),
     ]);
 
-    if (
-      listRes.error ||
-      (typeof listRes.status === 'number' && listRes.status >= 500)
-    ) {
-      if (
-        listRes.error &&
-        isMissingReviewRequestsSchemaError(listRes.error, listRes.status)
-      ) {
+    const listEnvelope = validateReviewRequestPostgrestEnvelope(listRes, {
+      expectArray: true,
+    });
+    if (!listEnvelope.ok) {
+      if (isMissingReviewRequestsSchemaEnvelopeFailure(listEnvelope)) {
         return {
           ok: true,
           requests: [],
@@ -1230,12 +1782,10 @@ export async function listReviewRequests(
           sort,
         };
       }
-      log.warn('listReviewRequests query error', {
-        code: listRes.error?.code,
-        ...(typeof listRes.status === 'number'
-          ? { status: listRes.status }
-          : {}),
-      });
+      log.warn(
+        'listReviewRequests query error',
+        buildEnvelopeFailureLogMeta(listEnvelope)
+      );
       return {
         ok: true,
         requests: [],
@@ -1250,7 +1800,7 @@ export async function listReviewRequests(
 
     let degraded = false;
 
-    const rawRows = Array.isArray(listRes.data) ? listRes.data : [];
+    const rawRows = listEnvelope.data;
     const profileIds = Array.from(
       new Set(
         rawRows
@@ -1272,17 +1822,17 @@ export async function listReviewRequests(
     const profilesById = new Map<string, PublicReviewerProfileSummary>();
 
     const topRespondents: PublicReviewerProfileSummary[] = [];
-    if (topRes.error || isHttp5xx(topRes.status)) {
+    const topEnvelope = validateReviewRequestPostgrestEnvelope(topRes, {
+      expectArray: true,
+    });
+    if (!topEnvelope.ok) {
       degraded = true;
-      log.warn('listReviewRequests topRespondents query error', {
-        code: topRes.error?.code,
-        ...(isHttp5xx(topRes.status) ? { status: topRes.status } : {}),
-        ...(topRes.error?.code === 'AUX_QUERY_THREW'
-          ? { error: topRes.error.message }
-          : {}),
-      });
-    } else if (Array.isArray(topRes.data)) {
-      for (const rawProfile of topRes.data) {
+      log.warn(
+        'listReviewRequests topRespondents query error',
+        buildEnvelopeFailureLogMeta(topEnvelope)
+      );
+    } else {
+      for (const rawProfile of topEnvelope.data) {
         const prof = normalizeProfileRow(rawProfile);
         if (prof) {
           topRespondents.push(prof);
@@ -1298,14 +1848,17 @@ export async function listReviewRequests(
           .from('reviewer_profiles')
           .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
           .in('id', missingProfileIds);
-        if (profRes.error || isHttp5xx(profRes.status)) {
+        const profEnvelope = validateReviewRequestPostgrestEnvelope(profRes, {
+          expectArray: true,
+        });
+        if (!profEnvelope.ok) {
           degraded = true;
-          log.warn('listReviewRequests requester profiles query error', {
-            code: profRes.error?.code,
-            ...(isHttp5xx(profRes.status) ? { status: profRes.status } : {}),
-          });
-        } else if (Array.isArray(profRes.data)) {
-          for (const rawProfile of profRes.data) {
+          log.warn(
+            'listReviewRequests requester profiles query error',
+            buildEnvelopeFailureLogMeta(profEnvelope)
+          );
+        } else {
+          for (const rawProfile of profEnvelope.data) {
             const prof = normalizeProfileRow(rawProfile);
             if (prof) {
               profilesById.set(prof.id, prof);
@@ -1326,25 +1879,21 @@ export async function listReviewRequests(
       if (item) requests.push(item);
     }
 
-    if (openCountRes.error || isHttp5xx(openCountRes.status)) {
+    const openCountEnvelope = validateReviewRequestPostgrestEnvelope(
+      openCountRes,
+      { expectCount: true }
+    );
+    if (!openCountEnvelope.ok) {
       degraded = true;
-      log.warn('listReviewRequests openCount query error', {
-        code: openCountRes.error?.code,
-        ...(isHttp5xx(openCountRes.status)
-          ? { status: openCountRes.status }
-          : {}),
-        ...(openCountRes.error?.code === 'AUX_QUERY_THREW'
-          ? { error: openCountRes.error.message }
-          : {}),
-      });
+      log.warn(
+        'listReviewRequests openCount query error',
+        buildEnvelopeFailureLogMeta(openCountEnvelope)
+      );
     }
 
-    const totalOpenCount =
-      !openCountRes.error &&
-      !isHttp5xx(openCountRes.status) &&
-      typeof openCountRes.count === 'number'
-        ? Math.max(0, openCountRes.count)
-        : requests.filter((r) => r.status === 'open').length;
+    const totalOpenCount = openCountEnvelope.ok
+      ? openCountEnvelope.count
+      : requests.filter((r) => r.status === 'open').length;
 
     return {
       ok: true,
@@ -1427,11 +1976,11 @@ export async function createReviewRequest(
         .eq('id', validated.data.item_id)
         .eq('status', 'published')
         .maybeSingle();
-      if (itemRes.error || isHttp5xx(itemRes.status)) {
-        if (
-          itemRes.error &&
-          isMissingReviewRequestsSchemaError(itemRes.error, itemRes.status)
-        ) {
+      const itemEnvelope = validateReviewRequestPostgrestEnvelope(itemRes, {
+        expectArray: false,
+      });
+      if (!itemEnvelope.ok) {
+        if (isMissingReviewRequestsSchemaEnvelopeFailure(itemEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -1440,10 +1989,10 @@ export async function createReviewRequest(
               'Review requests are temporarily unavailable while database migration is rolling out.',
           };
         }
-        log.warn('createReviewRequest item reference lookup error', {
-          code: itemRes.error?.code,
-          ...(isHttp5xx(itemRes.status) ? { status: itemRes.status } : {}),
-        });
+        log.warn(
+          'createReviewRequest item reference lookup error',
+          buildEnvelopeFailureLogMeta(itemEnvelope)
+        );
         return {
           ok: false,
           status: 503,
@@ -1451,12 +2000,23 @@ export async function createReviewRequest(
           error: 'Unable to submit review request right now. Please try again.',
         };
       }
-      if (!itemRes.data) {
+      if (itemEnvelope.data === null) {
         return {
           ok: false,
           status: 400,
           code: 'INVALID_REFERENCE',
           error: 'Invalid item_id or category_slug.',
+        };
+      }
+      if (!safeReadRowStringProp(itemEnvelope.data, 'id').ok) {
+        log.warn('createReviewRequest malformed item reference row', {
+          malformed: true,
+        });
+        return {
+          ok: false,
+          status: 503,
+          code: 'WRITE_UNAVAILABLE',
+          error: 'Unable to submit review request right now. Please try again.',
         };
       }
     }
@@ -1467,14 +2027,12 @@ export async function createReviewRequest(
         .select('slug')
         .eq('slug', validated.data.category_slug)
         .maybeSingle();
-      if (categoryRes.error || isHttp5xx(categoryRes.status)) {
-        if (
-          categoryRes.error &&
-          isMissingReviewRequestsSchemaError(
-            categoryRes.error,
-            categoryRes.status
-          )
-        ) {
+      const categoryEnvelope = validateReviewRequestPostgrestEnvelope(
+        categoryRes,
+        { expectArray: false }
+      );
+      if (!categoryEnvelope.ok) {
+        if (isMissingReviewRequestsSchemaEnvelopeFailure(categoryEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -1483,12 +2041,10 @@ export async function createReviewRequest(
               'Review requests are temporarily unavailable while database migration is rolling out.',
           };
         }
-        log.warn('createReviewRequest category reference lookup error', {
-          code: categoryRes.error?.code,
-          ...(isHttp5xx(categoryRes.status)
-            ? { status: categoryRes.status }
-            : {}),
-        });
+        log.warn(
+          'createReviewRequest category reference lookup error',
+          buildEnvelopeFailureLogMeta(categoryEnvelope)
+        );
         return {
           ok: false,
           status: 503,
@@ -1496,12 +2052,23 @@ export async function createReviewRequest(
           error: 'Unable to submit review request right now. Please try again.',
         };
       }
-      if (!categoryRes.data) {
+      if (categoryEnvelope.data === null) {
         return {
           ok: false,
           status: 400,
           code: 'INVALID_REFERENCE',
           error: 'Invalid item_id or category_slug.',
+        };
+      }
+      if (!safeReadRowStringProp(categoryEnvelope.data, 'slug').ok) {
+        log.warn('createReviewRequest malformed category reference row', {
+          malformed: true,
+        });
+        return {
+          ok: false,
+          status: 503,
+          code: 'WRITE_UNAVAILABLE',
+          error: 'Unable to submit review request right now. Please try again.',
         };
       }
     }
@@ -1526,8 +2093,11 @@ export async function createReviewRequest(
       .select(REVIEW_REQUEST_PUBLIC_COLUMNS)
       .single();
 
-    if (insertRes.error || isHttp5xx(insertRes.status)) {
-      if (insertRes.error && isForeignKeyViolationError(insertRes.error)) {
+    const insertEnvelope = validateReviewRequestPostgrestEnvelope(insertRes, {
+      expectArray: false,
+    });
+    if (!insertEnvelope.ok) {
+      if (isForeignKeyViolationEnvelopeFailure(insertEnvelope)) {
         return {
           ok: false,
           status: 400,
@@ -1535,10 +2105,7 @@ export async function createReviewRequest(
           error: 'Invalid item_id or category_slug.',
         };
       }
-      if (
-        insertRes.error &&
-        isMissingReviewRequestsSchemaError(insertRes.error, insertRes.status)
-      ) {
+      if (isMissingReviewRequestsSchemaEnvelopeFailure(insertEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1547,10 +2114,10 @@ export async function createReviewRequest(
             'Review requests are temporarily unavailable while database migration is rolling out.',
         };
       }
-      log.warn('createReviewRequest insert error', {
-        code: insertRes.error?.code,
-        ...(isHttp5xx(insertRes.status) ? { status: insertRes.status } : {}),
-      });
+      log.warn(
+        'createReviewRequest insert error',
+        buildEnvelopeFailureLogMeta(insertEnvelope)
+      );
       return {
         ok: false,
         status: 503,
@@ -1565,14 +2132,22 @@ export async function createReviewRequest(
       .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
       .eq('id', profileId)
       .maybeSingle();
-    if (!profileRes.error && profileRes.data) {
-      const normalizedProfile = normalizeProfileRow(profileRes.data);
+    const profileEnvelope = validateReviewRequestPostgrestEnvelope(profileRes, {
+      expectArray: false,
+    });
+    if (!profileEnvelope.ok) {
+      log.warn(
+        'createReviewRequest requester profile lookup error',
+        buildEnvelopeFailureLogMeta(profileEnvelope)
+      );
+    } else if (profileEnvelope.data !== null) {
+      const normalizedProfile = normalizeProfileRow(profileEnvelope.data);
       if (normalizedProfile) {
         profilesById.set(normalizedProfile.id, normalizedProfile);
       }
     }
 
-    const normalized = normalizeRequestRow(insertRes.data, profilesById);
+    const normalized = normalizeRequestRow(insertEnvelope.data, profilesById);
     if (!normalized) {
       return {
         ok: false,
@@ -1596,12 +2171,20 @@ export async function createReviewRequest(
             request_id: normalized.id,
             profile_id: profileId,
           });
-        if (!seedWatchRes.error || isUniqueViolationError(seedWatchRes.error)) {
+        const seedWatchEnvelope = validateReviewRequestPostgrestEnvelope(
+          seedWatchRes,
+          { expectArray: null }
+        );
+        if (
+          seedWatchEnvelope.ok ||
+          isUniqueViolationEnvelopeFailure(seedWatchEnvelope)
+        ) {
           watching = true;
         } else {
-          log.warn('createReviewRequest initial watcher seed error', {
-            code: seedWatchRes.error.code,
-          });
+          log.warn(
+            'createReviewRequest initial watcher seed error',
+            buildEnvelopeFailureLogMeta(seedWatchEnvelope)
+          );
         }
       } catch {
         log.warn('createReviewRequest initial watcher seed threw');
@@ -1693,7 +2276,7 @@ async function syncReviewRequestWatcherCount(
   initialStoredCount: number | null
 ): Promise<number | null> {
   let expectedStoredCount = initialStoredCount;
-  let lastExactCount: number | null = null;
+  let lastPersistedCount: number | null = null;
 
   for (let attempt = 0; attempt < MAX_WATCHER_COUNT_CAS_ATTEMPTS; attempt++) {
     if (expectedStoredCount === null) {
@@ -1702,21 +2285,41 @@ async function syncReviewRequestWatcherCount(
         .select('watcher_count')
         .eq('id', requestId)
         .maybeSingle();
-      if (currentRes.error) {
-        log.warn('syncReviewRequestWatcherCount stored count read error', {
-          code: currentRes.error.code,
+      const currentEnvelope = validateReviewRequestPostgrestEnvelope(
+        currentRes,
+        { expectArray: false }
+      );
+      if (!currentEnvelope.ok) {
+        log.warn(
+          'syncReviewRequestWatcherCount stored count read error',
+          buildEnvelopeFailureLogMeta(currentEnvelope)
+        );
+        return lastPersistedCount;
+      }
+      if (currentEnvelope.data === null) {
+        return lastPersistedCount;
+      }
+      const rawStoredProp = safeReadOwnEnvelopeProp(
+        currentEnvelope.data,
+        'watcher_count'
+      );
+      if (!rawStoredProp.ok) {
+        log.warn('syncReviewRequestWatcherCount malformed stored count row', {
+          malformed: true,
         });
-        return lastExactCount;
+        return lastPersistedCount;
       }
-      if (!currentRes.data || typeof currentRes.data !== 'object') {
-        return lastExactCount;
+      const rawStored = rawStoredProp.value;
+      if (rawStored === null || rawStored === undefined) {
+        expectedStoredCount = 0;
+      } else if (typeof rawStored === 'number' && Number.isFinite(rawStored)) {
+        expectedStoredCount = Math.max(0, Math.trunc(rawStored));
+      } else {
+        log.warn('syncReviewRequestWatcherCount invalid stored count value', {
+          malformed: true,
+        });
+        return lastPersistedCount;
       }
-      const rawStored = (currentRes.data as Record<string, unknown>)
-        .watcher_count;
-      expectedStoredCount =
-        typeof rawStored === 'number' && Number.isFinite(rawStored)
-          ? Math.max(0, Math.trunc(rawStored))
-          : 0;
     }
 
     const exactCountRes = await adminClient
@@ -1724,17 +2327,19 @@ async function syncReviewRequestWatcherCount(
       .select('profile_id', { count: 'exact', head: true })
       .eq('request_id', requestId);
 
-    if (exactCountRes.error || typeof exactCountRes.count !== 'number') {
-      if (exactCountRes.error) {
-        log.warn('toggleReviewRequestWatch watcher count read error', {
-          code: exactCountRes.error.code,
-        });
-      }
-      return lastExactCount;
+    const exactCountEnvelope = validateReviewRequestPostgrestEnvelope(
+      exactCountRes,
+      { expectCount: true }
+    );
+    if (!exactCountEnvelope.ok) {
+      log.warn(
+        'toggleReviewRequestWatch watcher count read error',
+        buildEnvelopeFailureLogMeta(exactCountEnvelope)
+      );
+      return lastPersistedCount;
     }
 
-    const nextCount = Math.max(0, Math.trunc(exactCountRes.count));
-    lastExactCount = nextCount;
+    const nextCount = exactCountEnvelope.count;
     if (nextCount === expectedStoredCount) {
       return nextCount;
     }
@@ -1750,14 +2355,19 @@ async function syncReviewRequestWatcherCount(
       .eq('watcher_count', expectedStoredCount)
       .select('watcher_count');
 
-    if (updateRes.error) {
-      log.warn('toggleReviewRequestWatch watcher_count sync error', {
-        code: updateRes.error.code,
-      });
-      return lastExactCount;
+    const updateEnvelope = validateReviewRequestPostgrestEnvelope(updateRes, {
+      expectArray: true,
+    });
+    if (!updateEnvelope.ok) {
+      log.warn(
+        'toggleReviewRequestWatch watcher_count sync error',
+        buildEnvelopeFailureLogMeta(updateEnvelope)
+      );
+      return lastPersistedCount;
     }
 
-    if (Array.isArray(updateRes.data) && updateRes.data.length > 0) {
+    if (updateEnvelope.data.length > 0) {
+      lastPersistedCount = nextCount;
       // Post-CAS confirmation: re-read authoritative watcher count AFTER our
       // CAS commit. If an opposing concurrent mutation committed before this
       // CAS write (ABA race across instances), the post-CAS live count will
@@ -1766,15 +2376,22 @@ async function syncReviewRequestWatcherCount(
         .from('review_request_watchers')
         .select('profile_id', { count: 'exact', head: true })
         .eq('request_id', requestId);
-      if (!verifyCountRes.error && typeof verifyCountRes.count === 'number') {
-        const verifiedCount = Math.max(0, Math.trunc(verifyCountRes.count));
-        lastExactCount = verifiedCount;
+      const verifyCountEnvelope = validateReviewRequestPostgrestEnvelope(
+        verifyCountRes,
+        { expectCount: true }
+      );
+      if (verifyCountEnvelope.ok) {
+        const verifiedCount = verifyCountEnvelope.count;
         if (verifiedCount === nextCount) {
           return verifiedCount;
         }
         expectedStoredCount = nextCount;
         continue;
       }
+      log.warn(
+        'syncReviewRequestWatcherCount post-CAS count verify error',
+        buildEnvelopeFailureLogMeta(verifyCountEnvelope)
+      );
       return nextCount;
     }
     // Zero rows updated: another concurrent toggle updated watcher_count first.
@@ -1782,7 +2399,7 @@ async function syncReviewRequestWatcherCount(
     expectedStoredCount = null;
   }
 
-  return lastExactCount;
+  return lastPersistedCount;
 }
 
 export interface ToggleReviewRequestWatchOptions {
@@ -1834,11 +2451,11 @@ export async function toggleReviewRequestWatch(
       .eq('id', normalizedId)
       .maybeSingle();
 
-    if (targetRes.error || isHttp5xx(targetRes.status)) {
-      if (
-        targetRes.error &&
-        isMissingReviewRequestsSchemaError(targetRes.error, targetRes.status)
-      ) {
+    const targetEnvelope = validateReviewRequestPostgrestEnvelope(targetRes, {
+      expectArray: false,
+    });
+    if (!targetEnvelope.ok) {
+      if (isMissingReviewRequestsSchemaEnvelopeFailure(targetEnvelope)) {
         return {
           ok: false,
           status: 503,
@@ -1847,9 +2464,30 @@ export async function toggleReviewRequestWatch(
             'Review request watching is temporarily unavailable while database migration is rolling out.',
         };
       }
-      log.warn('toggleReviewRequestWatch target lookup error', {
-        code: targetRes.error?.code,
-        ...(isHttp5xx(targetRes.status) ? { status: targetRes.status } : {}),
+      log.warn(
+        'toggleReviewRequestWatch target lookup error',
+        buildEnvelopeFailureLogMeta(targetEnvelope)
+      );
+      return {
+        ok: false,
+        status: 503,
+        code: 'WATCH_UNAVAILABLE',
+        error: 'Unable to update watch status right now.',
+      };
+    }
+
+    if (targetEnvelope.data === null) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'REQUEST_NOT_FOUND',
+        error: 'Review request not found.',
+      };
+    }
+
+    if (!safeReadRowStringProp(targetEnvelope.data, 'id').ok) {
+      log.warn('toggleReviewRequestWatch malformed target row', {
+        malformed: true,
       });
       return {
         ok: false,
@@ -1859,19 +2497,13 @@ export async function toggleReviewRequestWatch(
       };
     }
 
-    if (!targetRes.data) {
-      return {
-        ok: false,
-        status: 404,
-        code: 'REQUEST_NOT_FOUND',
-        error: 'Review request not found.',
-      };
-    }
-
-    const rawInitialCount =
-      typeof targetRes.data === 'object' && 'watcher_count' in targetRes.data
-        ? (targetRes.data as Record<string, unknown>).watcher_count
-        : null;
+    const rawInitialCountProp = safeReadOwnEnvelopeProp(
+      targetEnvelope.data,
+      'watcher_count'
+    );
+    const rawInitialCount = rawInitialCountProp.ok
+      ? rawInitialCountProp.value
+      : null;
     const initialStoredCount =
       typeof rawInitialCount === 'number' && Number.isFinite(rawInitialCount)
         ? Math.max(0, Math.trunc(rawInitialCount))
@@ -1897,14 +2529,12 @@ export async function toggleReviewRequestWatch(
         .select('profile_id')
         .eq('user_id', normalizedUserId)
         .maybeSingle();
-      if (existingBinding.error || isHttp5xx(existingBinding.status)) {
-        if (
-          existingBinding.error &&
-          isMissingReviewRequestsSchemaError(
-            existingBinding.error,
-            existingBinding.status
-          )
-        ) {
+      const bindingEnvelope = validateReviewRequestPostgrestEnvelope(
+        existingBinding,
+        { expectArray: false }
+      );
+      if (!bindingEnvelope.ok) {
+        if (isMissingReviewRequestsSchemaEnvelopeFailure(bindingEnvelope)) {
           return {
             ok: false,
             status: 503,
@@ -1913,6 +2543,10 @@ export async function toggleReviewRequestWatch(
               'Review request watching is temporarily unavailable while database migration is rolling out.',
           };
         }
+        log.warn(
+          'toggleReviewRequestWatch binding lookup error',
+          buildEnvelopeFailureLogMeta(bindingEnvelope)
+        );
         return {
           ok: false,
           status: 503,
@@ -1920,18 +2554,7 @@ export async function toggleReviewRequestWatch(
           error: 'Unable to update watch status right now.',
         };
       }
-      const boundId =
-        existingBinding.data &&
-        typeof existingBinding.data === 'object' &&
-        'profile_id' in existingBinding.data &&
-        typeof (existingBinding.data as Record<string, unknown>).profile_id ===
-          'string'
-          ? (
-              (existingBinding.data as Record<string, unknown>)
-                .profile_id as string
-            ).trim()
-          : '';
-      if (!boundId) {
+      if (bindingEnvelope.data === null) {
         return {
           ok: true,
           requestId: normalizedId,
@@ -1939,7 +2562,22 @@ export async function toggleReviewRequestWatch(
           watcherCount: initialStoredCount,
         };
       }
-      profileId = boundId;
+      const boundProp = safeReadRowStringProp(
+        bindingEnvelope.data,
+        'profile_id'
+      );
+      if (!boundProp.ok) {
+        log.warn('toggleReviewRequestWatch malformed binding row', {
+          malformed: true,
+        });
+        return {
+          ok: false,
+          status: 503,
+          code: 'WATCH_UNAVAILABLE',
+          error: 'Unable to update watch status right now.',
+        };
+      }
+      profileId = boundProp.value;
     } else {
       const resolvedProfile = await resolveCallerProfileId(adminClient, caller);
       if (!resolvedProfile.ok) {
@@ -1960,14 +2598,12 @@ export async function toggleReviewRequestWatch(
           .eq('profile_id', profileId)
           .maybeSingle();
 
-        if (existingRes.error || isHttp5xx(existingRes.status)) {
-          if (
-            existingRes.error &&
-            isMissingReviewRequestsSchemaError(
-              existingRes.error,
-              existingRes.status
-            )
-          ) {
+        const existingEnvelope = validateReviewRequestPostgrestEnvelope(
+          existingRes,
+          { expectArray: false }
+        );
+        if (!existingEnvelope.ok) {
+          if (isMissingReviewRequestsSchemaEnvelopeFailure(existingEnvelope)) {
             return {
               ok: false,
               status: 503,
@@ -1976,11 +2612,23 @@ export async function toggleReviewRequestWatch(
                 'Review request watching is temporarily unavailable while database migration is rolling out.',
             };
           }
-          log.warn('toggleReviewRequestWatch lookup error', {
-            code: existingRes.error?.code,
-            ...(isHttp5xx(existingRes.status)
-              ? { status: existingRes.status }
-              : {}),
+          log.warn(
+            'toggleReviewRequestWatch lookup error',
+            buildEnvelopeFailureLogMeta(existingEnvelope)
+          );
+          return {
+            ok: false,
+            status: 503,
+            code: 'WATCH_UNAVAILABLE',
+            error: 'Unable to update watch status right now.',
+          };
+        }
+        if (
+          existingEnvelope.data !== null &&
+          !safeReadRowStringProp(existingEnvelope.data, 'request_id').ok
+        ) {
+          log.warn('toggleReviewRequestWatch malformed watcher row', {
+            malformed: true,
           });
           return {
             ok: false,
@@ -1989,7 +2637,7 @@ export async function toggleReviewRequestWatch(
             error: 'Unable to update watch status right now.',
           };
         }
-        shouldWatch = !existingRes.data;
+        shouldWatch = existingEnvelope.data === null;
       }
 
       let watching: boolean;
@@ -1999,11 +2647,11 @@ export async function toggleReviewRequestWatch(
           .delete()
           .eq('request_id', normalizedId)
           .eq('profile_id', profileId);
-        if (delRes.error || isHttp5xx(delRes.status)) {
-          if (
-            delRes.error &&
-            isMissingReviewRequestsSchemaError(delRes.error, delRes.status)
-          ) {
+        const delEnvelope = validateReviewRequestPostgrestEnvelope(delRes, {
+          expectArray: null,
+        });
+        if (!delEnvelope.ok) {
+          if (isMissingReviewRequestsSchemaEnvelopeFailure(delEnvelope)) {
             return {
               ok: false,
               status: 503,
@@ -2012,6 +2660,10 @@ export async function toggleReviewRequestWatch(
                 'Review request watching is temporarily unavailable while database migration is rolling out.',
             };
           }
+          log.warn(
+            'toggleReviewRequestWatch delete error',
+            buildEnvelopeFailureLogMeta(delEnvelope)
+          );
           return {
             ok: false,
             status: 503,
@@ -2027,10 +2679,13 @@ export async function toggleReviewRequestWatch(
             request_id: normalizedId,
             profile_id: profileId,
           });
-        if (insRes.error || isHttp5xx(insRes.status)) {
-          if (insRes.error && isUniqueViolationError(insRes.error)) {
+        const insEnvelope = validateReviewRequestPostgrestEnvelope(insRes, {
+          expectArray: null,
+        });
+        if (!insEnvelope.ok) {
+          if (isUniqueViolationEnvelopeFailure(insEnvelope)) {
             watching = true;
-          } else if (insRes.error && isForeignKeyViolationError(insRes.error)) {
+          } else if (isForeignKeyViolationEnvelopeFailure(insEnvelope)) {
             return {
               ok: false,
               status: 404,
@@ -2038,8 +2693,7 @@ export async function toggleReviewRequestWatch(
               error: 'Review request not found.',
             };
           } else if (
-            insRes.error &&
-            isMissingReviewRequestsSchemaError(insRes.error, insRes.status)
+            isMissingReviewRequestsSchemaEnvelopeFailure(insEnvelope)
           ) {
             return {
               ok: false,
@@ -2049,6 +2703,10 @@ export async function toggleReviewRequestWatch(
                 'Review request watching is temporarily unavailable while database migration is rolling out.',
             };
           } else {
+            log.warn(
+              'toggleReviewRequestWatch insert error',
+              buildEnvelopeFailureLogMeta(insEnvelope)
+            );
             return {
               ok: false,
               status: 503,
@@ -2177,40 +2835,44 @@ export async function listCallerWatchedRequestIds(
       .eq('user_id', normalizedUserId)
       .maybeSingle();
 
-    if (bindingRes.error || isHttp5xx(bindingRes.status)) {
-      log.warn('listCallerWatchedRequestIds binding lookup error', {
-        code: bindingRes.error?.code,
-        ...(isHttp5xx(bindingRes.status) ? { status: bindingRes.status } : {}),
-      });
+    const bindingEnvelope = validateReviewRequestPostgrestEnvelope(bindingRes, {
+      expectArray: false,
+    });
+    if (!bindingEnvelope.ok) {
+      log.warn(
+        'listCallerWatchedRequestIds binding lookup error',
+        buildEnvelopeFailureLogMeta(bindingEnvelope)
+      );
       return {
         ok: false,
         status: 503,
-        code:
-          bindingRes.error &&
-          isMissingReviewRequestsSchemaError(
-            bindingRes.error,
-            bindingRes.status
-          )
-            ? 'SCHEMA_NOT_READY'
-            : 'WATCH_LOOKUP_UNAVAILABLE',
+        code: isMissingReviewRequestsSchemaEnvelopeFailure(bindingEnvelope)
+          ? 'SCHEMA_NOT_READY'
+          : 'WATCH_LOOKUP_UNAVAILABLE',
         error: 'Unable to read watch status right now.',
       };
     }
 
-    const profileId =
-      bindingRes.data &&
-      typeof bindingRes.data === 'object' &&
-      'profile_id' in bindingRes.data &&
-      typeof (bindingRes.data as Record<string, unknown>).profile_id ===
-        'string'
-        ? (
-            (bindingRes.data as Record<string, unknown>).profile_id as string
-          ).trim()
-        : '';
-
-    if (!profileId) {
+    if (bindingEnvelope.data === null) {
       return { ok: true, watchedIds: [] };
     }
+
+    const profileIdProp = safeReadRowStringProp(
+      bindingEnvelope.data,
+      'profile_id'
+    );
+    if (!profileIdProp.ok) {
+      log.warn('listCallerWatchedRequestIds malformed binding row', {
+        malformed: true,
+      });
+      return {
+        ok: false,
+        status: 503,
+        code: 'WATCH_LOOKUP_UNAVAILABLE',
+        error: 'Unable to read watch status right now.',
+      };
+    }
+    const profileId = profileIdProp.value;
 
     const watchRes = await adminClient
       .from('review_request_watchers')
@@ -2218,35 +2880,33 @@ export async function listCallerWatchedRequestIds(
       .eq('profile_id', profileId)
       .in('request_id', normalizedIds);
 
-    if (watchRes.error || isHttp5xx(watchRes.status)) {
-      log.warn('listCallerWatchedRequestIds watchers lookup error', {
-        code: watchRes.error?.code,
-        ...(isHttp5xx(watchRes.status) ? { status: watchRes.status } : {}),
-      });
+    const watchEnvelope = validateReviewRequestPostgrestEnvelope(watchRes, {
+      expectArray: true,
+    });
+    if (!watchEnvelope.ok) {
+      log.warn(
+        'listCallerWatchedRequestIds watchers lookup error',
+        buildEnvelopeFailureLogMeta(watchEnvelope)
+      );
       return {
         ok: false,
         status: 503,
-        code:
-          watchRes.error &&
-          isMissingReviewRequestsSchemaError(watchRes.error, watchRes.status)
-            ? 'SCHEMA_NOT_READY'
-            : 'WATCH_LOOKUP_UNAVAILABLE',
+        code: isMissingReviewRequestsSchemaEnvelopeFailure(watchEnvelope)
+          ? 'SCHEMA_NOT_READY'
+          : 'WATCH_LOOKUP_UNAVAILABLE',
         error: 'Unable to read watch status right now.',
       };
     }
 
     const watchedIds: string[] = [];
-    if (Array.isArray(watchRes.data)) {
-      for (const row of watchRes.data) {
-        if (
-          row &&
-          typeof row === 'object' &&
-          'request_id' in row &&
-          typeof (row as Record<string, unknown>).request_id === 'string'
-        ) {
-          const id = ((row as Record<string, unknown>).request_id as string)
-            .trim()
-            .toLowerCase();
+    for (const row of watchEnvelope.data) {
+      if (row && typeof row === 'object') {
+        const reqIdProp = safeReadRowStringProp(
+          row as Record<string, unknown>,
+          'request_id'
+        );
+        if (reqIdProp.ok) {
+          const id = reqIdProp.value.toLowerCase();
           if (seen.has(id)) {
             watchedIds.push(id);
           }
