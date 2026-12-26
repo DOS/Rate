@@ -17,15 +17,33 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
   isPlainRecord,
   readSafeOwnProp,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 
+export const MAX_BAIT_REPORT_RESPONSE_BYTES = 65_536;
+export const BAIT_REPORT_PREFETCH_TIMEOUT_MS = 10_000;
+export const BAIT_REPORT_SUBMIT_TIMEOUT_MS = 15_000;
+
+const MAX_BAIT_REPORT_TIMEOUT_MS = 60_000;
+const MAX_BAIT_REPORT_CONTENT_TYPE_LENGTH = 512;
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const JSON_SUFFIX_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/;
+const STRICT_JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.+-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ABORTED_OR_TIMED_OUT = Symbol('bait_report_aborted_or_timed_out');
+const TIMEOUT_ABORT_REASON = Symbol('bait_report_timeout_abort');
+const ABORTED_FALLBACK_READ = Symbol('bait_report_aborted_fallback_read');
+
+function noop(): void {}
 const VALID_REPORT_STATUSES: ReadonlySet<string> = new Set([
   'active',
   'retracted',
@@ -57,8 +75,12 @@ export interface BaitReportResponseLike {
   readonly ok: boolean;
   readonly status: number;
   readonly headers?: { get?: (name: string) => string | null } | null;
-  readonly body?: { cancel?: () => unknown } | null;
-  json: () => Promise<unknown>;
+  readonly body?: {
+    cancel?: () => unknown;
+    getReader?: () => unknown;
+  } | null;
+  readonly text?: () => Promise<string>;
+  json?: () => Promise<unknown>;
 }
 
 export interface BaitPriceReportDialogProps {
@@ -121,16 +143,368 @@ function hasOwnPropSafe(source: Record<string, unknown>, key: string): boolean {
   }
 }
 
-function isJsonContentType(res: BaitReportResponseLike): boolean {
-  let raw: string | null | undefined;
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
   try {
-    raw = res.headers?.get?.('content-type');
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveBaitReportTimeoutMs(
+  rawTimeoutMs: number | undefined,
+  fallbackMs: number
+): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_BAIT_REPORT_TIMEOUT_MS);
+  }
+  return fallbackMs;
+}
+
+interface BaitReportResponseMeta {
+  readonly ok: boolean;
+  readonly status: number;
+}
+
+function readBaitReportResponseMeta(
+  res: BaitReportResponseLike | null | undefined
+): BaitReportResponseMeta | null {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return null;
+  }
+  let ok: unknown;
+  let status: unknown;
+  try {
+    ok = res.ok;
+    status = res.status;
+  } catch {
+    return null;
+  }
+  if (
+    typeof ok !== 'boolean' ||
+    typeof status !== 'number' ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599
+  ) {
+    return null;
+  }
+  return { ok, status };
+}
+
+function isSuccessJsonStatus(meta: BaitReportResponseMeta): boolean {
+  return (
+    meta.ok &&
+    meta.status >= 200 &&
+    meta.status <= 299 &&
+    meta.status !== 204 &&
+    meta.status !== 205
+  );
+}
+
+/**
+ * Validates that a fetch response declares a strict JSON media type while
+ * rejecting overlong, comma-joined, control-char, lone-surrogate, or throwing
+ * `Content-Type` headers.
+ */
+export function isJsonContentType(
+  res: BaitReportResponseLike | null | undefined
+): boolean {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return false;
+  }
+  let raw: unknown;
+  try {
+    const headers = res.headers;
+    if (
+      headers === null ||
+      headers === undefined ||
+      typeof headers.get !== 'function'
+    ) {
+      return false;
+    }
+    raw = headers.get('content-type');
   } catch {
     return false;
   }
   if (typeof raw !== 'string') return false;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_BAIT_REPORT_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
   const mime = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
-  return mime === 'application/json' || JSON_SUFFIX_MIME_RE.test(mime);
+  return STRICT_JSON_MEDIA_TYPE_RE.test(mime);
+}
+
+function isBoundedContentLengthAllowed(
+  res: BaitReportResponseLike,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = res.headers;
+    if (headers === null || headers === undefined) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+async function raceFallbackJsonRead(
+  res: BaitReportResponseLike,
+  jsonFn: (this: unknown) => Promise<unknown>,
+  signal?: AbortSignal
+): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_FALLBACK_READ> | null = signal
+    ? new Promise<typeof ABORTED_FALLBACK_READ>((resolve) => {
+        if (isSignalAbortedSafe(signal)) {
+          resolve(ABORTED_FALLBACK_READ);
+          return;
+        }
+        onAbort = () => {
+          resolve(ABORTED_FALLBACK_READ);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+        } catch {
+          // Ignore non-standard AbortSignal implementations.
+        }
+      })
+    : null;
+
+  try {
+    const jsonPromise = Promise.resolve(jsonFn.call(res));
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+    }
+    const raced = abortPromise
+      ? await Promise.race([jsonPromise, abortPromise])
+      : await jsonPromise;
+    if (raced === ABORTED_FALLBACK_READ || isSignalAbortedSafe(signal)) {
+      cancelUnreadResponseBody(res);
+      return { ok: false, aborted: true };
+    }
+    return { ok: true, value: raced };
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: isSignalAbortedSafe(signal) };
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+  }
+}
+
+async function readBaitReportJsonBody(
+  res: BaitReportResponseLike,
+  signal?: AbortSignal
+): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly aborted: boolean }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: true };
+  }
+  if (!isBoundedContentLengthAllowed(res, MAX_BAIT_REPORT_RESPONSE_BYTES)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+
+  let bodyIsNullish = false;
+  let hasStreamBody = false;
+  try {
+    const body = res.body;
+    bodyIsNullish = body == null;
+    const rawGetReader = bodyIsNullish ? undefined : body?.getReader;
+    if (
+      !bodyIsNullish &&
+      rawGetReader !== undefined &&
+      typeof rawGetReader !== 'function'
+    ) {
+      cancelUnreadResponseBody(res);
+      return { ok: false, aborted: false };
+    }
+    hasStreamBody = !bodyIsNullish && typeof rawGetReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+
+  let hasTextMethod = false;
+  try {
+    hasTextMethod = typeof res.text === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+
+  if (hasStreamBody || hasTextMethod) {
+    const bounded = await readBoundedJsonResponse(
+      res as unknown as Response,
+      MAX_BAIT_REPORT_RESPONSE_BYTES,
+      signal
+    );
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(res);
+      return { ok: false, aborted: bounded.aborted };
+    }
+    return { ok: true, value: bounded.value };
+  }
+
+  let jsonFn: unknown;
+  try {
+    jsonFn = res.json;
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+  if (typeof jsonFn !== 'function') {
+    cancelUnreadResponseBody(res);
+    return { ok: false, aborted: false };
+  }
+  return raceFallbackJsonRead(
+    res,
+    jsonFn as (this: unknown) => Promise<unknown>,
+    signal
+  );
+}
+
+interface BaitReportTimeoutGuard {
+  readonly fetchSignal: AbortSignal;
+  readonly bodySignal: AbortSignal;
+  readonly racePromise: Promise<typeof ABORTED_OR_TIMED_OUT>;
+  readonly didTimeout: () => boolean;
+  readonly cleanup: () => void;
+}
+
+function createBaitReportTimeoutGuard(options: {
+  readonly externalSignal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly defaultTimeoutMs: number;
+}): BaitReportTimeoutGuard {
+  const resolvedTimeoutMs = resolveBaitReportTimeoutMs(
+    options.timeoutMs,
+    options.defaultTimeoutMs
+  );
+  const useExternalSignalForFetch =
+    options.externalSignal !== undefined && options.timeoutMs === undefined;
+
+  const linkedController = new AbortController();
+  let timedOut = false;
+  let cleanedUp = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let resolveRace!: (value: typeof ABORTED_OR_TIMED_OUT) => void;
+  const racePromise = new Promise<typeof ABORTED_OR_TIMED_OUT>((resolve) => {
+    resolveRace = resolve;
+  });
+
+  const clearTimer = (): void => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const onExternalAbort = (): void => {
+    clearTimer();
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  };
+
+  if (isSignalAbortedSafe(options.externalSignal)) {
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  } else {
+    if (options.externalSignal) {
+      try {
+        options.externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (cleanedUp || isSignalAbortedSafe(options.externalSignal)) {
+        return;
+      }
+      timedOut = true;
+      abortControllerBestEffort(linkedController, TIMEOUT_ABORT_REASON);
+      resolveRace(ABORTED_OR_TIMED_OUT);
+    }, resolvedTimeoutMs);
+  }
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimer();
+    if (options.externalSignal) {
+      try {
+        options.externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+  };
+
+  return {
+    fetchSignal: useExternalSignalForFetch
+      ? options.externalSignal!
+      : linkedController.signal,
+    bodySignal: linkedController.signal,
+    racePromise,
+    didTimeout: () => timedOut,
+    cleanup,
+  };
 }
 
 function parseExistingReportRecord(raw: unknown): ExistingReportState | null {
@@ -180,35 +554,33 @@ export function parseExistingBaitReportPayload(
 
 /**
  * Validates a `GET /api/v1/rate/merchants/[id]/bait-report` fetch response,
- * rejecting non-ok, HTTP 204/205, non-JSON, and malformed envelopes while
- * canceling unread response bodies.
+ * rejecting non-ok, non-2xx, HTTP 204/205, non-JSON, oversized, aborted, and
+ * malformed envelopes while canceling unread response bodies.
  */
 export async function parseExistingBaitReportResponse(
-  res: BaitReportResponseLike
+  res: BaitReportResponseLike,
+  signal?: AbortSignal
 ): Promise<ExistingBaitReportParseResult> {
-  if (
-    !res.ok ||
-    res.status === 204 ||
-    res.status === 205 ||
-    !isJsonContentType(res)
-  ) {
+  if (isSignalAbortedSafe(signal)) {
     cancelUnreadResponseBody(res);
     return { ok: false };
   }
-  let raw: unknown;
-  try {
-    raw = await res.json();
-  } catch {
+  const meta = readBaitReportResponseMeta(res);
+  if (!meta || !isSuccessJsonStatus(meta) || !isJsonContentType(res)) {
     cancelUnreadResponseBody(res);
     return { ok: false };
   }
-  return parseExistingBaitReportPayload(raw);
+  const readResult = await readBaitReportJsonBody(res, signal);
+  if (!readResult.ok || isSignalAbortedSafe(signal)) {
+    return { ok: false };
+  }
+  return parseExistingBaitReportPayload(readResult.value);
 }
 
 /**
  * Pure mapper for `POST /api/v1/rate/merchants/[id]/bait-report` outcomes.
- * Allowlists 403 error codes and fails closed on 204/205 or malformed 2xx
- * envelopes without mutating state.
+ * Allowlists 403 error codes and fails closed on 204/205, non-2xx, or
+ * malformed 2xx envelopes without mutating state.
  */
 export function mapBaitReportSubmitOutcome(
   status: number,
@@ -216,10 +588,19 @@ export function mapBaitReportSubmitOutcome(
   action: BaitReportAction,
   payload: unknown
 ): BaitReportSubmitOutcome {
-  if (status === 401) {
+  if (
+    typeof status !== 'number' ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599 ||
+    typeof ok !== 'boolean'
+  ) {
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+  if (status === 401 && !ok) {
     return { kind: 'auth', messageKey: 'baitReportAuthRequired' };
   }
-  if (status === 403) {
+  if (status === 403 && !ok) {
     const rawCode = readSafeOwnProp(payload, 'code');
     const code = typeof rawCode === 'string' ? rawCode.trim() : '';
     if (code === 'REPORT_DISMISSED') {
@@ -230,10 +611,10 @@ export function mapBaitReportSubmitOutcome(
     }
     return { kind: 'error', messageKey: 'baitReportGenericError' };
   }
-  if (status === 429) {
+  if (status === 429 && !ok) {
     return { kind: 'error', messageKey: 'baitReportRateLimitError' };
   }
-  if (!ok || status === 204 || status === 205) {
+  if (!ok || status < 200 || status > 299 || status === 204 || status === 205) {
     return { kind: 'error', messageKey: 'baitReportGenericError' };
   }
 
@@ -302,91 +683,132 @@ export function mapBaitReportSubmitOutcome(
 
 /**
  * Resolves a `POST /api/v1/rate/merchants/[id]/bait-report` response while
- * canceling unread bodies for 401, 429, 204/205, non-403 errors, non-JSON,
- * and malformed JSON responses.
+ * enforcing bounded JSON reads and canceling unread bodies for 401, 429,
+ * 204/205, non-2xx, non-403 errors, non-JSON, oversized, aborted, and
+ * malformed JSON responses.
  */
 export async function resolveBaitReportSubmitResponse(
   res: BaitReportResponseLike,
-  action: BaitReportAction
+  action: BaitReportAction,
+  signal?: AbortSignal
 ): Promise<BaitReportSubmitOutcome> {
-  if (res.status === 401) {
-    cancelUnreadResponseBody(res);
-    return { kind: 'auth', messageKey: 'baitReportAuthRequired' };
-  }
-  if (res.status === 429) {
-    cancelUnreadResponseBody(res);
-    return { kind: 'error', messageKey: 'baitReportRateLimitError' };
-  }
-  if (res.status === 204 || res.status === 205) {
+  if (isSignalAbortedSafe(signal)) {
     cancelUnreadResponseBody(res);
     return { kind: 'error', messageKey: 'baitReportGenericError' };
   }
-  if (!res.ok && res.status !== 403) {
+  const meta = readBaitReportResponseMeta(res);
+  if (!meta) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', messageKey: 'baitReportGenericError' };
+  }
+  if (meta.status === 401 && !meta.ok) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', messageKey: 'baitReportAuthRequired' };
+  }
+  if (meta.status === 429 && !meta.ok) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', messageKey: 'baitReportRateLimitError' };
+  }
+  const isAllowed403 = meta.status === 403 && !meta.ok;
+  if (!isAllowed403 && !isSuccessJsonStatus(meta)) {
     cancelUnreadResponseBody(res);
     return { kind: 'error', messageKey: 'baitReportGenericError' };
   }
   if (!isJsonContentType(res)) {
     cancelUnreadResponseBody(res);
-    return mapBaitReportSubmitOutcome(res.status, res.ok, action, null);
+    return mapBaitReportSubmitOutcome(meta.status, meta.ok, action, null);
   }
-  let raw: unknown = null;
-  try {
-    raw = await res.json();
-  } catch {
-    cancelUnreadResponseBody(res);
-    raw = null;
-  }
-  return mapBaitReportSubmitOutcome(res.status, res.ok, action, raw);
+  const readResult = await readBaitReportJsonBody(res, signal);
+  const raw = readResult.ok ? readResult.value : null;
+  return mapBaitReportSubmitOutcome(meta.status, meta.ok, action, raw);
 }
 
 /**
  * Executes the initial `GET /api/v1/rate/merchants/[id]/bait-report` pre-fetch
  * with `cache: 'no-store'`, `credentials: 'include'`, `redirect: 'error'`,
- * `AbortSignal`, and stale/aborted unread body cleanup.
+ * `AbortSignal`, bounded timeout, and stale/aborted unread body cleanup.
  */
 export async function executeBaitReportPrefetch(options: {
   readonly merchantId: string;
   readonly productId?: string | null;
   readonly signal?: AbortSignal;
   readonly isStale?: () => boolean;
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }): Promise<ExistingBaitReportParseResult | null> {
   const fetchFn = options.fetchImpl ?? fetch;
-  const isStale = () =>
-    Boolean(options.isStale?.()) || Boolean(options.signal?.aborted);
+  const isExternallyStale = (): boolean => {
+    if (isSignalAbortedSafe(options.signal)) return true;
+    if (!options.isStale) return false;
+    try {
+      return Boolean(options.isStale());
+    } catch {
+      return true;
+    }
+  };
 
-  if (isStale()) return null;
+  if (isExternallyStale()) return null;
+
+  const guard = createBaitReportTimeoutGuard({
+    externalSignal: options.signal,
+    timeoutMs: options.timeoutMs,
+    defaultTimeoutMs: BAIT_REPORT_PREFETCH_TIMEOUT_MS,
+  });
 
   const query = options.productId
     ? `?productId=${encodeURIComponent(options.productId)}`
     : '';
   try {
-    const res = await fetchFn(
-      `/api/v1/rate/merchants/${encodeURIComponent(options.merchantId)}/bait-report${query}`,
-      {
-        method: 'GET',
-        cache: 'no-store',
-        credentials: 'include',
-        redirect: 'error',
-        signal: options.signal,
-      }
+    let responseHandled = false;
+    let raceEnded = false;
+
+    const fetchPromise = Promise.resolve(
+      fetchFn(
+        `/api/v1/rate/merchants/${encodeURIComponent(options.merchantId)}/bait-report${query}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          credentials: 'include',
+          redirect: 'error',
+          signal: guard.fetchSignal,
+        }
+      )
     );
-    if (isStale()) {
+    fetchPromise.then((lateRes) => {
+      if (!responseHandled && raceEnded) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      return null;
+    }
+
+    responseHandled = true;
+    const res = raced;
+    if (isExternallyStale() || guard.didTimeout()) {
       cancelUnreadResponseBody(res);
       return null;
     }
-    const parsed = await parseExistingBaitReportResponse(res);
-    if (isStale()) return null;
+    const parsed = await parseExistingBaitReportResponse(res, guard.bodySignal);
+    if (isExternallyStale() || guard.didTimeout()) return null;
     return parsed;
   } catch {
     return null;
+  } finally {
+    guard.cleanup();
   }
 }
 
 /**
  * Executes `POST /api/v1/rate/merchants/[id]/bait-report` with
  * `cache: 'no-store'`, `credentials: 'include'`, `redirect: 'error'`,
- * `AbortSignal`, and stale/aborted unread body cleanup.
+ * `AbortSignal`, bounded timeout, and stale/aborted unread body cleanup.
+ * Distinguishes timeout aborts (returns `baitReportGenericError`) from
+ * external unmount/target-change aborts (returns `null`).
  */
 export async function executeBaitReportSubmit(options: {
   readonly merchantId: string;
@@ -394,37 +816,88 @@ export async function executeBaitReportSubmit(options: {
   readonly body: Readonly<Record<string, unknown>>;
   readonly signal?: AbortSignal;
   readonly isStale?: () => boolean;
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }): Promise<BaitReportSubmitOutcome | null> {
   const fetchFn = options.fetchImpl ?? fetch;
-  const isStale = () =>
-    Boolean(options.isStale?.()) || Boolean(options.signal?.aborted);
+  const isExternallyStale = (): boolean => {
+    if (isSignalAbortedSafe(options.signal)) return true;
+    if (!options.isStale) return false;
+    try {
+      return Boolean(options.isStale());
+    } catch {
+      return true;
+    }
+  };
 
-  if (isStale()) return null;
+  if (isExternallyStale()) return null;
+
+  const guard = createBaitReportTimeoutGuard({
+    externalSignal: options.signal,
+    timeoutMs: options.timeoutMs,
+    defaultTimeoutMs: BAIT_REPORT_SUBMIT_TIMEOUT_MS,
+  });
 
   try {
-    const res = await fetchFn(
-      `/api/v1/rate/merchants/${encodeURIComponent(options.merchantId)}/bait-report`,
-      {
-        method: 'POST',
-        cache: 'no-store',
-        credentials: 'include',
-        redirect: 'error',
-        signal: options.signal,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(options.body),
-      }
+    let responseHandled = false;
+    let raceEnded = false;
+
+    const fetchPromise = Promise.resolve(
+      fetchFn(
+        `/api/v1/rate/merchants/${encodeURIComponent(options.merchantId)}/bait-report`,
+        {
+          method: 'POST',
+          cache: 'no-store',
+          credentials: 'include',
+          redirect: 'error',
+          signal: guard.fetchSignal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(options.body),
+        }
+      )
     );
-    if (isStale()) {
+    fetchPromise.then((lateRes) => {
+      if (!responseHandled && raceEnded) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (isExternallyStale()) return null;
+      if (guard.didTimeout()) {
+        return { kind: 'error', messageKey: 'baitReportGenericError' };
+      }
+      return null;
+    }
+
+    responseHandled = true;
+    const res = raced;
+    if (isExternallyStale()) {
       cancelUnreadResponseBody(res);
       return null;
     }
-    const outcome = await resolveBaitReportSubmitResponse(res, options.action);
-    if (isStale()) return null;
+    if (guard.didTimeout()) {
+      cancelUnreadResponseBody(res);
+      return { kind: 'error', messageKey: 'baitReportGenericError' };
+    }
+    const outcome = await resolveBaitReportSubmitResponse(
+      res,
+      options.action,
+      guard.bodySignal
+    );
+    if (isExternallyStale()) return null;
+    if (guard.didTimeout()) {
+      return { kind: 'error', messageKey: 'baitReportGenericError' };
+    }
     return outcome;
   } catch {
-    if (isStale()) return null;
+    if (isExternallyStale()) return null;
     return { kind: 'error', messageKey: 'baitReportGenericError' };
+  } finally {
+    guard.cleanup();
   }
 }
 
@@ -500,11 +973,12 @@ export function startBaitReportPrefetch(options: {
   readonly setExisting: (next: ExistingReportState | null) => void;
   readonly setReason: (next: BaitReportReason) => void;
   readonly setQuotedPriceInput: (next: string) => void;
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }): BaitReportPrefetchHandle {
   const { refs } = options;
 
-  refs.prefetchAbortRef.current?.abort();
+  abortControllerBestEffort(refs.prefetchAbortRef.current);
   const controller = new AbortController();
   refs.prefetchAbortRef.current = controller;
 
@@ -513,7 +987,7 @@ export function startBaitReportPrefetch(options: {
 
   const isStale = () =>
     !refs.mountedRef.current ||
-    controller.signal.aborted ||
+    isSignalAbortedSafe(controller.signal) ||
     refs.targetSeqRef.current !== options.targetSeq ||
     refs.requestSeqRef.current !== requestSeq;
 
@@ -522,6 +996,7 @@ export function startBaitReportPrefetch(options: {
     productId: options.productId,
     signal: controller.signal,
     isStale,
+    timeoutMs: options.timeoutMs ?? BAIT_REPORT_PREFETCH_TIMEOUT_MS,
     fetchImpl: options.fetchImpl,
   }).then((result) => {
     if (refs.prefetchAbortRef.current === controller) {
@@ -568,6 +1043,8 @@ export async function runBaitReportSubmit(options: {
   ) => void;
   readonly setReason: (next: BaitReportReason) => void;
   readonly setQuotedPriceInput: (next: string) => void;
+  readonly timeoutMs?: number;
+  readonly prefetchTimeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }): Promise<{ readonly restartedPrefetch: BaitReportPrefetchHandle | null }> {
   const { refs } = options;
@@ -580,10 +1057,10 @@ export async function runBaitReportSubmit(options: {
 
   const prefetchWasUnresolved = !refs.prefetchResolvedRef.current;
 
-  refs.prefetchAbortRef.current?.abort();
+  abortControllerBestEffort(refs.prefetchAbortRef.current);
   refs.prefetchAbortRef.current = null;
 
-  refs.submitAbortRef.current?.abort();
+  abortControllerBestEffort(refs.submitAbortRef.current);
   const controller = new AbortController();
   refs.submitAbortRef.current = controller;
 
@@ -593,7 +1070,7 @@ export async function runBaitReportSubmit(options: {
 
   const isStale = () =>
     !refs.mountedRef.current ||
-    controller.signal.aborted ||
+    isSignalAbortedSafe(controller.signal) ||
     refs.targetSeqRef.current !== submitTargetSeq ||
     refs.requestSeqRef.current !== submitRequestSeq;
 
@@ -641,6 +1118,7 @@ export async function runBaitReportSubmit(options: {
       body,
       signal: controller.signal,
       isStale,
+      timeoutMs: options.timeoutMs ?? BAIT_REPORT_SUBMIT_TIMEOUT_MS,
       fetchImpl: options.fetchImpl,
     });
 
@@ -702,6 +1180,7 @@ export async function runBaitReportSubmit(options: {
       setExisting: options.setExisting,
       setReason: options.setReason,
       setQuotedPriceInput: options.setQuotedPriceInput,
+      timeoutMs: options.prefetchTimeoutMs,
       fetchImpl: options.fetchImpl,
     });
     return { restartedPrefetch };
