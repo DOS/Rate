@@ -626,15 +626,52 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         );
       }
 
-      // 2c. Non-eligibility 403 responses (CROSS_SITE, FORBIDDEN_ORIGIN, empty/WAF, unauthorized sender) -> socialLinkNetworkError
+      // 2c. 403 CROSS_SITE renders amber web-fallback CTA; other non-eligibility 403 responses -> socialLinkNetworkError
+      nextSocialSubmitResponse = async () => ({
+        ok: false,
+        status: 403,
+        code: 'CROSS_SITE',
+        data: null,
+      });
+      await triggerSocialSubmit(sampleUrl);
+      assert.equal(
+        socialFeedbackEl.style.color,
+        '#fcd34d',
+        'social-link 403 CROSS_SITE: must use amber fallback color'
+      );
+      assert.equal(
+        socialFeedbackEl.textContent,
+        `${t('socialLinkCrossSiteFallback')} `,
+        'social-link 403 CROSS_SITE: must render web fallback message'
+      );
+      assert.equal(socialFeedbackEl.children.length, 1);
+      assert.equal(
+        socialFeedbackEl.children[0]?.href,
+        'https://rate.vn/smartphones'
+      );
+      assert.equal(socialFeedbackEl.children[0]?.target, '_blank');
+      assert.equal(socialFeedbackEl.children[0]?.rel, 'noopener noreferrer');
+      assert.equal(
+        socialFeedbackEl.children[0]?.textContent,
+        `${t('socialLinkOpenWebCta')} ↗`
+      );
+      assert.notEqual(
+        socialFeedbackEl.textContent,
+        t('socialLinkNetworkError')
+      );
+      assert.notEqual(
+        socialFeedbackEl.textContent,
+        t('baitReportEligibilityErr')
+      );
+
       for (const [desc, resp] of [
-        [
-          '403 CROSS_SITE',
-          { ok: false, status: 403, code: 'CROSS_SITE', data: null },
-        ],
         [
           '403 FORBIDDEN_ORIGIN',
           { ok: false, status: 403, code: 'FORBIDDEN_ORIGIN', data: null },
+        ],
+        [
+          '403 ORIGIN_NOT_ALLOWED',
+          { ok: false, status: 403, code: 'ORIGIN_NOT_ALLOWED', data: null },
         ],
         [
           '403 empty code (WAF/proxy)',
@@ -806,7 +843,9 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
       );
       const triggerBaitSubmit = async () => {
         baitFeedbackEl.textContent = '';
+        baitFeedbackEl.innerHTML = '';
         baitFeedbackEl.style.color = '';
+        baitFeedbackEl.children.length = 0;
         baitClickHandlers[0]!();
         await flushMicrotasks(10);
       };
@@ -860,11 +899,41 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         );
       }
 
+      nextBaitSubmitResponse = async () => ({
+        ok: false,
+        status: 403,
+        code: 'CROSS_SITE',
+        data: null,
+      });
+      await triggerBaitSubmit();
+      assert.equal(
+        baitFeedbackEl.style.color,
+        '#fcd34d',
+        'bait-report 403 CROSS_SITE: must use amber fallback color'
+      );
+      assert.equal(
+        baitFeedbackEl.innerHTML,
+        '',
+        'bait-report 403 CROSS_SITE: must use DOM link instead of innerHTML'
+      );
+      assert.equal(baitFeedbackEl.children.length, 1);
+      assert.equal(
+        baitFeedbackEl.children[0]?.href,
+        `https://rate.vn/merchants/${validMerchantId}?report_bait=1&price=25000000#mer-reviews`
+      );
+      assert.equal(baitFeedbackEl.children[0]?.target, '_blank');
+      assert.equal(baitFeedbackEl.children[0]?.rel, 'noopener noreferrer');
+      assert.equal(
+        baitFeedbackEl.children[0]?.textContent,
+        `${t('baitReportCrossSiteCta')} ↗`
+      );
+      assert.notEqual(baitFeedbackEl.textContent, t('baitReportGenericErr'));
+      assert.notEqual(
+        baitFeedbackEl.textContent,
+        t('baitReportEligibilityErr')
+      );
+
       for (const [desc, resp] of [
-        [
-          '403 CROSS_SITE',
-          { ok: false, status: 403, code: 'CROSS_SITE', data: null },
-        ],
         [
           '403 ORIGIN_NOT_ALLOWED',
           { ok: false, status: 403, code: 'ORIGIN_NOT_ALLOWED', data: null },

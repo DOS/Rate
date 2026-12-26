@@ -1106,6 +1106,9 @@
   "baitReportAuthCta": {
     "message": "Sign in on Rate to submit report"
   },
+  "baitReportCrossSiteCta": {
+    "message": "This report must be submitted on Rate web"
+  },
   "baitReportEligibilityErr": {
     "message": "Requires a verified account at least 7 days old."
   },
@@ -1153,6 +1156,12 @@
   },
   "socialLinkSignInCta": {
     "message": "Sign in"
+  },
+  "socialLinkCrossSiteFallback": {
+    "message": "Browser security blocked direct submission. Please submit this review link on Rate web."
+  },
+  "socialLinkOpenWebCta": {
+    "message": "Open on Rate"
   },
   "socialLinkNetworkError": {
     "message": "Could not reach Rate. Please try again."

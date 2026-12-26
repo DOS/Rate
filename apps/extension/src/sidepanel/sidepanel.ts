@@ -257,6 +257,32 @@ function sanitizeSafeHttpUrl(rawUrl: unknown): string {
   }
 }
 
+function decodeHtmlHrefEntities(href: string): string {
+  return href.replace(
+    /&(?:amp|#39|quot|lt|gt);/g,
+    (entity) =>
+      ({
+        '&amp;': '&',
+        '&#39;': "'",
+        '&quot;': '"',
+        '&lt;': '<',
+        '&gt;': '>',
+      })[entity] ?? entity
+  );
+}
+
+function toSafeDomExternalHref(
+  rawUrl: string | null | undefined,
+  fallbackUrl = DEFAULT_API_BASE_URL
+): string {
+  const unescapedRaw =
+    typeof rawUrl === 'string' ? decodeHtmlHrefEntities(rawUrl) : rawUrl;
+  const unescapedFallback = decodeHtmlHrefEntities(fallbackUrl);
+  const escaped = escapeSafeExternalHref(unescapedRaw, unescapedFallback);
+  if (!escaped) return '';
+  return sanitizeSafeHttpUrl(decodeHtmlHrefEntities(escaped));
+}
+
 function normalizeExtensionSettings(raw: unknown): ExtensionSettings {
   const rec = isPlainRecord(raw) ? raw : null;
   const rawApiBase = safeGetOwn(rec, 'apiBaseUrl');
@@ -438,20 +464,28 @@ async function fetchAndRenderDealRadar(
   slot.innerHTML = '';
 
   const { signal, cleanup } = createBoundedTimeoutSignal(8_000);
+  let res: Response | undefined;
+  let bodyConsumed = false;
   try {
     const safeCategory = cleanUrlSegment(categorySlug, 120);
     const catParam = safeCategory
       ? `&category=${encodeSurrogateSafeUriComponent(safeCategory)}`
       : '';
-    const res = await fetch(
+    res = await fetch(
       `${safeSettings.apiBaseUrl}/api/v1/rate/deals?limit=4${catParam}`,
       signal ? { redirect: 'error', signal } : { redirect: 'error' }
     );
-    if (!res.ok) {
+    if (!res) return;
+    if (
+      generationAtStart !== panelLoadGeneration ||
+      res.ok !== true ||
+      res.status === 204
+    ) {
       releaseResponseBody(res);
       return;
     }
     const rawJson = await readJsonResponseSafely(res, signal);
+    bodyConsumed = true;
     if (generationAtStart !== panelLoadGeneration) return;
     const parsed = parseDealRadarFeedPayload(rawJson);
     if (!parsed) return;
@@ -656,6 +690,9 @@ async function fetchAndRenderDealRadar(
       </div>
     `;
   } catch {
+    if (res && !bodyConsumed) {
+      releaseResponseBody(res);
+    }
     // Non-blocking radar feed
   } finally {
     cleanup();
@@ -673,16 +710,24 @@ async function fetchAndRenderMerchantTrustDirectory(
   slot.innerHTML = '';
 
   const { signal, cleanup } = createBoundedTimeoutSignal(8_000);
+  let res: Response | undefined;
+  let bodyConsumed = false;
   try {
-    const res = await fetch(
+    res = await fetch(
       `${safeSettings.apiBaseUrl}/api/v1/rate/merchants?sort=trust_desc&limit=18`,
       signal ? { redirect: 'error', signal } : { redirect: 'error' }
     );
-    if (!res.ok) {
+    if (!res) return;
+    if (
+      generationAtStart !== panelLoadGeneration ||
+      res.ok !== true ||
+      res.status === 204
+    ) {
       releaseResponseBody(res);
       return;
     }
     const rawJson = await readJsonResponseSafely(res, signal);
+    bodyConsumed = true;
     if (generationAtStart !== panelLoadGeneration) return;
     const allMerchants = parseMerchantTrustFeedPayload(rawJson);
     if (allMerchants.length === 0) return;
@@ -696,6 +741,9 @@ async function fetchAndRenderMerchantTrustDirectory(
     slot.innerHTML = html;
     bindMerchantLogoErrorFallback(slot);
   } catch {
+    if (res && !bodyConsumed) {
+      releaseResponseBody(res);
+    }
     // Non-blocking merchant trust directory
   } finally {
     cleanup();
@@ -941,6 +989,7 @@ async function refreshPinnedAlertsLivePrices(
       chunks.map(async (chunk) => {
         const { signal, cleanup } = createBoundedTimeoutSignal(8_000);
         let res: Response | undefined;
+        let bodyConsumed = false;
         try {
           const query = chunk
             .map((s) => encodeSurrogateSafeUriComponent(s, 200))
@@ -950,18 +999,26 @@ async function refreshPinnedAlertsLivePrices(
             signal ? { redirect: 'error', signal } : { redirect: 'error' }
           );
           if (!res) return;
+          if (refreshSeq !== pinnedLiveRefreshSeq) {
+            releaseResponseBody(res);
+            return;
+          }
           let responseOk = false;
+          let responseStatus = 0;
           try {
             responseOk = res.ok === true;
+            responseStatus = res.status;
           } catch {
             releaseResponseBody(res);
             return;
           }
-          if (!responseOk) {
+          if (!responseOk || responseStatus === 204) {
             releaseResponseBody(res);
             return;
           }
           const json: unknown = await readJsonResponseSafely(res, signal);
+          bodyConsumed = true;
+          if (refreshSeq !== pinnedLiveRefreshSeq) return;
           const extracted = extractLivePricesFromWatchlistResponse(json);
           for (const [slugLower, price] of extracted) {
             const safeSlugLower = cleanUrlSegment(slugLower, 200).toLowerCase();
@@ -970,7 +1027,7 @@ async function refreshPinnedAlertsLivePrices(
             batchUpdates.set(safeSlugLower, safePrice);
           }
         } catch {
-          if (res) {
+          if (res && !bodyConsumed) {
             releaseResponseBody(res);
           }
           // Isolate per-chunk transient fetch failures so surviving chunks still update.
@@ -1932,6 +1989,45 @@ function renderPanelContent(
     if (submitBtn && feedbackEl) {
       const targetMerchantId = merchant.id;
       const targetPriceVnd = assessmentObservedPrice ?? signalPrice;
+      const renderBaitReportWebLink = (ctaKey: MessageKey): void => {
+        const qp: string[] = ['report_bait=1'];
+        if (matchedOfferIdForBait) {
+          qp.push(
+            `product=${encodeSurrogateSafeUriComponent(matchedOfferIdForBait)}`
+          );
+        }
+        if (typeof targetPriceVnd === 'number' && targetPriceVnd > 0) {
+          qp.push(`price=${Math.round(targetPriceVnd)}`);
+        }
+        const merchantSegment =
+          encodeSurrogateSafeUriComponent(targetMerchantId);
+        const deepUrl = resolveSafeApiRelativeUrl(
+          settings.apiBaseUrl,
+          `/merchants/${merchantSegment}?${qp.join('&')}#mer-reviews`,
+          `/merchants/${merchantSegment}`
+        );
+        const fallbackUrl = resolveSafeApiRelativeUrl(
+          settings.apiBaseUrl,
+          `/merchants/${merchantSegment}`,
+          '/'
+        );
+        const safeHref = toSafeDomExternalHref(deepUrl, fallbackUrl);
+        feedbackEl.style.color = '#fcd34d';
+        feedbackEl.textContent = '';
+        if (safeHref && typeof document.createElement === 'function') {
+          const link = document.createElement('a');
+          link.href = safeHref;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.style.color = '#ff6b66';
+          link.style.textDecoration = 'underline';
+          link.style.fontWeight = '600';
+          link.textContent = `${t(ctaKey)} ↗`;
+          feedbackEl.appendChild(link);
+        } else {
+          feedbackEl.textContent = t(ctaKey);
+        }
+      };
       submitBtn.addEventListener('click', () => {
         const selectedReason =
           radios.find((r) => r.checked)?.value || 'messaged_out_of_stock';
@@ -1966,37 +2062,27 @@ function renderPanelContent(
           .then((resp: unknown) => {
             const rec = isPlainRecord(resp) ? resp : null;
             const ok = rec ? safeGetOwn(rec, 'ok') === true : false;
-            const status = rec ? Number(safeGetOwn(rec, 'status') ?? 0) : 0;
+            const rawStatus = rec ? safeGetOwn(rec, 'status') : 0;
+            const status =
+              typeof rawStatus === 'number' && Number.isSafeInteger(rawStatus)
+                ? rawStatus
+                : 0;
+            const rawCode = rec ? safeGetOwn(rec, 'code') : '';
+            const errCode = typeof rawCode === 'string' ? rawCode.trim() : '';
             if (ok) {
               feedbackEl.style.color = '#34d399';
               feedbackEl.textContent = t('baitReportSuccess');
               return;
             }
             if (status === 401) {
-              const qp: string[] = ['report_bait=1'];
-              if (matchedOfferIdForBait) {
-                qp.push(
-                  `product=${encodeSurrogateSafeUriComponent(matchedOfferIdForBait)}`
-                );
-              }
-              if (typeof targetPriceVnd === 'number' && targetPriceVnd > 0) {
-                qp.push(`price=${Math.round(targetPriceVnd)}`);
-              }
-              const deepUrl = resolveSafeApiRelativeUrl(
-                settings.apiBaseUrl,
-                `/merchants/${encodeSurrogateSafeUriComponent(targetMerchantId)}?${qp.join('&')}#mer-reviews`,
-                `/merchants/${encodeSurrogateSafeUriComponent(targetMerchantId)}`
-              );
-              const safeHref = escapeSafeExternalHref(deepUrl);
-              feedbackEl.style.color = '#fcd34d';
-              feedbackEl.innerHTML = safeHref
-                ? `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color:#ff6b66;text-decoration:underline;font-weight:600;">${escapeHtml(t('baitReportAuthCta'))} ↗</a>`
-                : escapeHtml(t('baitReportAuthCta'));
+              renderBaitReportWebLink('baitReportAuthCta');
+              return;
+            }
+            if (status === 403 && errCode === 'CROSS_SITE') {
+              renderBaitReportWebLink('baitReportCrossSiteCta');
               return;
             }
             feedbackEl.style.color = '#f87171';
-            const rawCode = rec ? safeGetOwn(rec, 'code') : '';
-            const errCode = typeof rawCode === 'string' ? rawCode.trim() : '';
             if (status === 403 && errCode === 'REPORT_DISMISSED') {
               feedbackEl.textContent = t('baitReportDismissedErr');
             } else if (
@@ -2051,6 +2137,32 @@ function renderPanelContent(
 
     if (socialSubmitBtn && socialInput && socialFeedbackEl) {
       const targetMasterId = masterUuidForSocial;
+      const renderSocialWebFallback = (
+        messageKey: MessageKey,
+        ctaKey: MessageKey,
+        targetUrl: string
+      ): void => {
+        const loginFallbackUrl = resolveSafeApiRelativeUrl(
+          settings.apiBaseUrl,
+          '/login',
+          '/login'
+        );
+        const candidateUrl = targetUrl.trim() || loginFallbackUrl;
+        const safeHref = toSafeDomExternalHref(candidateUrl, loginFallbackUrl);
+        socialFeedbackEl.style.color = '#fcd34d';
+        socialFeedbackEl.textContent = `${t(messageKey)} `;
+        if (safeHref && typeof document.createElement === 'function') {
+          const link = document.createElement('a');
+          link.href = safeHref;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.style.color = '#ff6b66';
+          link.style.textDecoration = 'underline';
+          link.style.fontWeight = '600';
+          link.textContent = `${t(ctaKey)} ↗`;
+          socialFeedbackEl.appendChild(link);
+        }
+      };
       socialSubmitBtn.addEventListener('click', () => {
         void (async () => {
           const rawUrl = safeString(socialInput.value, 1000).trim();
@@ -2100,25 +2212,24 @@ function renderPanelContent(
               return;
             }
             if (status === 401) {
-              socialFeedbackEl.style.color = '#fcd34d';
-              socialFeedbackEl.textContent = `${t('socialLinkAuthRequired')} `;
               const loginUrl = resolveSafeApiRelativeUrl(
                 settings.apiBaseUrl,
                 '/login',
                 '/login'
               );
-              const safeHref = escapeSafeExternalHref(loginUrl);
-              if (safeHref) {
-                const link = document.createElement('a');
-                link.href = safeHref;
-                link.target = '_blank';
-                link.rel = 'noopener noreferrer';
-                link.style.color = '#ff6b66';
-                link.style.textDecoration = 'underline';
-                link.style.fontWeight = '600';
-                link.textContent = `${t('socialLinkSignInCta')} ↗`;
-                socialFeedbackEl.appendChild(link);
-              }
+              renderSocialWebFallback(
+                'socialLinkAuthRequired',
+                'socialLinkSignInCta',
+                loginUrl
+              );
+              return;
+            }
+            if (status === 403 && errCode === 'CROSS_SITE') {
+              renderSocialWebFallback(
+                'socialLinkCrossSiteFallback',
+                'socialLinkOpenWebCta',
+                detailUrl
+              );
               return;
             }
             socialFeedbackEl.style.color = '#f87171';

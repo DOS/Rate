@@ -55,6 +55,7 @@ import { runContentScriptRecoveryWave126Tests } from './content/content-script-r
 import { runExtensionBoundedTimeoutWave124Tests } from './extension-bounded-timeout-wave124.test.js';
 import { runExtensionSubmitTimeoutWave125Tests } from './extension-submit-timeout-wave125.test.js';
 import { runExtensionSubmitEnvelopeWave127Tests } from './extension-submit-envelope-wave127.test.js';
+import { runExtensionCrossSiteFallbackWave129Tests } from './extension-cross-site-fallback-wave129.test.js';
 import {
   buildPillAriaLabel,
   resolveActionBadge,
@@ -5174,8 +5175,9 @@ async function main(): Promise<void> {
   await runExtensionSubmitTimeoutWave125Tests();
   await runContentScriptRecoveryWave126Tests();
   await runExtensionSubmitEnvelopeWave127Tests();
+  await runExtensionCrossSiteFallbackWave129Tests();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (19 modules).\n'
+    'All extension-runtime-guards tests passed (20 modules).\n'
   );
 }
 
