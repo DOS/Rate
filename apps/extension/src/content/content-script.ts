@@ -368,11 +368,17 @@ function renderShadowTrustPill(
         expectedCanonicalUrl &&
         sanitizeProductUrl(safeLocationHref()) !== expectedCanonicalUrl
       ) {
+        if (expectedSignature && lastProcessedSignature === expectedSignature) {
+          lastProcessedSignature = '';
+        }
         void inspectCurrentPage();
         return;
       }
       const body = safeReadProp(document, 'body');
       if (!body || typeof body !== 'object') {
+        if (expectedSignature && lastProcessedSignature === expectedSignature) {
+          lastProcessedSignature = '';
+        }
         return;
       }
       const shadowHtml = renderTrustPillShadowHtml(rawLookup);
@@ -641,6 +647,9 @@ function renderShadowCheckoutGuardBanner(
 
       const body = safeReadProp(document, 'body');
       if (!body || typeof body !== 'object') {
+        if (expectedSignature && lastCheckoutSignature === expectedSignature) {
+          lastCheckoutSignature = '';
+        }
         return;
       }
 
@@ -872,6 +881,11 @@ async function inspectCheckoutCartPage(currentUrl: string): Promise<void> {
       return;
     }
     const ok = safeGetOwn(response, 'ok');
+    if (typeof ok !== 'boolean') {
+      lastCheckoutSignature = '';
+      removeCheckoutGuardHost();
+      return;
+    }
     const status = safeHttpStatus(safeGetOwn(response, 'status'));
     const retryAfterSeconds = safeNonNegativeSafeNumber(
       safeGetOwn(response, 'retryAfterSeconds')
@@ -943,122 +957,160 @@ function deferWhilePrerendering(): boolean {
 }
 
 async function inspectCurrentPage(): Promise<void> {
-  if (deferWhilePrerendering()) return;
-  requestAnimationFrame(async () => {
+  try {
     if (deferWhilePrerendering()) return;
-    const currentUrl = safeLocationHref();
-    const isCheckoutRoute = isCheckoutOrCartUrl(currentUrl);
-    const signal = isCheckoutRoute
-      ? null
-      : extractProductSignalFromDom(document, currentUrl);
-    if (!signal) {
-      ++detectGeneration;
-      const shouldNotifyCleared = hasDetectedProduct;
-      hasDetectedProduct = false;
-      lastProcessedSignature = '';
-      rateLimitRetry.track('');
-      removeTrustPillHost();
-      if (shouldNotifyCleared) {
-        sendRuntimeMessageFireAndForget(
-          buildRuntimePayload([['type', 'RATE_PRODUCT_CLEARED']])
-        );
-      }
-      if (isCheckoutRoute) {
-        await inspectCheckoutCartPage(currentUrl);
-      } else {
+    requestAnimationFrame(async () => {
+      try {
+        if (deferWhilePrerendering()) return;
+        const currentUrl = safeLocationHref();
+        const isCheckoutRoute = isCheckoutOrCartUrl(currentUrl);
+        const signal = isCheckoutRoute
+          ? null
+          : extractProductSignalFromDom(document, currentUrl);
+        if (!signal) {
+          ++detectGeneration;
+          const shouldNotifyCleared = hasDetectedProduct;
+          hasDetectedProduct = false;
+          lastProcessedSignature = '';
+          rateLimitRetry.track('');
+          removeTrustPillHost();
+          if (shouldNotifyCleared) {
+            sendRuntimeMessageFireAndForget(
+              buildRuntimePayload([['type', 'RATE_PRODUCT_CLEARED']])
+            );
+          }
+          if (isCheckoutRoute) {
+            await inspectCheckoutCartPage(currentUrl);
+          } else {
+            ++checkoutGeneration;
+            lastCheckoutSignature = '';
+            removeCheckoutGuardHost();
+          }
+          return;
+        }
+
         ++checkoutGeneration;
         lastCheckoutSignature = '';
         removeCheckoutGuardHost();
-      }
-      return;
-    }
 
-    ++checkoutGeneration;
-    lastCheckoutSignature = '';
-    removeCheckoutGuardHost();
+        const signature = buildProductSignalSignature(signal);
+        if (signature === lastProcessedSignature) return;
+        lastProcessedSignature = signature;
+        hasDetectedProduct = true;
+        // Only the latest page's answer may draw or clear the pill: on a
+        // single-page shop an earlier lookup can answer after a later one.
+        const generation = ++detectGeneration;
 
-    const signature = buildProductSignalSignature(signal);
-    if (signature === lastProcessedSignature) return;
-    lastProcessedSignature = signature;
-    hasDetectedProduct = true;
-    rateLimitRetry.track(signature);
-    // Only the latest page's answer may draw or clear the pill: on a
-    // single-page shop an earlier lookup can answer after a later one.
-    const generation = ++detectGeneration;
-
-    try {
-      const rawResponse: unknown = await chrome.runtime.sendMessage(
-        buildRuntimePayload([
-          ['type', 'RATE_PRODUCT_DETECTED'],
-          ['signal', signal],
-        ])
-      );
-
-      if (generation !== detectGeneration) return;
-      if (!isPlainRecord(rawResponse)) {
-        removeTrustPillHost();
-        return;
-      }
-      if (safeGetOwn(rawResponse, 'stale') === true) return;
-      if (sanitizeProductUrl(safeLocationHref()) !== signal.canonicalUrl) {
-        void inspectCurrentPage();
-        return;
-      }
-      const ok = safeGetOwn(rawResponse, 'ok');
-      const rawStatus = safeGetOwn(rawResponse, 'status');
-      const status = safeHttpStatus(rawStatus);
-      const retryAfterSeconds = safeNonNegativeSafeNumber(
-        safeGetOwn(rawResponse, 'retryAfterSeconds')
-      );
-      if (ok === false && rawStatus === undefined) {
-        lastProcessedSignature = '';
-        hasDetectedProduct = false;
-        removeTrustPillHost();
-        return;
-      }
-      const response: {
-        ok?: boolean;
-        status?: number | null;
-        retryAfterSeconds?: number;
-      } = {};
-      if (typeof ok === 'boolean') {
-        setOwnProperty(response, 'ok', ok);
-      }
-      if (status !== null) {
-        setOwnProperty(response, 'status', status);
-      } else if (rawStatus === null) {
-        setOwnProperty(response, 'status', null);
-      }
-      if (retryAfterSeconds !== null) {
-        setOwnProperty(response, 'retryAfterSeconds', retryAfterSeconds);
-      }
-      rateLimitRetry.after(signature, response, () => {
-        lastProcessedSignature = '';
-        void inspectCurrentPage();
-      });
-      const responseData = safeGetOwn(rawResponse, 'data');
-      if (ok === true && isPlainRecord(responseData)) {
-        if (isTrustPillSignatureDismissed(signature)) {
-          removeTrustPillHost();
-        } else {
-          renderShadowTrustPill(
-            responseData as unknown as ExtensionLookupData,
-            generation,
-            signal.canonicalUrl,
-            signature
+        try {
+          rateLimitRetry.track(signature);
+          const rawResponse: unknown = await chrome.runtime.sendMessage(
+            buildRuntimePayload([
+              ['type', 'RATE_PRODUCT_DETECTED'],
+              ['signal', signal],
+            ])
           );
+
+          if (generation !== detectGeneration) return;
+          if (!isPlainRecord(rawResponse)) {
+            lastProcessedSignature = '';
+            removeTrustPillHost();
+            return;
+          }
+          if (safeGetOwn(rawResponse, 'stale') === true) return;
+          if (sanitizeProductUrl(safeLocationHref()) !== signal.canonicalUrl) {
+            lastProcessedSignature = '';
+            void inspectCurrentPage();
+            return;
+          }
+          const ok = safeGetOwn(rawResponse, 'ok');
+          if (typeof ok !== 'boolean') {
+            lastProcessedSignature = '';
+            removeTrustPillHost();
+            return;
+          }
+          const rawStatus = safeGetOwn(rawResponse, 'status');
+          const status = safeHttpStatus(rawStatus);
+          const retryAfterSeconds = safeNonNegativeSafeNumber(
+            safeGetOwn(rawResponse, 'retryAfterSeconds')
+          );
+          if (ok === false && rawStatus === undefined) {
+            lastProcessedSignature = '';
+            hasDetectedProduct = false;
+            removeTrustPillHost();
+            return;
+          }
+          if (
+            ok === false &&
+            rawStatus !== undefined &&
+            rawStatus !== null &&
+            status === null
+          ) {
+            lastProcessedSignature = '';
+            removeTrustPillHost();
+            return;
+          }
+          const responseData = safeGetOwn(rawResponse, 'data');
+          if (
+            ok === true &&
+            responseData !== undefined &&
+            responseData !== null &&
+            !isPlainRecord(responseData)
+          ) {
+            lastProcessedSignature = '';
+            removeTrustPillHost();
+            return;
+          }
+          const response: {
+            ok?: boolean;
+            status?: number | null;
+            retryAfterSeconds?: number;
+          } = {};
+          setOwnProperty(response, 'ok', ok);
+          if (status !== null) {
+            setOwnProperty(response, 'status', status);
+          } else if (rawStatus === null) {
+            setOwnProperty(response, 'status', null);
+          }
+          if (retryAfterSeconds !== null) {
+            setOwnProperty(response, 'retryAfterSeconds', retryAfterSeconds);
+          }
+          rateLimitRetry.after(signature, response, () => {
+            lastProcessedSignature = '';
+            void inspectCurrentPage();
+          });
+          if (ok === true && isPlainRecord(responseData)) {
+            if (isTrustPillSignatureDismissed(signature)) {
+              removeTrustPillHost();
+            } else {
+              renderShadowTrustPill(
+                responseData as unknown as ExtensionLookupData,
+                generation,
+                signal.canonicalUrl,
+                signature
+              );
+            }
+          } else {
+            // Nothing matched or the lookup failed: never leave the previous
+            // product's pill on a single-page shop (DOS/Rate#1300).
+            removeTrustPillHost();
+          }
+        } catch {
+          // Messaging failed (page unloading, worker restarting): drop the pill
+          // and reset the signature so subsequent navigation or DOM mutations can
+          // retry the lookup (DOS/Rate#1300, #5083).
+          if (generation === detectGeneration) {
+            lastProcessedSignature = '';
+            removeTrustPillHost();
+          }
         }
-      } else {
-        // Nothing matched or the lookup failed: never leave the previous
-        // product's pill on a single-page shop (DOS/Rate#1300).
-        removeTrustPillHost();
+      } catch {
+        // Guard async rAF callback against unexpected errors so they never
+        // surface as unhandled promise rejections (DOS/Rate#5083).
       }
-    } catch {
-      // Messaging failed (page unloading, worker restarting): drop the pill
-      // rather than show a stale one (DOS/Rate#1300).
-      if (generation === detectGeneration) removeTrustPillHost();
-    }
-  });
+    });
+  } catch {
+    // Ignore host page scheduling errors
+  }
 }
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1103,16 +1155,42 @@ if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
     }, 700);
   });
 
-  const body = safeReadProp(document, 'body');
-  if (body && typeof body === 'object') {
+  const observeBodyNode = (body: unknown): boolean => {
+    if (!body || typeof body !== 'object') {
+      return false;
+    }
     try {
       observer.observe(body as Node, {
         childList: true,
         subtree: true,
       });
+      return true;
     } catch {
       // Ignore host DOM observation errors
+      return false;
     }
+  };
+
+  const initialBody = safeReadProp(document, 'body');
+  if (initialBody && typeof initialBody === 'object') {
+    observeBodyNode(initialBody);
+  } else if (typeof safeReadProp(document, 'addEventListener') === 'function') {
+    const opts = {} as { once: boolean };
+    setOwnProperty(opts, 'once', true);
+    let handledDomContentLoaded = false;
+    safeCallMethod(
+      document,
+      'addEventListener',
+      'DOMContentLoaded',
+      () => {
+        if (handledDomContentLoaded) return;
+        handledDomContentLoaded = true;
+        if (observeBodyNode(safeReadProp(document, 'body'))) {
+          void inspectCurrentPage();
+        }
+      },
+      opts
+    );
   }
 }
 
