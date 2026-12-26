@@ -68,6 +68,7 @@ import {
   isRateDataUnavailableError,
   toRuntimeRateDataUnavailableError,
 } from '@/lib/isr-guards';
+import { createLogger, serializeError } from '@/lib/logger';
 import type { AggregateRatingJsonLdNode } from '@/lib/seo';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -172,6 +173,8 @@ const REPLY_RESPONDER_ROLES: ReadonlySet<BusinessMemberRole> = new Set([
   'manager',
   'responder',
 ]);
+
+const log = createLogger('server.rate.businesses');
 
 let testOverrides: BusinessesTestOverrides | null = null;
 
@@ -508,6 +511,9 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: null };
   }
   if (typeof raw === 'number') {
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
     if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
       return { ok: false, status: null };
     }
@@ -515,6 +521,9 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
+    if (trimmed === '0') {
+      return { ok: true, status: 0 };
+    }
     if (/^\d{3}$/.test(trimmed)) {
       const parsed = Number(trimmed);
       if (parsed >= 100 && parsed < 600) {
@@ -529,8 +538,9 @@ function parseEnvelopeHttpStatus(raw: unknown): {
 /**
  * Self-contained PostgREST envelope validator for business queries.
  * Rejects non-object envelopes, unreadable/throwing getters, revoked proxies,
- * invalid or non-finite HTTP statuses, HTTP >= 500 (even when `error` is null),
- * non-null `error`, and unexpected `data` shapes.
+ * invalid or non-finite HTTP statuses, transport-failure `status: 0` (even
+ * when `error` is null), HTTP >= 500 (even when `error` is null), non-null
+ * `error`, and unexpected `data` shapes.
  *
  * @internal Exported for unit tests.
  */
@@ -611,6 +621,30 @@ export function validateBusinessPostgrestEnvelope(
       ok: false,
       error: new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
+    };
+  }
+
+  // PostgREST / supabase-js returns `status: 0` on fetch/network failures.
+  // Reject error-less `status: 0` and prevent `status: 0` envelopes from being
+  // misclassified as missing-schema errors, while preserving genuine network
+  // failure `error` payloads and `status: 0`.
+  if (status === 0) {
+    if (
+      rawError !== null &&
+      rawError !== undefined &&
+      !isSchemaUnavailableError(rawError) &&
+      !isMissingSchemaTableError(rawError)
+    ) {
+      return {
+        ok: false,
+        error: rawError,
+        status: 0,
+      };
+    }
+    return {
+      ok: false,
+      error: new Error('PostgREST transport failure (HTTP 0).'),
+      status: 0,
     };
   }
 
@@ -2179,7 +2213,11 @@ function emptyListingCounts(): OwnerBusinessListingCounts {
 }
 
 function postgrestFailureStatus(status: number | null): 500 | 503 {
-  return status === 429 || status === 502 || status === 503 || status === 504
+  return status === 0 ||
+    status === 429 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
     ? 503
     : 500;
 }
@@ -3059,8 +3097,12 @@ export async function createOwnerBusiness(
     );
 
     if (!memberInsertEnvelope.ok) {
+      let rollbackOk = false;
+      let rollbackStatus: number | null = null;
+      let rollbackError: unknown = null;
+
       try {
-        validateBusinessPostgrestEnvelope(
+        const rollbackEnvelope = validateBusinessPostgrestEnvelope(
           await adminClient
             .schema('rate')
             .from('businesses')
@@ -3068,9 +3110,28 @@ export async function createOwnerBusiness(
             .eq('id', businessId),
           { expectArray: null }
         );
-      } catch {
-        // Best-effort rollback
+        rollbackOk = rollbackEnvelope.ok;
+        rollbackStatus = rollbackEnvelope.status;
+        if (!rollbackEnvelope.ok) {
+          rollbackError = rollbackEnvelope.error;
+        }
+      } catch (err) {
+        rollbackOk = false;
+        rollbackError = err;
       }
+
+      if (!rollbackOk) {
+        log.error(
+          'business creation rollback failed after member insert error',
+          {
+            businessId,
+            memberInsertStatus: memberInsertEnvelope.status,
+            rollbackStatus,
+            error: serializeError(rollbackError),
+          }
+        );
+      }
+
       if (isSchemaUnavailableError(memberInsertEnvelope.error)) {
         return {
           ok: false,
@@ -3079,11 +3140,20 @@ export async function createOwnerBusiness(
           error: 'Business members schema is not available yet.',
         };
       }
+
+      const failureStatus =
+        postgrestFailureStatus(memberInsertEnvelope.status) === 503 ||
+        (!rollbackOk && postgrestFailureStatus(rollbackStatus) === 503)
+          ? 503
+          : 500;
+
       return {
         ok: false,
-        status: postgrestFailureStatus(memberInsertEnvelope.status),
+        status: failureStatus,
         code: 'BUSINESS_MEMBER_CREATE_FAILED',
-        error: 'Failed to assign owner membership; business creation reverted.',
+        error: rollbackOk
+          ? 'Failed to assign owner membership; business creation reverted.'
+          : 'Failed to assign owner membership; automatic rollback failed.',
       };
     }
 
