@@ -2,6 +2,7 @@ import 'server-only';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getRateClient } from '@/lib/rate-api';
+import { isPlainRecord } from '@/lib/client-guards';
 import { createLogger } from '@/lib/logger';
 import {
   isValidUuid,
@@ -241,12 +242,79 @@ export function checkReviewRequestMyWatchesRateLimit(
   };
 }
 
-function isAnonymousAuthUser(user: unknown): boolean {
-  if (typeof user !== 'object' || user === null) return false;
-  if (!Object.prototype.hasOwnProperty.call(user, 'is_anonymous')) {
+function safeIsResponse(value: unknown): value is Response {
+  if (!value || typeof value !== 'object') return false;
+  try {
+    return value instanceof Response;
+  } catch {
     return false;
   }
-  return (user as { is_anonymous?: unknown }).is_anonymous === true;
+}
+
+function buildSanitizedAuthFailureHeaders(
+  headers?: Record<string, string>
+): Record<string, string> {
+  const safeHeaders: Record<string, string> = {};
+  if (isSafePlainRecord(headers)) {
+    try {
+      for (const [key, value] of Object.entries(headers)) {
+        const lower = key.toLowerCase();
+        if (
+          lower === '__proto__' ||
+          lower === 'constructor' ||
+          lower === 'prototype' ||
+          lower === 'cache-control'
+        ) {
+          continue;
+        }
+        if (typeof value === 'string') {
+          safeHeaders[key] = value;
+        }
+      }
+    } catch {
+      // Ignore throwing header entries and preserve private no-store fallback.
+    }
+  }
+  safeHeaders['Cache-Control'] = 'private, no-store';
+  return safeHeaders;
+}
+
+function buildAuthInternalErrorRejection(
+  headers?: Record<string, string>
+): RejectedRateRequest {
+  return {
+    ok: false,
+    response: NextResponse.json(
+      {
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        error: 'Internal server error',
+      },
+      {
+        status: 500,
+        headers: buildSanitizedAuthFailureHeaders(headers),
+      }
+    ),
+  };
+}
+
+function isAnonymousAuthUser(
+  user: unknown
+): { readonly ok: true; readonly anonymous: boolean } | { readonly ok: false } {
+  if (!isSafePlainRecord(user)) {
+    return { ok: false };
+  }
+  const prop = safeReadOwnEnvelopeProp(user, 'is_anonymous');
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || prop.value === undefined || prop.value === null) {
+    return { ok: true, anonymous: false };
+  }
+  if (typeof prop.value !== 'boolean') {
+    return { ok: false };
+  }
+  return { ok: true, anonymous: prop.value };
 }
 
 export async function authenticateReviewRequestUser(
@@ -254,13 +322,82 @@ export async function authenticateReviewRequestUser(
   action: string,
   headers?: Record<string, string>
 ): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
-  const auth = testOverrides?.authenticate
-    ? await testOverrides.authenticate(request, action, headers)
-    : await authenticateRateRequest(request, action, headers);
-  if (!auth.ok) {
-    return auth;
+  let rawAuth: unknown;
+  try {
+    rawAuth = testOverrides?.authenticate
+      ? await testOverrides.authenticate(request, action, headers)
+      : await authenticateRateRequest(request, action, headers);
+  } catch {
+    log.warn('authenticateReviewRequestUser auth provider threw');
+    return buildAuthInternalErrorRejection(headers);
   }
-  if (isAnonymousAuthUser(auth.user)) {
+
+  if (!isSafePlainRecord(rawAuth)) {
+    log.warn('authenticateReviewRequestUser malformed auth envelope', {
+      malformed: true,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
+
+  const okProp = safeReadOwnEnvelopeProp(rawAuth, 'ok');
+  if (!okProp.ok || !okProp.present || typeof okProp.value !== 'boolean') {
+    log.warn('authenticateReviewRequestUser unreadable auth ok field', {
+      malformed: true,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
+
+  if (!okProp.value) {
+    const responseProp = safeReadOwnEnvelopeProp(rawAuth, 'response');
+    if (
+      !responseProp.ok ||
+      !responseProp.present ||
+      !safeIsResponse(responseProp.value)
+    ) {
+      log.warn('authenticateReviewRequestUser malformed rejection response', {
+        malformed: true,
+      });
+      return buildAuthInternalErrorRejection(headers);
+    }
+    return {
+      ok: false,
+      response: responseProp.value as NextResponse,
+    };
+  }
+
+  const userIdProp = safeReadOwnEnvelopeProp(rawAuth, 'userId');
+  const emailProp = safeReadOwnEnvelopeProp(rawAuth, 'email');
+  const userProp = safeReadOwnEnvelopeProp(rawAuth, 'user');
+  const rateClientProp = safeReadOwnEnvelopeProp(rawAuth, 'rateClient');
+  if (
+    !userIdProp.ok ||
+    !userIdProp.present ||
+    typeof userIdProp.value !== 'string' ||
+    !userIdProp.value.trim() ||
+    !emailProp.ok ||
+    (emailProp.present &&
+      emailProp.value !== null &&
+      emailProp.value !== undefined &&
+      typeof emailProp.value !== 'string') ||
+    !userProp.ok ||
+    !userProp.present ||
+    !rateClientProp.ok
+  ) {
+    log.warn('authenticateReviewRequestUser malformed authenticated payload', {
+      malformed: true,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
+
+  const anonCheck = isAnonymousAuthUser(userProp.value);
+  if (!anonCheck.ok) {
+    log.warn('authenticateReviewRequestUser malformed auth user object', {
+      malformed: true,
+    });
+    return buildAuthInternalErrorRejection(headers);
+  }
+
+  if (anonCheck.anonymous) {
     return {
       ok: false,
       response: NextResponse.json(
@@ -271,15 +408,19 @@ export async function authenticateReviewRequestUser(
         },
         {
           status: 403,
-          headers: {
-            ...headers,
-            'Cache-Control': 'private, no-store',
-          },
+          headers: buildSanitizedAuthFailureHeaders(headers),
         }
       ),
     };
   }
-  return auth;
+
+  return {
+    ok: true,
+    userId: userIdProp.value,
+    email: typeof emailProp.value === 'string' ? emailProp.value : null,
+    user: userProp.value as unknown as AuthenticatedRateRequest['user'],
+    rateClient: rateClientProp.value as AuthenticatedRateRequest['rateClient'],
+  };
 }
 
 export function getReviewRequestsAdminClient(): ReviewRequestsSchemaClient | null {
@@ -321,14 +462,25 @@ function safeReadErrorProp(error: unknown, key: string): unknown {
 }
 
 function isOutageHttpStatus(raw: unknown): boolean {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return false;
+  let num: number;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return false;
+    num = raw;
+  } else if (typeof raw === 'string') {
+    const parsed = parseEnvelopeHttpStatus(raw);
+    if (!parsed.ok || parsed.status === null) return false;
+    num = parsed.status;
+  } else {
+    return false;
+  }
   return (
-    raw === 0 ||
-    raw === 204 ||
-    raw === 429 ||
-    raw < 200 ||
-    raw >= 500 ||
-    (raw >= 300 && raw < 400)
+    num === 0 ||
+    num === 204 ||
+    num === 205 ||
+    num === 429 ||
+    num < 200 ||
+    num >= 500 ||
+    (num >= 300 && num < 400)
   );
 }
 
@@ -382,6 +534,58 @@ function safeCheckEnvelopeArray(
   }
 }
 
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function validatePlainRecordArray(
+  raw: unknown
+):
+  | { readonly ok: true; readonly rows: Record<string, unknown>[] }
+  | { readonly ok: false } {
+  const arrCheck = safeCheckEnvelopeArray(raw);
+  if (!arrCheck.ok || !arrCheck.isArray) {
+    return { ok: false };
+  }
+  const arr = raw as readonly unknown[];
+  let length: number;
+  try {
+    const rawLen = arr.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0
+    ) {
+      return { ok: false };
+    }
+    length = rawLen;
+  } catch {
+    return { ok: false };
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const key = String(i);
+    let present: boolean;
+    let entry: unknown;
+    try {
+      present = Object.hasOwn(arr, key);
+      entry = present ? arr[i] : undefined;
+    } catch {
+      return { ok: false };
+    }
+    if (!present || !isSafePlainRecord(entry)) {
+      return { ok: false };
+    }
+    rows.push(entry);
+  }
+  return { ok: true, rows };
+}
+
 function safeReadOwnEnvelopeProp(
   obj: object,
   key: string
@@ -389,7 +593,7 @@ function safeReadOwnEnvelopeProp(
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
   try {
-    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    const present = Object.hasOwn(obj, key);
     return {
       ok: true,
       present,
@@ -423,6 +627,9 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: null };
   }
   if (typeof raw === 'number') {
+    if (Object.is(raw, -0)) {
+      return { ok: false, status: null };
+    }
     if (raw === 0) {
       return { ok: true, status: 0 };
     }
@@ -447,15 +654,26 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   return { ok: false, status: null };
 }
 
+function isPoisonedNonOutageEnvelopeError(error: unknown): boolean {
+  return (
+    isMissingReviewRequestsSchemaError(error) ||
+    isNonOutageWriteCapabilityProbeError(error) ||
+    isUniqueViolationError(error) ||
+    isForeignKeyViolationError(error)
+  );
+}
+
 /**
  * Self-contained PostgREST envelope validator for review-request queries and
  * mutations. Preserves compatibility when `status` is `undefined` in unit-test
- * mocks, rejects non-object/array/unreadable envelopes, invalid/non-integer/NaN
- * statuses, transport-failure `status: 0`, HTTP `204` on reads/returning/count
- * queries (allowing `204` only on non-returning `.delete()`/`.insert()`
- * mutations with `expectArray: null`), HTTP `429`, `<200`, `>=300` (including
- * error-less `4xx`/`5xx`), non-null `error`, and malformed `data`/`count`
- * shapes.
+ * mocks, rejects non-plain envelopes and rows (including `Date`, `Map`,
+ * `RegExp`, custom class instances, objects with own `__proto__`, sparse
+ * arrays, revoked proxies, and throwing getters), invalid/non-integer/NaN/`-0`
+ * statuses, transport-failure `status: 0`, HTTP `1xx` (`< 200`), HTTP `204` on
+ * reads/returning/count queries or error-bearing writes (allowing error-less
+ * `204` only on non-returning mutations with `expectArray: null`), HTTP `205`,
+ * HTTP `3xx` (`300-399`), HTTP `429`, HTTP `>= 500`, error-less `4xx`,
+ * non-null `error`, and malformed `data`/`count` shapes.
  */
 export function validateReviewRequestPostgrestEnvelope(
   raw: unknown,
@@ -483,17 +701,7 @@ export function validateReviewRequestPostgrestEnvelope(
   unknown[] | Record<string, unknown> | null,
   number | null
 > {
-  if (!raw || typeof raw !== 'object') {
-    return {
-      ok: false,
-      error: new Error('Malformed PostgREST response envelope.'),
-      status: null,
-      malformed: true,
-      errorLessNon2xx: false,
-    };
-  }
-  const rawArrayCheck = safeCheckEnvelopeArray(raw);
-  if (!rawArrayCheck.ok || rawArrayCheck.isArray) {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
@@ -542,82 +750,103 @@ export function validateReviewRequestPostgrestEnvelope(
 
   const status = parsedStatus.status;
   const rawError = errorProp.present ? errorProp.value : null;
+  const hasError = rawError !== null && rawError !== undefined;
   const isExpectCount =
     'expectCount' in options && options.expectCount === true;
   const expectArray = 'expectArray' in options ? options.expectArray : null;
+
+  if (status === 0) {
+    return {
+      ok: false,
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST transport failure (HTTP 0).'),
+      status: 0,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status !== null && status < 200) {
+    return {
+      ok: false,
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status === 204 && (isExpectCount || expectArray !== null || hasError)) {
+    return {
+      ok: false,
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 204.'),
+      status: 204,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status === 205) {
+    return {
+      ok: false,
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 205.'),
+      status: 205,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status !== null && status >= 300 && status < 400) {
+    return {
+      ok: false,
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
+
+  if (status === 429) {
+    return {
+      ok: false,
+      error:
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
+          ? rawError
+          : new Error('PostgREST upstream returned HTTP 429.'),
+      status: 429,
+      malformed: false,
+      errorLessNon2xx: !hasError,
+    };
+  }
 
   if (status !== null && status >= 500) {
     return {
       ok: false,
       error:
-        rawError !== null &&
-        rawError !== undefined &&
-        !isMissingReviewRequestsSchemaError(rawError)
+        hasError && !isPoisonedNonOutageEnvelopeError(rawError)
           ? rawError
           : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       malformed: false,
-      errorLessNon2xx: rawError === null || rawError === undefined,
+      errorLessNon2xx: !hasError,
     };
   }
 
-  if (status === 0) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isMissingReviewRequestsSchemaError(rawError)
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status: 0,
-        malformed: false,
-        errorLessNon2xx: false,
-      };
-    }
-    return {
-      ok: false,
-      error: new Error('PostgREST transport failure (HTTP 0).'),
-      status: 0,
-      malformed: false,
-      errorLessNon2xx: true,
-    };
-  }
-
-  if (status === 204 && (isExpectCount || expectArray !== null)) {
-    return {
-      ok: false,
-      error: new Error('PostgREST upstream returned HTTP 204.'),
-      status: 204,
-      malformed: false,
-      errorLessNon2xx: true,
-    };
-  }
-
-  if (status === 429) {
-    if (
-      rawError !== null &&
-      rawError !== undefined &&
-      !isMissingReviewRequestsSchemaError(rawError)
-    ) {
-      return {
-        ok: false,
-        error: rawError,
-        status: 429,
-        malformed: false,
-        errorLessNon2xx: false,
-      };
-    }
-    return {
-      ok: false,
-      error: new Error('PostgREST upstream returned HTTP 429.'),
-      status: 429,
-      malformed: false,
-      errorLessNon2xx: true,
-    };
-  }
-
-  if (rawError !== null && rawError !== undefined) {
+  if (hasError) {
     return {
       ok: false,
       error: rawError,
@@ -653,8 +882,8 @@ export function validateReviewRequestPostgrestEnvelope(
       };
     }
     if (dataProp.present && dataProp.value !== null) {
-      const countDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-      if (!countDataArrayCheck.ok || !countDataArrayCheck.isArray) {
+      const validatedRows = validatePlainRecordArray(dataProp.value);
+      if (!validatedRows.ok) {
         return {
           ok: false,
           error: new Error(
@@ -717,8 +946,8 @@ export function validateReviewRequestPostgrestEnvelope(
   }
 
   if (expectArray === true) {
-    const dataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-    if (!dataArrayCheck.ok || !dataArrayCheck.isArray) {
+    const validatedRows = validatePlainRecordArray(dataProp.value);
+    if (!validatedRows.ok) {
       return {
         ok: false,
         error: new Error('Expected array data in PostgREST response envelope.'),
@@ -729,7 +958,7 @@ export function validateReviewRequestPostgrestEnvelope(
     }
     return {
       ok: true,
-      data: dataProp.value as unknown[],
+      data: validatedRows.rows,
       count,
       status,
     };
@@ -744,41 +973,59 @@ export function validateReviewRequestPostgrestEnvelope(
     };
   }
 
-  if (typeof dataProp.value !== 'object') {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-      malformed: true,
-      errorLessNon2xx: false,
-    };
-  }
-
-  const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
-  if (!singleDataArrayCheck.ok) {
-    return {
-      ok: false,
-      error: new Error(
-        'Expected object or null data in PostgREST response envelope.'
-      ),
-      status,
-      malformed: true,
-      errorLessNon2xx: false,
-    };
-  }
   if (expectArray === null) {
+    const singleDataArrayCheck = safeCheckEnvelopeArray(dataProp.value);
+    if (!singleDataArrayCheck.ok) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
+    if (singleDataArrayCheck.isArray) {
+      const validatedRows = validatePlainRecordArray(dataProp.value);
+      if (!validatedRows.ok) {
+        return {
+          ok: false,
+          error: new Error(
+            'Expected array of plain records in PostgREST response envelope.'
+          ),
+          status,
+          malformed: true,
+          errorLessNon2xx: false,
+        };
+      }
+      return {
+        ok: true,
+        data: validatedRows.rows,
+        count,
+        status,
+      };
+    }
+    if (!isSafePlainRecord(dataProp.value)) {
+      return {
+        ok: false,
+        error: new Error(
+          'Expected object or null data in PostgREST response envelope.'
+        ),
+        status,
+        malformed: true,
+        errorLessNon2xx: false,
+      };
+    }
     return {
       ok: true,
-      data: singleDataArrayCheck.isArray
-        ? (dataProp.value as unknown[])
-        : (dataProp.value as Record<string, unknown>),
+      data: dataProp.value,
       count,
       status,
     };
   }
-  if (singleDataArrayCheck.isArray) {
+
+  if (!isSafePlainRecord(dataProp.value)) {
     return {
       ok: false,
       error: new Error(
@@ -792,7 +1039,7 @@ export function validateReviewRequestPostgrestEnvelope(
 
   return {
     ok: true,
-    data: dataProp.value as Record<string, unknown>,
+    data: dataProp.value,
     count,
     status,
   };
@@ -804,13 +1051,8 @@ function isOutageEnvelopeFailure(
   return (
     envelope.malformed ||
     envelope.errorLessNon2xx ||
-    envelope.status === 0 ||
-    envelope.status === 204 ||
-    envelope.status === 429 ||
-    (envelope.status !== null &&
-      (envelope.status < 200 ||
-        envelope.status >= 500 ||
-        (envelope.status >= 300 && envelope.status < 400)))
+    (envelope.status !== null && isOutageHttpStatus(envelope.status)) ||
+    isOutageHttpStatus(safeReadErrorProp(envelope.error, 'status'))
   );
 }
 
@@ -1054,14 +1296,12 @@ type ResolveCallerProfileResult =
     };
 
 function isUniqueViolationError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const code = (error as PostgrestLikeError).code;
+  const code = safeReadErrorProp(error, 'code');
   return typeof code === 'string' && code.trim() === '23505';
 }
 
 function isForeignKeyViolationError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const code = (error as PostgrestLikeError).code;
+  const code = safeReadErrorProp(error, 'code');
   return typeof code === 'string' && code.trim() === '23503';
 }
 
