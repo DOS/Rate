@@ -1,5 +1,5 @@
 import 'server-only';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getRateClient } from '@/lib/rate-api';
 import { createLogger } from '@/lib/logger';
@@ -1286,20 +1286,75 @@ async function resolveCallerProfileId(
   );
   const identityLevel = phoneVerifiedAt ? 2 : emailVerifiedAt ? 1 : 0;
 
+  const cleanupOrphanProfileById = async (profileId: string): Promise<void> => {
+    try {
+      const cleanupRes = await adminClient
+        .from('reviewer_profiles')
+        .delete()
+        .eq('id', profileId);
+      const cleanupEnvelope = validateReviewRequestPostgrestEnvelope(
+        cleanupRes,
+        { expectArray: null }
+      );
+      if (!cleanupEnvelope.ok) {
+        log.warn(
+          'resolveCallerProfileId orphan profile cleanup failed',
+          buildEnvelopeFailureLogMeta(cleanupEnvelope)
+        );
+      }
+    } catch {
+      log.warn('resolveCallerProfileId orphan profile cleanup threw');
+    }
+  };
+
   let createdProfileId = '';
   for (let attempt = 0; attempt < MAX_SLUG_PROVISION_ATTEMPTS; attempt += 1) {
+    const candidateProfileId = randomUUID();
     const slug = buildBaselineReviewerSlug(displayName);
-    const profileRes = await adminClient
-      .from('reviewer_profiles')
-      .insert({
-        slug,
-        display_name: displayName,
-        profile_kind: 'rate_member',
-        identity_level: identityLevel,
-        is_public: true,
-      })
-      .select('id')
-      .single();
+    let profileRes: unknown;
+    try {
+      profileRes = await adminClient
+        .from('reviewer_profiles')
+        .insert({
+          id: candidateProfileId,
+          slug,
+          display_name: displayName,
+          profile_kind: 'rate_member',
+          identity_level: identityLevel,
+          is_public: true,
+        })
+        .select('id')
+        .single();
+    } catch (err) {
+      if (isMissingReviewRequestsSchemaError(err)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'SCHEMA_NOT_READY',
+          error:
+            'Review requests are temporarily unavailable while database migration is rolling out.',
+        };
+      }
+      await cleanupOrphanProfileById(candidateProfileId);
+      const errCode = safeReadErrorProp(err, 'code');
+      if (
+        (typeof errCode === 'string' && errCode.trim().length > 0) ||
+        (typeof errCode === 'number' && Number.isFinite(errCode))
+      ) {
+        log.warn('resolveCallerProfileId profile provision threw', {
+          code: typeof errCode === 'string' ? errCode.trim() : errCode,
+        });
+      } else {
+        log.warn('resolveCallerProfileId profile provision threw');
+      }
+      return {
+        ok: false,
+        status: 503,
+        code: 'WRITE_UNAVAILABLE',
+        error:
+          'Unable to initialize reviewer profile right now. Please try again.',
+      };
+    }
 
     const profileEnvelope = validateReviewRequestPostgrestEnvelope(profileRes, {
       expectArray: false,
@@ -1317,6 +1372,7 @@ async function resolveCallerProfileId(
             'Review requests are temporarily unavailable while database migration is rolling out.',
         };
       }
+      await cleanupOrphanProfileById(candidateProfileId);
       log.warn(
         'resolveCallerProfileId profile provision error',
         buildEnvelopeFailureLogMeta(profileEnvelope)
@@ -1330,12 +1386,28 @@ async function resolveCallerProfileId(
       };
     }
 
-    if (profileEnvelope.data !== null) {
-      const idProp = safeReadRowStringProp(profileEnvelope.data, 'id');
-      if (idProp.ok) {
-        createdProfileId = idProp.value;
-      }
+    const idProp =
+      profileEnvelope.data !== null
+        ? safeReadRowStringProp(profileEnvelope.data, 'id')
+        : { ok: false as const };
+    if (!idProp.ok) {
+      await cleanupOrphanProfileById(candidateProfileId);
+      log.warn('resolveCallerProfileId malformed profile provision row', {
+        malformed: true,
+        ...(profileEnvelope.status !== null
+          ? { status: profileEnvelope.status }
+          : {}),
+      });
+      return {
+        ok: false,
+        status: 503,
+        code: 'WRITE_UNAVAILABLE',
+        error:
+          'Unable to initialize reviewer profile right now. Please try again.',
+      };
     }
+
+    createdProfileId = idProp.value;
     break;
   }
 
@@ -1348,27 +1420,6 @@ async function resolveCallerProfileId(
         'Unable to initialize reviewer profile right now. Please try again.',
     };
   }
-
-  const cleanupOrphanProfile = async () => {
-    try {
-      const cleanupRes = await adminClient
-        .from('reviewer_profiles')
-        .delete()
-        .eq('id', createdProfileId);
-      const cleanupEnvelope = validateReviewRequestPostgrestEnvelope(
-        cleanupRes,
-        { expectArray: null }
-      );
-      if (!cleanupEnvelope.ok) {
-        log.warn(
-          'resolveCallerProfileId orphan profile cleanup failed',
-          buildEnvelopeFailureLogMeta(cleanupEnvelope)
-        );
-      }
-    } catch {
-      log.warn('resolveCallerProfileId orphan profile cleanup threw');
-    }
-  };
 
   const bindingPayload: Record<string, unknown> = {
     profile_id: createdProfileId,
@@ -1396,11 +1447,11 @@ async function resolveCallerProfileId(
         if (verify.profileId === createdProfileId) {
           return { ok: true, profileId: createdProfileId };
         }
-        await cleanupOrphanProfile();
+        await cleanupOrphanProfileById(createdProfileId);
         return { ok: true, profileId: verify.profileId };
       }
       if (verify.kind === 'missing') {
-        await cleanupOrphanProfile();
+        await cleanupOrphanProfileById(createdProfileId);
         if (
           !outageFailure &&
           isMissingReviewRequestsSchemaError(failure, failureStatus)
