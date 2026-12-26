@@ -31,6 +31,7 @@ const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_EMBED_ARRAY_ITEMS = 100;
 const MAX_ID_INPUT_LENGTH = 512;
 const MAX_COMMENT_INPUT_LENGTH = 16_000;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
@@ -162,14 +163,27 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   }
 }
 
-function ownProp(obj: unknown, key: string): unknown {
+function readOwnPropStrict(obj: unknown, key: string): unknown {
   if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
     return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
   } catch {
-    return undefined;
+    return OWN_PROP_THREW;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
   }
 }
 
@@ -268,8 +282,40 @@ function callChainMethod(target: unknown, methodName: string, ...args: unknown[]
   return fn(...args);
 }
 
+async function awaitQueryResult(value: unknown): Promise<unknown> {
+  if (safeInstanceOfPromise(value)) {
+    return await value;
+  }
+  const thenFn = resolveObjectMethod<
+    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
+  >(value, 'then');
+  if (!thenFn) {
+    if (typeof value === 'object' && value !== null) {
+      try {
+        Object.getPrototypeOf(value);
+      } catch {
+        return null;
+      }
+    }
+    return value;
+  }
+  return await new Promise<unknown>((resolve, reject) => {
+    thenFn(v => {
+      if (typeof v === 'object' && v !== null) {
+        try {
+          Object.getPrototypeOf(v);
+        } catch {
+          resolve(null);
+          return;
+        }
+      }
+      resolve(v);
+    }, reject);
+  });
+}
+
 function readSupabaseErrorMessage(rawError: unknown): string | null {
-  if (!rawError) return null;
+  if (rawError === undefined || rawError === null || rawError === false) return null;
   if (typeof rawError === 'string') {
     const cleaned = clipUtf16Safe(
       stripLoneSurrogates(clipUtf16Safe(rawError, 2000))
@@ -282,7 +328,7 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
-  const msg = ownProp(rawError, 'message');
+  const msg = readOwnPropStrict(rawError, 'message');
   if (typeof msg === 'string') {
     const cleaned = clipUtf16Safe(
       stripLoneSurrogates(clipUtf16Safe(msg, 2000))
@@ -295,18 +341,77 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   return 'unknown error';
 }
 
+function validateSupabaseStatus(raw: object): string | null {
+  const rawStatus = readOwnPropStrict(raw, 'status');
+  if (rawStatus === undefined) {
+    return null;
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return 'PostgREST response status getter threw';
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isFinite(rawStatus) ||
+    !Number.isInteger(rawStatus)
+  ) {
+    const statusDesc =
+      typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return `PostgREST returned invalid HTTP status (${statusDesc})`;
+  }
+  const status = Object.is(rawStatus, -0) ? 0 : rawStatus;
+  if (status === 0 || status === 204 || status < 200 || status >= 300) {
+    return `PostgREST returned HTTP status ${status}`;
+  }
+  return null;
+}
+
 function readSupabaseResponse(raw: unknown): {
   data: unknown;
   errorMessage: string | null;
 } {
   if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorMessage: null };
+    return {
+      data: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
   }
-  const errorMessage = readSupabaseErrorMessage(ownProp(raw, 'error'));
-  const data = ownProp(raw, 'data');
+  try {
+    Object.getPrototypeOf(raw);
+  } catch {
+    return {
+      data: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
+  }
+  const rawError = readOwnPropStrict(raw, 'error');
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorMessage: 'PostgREST response error getter threw',
+    };
+  }
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    return { data: null, errorMessage };
+  }
+  const statusError = validateSupabaseStatus(raw);
+  if (statusError !== null) {
+    return { data: null, errorMessage: statusError };
+  }
+  const rawData = readOwnPropStrict(raw, 'data');
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
   return {
-    data: data === undefined ? null : data,
-    errorMessage,
+    data: rawData,
+    errorMessage: null,
   };
 }
 
@@ -318,7 +423,14 @@ function normalizeFetchPageResult(rawRes: unknown): {
   if (errorMessage !== null) {
     return { data: null, error: { message: errorMessage } };
   }
-  const plainRows = denseArrayElements(data).filter(isPlainRecord);
+  if (!safeIsArray(data)) {
+    const dataDesc = data === null ? 'null' : typeof data;
+    return {
+      data: null,
+      error: { message: `PostgREST returned non-array data (${dataDesc})` },
+    };
+  }
+  const plainRows = denseArrayElements(data, MAX_CATALOG_ARRAY_ITEMS, true).filter(isPlainRecord);
   if (plainRows.length > 0) {
     const lastIdx = plainRows.length - 1;
     const tail = plainRows[lastIdx];
@@ -336,7 +448,7 @@ function wrapQueryBuilder(target: unknown): Record<string, unknown> {
       wrapQueryBuilder(callChainMethod(target, chainMethod, ...args));
   }
   wrapper.limit = async (n: number) => {
-    const rawRes = await callChainMethod(target, 'limit', n);
+    const rawRes = await awaitQueryResult(callChainMethod(target, 'limit', n));
     return normalizeFetchPageResult(rawRes);
   };
   return wrapper;
@@ -767,9 +879,12 @@ export async function loadAndScoreMerchant(
   const merchantQuery = callChainMethod(supabase, 'from', 'merchants');
   const merchantSelected = callChainMethod(merchantQuery, 'select', MERCHANT_RISK_SELECT);
   const merchantFiltered = callChainMethod(merchantSelected, 'eq', 'id', safeMerchantId);
-  const merchantRes = await callChainMethod(merchantFiltered, 'maybeSingle');
+  const merchantRes = await awaitQueryResult(callChainMethod(merchantFiltered, 'maybeSingle'));
   const { data: merchant, errorMessage: merchantErr } = readSupabaseResponse(merchantRes);
   if (merchantErr !== null) throw new Error(`merchants: ${merchantErr}`);
+  if (merchant === undefined) {
+    throw new Error('merchants: PostgREST returned a malformed response envelope');
+  }
   if (!isPlainRecord(merchant)) return null;
 
   const listings = await fetchAllByIds<ProductRow>(
