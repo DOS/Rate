@@ -121,16 +121,19 @@ export interface ItemViewRateSchemaClient {
           maybeSingle: () => PromiseLike<{
             data: unknown;
             error: { message?: string; code?: string } | null;
+            status?: number | string | null;
           }>;
         };
         maybeSingle?: () => PromiseLike<{
           data: unknown;
           error: { message?: string; code?: string } | null;
+          status?: number | string | null;
         }>;
       };
     } & PromiseLike<{
       data: unknown;
       error: { message?: string; code?: string } | null;
+      status?: number | string | null;
     }>;
   };
   rpc: (
@@ -143,6 +146,7 @@ export interface ItemViewRateSchemaClient {
   ) => PromiseLike<{
     data?: unknown;
     error: { message?: string; code?: string } | null;
+    status?: number | string | null;
   }>;
 }
 
@@ -161,9 +165,11 @@ export interface ItemViewPublicRateLimitsTableClient {
         maxIso: string
       ) => PromiseLike<{
         error: { message?: string; code?: string } | null;
+        status?: number | string | null;
       }>;
     } & PromiseLike<{
       error: { message?: string; code?: string } | null;
+      status?: number | string | null;
     }>;
   };
 }
@@ -181,6 +187,7 @@ export interface ItemViewAdminClient {
   ) => PromiseLike<{
     data: unknown;
     error: { message?: string; code?: string } | null;
+    status?: number | string | null;
   }>;
   from?: (table: 'api_rate_limits') => ItemViewPublicRateLimitsTableClient;
 }
@@ -242,6 +249,234 @@ function hasLoneSurrogate(value: string): boolean {
     }
   }
   return false;
+}
+
+const POSTGREST_STATUS_STR_RE = /^(?:0|[1-5]\d{2})$/;
+
+type SafeOwnEnvelopePropRead =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function safeIsAccessiblePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsAccessibleArray(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const len = value.length;
+    if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+      return false;
+    }
+    Reflect.ownKeys(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeReadOwnEnvelopeProp(
+  obj: Record<string, unknown>,
+  key: string
+): SafeOwnEnvelopePropRead {
+  if (UNSAFE_KEYS.has(key)) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? obj[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Parses an optional PostgREST envelope HTTP status.
+ * Preserves compatibility when `status` is omitted (`undefined`) in mocks while
+ * rejecting `-0`, non-finite / non-integer / out-of-range numbers, `null`, and
+ * malformed strings. Returns `{ ok: true, status: 0 }` for transport-failure
+ * `0` / `'0'` so callers fail closed on `status === 0`.
+ *
+ * @internal Exported for unit tests.
+ */
+export function parsePostgrestEnvelopeStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || Object.is(raw, -0)) {
+      return { ok: false, status: null };
+    }
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > 16 ||
+      CONTROL_CHAR_RE.test(raw) ||
+      hasLoneSurrogate(raw)
+    ) {
+      return { ok: false, status: null };
+    }
+    const trimmed = raw.trim();
+    if (!POSTGREST_STATUS_STR_RE.test(trimmed)) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: Number(trimmed) };
+  }
+  return { ok: false, status: null };
+}
+
+export type TelemetryPostgrestEnvelopeValidation<T> =
+  | {
+      readonly ok: true;
+      readonly data: T;
+      readonly status: number | null;
+    }
+  | {
+      readonly ok: false;
+      readonly status: number | null;
+      readonly reason: string;
+    };
+
+/**
+ * Self-contained PostgREST envelope validator for item-view telemetry reads
+ * and RPCs. Fails closed on non-plain/unreadable/revoked envelopes, throwing
+ * getters, empty envelopes missing both `data` and `error`, invalid/non-2xx/0/
+ * 429/5xx HTTP statuses, non-null `error`, HTTP `204` on data-returning
+ * queries, and unexpected `data` shapes.
+ *
+ * @internal Exported for unit tests.
+ */
+export function validateTelemetryPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectData: 'nullable-object' }
+): TelemetryPostgrestEnvelopeValidation<Record<string, unknown> | null>;
+export function validateTelemetryPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectData: 'array' }
+): TelemetryPostgrestEnvelopeValidation<readonly unknown[]>;
+export function validateTelemetryPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectData: 'object' }
+): TelemetryPostgrestEnvelopeValidation<Record<string, unknown>>;
+export function validateTelemetryPostgrestEnvelope(
+  raw: unknown,
+  options: { readonly expectData: 'void' }
+): TelemetryPostgrestEnvelopeValidation<unknown>;
+export function validateTelemetryPostgrestEnvelope(
+  raw: unknown,
+  options: {
+    readonly expectData: 'nullable-object' | 'array' | 'object' | 'void';
+  }
+): TelemetryPostgrestEnvelopeValidation<unknown>;
+export function validateTelemetryPostgrestEnvelope(
+  raw: unknown,
+  options: {
+    readonly expectData: 'nullable-object' | 'array' | 'object' | 'void';
+  }
+): TelemetryPostgrestEnvelopeValidation<unknown> {
+  if (!safeIsAccessiblePlainRecord(raw)) {
+    return { ok: false, status: null, reason: 'malformed_envelope' };
+  }
+
+  const statusProp = safeReadOwnEnvelopeProp(raw, 'status');
+  const errorProp = safeReadOwnEnvelopeProp(raw, 'error');
+  const dataProp = safeReadOwnEnvelopeProp(raw, 'data');
+  if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
+    return { ok: false, status: null, reason: 'unreadable_envelope' };
+  }
+
+  if (!dataProp.present && !errorProp.present) {
+    return { ok: false, status: null, reason: 'empty_envelope' };
+  }
+
+  const parsedStatus = parsePostgrestEnvelopeStatus(
+    statusProp.present ? statusProp.value : undefined
+  );
+  if (!parsedStatus.ok) {
+    return { ok: false, status: null, reason: 'invalid_status' };
+  }
+
+  const status = parsedStatus.status;
+  const rawError = errorProp.present ? errorProp.value : null;
+
+  if (status !== null) {
+    if (status === 0 || status < 200 || status >= 300) {
+      return { ok: false, status, reason: 'non_2xx_status' };
+    }
+    if (status === 204 && options.expectData !== 'void') {
+      return { ok: false, status: 204, reason: 'unexpected_204' };
+    }
+  }
+
+  if (rawError !== null && rawError !== undefined) {
+    return { ok: false, status, reason: 'postgrest_error' };
+  }
+
+  if (options.expectData === 'void') {
+    return {
+      ok: true,
+      data: dataProp.present ? dataProp.value : null,
+      status,
+    };
+  }
+
+  if (!dataProp.present) {
+    return { ok: false, status, reason: 'missing_data' };
+  }
+
+  const rawData = dataProp.value;
+  if (options.expectData === 'nullable-object') {
+    if (rawData === null) {
+      return { ok: true, data: null, status };
+    }
+    if (!safeIsAccessiblePlainRecord(rawData)) {
+      return { ok: false, status, reason: 'invalid_data_shape' };
+    }
+    return { ok: true, data: rawData, status };
+  }
+
+  if (options.expectData === 'array') {
+    if (!safeIsAccessibleArray(rawData)) {
+      return { ok: false, status, reason: 'invalid_data_shape' };
+    }
+    return { ok: true, data: rawData, status };
+  }
+
+  if (options.expectData === 'object') {
+    if (!safeIsAccessiblePlainRecord(rawData)) {
+      return { ok: false, status, reason: 'invalid_data_shape' };
+    }
+    return { ok: true, data: rawData, status };
+  }
+
+  return { ok: false, status, reason: 'invalid_expectation' };
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
@@ -636,7 +871,7 @@ export class ItemCategoryVerificationCache {
       this.items.delete(itemId);
     }
 
-    let itemRow: unknown;
+    let itemRow: Record<string, unknown> | null;
     try {
       const res = await rateSchema
         .from('items')
@@ -644,15 +879,18 @@ export class ItemCategoryVerificationCache {
         .eq('id', itemId)
         .eq('status', 'published')
         .maybeSingle();
-      if (res.error) {
+      const validated = validateTelemetryPostgrestEnvelope(res, {
+        expectData: 'nullable-object',
+      });
+      if (!validated.ok) {
         return { kind: 'db_error' };
       }
-      itemRow = res.data;
+      itemRow = validated.data;
     } catch {
       return { kind: 'db_error' };
     }
 
-    if (!isPlainRecord(itemRow)) {
+    if (itemRow === null) {
       this.setEntry(
         itemId,
         { status: 'not_found', expiresAt: nowMs + this.negativeTtlMs },
@@ -735,11 +973,14 @@ export class ItemCategoryVerificationCache {
   ): Promise<boolean> {
     try {
       const res = await rateSchema.from('categories').select('id, slug');
-      if (res.error || !safeIsArray(res.data)) {
+      const validated = validateTelemetryPostgrestEnvelope(res, {
+        expectData: 'array',
+      });
+      if (!validated.ok) {
         return false;
       }
       const nextMap = new Map<string, CanonicalCategorySlug>();
-      forEachDenseArrayItem(res.data, (row) => {
+      forEachDenseArrayItem(validated.data, (row) => {
         if (!isPlainRecord(row)) return;
         const rawId = safeGetOwn(row, 'id');
         const rawSlug = safeGetOwn(row, 'slug');
@@ -876,7 +1117,10 @@ async function executeRecordItemViewRpc(
       p_category_slug: categorySlug,
       p_delta: clampedDelta,
     });
-    return !res?.error;
+    const validated = validateTelemetryPostgrestEnvelope(res, {
+      expectData: 'void',
+    });
+    return validated.ok;
   } catch {
     return false;
   }
@@ -1028,10 +1272,13 @@ export function createPostgresAtomicQuotaStore(
         p_limit: cleanLimit,
         p_block_duration_ms: 0,
       });
-      if (!res || res.error) {
+      const validated = validateTelemetryPostgrestEnvelope(res, {
+        expectData: 'object',
+      });
+      if (!validated.ok) {
         return null;
       }
-      return parseAtomicRateLimitPayload(res.data, cleanLimit);
+      return parseAtomicRateLimitPayload(validated.data, cleanLimit);
     } catch {
       return null;
     }
