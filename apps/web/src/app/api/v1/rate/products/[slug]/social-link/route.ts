@@ -1,14 +1,25 @@
 import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createLogger, serializeError } from '@/lib/logger';
-import { normalizeCommunitySocialUrl } from '@/lib/social-signals';
+import {
+  normalizeCommunitySocialUrl,
+  SOCIAL_SOURCE_PLATFORMS,
+} from '@/lib/social-signals';
 import {
   payloadTooLargeResponse,
   rateLimitExceededResponse,
   readBoundedJsonBody,
 } from '@/server/rate/api-handler';
 import { authenticateRateRequest } from '@/server/rate/request-auth';
-import { isPlainRecord } from '@/lib/client-guards';
+import {
+  appendItem,
+  ARRAY_INDEX_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeExternalHttpUrl,
+  safeIsArray,
+} from '@/lib/client-guards';
 
 const log = createLogger('api.products.social-link');
 
@@ -24,6 +35,13 @@ const ALLOWED_DEV_WEB_ORIGINS: ReadonlySet<string> = new Set([
   'http://127.0.0.1:3000',
 ]);
 const MIN_ACCOUNT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
+const STRICT_HTTP_STATUS_STRING_RE = /^ *(?:0|[1-5]\d{2}) *$/;
+const ROW_STATUS_RE = /^[a-z][a-z0-9_-]{0,63}$/i;
+const VALID_SOCIAL_PLATFORMS: ReadonlySet<string> = new Set(
+  SOCIAL_SOURCE_PLATFORMS
+);
+const MAX_SUBMISSION_ROWS = 100;
 const FALLBACK_NO_STORE_HEADERS: Record<string, string> = Object.freeze({
   'Cache-Control': 'private, no-store',
   Vary: 'Origin',
@@ -78,7 +96,21 @@ type SocialLinkEnvelopeValidation<TData> =
       readonly error: unknown;
       readonly status: number | null;
       readonly outage: boolean;
+      readonly errorStatusOutage?: boolean;
     };
+
+interface ValidatedSocialLinkSubmissionRow {
+  readonly id: string;
+  readonly source_platform: string;
+  readonly canonical_url: string;
+  readonly status: string;
+  readonly created_at?: string;
+}
+
+interface ValidatedSocialLinkRetractRow {
+  readonly id: string;
+  readonly status: string;
+}
 
 function safeCheckIsArray(
   value: unknown
@@ -97,38 +129,154 @@ function safeReadOwnProp(
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
   try {
-    const present = Object.hasOwn(obj, key);
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const hasValue = Object.hasOwn(desc, 'value');
+    const hasGetter =
+      Object.hasOwn(desc, 'get') && typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return { ok: false };
+    }
     return {
       ok: true,
-      present,
-      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+      present: true,
+      value: (obj as Record<string, unknown>)[key],
     };
   } catch {
     return { ok: false };
   }
 }
 
-function safeIsAccessibleRecord(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  const arrCheck = safeCheckIsArray(value);
-  if (!arrCheck.ok || arrCheck.isArray) return false;
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
   try {
-    Reflect.ownKeys(value);
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] === '__proto__') {
+        return false;
+      }
+    }
     return true;
   } catch {
     return false;
   }
 }
 
-function safeIsAccessibleArray(value: unknown): boolean {
+function safeIsAccessibleErrorRecord(value: unknown): value is object {
+  if (!value || typeof value !== 'object') return false;
   const arrCheck = safeCheckIsArray(value);
-  if (!arrCheck.ok || !arrCheck.isArray) return false;
+  if (!arrCheck.ok || arrCheck.isArray) return false;
   try {
-    const len = (value as unknown[]).length;
-    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0;
+    if (
+      value instanceof Date ||
+      value instanceof Map ||
+      value instanceof Set ||
+      value instanceof RegExp
+    ) {
+      return false;
+    }
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] === '__proto__') {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
+}
+
+function extractDensePlainRecordArray(
+  value: unknown
+): Record<string, unknown>[] | null {
+  if (!safeIsArray(value)) {
+    return null;
+  }
+  try {
+    if (Object.getPrototypeOf(value) !== Array.prototype) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  let len: number;
+  try {
+    const rawLen = value.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > MAX_SUBMISSION_ROWS
+    ) {
+      return null;
+    }
+    len = rawLen;
+  } catch {
+    return null;
+  }
+  let ownKeys: Array<string | symbol>;
+  try {
+    ownKeys = Reflect.ownKeys(value);
+  } catch {
+    return null;
+  }
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    if (ownKeys[i] === '__proto__') {
+      return null;
+    }
+  }
+  let enumerableKeys: string[];
+  try {
+    enumerableKeys = Object.keys(value);
+  } catch {
+    return null;
+  }
+  // Reject sparse arrays and non-enumerable index slots before probing indices.
+  if (enumerableKeys.length < len) {
+    return null;
+  }
+  let indexCount = 0;
+  for (let i = 0; i < enumerableKeys.length; i += 1) {
+    const key = enumerableKeys[i]!;
+    if (ARRAY_INDEX_RE.test(key)) {
+      const idx = Number(key);
+      if (Number.isSafeInteger(idx) && idx >= 0 && idx < len) {
+        indexCount += 1;
+      }
+    }
+  }
+  if (indexCount !== len) {
+    return null;
+  }
+  const records: Record<string, unknown>[] = [];
+  for (let i = 0; i < len; i += 1) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(value, i);
+      if (!desc) {
+        return null;
+      }
+      const hasValue = Object.hasOwn(desc, 'value');
+      const hasGetter =
+        Object.hasOwn(desc, 'get') && typeof desc.get === 'function';
+      if (!hasValue && !hasGetter) {
+        return null;
+      }
+      const item: unknown = value[i];
+      if (!isSafePlainRecord(item)) {
+        return null;
+      }
+      appendItem(records, item);
+    } catch {
+      return null;
+    }
+  }
+  return records;
 }
 
 function parseEnvelopeHttpStatus(raw: unknown): {
@@ -151,31 +299,166 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (trimmed === '0') {
-      return { ok: true, status: 0 };
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw) ||
+      !STRICT_HTTP_STATUS_STRING_RE.test(raw)
+    ) {
+      return { ok: false, status: null };
     }
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
-    }
-    return { ok: false, status: null };
+    return { ok: true, status: Number(raw.trim()) };
   }
   return { ok: false, status: null };
 }
 
+function isActionableErrorHttpStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 429;
+}
+
+function isSuccessEnvelopeHttpStatus(status: number | null): boolean {
+  if (status === null) {
+    return true;
+  }
+  return status >= 200 && status < 300 && status !== 204 && status !== 205;
+}
+
 function readOwnErrorCode(error: unknown): string | null {
-  if (!safeIsAccessibleRecord(error)) {
+  if (!safeIsAccessibleErrorRecord(error)) {
     return null;
   }
-  const prop = safeReadOwnProp(error as object, 'code');
+  const prop = safeReadOwnProp(error, 'code');
   if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+    return null;
+  }
+  if (
+    HAS_CONTROL_CHAR_RE.test(prop.value) ||
+    HAS_LONE_SURROGATE_RE.test(prop.value)
+  ) {
     return null;
   }
   const trimmed = prop.value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function readCleanOwnString(
+  row: Record<string, unknown>,
+  key: string,
+  maxLen: number
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: string }
+  | { readonly ok: false } {
+  const prop = safeReadOwnProp(row, key);
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present) {
+    return { ok: true, present: false, value: '' };
+  }
+  if (typeof prop.value !== 'string') {
+    return { ok: false };
+  }
+  if (
+    prop.value.length === 0 ||
+    prop.value.length > maxLen ||
+    HAS_CONTROL_CHAR_RE.test(prop.value) ||
+    HAS_LONE_SURROGATE_RE.test(prop.value)
+  ) {
+    return { ok: false };
+  }
+  const trimmed = prop.value.trim();
+  if (trimmed.length === 0) {
+    return { ok: false };
+  }
+  return { ok: true, present: true, value: trimmed };
+}
+
+function validateSubmissionRow(
+  row: Record<string, unknown>
+): ValidatedSocialLinkSubmissionRow | null {
+  const idProp = readCleanOwnString(row, 'id', 64);
+  if (!idProp.ok || !idProp.present || !UUID_REGEX.test(idProp.value)) {
+    return null;
+  }
+  const statusProp = readCleanOwnString(row, 'status', 64);
+  if (
+    !statusProp.ok ||
+    !statusProp.present ||
+    !ROW_STATUS_RE.test(statusProp.value)
+  ) {
+    return null;
+  }
+  const platformProp = readCleanOwnString(row, 'source_platform', 64);
+  if (
+    !platformProp.ok ||
+    !platformProp.present ||
+    !VALID_SOCIAL_PLATFORMS.has(platformProp.value)
+  ) {
+    return null;
+  }
+  const urlProp = readCleanOwnString(row, 'canonical_url', 2048);
+  if (!urlProp.ok || !urlProp.present) {
+    return null;
+  }
+  const safeUrl = safeExternalHttpUrl(urlProp.value, 2048);
+  if (!safeUrl || !safeUrl.startsWith('https://')) {
+    return null;
+  }
+  const createdAtProp = readCleanOwnString(row, 'created_at', 64);
+  if (!createdAtProp.ok) {
+    return null;
+  }
+  if (
+    createdAtProp.present &&
+    !Number.isFinite(Date.parse(createdAtProp.value))
+  ) {
+    return null;
+  }
+  return {
+    id: idProp.value,
+    source_platform: platformProp.value,
+    canonical_url: urlProp.value,
+    status: statusProp.value,
+    ...(createdAtProp.present ? { created_at: createdAtProp.value } : {}),
+  };
+}
+
+function validateSubmissionRows(
+  rows: readonly Record<string, unknown>[]
+): ValidatedSocialLinkSubmissionRow[] | null {
+  const validated: ValidatedSocialLinkSubmissionRow[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = validateSubmissionRow(rows[i]!);
+    if (!row) {
+      return null;
+    }
+    appendItem(validated, row);
+  }
+  return validated;
+}
+
+function validateRetractRow(
+  row: Record<string, unknown>,
+  expectedSubmissionId: string
+): ValidatedSocialLinkRetractRow | null {
+  const idProp = readCleanOwnString(row, 'id', 64);
+  if (
+    !idProp.ok ||
+    !idProp.present ||
+    !UUID_REGEX.test(idProp.value) ||
+    idProp.value.toLowerCase() !== expectedSubmissionId.toLowerCase()
+  ) {
+    return null;
+  }
+  const statusProp = readCleanOwnString(row, 'status', 64);
+  if (!statusProp.ok || !statusProp.present || statusProp.value !== 'removed') {
+    return null;
+  }
+  return {
+    id: idProp.value,
+    status: statusProp.value,
+  };
 }
 
 function isTransientPgErrorCode(code: string | null): boolean {
@@ -193,7 +476,7 @@ function isTransientPgErrorCode(code: string | null): boolean {
 async function executeSocialLinkQuery(
   query: PromiseLike<unknown>,
   options: { readonly expectData: 'array' }
-): Promise<SocialLinkEnvelopeValidation<unknown[]>>;
+): Promise<SocialLinkEnvelopeValidation<Record<string, unknown>[]>>;
 async function executeSocialLinkQuery(
   query: PromiseLike<unknown>,
   options: { readonly expectData: 'object' }
@@ -206,7 +489,9 @@ async function executeSocialLinkQuery(
   query: PromiseLike<unknown>,
   options: { readonly expectData: 'array' | 'object' | 'nullable-object' }
 ): Promise<
-  SocialLinkEnvelopeValidation<unknown[] | Record<string, unknown> | null>
+  SocialLinkEnvelopeValidation<
+    Record<string, unknown>[] | Record<string, unknown> | null
+  >
 > {
   let raw: unknown;
   try {
@@ -233,7 +518,7 @@ async function executeSocialLinkQuery(
 function validateSocialLinkPostgrestEnvelope(
   raw: unknown,
   options: { readonly expectData: 'array' }
-): SocialLinkEnvelopeValidation<unknown[]>;
+): SocialLinkEnvelopeValidation<Record<string, unknown>[]>;
 function validateSocialLinkPostgrestEnvelope(
   raw: unknown,
   options: { readonly expectData: 'object' }
@@ -245,17 +530,10 @@ function validateSocialLinkPostgrestEnvelope(
 function validateSocialLinkPostgrestEnvelope(
   raw: unknown,
   options: { readonly expectData: 'array' | 'object' | 'nullable-object' }
-): SocialLinkEnvelopeValidation<unknown[] | Record<string, unknown> | null> {
-  if (!raw || typeof raw !== 'object') {
-    return {
-      ok: false,
-      error: new Error('Malformed PostgREST response envelope.'),
-      status: null,
-      outage: true,
-    };
-  }
-  const rawArrCheck = safeCheckIsArray(raw);
-  if (!rawArrCheck.ok || rawArrCheck.isArray) {
+): SocialLinkEnvelopeValidation<
+  Record<string, unknown>[] | Record<string, unknown> | null
+> {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
@@ -312,13 +590,13 @@ function validateSocialLinkPostgrestEnvelope(
     };
   }
 
-  if (status === 204) {
+  if (status === 204 || status === 205) {
     return {
       ok: false,
       error: hasError
         ? rawError
-        : new Error('PostgREST upstream returned HTTP 204.'),
-      status: 204,
+        : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
       outage: true,
     };
   }
@@ -335,6 +613,28 @@ function validateSocialLinkPostgrestEnvelope(
   }
 
   if (status !== null && status >= 500) {
+    let errorStatusOutage = false;
+    if (hasError) {
+      if (!safeIsAccessibleErrorRecord(rawError)) {
+        errorStatusOutage = true;
+      } else {
+        const errorStatusProp = safeReadOwnProp(rawError, 'status');
+        if (!errorStatusProp.ok) {
+          errorStatusOutage = true;
+        } else if (errorStatusProp.present) {
+          const parsedErrorStatus = parseEnvelopeHttpStatus(
+            errorStatusProp.value
+          );
+          if (
+            !parsedErrorStatus.ok ||
+            (parsedErrorStatus.status !== null &&
+              parsedErrorStatus.status !== status)
+          ) {
+            errorStatusOutage = true;
+          }
+        }
+      }
+    }
     return {
       ok: false,
       error: hasError
@@ -342,6 +642,7 @@ function validateSocialLinkPostgrestEnvelope(
         : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       outage: true,
+      ...(errorStatusOutage ? { errorStatusOutage: true } : {}),
     };
   }
 
@@ -365,7 +666,7 @@ function validateSocialLinkPostgrestEnvelope(
         outage: true,
       };
     }
-    if (!safeIsAccessibleRecord(rawError)) {
+    if (!safeIsAccessibleErrorRecord(rawError)) {
       return {
         ok: false,
         error: rawError,
@@ -373,16 +674,53 @@ function validateSocialLinkPostgrestEnvelope(
         outage: true,
       };
     }
+    const errorStatusProp = safeReadOwnProp(rawError, 'status');
+    if (!errorStatusProp.ok) {
+      return {
+        ok: false,
+        error: rawError,
+        status,
+        outage: true,
+        errorStatusOutage: true,
+      };
+    }
+    let effectiveStatus = status;
+    if (errorStatusProp.present) {
+      const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+      if (!parsedErrorStatus.ok) {
+        return {
+          ok: false,
+          error: rawError,
+          status,
+          outage: true,
+          errorStatusOutage: true,
+        };
+      }
+      if (parsedErrorStatus.status !== null) {
+        if (!isActionableErrorHttpStatus(parsedErrorStatus.status)) {
+          return {
+            ok: false,
+            error: rawError,
+            status: status ?? parsedErrorStatus.status,
+            outage: true,
+            errorStatusOutage: true,
+          };
+        }
+        if (effectiveStatus === null) {
+          effectiveStatus = parsedErrorStatus.status;
+        }
+      }
+    }
     const code = readOwnErrorCode(rawError);
     return {
       ok: false,
       error: rawError,
-      status,
+      status: effectiveStatus,
       outage: isTransientPgErrorCode(code),
     };
   }
 
-  if (status !== null && (status < 200 || status >= 300)) {
+  if (!isSuccessEnvelopeHttpStatus(status)) {
     return {
       ok: false,
       error: new Error(`PostgREST upstream returned HTTP ${status}.`),
@@ -401,17 +739,20 @@ function validateSocialLinkPostgrestEnvelope(
   }
 
   if (options.expectData === 'array') {
-    if (!safeIsAccessibleArray(dataProp.value)) {
+    const records = extractDensePlainRecordArray(dataProp.value);
+    if (!records) {
       return {
         ok: false,
-        error: new Error('Expected array data in PostgREST response envelope.'),
+        error: new Error(
+          'Expected dense plain record array data in PostgREST response envelope.'
+        ),
         status,
         outage: true,
       };
     }
     return {
       ok: true,
-      data: dataProp.value as unknown[],
+      data: records,
       status,
     };
   }
@@ -424,11 +765,11 @@ function validateSocialLinkPostgrestEnvelope(
         status,
       };
     }
-    if (!safeIsAccessibleRecord(dataProp.value)) {
+    if (!isSafePlainRecord(dataProp.value)) {
       return {
         ok: false,
         error: new Error(
-          'Expected object or null data in PostgREST response envelope.'
+          'Expected plain object or null data in PostgREST response envelope.'
         ),
         status,
         outage: true,
@@ -436,22 +777,24 @@ function validateSocialLinkPostgrestEnvelope(
     }
     return {
       ok: true,
-      data: dataProp.value as Record<string, unknown>,
+      data: dataProp.value,
       status,
     };
   }
 
-  if (!safeIsAccessibleRecord(dataProp.value)) {
+  if (!isSafePlainRecord(dataProp.value)) {
     return {
       ok: false,
-      error: new Error('Expected object data in PostgREST response envelope.'),
+      error: new Error(
+        'Expected plain object data in PostgREST response envelope.'
+      ),
       status,
       outage: true,
     };
   }
   return {
     ok: true,
-    data: dataProp.value as Record<string, unknown>,
+    data: dataProp.value,
     status,
   };
 }
@@ -625,6 +968,7 @@ export async function GET(
         .eq('master_product_id', masterId)
         .eq('submitted_by', auth.user.id)
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
         .limit(10),
       { expectData: 'array' }
     );
@@ -637,8 +981,17 @@ export async function GET(
       return serviceUnavailableResponse(headers);
     }
 
+    const validatedSubmissions = validateSubmissionRows(envelope.data);
+    if (!validatedSubmissions) {
+      log.warn('social_link_get_malformed_row', {
+        masterId,
+        ...(envelope.status !== null ? { status: envelope.status } : {}),
+      });
+      return serviceUnavailableResponse(headers);
+    }
+
     return NextResponse.json(
-      { ok: true, data: { submissions: envelope.data } },
+      { ok: true, data: { submissions: validatedSubmissions } },
       { status: 200, headers }
     );
   } catch (err) {
@@ -810,8 +1163,23 @@ export async function POST(
         );
       }
 
+      const validatedRetract = validateRetractRow(
+        retractEnvelope.data,
+        submissionId
+      );
+      if (!validatedRetract) {
+        log.warn('social_link_retract_malformed_row', {
+          masterId,
+          submissionId,
+          ...(retractEnvelope.status !== null
+            ? { status: retractEnvelope.status }
+            : {}),
+        });
+        return serviceUnavailableResponse(headers);
+      }
+
       return NextResponse.json(
-        { ok: true, data: retractEnvelope.data },
+        { ok: true, data: validatedRetract },
         { status: 200, headers }
       );
     }
@@ -821,7 +1189,14 @@ export async function POST(
       : undefined;
     const rawUrl = typeof rawUrlField === 'string' ? rawUrlField : '';
     const normalized = normalizeCommunitySocialUrl(rawUrl);
-    if (!normalized) {
+    const safeCanonicalUrl = normalized
+      ? safeExternalHttpUrl(normalized.canonicalUrl, 2048)
+      : null;
+    if (
+      !normalized ||
+      !safeCanonicalUrl ||
+      !safeCanonicalUrl.startsWith('https://')
+    ) {
       return NextResponse.json(
         {
           ok: false,
@@ -857,11 +1232,13 @@ export async function POST(
       const code = readOwnErrorCode(insertEnvelope.error);
       // PostgREST maps Postgres SQLSTATE 54000 (program_limit_exceeded) to HTTP 500.
       // Preserve 429 for own SQLSTATE 54000 on HTTP 500, HTTP 400, or omitted status
-      // (non-outage), while keeping proxy/gateway 502/503/504/0 and thrown outages as 503.
+      // (non-outage), while keeping proxy/gateway 502/503/504/0, error.status outages,
+      // and thrown outages as 503.
       const isAllowedQuotaStatus =
-        insertEnvelope.status === 500 ||
-        insertEnvelope.status === 400 ||
-        (insertEnvelope.status === null && !insertEnvelope.outage);
+        !insertEnvelope.errorStatusOutage &&
+        (insertEnvelope.status === 500 ||
+          insertEnvelope.status === 400 ||
+          (insertEnvelope.status === null && !insertEnvelope.outage));
       if (code === '54000' && isAllowedQuotaStatus) {
         return ensurePrivateNoStore(
           rateLimitExceededResponse(
@@ -918,8 +1295,19 @@ export async function POST(
       );
     }
 
+    const validatedSubmission = validateSubmissionRow(insertEnvelope.data);
+    if (!validatedSubmission) {
+      log.warn('social_link_insert_malformed_row', {
+        masterId,
+        ...(insertEnvelope.status !== null
+          ? { status: insertEnvelope.status }
+          : {}),
+      });
+      return serviceUnavailableResponse(headers);
+    }
+
     return NextResponse.json(
-      { ok: true, data: { submission: insertEnvelope.data } },
+      { ok: true, data: { submission: validatedSubmission } },
       { status: 201, headers }
     );
   } catch (err) {

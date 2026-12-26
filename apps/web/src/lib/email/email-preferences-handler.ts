@@ -35,7 +35,7 @@ import {
   signEmailUnsubscribeWebhook,
 } from './email-unsubscribe-token';
 import type { OnboardingEmailLocale } from './onboarding-template';
-import { isPlainRecord, safeIsArray } from '../client-guards';
+import { isPlainRecord, safeIsArray, safeIsError } from '../client-guards';
 
 const log = createLogger('api.email.preferences');
 
@@ -382,22 +382,41 @@ function readOwnProperty(
   }
 }
 
-function normalizeDbErrorCode(error: unknown): string {
-  if (!error || typeof error !== 'object') return '';
+type ParsedDbErrorCode =
+  { readonly ok: true; readonly code: string } | { readonly ok: false };
+
+function isMalformedErrorValue(error: unknown): boolean {
+  return !isPlainRecord(error) && !safeIsError(error);
+}
+
+function readDbErrorCode(error: unknown): ParsedDbErrorCode {
+  if (isMalformedErrorValue(error)) {
+    return { ok: true, code: '' };
+  }
   let raw: unknown;
   try {
-    raw = Object.hasOwn(error, 'code')
+    raw = Object.hasOwn(error as object, 'code')
       ? (error as Record<string, unknown>).code
       : undefined;
   } catch {
-    return '';
+    return { ok: false };
   }
-  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
-  return raw
-    .replace(/\p{Cc}+/gu, '')
-    .trim()
-    .toUpperCase()
-    .slice(0, 64);
+  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return { ok: true, code: '' };
+  }
+  return {
+    ok: true,
+    code: raw
+      .replace(/\p{Cc}+/gu, '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 64),
+  };
+}
+
+function normalizeDbErrorCode(error: unknown): string {
+  const read = readDbErrorCode(error);
+  return read.ok ? read.code : '';
 }
 
 type OwnPropRead =
@@ -447,11 +466,11 @@ function parsePostgrestHttpStatus(raw: unknown): ParsedPostgrestStatus {
 }
 
 function readErrorHttpStatus(value: unknown): ParsedPostgrestStatus {
-  if (!value || typeof value !== 'object') {
+  if (isMalformedErrorValue(value)) {
     return { ok: true, status: undefined };
   }
   try {
-    if (!Object.hasOwn(value, 'status')) {
+    if (!Object.hasOwn(value as object, 'status')) {
       return { ok: true, status: undefined };
     }
     return parsePostgrestHttpStatus((value as Record<string, unknown>).status);
@@ -464,11 +483,33 @@ function isValidPostgrest2xxStatus(status: number | undefined): boolean {
   if (status === undefined) {
     return true;
   }
-  return status >= 200 && status < 300 && status !== 204;
+  return status >= 200 && status < 300 && status !== 204 && status !== 205;
+}
+
+function isValidPostgrestHeadCountStatus(status: number | undefined): boolean {
+  return status === undefined || status === 200 || status === 206;
 }
 
 function isExplicitNon2xxStatus(status: number | undefined): status is number {
   return status !== undefined && !isValidPostgrest2xxStatus(status);
+}
+
+function isContradictory2xxErrorStatus(status: number | undefined): boolean {
+  return status !== undefined && status >= 200 && status < 300;
+}
+
+function isValidWebhookSuccessResponse(
+  ok: unknown,
+  status: unknown
+): status is number {
+  return (
+    ok === true &&
+    typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 200 &&
+    status < 300 &&
+    status !== 205
+  );
 }
 
 function isMissingSchemaAllowedStatus(status: number | undefined): boolean {
@@ -480,6 +521,9 @@ function isMissingSchemaError(
   error?: unknown,
   responseStatus?: number
 ): boolean {
+  if (error !== undefined && isMalformedErrorValue(error)) {
+    return false;
+  }
   if (!isMissingSchemaAllowedStatus(responseStatus)) {
     return false;
   }
@@ -492,10 +536,6 @@ function isMissingSchemaError(
 
 function isForbiddenAllowedStatus(status: number | undefined): boolean {
   return status === undefined || status === 403;
-}
-
-function isMalformedNonObjectError(error: unknown): boolean {
-  return typeof error !== 'object' || error === null || safeIsArray(error);
 }
 
 function normalizeTimestamp(value: unknown): string | null {
@@ -1165,16 +1205,25 @@ async function queryUserEmailPreferences(
     const resError = errorProp.present ? errorProp.value : null;
     const hasError = resError !== null && resError !== undefined;
     if (hasError) {
-      const code = normalizeDbErrorCode(resError);
-      if (isMissingSchemaError(code, resError, resStatus)) {
+      const malformedError = isMalformedErrorValue(resError);
+      const codeRead = readDbErrorCode(resError);
+      const code = codeRead.ok ? codeRead.code : '';
+      if (
+        !malformedError &&
+        codeRead.ok &&
+        isMissingSchemaError(code, resError, resStatus)
+      ) {
         return { kind: 'missing_schema', code };
       }
       const errStatus = readErrorHttpStatus(resError);
       const isOutage =
+        malformedError ||
+        !codeRead.ok ||
         isExplicitNon2xxStatus(resStatus) ||
+        isContradictory2xxErrorStatus(resStatus) ||
         !errStatus.ok ||
         isExplicitNon2xxStatus(errStatus.status) ||
-        isMalformedNonObjectError(resError);
+        isContradictory2xxErrorStatus(errStatus.status);
       return {
         kind: 'error',
         code:
@@ -1209,15 +1258,22 @@ async function queryUserEmailPreferences(
       preferences,
     };
   } catch (err: unknown) {
-    const code = normalizeDbErrorCode(err);
-    if (isMissingSchemaError(code, err)) {
+    const malformedError = isMalformedErrorValue(err);
+    const codeRead = readDbErrorCode(err);
+    const code = codeRead.ok ? codeRead.code : '';
+    if (!malformedError && codeRead.ok && isMissingSchemaError(code, err)) {
       return { kind: 'missing_schema', code };
     }
     const errStatus = readErrorHttpStatus(err);
-    const isOutage = !errStatus.ok || isExplicitNon2xxStatus(errStatus.status);
+    const isOutage =
+      malformedError ||
+      !codeRead.ok ||
+      !errStatus.ok ||
+      isExplicitNon2xxStatus(errStatus.status) ||
+      isContradictory2xxErrorStatus(errStatus.status);
     return {
       kind: 'error',
-      code: code || 'PREFERENCES_QUERY_THREW',
+      code: code || (isOutage ? 'UPSTREAM_OUTAGE' : 'PREFERENCES_QUERY_THREW'),
       httpStatus: isOutage ? 503 : 500,
     };
   }
@@ -1261,8 +1317,14 @@ async function queryOnboardingEmailSummary(
     const resError = errorProp.present ? errorProp.value : null;
     const hasError = resError !== null && resError !== undefined;
     if (hasError) {
-      const code = normalizeDbErrorCode(resError);
-      if (isMissingSchemaError(code, resError, resStatus)) {
+      const malformedError = isMalformedErrorValue(resError);
+      const codeRead = readDbErrorCode(resError);
+      const code = codeRead.ok ? codeRead.code : '';
+      if (
+        !malformedError &&
+        codeRead.ok &&
+        isMissingSchemaError(code, resError, resStatus)
+      ) {
         return { kind: 'missing_schema', code };
       }
       return { kind: 'error', code: code || 'ONBOARDING_QUERY_ERROR' };
@@ -1285,8 +1347,10 @@ async function queryOnboardingEmailSummary(
       summary,
     };
   } catch (err: unknown) {
-    const code = normalizeDbErrorCode(err);
-    if (isMissingSchemaError(code, err)) {
+    const malformedError = isMalformedErrorValue(err);
+    const codeRead = readDbErrorCode(err);
+    const code = codeRead.ok ? codeRead.code : '';
+    if (!malformedError && codeRead.ok && isMissingSchemaError(code, err)) {
       return { kind: 'missing_schema', code };
     }
     return { kind: 'error', code: code || 'ONBOARDING_QUERY_THREW' };
@@ -1335,12 +1399,13 @@ async function queryActivePriceAlertsCount(
     const resStatus = parsedStatus.status;
     const resError = errorProp.present ? errorProp.value : null;
     const hasError = resError !== null && resError !== undefined;
-    if (hasError || isExplicitNon2xxStatus(resStatus)) {
+    const hasUnexpectedStatus = !isValidPostgrestHeadCountStatus(resStatus);
+    if (hasError || hasUnexpectedStatus) {
       const code = normalizeDbErrorCode(resError);
       log.warn('Failed to count active price alerts for email preferences', {
         code:
           code ||
-          (isExplicitNon2xxStatus(resStatus)
+          (hasUnexpectedStatus && resStatus !== undefined
             ? `HTTP_${resStatus}`
             : 'PRICE_ALERTS_COUNT_ERROR'),
       });
@@ -1455,8 +1520,9 @@ async function tryWebhookUnsubscribeFallback(
   }
 
   const fetchImpl = deps?.fetchImpl ?? fetch;
+  let res: Response | undefined;
   try {
-    const res = await fetchImpl(dnsValidated.url, {
+    res = await fetchImpl(dnsValidated.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1466,12 +1532,42 @@ async function tryWebhookUnsubscribeFallback(
       redirect: 'error',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
-    const ok = res.ok;
-    const status = res.status;
-    cancelUnreadResponseBody(res);
-    if (!ok) {
+    if (res === null || typeof res !== 'object') {
+      log.error(
+        'Email preferences webhook fallback returned malformed response'
+      );
+      return jsonPrivateNoStore(502, {
+        ok: false,
+        code: 'PERSIST_FAILED',
+        schemaReady: false,
+        error: 'Could not persist email preference update.',
+      });
+    }
+    let ok: unknown;
+    let status: unknown;
+    try {
+      ok = res.ok;
+      status = res.status;
+    } catch (err: unknown) {
+      log.error(
+        'Email preferences webhook fallback failed reading response status',
+        {
+          error: serializeError(err),
+        }
+      );
+      return jsonPrivateNoStore(502, {
+        ok: false,
+        code: 'PERSIST_FAILED',
+        schemaReady: false,
+        error: 'Could not persist email preference update.',
+      });
+    }
+    if (!isValidWebhookSuccessResponse(ok, status)) {
       log.error('Email preferences webhook fallback returned non-2xx', {
-        status,
+        status:
+          typeof status === 'number' && Number.isFinite(status)
+            ? status
+            : undefined,
       });
       return jsonPrivateNoStore(502, {
         ok: false,
@@ -1490,6 +1586,10 @@ async function tryWebhookUnsubscribeFallback(
       schemaReady: false,
       error: 'Could not persist email preference update.',
     });
+  } finally {
+    if (res !== undefined) {
+      cancelUnreadResponseBody(res);
+    }
   }
 
   return jsonPrivateNoStore(200, {
@@ -1783,8 +1883,10 @@ export async function handleEmailPreferencesPatch(
       p_marketing_opt_in: marketingOptIn,
     });
   } catch (err: unknown) {
-    const code = normalizeDbErrorCode(err);
-    if (isMissingSchemaError(code, err)) {
+    const malformedError = isMalformedErrorValue(err);
+    const codeRead = readDbErrorCode(err);
+    const code = codeRead.ok ? codeRead.code : '';
+    if (!malformedError && codeRead.ok && isMissingSchemaError(code, err)) {
       log.warn('set_email_preferences RPC unavailable (threw)', { code });
       if (marketingOptIn === false) {
         return tryWebhookUnsubscribeFallback(auth.userId, envSource, deps);
@@ -1792,9 +1894,14 @@ export async function handleEmailPreferencesPatch(
       return schemaNotReadyResponse();
     }
     const errStatus = readErrorHttpStatus(err);
-    const isOutage = !errStatus.ok || isExplicitNon2xxStatus(errStatus.status);
+    const isOutage =
+      malformedError ||
+      !codeRead.ok ||
+      !errStatus.ok ||
+      isExplicitNon2xxStatus(errStatus.status) ||
+      isContradictory2xxErrorStatus(errStatus.status);
     log.warn('set_email_preferences RPC threw', {
-      code: code || 'RPC_THREW',
+      code: code || (isOutage ? 'UPSTREAM_OUTAGE' : 'RPC_THREW'),
     });
     return jsonPrivateNoStore(isOutage ? 503 : 500, {
       ok: false,
@@ -1851,8 +1958,14 @@ export async function handleEmailPreferencesPatch(
   const rpcError = rpcErrorProp.present ? rpcErrorProp.value : null;
   const hasRpcError = rpcError !== null && rpcError !== undefined;
   if (hasRpcError) {
-    const code = normalizeDbErrorCode(rpcError);
-    if (isMissingSchemaError(code, rpcError, rpcStatus)) {
+    const malformedError = isMalformedErrorValue(rpcError);
+    const codeRead = readDbErrorCode(rpcError);
+    const code = codeRead.ok ? codeRead.code : '';
+    if (
+      !malformedError &&
+      codeRead.ok &&
+      isMissingSchemaError(code, rpcError, rpcStatus)
+    ) {
       log.warn('set_email_preferences RPC unavailable', { code });
       if (marketingOptIn === false) {
         return tryWebhookUnsubscribeFallback(auth.userId, envSource, deps);
@@ -1861,6 +1974,8 @@ export async function handleEmailPreferencesPatch(
     }
     const errStatus = readErrorHttpStatus(rpcError);
     if (
+      !malformedError &&
+      codeRead.ok &&
       code === '42501' &&
       isForbiddenAllowedStatus(rpcStatus) &&
       errStatus.ok &&
@@ -1874,12 +1989,15 @@ export async function handleEmailPreferencesPatch(
       });
     }
     const isOutage =
+      malformedError ||
+      !codeRead.ok ||
       isExplicitNon2xxStatus(rpcStatus) ||
+      isContradictory2xxErrorStatus(rpcStatus) ||
       !errStatus.ok ||
       isExplicitNon2xxStatus(errStatus.status) ||
-      isMalformedNonObjectError(rpcError);
+      isContradictory2xxErrorStatus(errStatus.status);
     log.warn('set_email_preferences RPC returned error', {
-      code: code || 'RPC_ERROR',
+      code: code || (isOutage ? 'UPSTREAM_OUTAGE' : 'RPC_ERROR'),
       ...(rpcStatus !== undefined ? { status: rpcStatus } : {}),
     });
     return jsonPrivateNoStore(isOutage ? 503 : 500, {

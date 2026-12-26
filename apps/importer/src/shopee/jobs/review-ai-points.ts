@@ -117,6 +117,7 @@ const MAX_DOS_AI_RESPONSE_CHARS = 64_000_000;
 export const MAX_DOS_AI_RESPONSE_BYTES = 64_000_000;
 const MAX_DOS_AI_ERROR_BODY_BYTES = 4096;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 const BATCH_ENDED_STATUSES: ReadonlySet<string> = new Set([
   'completed',
   'failed',
@@ -197,6 +198,14 @@ function isSafePromise(value: unknown): value is Promise<unknown> {
   }
 }
 
+function hasOwnStrict(obj: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || safeIsArray(value)) {
     return false;
@@ -204,6 +213,18 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   try {
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return !Object.prototype.hasOwnProperty.call(value, '__proto__');
   } catch {
     return false;
   }
@@ -364,19 +385,118 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
-async function awaitQueryResult(value: unknown): Promise<unknown> {
+type ThenResolution =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'fn';
+      readonly fn: (
+        onFulfilled: (v: unknown) => void,
+        onRejected: (err: unknown) => void
+      ) => unknown;
+    }
+  | { readonly kind: 'malformed' };
+
+function wrapResolvedRaw(raw: unknown): { readonly raw: unknown } {
+  const box = Object.create(null) as { raw: unknown };
+  box.raw = raw;
+  return box;
+}
+
+function resolveThenHandler(value: unknown): ThenResolution {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return { kind: 'none' };
+  }
+  if (safeIsArray(value)) {
+    return { kind: 'none' };
+  }
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (!desc) {
+          return { kind: 'malformed' };
+        }
+        if ('get' in desc || 'set' in desc) {
+          if (typeof desc.get !== 'function') {
+            return { kind: 'malformed' };
+          }
+          const candidate = desc.get.call(value);
+          if (typeof candidate !== 'function') {
+            return { kind: 'malformed' };
+          }
+          return {
+            kind: 'fn',
+            fn: (candidate as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        if (typeof desc.value === 'function') {
+          return {
+            kind: 'fn',
+            fn: (desc.value as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        return { kind: 'none' };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { kind: 'none' };
+  } catch {
+    return { kind: 'malformed' };
+  }
+}
+
+function hasAccessorThenTrap(value: unknown): boolean {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return false;
+  }
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (desc && ('get' in desc || 'set' in desc)) {
+          return true;
+        }
+        return false;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
   if (isSafePromise(value)) {
-    return await value;
+    const resolved = await value;
+    return wrapResolvedRaw(hasAccessorThenTrap(resolved) ? MALFORMED_ENVELOPE : resolved);
   }
-  const thenFn = resolveObjectMethod<
-    (onFulfilled: (v: unknown) => void, onRejected: (err: unknown) => void) => unknown
-  >(value, 'then');
-  if (!thenFn) {
-    return value;
+  if ((typeof value === 'object' || typeof value === 'function') && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return wrapResolvedRaw(MALFORMED_ENVELOPE);
+    }
   }
-  return await new Promise<unknown>((resolve, reject) => {
-    thenFn(resolve, reject);
+  const thenRes = resolveThenHandler(value);
+  if (thenRes.kind === 'malformed') {
+    return wrapResolvedRaw(MALFORMED_ENVELOPE);
+  }
+  if (thenRes.kind === 'none') {
+    return wrapResolvedRaw(value);
+  }
+  const resolved = await new Promise<unknown>((resolve, reject) => {
+    thenRes.fn(resolve, reject);
   });
+  return wrapResolvedRaw(hasAccessorThenTrap(resolved) ? MALFORMED_ENVELOPE : resolved);
 }
 
 function readProtoChainProp(
@@ -442,25 +562,48 @@ function releaseResponseBody(response: unknown): void {
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
-  if (rawError === undefined || rawError === null || rawError === false) return null;
+  if (rawError === undefined || rawError === null) return null;
   if (rawError === OWN_PROP_THREW) return 'unknown error';
   if (typeof rawError === 'string') {
-    const cleaned = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const cleaned = sliceWellFormedUtf16(rawError.replace(/\p{Cc}+/gu, ' ').trim(), 500);
     return cleaned || 'unknown error';
+  }
+  if (typeof rawError === 'boolean') {
+    return `unexpected error value (${String(rawError)})`;
+  }
+  if (typeof rawError === 'number') {
+    return `unexpected error value (${Object.is(rawError, -0) ? '-0' : String(rawError)})`;
+  }
+  if (typeof rawError === 'bigint') {
+    return `unexpected error value (${String(rawError)})`;
   }
   if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
-  const msg = ownProp(rawError, 'message');
+  try {
+    if (rawError instanceof Date || rawError instanceof Map || rawError instanceof Set) {
+      return 'unknown error';
+    }
+  } catch {
+    return 'unknown error';
+  }
+  const msg = readOwnPropStrict(rawError, 'message');
+  if (msg === OWN_PROP_THREW) return 'unknown error';
   if (typeof msg === 'string') {
-    const cleaned = msg
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
-    return cleaned || 'unknown error';
+    const cleaned = sliceWellFormedUtf16(msg.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    if (cleaned) return cleaned;
+  }
+  const details = readOwnPropStrict(rawError, 'details');
+  if (details === OWN_PROP_THREW) return 'unknown error';
+  if (typeof details === 'string') {
+    const cleaned = sliceWellFormedUtf16(details.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    if (cleaned) return cleaned;
+  }
+  const code = readOwnPropStrict(rawError, 'code');
+  if (code === OWN_PROP_THREW) return 'unknown error';
+  if (typeof code === 'string') {
+    const cleaned = sliceWellFormedUtf16(code.replace(/\p{Cc}+/gu, ' ').trim(), 500);
+    if (cleaned) return cleaned;
   }
   return 'unknown error';
 }
@@ -474,47 +617,385 @@ function readSupabaseErrorCode(rawError: unknown): string | null {
   ) {
     return null;
   }
-  const rawCode = ownProp(rawError, 'code');
-  if (typeof rawCode !== 'string' || /\p{Cc}/u.test(rawCode)) {
+  const rawCode = readOwnPropStrict(rawError, 'code');
+  if (rawCode === OWN_PROP_THREW || typeof rawCode !== 'string' || /\p{Cc}/u.test(rawCode)) {
     return null;
   }
   const trimmed = rawCode.trim();
   return trimmed || null;
 }
 
-function readSupabaseResponse(raw: unknown): {
+type PostgrestStatusValidation =
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false; readonly problem: string };
+
+function validatePostgrestStatus(
+  envelope: Record<string, unknown>,
+  options: { readonly allowNoContent: boolean }
+): PostgrestStatusValidation {
+  const hasStatus = hasOwnStrict(envelope, 'status');
+  if (hasStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (!hasStatus) {
+    return { ok: true, status: undefined };
+  }
+  const rawStatus = readOwnPropStrict(envelope, 'status');
+  if (rawStatus === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
+    const described = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return { ok: false, problem: `PostgREST returned invalid HTTP status (${described})` };
+  }
+  if (
+    rawStatus < 200 ||
+    rawStatus >= 300 ||
+    rawStatus === 205 ||
+    (!options.allowNoContent && rawStatus === 204)
+  ) {
+    return { ok: false, problem: `PostgREST returned HTTP status ${rawStatus}` };
+  }
+  return { ok: true, status: rawStatus };
+}
+
+function readSupabaseResponse(
+  raw: unknown,
+  options: { readonly allowNoContent: boolean }
+): {
   data: unknown;
+  hasData: boolean;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorMessage: null };
+  if (!isPlainEnvelope(raw)) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
   }
-  const rawError = readOwnPropStrict(raw, 'error');
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned an unreadable response envelope',
+    };
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST response error getter threw',
+    };
+  }
   const errorMessage = readSupabaseErrorMessage(rawError);
-  const data = ownProp(raw, 'data');
+  if (errorMessage !== null) {
+    return { data: null, hasData: false, errorMessage };
+  }
+
+  const statusResult = validatePostgrestStatus(raw, options);
+  if (!statusResult.ok) {
+    return { data: null, hasData: false, errorMessage: statusResult.problem };
+  }
+
+  if (!hasData && (!hasError || rawError === undefined)) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned an empty response envelope',
+    };
+  }
+
+  const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+  if (hasData && rawData === undefined) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned an undefined write payload',
+    };
+  }
+  if (statusResult.status === 204 && hasData && rawData !== null) {
+    return {
+      data: null,
+      hasData: false,
+      errorMessage: 'PostgREST returned HTTP 204 with unexpected payload',
+    };
+  }
+
   return {
-    data: data === undefined ? null : data,
-    errorMessage,
+    data: hasData ? rawData : null,
+    hasData,
+    errorMessage: null,
   };
 }
 
+/**
+ * Validates optional non-null `data` returned by a PostgREST write envelope.
+ * Minimal writes (`{ error: null }`, `{ data: null, error: null }`, HTTP
+ * 200/201 with `data: null` on insert, and HTTP 200/201/204 with `data: null`
+ * on update) pass without chaining `.select()`. Non-null `data` must be a
+ * dense array of plain rows matching the write cardinality so
+ * `@supabase/postgrest-js` 404-array rewrites (`{ data: [], error: null,
+ * status: 200 }`) fail closed.
+ */
+function validateWriteResponseData(
+  data: unknown,
+  hasData: boolean,
+  op: 'insert' | 'update',
+  expectedCount: number
+): string | null {
+  if (!hasData || data === null) {
+    return null;
+  }
+  if (!safeIsArray(data)) {
+    return `PostgREST ${op} returned unexpected non-array data`;
+  }
+  let len: unknown;
+  try {
+    len = data.length;
+  } catch {
+    return `PostgREST ${op} response data length getter threw`;
+  }
+  if (typeof len !== 'number' || !Number.isInteger(len) || len < 0 || Object.is(len, -0)) {
+    return `PostgREST ${op} returned array with invalid length`;
+  }
+  if (len !== expectedCount) {
+    return `PostgREST ${op} returned ${len} rows (expected ${expectedCount})`;
+  }
+  for (let i = 0; i < len; i += 1) {
+    const present = hasOwnStrict(data, String(i));
+    if (present === OWN_PROP_THREW) {
+      return `PostgREST ${op} returned unreadable row at index ${i}`;
+    }
+    if (!present) {
+      return `PostgREST ${op} returned sparse row at index ${i}`;
+    }
+    let row: unknown;
+    try {
+      row = data[i];
+    } catch {
+      return `PostgREST ${op} returned unreadable row at index ${i}`;
+    }
+    if (!isPlainEnvelope(row)) {
+      return `PostgREST ${op} returned non-plain row at index ${i}`;
+    }
+  }
+  return null;
+}
+
 function readSupabaseRpcResponse(raw: unknown): {
-  data: unknown;
+  data: Record<string, unknown> | null;
   errorCode: string | null;
   errorMessage: string | null;
 } {
-  if (typeof raw !== 'object' || raw === null || safeIsArray(raw)) {
-    return { data: null, errorCode: null, errorMessage: null };
+  if (!isPlainEnvelope(raw)) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned a malformed response envelope',
+    };
   }
-  const rawError = readOwnPropStrict(raw, 'error');
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST returned an unreadable response envelope',
+    };
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST response error getter threw',
+    };
+  }
   const errorMessage = readSupabaseErrorMessage(rawError);
-  const errorCode = errorMessage !== null ? readSupabaseErrorCode(rawError) : null;
-  const data = ownProp(raw, 'data');
+  if (errorMessage !== null) {
+    return {
+      data: null,
+      errorCode: readSupabaseErrorCode(rawError),
+      errorMessage,
+    };
+  }
+
+  const statusResult = validatePostgrestStatus(raw, { allowNoContent: false });
+  if (!statusResult.ok) {
+    return { data: null, errorCode: null, errorMessage: statusResult.problem };
+  }
+
+  if (!hasData) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage:
+        !hasError || rawError === undefined
+          ? 'PostgREST returned an empty response envelope'
+          : 'PostgREST RPC returned missing data',
+    };
+  }
+
+  const rawData = readOwnPropStrict(raw, 'data');
+  if (rawData === OWN_PROP_THREW) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+  if (!isPlainRecord(rawData)) {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST RPC returned malformed data payload',
+    };
+  }
+  try {
+    Reflect.ownKeys(rawData);
+  } catch {
+    return {
+      data: null,
+      errorCode: null,
+      errorMessage: 'PostgREST RPC returned unreadable data payload',
+    };
+  }
+
   return {
-    data: data === undefined ? null : data,
-    errorCode,
-    errorMessage,
+    data: rawData,
+    errorCode: null,
+    errorMessage: null,
   };
+}
+
+export interface VerifiedWorkerAuth {
+  readonly session: Record<string, unknown>;
+  readonly user: Record<string, unknown>;
+  readonly role: string;
+}
+
+/**
+ * Validates the `client.auth.signInWithPassword(...)` response envelope as a plain
+ * record before dereferencing `session` / `access_token` / `user` / `role`, failing
+ * closed on malformed envelopes, throwing getters, prototype pollution, bad status,
+ * missing or empty `access_token`, or non-worker roles.
+ */
+export function validateWorkerAuthResponse(raw: unknown): VerifiedWorkerAuth {
+  if (!isPlainEnvelope(raw)) {
+    throw new Error('Sign-in as the rate_worker user failed: malformed auth response envelope');
+  }
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth response envelope');
+  }
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth response error getter threw');
+  }
+  const errorMessage = readSupabaseErrorMessage(rawError);
+  if (errorMessage !== null) {
+    throw new Error(`Sign-in as the rate_worker user failed: ${errorMessage}`);
+  }
+  const statusResult = validatePostgrestStatus(raw, { allowNoContent: false });
+  if (!statusResult.ok) {
+    throw new Error(`Sign-in as the rate_worker user failed: ${statusResult.problem}`);
+  }
+  if (!hasData) {
+    throw new Error('Sign-in as the rate_worker user failed: missing auth data');
+  }
+  const authData = readOwnPropStrict(raw, 'data');
+  if (authData === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth response data getter threw');
+  }
+  if (!isPlainEnvelope(authData)) {
+    throw new Error('Sign-in as the rate_worker user failed: malformed auth data');
+  }
+  const hasSession = hasOwnStrict(authData, 'session');
+  if (hasSession === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth session');
+  }
+  const rawSession = hasSession ? readOwnPropStrict(authData, 'session') : undefined;
+  if (rawSession === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth session getter threw');
+  }
+  if (!isPlainEnvelope(rawSession)) {
+    throw new Error('Sign-in as the rate_worker user failed: no session');
+  }
+  const hasAccessToken = hasOwnStrict(rawSession, 'access_token');
+  if (hasAccessToken === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable session access_token');
+  }
+  if (!hasAccessToken) {
+    throw new Error('Sign-in as the rate_worker user failed: missing session access_token');
+  }
+  const rawAccessToken = readOwnPropStrict(rawSession, 'access_token');
+  if (rawAccessToken === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: session access_token getter threw');
+  }
+  if (
+    typeof rawAccessToken !== 'string' ||
+    rawAccessToken.trim().length === 0 ||
+    /[\s\p{Cc}]/u.test(rawAccessToken) ||
+    toWellFormedUtf16(rawAccessToken) !== rawAccessToken
+  ) {
+    throw new Error('Sign-in as the rate_worker user failed: invalid session access_token');
+  }
+  const hasUser = hasOwnStrict(authData, 'user');
+  if (hasUser === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable auth user');
+  }
+  const rawUser = hasUser ? readOwnPropStrict(authData, 'user') : undefined;
+  if (rawUser === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: auth user getter threw');
+  }
+  if (!isPlainEnvelope(rawUser)) {
+    throw new Error('Sign-in as the rate_worker user failed: missing or malformed auth user');
+  }
+  const hasRole = hasOwnStrict(rawUser, 'role');
+  if (hasRole === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: unreadable user role');
+  }
+  const rawRole = hasRole ? readOwnPropStrict(rawUser, 'role') : undefined;
+  if (rawRole === OWN_PROP_THREW) {
+    throw new Error('Sign-in as the rate_worker user failed: user role getter threw');
+  }
+  if (typeof rawRole !== 'string' || /\p{Cc}/u.test(rawRole)) {
+    const displayRole =
+      typeof rawRole === 'string'
+        ? sliceWellFormedUtf16(rawRole.replace(/\p{Cc}+/gu, ' ').trim(), 64)
+        : '';
+    throw new Error(
+      `The signed-in user has role '${displayRole}', not rate_worker; refusing to run.`
+    );
+  }
+  const role = rawRole.trim();
+  if (role !== 'rate_worker') {
+    throw new Error(
+      `The signed-in user has role '${sliceWellFormedUtf16(role, 64)}', not rate_worker; refusing to run.`
+    );
+  }
+  return { session: rawSession, user: rawUser, role };
 }
 
 function parseFiniteNumber(raw: unknown): number | null {
@@ -1931,17 +2412,26 @@ export async function storeAiRows(
         'store_review_ai_points',
         toJsonSafeValue({ p_rows: part })
       );
-      const rawRes = await awaitQueryResult(rpcOp);
+      const { raw: rawRes } = await awaitQueryResult(rpcOp);
       const { data, errorCode, errorMessage } = readSupabaseRpcResponse(rawRes);
       if (errorMessage === null) {
-        if (isPlainRecord(data)) {
-          for (const key of Object.keys(total) as (keyof StoreCounts)[]) {
-            const count = parseFiniteNonNegativeNumber(ownProp(data, key));
-            const next = total[key] + count;
-            total[key] = Number.isFinite(next)
-              ? Math.min(next, Number.MAX_SAFE_INTEGER)
-              : Number.MAX_SAFE_INTEGER;
+        if (!isPlainRecord(data)) {
+          throw new Error(
+            'store_review_ai_points (no code): PostgREST RPC returned malformed data payload'
+          );
+        }
+        for (const key of Object.keys(total) as (keyof StoreCounts)[]) {
+          const rawCount = readOwnPropStrict(data, key);
+          if (rawCount === OWN_PROP_THREW) {
+            throw new Error(
+              `store_review_ai_points (no code): response field "${key}" getter threw`
+            );
           }
+          const count = parseFiniteNonNegativeNumber(rawCount);
+          const next = total[key] + count;
+          total[key] = Number.isFinite(next)
+            ? Math.min(next, Number.MAX_SAFE_INTEGER)
+            : Number.MAX_SAFE_INTEGER;
         }
         break;
       }
@@ -2176,13 +2666,19 @@ export async function runReviewAiPointsJob(
       'purge_review_ai_points',
       toJsonSafeValue({ p_prompt_version: version })
     );
-    const rawRes = await awaitQueryResult(rpcOp);
+    const { raw: rawRes } = await awaitQueryResult(rpcOp);
     const { data, errorMessage } = readSupabaseRpcResponse(rawRes);
     if (errorMessage !== null) throw new Error(`purge_review_ai_points: ${errorMessage}`);
-    const lines = isPlainRecord(data) ? parseFiniteNonNegativeNumber(ownProp(data, 'lines')) : 0;
-    const markers = isPlainRecord(data)
-      ? parseFiniteNonNegativeNumber(ownProp(data, 'markers'))
-      : 0;
+    if (!isPlainRecord(data)) {
+      throw new Error('purge_review_ai_points: PostgREST RPC returned malformed data payload');
+    }
+    const rawLines = readOwnPropStrict(data, 'lines');
+    const rawMarkers = readOwnPropStrict(data, 'markers');
+    if (rawLines === OWN_PROP_THREW || rawMarkers === OWN_PROP_THREW) {
+      throw new Error('purge_review_ai_points: response count getter threw');
+    }
+    const lines = parseFiniteNonNegativeNumber(rawLines);
+    const markers = parseFiniteNonNegativeNumber(rawMarkers);
     result.purged = { lines, markers };
     logger.info('review_ai.purge', `Purged ai lines of ${version}.`, { version, ...result.purged });
     return result;
@@ -2269,9 +2765,15 @@ export async function runReviewAiPointsJob(
         })
       );
       const eqOp = callClientMethod(updateQuery, 'eq', 'id', batchId);
-      const closeRes = await awaitQueryResult(eqOp);
-      const { errorMessage } = readSupabaseResponse(closeRes);
-      if (errorMessage !== null) throw new Error(`review_ai_batches close: ${errorMessage}`);
+      const { raw: closeRes } = await awaitQueryResult(eqOp);
+      const {
+        data: closeData,
+        hasData: closeHasData,
+        errorMessage,
+      } = readSupabaseResponse(closeRes, { allowNoContent: true });
+      const closeProblem =
+        errorMessage ?? validateWriteResponseData(closeData, closeHasData, 'update', 1);
+      if (closeProblem !== null) throw new Error(`review_ai_batches close: ${closeProblem}`);
       logger.warn('review_ai.gone', `Batch ${batchId} has no results to store; marked ${status}.`, {
         batch: batchId,
         reason: normalizeErrorMessage(err),
@@ -2319,9 +2821,14 @@ export async function runReviewAiPointsJob(
       })
     );
     const endEqOp = callClientMethod(endUpdate, 'eq', 'id', batchId);
-    const endRes = await awaitQueryResult(endEqOp);
-    const { errorMessage: endError } = readSupabaseResponse(endRes);
-    if (endError !== null) throw new Error(`review_ai_batches end: ${endError}`);
+    const { raw: endRes } = await awaitQueryResult(endEqOp);
+    const {
+      data: endData,
+      hasData: endHasData,
+      errorMessage: endError,
+    } = readSupabaseResponse(endRes, { allowNoContent: true });
+    const endProblem = endError ?? validateWriteResponseData(endData, endHasData, 'update', 1);
+    if (endProblem !== null) throw new Error(`review_ai_batches end: ${endProblem}`);
 
     const latest = sanitizePlainRows<AiBatchRow>(
       await fetchByKey<AiBatchRow>(supabase, 'review_ai_batches', BATCH_COLUMNS, 'id')
@@ -2364,9 +2871,15 @@ export async function runReviewAiPointsJob(
       })
     );
     const storeEqOp = callClientMethod(storeUpdate, 'eq', 'id', batchId);
-    const storeRes = await awaitQueryResult(storeEqOp);
-    const { errorMessage: storeError } = readSupabaseResponse(storeRes);
-    if (storeError !== null) throw new Error(`review_ai_batches store: ${storeError}`);
+    const { raw: storeRes } = await awaitQueryResult(storeEqOp);
+    const {
+      data: storeData,
+      hasData: storeHasData,
+      errorMessage: storeError,
+    } = readSupabaseResponse(storeRes, { allowNoContent: true });
+    const storeProblem =
+      storeError ?? validateWriteResponseData(storeData, storeHasData, 'update', 1);
+    if (storeProblem !== null) throw new Error(`review_ai_batches store: ${storeProblem}`);
     appendArrayElement(result.collected, batchId);
     logger.info('review_ai.stored', `Stored batch ${batchId}.`, {
       batch: batchId,
@@ -2534,11 +3047,22 @@ export async function runReviewAiPointsJob(
     reserved_usd: result.reservedUsd,
     submitted_at: now.toISOString(),
   };
-  const insertTable = callClientMethod(supabase, 'from', 'review_ai_batches');
-  const insertOp = callClientMethod(insertTable, 'insert', toJsonSafeValue(row));
-  const insertRes = await awaitQueryResult(insertOp);
-  const { errorMessage: insertError } = readSupabaseResponse(insertRes);
-  if (insertError !== null) {
+  let insertProblem: string | null = null;
+  try {
+    const insertTable = callClientMethod(supabase, 'from', 'review_ai_batches');
+    const insertOp = callClientMethod(insertTable, 'insert', toJsonSafeValue(row));
+    const { raw: insertRes } = await awaitQueryResult(insertOp);
+    const {
+      data: insertData,
+      hasData: insertHasData,
+      errorMessage: insertError,
+    } = readSupabaseResponse(insertRes, { allowNoContent: false });
+    insertProblem =
+      insertError ?? validateWriteResponseData(insertData, insertHasData, 'insert', 1);
+  } catch (err) {
+    insertProblem = normalizeErrorMessage(err, 'insert threw');
+  }
+  if (insertProblem !== null) {
     // Unrecorded, its results would never be collected: stop it before more is spent.
     const canceled = await needAi()
       .cancelBatch(createdId)
@@ -2547,7 +3071,7 @@ export async function runReviewAiPointsJob(
         () => 'NOT canceled; cancel it by hand'
       );
     throw new Error(
-      `review_ai_batches insert for ${createdId}: ${insertError}. The batch was ${canceled}.`
+      `review_ai_batches insert for ${createdId}: ${insertProblem}. The batch was ${canceled}.`
     );
   }
   result.sent = chosen.length;
@@ -2593,16 +3117,32 @@ async function previousShare(
 ): Promise<{ share: number; reviews: number } | null> {
   const storedBatches = denseArrayElements(batches, MAX_CATALOG_ARRAY_ITEMS, true)
     .filter(isPlainRecord)
-    .filter(
-      b =>
+    .filter(b => {
+      const id = readOwnNonEmptyId(b, 'id');
+      const storedAt = readOwnString(b, 'stored_at');
+      return (
+        id !== null &&
+        id !== current &&
         readOwnString(b, 'status') === 'stored' &&
-        readOwnNonEmptyId(b, 'id') !== current &&
-        Boolean(readOwnString(b, 'stored_at'))
-    )
+        storedAt !== null &&
+        storedAt.trim().length > 0
+      );
+    })
     .sort((a, b) => {
       const sa = readOwnString(a, 'stored_at') ?? '';
       const sb = readOwnString(b, 'stored_at') ?? '';
-      return sa < sb ? 1 : sa > sb ? -1 : 0;
+      const ta = Date.parse(sa);
+      const tb = Date.parse(sb);
+      if (Number.isFinite(ta) && Number.isFinite(tb)) {
+        if (ta !== tb) return tb - ta;
+      } else if (Number.isFinite(ta) !== Number.isFinite(tb)) {
+        return Number.isFinite(ta) ? -1 : 1;
+      } else if (sa !== sb) {
+        return sa < sb ? 1 : -1;
+      }
+      const idA = readOwnNonEmptyId(a, 'id') ?? '';
+      const idB = readOwnNonEmptyId(b, 'id') ?? '';
+      return idA < idB ? 1 : idA > idB ? -1 : 0;
     });
   const last = storedBatches[0];
   const lastId = last ? readOwnNonEmptyId(last, 'id') : null;
@@ -2819,20 +3359,14 @@ if (isDirectExecution) {
     const ai = apply && apiKey ? dosAiReviewAiClient(apiKey, baseUrl) : null;
     const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
     const client = createClient(url, key, { auth: { persistSession: false } });
-    const { data: auth, error: authError } = await client.auth.signInWithPassword({
-      email,
-      password,
-    });
-    if (authError || !auth.session) {
-      throw new Error(
-        `Sign-in as the rate_worker user failed: ${authError?.message ?? 'no session'}`
-      );
-    }
+    const { raw: authRes } = await awaitQueryResult(
+      client.auth.signInWithPassword({
+        email,
+        password,
+      })
+    );
     try {
-      const role = (auth.user?.role ?? '').trim();
-      if (role !== 'rate_worker') {
-        throw new Error(`The signed-in user has role '${role}', not rate_worker; refusing to run.`);
-      }
+      validateWorkerAuthResponse(authRes);
       const supabase = scopeSupabaseToRate(client);
       logger.info(
         'review_ai.target',

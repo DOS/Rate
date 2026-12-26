@@ -639,6 +639,7 @@ describe('HeroSearchInspector runtime fetch hardening', () => {
 
     resolveSecondFetch({
       ok: true,
+      status: 200,
       headers: new Headers({ 'content-type': 'application/json' }),
       json: async () => ({ ok: true, data: resultB }),
     } as unknown as Response);
@@ -654,7 +655,7 @@ describe('HeroSearchInspector runtime fetch hardening', () => {
     ]);
   });
 
-  test('ignores AbortError rejection cleanly without flashing error', async () => {
+  test('ignores caller-initiated AbortError rejection cleanly without flashing error', async () => {
     stubCssExtension();
     const { startHeroUrlLookupFetch } =
       await import('../home/HeroInspectPanel');
@@ -664,13 +665,16 @@ describe('HeroSearchInspector runtime fetch hardening', () => {
     };
     const events: string[] = [];
 
-    globalThis.fetch = (async () => {
-      const err = new Error('The operation was aborted');
-      err.name = 'AbortError';
-      throw err;
-    }) as typeof fetch;
+    globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      })) as typeof fetch;
 
-    await startHeroUrlLookupFetch(
+    const pending = startHeroUrlLookupFetch(
       'https://shopee.vn/item-abort',
       'vi',
       lookupAbortRef,
@@ -684,6 +688,9 @@ describe('HeroSearchInspector runtime fetch hardening', () => {
         fallbackConnectionMessage: 'Connection error',
       }
     );
+
+    lookupAbortRef.current?.abort();
+    await pending;
 
     assert.equal(lookupAbortRef.current, null);
     assert.deepEqual(events, ['start', 'clearLoading']);
