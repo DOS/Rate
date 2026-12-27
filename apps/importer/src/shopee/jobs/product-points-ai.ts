@@ -49,6 +49,11 @@ import {
 import {
   DOS_AI_DEFAULT_BASE_URL,
   dosAiReviewAiClient,
+  extractBatchResultFailureReason,
+  formatFailureReasonsSummary,
+  isBatchFailureThresholdExceeded,
+  isTransientGatewayError,
+  recordFailureReasonCount,
   type BatchRequest,
   type ReviewAiClient,
 } from './review-ai-points.js';
@@ -1071,6 +1076,21 @@ export interface ProductPointsAiJobResult {
   inserted: number;
   deleted: number;
   verdicts: Record<string, string>;
+  batchRequests: number;
+  failedRequests: number;
+  transientRequests: number;
+  failureReasons: Record<string, number>;
+  batchFailureExceeded: boolean;
+}
+
+/**
+ * Computes the CLI exit code for a completed product-points-ai run:
+ *   - 2: batch failure threshold exceeded (>= 50% or all requests failed)
+ *   - 0: normal completion (including isolated failures below threshold)
+ */
+export function productPointsAiExitCode(result: ProductPointsAiJobResult): number {
+  if (!isPlainRecord(result)) return 1;
+  return ownProp(result, 'batchFailureExceeded') === true ? 2 : 0;
 }
 
 function sanitizeReviewFlags(
@@ -1334,6 +1354,11 @@ export async function runProductPointsAiJob(
       inserted,
       deleted,
       verdicts: {},
+      batchRequests: 0,
+      failedRequests: 0,
+      transientRequests: 0,
+      failureReasons: {},
+      batchFailureExceeded: false,
     };
   }
 
@@ -1479,7 +1504,13 @@ export async function runProductPointsAiJob(
   }
 
   const aiOutputs = new Map<string, { rewrites: AiClusterRewrite[]; verdict: string | null }>();
+  const totalBatchRequests = boundAiClient ? batchRequests.length : 0;
+  let failedRequests = 0;
+  let transientRequests = 0;
+  const failureReasons: Record<string, number> = {};
   if (batchRequests.length > 0 && boundAiClient) {
+    const expectedRequestIds = new Set(batchRequests.map(req => req.custom_id));
+    const seenRequestIds = new Set<string>();
     const deadline = Date.now() + Math.max(1, waitMinutes) * 60_000;
     const batch = await boundAiClient.createBatch(batchRequests);
     const batchId =
@@ -1517,9 +1548,30 @@ export async function runProductPointsAiJob(
       const customId = readNonEmptyId(item, 'custom_id', true);
       const result = ownProp(item, 'result');
       if (!customId || !isPlainRecord(result)) continue;
-      if (ownProp(result, 'type') !== 'succeeded') continue;
+      if (!expectedRequestIds.has(customId) || seenRequestIds.has(customId)) continue;
+      seenRequestIds.add(customId);
+      const resultType = readCleanString(result, 'type');
+      if (resultType !== 'succeeded') {
+        failedRequests += 1;
+        if (
+          resultType === 'transient' ||
+          (resultType === 'errored' && isTransientGatewayError(result))
+        ) {
+          transientRequests += 1;
+        }
+        recordFailureReasonCount(
+          failureReasons,
+          extractBatchResultFailureReason(result, resultType ?? 'errored')
+        );
+        continue;
+      }
       const message = ownProp(result, 'message');
-      if (!isPlainRecord(message) || ownProp(message, 'stop_reason') !== 'end_turn') {
+      const stopReason = isPlainRecord(message) ? ownProp(message, 'stop_reason') : undefined;
+      if (!isPlainRecord(message) || stopReason !== 'end_turn') {
+        failedRequests += 1;
+        const safeStop =
+          typeof stopReason === 'string' && stopReason.trim() ? stopReason.trim() : 'unknown';
+        recordFailureReasonCount(failureReasons, `stop_reason:${safeStop}`);
         continue;
       }
       const contentBlocks = denseArrayElements(ownProp(message, 'content'), 10);
@@ -1529,11 +1581,19 @@ export async function runProductPointsAiJob(
       try {
         aiOutputs.set(customId, parseProductPointsAiResponse(rawText));
       } catch {
+        failedRequests += 1;
+        recordFailureReasonCount(failureReasons, 'invalid_json_output');
         logger.warn(
           'product_points_ai.parse_failed',
           `Invalid JSON from AI for master ${customId}; skipping write so master stays due.`,
           { master_id: customId }
         );
+      }
+    }
+    for (const expectedId of expectedRequestIds) {
+      if (!seenRequestIds.has(expectedId)) {
+        failedRequests += 1;
+        recordFailureReasonCount(failureReasons, 'missing_result');
       }
     }
   } else if (apply && batchRequests.length > 0 && !boundAiClient) {
@@ -1664,19 +1724,46 @@ export async function runProductPointsAiJob(
     }
   }
 
-  logger.info(
-    'product_points_ai.done',
-    `${apply ? 'Wrote' : 'Dry run:'} ${totalPoints} AI points for ${dueMasterIds.length} masters (${skippedUnchanged} unchanged skipped, ${staleMasterIds.length} stale cleared).`,
-    {
-      apply,
-      dueMasters: dueMasterIds.length,
-      skippedUnchanged,
-      staleClearedMasters: staleMasterIds.length,
-      points: totalPoints,
-      inserted,
-      deleted,
+  const batchFailureExceeded = isBatchFailureThresholdExceeded(totalBatchRequests, failedRequests);
+  const doneMeta = {
+    apply,
+    dueMasters: dueMasterIds.length,
+    skippedUnchanged,
+    staleClearedMasters: staleMasterIds.length,
+    points: totalPoints,
+    inserted,
+    deleted,
+    batchRequests: totalBatchRequests,
+    failedRequests,
+    transientRequests,
+    ...(failedRequests > 0 ? { failureReasons } : {}),
+    batchFailureExceeded,
+  };
+  if (batchFailureExceeded) {
+    logger.error(
+      'product_points_ai.batch_failed',
+      `Product points AI batch exceeded failure threshold (${failedRequests}/${totalBatchRequests} requests failed; reasons: ${formatFailureReasonsSummary(failureReasons)}).`,
+      doneMeta
+    );
+    logger.warn(
+      'product_points_ai.done',
+      `${apply ? 'Wrote' : 'Dry run:'} ${totalPoints} AI points for ${dueMasterIds.length} masters with batch outage (${failedRequests}/${totalBatchRequests} requests failed; ${skippedUnchanged} unchanged skipped, ${staleMasterIds.length} stale cleared).`,
+      doneMeta
+    );
+  } else {
+    if (failedRequests > 0) {
+      logger.warn(
+        'product_points_ai.partial_failure',
+        `Product points AI batch had ${failedRequests}/${totalBatchRequests} failed requests (reasons: ${formatFailureReasonsSummary(failureReasons)}).`,
+        doneMeta
+      );
     }
-  );
+    logger.info(
+      'product_points_ai.done',
+      `${apply ? 'Wrote' : 'Dry run:'} ${totalPoints} AI points for ${dueMasterIds.length} masters (${skippedUnchanged} unchanged skipped, ${staleMasterIds.length} stale cleared).`,
+      doneMeta
+    );
+  }
 
   return {
     apply,
@@ -1687,6 +1774,11 @@ export async function runProductPointsAiJob(
     inserted,
     deleted,
     verdicts,
+    batchRequests: totalBatchRequests,
+    failedRequests,
+    transientRequests,
+    failureReasons,
+    batchFailureExceeded,
   };
 }
 
@@ -1752,7 +1844,7 @@ if (isDirectExecution) {
         `Target: ${host} (${apply ? 'apply' : 'dry run'}${force ? ', force' : ''}${hideAiLines ? ', AI lines hidden' : ''})`,
         { host, apply, force, hideAiLines, model: rawModel }
       );
-      await runProductPointsAiJob(scopeSupabaseToRate(client), {
+      const jobResult = await runProductPointsAiJob(scopeSupabaseToRate(client), {
         apply,
         force,
         masterId,
@@ -1761,6 +1853,8 @@ if (isDirectExecution) {
         waitMinutes,
         aiClient,
       });
+      const exitCode = productPointsAiExitCode(jobResult);
+      if (exitCode !== 0) process.exitCode = exitCode;
     } finally {
       await client.auth.signOut().catch(() => undefined);
     }
