@@ -57,7 +57,7 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { reviewDepth } from '@repo/shared-data/rules';
 import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
-import { createImporterLogger } from '../logger.js';
+import { createImporterLogger, redactSensitiveString } from '../logger.js';
 import {
   BoundedBodyLimitError,
   BoundedBodyTypeError,
@@ -105,6 +105,10 @@ export const EVIDENCE_STOP_MIN_LINES = 20;
 export const SHARE_JUMP_STOP = 0.3;
 /** ...when both batches have at least this many reviews. */
 export const SHARE_JUMP_MIN_REVIEWS = 50;
+/** Exit non-zero when at least this share of a batch's requests fail. */
+export const BATCH_FAILURE_EXIT_SHARE = 0.5;
+const MAX_GATEWAY_REASON_CHARS = 160;
+const MAX_FAILURE_REASON_BUCKETS = 32;
 const DEADLOCK_ATTEMPTS = 4;
 /** A batch whose results cannot be read after 28 days is treated as gone. */
 const RESULTS_KEPT_MS = 28 * 24 * 60 * 60 * 1000;
@@ -1093,7 +1097,15 @@ export type BatchResult =
         };
       };
     }
-  | { custom_id: string; result: { type: 'errored' | 'expired' | 'canceled' | 'unbilled' } };
+  | {
+      custom_id: string;
+      result: {
+        type: 'errored' | 'expired' | 'canceled' | 'unbilled' | 'transient';
+        statusCode?: number;
+        errorCode?: string;
+        reason?: string;
+      };
+    };
 
 export interface ReviewAiClient {
   createBatch(requests: BatchRequest[]): Promise<{ id: string }>;
@@ -1107,6 +1119,174 @@ export const DOS_AI_DEFAULT_BASE_URL = 'https://api.dos.me/v1';
 const DOS_AI_TIMEOUT_MS = 60_000;
 const DOS_AI_ATTEMPTS = 3;
 
+const GATEWAY_PAYLOAD_ECHO_RE =
+  /(?:\\?["'])?(?:messages|reviews|prompt|input|content|text|comment|body)(?:\\?["'])?\s*[:=]\s*(?:\\?["'[{])/i;
+const TRANSIENT_GATEWAY_CODE_RE =
+  /(?:^|[_-])(?:unavailable|rate_?limit(?:_?exceeded)?|too_?many_?requests|overloaded|bad_?gateway|gateway_?timeout|upstream_?timeout|request_?timeout|timed?_?out|timeout|service_?unavailable|backend_?unavailable|model_?route_?unavailable|route_?unavailable|server_?error|internal_?server_?error|connection_?(?:refused|reset|closed|unavailable|timeout)|econnrefused|econnreset|etimedout|ehostunreach)(?:$|[_-])/i;
+const TRANSIENT_GATEWAY_REASON_RE =
+  /\b(?:all backends unavailable|model route unavailable|no (?:healthy |available )?backends?|service unavailable|bad gateway|gateway timeout|upstream timeout|request timeout|timed?\s*out|too many requests|rate limit(?:ed| exceeded)?|temporarily unavailable|temporarily overloaded|overloaded|connection (?:refused|reset|closed|unavailable|timed?\s*out)|econnrefused|econnreset|etimedout|ehostunreach)\b|\b(?:route|backends?|upstream|gateway|service|model|server)\s+(?:is\s+|are\s+)?(?:temporarily\s+)?unavailable\b/i;
+
+/**
+ * Sanitizes a gateway error string so logs never contain review text, secrets,
+ * control characters, or unbounded payloads.
+ */
+export function sanitizeGatewayErrorReason(
+  raw: unknown,
+  maxLen = MAX_GATEWAY_REASON_CHARS
+): string {
+  if (typeof raw !== 'string' || !raw) return '';
+  const safeMax =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen >= 1
+      ? Math.min(Math.floor(maxLen), MAX_GATEWAY_REASON_CHARS)
+      : MAX_GATEWAY_REASON_CHARS;
+  const bounded = raw.length > 4096 ? raw.slice(0, 4096) : raw;
+  const preview = formatDosAiBodyPreview(bounded, 400);
+  if (!preview) return '';
+  let cleaned = redactSensitiveString(preview);
+  const echoMatch = GATEWAY_PAYLOAD_ECHO_RE.exec(cleaned);
+  if (echoMatch) {
+    const prefix = cleaned
+      .slice(0, echoMatch.index)
+      .replace(/[\s:,{[(-]+$/, '')
+      .trim();
+    cleaned = prefix || 'gateway_payload_error';
+  }
+  return sliceWellFormedUtf16(cleaned.trim(), safeMax).trim();
+}
+
+function buildGatewayFailureReason(input: {
+  statusCode?: number;
+  errorCode?: string;
+  errorMessage?: string;
+}): string {
+  const { statusCode, errorCode, errorMessage } = input;
+  const detail = errorMessage || errorCode || '';
+  if (statusCode !== undefined && detail) {
+    const prefix = `http ${statusCode}`;
+    return detail.toLowerCase().startsWith(prefix)
+      ? sliceWellFormedUtf16(detail, MAX_GATEWAY_REASON_CHARS)
+      : sliceWellFormedUtf16(`${prefix}: ${detail}`, MAX_GATEWAY_REASON_CHARS);
+  }
+  if (detail) return sliceWellFormedUtf16(detail, MAX_GATEWAY_REASON_CHARS);
+  if (statusCode !== undefined) return `http ${statusCode}`;
+  return '';
+}
+
+/**
+ * Returns true when gateway error metadata indicates a transient availability
+ * outage (route/backends unavailable, HTTP 429/408/5xx, timeout, connection loss)
+ * that should keep items due without spending a retry attempt.
+ */
+export function isTransientGatewayError(info: {
+  statusCode?: unknown;
+  errorCode?: unknown;
+  reason?: unknown;
+}): boolean {
+  if (!isPlainRecord(info)) return false;
+  const rawStatus = ownProp(info, 'statusCode');
+  if (
+    typeof rawStatus === 'number' &&
+    Number.isInteger(rawStatus) &&
+    (rawStatus === 429 || rawStatus === 408 || (rawStatus >= 500 && rawStatus <= 599))
+  ) {
+    return true;
+  }
+  const rawCode = readOwnString(info, 'errorCode');
+  if (rawCode) {
+    const cleanCode = sanitizeGatewayErrorReason(rawCode, 80);
+    if (cleanCode && TRANSIENT_GATEWAY_CODE_RE.test(cleanCode)) return true;
+  }
+  const rawReason = readOwnString(info, 'reason');
+  if (rawReason) {
+    const cleanReason = sanitizeGatewayErrorReason(rawReason, MAX_GATEWAY_REASON_CHARS);
+    if (cleanReason && TRANSIENT_GATEWAY_REASON_RE.test(cleanReason)) return true;
+  }
+  return false;
+}
+
+/**
+ * Extracts a sanitized failure reason from a non-succeeded BatchResult payload,
+ * falling back to `fallbackReason` when the gateway supplied no error detail.
+ */
+export function extractBatchResultFailureReason(
+  rawResult: unknown,
+  fallbackReason: string
+): string {
+  const safeFallback = sanitizeGatewayErrorReason(fallbackReason, 80) || 'errored';
+  if (!isPlainRecord(rawResult)) return safeFallback;
+  const rawStatus = ownProp(rawResult, 'statusCode');
+  const statusCode =
+    typeof rawStatus === 'number' &&
+    Number.isInteger(rawStatus) &&
+    rawStatus >= 100 &&
+    rawStatus <= 599 &&
+    rawStatus !== 200
+      ? rawStatus
+      : undefined;
+  const errorCode = sanitizeGatewayErrorReason(readOwnString(rawResult, 'errorCode') ?? '', 80);
+  const errorMessage = sanitizeGatewayErrorReason(readOwnString(rawResult, 'reason') ?? '');
+  return buildGatewayFailureReason({ statusCode, errorCode, errorMessage }) || safeFallback;
+}
+
+/** Increments a sanitized failure reason counter while preventing prototype pollution. */
+export function recordFailureReasonCount(counts: Record<string, number>, rawReason: string): void {
+  if (!isPlainRecord(counts)) return;
+  const sanitized = sanitizeGatewayErrorReason(rawReason, 120);
+  const key = !sanitized || isUnsafeObjectKey(sanitized) ? 'unknown_error' : sanitized;
+  const prev =
+    Object.prototype.hasOwnProperty.call(counts, key) && typeof counts[key] === 'number'
+      ? counts[key]!
+      : 0;
+  if (prev === 0 && Object.keys(counts).length >= MAX_FAILURE_REASON_BUCKETS) {
+    const otherPrev =
+      Object.prototype.hasOwnProperty.call(counts, 'other') && typeof counts.other === 'number'
+        ? counts.other!
+        : 0;
+    defineOwnDataProp(counts, 'other', otherPrev + 1);
+    return;
+  }
+  defineOwnDataProp(counts, key, prev + 1);
+}
+
+/** Formats failure reason counts as a concise deterministic string for structured log messages. */
+export function formatFailureReasonsSummary(counts: Record<string, number>): string {
+  if (!isPlainRecord(counts)) return 'none';
+  const entries: [string, number][] = [];
+  for (const key of Object.keys(counts)) {
+    if (isUnsafeObjectKey(key)) continue;
+    const val = ownProp(counts, key);
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      entries.push([key, val]);
+    }
+  }
+  if (entries.length === 0) return 'none';
+  entries.sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return entries.map(([reason, count]) => `${reason} (${count})`).join('; ');
+}
+
+/**
+ * True when all requests in a non-empty batch failed or the failed share meets
+ * or exceeds BATCH_FAILURE_EXIT_SHARE (50%).
+ */
+export function isBatchFailureThresholdExceeded(
+  totalRequests: number,
+  failedRequests: number
+): boolean {
+  if (
+    typeof totalRequests !== 'number' ||
+    !Number.isFinite(totalRequests) ||
+    totalRequests <= 0 ||
+    typeof failedRequests !== 'number' ||
+    !Number.isFinite(failedRequests) ||
+    failedRequests <= 0
+  ) {
+    return false;
+  }
+  return (
+    failedRequests >= totalRequests || failedRequests / totalRequests >= BATCH_FAILURE_EXIT_SHARE
+  );
+}
+
 /** One line of a dos.ai batch output file (OpenAI batch format). */
 interface DosAiOutputLine {
   custom_id?: string;
@@ -1119,17 +1299,23 @@ interface DosAiOutputLine {
         completion_tokens?: number;
         prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } | null;
       };
+      error?: { code?: string; type?: string; message?: string } | string | null;
+      code?: string | null;
+      message?: string | null;
+      detail?: string | null;
     };
   } | null;
-  error?: { code?: string; message?: string } | null;
+  error?: { code?: string; type?: string; message?: string } | null;
 }
 
 /**
  * A dos.ai output line as the job reads results: a 200 response is a
  * message whose stop reason is the finish reason ('stop' ends normally,
  * 'length' is cut off, 'content_filter' is refused); a line the gateway did
- * not run for want of credits (402, insufficient_credits) is 'unbilled', so
- * the review stays due without spending an attempt; anything else errored.
+ * not run for want of credits (402, insufficient_credits) is 'unbilled', and
+ * transient gateway availability errors (route/backends unavailable, 429, 408,
+ * 5xx, timeout/connection unavailable) are 'transient', so their reviews stay
+ * due without spending an attempt; anything else errored.
  * Cached prompt tokens are split out of prompt_tokens.
  */
 export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
@@ -1151,16 +1337,74 @@ export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
   const rawError = readOwnPropStrict(line, 'error');
   const hasError = rawError === OWN_PROP_THREW || Boolean(rawError);
   const errorObj = rawError !== OWN_PROP_THREW && isPlainRecord(rawError) ? rawError : null;
-  const errorCode = errorObj ? (readOwnString(errorObj, 'code') ?? '') : '';
-  const statusCode = response ? ownProp(response, 'status_code') : undefined;
+  const rawStatusCode = response ? ownProp(response, 'status_code') : undefined;
+  const statusCode =
+    typeof rawStatusCode === 'number' &&
+    Number.isInteger(rawStatusCode) &&
+    rawStatusCode >= 100 &&
+    rawStatusCode <= 599
+      ? rawStatusCode
+      : undefined;
   const rawBody = response ? ownProp(response, 'body') : undefined;
   const body = isPlainRecord(rawBody) ? rawBody : null;
 
-  if (statusCode === 402 || /insufficient|credit|balance/i.test(errorCode)) {
-    return { custom_id: customId, result: { type: 'unbilled' } };
-  }
+  const isHttpNon200 = statusCode !== undefined && statusCode !== 200;
   if (hasError || statusCode !== 200 || !body) {
-    return { custom_id: customId, result: { type: 'errored' } };
+    const topErrorCode =
+      (errorObj ? readOwnString(errorObj, 'code') : null) ??
+      (errorObj ? readOwnString(errorObj, 'type') : null) ??
+      '';
+    const topErrorMessage = errorObj
+      ? (readOwnString(errorObj, 'message') ?? '')
+      : typeof rawError === 'string'
+        ? rawError
+        : '';
+    const rawBodyError = isHttpNon200 && body ? ownProp(body, 'error') : undefined;
+    const bodyErrorObj = isPlainRecord(rawBodyError) ? rawBodyError : null;
+    const bodyErrorCode =
+      (bodyErrorObj ? readOwnString(bodyErrorObj, 'code') : null) ??
+      (bodyErrorObj ? readOwnString(bodyErrorObj, 'type') : null) ??
+      (isHttpNon200 && body ? readOwnString(body, 'code') : null) ??
+      '';
+    const bodyErrorMessage =
+      (bodyErrorObj ? readOwnString(bodyErrorObj, 'message') : null) ??
+      (typeof rawBodyError === 'string' ? rawBodyError : null) ??
+      (isHttpNon200 && body ? readOwnString(body, 'message') : null) ??
+      (isHttpNon200 && body ? readOwnString(body, 'detail') : null) ??
+      (isHttpNon200 && typeof rawBody === 'string' ? rawBody : null) ??
+      '';
+
+    const effectiveStatusCode = isHttpNon200 ? statusCode : undefined;
+    const errorCode = sanitizeGatewayErrorReason(topErrorCode || bodyErrorCode, 80);
+    const errorMessage = sanitizeGatewayErrorReason(topErrorMessage || bodyErrorMessage);
+    const reason = buildGatewayFailureReason({
+      statusCode: effectiveStatusCode,
+      errorCode,
+      errorMessage,
+    });
+
+    const failureMeta: { statusCode?: number; errorCode?: string; reason?: string } = {};
+    if (effectiveStatusCode !== undefined) failureMeta.statusCode = effectiveStatusCode;
+    if (errorCode) failureMeta.errorCode = errorCode;
+    if (reason) failureMeta.reason = reason;
+
+    if (
+      effectiveStatusCode === 402 ||
+      /insufficient|credit|balance/i.test(errorCode) ||
+      /insufficient\s+credits?|out\s+of\s+credits?|insufficient\s+balance/i.test(errorMessage)
+    ) {
+      return { custom_id: customId, result: { type: 'unbilled', ...failureMeta } };
+    }
+    if (
+      isTransientGatewayError({
+        statusCode: effectiveStatusCode,
+        errorCode,
+        reason: errorMessage || reason,
+      })
+    ) {
+      return { custom_id: customId, result: { type: 'transient', ...failureMeta } };
+    }
+    return { custom_id: customId, result: { type: 'errored', ...failureMeta } };
   }
 
   const choices = denseArrayElements(ownProp(body, 'choices'), MAX_EMBED_ARRAY_ITEMS);
@@ -2125,6 +2369,18 @@ export interface CollectedBatch {
   failedReviews: number;
   /** Reviews in requests the gateway did not run for want of credits: still due. */
   unbilledReviews: number;
+  /** Reviews in requests that hit transient gateway availability errors: still due, no attempt spent. */
+  transientReviews: number;
+  /** Total valid manifest requests evaluated in this batch. */
+  totalRequests: number;
+  /** Requests that failed (gateway outage, unbilled, errored, expired, canceled, missing, or invalid output). */
+  failedRequests: number;
+  /** Requests classified as transient gateway availability errors. */
+  transientRequests: number;
+  /** Requests classified as unbilled (402 / insufficient credits). */
+  unbilledRequests: number;
+  /** Count of failed requests grouped by sanitized failure reason (zero review text, zero secrets). */
+  failureReasons: Record<string, number>;
   reviewsWithLines: number;
   reviewsAnswered: number;
 }
@@ -2211,6 +2467,12 @@ export function collectBatch(
     unaccented: 0,
     failedReviews: 0,
     unbilledReviews: 0,
+    transientReviews: 0,
+    totalRequests: 0,
+    failedRequests: 0,
+    transientRequests: 0,
+    unbilledRequests: 0,
+    failureReasons: {},
     reviewsWithLines: 0,
     reviewsAnswered: 0,
   };
@@ -2229,6 +2491,7 @@ export function collectBatch(
     ) {
       continue;
     }
+    out.totalRequests += 1;
     const requestReviews = denseArrayElements(
       ownProp(request, 'reviews'),
       MAX_DENSE_ARRAY_ITEMS
@@ -2237,6 +2500,7 @@ export function collectBatch(
     const rawResult = resultRecord ? ownProp(resultRecord, 'result') : undefined;
     const resultType = isPlainRecord(rawResult) ? readOwnString(rawResult, 'type') : null;
     let entries: Map<number, unknown> | null = null;
+    let succeededFailureReason: string | null = null;
     if (resultType === 'succeeded') {
       const message = ownProp(rawResult, 'message');
       if (isPlainRecord(message)) {
@@ -2252,7 +2516,8 @@ export function collectBatch(
             }
           }
         }
-        if (ownProp(message, 'stop_reason') === 'end_turn') {
+        const stopReason = ownProp(message, 'stop_reason');
+        if (stopReason === 'end_turn') {
           const parsed = parseOutput(message);
           if (isPlainRecord(parsed)) {
             const rawReviews = ownProp(parsed, 'reviews');
@@ -2268,13 +2533,54 @@ export function collectBatch(
               }
             }
           }
+          if (entries === null) {
+            succeededFailureReason = 'invalid_output';
+          }
+        } else {
+          const safeStop =
+            typeof stopReason === 'string' && stopReason.trim() ? stopReason.trim() : 'unknown';
+          succeededFailureReason = `stop_reason:${safeStop}`;
         }
+      } else {
+        succeededFailureReason = 'invalid_output';
       }
     }
     // A request the gateway never ran for want of credits: its reviews stay due, no attempt spent.
     if (resultType === 'unbilled') {
       out.unbilledReviews += requestReviews.length;
+      out.unbilledRequests += 1;
+      out.failedRequests += 1;
+      recordFailureReasonCount(
+        out.failureReasons,
+        extractBatchResultFailureReason(rawResult, 'unbilled')
+      );
       continue;
+    }
+    // Transient gateway availability outage: reviews stay due without spending an attempt.
+    const isTransient =
+      resultType === 'transient' ||
+      (resultType === 'errored' && isPlainRecord(rawResult) && isTransientGatewayError(rawResult));
+    if (isTransient) {
+      out.transientReviews += requestReviews.length;
+      out.transientRequests += 1;
+      out.failedRequests += 1;
+      recordFailureReasonCount(
+        out.failureReasons,
+        extractBatchResultFailureReason(rawResult, 'transient')
+      );
+      continue;
+    }
+    if (resultType === 'succeeded') {
+      if (succeededFailureReason !== null) {
+        out.failedRequests += 1;
+        recordFailureReasonCount(out.failureReasons, succeededFailureReason);
+      }
+    } else {
+      out.failedRequests += 1;
+      recordFailureReasonCount(
+        out.failureReasons,
+        extractBatchResultFailureReason(rawResult, resultType ?? 'missing_result')
+      );
     }
     for (const review of requestReviews) {
       const reviewId = readOwnNonEmptyId(review, 'id');
@@ -2522,6 +2828,19 @@ export function monthSpendUsd(batches: readonly AiBatchRow[], model: string, now
 const BATCH_COLUMNS =
   'id, model, prompt_version, status, manifest, reserved_usd, cost_usd, submitted_at, stored_at';
 
+export interface BatchFailureSummary {
+  batchId: string;
+  totalRequests: number;
+  failedRequests: number;
+  transientRequests: number;
+  unbilledRequests: number;
+  transientReviews: number;
+  unbilledReviews: number;
+  failedReviews: number;
+  failureReasons: Record<string, number>;
+  thresholdExceeded: boolean;
+}
+
 export interface ReviewAiPointsResult {
   apply: boolean;
   enabled: boolean;
@@ -2537,6 +2856,27 @@ export interface ReviewAiPointsResult {
   canceled: string[];
   waiting: string[];
   purged: { lines: number; markers: number } | null;
+  batchFailures: BatchFailureSummary[];
+  batchFailureExceeded: boolean;
+}
+
+/**
+ * Computes the CLI exit code for a completed review-ai-points run:
+ *   - 3: monthly budget cap reached
+ *   - 2: batch failure threshold exceeded, unquoted rows, or exhausted reviews
+ *   - 0: normal completion (including isolated single-request failures below threshold)
+ */
+export function reviewAiPointsExitCode(result: ReviewAiPointsResult): number {
+  if (!isPlainRecord(result)) return 1;
+  if (ownProp(result, 'capped') === true) return 3;
+  if (ownProp(result, 'batchFailureExceeded') === true) return 2;
+  const stored = ownProp(result, 'stored');
+  if (isPlainRecord(stored)) {
+    const unquoted = parseFiniteNonNegativeNumber(ownProp(stored, 'unquoted'));
+    const exhausted = parseFiniteNonNegativeNumber(ownProp(stored, 'exhausted'));
+    if (unquoted > 0 || exhausted > 0) return 2;
+  }
+  return 0;
 }
 
 export interface ReviewAiPointsOptions {
@@ -2629,6 +2969,8 @@ export async function runReviewAiPointsJob(
     canceled: [],
     waiting: [],
     purged: null,
+    batchFailures: [],
+    batchFailureExceeded: false,
   };
 
   const needAi = (): ReviewAiClient => {
@@ -2774,10 +3116,62 @@ export async function runReviewAiPointsJob(
       const closeProblem =
         errorMessage ?? validateWriteResponseData(closeData, closeHasData, 'update', 1);
       if (closeProblem !== null) throw new Error(`review_ai_batches close: ${closeProblem}`);
-      logger.warn('review_ai.gone', `Batch ${batchId} has no results to store; marked ${status}.`, {
-        batch: batchId,
-        reason: normalizeErrorMessage(err),
+      const goneManifest = denseArrayElements(
+        ownProp(batch, 'manifest'),
+        MAX_CATALOG_ARRAY_ITEMS,
+        true
+      );
+      let manifestRequests = 0;
+      let manifestReviews = 0;
+      for (const reqItem of goneManifest) {
+        if (!isPlainRecord(reqItem)) continue;
+        manifestRequests += 1;
+        manifestReviews += denseArrayElements(
+          ownProp(reqItem, 'reviews'),
+          MAX_DENSE_ARRAY_ITEMS
+        ).filter(isPlainRecord).length;
+      }
+      const goneReason =
+        sanitizeGatewayErrorReason(normalizeErrorMessage(err)) || `batch_${status}`;
+      const failureReasons: Record<string, number> = {};
+      recordFailureReasonCount(failureReasons, goneReason);
+      if (manifestRequests > 1) {
+        const firstKey = Object.keys(failureReasons)[0];
+        if (firstKey) defineOwnDataProp(failureReasons, firstKey, manifestRequests);
+      }
+      const transientRequests = isTransientGatewayError({ reason: goneReason })
+        ? manifestRequests
+        : 0;
+      appendArrayElement(result.batchFailures, {
+        batchId,
+        totalRequests: manifestRequests,
+        failedRequests: manifestRequests,
+        transientRequests,
+        unbilledRequests: 0,
+        transientReviews: manifestReviews,
+        unbilledReviews: 0,
+        failedReviews: 0,
+        failureReasons,
+        thresholdExceeded: true,
       });
+      result.batchFailureExceeded = true;
+      logger.error(
+        'review_ai.batch_failed',
+        `Batch ${batchId} has no results to store; marked ${status} (${manifestRequests}/${manifestRequests} requests failed; reasons: ${formatFailureReasonsSummary(failureReasons)}). Reviews remain due with attempts unchanged.`,
+        {
+          batch: batchId,
+          status,
+          total_requests: manifestRequests,
+          failed_requests: manifestRequests,
+          transient_requests: transientRequests,
+          unbilled_requests: 0,
+          transient_reviews: manifestReviews,
+          unbilled_reviews: 0,
+          failed_reviews: 0,
+          failure_reasons: failureReasons,
+          reason: goneReason,
+        }
+      );
       return false;
     }
     const batchManifest = denseArrayElements(
@@ -2837,6 +3231,76 @@ export async function runReviewAiPointsJob(
     if (stop !== null) {
       throw new Error(`Batch ${batchId} not stored: ${stop}. Look at it before the next run.`);
     }
+
+    const thresholdExceeded = isBatchFailureThresholdExceeded(
+      collected.totalRequests,
+      collected.failedRequests
+    );
+    if (collected.failedRequests > 0) {
+      appendArrayElement(result.batchFailures, {
+        batchId,
+        totalRequests: collected.totalRequests,
+        failedRequests: collected.failedRequests,
+        transientRequests: collected.transientRequests,
+        unbilledRequests: collected.unbilledRequests,
+        transientReviews: collected.transientReviews,
+        unbilledReviews: collected.unbilledReviews,
+        failedReviews: collected.failedReviews,
+        failureReasons: collected.failureReasons,
+        thresholdExceeded,
+      });
+    }
+    if (thresholdExceeded) {
+      result.batchFailureExceeded = true;
+    }
+
+    // If every request in the batch was deferred (transient outage or unbilled) and zero
+    // rows were produced, close the batch as 'canceled' instead of 'stored' so reviews stay
+    // due with attempts unchanged and previousShare keeps the last real stored baseline.
+    const allDeferredWithoutRows =
+      collected.rows.length === 0 &&
+      collected.totalRequests > 0 &&
+      collected.failedRequests >= collected.totalRequests;
+    if (allDeferredWithoutRows) {
+      const closeTable = callClientMethod(supabase, 'from', 'review_ai_batches');
+      const closeUpdate = callClientMethod(
+        closeTable,
+        'update',
+        toJsonSafeValue({
+          status: 'canceled',
+          ended_at: now.toISOString(),
+        })
+      );
+      const closeEqOp = callClientMethod(closeUpdate, 'eq', 'id', batchId);
+      const { raw: closeRes } = await awaitQueryResult(closeEqOp);
+      const {
+        data: closeData,
+        hasData: closeHasData,
+        errorMessage: closeError,
+      } = readSupabaseResponse(closeRes, { allowNoContent: true });
+      const closeProblem =
+        closeError ?? validateWriteResponseData(closeData, closeHasData, 'update', 1);
+      if (closeProblem !== null) throw new Error(`review_ai_batches close: ${closeProblem}`);
+      logger.error(
+        'review_ai.batch_failed',
+        `Batch ${batchId} failed all requests (${collected.failedRequests}/${collected.totalRequests}; reasons: ${formatFailureReasonsSummary(collected.failureReasons)}). Marked canceled; reviews remain due with attempts unchanged.`,
+        {
+          batch: batchId,
+          status: 'canceled',
+          total_requests: collected.totalRequests,
+          failed_requests: collected.failedRequests,
+          transient_requests: collected.transientRequests,
+          unbilled_requests: collected.unbilledRequests,
+          transient_reviews: collected.transientReviews,
+          unbilled_reviews: collected.unbilledReviews,
+          failed_reviews: collected.failedReviews,
+          failure_reasons: collected.failureReasons,
+          cost_usd: Number(collected.costUsd.toFixed(4)),
+        }
+      );
+      return false;
+    }
+
     // A run that died after storing part of this batch: its rows already have markers of
     // this batch. Storing them again would count a failed review's attempt twice.
     const extractionMarkers = sanitizePlainRows<{ review_id: string }>(
@@ -2881,17 +3345,39 @@ export async function runReviewAiPointsJob(
       storeError ?? validateWriteResponseData(storeData, storeHasData, 'update', 1);
     if (storeProblem !== null) throw new Error(`review_ai_batches store: ${storeProblem}`);
     appendArrayElement(result.collected, batchId);
-    logger.info('review_ai.stored', `Stored batch ${batchId}.`, {
+    const batchLogMeta = {
       batch: batchId,
       reviews: collected.rows.length,
       lines: collected.lines,
       rejects: collected.rejects,
       unaccented: collected.unaccented,
+      total_requests: collected.totalRequests,
+      failed_requests: collected.failedRequests,
+      transient_requests: collected.transientRequests,
+      unbilled_requests: collected.unbilledRequests,
       failed_reviews: collected.failedReviews,
+      transient_reviews: collected.transientReviews,
       unbilled_reviews: collected.unbilledReviews,
+      ...(collected.failedRequests > 0 ? { failure_reasons: collected.failureReasons } : {}),
       cost_usd: Number(collected.costUsd.toFixed(4)),
       ...counts,
-    });
+    };
+    if (thresholdExceeded) {
+      logger.error(
+        'review_ai.batch_failed',
+        `Batch ${batchId} exceeded failure threshold (${collected.failedRequests}/${collected.totalRequests} requests failed; reasons: ${formatFailureReasonsSummary(collected.failureReasons)}).`,
+        batchLogMeta
+      );
+    } else if (collected.failedRequests > 0) {
+      logger.warn(
+        'review_ai.partial_failure',
+        `Batch ${batchId} had ${collected.failedRequests}/${collected.totalRequests} failed requests (reasons: ${formatFailureReasonsSummary(collected.failureReasons)}).`,
+        batchLogMeta
+      );
+      logger.info('review_ai.stored', `Stored batch ${batchId}.`, batchLogMeta);
+    } else {
+      logger.info('review_ai.stored', `Stored batch ${batchId}.`, batchLogMeta);
+    }
     return true;
   };
 
@@ -3382,8 +3868,8 @@ if (isDirectExecution) {
         waitMs: cliArgs.waitMs,
         ai,
       });
-      if (result.capped) process.exitCode = 3;
-      else if (result.stored.unquoted > 0 || result.stored.exhausted > 0) process.exitCode = 2;
+      const exitCode = reviewAiPointsExitCode(result);
+      if (exitCode !== 0) process.exitCode = exitCode;
     } finally {
       await client.auth.signOut().catch(() => undefined);
     }

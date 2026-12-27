@@ -1478,10 +1478,10 @@ async function testBatchLineAndJsonGuards2684() {
     { custom_id: 'r2', result: { type: 'errored' } }
   );
 
-  // String error -> errored without throwing.
+  // String error -> errored without throwing, preserving sanitized reason.
   assert.deepEqual(fromDosAiOutputLine({ custom_id: 'r3', error: 'upstream_failure' as never }), {
     custom_id: 'r3',
-    result: { type: 'errored' },
+    result: { type: 'errored', reason: 'upstream_failure' },
   });
 
   // Non-array choices / non-string content / non-string finish_reason / malformed usage -> safe succeeded.
