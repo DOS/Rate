@@ -1,4 +1,13 @@
+import { types } from 'node:util';
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  isPlainRecord,
+  safeIsError,
+  setSafeOwnProperty,
+} from '@/lib/client-guards';
 import { RateDataUnavailableError } from '@/lib/rate-api';
 import {
   DATA_FRESHNESS_HEADER,
@@ -24,17 +33,193 @@ import {
 } from '@/server/rate/shopping-intent';
 
 const MAX_INTENT_MATCH_BODY_BYTES = 16_384;
+const MAX_FRESHNESS_HEADER_LENGTH = 64;
+const DEFAULT_RETRY_AFTER_SECONDS = 5;
+const MIN_RETRY_AFTER_SECONDS = 1;
+const MAX_RETRY_AFTER_SECONDS = 3_600;
+const MAX_COPIED_HEADER_VALUE_LENGTH = 512;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
 const EXPOSED_INTENT_MATCH_HEADERS =
   'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness';
 
-const FALLBACK_NO_STORE_HEADERS: Record<string, string> = {
-  'Cache-Control': 'no-store',
-  Vary: 'Origin',
-};
+const FALLBACK_NO_STORE_HEADERS: Readonly<Record<string, string>> =
+  Object.freeze({
+    'Cache-Control': 'no-store',
+    Vary: 'Origin',
+  });
+
+type SafePropRead =
+  | { readonly ok: true; readonly present: false; readonly value: undefined }
+  | { readonly ok: true; readonly present: true; readonly value: unknown }
+  | { readonly ok: false };
+
+function safeHasOwnProto(value: object): boolean {
+  try {
+    return Object.hasOwn(value, '__proto__');
+  } catch {
+    return true;
+  }
+}
+
+function readOwnPropSafe(
+  record: Record<string, unknown>,
+  key: string
+): SafePropRead {
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return { ok: false };
+  }
+  try {
+    if (!Object.hasOwn(record, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (!desc) {
+      return { ok: false };
+    }
+    if (Object.hasOwn(desc, 'value')) {
+      return { ok: true, present: true, value: desc.value };
+    }
+    if (Object.hasOwn(desc, 'get') && typeof desc.get === 'function') {
+      return { ok: true, present: true, value: desc.get.call(record) };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function buildSafeBaseNoStoreHeaders(
+  rawHeaders: Record<string, unknown>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(rawHeaders);
+  } catch {
+    return { ...FALLBACK_NO_STORE_HEADERS };
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (
+      UNSAFE_OBJECT_KEYS.has(key.toLowerCase()) ||
+      !HTTP_HEADER_NAME_RE.test(key)
+    ) {
+      continue;
+    }
+    const lower = key.toLowerCase();
+    if (lower === 'cache-control' || lower === 'vary') {
+      continue;
+    }
+    const prop = readOwnPropSafe(rawHeaders, key);
+    if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+      continue;
+    }
+    const val = prop.value;
+    if (
+      val.length === 0 ||
+      val.length > MAX_COPIED_HEADER_VALUE_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(val) ||
+      HAS_LONE_SURROGATE_RE.test(val) ||
+      !PRINTABLE_ASCII_HEADER_VALUE_RE.test(val)
+    ) {
+      continue;
+    }
+    if (lower === 'access-control-allow-origin' && val.trim() === '*') {
+      continue;
+    }
+    setSafeOwnProperty(out, key, val);
+  }
+  setSafeOwnProperty(out, 'Cache-Control', 'no-store');
+  setSafeOwnProperty(out, 'Vary', 'Origin');
+  return out;
+}
+
+function clampRetryAfterSeconds(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return DEFAULT_RETRY_AFTER_SECONDS;
+  }
+  const rounded = Math.ceil(raw);
+  if (!Number.isFinite(rounded) || rounded < MIN_RETRY_AFTER_SECONDS) {
+    return DEFAULT_RETRY_AFTER_SECONDS;
+  }
+  return Math.min(MAX_RETRY_AFTER_SECONDS, rounded);
+}
+
+function sanitizeFreshnessHeaderValue(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_FRESHNESS_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || !PRINTABLE_ASCII_HEADER_VALUE_RE.test(trimmed)) {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+  return trimmed;
+}
+
+function normalizeRateLimitCheck(
+  raw: unknown
+): IntentMatchQuotaCheckResult | null {
+  if (!isPlainRecord(raw) || safeHasOwnProto(raw)) {
+    return null;
+  }
+  const allowedProp = readOwnPropSafe(raw, 'allowed');
+  if (
+    !allowedProp.ok ||
+    !allowedProp.present ||
+    typeof allowedProp.value !== 'boolean'
+  ) {
+    return null;
+  }
+  const unavailableProp = readOwnPropSafe(raw, 'quotaStoreUnavailable');
+  if (!unavailableProp.ok) {
+    return null;
+  }
+  if (
+    unavailableProp.present &&
+    unavailableProp.value !== undefined &&
+    typeof unavailableProp.value !== 'boolean'
+  ) {
+    return null;
+  }
+  const limitProp = readOwnPropSafe(raw, 'limit');
+  const remainingProp = readOwnPropSafe(raw, 'remaining');
+  const resetProp = readOwnPropSafe(raw, 'resetSeconds');
+  if (!limitProp.ok || !remainingProp.ok || !resetProp.ok) {
+    return null;
+  }
+  const safeLimit =
+    typeof limitProp.value === 'number' &&
+    Number.isFinite(limitProp.value) &&
+    limitProp.value >= 1
+      ? Math.min(100_000, Math.floor(limitProp.value))
+      : INTENT_MATCH_CLIENT_LIMIT_PER_MIN;
+  const safeRemaining =
+    typeof remainingProp.value === 'number' &&
+    Number.isFinite(remainingProp.value)
+      ? Math.max(0, Math.min(safeLimit, Math.floor(remainingProp.value)))
+      : 0;
+  const safeResetSeconds = clampRetryAfterSeconds(resetProp.value);
+  return {
+    allowed: allowedProp.value,
+    limit: safeLimit,
+    remaining: safeRemaining,
+    resetSeconds: safeResetSeconds,
+    quotaStoreUnavailable: unavailableProp.value === true,
+  };
+}
 
 function safeRequestHeaders(request: NextRequest | Request): Headers {
   try {
-    const headers = request.headers;
+    const headers = request?.headers;
     if (headers && typeof headers.get === 'function') {
       return headers;
     }
@@ -56,11 +241,20 @@ function safeIsRateDataUnavailableError(
   value: unknown
 ): value is RateDataUnavailableError {
   try {
+    if (value instanceof RateDataUnavailableError) {
+      return true;
+    }
+    if (!safeIsError(value) && !types.isNativeError(value)) {
+      return false;
+    }
+    if (!Object.hasOwn(value, 'name')) {
+      return false;
+    }
+    const desc = Object.getOwnPropertyDescriptor(value, 'name');
     return (
-      value instanceof RateDataUnavailableError ||
-      (typeof value === 'object' &&
-        value !== null &&
-        (value as { name?: unknown }).name === 'RateDataUnavailableError')
+      Boolean(desc) &&
+      Object.hasOwn(desc!, 'value') &&
+      desc!.value === 'RateDataUnavailableError'
     );
   } catch {
     return false;
@@ -68,9 +262,18 @@ function safeIsRateDataUnavailableError(
 }
 
 function ensureFreshnessHeader(response: NextResponse): NextResponse {
-  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+  const existingFreshness = response.headers.get(DATA_FRESHNESS_HEADER);
+  if (
+    typeof existingFreshness !== 'string' ||
+    sanitizeFreshnessHeaderValue(existingFreshness) !== existingFreshness
+  ) {
     response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   }
+  if (response.headers.get('Access-Control-Allow-Origin') === '*') {
+    response.headers.delete('Access-Control-Allow-Origin');
+  }
+  response.headers.set('Cache-Control', 'no-store');
+  response.headers.set('Vary', 'Origin');
   response.headers.set(
     'Access-Control-Expose-Headers',
     EXPOSED_INTENT_MATCH_HEADERS
@@ -81,7 +284,28 @@ function ensureFreshnessHeader(response: NextResponse): NextResponse {
 export async function OPTIONS(request?: NextRequest) {
   try {
     const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
-    if (cors.origin !== null && !cors.originAllowed) {
+    if (
+      !isPlainRecord(cors) ||
+      safeHasOwnProto(cors) ||
+      !isPlainRecord(cors.headers) ||
+      safeHasOwnProto(cors.headers)
+    ) {
+      throw new Error('Invalid CORS policy response');
+    }
+    const originProp = readOwnPropSafe(cors, 'origin');
+    const allowedProp = readOwnPropSafe(cors, 'originAllowed');
+    if (
+      !originProp.ok ||
+      !originProp.present ||
+      (originProp.value !== null && typeof originProp.value !== 'string') ||
+      !allowedProp.ok ||
+      !allowedProp.present ||
+      typeof allowedProp.value !== 'boolean'
+    ) {
+      throw new Error('Invalid CORS policy fields');
+    }
+    const corsHeaders = buildSafeBaseNoStoreHeaders(cors.headers);
+    if (originProp.value !== null && !allowedProp.value) {
       return ensureFreshnessHeader(
         NextResponse.json(
           {
@@ -92,7 +316,7 @@ export async function OPTIONS(request?: NextRequest) {
           {
             status: 403,
             headers: {
-              ...cors.headers,
+              ...corsHeaders,
               [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
             },
           }
@@ -101,13 +325,25 @@ export async function OPTIONS(request?: NextRequest) {
     }
     return new NextResponse(null, {
       status: 204,
-      headers: cors.headers,
+      headers: corsHeaders,
     });
   } catch {
-    return new NextResponse(null, {
-      status: 204,
-      headers: FALLBACK_NO_STORE_HEADERS,
-    });
+    return ensureFreshnessHeader(
+      NextResponse.json(
+        {
+          ok: false,
+          error: 'Internal server error',
+          code: 'INTERNAL_ERROR',
+        },
+        {
+          status: 500,
+          headers: {
+            ...FALLBACK_NO_STORE_HEADERS,
+            [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+          },
+        }
+      )
+    );
   }
 }
 
@@ -121,12 +357,34 @@ export async function OPTIONS(request?: NextRequest) {
  */
 export async function POST(request: NextRequest) {
   let rateLimitCheck: IntentMatchQuotaCheckResult | null = null;
-  let baseNoStoreHeaders: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  let baseNoStoreHeaders: Record<string, string> = {
+    ...FALLBACK_NO_STORE_HEADERS,
+  };
   try {
     const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
-    baseNoStoreHeaders = cors.headers;
+    if (
+      !isPlainRecord(cors) ||
+      safeHasOwnProto(cors) ||
+      !isPlainRecord(cors.headers) ||
+      safeHasOwnProto(cors.headers)
+    ) {
+      throw new Error('Invalid CORS policy response');
+    }
+    const originProp = readOwnPropSafe(cors, 'origin');
+    const allowedProp = readOwnPropSafe(cors, 'originAllowed');
+    if (
+      !originProp.ok ||
+      !originProp.present ||
+      (originProp.value !== null && typeof originProp.value !== 'string') ||
+      !allowedProp.ok ||
+      !allowedProp.present ||
+      typeof allowedProp.value !== 'boolean'
+    ) {
+      throw new Error('Invalid CORS policy fields');
+    }
+    baseNoStoreHeaders = buildSafeBaseNoStoreHeaders(cors.headers);
 
-    if (cors.origin !== null && !cors.originAllowed) {
+    if (originProp.value !== null && !allowedProp.value) {
       return ensureFreshnessHeader(
         NextResponse.json(
           {
@@ -146,7 +404,28 @@ export async function POST(request: NextRequest) {
     }
 
     const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
-    rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey);
+    const rawRateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey);
+    const normalizedRateLimit = normalizeRateLimitCheck(rawRateLimitCheck);
+    if (!normalizedRateLimit) {
+      return ensureFreshnessHeader(
+        jsonApiError(
+          503,
+          'Shopping intent quota store temporarily unavailable',
+          undefined,
+          {
+            ...baseNoStoreHeaders,
+            ...buildPublicPolicyRateLimitHeaders(
+              INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+              60
+            ),
+            'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
+            [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+          }
+        )
+      );
+    }
+    rateLimitCheck = normalizedRateLimit;
+
     if (!rateLimitCheck.allowed) {
       if (rateLimitCheck.quotaStoreUnavailable) {
         return ensureFreshnessHeader(
@@ -157,7 +436,9 @@ export async function POST(request: NextRequest) {
             {
               ...baseNoStoreHeaders,
               ...buildRateLimitHeaders(rateLimitCheck),
-              'Retry-After': String(rateLimitCheck.resetSeconds),
+              'Retry-After': String(
+                clampRetryAfterSeconds(rateLimitCheck.resetSeconds)
+              ),
               [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
             }
           )
@@ -187,10 +468,27 @@ export async function POST(request: NextRequest) {
       request,
       MAX_INTENT_MATCH_BODY_BYTES
     );
-    if (bodyRead.tooLarge) {
+    if (!isPlainRecord(bodyRead) || safeHasOwnProto(bodyRead)) {
+      return ensureFreshnessHeader(
+        jsonApiError(
+          500,
+          'Failed to match shopping intent against catalog',
+          undefined,
+          errorBaseHeaders
+        )
+      );
+    }
+    const tooLargeProp = readOwnPropSafe(bodyRead, 'tooLarge');
+    if (tooLargeProp.ok && tooLargeProp.value === true) {
       return ensureFreshnessHeader(payloadTooLargeResponse(errorBaseHeaders));
     }
-    if (bodyRead.value === null) {
+    const valueProp = readOwnPropSafe(bodyRead, 'value');
+    if (
+      !valueProp.ok ||
+      !valueProp.present ||
+      valueProp.value === null ||
+      valueProp.value === undefined
+    ) {
       return ensureFreshnessHeader(
         jsonApiError(
           400,
@@ -201,26 +499,40 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const validated = validateIntentMatchRequest(bodyRead.value);
+    const validated = validateIntentMatchRequest(valueProp.value);
     const result = await matchShoppingIntent(validated);
+    if (!isPlainRecord(result) || safeHasOwnProto(result)) {
+      return ensureFreshnessHeader(
+        jsonApiError(
+          500,
+          'Failed to match shopping intent against catalog',
+          undefined,
+          errorBaseHeaders
+        )
+      );
+    }
+
+    const freshnessProp = readOwnPropSafe(result, 'freshness');
     const freshness =
-      typeof result.freshness === 'string' && result.freshness.trim() !== ''
-        ? result.freshness
+      freshnessProp.ok && freshnessProp.present
+        ? sanitizeFreshnessHeaderValue(freshnessProp.value)
         : DATA_FRESHNESS_UNKNOWN;
 
-    return NextResponse.json(
-      {
-        ok: true,
-        data: result,
-      },
-      {
-        status: 200,
-        headers: {
-          ...baseNoStoreHeaders,
-          ...rlHeaders,
-          [DATA_FRESHNESS_HEADER]: freshness,
+    return ensureFreshnessHeader(
+      NextResponse.json(
+        {
+          ok: true,
+          data: result,
         },
-      }
+        {
+          status: 200,
+          headers: {
+            ...baseNoStoreHeaders,
+            ...rlHeaders,
+            [DATA_FRESHNESS_HEADER]: freshness,
+          },
+        }
+      )
     );
   } catch (error) {
     const errorHeaders: Record<string, string> = {
@@ -251,7 +563,7 @@ export async function POST(request: NextRequest) {
           undefined,
           {
             ...errorHeaders,
-            'Retry-After': '5',
+            'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
           }
         )
       );
