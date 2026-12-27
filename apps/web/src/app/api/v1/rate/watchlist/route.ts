@@ -44,6 +44,7 @@ import {
 } from '@/lib/rate-domain-core';
 import { sanitizeCurrencyPriceValue } from '@/lib/locale-format';
 import {
+  HAS_CONTROL_CHAR_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -61,6 +62,8 @@ const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const CANDIDATE_ITEM_HREF_RE = /^\/[a-z][a-z0-9-]*\/[^/?#\s]+$/;
 const PRICE_ALERT_SLUG_RE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
+const STRICT_HTTP_STATUS_STRING_RE = /^ *(?:0|[1-5]\d{2}) *$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE =
@@ -146,20 +149,56 @@ function readOwnProperty(
   }
 }
 
-function hasUnsafeOwnKey(record: Record<string, unknown>): boolean {
-  let ownNames: string[];
+function hasUnsafeOwnKey(record: object): boolean {
+  let ownKeys: Array<string | symbol>;
   try {
-    ownNames = Object.getOwnPropertyNames(record);
+    ownKeys = Reflect.ownKeys(record);
   } catch {
     return true;
   }
-  for (let i = 0; i < ownNames.length; i += 1) {
-    const key = ownNames[i];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i];
     if (typeof key === 'string' && UNSAFE_KEYS.has(key)) {
       return true;
     }
   }
   return false;
+}
+
+function safeIsAccessiblePlainRecord(
+  value: unknown,
+  options?: { readonly allowUnsafeOwnKeys?: boolean }
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  let ownKeys: Array<string | symbol>;
+  try {
+    ownKeys = Reflect.ownKeys(value);
+  } catch {
+    return false;
+  }
+  if (!options?.allowUnsafeOwnKeys) {
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i];
+      if (typeof key === 'string' && UNSAFE_KEYS.has(key)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function safeIsAccessibleErrorObject(
+  value: unknown
+): value is Record<string, unknown> | Error {
+  if (safeIsAccessiblePlainRecord(value)) {
+    return true;
+  }
+  if (!safeIsError(value)) {
+    return false;
+  }
+  return !hasUnsafeOwnKey(value);
 }
 
 function cloneSafePlainRecord(value: unknown): Record<string, unknown> {
@@ -203,15 +242,29 @@ function tryReadOwnProp(
   obj: unknown,
   key: string
 ): { ok: true; present: boolean; value: unknown } | { ok: false } {
-  if (!obj || typeof obj !== 'object' || safeIsArray(obj)) {
+  if (
+    !obj ||
+    typeof obj !== 'object' ||
+    safeIsArray(obj) ||
+    UNSAFE_KEYS.has(key)
+  ) {
     return { ok: false };
   }
   try {
-    const present = Object.hasOwn(obj, key);
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const hasValue = Object.hasOwn(desc, 'value');
+    const hasGetter =
+      Object.hasOwn(desc, 'get') && typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return { ok: false };
+    }
     return {
       ok: true,
-      present,
-      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+      present: true,
+      value: hasValue ? desc.value : (obj as Record<string, unknown>)[key],
     };
   } catch {
     return { ok: false };
@@ -240,10 +293,35 @@ function parseEnvelopeHttpStatus(raw: unknown): {
   return { ok: true, status: raw };
 }
 
+function parseErrorHttpStatus(raw: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
+  if (raw === undefined) {
+    return { ok: true, status: null };
+  }
+  if (typeof raw === 'number') {
+    return parseEnvelopeHttpStatus(raw);
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw) ||
+      !STRICT_HTTP_STATUS_STRING_RE.test(raw)
+    ) {
+      return { ok: false, status: null };
+    }
+    return { ok: true, status: Number(raw.trim()) };
+  }
+  return { ok: false, status: null };
+}
+
 function parseCategoryLookupEnvelope(
   rawResponse: unknown
 ): { ok: true; slug: string | undefined } | { ok: false } {
-  if (!isPlainRecord(rawResponse)) {
+  if (!safeIsAccessiblePlainRecord(rawResponse)) {
     return { ok: false };
   }
   const statusProp = tryReadOwnProp(rawResponse, 'status');
@@ -252,7 +330,7 @@ function parseCategoryLookupEnvelope(
   if (!statusProp.ok || !errorProp.ok || !dataProp.ok) {
     return { ok: false };
   }
-  if (!dataProp.present && !errorProp.present) {
+  if (!dataProp.present) {
     return { ok: false };
   }
   const parsedStatus = parseEnvelopeHttpStatus(
@@ -272,10 +350,10 @@ function parseCategoryLookupEnvelope(
     return { ok: false };
   }
   const data = dataProp.value;
-  if (data === null || data === undefined) {
+  if (data === null) {
     return { ok: true, slug: undefined };
   }
-  if (!isPlainRecord(data)) {
+  if (!safeIsAccessiblePlainRecord(data)) {
     return { ok: false };
   }
   const slugProp = tryReadOwnProp(data, 'slug');
@@ -448,9 +526,39 @@ const RPC_REJECTIONS: Record<string, RpcRejection> = Object.assign(
   }
 );
 
-const RPC_GATEWAY_OUTAGE_STATUSES: ReadonlySet<number> = new Set([
-  0, 429, 502, 503, 504,
+const RPC_GATEWAY_OUTAGE_STATUSES: ReadonlySet<number> = new Set([0, 408, 429]);
+
+const RPC_NESTED_OUTAGE_STATUSES: ReadonlySet<number> = new Set([
+  0, 401, 403, 408, 429,
 ]);
+
+function isOuterOutageStatus(status: number | null): boolean {
+  return (
+    status !== null &&
+    (RPC_GATEWAY_OUTAGE_STATUSES.has(status) || (status >= 501 && status < 600))
+  );
+}
+
+function isStrictNestedOutageStatus(status: number | null): boolean {
+  return (
+    status !== null &&
+    (RPC_NESTED_OUTAGE_STATUSES.has(status) || (status >= 501 && status < 600))
+  );
+}
+
+function isAllowedRejectionStatus(
+  status: number | null,
+  rejectionCode: string
+): boolean {
+  return (
+    status === null ||
+    status === 400 ||
+    status === 500 ||
+    (status === 403 && rejectionCode === 'FORBIDDEN') ||
+    (status === 404 && rejectionCode === 'NOT_FOUND') ||
+    (status === 413 && rejectionCode === 'RATE_LIMITED')
+  );
+}
 
 type ValidatedPriceAlertRpcEnvelope =
   | { readonly kind: 'ok'; readonly data: Record<string, unknown> }
@@ -472,20 +580,37 @@ type ValidatedPriceAlertRpcEnvelope =
 function tryCloneSafePlainRecord(
   value: Record<string, unknown>
 ): { ok: true; record: Record<string, unknown> } | { ok: false } {
-  let keys: string[];
+  let ownKeys: Array<string | symbol>;
   try {
-    keys = Object.keys(value);
+    ownKeys = Reflect.ownKeys(value);
   } catch {
     return { ok: false };
   }
   const out = Object.create(null) as Record<string, unknown>;
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i];
-    if (typeof key !== 'string' || UNSAFE_KEYS.has(key)) continue;
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i];
+    if (key === undefined) continue;
+    let desc: PropertyDescriptor | undefined;
     try {
-      if (Object.hasOwn(value, key)) {
-        setOwnProperty(out, key, value[key]);
-      }
+      desc = Object.getOwnPropertyDescriptor(value, key);
+    } catch {
+      return { ok: false };
+    }
+    if (!desc) {
+      return { ok: false };
+    }
+    const hasValue = Object.hasOwn(desc, 'value');
+    const hasGetter =
+      Object.hasOwn(desc, 'get') && typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return { ok: false };
+    }
+    if (typeof key !== 'string' || UNSAFE_KEYS.has(key)) continue;
+    if (!Object.hasOwn(desc, 'enumerable') || desc.enumerable !== true) {
+      continue;
+    }
+    try {
+      setOwnProperty(out, key, hasValue ? desc.value : value[key]);
     } catch {
       return { ok: false };
     }
@@ -496,7 +621,7 @@ function tryCloneSafePlainRecord(
 function validatePriceAlertRpcEnvelope(
   raw: unknown
 ): ValidatedPriceAlertRpcEnvelope {
-  if (!isPlainRecord(raw)) {
+  if (!safeIsAccessiblePlainRecord(raw)) {
     return {
       kind: 'persist_failed',
       status: null,
@@ -534,12 +659,12 @@ function validatePriceAlertRpcEnvelope(
   const rawError = errorProp.present ? errorProp.value : null;
   const hasError = rawError !== null && rawError !== undefined;
 
-  // Reject gateway/transport outages (0, 429, 502, 503, 504) as 503 before
+  // Reject gateway/transport/server outages (0, 408, 429, 501-599) as 503 before
   // interpreting SQLSTATEs or PGRST202, so spoofed error codes cannot mask an outage.
-  if (status !== null && RPC_GATEWAY_OUTAGE_STATUSES.has(status)) {
+  if (isOuterOutageStatus(status)) {
     let outageCode: string | undefined;
     let outageMessage: string | undefined;
-    if (hasError && typeof rawError === 'object' && !safeIsArray(rawError)) {
+    if (hasError && safeIsAccessibleErrorObject(rawError)) {
       const codeProp = tryReadOwnProp(rawError, 'code');
       const msgProp = tryReadOwnProp(rawError, 'message');
       if (codeProp.ok && typeof codeProp.value === 'string') {
@@ -558,45 +683,67 @@ function validatePriceAlertRpcEnvelope(
   }
 
   if (hasError) {
-    let errorCode: string | undefined;
-    let errorMessage: string | undefined;
-    let errorOutageStatus: number | null = null;
-    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
-      const codeProp = tryReadOwnProp(rawError, 'code');
-      const msgProp = tryReadOwnProp(rawError, 'message');
-      const errStatusProp = tryReadOwnProp(rawError, 'status');
-      if (!codeProp.ok || !msgProp.ok || !errStatusProp.ok) {
+    if (!safeIsAccessibleErrorObject(rawError)) {
+      return {
+        kind: 'persist_failed',
+        status,
+        message: 'Malformed PostgREST RPC error object',
+      };
+    }
+
+    const codeProp = tryReadOwnProp(rawError, 'code');
+    const msgProp = tryReadOwnProp(rawError, 'message');
+    const errStatusProp = tryReadOwnProp(rawError, 'status');
+    if (!codeProp.ok || !msgProp.ok || !errStatusProp.ok) {
+      return {
+        kind: 'persist_failed',
+        status,
+        message: 'Unreadable PostgREST RPC error object',
+      };
+    }
+
+    const errorCode =
+      typeof codeProp.value === 'string' ? codeProp.value : undefined;
+    const errorMessage =
+      typeof msgProp.value === 'string' ? msgProp.value : undefined;
+
+    let nestedStatus: number | null = null;
+    if (errStatusProp.present) {
+      const parsedErrStatus = parseErrorHttpStatus(errStatusProp.value);
+      if (!parsedErrStatus.ok) {
         return {
           kind: 'persist_failed',
           status,
-          message: 'Unreadable PostgREST RPC error object',
+          code: errorCode,
+          message: 'Invalid PostgREST RPC error.status',
         };
       }
-      if (typeof codeProp.value === 'string') {
-        errorCode = codeProp.value;
-      }
-      if (typeof msgProp.value === 'string') {
-        errorMessage = msgProp.value;
-      }
-      if (errStatusProp.present) {
-        const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
-        if (
-          parsedErrStatus.ok &&
-          parsedErrStatus.status !== null &&
-          RPC_GATEWAY_OUTAGE_STATUSES.has(parsedErrStatus.status)
-        ) {
-          errorOutageStatus = parsedErrStatus.status;
-        }
-      }
+      nestedStatus = parsedErrStatus.status;
     }
 
-    if (status === null && errorOutageStatus !== null) {
+    // Fail closed on contradictory non-zero < 400 outer or nested statuses
+    // when an error object is present (e.g. 2xx + error).
+    if (
+      (status !== null && status < 400) ||
+      (nestedStatus !== null && nestedStatus > 0 && nestedStatus < 400)
+    ) {
       return {
-        kind: 'outage',
-        status: errorOutageStatus,
+        kind: 'persist_failed',
+        status: status ?? nestedStatus,
         code: errorCode,
         message:
-          errorMessage ?? `PostgREST RPC outage (HTTP ${errorOutageStatus})`,
+          errorMessage ?? 'Contradictory HTTP status on PostgREST RPC error',
+      };
+    }
+
+    // Detect nested error.status outages (0, 401, 403, 408, 429, 501-599)
+    // regardless of outer status (null, 400, 404, 500, etc.).
+    if (isStrictNestedOutageStatus(nestedStatus)) {
+      return {
+        kind: 'outage',
+        status: nestedStatus,
+        code: errorCode,
+        message: errorMessage ?? `PostgREST RPC outage (HTTP ${nestedStatus})`,
       };
     }
 
@@ -624,22 +771,30 @@ function validatePriceAlertRpcEnvelope(
       const rejection = mapRpcRejection(safeRpcError, RPC_REJECTIONS);
       if (
         rejection &&
-        (status === null ||
-          status === 400 ||
-          status === 500 ||
-          (status === 403 && rejection.code === 'FORBIDDEN') ||
-          (status === 404 && rejection.code === 'NOT_FOUND') ||
-          (status === 413 && rejection.code === 'RATE_LIMITED'))
+        isAllowedRejectionStatus(status, rejection.code) &&
+        isAllowedRejectionStatus(nestedStatus, rejection.code)
       ) {
         return { kind: 'rejected', rejection };
       }
+    }
+
+    // Treat nested error.status === 500 as an outage when no deliberate SQLSTATE
+    // rejection applies, preventing PGRST202 from returning 200 OK on outage.
+    if (nestedStatus === 500) {
+      return {
+        kind: 'outage',
+        status: 500,
+        code: errorCode,
+        message: errorMessage ?? 'PostgREST RPC outage (HTTP 500)',
+      };
     }
 
     // Return persistedInCloud: false ONLY when PostgREST reports an explicit
     // missing-RPC error on a non-outage status (omitted, 404, or 400).
     if (
       isMissingRpcError(safeRpcError) &&
-      (status === null || status === 404 || status === 400)
+      (status === null || status === 404 || status === 400) &&
+      (nestedStatus === null || nestedStatus === 404 || nestedStatus === 400)
     ) {
       return { kind: 'missing_rpc' };
     }
@@ -665,7 +820,10 @@ function validatePriceAlertRpcEnvelope(
     };
   }
 
-  if (!dataProp.present || !isPlainRecord(dataProp.value)) {
+  if (
+    !dataProp.present ||
+    !safeIsAccessiblePlainRecord(dataProp.value, { allowUnsafeOwnKeys: true })
+  ) {
     return {
       kind: 'persist_failed',
       status,

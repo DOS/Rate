@@ -8,6 +8,7 @@ import {
   isPlainRecord,
   safeIsArray,
   sanitizeLoneSurrogates,
+  setOwnProperty,
 } from '@/lib/client-guards';
 
 const log = createLogger('server.extension-observations');
@@ -44,12 +45,18 @@ const UNSAFE_OBJECT_KEYS = new Set([
 ]);
 const SAFE_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const STRICT_ERROR_STATUS_RE = /^(?:0|[1-5]\d{2})$/;
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
+const OUTAGE_HTTP_STATUSES: ReadonlySet<number> = new Set([
+  0, 401, 403, 408, 429,
+]);
 const MAX_SAFE_COPY_DEPTH = 6;
 const MAX_SAFE_ARRAY_LENGTH = 10_000;
 const MAX_SAFE_OBJECT_KEYS = 500;
 const MAX_HEADER_VALUE_LENGTH = 2_048;
 const MAX_PROTO_CHAIN_HOPS = 16;
+
+const envelopeMappedStatusErrors = new WeakSet<ObservationRpcError>();
 
 function safeIsInstanceOf<T>(
   value: unknown,
@@ -84,21 +91,68 @@ function isUnsafeObjectKey(key: string): boolean {
   );
 }
 
+function hasOwnProtoKey(target: object): boolean {
+  const keys = Reflect.ownKeys(target);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i] === '__proto__') {
+      return true;
+    }
+  }
+  return Object.hasOwn(target, '__proto__');
+}
+
+function safeIsAccessiblePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    return !hasOwnProtoKey(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsAccessibleErrorObject(
+  value: unknown
+): value is Record<string, unknown> | Error {
+  if (safeIsAccessiblePlainRecord(value)) {
+    return true;
+  }
+  if (!safeIsInstanceOf(value, Error)) {
+    return false;
+  }
+  try {
+    return !hasOwnProtoKey(value);
+  } catch {
+    return false;
+  }
+}
+
 type OwnPropRead =
   | { readonly state: 'present'; readonly value: unknown }
   | { readonly state: 'absent' }
   | { readonly state: 'threw' };
 
-function readOwnPropState(
-  record: Record<string, unknown>,
-  key: string
-): OwnPropRead {
+function readOwnPropState(record: object, key: string): OwnPropRead {
   if (isUnsafeObjectKey(key)) return { state: 'absent' };
   try {
-    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (desc === undefined) {
       return { state: 'absent' };
     }
-    return { state: 'present', value: record[key] };
+    const hasValue = Object.prototype.hasOwnProperty.call(desc, 'value');
+    const hasGetter =
+      Object.prototype.hasOwnProperty.call(desc, 'get') &&
+      typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return { state: 'threw' };
+    }
+    return {
+      state: 'present',
+      value: (record as Record<string, unknown>)[key],
+    };
   } catch {
     return { state: 'threw' };
   }
@@ -536,43 +590,109 @@ export interface LooseRpcClient {
   }>;
 }
 
-function validateObservationRpcStatus(
-  rawStatus: unknown
-): ObservationRpcError | null {
+function parseEnvelopeHttpStatus(rawStatus: unknown): {
+  readonly ok: boolean;
+  readonly status: number | null;
+} {
   if (rawStatus === undefined) {
-    return null;
+    return { ok: true, status: null };
   }
   if (
     typeof rawStatus !== 'number' ||
-    !Number.isInteger(rawStatus) ||
-    Object.is(rawStatus, -0)
+    !Number.isFinite(rawStatus) ||
+    Object.is(rawStatus, -0) ||
+    !Number.isInteger(rawStatus)
   ) {
-    return {
-      code: 'RPC_BAD_STATUS',
-      message: 'Invalid observation RPC status.',
-    };
+    return { ok: false, status: null };
   }
-  if (rawStatus < 0 || rawStatus > 599) {
-    return {
-      code: 'RPC_BAD_STATUS',
-      message: 'Invalid observation RPC status.',
-    };
+  if (rawStatus === 0 || (rawStatus >= 100 && rawStatus <= 599)) {
+    return { ok: true, status: rawStatus };
   }
-  if (rawStatus < 200 || rawStatus >= 300) {
+  return { ok: false, status: null };
+}
+
+function parseRpcErrorStatus(rawStatus: unknown): {
+  readonly ok: boolean;
+  readonly status?: number;
+} {
+  if (rawStatus === undefined) {
+    return { ok: true };
+  }
+  if (typeof rawStatus === 'number') {
+    if (
+      !Number.isFinite(rawStatus) ||
+      Object.is(rawStatus, -0) ||
+      !Number.isInteger(rawStatus)
+    ) {
+      return { ok: false };
+    }
+    if (rawStatus === 0 || (rawStatus >= 100 && rawStatus <= 599)) {
+      return { ok: true, status: rawStatus };
+    }
+    return { ok: false };
+  }
+  if (typeof rawStatus === 'string') {
+    if (!STRICT_ERROR_STATUS_RE.test(rawStatus)) {
+      return { ok: false };
+    }
+    return { ok: true, status: Number(rawStatus) };
+  }
+  return { ok: false };
+}
+
+function isNestedOrDirectOutageStatus(status: number): boolean {
+  return (
+    status < 400 ||
+    OUTAGE_HTTP_STATUSES.has(status) ||
+    (status >= 500 && status <= 599)
+  );
+}
+
+/**
+ * PostgREST maps a narrow set of deliberate RPC SQLSTATEs to HTTP statuses
+ * that overlap with outage/auth statuses:
+ * - `54000` (program_limit_exceeded) -> HTTP 500
+ * - `P0002` with `details === 'submitter_id'` (unknown submitter) -> HTTP 500
+ * - `42501` with `details === 'ingest_key'` (refused ingest key) -> HTTP 401 (anon) / 403 (authenticated)
+ * Only these exact outer-envelope pairs (with no nested `error.status`) are
+ * preserved for semantic SQLSTATE mapping; all other 401/403/500 responses and
+ * any nested `error.status` outage fail closed to 502 PERSIST_FAILED.
+ */
+function isAllowedOuterMappedSqlstate(
+  envelopeStatus: number,
+  code: string | undefined,
+  details: string | undefined
+): boolean {
+  if (envelopeStatus === 500) {
+    return code === '54000' || (code === 'P0002' && details === 'submitter_id');
+  }
+  if (envelopeStatus === 401 || envelopeStatus === 403) {
+    return code === '42501' && details === 'ingest_key';
+  }
+  return false;
+}
+
+function validateObservationRpcStatus(
+  envelopeStatus: number | null
+): ObservationRpcError | null {
+  if (envelopeStatus === null) {
+    return null;
+  }
+  if (envelopeStatus < 200 || envelopeStatus >= 300) {
     return {
       code: 'RPC_BAD_STATUS',
       message: 'Observation RPC returned an unsuccessful status.',
-      status: rawStatus,
+      status: envelopeStatus,
     };
   }
   // All three observation RPCs return data (uuid, jsonb object, or integer count).
   // Reject 204/205 unconditionally: @supabase/postgrest-js also rewrites an
   // upstream HTTP 404 with an empty body into status 204 with error: null.
-  if (rawStatus === 204 || rawStatus === 205) {
+  if (envelopeStatus === 204 || envelopeStatus === 205) {
     return {
       code: 'RPC_BAD_STATUS',
       message: 'Observation RPC returned an empty status.',
-      status: rawStatus,
+      status: envelopeStatus,
     };
   }
   return null;
@@ -622,44 +742,67 @@ function resolveClientRpcMethod(
 }
 
 function extractSafeRpcError(rawError: unknown): ObservationRpcError | null {
-  if (!isPlainRecord(rawError) && !safeIsInstanceOf(rawError, Error)) {
+  if (!safeIsAccessibleErrorObject(rawError)) {
     return null;
   }
-  const source = rawError as unknown as Record<string, unknown>;
+  const codeRead = readOwnPropState(rawError, 'code');
+  const messageRead = readOwnPropState(rawError, 'message');
+  const detailsRead = readOwnPropState(rawError, 'details');
+  const hintRead = readOwnPropState(rawError, 'hint');
+  const statusRead = readOwnPropState(rawError, 'status');
+  if (
+    codeRead.state === 'threw' ||
+    messageRead.state === 'threw' ||
+    detailsRead.state === 'threw' ||
+    hintRead.state === 'threw' ||
+    statusRead.state === 'threw'
+  ) {
+    return null;
+  }
   const out: ObservationRpcError = {};
-  const rawCode = ownProp(source, 'code');
-  if (typeof rawCode === 'string') {
+  if (codeRead.state === 'present' && typeof codeRead.value === 'string') {
     const cleanCode = truncateUtf16Safe(
-      sanitizeLoneSurrogates(rawCode.replace(/\p{Cc}+/gu, '')).trim(),
+      sanitizeLoneSurrogates(codeRead.value.replace(/\p{Cc}+/gu, '')).trim(),
       64
     );
-    if (cleanCode) out.code = cleanCode;
+    if (cleanCode) setOwnProperty(out, 'code', cleanCode);
   }
-  const rawMessage = ownProp(source, 'message');
-  if (typeof rawMessage === 'string') {
+  if (
+    messageRead.state === 'present' &&
+    typeof messageRead.value === 'string'
+  ) {
     const cleanMessage = truncateUtf16Safe(
-      sanitizeLoneSurrogates(rawMessage.replace(/\p{Cc}+/gu, ' ')).trim(),
+      sanitizeLoneSurrogates(
+        messageRead.value.replace(/\p{Cc}+/gu, ' ')
+      ).trim(),
       500
     );
-    if (cleanMessage) out.message = cleanMessage;
+    if (cleanMessage) setOwnProperty(out, 'message', cleanMessage);
   }
-  const rawDetails = ownProp(source, 'details');
-  if (typeof rawDetails === 'string') {
-    out.details = truncateUtf16Safe(sanitizeLoneSurrogates(rawDetails), 256);
+  if (
+    detailsRead.state === 'present' &&
+    typeof detailsRead.value === 'string'
+  ) {
+    setOwnProperty(
+      out,
+      'details',
+      truncateUtf16Safe(sanitizeLoneSurrogates(detailsRead.value), 256)
+    );
   }
-  const rawHint = ownProp(source, 'hint');
-  if (typeof rawHint === 'string') {
+  if (hintRead.state === 'present' && typeof hintRead.value === 'string') {
     const cleanHint = truncateUtf16Safe(
-      sanitizeLoneSurrogates(rawHint.replace(/\p{Cc}+/gu, ' ')).trim(),
+      sanitizeLoneSurrogates(hintRead.value.replace(/\p{Cc}+/gu, ' ')).trim(),
       256
     );
-    if (cleanHint) out.hint = cleanHint;
+    if (cleanHint) setOwnProperty(out, 'hint', cleanHint);
   }
-  const rawStatus = ownProp(source, 'status');
-  if (typeof rawStatus === 'number' && Number.isFinite(rawStatus)) {
-    const truncated = Math.trunc(rawStatus);
-    if (Number.isSafeInteger(truncated)) {
-      out.status = truncated === 0 ? 0 : truncated;
+  if (statusRead.state === 'present' && statusRead.value !== undefined) {
+    const parsedStatus = parseRpcErrorStatus(statusRead.value);
+    if (!parsedStatus.ok) {
+      return null;
+    }
+    if (parsedStatus.status !== undefined) {
+      setOwnProperty(out, 'status', parsedStatus.status);
     }
   }
   return out;
@@ -735,7 +878,7 @@ export async function callObservationRpc(
     };
   }
 
-  if (!isPlainRecord(rawResult)) {
+  if (!safeIsAccessiblePlainRecord(rawResult)) {
     return {
       data: null,
       error: {
@@ -763,9 +906,20 @@ export async function callObservationRpc(
   }
 
   const rawError = errorRead.state === 'present' ? errorRead.value : undefined;
-  const rawData = dataRead.state === 'present' ? dataRead.value : undefined;
   const rawStatus =
     statusRead.state === 'present' ? statusRead.value : undefined;
+
+  const parsedEnvelopeStatus = parseEnvelopeHttpStatus(rawStatus);
+  if (!parsedEnvelopeStatus.ok) {
+    return {
+      data: null,
+      error: {
+        code: 'RPC_BAD_STATUS',
+        message: 'Invalid observation RPC status.',
+      },
+    };
+  }
+  const envelopeStatus = parsedEnvelopeStatus.status;
 
   if (rawError !== undefined && rawError !== null) {
     const safeError = extractSafeRpcError(rawError);
@@ -778,15 +932,64 @@ export async function callObservationRpc(
         },
       };
     }
+    const rawNestedStatus = ownProp(
+      safeError as Record<string, unknown>,
+      'status'
+    );
+    const nestedStatus =
+      typeof rawNestedStatus === 'number' ? rawNestedStatus : undefined;
+    const rawSafeCode = ownProp(safeError as Record<string, unknown>, 'code');
+    const safeCode = typeof rawSafeCode === 'string' ? rawSafeCode : undefined;
+    const rawSafeDetails = ownProp(
+      safeError as Record<string, unknown>,
+      'details'
+    );
+    const safeDetails =
+      typeof rawSafeDetails === 'string' ? rawSafeDetails : undefined;
+
     if (
-      safeError.status === undefined &&
-      typeof rawStatus === 'number' &&
-      Number.isInteger(rawStatus) &&
-      !Object.is(rawStatus, -0) &&
-      rawStatus >= 0 &&
-      rawStatus <= 599
+      nestedStatus !== undefined &&
+      isNestedOrDirectOutageStatus(nestedStatus)
     ) {
-      safeError.status = rawStatus;
+      return {
+        data: null,
+        error: {
+          code: 'RPC_BAD_STATUS',
+          message: 'Observation RPC returned an unsuccessful status.',
+          status: nestedStatus,
+        },
+      };
+    }
+
+    if (
+      envelopeStatus !== null &&
+      isAllowedOuterMappedSqlstate(envelopeStatus, safeCode, safeDetails) &&
+      nestedStatus === undefined
+    ) {
+      setOwnProperty(safeError, 'status', envelopeStatus);
+      envelopeMappedStatusErrors.add(safeError);
+      return {
+        data: null,
+        error: safeError,
+      };
+    }
+
+    if (
+      envelopeStatus !== null &&
+      isNestedOrDirectOutageStatus(envelopeStatus)
+    ) {
+      return {
+        data: null,
+        error: {
+          code: 'RPC_BAD_STATUS',
+          message: 'Observation RPC returned an unsuccessful status.',
+          status: envelopeStatus,
+        },
+      };
+    }
+
+    if (nestedStatus === undefined && envelopeStatus !== null) {
+      setOwnProperty(safeError, 'status', envelopeStatus);
     }
     return {
       data: null,
@@ -794,7 +997,7 @@ export async function callObservationRpc(
     };
   }
 
-  const statusError = validateObservationRpcStatus(rawStatus);
+  const statusError = validateObservationRpcStatus(envelopeStatus);
   if (statusError) {
     return {
       data: null,
@@ -802,8 +1005,17 @@ export async function callObservationRpc(
     };
   }
 
-  const safeData =
-    rawData === undefined ? null : (copySafeOwnValue(rawData) ?? null);
+  if (dataRead.state !== 'present' || dataRead.value === undefined) {
+    return {
+      data: null,
+      error: {
+        code: 'INVALID_RPC_RESPONSE',
+        message: 'Invalid observation RPC response.',
+      },
+    };
+  }
+
+  const safeData = copySafeOwnValue(dataRead.value) ?? null;
   return {
     data: safeData,
     error: null,
@@ -825,11 +1037,38 @@ export function rpcFailureResponse(
   const rawDetails = safeError
     ? ownProp(safeError as Record<string, unknown>, 'details')
     : undefined;
+  const rawStatus = safeError
+    ? ownProp(safeError as Record<string, unknown>, 'status')
+    : undefined;
   const code = typeof rawCode === 'string' ? rawCode : null;
   const details = typeof rawDetails === 'string' ? rawDetails : null;
+  const status = typeof rawStatus === 'number' ? rawStatus : undefined;
   log.warn('extension observation rpc refused', {
     code: code ? truncateUtf16Safe(code, 16) : null,
   });
+  const isAllowedEnvelopeMappedError =
+    status !== undefined &&
+    error !== null &&
+    error !== undefined &&
+    typeof error === 'object' &&
+    envelopeMappedStatusErrors.has(error) &&
+    isAllowedOuterMappedSqlstate(
+      status,
+      code ?? undefined,
+      details ?? undefined
+    );
+  if (
+    !safeError ||
+    (status !== undefined &&
+      isNestedOrDirectOutageStatus(status) &&
+      !isAllowedEnvelopeMappedError)
+  ) {
+    return observationResponse(request, 502, {
+      ok: false,
+      code: 'PERSIST_FAILED',
+      error: 'Could not store the observation.',
+    });
+  }
   if (isMissingRpcError(safeError)) return unavailableResponse(request);
   if (code === '54000') {
     // The per-submitter and per-network limits are hourly; the global

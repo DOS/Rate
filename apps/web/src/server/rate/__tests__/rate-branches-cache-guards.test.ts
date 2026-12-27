@@ -444,14 +444,14 @@ test('extension-observations: revoked Proxies, throwing getters, sparse arrays, 
     );
     holeWatch.assertNoHoleScan();
 
-    // 4. Surrogate-pair-safe truncation & -0 status normalization in RPC errors.
+    // 4. Surrogate-pair-safe truncation on valid error status & -0 rejection.
     const emoji = '\uD83D\uDE00';
     const errWithBoundaryEmoji: Record<string, unknown> = {
       code: `${'a'.repeat(63)}${emoji}`,
       message: `${'b'.repeat(499)}${emoji}`,
       details: `${'c'.repeat(255)}${emoji}`,
       hint: `${'d'.repeat(255)}${emoji}`,
-      status: -0,
+      status: 400,
     };
     withThrowingGetter(errWithBoundaryEmoji, 'extra');
     const errRes = await callObservationRpc(
@@ -475,7 +475,26 @@ test('extension-observations: revoked Proxies, throwing getters, sparse arrays, 
     assert.equal(errRes.error.details?.length, 255);
     assert.equal(hasLoneSurrogate(errRes.error.hint ?? ''), false);
     assert.equal(errRes.error.hint?.length, 255);
-    assert.equal(Object.is(errRes.error.status, 0), true);
+    assert.equal(errRes.error.status, 400);
+
+    const negZeroErrRes = await callObservationRpc(
+      'register_extension_submitter',
+      undefined,
+      {
+        async rpc() {
+          return {
+            data: null,
+            error: {
+              code: '22023',
+              details: 'price_vnd',
+              status: -0,
+            },
+          };
+        },
+      }
+    );
+    assert.equal(negZeroErrRes.data, null);
+    assert.equal(negZeroErrRes.error?.code, 'INVALID_RPC_ERROR');
   });
 });
 

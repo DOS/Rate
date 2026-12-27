@@ -848,7 +848,7 @@ describe('ReviewFormV2 Wave 136 submitReviewMutation lock, abort, and unmount sa
     assert.deepEqual(harness.events, [{ type: 'submitting', value: true }]);
   });
 
-  test('network error while mounted shows networkFailed, while standalone AbortError is silently ignored', async () => {
+  test('network error and unsolicited AbortError while mounted both show networkFailed and return error', async () => {
     globalThis.fetch = (async () => {
       throw new TypeError('Failed to fetch');
     }) as typeof fetch;
@@ -866,9 +866,10 @@ describe('ReviewFormV2 Wave 136 submitReviewMutation lock, abort, and unmount sa
     }) as typeof fetch;
 
     const abortHarness = createMutationHarness();
-    assert.equal(await submitReviewMutation(abortHarness.params), 'aborted');
+    assert.equal(await submitReviewMutation(abortHarness.params), 'error');
     assert.deepEqual(abortHarness.events, [
       { type: 'submitting', value: true },
+      { type: 'submitError', value: 'NETWORK_FAILED' },
       { type: 'submitting', value: false },
     ]);
   });
