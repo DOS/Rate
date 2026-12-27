@@ -623,8 +623,38 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
       assert.equal(seenParams[1]?.limit, 4);
     });
 
-    it('fails safely on oversized (> 8192) URLs, protocol-relative URLs, malformed URLs, and prototype pollution', async () => {
+    it('rejects oversized (> 8192), > 64-param, protocol-relative, and malformed URLs with 400 INVALID_QUERY without querying catalog', async () => {
       const seenParams: Array<Record<string, unknown>> = [];
+      const assertInvalidQuery400 = async (res: Response, label: string) => {
+        assertErrorResponseInvariants(res, 400, label);
+        assert.ok(
+          res.headers.get('ratelimit-limit'),
+          `${label}: expected live RateLimit-Limit header`
+        );
+        const body = (await res.json()) as {
+          ok: boolean;
+          error: string;
+          code: string;
+        };
+        assert.deepEqual(
+          body,
+          {
+            ok: false,
+            error: 'Invalid request URL or query parameters',
+            code: 'INVALID_QUERY',
+          },
+          `${label}: unexpected error body`
+        );
+      };
+
+      const makeParamQuery = (totalParams: number, category: string) => {
+        const parts = [`category=${category}`];
+        for (let i = 1; i < totalParams; i += 1) {
+          parts.push(`p${i}=${i}`);
+        }
+        return parts.join('&');
+      };
+
       await withStubbedProductsRoute(
         {
           serverRate: {
@@ -642,10 +672,9 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
             url: `/api/v1/rate/products?category=laptops&q=${oversized}`,
             headers: new Headers(nextIpHeader()),
           } as unknown as NextRequest);
-          assert.equal(oversizedRelRes.status, 200);
-          assert.equal(
-            oversizedRelRes.headers.get('x-content-type-options'),
-            'nosniff'
+          await assertInvalidQuery400(
+            oversizedRelRes,
+            'oversized relative request.url'
           );
 
           // Oversized NextRequest URL (nextUrl.href > 8192)
@@ -654,26 +683,132 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
               headers: nextIpHeader(),
             })
           );
-          assert.equal(oversizedNextRes.status, 200);
-          assert.equal(
-            oversizedNextRes.headers.get('x-content-type-options'),
-            'nosniff'
+          await assertInvalidQuery400(
+            oversizedNextRes,
+            'oversized nextUrl.href'
           );
 
-          // Protocol-relative URL fails safely
+          // Accumulated query param chars > 8192 without nextUrl.href
+          const oversizedSearchParams = new URLSearchParams([
+            ['category', 'laptops'],
+            ['q', 'b'.repeat(8_190)],
+          ]);
+          const oversizedParamsRes = await route.GET({
+            nextUrl: { searchParams: oversizedSearchParams },
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          await assertInvalidQuery400(
+            oversizedParamsRes,
+            'oversized accumulated searchParams'
+          );
+
+          // > 64 query params on NextRequest (nextUrl.searchParams)
+          const tooManyNextRes = await route.GET(
+            new NextRequest(`${BASE_URL}?${makeParamQuery(65, 'laptops')}`, {
+              headers: nextIpHeader(),
+            })
+          );
+          await assertInvalidQuery400(
+            tooManyNextRes,
+            '65 query params via NextRequest'
+          );
+
+          // > 64 query params on relative request.url
+          const tooManyRelRes = await route.GET({
+            url: `/api/v1/rate/products?${makeParamQuery(65, 'laptops')}`,
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          await assertInvalidQuery400(
+            tooManyRelRes,
+            '65 query params via relative request.url'
+          );
+
+          // Protocol-relative URL (direct, leading whitespace, and tab-split)
           const protoRelRes = await route.GET({
             url: '//evil.example/api/v1/rate/products?category=laptops',
             headers: new Headers(nextIpHeader()),
           } as unknown as NextRequest);
-          assert.equal(protoRelRes.status, 200);
+          await assertInvalidQuery400(protoRelRes, 'protocol-relative URL');
 
-          // Polluted Object.prototype.nextUrl is ignored
+          const paddedProtoRelRes = await route.GET({
+            url: ' //evil.example/api/v1/rate/products?category=laptops',
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          await assertInvalidQuery400(
+            paddedProtoRelRes,
+            'leading-whitespace protocol-relative URL'
+          );
+
+          const tabSplitProtoRelRes = await route.GET({
+            url: '/\t/evil.example/api/v1/rate/products?category=laptops',
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          await assertInvalidQuery400(
+            tabSplitProtoRelRes,
+            'tab-split protocol-relative URL'
+          );
+
+          // Syntactically malformed and lone-surrogate-only request.url
+          const malformedUrlRes = await route.GET({
+            url: 'http://[invalid',
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          await assertInvalidQuery400(
+            malformedUrlRes,
+            'syntactically malformed request.url'
+          );
+
+          const loneSurrogateUrlRes = await route.GET({
+            url: '\uD800',
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          await assertInvalidQuery400(
+            loneSurrogateUrlRes,
+            'lone-surrogate-only request.url'
+          );
+
+          // Zero catalog queries for all rejected invalid_query requests above
+          assert.equal(
+            seenParams.length,
+            0,
+            'invalid_query responses must not invoke getMasterProducts'
+          );
+
+          // Exactly 64 query params succeed with 200 (both NextRequest and relative request.url)
+          const ok64NextRes = await route.GET(
+            new NextRequest(`${BASE_URL}?${makeParamQuery(64, 'laptops')}`, {
+              headers: nextIpHeader(),
+            })
+          );
+          assert.equal(ok64NextRes.status, 200);
+          assert.equal(
+            ok64NextRes.headers.get('x-content-type-options'),
+            'nosniff'
+          );
+
+          const ok64RelRes = await route.GET({
+            url: `/api/v1/rate/products?${makeParamQuery(64, 'tablets')}`,
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          assert.equal(ok64RelRes.status, 200);
+          assert.equal(
+            ok64RelRes.headers.get('x-content-type-options'),
+            'nosniff'
+          );
+
+          // Polluted Object.prototype.nextUrl and searchParams are ignored
           await withPollutedObjectProto(
             {
               nextUrl: {
                 value: {
                   searchParams: new URLSearchParams('category=laptops'),
                 },
+                configurable: true,
+                writable: true,
+                enumerable: false,
+              },
+              searchParams: {
+                value: new URLSearchParams('category=laptops'),
                 configurable: true,
                 writable: true,
                 enumerable: false,
@@ -685,10 +820,17 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
                 headers: new Headers(nextIpHeader()),
               } as unknown as NextRequest);
               assert.equal(res.status, 200);
+
+              const nextUrlWithoutSearchParamsRes = await route.GET({
+                nextUrl: {},
+                url: '/api/v1/rate/products?category=tablets&limit=5',
+                headers: new Headers(nextIpHeader()),
+              } as unknown as NextRequest);
+              assert.equal(nextUrlWithoutSearchParamsRes.status, 200);
             }
           );
 
-          // Null / revoked Proxy requests fail safely
+          // Null / revoked Proxy / throwing getter requests still fail safely with 200
           const nullRes = await route.GET(null as unknown as NextRequest);
           assert.equal(nullRes.status, 200);
           assert.equal(
@@ -700,18 +842,33 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
             makeRevokedProxy({}) as unknown as NextRequest
           );
           assert.equal(revokedRes.status, 200);
+
+          const throwingGettersRes = await route.GET({
+            get nextUrl() {
+              throw new Error('nextUrl getter exploded');
+            },
+            get url() {
+              throw new Error('url getter exploded');
+            },
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          assert.equal(throwingGettersRes.status, 200);
         }
       );
 
-      // Oversized & protocol-relative requests fell back to default category=smartphones (not laptops)
-      assert.equal(seenParams[0]?.categorySlug, 'smartphones');
-      assert.equal(seenParams[0]?.search, undefined);
-      assert.equal(seenParams[1]?.categorySlug, 'smartphones');
-      assert.equal(seenParams[1]?.search, undefined);
-      assert.equal(seenParams[2]?.categorySlug, 'smartphones');
-      // Polluted Object.prototype.nextUrl did not override relative request.url
+      assert.equal(seenParams.length, 7);
+      // 64-param requests passed cleanly with their requested categories
+      assert.equal(seenParams[0]?.categorySlug, 'laptops');
+      assert.equal(seenParams[1]?.categorySlug, 'tablets');
+      // Polluted Object.prototype.nextUrl / searchParams did not override relative request.url
+      assert.equal(seenParams[2]?.categorySlug, 'tablets');
+      assert.equal(seenParams[2]?.limit, 3);
       assert.equal(seenParams[3]?.categorySlug, 'tablets');
-      assert.equal(seenParams[3]?.limit, 3);
+      assert.equal(seenParams[3]?.limit, 5);
+      // Null, revoked Proxy, and throwing-getter requests fell back safely to default category
+      assert.equal(seenParams[4]?.categorySlug, 'smartphones');
+      assert.equal(seenParams[5]?.categorySlug, 'smartphones');
+      assert.equal(seenParams[6]?.categorySlug, 'smartphones');
     });
   });
 
@@ -738,6 +895,20 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
             400,
             '400 with throwing buildRateLimitHeaders'
           );
+
+          const invalidQueryRes = await route.GET({
+            url: '//evil.example/api/v1/rate/products?category=laptops',
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          assertErrorResponseInvariants(
+            invalidQueryRes,
+            400,
+            '400 INVALID_QUERY with throwing buildRateLimitHeaders'
+          );
+          const invalidQueryBody = (await invalidQueryRes.json()) as {
+            code: string;
+          };
+          assert.equal(invalidQueryBody.code, 'INVALID_QUERY');
         }
       );
 
