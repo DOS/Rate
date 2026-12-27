@@ -971,8 +971,14 @@ export function createStripSnapshotWriter(
     ) {
       throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
     }
-    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
     const text = `${JSON.stringify(snapshot, null, 2)}\n`;
+    const byteLength = Buffer.byteLength(text, 'utf8');
+    if (byteLength > MAX_SNAPSHOT_FILE_BYTES) {
+      throw new Error(
+        `snapshot exceeds maximum allowed size (${byteLength} bytes > ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
+      );
+    }
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
     await mkdirFn(resolvedDir, { recursive: true });
     const dirStat = await lstatFn(resolvedDir);
     const allowedRootSymlink =
@@ -990,11 +996,7 @@ export function createStripSnapshotWriter(
     }
     const back = readFileFn
       ? await readFileFn(file, 'utf8')
-      : await readRegularFileUtf8NoFollow(
-          file,
-          Math.max(MAX_SNAPSHOT_FILE_BYTES, Buffer.byteLength(text, 'utf8')),
-          'snapshot'
-        );
+      : await readRegularFileUtf8NoFollow(file, MAX_SNAPSHOT_FILE_BYTES, 'snapshot');
     if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
     return file;
   };

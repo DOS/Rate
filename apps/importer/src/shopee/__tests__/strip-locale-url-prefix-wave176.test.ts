@@ -346,6 +346,23 @@ test('#5739 createStripSnapshotWriter rejects unsafe dirs, crafted createdAt, an
       /must not be a symbolic link/
     );
 
+    // Oversized serialized snapshot (> MAX_SNAPSHOT_FILE_BYTES) is rejected before mkdir/writeFile
+    const oversizedDir = path.join(tmpRoot, 'oversized-subdir');
+    const oversizedWriter = createStripSnapshotWriter(oversizedDir);
+    const longPath = `/p/${'a'.repeat(2000)}`;
+    const oversizedRows = Array.from({ length: 4200 }, (_, i) => ({
+      table: 'item_relations' as const,
+      column: 'source_url',
+      id: ID(i + 1),
+      old_url: own(`/vi${longPath}`),
+      new_url: own(longPath),
+    }));
+    await assert.rejects(
+      () => oversizedWriter(makeValidSnapshot({ rows: oversizedRows })),
+      /exceeds maximum allowed size/
+    );
+    assert.equal(existsSync(oversizedDir), false, 'oversized snapshot must not create directory');
+
     // Valid snapshot writes strictly inside resolvedDir and loads cleanly
     const validSnap = makeValidSnapshot({ createdAt: '2026-12-27T12:34:56.789Z' });
     const writtenPath = await writer(validSnap);
