@@ -332,6 +332,20 @@ describe('DOS/Rate#5470: gateway outage error classification and sanitization', 
     });
     assert.equal(timeoutErr?.result.type, 'transient');
 
+    // Top-level string error preserves sanitized reason and classifies transient outages.
+    const stringOutageErr = fromDosAiOutputLine({
+      custom_id: 'str-outage',
+      response: null,
+      error: 'model route unavailable: all backends unavailable' as never,
+    });
+    assert.deepEqual(stringOutageErr, {
+      custom_id: 'str-outage',
+      result: {
+        type: 'transient',
+        reason: 'model route unavailable: all backends unavailable',
+      },
+    });
+
     // Non-transient client errors remain 'errored' with preserved metadata.
     const badReq = fromDosAiOutputLine({
       custom_id: 'bad-400',
@@ -372,6 +386,23 @@ describe('DOS/Rate#5470: gateway outage error classification and sanitization', 
     assert.equal(clean.includes('sk-1234567890abcdef0123'), false);
     assert.equal(clean.includes('user@example.com'), false);
     assert.equal(clean.includes('Pin xai ca ngay'), false);
+
+    // Also strip direct content/text/comment/body echoes and escaped JSON quotes.
+    const contentEcho = sanitizeGatewayErrorReason(
+      'bad request: {"role":"user","content":"Secret review body text"}'
+    );
+    assert.equal(contentEcho.includes('Secret review body text'), false);
+    assert.equal(contentEcho, 'bad request: {"role":"user"');
+
+    const escapedMessagesEcho = sanitizeGatewayErrorReason(
+      'upstream error: {\\"messages\\":[{\\"role\\":\\"user\\",\\"content\\":\\"Escaped secret review\\"}]}'
+    );
+    assert.equal(escapedMessagesEcho.includes('Escaped secret review'), false);
+    assert.equal(escapedMessagesEcho, 'upstream error');
+
+    const commentFieldEcho = sanitizeGatewayErrorReason('validation failed: comment="Review body"');
+    assert.equal(commentFieldEcho.includes('Review body'), false);
+    assert.equal(commentFieldEcho, 'validation failed');
 
     // Unsafe prototype keys cannot pollute failureReasons counts.
     const counts: Record<string, number> = {};
@@ -762,6 +793,86 @@ describe('DOS/Rate#5470: review-ai-points outage vs isolated failure behavior', 
     assert.deepEqual(collected.failureReasons, {
       'http 503: model route unavailable: all backends unavailable': 1,
     });
+  });
+
+  it('exits non-zero, logs error, and leaves attempts unchanged when batch ends failed with no output_file_id', async () => {
+    const db = makeReviewAiFakeSupabase({
+      reviewCount: 25,
+      extractions: [
+        {
+          review_id: revId(1),
+          text_hash: reviewTextHash(REVIEW_COMMENT),
+          prompt_version: REVIEW_AI_PROMPT_VERSION,
+          criteria_version: 7,
+          category_slug: 'smartphones',
+          outcome: 'failed',
+          attempts: 1,
+          batch_id: null,
+        },
+      ],
+    });
+    const noOutputFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url).replace('https://api.dos.me/v1', '');
+      const method = init?.method ?? 'GET';
+      if (path === '/files' && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'file_in_noout' }), { status: 200 });
+      }
+      if (path === '/batches' && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'batch_noout_01' }), { status: 200 });
+      }
+      if (path === '/batches/batch_noout_01') {
+        return new Response(
+          JSON.stringify({
+            status: 'failed',
+            output_file_id: null,
+            errmsg: 'model route unavailable: all backends unavailable',
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const ai = dosAiReviewAiClient('dos_sk_noout_secret', undefined, noOutputFetch, async () => {});
+    const { value: result, logs } = await captureLogs(() =>
+      runReviewAiPointsJob(db.client, {
+        apply: true,
+        enabled: true,
+        ai,
+        now: NOW,
+        wait: async () => {},
+      })
+    );
+
+    assert.equal(db.rpcCalls.length, 0);
+    assert.equal(db.tables.review_ai_extractions!.length, 1);
+    assert.equal(db.tables.review_ai_extractions![0]!.attempts, 1);
+    assert.equal(db.tables.review_ai_batches![0]!.status, 'canceled');
+    assert.equal(result.batchFailureExceeded, true);
+    assert.equal(reviewAiPointsExitCode(result), 2);
+    assert.equal(result.batchFailures.length, 1);
+    assert.equal(result.batchFailures[0]!.totalRequests, 2);
+    assert.equal(result.batchFailures[0]!.failedRequests, 2);
+    assert.equal(result.batchFailures[0]!.transientRequests, 2);
+    assert.equal(result.batchFailures[0]!.transientReviews, 25);
+    assert.deepEqual(result.batchFailures[0]!.failureReasons, {
+      'dos.ai batch batch_noout_01 ended failed with no output: model route unavailable: all backends unavailable': 2,
+    });
+
+    const failedLog = logs.find(l => l.event === 'review_ai.batch_failed');
+    assert.ok(failedLog);
+    assert.equal(failedLog.level, 'error');
+    assert.match(failedLog.message, /model route unavailable: all backends unavailable/);
+    for (const entry of logs) {
+      assert.equal(entry.raw.includes('dos_sk_noout_secret'), false);
+      assert.equal(entry.raw.includes(REVIEW_SECRET_MARKER), false);
+    }
+
+    // All 25 reviews remain due on next dry run.
+    const { value: nextDry } = await captureLogs(() =>
+      runReviewAiPointsJob(db.client, { apply: false, enabled: true, now: NOW })
+    );
+    assert.equal(nextDry.candidates, 25);
   });
 });
 

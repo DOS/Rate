@@ -1119,7 +1119,8 @@ export const DOS_AI_DEFAULT_BASE_URL = 'https://api.dos.me/v1';
 const DOS_AI_TIMEOUT_MS = 60_000;
 const DOS_AI_ATTEMPTS = 3;
 
-const GATEWAY_PAYLOAD_ECHO_RE = /["']?(?:messages|reviews|prompt|input)["']?\s*[:=]\s*[[{"']/i;
+const GATEWAY_PAYLOAD_ECHO_RE =
+  /(?:\\?["'])?(?:messages|reviews|prompt|input|content|text|comment|body)(?:\\?["'])?\s*[:=]\s*(?:\\?["'[{])/i;
 const TRANSIENT_GATEWAY_CODE_RE =
   /(?:^|[_-])(?:unavailable|rate_?limit(?:_?exceeded)?|too_?many_?requests|overloaded|bad_?gateway|gateway_?timeout|upstream_?timeout|request_?timeout|timed?_?out|timeout|service_?unavailable|backend_?unavailable|model_?route_?unavailable|route_?unavailable|server_?error|internal_?server_?error|connection_?(?:refused|reset|closed|unavailable|timeout)|econnrefused|econnreset|etimedout|ehostunreach)(?:$|[_-])/i;
 const TRANSIENT_GATEWAY_REASON_RE =
@@ -1353,7 +1354,11 @@ export function fromDosAiOutputLine(line: DosAiOutputLine): BatchResult | null {
       (errorObj ? readOwnString(errorObj, 'code') : null) ??
       (errorObj ? readOwnString(errorObj, 'type') : null) ??
       '';
-    const topErrorMessage = errorObj ? (readOwnString(errorObj, 'message') ?? '') : '';
+    const topErrorMessage = errorObj
+      ? (readOwnString(errorObj, 'message') ?? '')
+      : typeof rawError === 'string'
+        ? rawError
+        : '';
     const rawBodyError = isHttpNon200 && body ? ownProp(body, 'error') : undefined;
     const bodyErrorObj = isPlainRecord(rawBodyError) ? rawBodyError : null;
     const bodyErrorCode =
@@ -3111,10 +3116,62 @@ export async function runReviewAiPointsJob(
       const closeProblem =
         errorMessage ?? validateWriteResponseData(closeData, closeHasData, 'update', 1);
       if (closeProblem !== null) throw new Error(`review_ai_batches close: ${closeProblem}`);
-      logger.warn('review_ai.gone', `Batch ${batchId} has no results to store; marked ${status}.`, {
-        batch: batchId,
-        reason: normalizeErrorMessage(err),
+      const goneManifest = denseArrayElements(
+        ownProp(batch, 'manifest'),
+        MAX_CATALOG_ARRAY_ITEMS,
+        true
+      );
+      let manifestRequests = 0;
+      let manifestReviews = 0;
+      for (const reqItem of goneManifest) {
+        if (!isPlainRecord(reqItem)) continue;
+        manifestRequests += 1;
+        manifestReviews += denseArrayElements(
+          ownProp(reqItem, 'reviews'),
+          MAX_DENSE_ARRAY_ITEMS
+        ).filter(isPlainRecord).length;
+      }
+      const goneReason =
+        sanitizeGatewayErrorReason(normalizeErrorMessage(err)) || `batch_${status}`;
+      const failureReasons: Record<string, number> = {};
+      recordFailureReasonCount(failureReasons, goneReason);
+      if (manifestRequests > 1) {
+        const firstKey = Object.keys(failureReasons)[0];
+        if (firstKey) defineOwnDataProp(failureReasons, firstKey, manifestRequests);
+      }
+      const transientRequests = isTransientGatewayError({ reason: goneReason })
+        ? manifestRequests
+        : 0;
+      appendArrayElement(result.batchFailures, {
+        batchId,
+        totalRequests: manifestRequests,
+        failedRequests: manifestRequests,
+        transientRequests,
+        unbilledRequests: 0,
+        transientReviews: manifestReviews,
+        unbilledReviews: 0,
+        failedReviews: 0,
+        failureReasons,
+        thresholdExceeded: true,
       });
+      result.batchFailureExceeded = true;
+      logger.error(
+        'review_ai.batch_failed',
+        `Batch ${batchId} has no results to store; marked ${status} (${manifestRequests}/${manifestRequests} requests failed; reasons: ${formatFailureReasonsSummary(failureReasons)}). Reviews remain due with attempts unchanged.`,
+        {
+          batch: batchId,
+          status,
+          total_requests: manifestRequests,
+          failed_requests: manifestRequests,
+          transient_requests: transientRequests,
+          unbilled_requests: 0,
+          transient_reviews: manifestReviews,
+          unbilled_reviews: 0,
+          failed_reviews: 0,
+          failure_reasons: failureReasons,
+          reason: goneReason,
+        }
+      );
       return false;
     }
     const batchManifest = denseArrayElements(
