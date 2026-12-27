@@ -2975,7 +2975,7 @@ async function main() {
       '/api/v1/rate/item-size/{slug}': {
         healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '404', '500'],
+        expectedStatuses: ['200', '400', '404', '500', '503'],
       },
       '/api/v1/rate/og': {
         healthyCacheControl:
@@ -3056,7 +3056,7 @@ async function main() {
       '/api/v1/rate/merchants/{id}': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '404', '500'],
+        expectedStatuses: ['200', '400', '404', '500', '503'],
       },
       '/api/v1/rate/reviews': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',

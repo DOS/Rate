@@ -1280,7 +1280,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get on-demand price strip, offers, price history, and Deal Radar signal for one Item size',
           description:
-            'Returns the `ItemSizePanelData` payload for a single published active variant slug of a published Item, loaded on demand when switching sizes on multi-size Item pages. Seller offers apply `withPublicOfferReviewRisk` so unanalyzed sellers carry `review_risk_score: null`. Returns 404 when the slug is not an active published variant of a published Item (retired variants, draft Items, unlinked masters, or when Item tables are unavailable). Cached with `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`.',
+            'Returns the `ItemSizePanelData` payload for a single published active variant slug of a published Item, loaded on demand when switching sizes on multi-size Item pages. Seller offers apply `withPublicOfferReviewRisk` so unanalyzed sellers carry `review_risk_score: null`. Returns 404 (`NOT_FOUND`) when the slug is not an active published variant of a published Item (missing, retired variants, draft or unpublished Items, unlinked masters, or when Item tables are unavailable) and 503 (`SERVICE_UNAVAILABLE`) during upstream data outages. Cached with `Cache-Control: public, s-maxage=300, stale-while-revalidate=600`.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1311,11 +1311,16 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': publicNoStoreErrorResponse('Invalid product slug.'),
+            '400': publicNoStoreErrorResponse(
+              'Invalid product slug, or invalid, oversized, or malformed request query URL (over 8,192 characters, over 64 query parameters, containing control characters or lone surrogates, protocol-relative, or malformed; `code: "INVALID_QUERY"`).'
+            ),
             '404': publicNoStoreErrorResponse(
               'Product not found (`code: "NOT_FOUND"`).'
             ),
             '500': publicNoStoreErrorResponse('Failed to load the size.'),
+            '503': publicNoStoreErrorResponse(
+              'Item size detail is temporarily unavailable due to an upstream data outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
+            ),
           },
         },
       },
@@ -4821,7 +4826,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get detailed merchant audit profile, seeding breakdown & active listings',
           description:
-            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings, recent reviews, and AI review seeding distribution. Optional `?locale=vi|en` (defaults to `vi`) attaches additive canonical `display_name` on `listings[].master_product` and `product_display_name` on `recent_reviews[]` while preserving raw `name` and `product_title` unchanged. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
+            'Fetches a single merchant by UUID, slug, or `platform_shop_id` along with its active marketplace listings, recent reviews, and AI review seeding distribution. Optional `?locale=vi|en` (defaults to `vi`) attaches additive canonical `display_name` on `listings[].master_product` and `product_display_name` on `recent_reviews[]` while preserving raw `name` and `product_title` unchanged. Optional `offset` (0-50000) and `limit` (1-100) paginate `listings[]`. `risk_score` is the combined risk; `review_risk_score` is only the part measured on reviews, null for a store with no analysed review.',
           tags: ['Merchants & Dual Risk Score'],
           parameters: [
             {
@@ -4841,6 +4846,32 @@ function buildBaseRateOpenApiSpec(
                 type: 'string',
                 enum: ['vi', 'en'],
                 default: 'vi',
+              },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              required: false,
+              description:
+                'Optional pagination offset for `data.listings[]` (0-50000, default 0 when pagination is requested; clamped to bounds). When both `offset` and `limit` are omitted, the full cached listings window is returned.',
+              schema: {
+                type: 'integer',
+                minimum: 0,
+                maximum: 50000,
+                default: 0,
+              },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description:
+                'Optional page size for `data.listings[]` (1-100, default 10 when pagination is requested; clamped to bounds). When both `offset` and `limit` are omitted, the full cached listings window is returned.',
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 100,
+                default: 10,
               },
             },
           ],
@@ -4934,12 +4965,17 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': publicNoStoreErrorResponse('Invalid merchant identifier.'),
+            '400': publicNoStoreErrorResponse(
+              'Invalid merchant identifier, or invalid, oversized, or malformed request query URL (over 8,192 characters, over 64 query parameters, containing control characters or lone surrogates, protocol-relative, or malformed; `code: "INVALID_QUERY"`).'
+            ),
             '404': publicNoStoreErrorResponse(
               'Merchant not found (`code: "NOT_FOUND"`).'
             ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while loading merchant profile.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Merchant profile is temporarily unavailable due to an upstream data outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
           },
         },
