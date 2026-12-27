@@ -28,8 +28,8 @@
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
-import { realpathSync } from 'node:fs';
-import { lstat, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, realpathSync } from 'node:fs';
+import { lstat, mkdir, open, realpath, unlink, writeFile, type readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -43,6 +43,8 @@ const IN_CHUNK = 50;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_PATH_LENGTH = 1024;
+const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
+export const MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_SUPABASE_URL_LENGTH = 4096;
 const MAX_SUPABASE_KEY_LENGTH = 4096;
 const MAX_REDACT_INPUT_LENGTH = 16_384;
@@ -58,6 +60,9 @@ const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]{0,199}$/;
 const STATUS_PATTERN = /^[a-z_]{3,20}$/;
 const PROVINCE_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
 const SNAPSHOT_FILE_PATTERN = /^set-master-status-[0-9T+-]+Z\.json$/;
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const UNSAFE_OWN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 const TARGET_STATUSES = ['draft', 'archived'] as const;
 export type TargetStatus = (typeof TARGET_STATUSES)[number];
 
@@ -179,6 +184,15 @@ function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_TH
   }
 }
 
+function hasUnsafeOwnKey(record: object): boolean | typeof OWN_PROP_THREW {
+  for (const key of UNSAFE_OWN_KEYS) {
+    const has = hasOwnStrict(record, key);
+    if (has === OWN_PROP_THREW) return OWN_PROP_THREW;
+    if (has) return true;
+  }
+  return false;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || safeIsArray(value)) return false;
   try {
@@ -286,7 +300,7 @@ function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown>
   const copy = Object.create(null) as Record<string, unknown>;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
-    if (key === '__proto__') return null;
+    if (UNSAFE_OWN_KEYS.has(key)) return null;
     let value: unknown;
     try {
       value = row[key];
@@ -1448,14 +1462,131 @@ export function snapshotFileName(now: Date): string {
 export interface FileSnapshotWriterDeps {
   readonly mkdirFn?: typeof mkdir;
   readonly writeFileFn?: typeof writeFile;
+  readonly openFn?: typeof open;
   readonly readFileFn?: typeof readFile;
   readonly unlinkFn?: typeof unlink;
   readonly lstatFn?: typeof lstat;
   readonly realpathFn?: typeof realpath;
 }
 
+class UnsafeSnapshotFileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeSnapshotFileError';
+  }
+}
+
+function validateSnapshotCreatedAt(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Error('Snapshot createdAt must be a valid ISO timestamp string');
+  }
+  if (
+    value.trim() === '' ||
+    value !== value.trim() ||
+    value.length > MAX_SNAPSHOT_CREATED_AT_LENGTH ||
+    /[\p{Cc}\p{Cf}]/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error('Snapshot createdAt must be a valid ISO timestamp string');
+  }
+  if (/[\\/]/.test(value) || value.includes('..') || !ISO_TIMESTAMP_PATTERN.test(value)) {
+    throw new Error('Snapshot createdAt must be a valid ISO timestamp');
+  }
+  if (!Number.isFinite(Date.parse(value))) {
+    throw new Error('Snapshot createdAt is not a parseable timestamp');
+  }
+  return value;
+}
+
 function isErrnoCode(err: unknown, code: string): boolean {
   return typeof err === 'object' && err !== null && ownProp(err, 'code') === code;
+}
+
+async function readRegularFileUtf8NoFollow(
+  resolvedPath: string,
+  maxBytes: number,
+  label: string,
+  openFn: typeof open = open
+): Promise<string> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await openFn(resolvedPath, flags);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new UnsafeSnapshotFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (isErrnoCode(err, 'EISDIR')) {
+      throw new UnsafeSnapshotFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    throw err;
+  }
+  let decoded = '';
+  let hasErr = false;
+  let hasPendingCloseErr = false;
+  let pendingCloseErr: unknown;
+  try {
+    const st = await handle.stat();
+    if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+      throw new UnsafeSnapshotFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (!st.isFile()) {
+      throw new UnsafeSnapshotFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
+      throw new Error(`${label} has invalid file size (${st.size} bytes)`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(
+        `${label} exceeds maximum allowed size (${st.size} bytes > ${maxBytes} bytes)`
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 65_536;
+    while (true) {
+      const remaining = maxBytes - total + 1;
+      const toRead = Math.min(chunkSize, remaining);
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      if (!Number.isSafeInteger(bytesRead) || bytesRead < 0 || bytesRead > toRead) {
+        throw new Error(`${label} read returned invalid byte count (${String(bytesRead)})`);
+      }
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum allowed size (max ${maxBytes} bytes)`);
+      }
+      appendArrayElement(chunks, bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+    }
+    const combined = Buffer.concat(chunks, total);
+    try {
+      decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(combined);
+    } catch {
+      throw new Error(`${label} contains invalid UTF-8 or lone UTF-16 surrogates`);
+    }
+  } catch (err) {
+    hasErr = true;
+    throw err;
+  } finally {
+    try {
+      await handle.close();
+    } catch (closeErr) {
+      if (hasErr) {
+        logger.warn(
+          'status.snapshot_close',
+          `Failed to close snapshot handle for ${resolvedPath}: ${formatErrorMessage(closeErr)}`
+        );
+      } else {
+        hasPendingCloseErr = true;
+        pendingCloseErr = closeErr;
+      }
+    }
+  }
+  if (hasPendingCloseErr) {
+    throw pendingCloseErr;
+  }
+  return decoded;
 }
 
 async function isAllowedSystemRootSymlink(
@@ -1521,9 +1652,9 @@ function isPathContained(baseDir: string, candidatePath: string): boolean {
 }
 
 /**
- * Writes `<dir>/set-master-status-<timestamp>.json` (never overwrites, mode 0o600), then reads it
- * back and compares: a snapshot that is not on disk and intact is cleaned up and treated as no
- * snapshot.
+ * Writes `<dir>/set-master-status-<timestamp>.json` (never overwrites, mode 0o600, size-bounded),
+ * then reads it back via bounded `O_RDONLY | O_NOFOLLOW` open and compares: a snapshot that is not
+ * on disk and intact is cleaned up (when still a regular file) and treated as no snapshot.
  */
 export function createFileSnapshotWriter(
   dir: string = DEFAULT_SNAPSHOT_DIR,
@@ -1533,7 +1664,9 @@ export function createFileSnapshotWriter(
   const isRelativeDir = !path.isAbsolute(safeDir);
   let mkdirFn = mkdir;
   let writeFileFn = writeFile;
-  let readFileFn = readFile;
+  let openFn = open;
+  let hasCustomOpenFn = false;
+  let readFileFn: typeof readFile | undefined;
   let unlinkFn = unlink;
   let lstatFn = lstat;
   let realpathFn = realpath;
@@ -1541,12 +1674,20 @@ export function createFileSnapshotWriter(
     if (!isPlainRecord(deps)) {
       throw new Error('createFileSnapshotWriter deps must be a plain object');
     }
+    const unsafeDepsKey = hasUnsafeOwnKey(deps);
+    if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+      throw new Error('createFileSnapshotWriter deps contains an unsafe property key');
+    }
     mkdirFn = readOptionalOwnFunction<typeof mkdir>(deps, 'mkdirFn', 'deps.mkdirFn') ?? mkdir;
     writeFileFn =
       readOptionalOwnFunction<typeof writeFile>(deps, 'writeFileFn', 'deps.writeFileFn') ??
       writeFile;
-    readFileFn =
-      readOptionalOwnFunction<typeof readFile>(deps, 'readFileFn', 'deps.readFileFn') ?? readFile;
+    const customOpen = readOptionalOwnFunction<typeof open>(deps, 'openFn', 'deps.openFn');
+    if (customOpen !== undefined) {
+      openFn = customOpen;
+      hasCustomOpenFn = true;
+    }
+    readFileFn = readOptionalOwnFunction<typeof readFile>(deps, 'readFileFn', 'deps.readFileFn');
     unlinkFn = readOptionalOwnFunction<typeof unlink>(deps, 'unlinkFn', 'deps.unlinkFn') ?? unlink;
     lstatFn = readOptionalOwnFunction<typeof lstat>(deps, 'lstatFn', 'deps.lstatFn') ?? lstat;
     realpathFn =
@@ -1558,17 +1699,36 @@ export function createFileSnapshotWriter(
     if (!isPlainRecord(snapshot)) {
       throw new Error('Snapshot must be a plain object');
     }
-    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
-    if (
-      isUnreadableProp(rawCreatedAt) ||
-      typeof rawCreatedAt !== 'string' ||
-      rawCreatedAt.trim() === '' ||
-      /\p{Cc}/u.test(rawCreatedAt) ||
-      hasLoneSurrogate(rawCreatedAt)
-    ) {
-      throw new Error('Snapshot createdAt must be a valid timestamp string');
+    const unsafeSnapshotKey = hasUnsafeOwnKey(snapshot);
+    if (unsafeSnapshotKey === OWN_PROP_THREW || unsafeSnapshotKey) {
+      throw new Error('Snapshot contains an unsafe property key');
     }
-    const fileName = snapshotFileName(new Date(rawCreatedAt));
+    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
+    if (isUnreadableProp(rawCreatedAt)) {
+      throw new Error('Snapshot createdAt must be a valid ISO timestamp string');
+    }
+    const createdAt = validateSnapshotCreatedAt(rawCreatedAt);
+    const fileName = snapshotFileName(new Date(createdAt));
+
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(snapshot, null, 2);
+    } catch (err) {
+      throw new Error(`Snapshot could not be serialized: ${formatErrorMessage(err)}`);
+    }
+    if (typeof serialized !== 'string') {
+      throw new Error('Snapshot could not be serialized');
+    }
+    const text = `${serialized}\n`;
+    const byteLength = Buffer.byteLength(text, 'utf8');
+    if (byteLength > MAX_SNAPSHOT_FILE_BYTES) {
+      throw new Error(
+        `Snapshot exceeds maximum allowed size (${byteLength} bytes > ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
+      );
+    }
+    if (hasLoneSurrogate(text)) {
+      throw new Error('Snapshot contains lone UTF-16 surrogates');
+    }
 
     if (isRelativeDir && !isPathContained(path.resolve(process.cwd()), resolvedDir)) {
       throw new Error('Snapshot directory escapes the current working directory');
@@ -1603,26 +1763,74 @@ export function createFileSnapshotWriter(
       throw new Error('Snapshot path escapes the snapshot directory');
     }
 
-    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
     await writeFileFn(file, text, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
 
     try {
-      const fileStat = await lstatFn(file);
-      if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
-        throw new Error(`snapshot ${file} is not a regular file`);
+      let back: string;
+      if (readFileFn !== undefined && !hasCustomOpenFn) {
+        const fileStat = await lstatFn(file);
+        if (fileStat.isSymbolicLink()) {
+          throw new UnsafeSnapshotFileError(`snapshot ${file} must not be a symbolic link`);
+        }
+        if (!fileStat.isFile()) {
+          throw new UnsafeSnapshotFileError(`snapshot ${file} is not a regular file`);
+        }
+        if (
+          typeof fileStat.size === 'number' &&
+          (!Number.isSafeInteger(fileStat.size) ||
+            fileStat.size < 0 ||
+            Object.is(fileStat.size, -0) ||
+            fileStat.size > MAX_SNAPSHOT_FILE_BYTES)
+        ) {
+          throw new Error(
+            `snapshot ${file} exceeds maximum allowed size (${fileStat.size} bytes > ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
+          );
+        }
+        back = await readFileFn(file, 'utf8');
+        if (typeof back !== 'string' || Buffer.byteLength(back, 'utf8') > MAX_SNAPSHOT_FILE_BYTES) {
+          throw new Error(
+            `snapshot ${file} exceeds maximum allowed size (max ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
+          );
+        }
+      } else {
+        back = await readRegularFileUtf8NoFollow(file, MAX_SNAPSHOT_FILE_BYTES, 'snapshot', openFn);
       }
-      const back = await readFileFn(file, 'utf8');
       if (back !== text) {
         throw new Error(`snapshot ${file} does not read back as written`);
       }
     } catch (verifyErr) {
-      try {
-        await unlinkFn(file);
-      } catch (cleanupErr) {
+      if (verifyErr instanceof UnsafeSnapshotFileError) {
         logger.warn(
           'status.snapshot_cleanup',
-          `Failed to clean up corrupted snapshot ${file}: ${formatErrorMessage(cleanupErr)}`
+          `Skipped cleanup of ${file}: verification failed because path is not a regular file`
         );
+      } else {
+        try {
+          const realParent = await realpathFn(path.dirname(file));
+          if (realParent !== realDir) {
+            logger.warn(
+              'status.snapshot_cleanup',
+              `Skipped cleanup of ${file}: snapshot directory changed`
+            );
+          } else {
+            const cleanupStat = await lstatFn(file);
+            if (cleanupStat.isSymbolicLink() || !cleanupStat.isFile()) {
+              logger.warn(
+                'status.snapshot_cleanup',
+                `Skipped cleanup of ${file}: path is no longer a regular file`
+              );
+            } else {
+              await unlinkFn(file);
+            }
+          }
+        } catch (cleanupErr) {
+          if (!isErrnoCode(cleanupErr, 'ENOENT')) {
+            logger.warn(
+              'status.snapshot_cleanup',
+              `Failed to clean up corrupted snapshot ${file}: ${formatErrorMessage(cleanupErr)}`
+            );
+          }
+        }
       }
       throw verifyErr;
     }
