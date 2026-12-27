@@ -1,15 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  PUBLIC_API_CORS_HEADERS,
-  jsonApiError,
-} from '@/server/rate/api-handler';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
+import { PUBLIC_API_CORS_HEADERS } from '@/server/rate/api-handler';
 import { handleChainBranchesGet } from '@/server/rate/chain-branches-api';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   isPlainRecord,
-  safeIsError,
+  safeIsArray,
   sanitizeLoneSurrogates,
   setOwnProperty,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
+
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const MAX_SLUG_INPUT_LENGTH = 512;
+const MAX_LOCALE_PARAM_LENGTH = 64;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -39,10 +45,60 @@ const ALLOWED_QUERY_KEYS: readonly string[] = [
   'offset',
 ];
 
+const PUBLIC_API_NOSNIFF_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'X-Content-Type-Options': 'nosniff',
+};
+
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
+function buildNullProtoErrorBody(
+  error: string,
+  code?: string
+): Record<string, unknown> {
+  const body = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(body, 'ok', false);
+  setOwnProperty(body, 'error', sanitizeLoneSurrogates(error));
+  if (code !== undefined) {
+    setOwnProperty(body, 'code', code);
+  }
+  return body;
+}
+
+function safeIsRequestInstance(value: unknown): value is Request {
+  try {
+    return value instanceof Request;
+  } catch {
+    return false;
+  }
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  try {
+    let cur: object | null = obj;
+    while (cur !== null && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, key)) {
+        return true;
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 function safeGetOwn(obj: unknown, key: string): unknown {
   if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
@@ -57,31 +113,214 @@ function safeGetOwn(obj: unknown, key: string): unknown {
   }
 }
 
-function safeReadRequestUrl(request: unknown): string | null {
-  if (request === null || typeof request !== 'object') return null;
+function isMalformedRawUrl(rawUrl: string): boolean {
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return true;
+  }
+  const trimmed = rawUrl.trim();
+  return (
+    trimmed.length === 0 ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\') ||
+    rawUrl.startsWith('\\') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  );
+}
+
+function copyBoundedSearchParams(rawParams: unknown): URLSearchParams | null {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return null;
+  }
+  if (!hasNonObjectProtoProp(rawParams, 'entries')) {
+    return null;
+  }
+  let entriesFn: unknown;
   try {
-    if (request instanceof Request) {
-      return typeof request.url === 'string' && request.url.length > 0
-        ? request.url
-        : null;
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return null;
+  }
+  if (typeof entriesFn !== 'function') {
+    return null;
+  }
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return null;
+    }
+    for (const entry of iterator) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return null;
+      }
+      if (
+        !safeIsArray(entry) ||
+        entry.length < 2 ||
+        !Object.hasOwn(entry, 0) ||
+        !Object.hasOwn(entry, 1)
+      ) {
+        return null;
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return null;
+      }
+      if (
+        HAS_LONE_SURROGATE_RE.test(rawKey) ||
+        HAS_LONE_SURROGATE_RE.test(rawVal)
+      ) {
+        return null;
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return null;
+      }
+      URLSearchParams.prototype.append.call(clean, rawKey, rawVal);
     }
   } catch {
     return null;
   }
+  return clean;
+}
+
+function parseValidatedRequestUrl(rawUrl: string): URL | null {
+  if (isMalformedRawUrl(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  const isRelative = trimmed.startsWith('/');
+  let parsed: URL;
   try {
-    const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
-    if (nextUrl !== null && typeof nextUrl === 'object') {
-      const href = (nextUrl as { href?: unknown }).href;
-      if (typeof href === 'string' && href.length > 0) return href;
-    }
+    parsed = isRelative
+      ? new URL(trimmed, 'https://rate.vn')
+      : new URL(trimmed);
   } catch {
-    // Fall through to own url check.
+    return null;
   }
-  if (isPlainRecord(request)) {
-    const rawUrl = safeGetOwn(request, 'url');
-    return typeof rawUrl === 'string' && rawUrl.length > 0 ? rawUrl : null;
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    (isRelative && parsed.origin !== 'https://rate.vn')
+  ) {
+    return null;
   }
-  return null;
+  if (copyBoundedSearchParams(parsed.searchParams) === null) {
+    return null;
+  }
+  return parsed;
+}
+
+function extractValidatedRequestUrl(request: unknown): URL | null {
+  const isRequestObj = safeIsRequestInstance(request);
+  if (!isRequestObj && !isPlainRecord(request)) {
+    return null;
+  }
+  const reqObj = request as object;
+
+  let parsedFromNextUrl: URL | null = null;
+  let copiedNextUrlParams: URLSearchParams | null = null;
+  let validatedNextUrlHref: string | null = null;
+  if (hasNonObjectProtoProp(reqObj, 'nextUrl')) {
+    let nextUrl: unknown;
+    try {
+      nextUrl = (reqObj as { nextUrl?: unknown }).nextUrl;
+    } catch {
+      return null;
+    }
+    if (nextUrl !== undefined) {
+      if (
+        nextUrl === null ||
+        typeof nextUrl !== 'object' ||
+        safeIsArray(nextUrl)
+      ) {
+        return null;
+      }
+      if (hasNonObjectProtoProp(nextUrl, 'href')) {
+        let href: unknown;
+        try {
+          href = (nextUrl as { href?: unknown }).href;
+        } catch {
+          return null;
+        }
+        if (href !== undefined) {
+          if (typeof href !== 'string') return null;
+          const parsedHref = parseValidatedRequestUrl(href);
+          if (!parsedHref) return null;
+          validatedNextUrlHref = href;
+          parsedFromNextUrl = parsedHref;
+        }
+      }
+      if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+        let rawSp: unknown;
+        try {
+          rawSp = (nextUrl as { searchParams?: unknown }).searchParams;
+        } catch {
+          return null;
+        }
+        if (rawSp !== undefined) {
+          const copied = copyBoundedSearchParams(rawSp);
+          if (copied === null) {
+            return null;
+          }
+          copiedNextUrlParams = copied;
+        }
+      }
+    }
+  }
+
+  let parsedFromUrl: URL | null = null;
+  if (hasNonObjectProtoProp(reqObj, 'url')) {
+    let rawUrl: unknown;
+    try {
+      rawUrl = (reqObj as { url?: unknown }).url;
+    } catch {
+      return null;
+    }
+    if (rawUrl !== undefined) {
+      if (typeof rawUrl !== 'string') return null;
+      if (validatedNextUrlHref !== null && rawUrl === validatedNextUrlHref) {
+        parsedFromUrl = parsedFromNextUrl;
+      } else {
+        const parsed = parseValidatedRequestUrl(rawUrl);
+        if (!parsed) return null;
+        parsedFromUrl = parsed;
+      }
+    }
+  }
+
+  const baseUrl = parsedFromNextUrl ?? parsedFromUrl;
+  if (!baseUrl) {
+    return null;
+  }
+  if (copiedNextUrlParams !== null) {
+    const resolved = new URL(`${baseUrl.origin}${baseUrl.pathname}`);
+    for (const [k, v] of URLSearchParams.prototype.entries.call(
+      copiedNextUrlParams
+    )) {
+      URLSearchParams.prototype.append.call(resolved.searchParams, k, v);
+    }
+    return resolved;
+  }
+  return baseUrl;
 }
 
 async function safeResolveChainSlug(context: unknown): Promise<string | null> {
@@ -96,7 +335,9 @@ async function safeResolveChainSlug(context: unknown): Promise<string | null> {
   }
   if (!isPlainRecord(resolvedParams)) return null;
   const rawSlug = safeGetOwn(resolvedParams, 'slug');
-  if (typeof rawSlug !== 'string') return null;
+  if (typeof rawSlug !== 'string' || rawSlug.length > MAX_SLUG_INPUT_LENGTH) {
+    return null;
+  }
   const cleaned = sanitizeLoneSurrogates(rawSlug)
     .replace(CONTROL_CHAR_RE, '')
     .trim()
@@ -114,21 +355,17 @@ async function safeResolveChainSlug(context: unknown): Promise<string | null> {
   return cleaned;
 }
 
-function sanitizeChainBranchesUrl(rawUrl: string): URL | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(sanitizeLoneSurrogates(rawUrl));
-  } catch {
-    return null;
-  }
+function sanitizeChainBranchesUrl(parsed: URL): URL {
   const cleanUrl = new URL(`${parsed.origin}${parsed.pathname}`);
   for (let i = 0; i < ALLOWED_QUERY_KEYS.length; i += 1) {
     const key = ALLOWED_QUERY_KEYS[i];
     if (!key) continue;
-    const rawVal = parsed.searchParams.get(key);
+    const rawVal = URLSearchParams.prototype.get.call(parsed.searchParams, key);
     if (rawVal === null) continue;
     let sanitized = sanitizeLoneSurrogates(rawVal);
-    if (key === 'limit' || key === 'offset') {
+    if (key === 'locale') {
+      sanitized = sliceUtf16Safe(sanitized, MAX_LOCALE_PARAM_LENGTH);
+    } else if (key === 'limit' || key === 'offset') {
       const trimmed = sanitized.replace(CONTROL_CHAR_RE, '').trim();
       if (NEGATIVE_ZERO_TEXT_RE.test(trimmed)) {
         sanitized = '0';
@@ -137,7 +374,7 @@ function sanitizeChainBranchesUrl(rawUrl: string): URL | null {
         sanitized = trimmed;
       }
     }
-    cleanUrl.searchParams.set(key, sanitized);
+    URLSearchParams.prototype.set.call(cleanUrl.searchParams, key, sanitized);
   }
   return cleanUrl;
 }
@@ -147,10 +384,22 @@ type RouteContext = {
 };
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: PUBLIC_API_NOSNIFF_HEADERS,
   });
+  try {
+    const existing = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existing !== 'string' ||
+      existing.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 /**
@@ -161,53 +410,46 @@ export async function GET(request: NextRequest, context: RouteContext) {
   try {
     const cleanSlug = await safeResolveChainSlug(context);
     if (!cleanSlug) {
-      return jsonApiError(
-        400,
-        'Invalid chain slug',
-        undefined,
-        PUBLIC_API_ERROR_HEADERS
+      return NextResponse.json(
+        buildNullProtoErrorBody('Invalid chain slug', 'INVALID_QUERY'),
+        { status: 400, headers: PUBLIC_API_ERROR_HEADERS }
       );
     }
 
-    const rawUrl = safeReadRequestUrl(request);
-    if (!rawUrl) {
-      return jsonApiError(
-        400,
-        'Invalid request URL',
-        undefined,
-        PUBLIC_API_ERROR_HEADERS
+    const parsedUrl = extractValidatedRequestUrl(request);
+    if (!parsedUrl) {
+      return NextResponse.json(
+        buildNullProtoErrorBody('Invalid request URL', 'INVALID_QUERY'),
+        { status: 400, headers: PUBLIC_API_ERROR_HEADERS }
       );
     }
-    const cleanUrl = sanitizeChainBranchesUrl(rawUrl);
-    if (!cleanUrl) {
-      return jsonApiError(
-        400,
-        'Invalid request URL',
-        undefined,
-        PUBLIC_API_ERROR_HEADERS
-      );
-    }
+    const cleanUrl = sanitizeChainBranchesUrl(parsedUrl);
 
-    const sanitizedParams: { slug: string } = {} as { slug: string };
+    const sanitizedParams = Object.create(null) as { slug: string };
     setOwnProperty(sanitizedParams, 'slug', cleanSlug);
-    const sanitizedContext: RouteContext = {} as RouteContext;
+    const sanitizedContext = Object.create(null) as RouteContext;
     setOwnProperty(
       sanitizedContext,
       'params',
       Promise.resolve(sanitizedParams)
     );
 
-    const sanitizedRequest = new Request(cleanUrl.toString(), {
-      method: 'GET',
-    });
+    const sanitizedRequest = new Request(cleanUrl.toString());
 
     return await handleChainBranchesGet(sanitizedRequest, sanitizedContext);
   } catch (error) {
-    return jsonApiError(
-      500,
-      'Failed to load chain branches',
-      safeIsError(error) ? error : undefined,
-      PUBLIC_API_ERROR_HEADERS
+    if (safeIsRateDataUnavailableError(error)) {
+      return NextResponse.json(
+        buildNullProtoErrorBody(
+          'Chain branches are temporarily unavailable',
+          'SERVICE_UNAVAILABLE'
+        ),
+        { status: 503, headers: PUBLIC_API_ERROR_HEADERS }
+      );
+    }
+    return NextResponse.json(
+      buildNullProtoErrorBody('Failed to load chain branches'),
+      { status: 500, headers: PUBLIC_API_ERROR_HEADERS }
     );
   }
 }

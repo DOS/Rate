@@ -13,28 +13,39 @@ import {
   type GetChainBranchesOptions,
   type PublishedChainItemRecord,
 } from '@/lib/chain-branches';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import { sanitizePlaceAdminCode } from '@/lib/place-details';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   PUBLIC_API_CORS_HEADERS,
-  jsonApiError,
   parseFiniteDecimalInput,
   trimEdgeControlAndWhitespace,
 } from './api-handler';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  appendItem,
   isPlainRecord,
   normalizeZero,
   safeIsArray,
   sanitizeLoneSurrogates,
+  setOwnProperty,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 
 const log = createLogger('api.chain-branches');
 
+const PUBLIC_API_NOSNIFF_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'X-Content-Type-Options': 'nosniff',
+};
+
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 const SAFE_CHAIN_PATH_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
@@ -54,11 +65,23 @@ const MAX_CHAIN_BRANCH_OFFSET = 100_000;
 const MAX_CHAIN_FACET_ITEMS = 1_000;
 const MAX_CHAIN_BRANCH_ITEMS = 500;
 const MAX_COPY_OBJECT_KEYS = 200;
+const MAX_SANITIZE_DEPTH = 6;
 const MAX_QUERY_VALUE_LENGTH = 256;
 const MAX_SLUG_INPUT_LENGTH = 512;
 const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const MAX_LOCALE_PARAM_LENGTH = 64;
 const MAX_ERROR_TEXT_LENGTH = 512;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const PAYLOAD_DEFERRED_KEYS: ReadonlySet<string> = new Set([
+  'total',
+  'filtered_total',
+  'limit',
+  'offset',
+  'provinces',
+  'districts',
+  'branches',
+]);
 const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -72,6 +95,42 @@ function isUnsafeObjectKey(key: string): boolean {
   return (
     UNSAFE_OBJECT_KEYS.has(key) || UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
   );
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
+function buildNullProtoErrorBody(
+  error: string,
+  code?: string
+): Record<string, unknown> {
+  const body = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(body, 'ok', false);
+  setOwnProperty(body, 'error', sanitizeLoneSurrogates(error));
+  if (code !== undefined) {
+    setOwnProperty(body, 'code', code);
+  }
+  return body;
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  try {
+    let cur: object | null = obj;
+    while (cur !== null && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, key)) {
+        return true;
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function safeIsInstanceOf<T>(
@@ -122,20 +181,7 @@ function ownProp(record: Record<string, unknown>, key: string): unknown {
 }
 
 function hasLoneSurrogate(str: string): boolean {
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i += 1;
-      } else {
-        return true;
-      }
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true;
-    }
-  }
-  return false;
+  return HAS_LONE_SURROGATE_RE.test(str);
 }
 
 function truncateUtf16Safe(str: string, maxUnits: number): string {
@@ -159,7 +205,7 @@ function denseArrayElements(value: unknown, maxItems: number): unknown[] {
     const idx = Number(key);
     if (!Number.isSafeInteger(idx) || idx < 0 || idx > 0xffff_fffe) continue;
     try {
-      out.push(value[idx]);
+      appendItem(out, value[idx]);
     } catch {
       // Skip throwing element getters or revoked proxies.
     }
@@ -167,27 +213,96 @@ function denseArrayElements(value: unknown, maxItems: number): unknown[] {
   return out;
 }
 
-function copySafeOwnRecord(
-  record: Record<string, unknown>
-): Record<string, unknown> {
-  const entries = new Map<string, unknown>();
-  const keys = safeObjectKeys(record);
-  for (
-    let i = 0;
-    i < keys.length && entries.size < MAX_COPY_OBJECT_KEYS;
-    i += 1
-  ) {
-    const key = keys[i]!;
-    if (isUnsafeObjectKey(key)) continue;
-    const read = tryReadOwnProp(record, key);
-    if (!read.ok) continue;
-    const val =
-      typeof read.value === 'number' && Object.is(read.value, -0)
-        ? 0
-        : read.value;
-    entries.set(key, val);
+function sanitizePayloadValue(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>,
+  omitKeys?: ReadonlySet<string>
+): unknown {
+  if (depth > MAX_SANITIZE_DEPTH) return undefined;
+  if (value === null || value === undefined || typeof value === 'boolean') {
+    return value;
   }
-  return Object.fromEntries(entries);
+  if (typeof value === 'string') {
+    return sanitizeLoneSurrogates(value);
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : null;
+  }
+  if (typeof value !== 'object') {
+    return undefined;
+  }
+  if (seen.has(value)) {
+    return undefined;
+  }
+  if (safeIsArray(value)) {
+    seen.add(value);
+    try {
+      const dense = denseArrayElements(value, MAX_CHAIN_FACET_ITEMS);
+      const out: unknown[] = [];
+      for (let i = 0; i < dense.length; i += 1) {
+        const sanitized = sanitizePayloadValue(dense[i], depth + 1, seen);
+        if (sanitized !== undefined) {
+          appendItem(out, sanitized);
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (isPlainRecord(value)) {
+    seen.add(value);
+    try {
+      const out = Object.create(null) as Record<string, unknown>;
+      const keys = safeObjectKeys(value);
+      let copied = 0;
+      for (
+        let i = 0;
+        i < keys.length && copied < MAX_COPY_OBJECT_KEYS;
+        i += 1
+      ) {
+        const key = keys[i]!;
+        if (isUnsafeObjectKey(key) || (depth === 0 && omitKeys?.has(key))) {
+          continue;
+        }
+        const cleanKey = sanitizeLoneSurrogates(key);
+        if (
+          !cleanKey ||
+          isUnsafeObjectKey(cleanKey) ||
+          (depth === 0 && omitKeys?.has(cleanKey))
+        ) {
+          continue;
+        }
+        const read = tryReadOwnProp(value, key);
+        if (!read.ok || read.value === undefined) continue;
+        const sanitized = sanitizePayloadValue(read.value, depth + 1, seen);
+        if (sanitized !== undefined) {
+          setOwnProperty(out, cleanKey, sanitized);
+          copied += 1;
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return undefined;
+}
+
+function copySafeOwnRecord(
+  record: Record<string, unknown>,
+  omitKeys?: ReadonlySet<string>
+): Record<string, unknown> {
+  const sanitized = sanitizePayloadValue(
+    record,
+    0,
+    new WeakSet<object>(),
+    omitKeys
+  );
+  return isPlainRecord(sanitized)
+    ? sanitized
+    : (Object.create(null) as Record<string, unknown>);
 }
 
 function readNonNegativeIntOrFallback(
@@ -477,27 +592,238 @@ function resolveHandlerDeps(deps: unknown): {
   };
 }
 
-function readRequestUrl(request: unknown): string | null {
-  let rawUrl: unknown = null;
-  if (safeIsInstanceOf(request, Request)) {
-    try {
-      rawUrl = request.url;
-    } catch {
-      return null;
-    }
-  } else if (isPlainRecord(request)) {
-    rawUrl = ownProp(request, 'url');
-  }
+function isMalformedRawUrl(rawUrl: string): boolean {
   if (
-    typeof rawUrl !== 'string' ||
-    !rawUrl ||
+    rawUrl.length === 0 ||
     rawUrl.length > MAX_REQUEST_URL_LENGTH ||
-    hasLoneSurrogate(rawUrl) ||
-    /\p{Cc}/u.test(rawUrl)
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return true;
+  }
+  const trimmed = rawUrl.trim();
+  return (
+    trimmed.length === 0 ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\') ||
+    rawUrl.startsWith('\\') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  );
+}
+
+function copyBoundedSearchParams(rawParams: unknown): URLSearchParams | null {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
   ) {
     return null;
   }
-  return rawUrl;
+  if (!hasNonObjectProtoProp(rawParams, 'entries')) {
+    return null;
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return null;
+  }
+  if (typeof entriesFn !== 'function') {
+    return null;
+  }
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return null;
+    }
+    for (const entry of iterator) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return null;
+      }
+      if (
+        !safeIsArray(entry) ||
+        entry.length < 2 ||
+        !Object.hasOwn(entry, 0) ||
+        !Object.hasOwn(entry, 1)
+      ) {
+        return null;
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return null;
+      }
+      if (
+        HAS_LONE_SURROGATE_RE.test(rawKey) ||
+        HAS_LONE_SURROGATE_RE.test(rawVal)
+      ) {
+        return null;
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return null;
+      }
+      URLSearchParams.prototype.append.call(clean, rawKey, rawVal);
+    }
+  } catch {
+    return null;
+  }
+  return clean;
+}
+
+function parseValidatedRequestUrl(rawUrl: string): URL | null {
+  if (isMalformedRawUrl(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  const isRelative = trimmed.startsWith('/');
+  let parsed: URL;
+  try {
+    parsed = isRelative
+      ? new URL(trimmed, 'https://rate.vn')
+      : new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    (isRelative && parsed.origin !== 'https://rate.vn')
+  ) {
+    return null;
+  }
+  if (copyBoundedSearchParams(parsed.searchParams) === null) {
+    return null;
+  }
+  return parsed;
+}
+
+function extractValidatedRequestUrl(request: unknown): URL | null {
+  const isRequestObj = safeIsInstanceOf(request, Request);
+  if (!isRequestObj && !isPlainRecord(request)) {
+    return null;
+  }
+  const reqObj = request as object;
+
+  let parsedFromNextUrl: URL | null = null;
+  let copiedNextUrlParams: URLSearchParams | null = null;
+  let validatedNextUrlHref: string | null = null;
+  if (hasNonObjectProtoProp(reqObj, 'nextUrl')) {
+    let nextUrl: unknown;
+    try {
+      nextUrl = (reqObj as { nextUrl?: unknown }).nextUrl;
+    } catch {
+      return null;
+    }
+    if (nextUrl !== undefined) {
+      if (
+        nextUrl === null ||
+        typeof nextUrl !== 'object' ||
+        safeIsArray(nextUrl)
+      ) {
+        return null;
+      }
+      if (hasNonObjectProtoProp(nextUrl, 'href')) {
+        let href: unknown;
+        try {
+          href = (nextUrl as { href?: unknown }).href;
+        } catch {
+          return null;
+        }
+        if (href !== undefined) {
+          if (typeof href !== 'string') return null;
+          const parsedHref = parseValidatedRequestUrl(href);
+          if (!parsedHref) return null;
+          validatedNextUrlHref = href;
+          parsedFromNextUrl = parsedHref;
+        }
+      }
+      if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+        let rawSp: unknown;
+        try {
+          rawSp = (nextUrl as { searchParams?: unknown }).searchParams;
+        } catch {
+          return null;
+        }
+        if (rawSp !== undefined) {
+          const copied = copyBoundedSearchParams(rawSp);
+          if (copied === null) {
+            return null;
+          }
+          copiedNextUrlParams = copied;
+        }
+      }
+    }
+  }
+
+  let parsedFromUrl: URL | null = null;
+  if (hasNonObjectProtoProp(reqObj, 'url')) {
+    let rawUrl: unknown;
+    try {
+      rawUrl = (reqObj as { url?: unknown }).url;
+    } catch {
+      return null;
+    }
+    if (rawUrl !== undefined) {
+      if (typeof rawUrl !== 'string') return null;
+      if (validatedNextUrlHref !== null && rawUrl === validatedNextUrlHref) {
+        parsedFromUrl = parsedFromNextUrl;
+      } else {
+        const parsed = parseValidatedRequestUrl(rawUrl);
+        if (!parsed) return null;
+        parsedFromUrl = parsed;
+      }
+    }
+  }
+
+  const baseUrl = parsedFromNextUrl ?? parsedFromUrl;
+  if (!baseUrl) {
+    return null;
+  }
+  if (copiedNextUrlParams !== null) {
+    const resolved = new URL(`${baseUrl.origin}${baseUrl.pathname}`);
+    for (const [k, v] of URLSearchParams.prototype.entries.call(
+      copiedNextUrlParams
+    )) {
+      URLSearchParams.prototype.append.call(resolved.searchParams, k, v);
+    }
+    return resolved;
+  }
+  return baseUrl;
+}
+
+function safeFormatDisplayTitle(
+  name: string,
+  slug: string,
+  categorySlug: string | null,
+  locale: ReturnType<typeof normalizeRateLocale>
+): string {
+  try {
+    const formatted = formatProductDisplayTitle(
+      {
+        name,
+        slug,
+        category_slug: categorySlug,
+      },
+      locale,
+      { categorySlug }
+    );
+    return typeof formatted === 'string'
+      ? sanitizeLoneSurrogates(formatted)
+      : name;
+  } catch {
+    return name;
+  }
 }
 
 function normalizePlainRecordArray(
@@ -506,7 +832,7 @@ function normalizePlainRecordArray(
   const out: Array<Record<string, unknown>> = [];
   for (const entry of denseArrayElements(rawList, MAX_CHAIN_FACET_ITEMS)) {
     if (!isPlainRecord(entry)) continue;
-    out.push(copySafeOwnRecord(entry));
+    appendItem(out, copySafeOwnRecord(entry));
   }
   return out;
 }
@@ -524,18 +850,18 @@ function normalizeLocalizedBranchesPayload(
   const safeFallbackOffset = readNonNegativeIntOrFallback(fallbackOffset, 0);
 
   if (!isPlainRecord(rawData)) {
-    return {
-      total: 0,
-      filtered_total: 0,
-      limit: safeFallbackLimit,
-      offset: safeFallbackOffset,
-      provinces: [],
-      districts: [],
-      branches: [],
-    };
+    const emptyPayload = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(emptyPayload, 'total', 0);
+    setOwnProperty(emptyPayload, 'filtered_total', 0);
+    setOwnProperty(emptyPayload, 'limit', safeFallbackLimit);
+    setOwnProperty(emptyPayload, 'offset', safeFallbackOffset);
+    setOwnProperty(emptyPayload, 'provinces', []);
+    setOwnProperty(emptyPayload, 'districts', []);
+    setOwnProperty(emptyPayload, 'branches', []);
+    return emptyPayload;
   }
 
-  const base = copySafeOwnRecord(rawData);
+  const out = copySafeOwnRecord(rawData, PAYLOAD_DEFERRED_KEYS);
   const rawBranches = ownProp(rawData, 'branches');
   const localizedBranches: Array<Record<string, unknown>> = [];
 
@@ -559,42 +885,52 @@ function normalizeLocalizedBranchesPayload(
         ? sanitizeLoneSurrogates(rawCategorySlug)
         : null;
 
-    localizedBranches.push({
-      ...branchCopy,
-      display_name: formatProductDisplayTitle(
-        {
-          name: branchName,
-          slug: branchSlug,
-          category_slug: branchCategorySlug,
-        },
-        locale,
-        { categorySlug: branchCategorySlug }
-      ),
-    });
+    setOwnProperty(
+      branchCopy,
+      'display_name',
+      safeFormatDisplayTitle(branchName, branchSlug, branchCategorySlug, locale)
+    );
+    appendItem(localizedBranches, branchCopy);
   }
 
-  return {
-    ...base,
-    total: readNonNegativeIntOrFallback(
+  setOwnProperty(
+    out,
+    'total',
+    readNonNegativeIntOrFallback(
       ownProp(rawData, 'total'),
       localizedBranches.length
-    ),
-    filtered_total: readNonNegativeIntOrFallback(
+    )
+  );
+  setOwnProperty(
+    out,
+    'filtered_total',
+    readNonNegativeIntOrFallback(
       ownProp(rawData, 'filtered_total'),
       localizedBranches.length
-    ),
-    limit: readPositiveIntOrFallback(
-      ownProp(rawData, 'limit'),
-      safeFallbackLimit
-    ),
-    offset: readNonNegativeIntOrFallback(
-      ownProp(rawData, 'offset'),
-      safeFallbackOffset
-    ),
-    provinces: normalizePlainRecordArray(ownProp(rawData, 'provinces')),
-    districts: normalizePlainRecordArray(ownProp(rawData, 'districts')),
-    branches: localizedBranches,
-  };
+    )
+  );
+  setOwnProperty(
+    out,
+    'limit',
+    readPositiveIntOrFallback(ownProp(rawData, 'limit'), safeFallbackLimit)
+  );
+  setOwnProperty(
+    out,
+    'offset',
+    readNonNegativeIntOrFallback(ownProp(rawData, 'offset'), safeFallbackOffset)
+  );
+  setOwnProperty(
+    out,
+    'provinces',
+    normalizePlainRecordArray(ownProp(rawData, 'provinces'))
+  );
+  setOwnProperty(
+    out,
+    'districts',
+    normalizePlainRecordArray(ownProp(rawData, 'districts'))
+  );
+  setOwnProperty(out, 'branches', localizedBranches);
+  return out;
 }
 
 function readSafeErrorDetails(err: unknown): {
@@ -735,43 +1071,34 @@ export async function handleChainBranchesGet(
       : undefined;
     const cleanSlug = sanitizeChainPathSlug(rawSlug);
     if (!cleanSlug) {
-      return jsonApiError(
-        400,
-        'Invalid chain slug',
-        undefined,
-        PUBLIC_API_ERROR_HEADERS
+      return NextResponse.json(
+        buildNullProtoErrorBody('Invalid chain slug', 'INVALID_QUERY'),
+        { status: 400, headers: PUBLIC_API_ERROR_HEADERS }
       );
     }
 
-    const rawUrl = readRequestUrl(request);
-    if (!rawUrl) {
-      return jsonApiError(
-        400,
-        'Invalid request URL',
-        undefined,
-        PUBLIC_API_ERROR_HEADERS
-      );
-    }
-    let url: URL;
-    try {
-      url = new URL(rawUrl);
-    } catch {
-      return jsonApiError(
-        400,
-        'Invalid request URL',
-        undefined,
-        PUBLIC_API_ERROR_HEADERS
+    const url = extractValidatedRequestUrl(request);
+    if (!url) {
+      return NextResponse.json(
+        buildNullProtoErrorBody('Invalid request URL', 'INVALID_QUERY'),
+        { status: 400, headers: PUBLIC_API_ERROR_HEADERS }
       );
     }
 
-    const locale = normalizeRateLocale(url.searchParams.get('locale'));
+    const rawLocaleParam = URLSearchParams.prototype.get.call(
+      url.searchParams,
+      'locale'
+    );
+    const locale = normalizeRateLocale(
+      typeof rawLocaleParam === 'string'
+        ? sliceUtf16Safe(rawLocaleParam, MAX_LOCALE_PARAM_LENGTH)
+        : rawLocaleParam
+    );
     const parsed = parseChainBranchesQueryParams(url.searchParams);
     if (!parsed.ok) {
-      return jsonApiError(
-        400,
-        parsed.error,
-        undefined,
-        PUBLIC_API_ERROR_HEADERS
+      return NextResponse.json(
+        buildNullProtoErrorBody(parsed.error, 'INVALID_QUERY'),
+        { status: 400, headers: PUBLIC_API_ERROR_HEADERS }
       );
     }
 
@@ -779,30 +1106,37 @@ export async function handleChainBranchesGet(
     const rawChain = await resolveChain(cleanSlug);
     if (!isPlainRecord(rawChain)) {
       return NextResponse.json(
-        { ok: false, error: 'Chain not found', code: 'NOT_FOUND' },
+        buildNullProtoErrorBody('Chain not found', 'NOT_FOUND'),
         { status: 404, headers: PUBLIC_API_ERROR_HEADERS }
       );
     }
 
-    const chainId = ownProp(rawChain, 'id');
-    const chainSlug = ownProp(rawChain, 'slug');
-    const chainName = ownProp(rawChain, 'name');
+    const rawChainId = ownProp(rawChain, 'id');
+    const rawChainSlug = ownProp(rawChain, 'slug');
+    const rawChainName = ownProp(rawChain, 'name');
     const rawCategorySlug = ownProp(rawChain, 'categorySlug');
+    const safeChainId =
+      typeof rawChainId === 'string' ? sanitizeLoneSurrogates(rawChainId) : '';
+    const safeChainSlug =
+      typeof rawChainSlug === 'string'
+        ? sanitizeLoneSurrogates(rawChainSlug)
+        : '';
+    const safeChainName =
+      typeof rawChainName === 'string'
+        ? sanitizeLoneSurrogates(rawChainName)
+        : '';
     if (
-      typeof chainId !== 'string' ||
-      !trimEdgeControlAndWhitespace(chainId) ||
-      typeof chainSlug !== 'string' ||
-      !trimEdgeControlAndWhitespace(chainSlug) ||
-      typeof chainName !== 'string' ||
-      !trimEdgeControlAndWhitespace(chainName)
+      !trimEdgeControlAndWhitespace(safeChainId) ||
+      !trimEdgeControlAndWhitespace(safeChainSlug) ||
+      !trimEdgeControlAndWhitespace(safeChainName)
     ) {
       return NextResponse.json(
-        { ok: false, error: 'Chain not found', code: 'NOT_FOUND' },
+        buildNullProtoErrorBody('Chain not found', 'NOT_FOUND'),
         { status: 404, headers: PUBLIC_API_ERROR_HEADERS }
       );
     }
 
-    const rawData = await readBranches(chainId, {
+    const rawData = await readBranches(safeChainId, {
       provinceCode: parsed.params.provinceCode,
       districtCode: parsed.params.districtCode,
       sort: parsed.params.sort,
@@ -810,11 +1144,11 @@ export async function handleChainBranchesGet(
       offset: parsed.params.offset,
     });
 
-    const chainCategorySlug =
-      typeof rawCategorySlug === 'string' &&
-      trimEdgeControlAndWhitespace(rawCategorySlug)
-        ? trimEdgeControlAndWhitespace(rawCategorySlug)
-        : 'chains';
+    const sanitizedCategorySlug =
+      typeof rawCategorySlug === 'string'
+        ? trimEdgeControlAndWhitespace(sanitizeLoneSurrogates(rawCategorySlug))
+        : '';
+    const chainCategorySlug = sanitizedCategorySlug || 'chains';
 
     const localizedData = normalizeLocalizedBranchesPayload(
       rawData,
@@ -823,43 +1157,50 @@ export async function handleChainBranchesGet(
       parsed.params.offset
     );
 
-    return NextResponse.json(
-      {
-        ok: true,
-        chain: {
-          id: chainId,
-          slug: chainSlug,
-          name: chainName,
-          display_name: formatProductDisplayTitle(
-            {
-              name: chainName,
-              slug: chainSlug,
-              category_slug: chainCategorySlug,
-            },
-            locale,
-            { categorySlug: chainCategorySlug }
-          ),
-          category_slug: chainCategorySlug,
-        },
-        data: localizedData,
-      },
-      {
-        status: 200,
-        headers: {
-          ...PUBLIC_API_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
-        },
-      }
+    const chainObj = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(chainObj, 'id', safeChainId);
+    setOwnProperty(chainObj, 'slug', safeChainSlug);
+    setOwnProperty(chainObj, 'name', safeChainName);
+    setOwnProperty(
+      chainObj,
+      'display_name',
+      safeFormatDisplayTitle(
+        safeChainName,
+        safeChainSlug,
+        chainCategorySlug,
+        locale
+      )
     );
+    setOwnProperty(chainObj, 'category_slug', chainCategorySlug);
+
+    const responseBody = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(responseBody, 'ok', true);
+    setOwnProperty(responseBody, 'chain', chainObj);
+    setOwnProperty(responseBody, 'data', localizedData);
+
+    return NextResponse.json(responseBody, {
+      status: 200,
+      headers: {
+        ...PUBLIC_API_NOSNIFF_HEADERS,
+        'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
+      },
+    });
   } catch (err) {
+    if (safeIsRateDataUnavailableError(err)) {
+      return NextResponse.json(
+        buildNullProtoErrorBody(
+          'Chain branches are temporarily unavailable',
+          'SERVICE_UNAVAILABLE'
+        ),
+        { status: 503, headers: PUBLIC_API_ERROR_HEADERS }
+      );
+    }
     log.error('GET /api/v1/rate/chains/[slug]/branches failed', {
       err: safeSerializeCaughtError(err),
     });
-    return jsonApiError(
-      500,
-      'Failed to load chain branches',
-      safeIsInstanceOf(err, Error) ? err : undefined,
-      PUBLIC_API_ERROR_HEADERS
+    return NextResponse.json(
+      buildNullProtoErrorBody('Failed to load chain branches'),
+      { status: 500, headers: PUBLIC_API_ERROR_HEADERS }
     );
   }
 }
