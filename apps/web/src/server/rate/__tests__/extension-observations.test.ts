@@ -606,7 +606,7 @@ async function testCallObservationRpc(): Promise<void> {
         error: null,
       });
 
-      // Empty RPC response does not inherit Object.prototype.data or Object.prototype.error.
+      // Empty RPC response fails closed and never inherits Object.prototype.data or error.
       const emptyRpcRes = await callObservationRpc(
         'register_extension_submitter',
         undefined,
@@ -616,7 +616,8 @@ async function testCallObservationRpc(): Promise<void> {
           },
         }
       );
-      assert.deepEqual(emptyRpcRes, { data: null, error: null });
+      assert.equal(emptyRpcRes.data, null);
+      assert.equal(emptyRpcRes.error?.code, 'INVALID_RPC_RESPONSE');
 
       // Client inheriting rpc only from Object.prototype is rejected cleanly.
       const pollutedClientRes = await callObservationRpc(
