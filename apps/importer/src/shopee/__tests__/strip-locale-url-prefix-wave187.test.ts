@@ -1418,6 +1418,19 @@ test('#5912 redactSecretPatterns handles leading newlines, 20KiB Bearer tokens, 
     redactSecretPatterns("'https://a.com','https://user:secret'pass@b.com/path'"),
     "'https://a.com','https://[REDACTED]:[REDACTED]@b.com/path'"
   );
+  // Partially redacted URL userinfo (when an env candidate matches username or password substring)
+  assert.equal(
+    redactSecretPatterns('https://known-user:private-password@db.example.com/path', ['known-user']),
+    'https://[REDACTED]:[REDACTED]@db.example.com/path'
+  );
+  assert.equal(
+    redactSecretPatterns('https://user:known-part-rest@db.example.com/path', ['known-part']),
+    'https://[REDACTED]:[REDACTED]@db.example.com/path'
+  );
+  assert.equal(
+    redactSecretPatterns('https://known-user:private-password@[::1]:5432/db', ['known-user']),
+    'https://[REDACTED]:[REDACTED]@[::1]:5432/db'
+  );
   // Long >500-char credential with punctuation whose '@' falls past formatErrorMessage's 500-char cap
   const longPunctCredUrl = `https://user:secret,part;(${'x'.repeat(520)})@db.example.com/path`;
   const formattedLongPunct = formatErrorMessage(new Error(longPunctCredUrl), {});

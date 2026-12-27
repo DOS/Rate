@@ -347,6 +347,10 @@ function redactUrlUserinfo(text: string): string {
     let pos = authorityStart;
     let lastAt = -1;
     while (pos < text.length) {
+      if (text.startsWith('[REDACTED]', pos)) {
+        pos += '[REDACTED]'.length;
+        continue;
+      }
       const ch = text[pos]!;
       if (ch === ':' && text[pos + 1] === '/' && text[pos + 2] === '/') {
         break;
