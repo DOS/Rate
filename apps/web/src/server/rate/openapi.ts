@@ -367,11 +367,12 @@ const DISPLAY_LOCALE_PARAM: OpenApiParameter = {
   in: 'query',
   required: false,
   description:
-    'Optional display language (`vi` or `en`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.',
+    'Optional display language (`vi` or `en`; defaults to `vi`; inputs longer than 64 characters are truncated before normalization) for the additive `display_name` field while keeping raw `name` unchanged.',
   schema: {
     type: 'string',
     enum: ['vi', 'en'],
     default: 'vi',
+    maxLength: 64,
   },
 };
 
@@ -4379,7 +4380,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'None of `url`, `title` or `externalId` was given. The body adds `capabilities` (the platform capability matrix).'
+              'Missing lookup parameters (none of `url`, `title`, or `externalId` was given; the body adds `capabilities`, the platform capability matrix) or invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, protocol-relative, non-`http:`/`https:` scheme, containing ASCII control characters or raw UTF-16 lone surrogates; `code: "INVALID_QUERY"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
             '429': publicRateLimitedResponse(
               'Per-IP sliding-window rate limit exceeded (max 60 requests/min, counted on each server instance).',
@@ -4388,6 +4389,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '500': publicNoStoreErrorResponse(
               'Failed to lookup extension product.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Extension lookup is temporarily unavailable due to an upstream catalog or lookup outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
           },
         },

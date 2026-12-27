@@ -64,6 +64,7 @@ import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 const logger = createImporterLogger('SetNamesFromSeedsJob');
 const MAX_KEYS = 20;
 const MAX_NAME_LENGTH = 200;
+export const MAX_SNAPSHOT_NAME_LENGTH = 1000;
 const IN_CHUNK = 50;
 const POSTGREST_PAGE_SIZE = PAGE_ROWS;
 const MAX_CHUNK_PAGES = 50;
@@ -1396,8 +1397,8 @@ export function parseNameSnapshot(text: string): NameWrite[] {
     if (from === null || to === null || from === '' || to === '' || from === to) {
       throw new Error(`${where} has no usable names`);
     }
-    if (from.length > MAX_NAME_LENGTH || to.length > MAX_NAME_LENGTH) {
-      throw new Error(`${where} has a name over ${MAX_NAME_LENGTH} characters`);
+    if (from.length > MAX_SNAPSHOT_NAME_LENGTH || to.length > MAX_SNAPSHOT_NAME_LENGTH) {
+      throw new Error(`${where} has a name over ${MAX_SNAPSHOT_NAME_LENGTH} characters`);
     }
     const restore = ownProp(raw, 'restore');
     if (!isPlainRecord(restore)) {
@@ -1939,7 +1940,10 @@ export async function setNamesFromSeedsWith(
   }
   if (!apply || plan.writes.length === 0) return { plan, written: 0, snapshotPath: null };
 
-  const snapshotPath = await resolvedWriteSnapshot(buildNameSnapshot(plan));
+  const snapshot = buildNameSnapshot(plan);
+  parseNameSnapshot(JSON.stringify(snapshot));
+
+  const snapshotPath = await resolvedWriteSnapshot(snapshot);
   logger.info('names.snapshot', `Snapshot written: ${snapshotPath}`);
 
   let written = 0;

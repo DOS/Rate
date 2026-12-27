@@ -58,6 +58,8 @@ import { hasRatingCriteria } from '@repo/shared-data/rules';
 import { resolveApiItemContext } from '@/server/rate/item-api';
 import type { AuthenticatedRateRequest } from '@/server/rate/request-auth';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -77,13 +79,61 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const COMMENT_CONTROL_CHARS_GLOBAL_RE = /[^\P{Cc}\n]+/gu;
 const CRLF_GLOBAL_RE = /\r\n?/g;
 const MAX_BODY_DEPTH = 8;
 const MAX_BODY_KEYS = 200;
 const MAX_BODY_ARRAY_ITEMS = 500;
+const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
+const MAX_GET_SANITIZE_DEPTH = 10;
+const MAX_GET_SANITIZE_KEYS = 256;
+const MAX_GET_SANITIZE_ARRAY_ITEMS = 1_024;
+const MAX_PROTO_DEPTH = 32;
+
+type SearchParamsResult =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' };
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
+function buildNullProtoErrorBody(
+  error: string,
+  code?: string
+): Record<string, unknown> {
+  const body = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(body, 'ok', false);
+  setOwnProperty(body, 'error', sanitizeLoneSurrogates(error));
+  if (code !== undefined) {
+    setOwnProperty(body, 'code', code);
+  }
+  return body;
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  let depth = 0;
+  while (cur !== null && cur !== Object.prototype && depth < MAX_PROTO_DEPTH) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+    depth += 1;
+  }
+  return false;
+}
 
 type SafeOwnPropRead =
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
@@ -228,37 +278,388 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
   return undefined;
 }
 
-function sanitizeSearchParams(
-  rawParams: URLSearchParams | null | undefined
-): URLSearchParams {
-  const clean = new URLSearchParams();
-  if (!rawParams || typeof rawParams.entries !== 'function') {
-    return clean;
-  }
+function denseArrayItems<T>(
+  input: unknown,
+  maxItems: number = MAX_GET_SANITIZE_ARRAY_ITEMS
+): T[] {
+  const out: T[] = [];
+  if (!safeIsArray(input)) return out;
+  const len = safeArrayLength(input);
+  if (len === 0) return out;
+  let ownKeys: string[];
   try {
-    let count = 0;
-    for (const [rawKey, rawVal] of rawParams.entries()) {
-      if (count >= MAX_QUERY_PARAMS) break;
+    ownKeys = Object.getOwnPropertyNames(input);
+  } catch {
+    return out;
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const k = ownKeys[i];
+    if (typeof k === 'string' && isArrayIndexKey(k, len)) {
+      appendItem(indices, Number.parseInt(k, 10));
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const limit = Math.min(indices.length, maxItems);
+  for (let i = 0; i < limit; i += 1) {
+    const idx = indices[i];
+    if (idx === undefined) continue;
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(input, idx)) continue;
+      entry = input[idx];
+    } catch {
+      continue;
+    }
+    if (entry !== undefined) {
+      appendItem(out, entry as T);
+    }
+  }
+  return out;
+}
+
+function sanitizeGetResponseValue(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>()
+): unknown {
+  if (depth > MAX_GET_SANITIZE_DEPTH) return undefined;
+  if (value === null || value === undefined || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') return sanitizeLoneSurrogates(value);
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : null;
+  }
+  if (typeof value !== 'object') {
+    return undefined;
+  }
+  if (seen.has(value)) {
+    return undefined;
+  }
+
+  if (safeIsArray(value)) {
+    seen.add(value);
+    try {
+      const dense = denseArrayItems<unknown>(
+        value,
+        MAX_GET_SANITIZE_ARRAY_ITEMS
+      );
+      const out: unknown[] = [];
+      for (let i = 0; i < dense.length; i += 1) {
+        const sanitized = sanitizeGetResponseValue(dense[i], depth + 1, seen);
+        if (sanitized !== undefined) {
+          appendItem(out, sanitized);
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  if (isPlainRecord(value)) {
+    seen.add(value);
+    try {
+      let rawKeys: string[];
+      try {
+        rawKeys = Object.keys(value);
+      } catch {
+        return Object.create(null) as Record<string, unknown>;
+      }
+      const out = Object.create(null) as Record<string, unknown>;
+      let written = 0;
+      for (
+        let i = 0;
+        i < rawKeys.length && written < MAX_GET_SANITIZE_KEYS;
+        i += 1
+      ) {
+        const key = rawKeys[i];
+        if (typeof key !== 'string' || isUnsafeKey(key)) continue;
+        const cleanKey = sanitizeLoneSurrogates(key);
+        if (!cleanKey || isUnsafeKey(cleanKey)) continue;
+        let prop: unknown;
+        try {
+          if (!Object.hasOwn(value, key)) continue;
+          prop = value[key];
+        } catch {
+          continue;
+        }
+        if (prop === undefined) continue;
+        const sanitized = sanitizeGetResponseValue(prop, depth + 1, seen);
+        if (sanitized !== undefined) {
+          setOwnProperty(out, cleanKey, sanitized);
+          written += 1;
+        }
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+
+  return undefined;
+}
+
+function isMalformedRawUrl(rawUrl: string): boolean {
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return true;
+  }
+  const trimmed = rawUrl.trim();
+  return (
+    trimmed.length === 0 ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\') ||
+    rawUrl.startsWith('\\') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  );
+}
+
+function parseBoundedUrl(rawUrl: string): URL | null {
+  if (isMalformedRawUrl(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  const isRelative = trimmed.startsWith('/');
+  if (!isRelative && !HTTP_ORIGIN_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = isRelative
+      ? new URL(trimmed, 'https://rate.vn')
+      : new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    (isRelative && parsed.origin !== 'https://rate.vn')
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let hasEntries = false;
+  try {
+    hasEntries = hasNonObjectProtoProp(rawParams, 'entries');
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (!hasEntries) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
       count += 1;
-      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
-      const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
-      clean.append(key, sanitizeLoneSurrogates(rawVal));
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        !safeIsArray(entry) ||
+        entry.length < 2 ||
+        !Object.hasOwn(entry, 0) ||
+        !Object.hasOwn(entry, 1)
+      ) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        HAS_LONE_SURROGATE_RE.test(rawKey) ||
+        HAS_LONE_SURROGATE_RE.test(rawVal)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      if (!rawKey || isUnsafeKey(rawKey)) continue;
+      URLSearchParams.prototype.append.call(clean, rawKey, rawVal);
     }
   } catch {
-    return clean;
+    return { kind: 'unreadable' };
   }
-  return clean;
+  return { kind: 'ok', params: clean };
+}
+
+function safeGetSearchParams(request: unknown): SearchParamsResult {
+  if (
+    request === undefined ||
+    request === null ||
+    typeof request !== 'object' ||
+    safeIsArray(request)
+  ) {
+    return { kind: 'invalid_url' };
+  }
+
+  // Intentionally check outside a swallowing catch so revoked Proxy requests
+  // and throwing getters propagate to GET's 500 handler.
+  const hasNextUrl = hasNonObjectProtoProp(request, 'nextUrl');
+
+  let nextUrlParams: URLSearchParams | null = null;
+  let validatedHref: string | null = null;
+  if (hasNextUrl) {
+    const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    if (nextUrl !== undefined) {
+      if (
+        nextUrl === null ||
+        typeof nextUrl !== 'object' ||
+        safeIsArray(nextUrl)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      let parsedHrefParams: URLSearchParams | null = null;
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'href')) {
+          const href = (nextUrl as { href?: unknown }).href;
+          if (href !== undefined) {
+            if (typeof href !== 'string') {
+              return { kind: 'invalid_url' };
+            }
+            const parsedHref = parseBoundedUrl(href);
+            if (parsedHref === null) {
+              return { kind: 'invalid_url' };
+            }
+            const copiedHref = copyBoundedSearchParams(parsedHref.searchParams);
+            if (copiedHref.kind !== 'ok') {
+              return { kind: 'invalid_url' };
+            }
+            validatedHref = href;
+            parsedHrefParams = copiedHref.params;
+          }
+        }
+      } catch {
+        // Continue to searchParams or request.url fallback if nextUrl.href throws.
+      }
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const rawSp = (nextUrl as { searchParams?: unknown }).searchParams;
+          if (rawSp !== undefined) {
+            const copied = copyBoundedSearchParams(rawSp);
+            if (copied.kind === 'invalid_url') {
+              return copied;
+            }
+            if (copied.kind === 'ok') {
+              nextUrlParams = copied.params;
+            }
+          }
+        }
+      } catch {
+        // Fall back to parsedHrefParams or request.url below.
+      }
+      if (nextUrlParams === null && parsedHrefParams !== null) {
+        nextUrlParams = parsedHrefParams;
+      }
+    }
+  }
+
+  if (hasNonObjectProtoProp(request, 'url')) {
+    const rawUrl = (request as { url?: unknown }).url;
+    if (rawUrl !== undefined) {
+      if (typeof rawUrl !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (validatedHref !== null && rawUrl === validatedHref) {
+        return {
+          kind: 'ok',
+          params: nextUrlParams ?? new URLSearchParams(),
+        };
+      }
+      const parsed = parseBoundedUrl(rawUrl);
+      if (!parsed) {
+        return { kind: 'invalid_url' };
+      }
+      const copied = copyBoundedSearchParams(parsed.searchParams);
+      if (copied.kind !== 'ok') {
+        return { kind: 'invalid_url' };
+      }
+      return nextUrlParams !== null
+        ? { kind: 'ok', params: nextUrlParams }
+        : copied;
+    }
+  }
+
+  if (nextUrlParams !== null) {
+    return { kind: 'ok', params: nextUrlParams };
+  }
+
+  return { kind: 'invalid_url' };
+}
+
+function safeQueryParam(sp: URLSearchParams, key: string): string | null {
+  if (isUnsafeKey(key)) return null;
+  try {
+    const raw = URLSearchParams.prototype.get.call(sp, key);
+    return typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
 function safeRequestHeaders(request: NextRequest): Headers {
-  try {
-    const headers = request.headers;
-    if (headers && typeof headers.get === 'function') {
-      return headers;
-    }
-  } catch {
-    // Fall back to empty headers for malformed/revoked request objects.
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    throw new TypeError('Invalid request object');
+  }
+  if (!hasNonObjectProtoProp(request, 'headers')) {
+    return new Headers();
+  }
+  const headers = request.headers;
+  if (
+    headers !== null &&
+    typeof headers === 'object' &&
+    !safeIsArray(headers) &&
+    hasNonObjectProtoProp(headers, 'get') &&
+    typeof headers.get === 'function'
+  ) {
+    return headers;
   }
   return new Headers();
 }
@@ -279,6 +680,7 @@ const REVIEWS_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers':
     'Content-Type, Authorization, X-Rate-Extension-Version',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 const REVIEWS_POST_HEADERS: Record<string, string> = {
@@ -316,10 +718,22 @@ function reviewServiceUnavailableResponse(): NextResponse {
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
     headers: REVIEWS_CORS_HEADERS,
   });
+  try {
+    const existing = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existing !== 'string' ||
+      existing.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 /**
@@ -328,12 +742,15 @@ export async function OPTIONS() {
  */
 export async function GET(request: NextRequest) {
   try {
-    const searchParams = sanitizeSearchParams(request.nextUrl.searchParams);
+    const headers = safeRequestHeaders(request);
+    const searchParamsResult = safeGetSearchParams(request);
     // A `?cursor=` read is uncached (DOS/Rate#1961), so it also counts against
     // the stricter cursor limits, even when the cursor then fails validation.
-    const hasCursor = (searchParams.get('cursor') ?? '').trim() !== '';
+    const hasCursor =
+      searchParamsResult.kind === 'ok' &&
+      (safeQueryParam(searchParamsResult.params, 'cursor') ?? '').trim() !== '';
     const verdict = checkReviewsReadLimit(
-      reviewsRateLimitKey(safeRequestHeaders(request)),
+      reviewsRateLimitKey(headers),
       hasCursor
     );
     if (!verdict.allowed) {
@@ -344,13 +761,21 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    if (searchParamsResult.kind === 'invalid_url') {
+      return NextResponse.json(
+        buildNullProtoErrorBody('Invalid request query', 'INVALID_QUERY'),
+        { status: 400, headers: REVIEWS_GET_ERROR_HEADERS }
+      );
+    }
+
+    const searchParams = searchParamsResult.params;
     const parsedQuery = parseReviewsQueryParams(searchParams);
     if (!parsedQuery) {
-      return jsonApiError(
-        400,
-        'Provide ?slug=<product-slug> or a valid ?masterProductId=<uuid>, with valid optional ?star=1..5, ?limit=1..200 and ?cursor',
-        undefined,
-        REVIEWS_GET_ERROR_HEADERS
+      return NextResponse.json(
+        buildNullProtoErrorBody(
+          'Provide ?slug=<product-slug> or a valid ?masterProductId=<uuid>, with valid optional ?star=1..5, ?limit=1..200 and ?cursor'
+        ),
+        { status: 400, headers: REVIEWS_GET_ERROR_HEADERS }
       );
     }
 
@@ -361,14 +786,14 @@ export async function GET(request: NextRequest) {
         !(await isCachedPublishedMasterProduct(parsedQuery.masterProductId))
       ) {
         return NextResponse.json(
-          { ok: false, error: 'Product not found', code: 'NOT_FOUND' },
+          buildNullProtoErrorBody('Product not found', 'NOT_FOUND'),
           { status: 404, headers: REVIEWS_GET_ERROR_HEADERS }
         );
       }
-      resolvedMasterId = parsedQuery.masterProductId;
+      resolvedMasterId = sanitizeLoneSurrogates(parsedQuery.masterProductId);
     } else {
       const requestedSlug = sanitizeLoneSurrogates(parsedQuery.slug!);
-      const variantParam = searchParams.get('v');
+      const variantParam = safeQueryParam(searchParams, 'v');
       const itemContext =
         (await resolveApiItemContext(requestedSlug, variantParam)) ??
         (requestedSlug.toLowerCase() !== requestedSlug
@@ -377,16 +802,27 @@ export async function GET(request: NextRequest) {
               variantParam
             )
           : null);
-      const product = await getCachedMasterProductBySlug(
-        itemContext ? itemContext.selected.slug : requestedSlug
-      );
-      if (!product) {
+      const selectedRecord = isPlainRecord(itemContext)
+        ? safeGetOwn(itemContext, 'selected')
+        : undefined;
+      const rawSelectedSlug = isPlainRecord(selectedRecord)
+        ? safeGetOwn(selectedRecord, 'slug')
+        : undefined;
+      const targetSlug =
+        typeof rawSelectedSlug === 'string' && rawSelectedSlug.trim() !== ''
+          ? sanitizeLoneSurrogates(rawSelectedSlug)
+          : requestedSlug;
+      const product = await getCachedMasterProductBySlug(targetSlug);
+      const rawProductId = isPlainRecord(product)
+        ? safeGetOwn(product, 'id')
+        : undefined;
+      if (typeof rawProductId !== 'string' || rawProductId.trim() === '') {
         return NextResponse.json(
-          { ok: false, error: 'Product not found', code: 'NOT_FOUND' },
+          buildNullProtoErrorBody('Product not found', 'NOT_FOUND'),
           { status: 404, headers: REVIEWS_GET_ERROR_HEADERS }
         );
       }
-      resolvedMasterId = product.id;
+      resolvedMasterId = sanitizeLoneSurrogates(rawProductId);
     }
 
     const page = await getCachedMasterProductReviewsPage(resolvedMasterId, {
@@ -395,42 +831,77 @@ export async function GET(request: NextRequest) {
       hideFake: parsedQuery.hideFake,
       star: parsedQuery.star,
     });
-    const reviews = safeIsArray(page?.reviews) ? page.reviews : [];
-    const summary = await getCachedMasterProductReviewSummary(
+    if (!isPlainRecord(page)) {
+      throw new Error('Invalid reviews page result');
+    }
+
+    const rootSeen = new WeakSet<object>();
+    rootSeen.add(page);
+    const rawReviews = safeGetOwn(page, 'reviews');
+    const sanitizedReviewsRaw = safeIsArray(rawReviews)
+      ? sanitizeGetResponseValue(rawReviews, 0, rootSeen)
+      : [];
+    const sanitizedReviews = safeIsArray(sanitizedReviewsRaw)
+      ? sanitizedReviewsRaw
+      : [];
+
+    const rawSummary = await getCachedMasterProductReviewSummary(
       resolvedMasterId,
       parsedQuery.cursor ||
         parsedQuery.hideFake ||
         parsedQuery.star != null ||
         parsedQuery.limit !== 50
         ? undefined
-        : reviews
+        : (sanitizedReviews as ReviewItem[])
     );
+    const sanitizedSummary = sanitizeGetResponseValue(rawSummary, 0, rootSeen);
 
-    return NextResponse.json(
-      {
-        ok: true,
-        masterProductId: resolvedMasterId,
-        count: safeArrayLength(reviews),
-        totalCount: page.totalCount,
-        nextCursor: page.nextCursor,
-        hasMore: page.hasMore,
-        summary,
-        data: reviews,
-      },
-      {
-        status: 200,
-        headers: {
-          ...REVIEWS_CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
-        },
-      }
+    const rawTotalCount = safeGetOwn(page, 'totalCount');
+    const totalCount =
+      typeof rawTotalCount === 'number' && Number.isFinite(rawTotalCount)
+        ? normalizeZero(rawTotalCount)
+        : 0;
+    const rawNextCursor = safeGetOwn(page, 'nextCursor');
+    const nextCursor =
+      typeof rawNextCursor === 'string'
+        ? sanitizeLoneSurrogates(rawNextCursor)
+        : null;
+    const hasMore = safeGetOwn(page, 'hasMore') === true;
+
+    const responseBody = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(responseBody, 'ok', true);
+    setOwnProperty(responseBody, 'masterProductId', resolvedMasterId);
+    setOwnProperty(responseBody, 'count', sanitizedReviews.length);
+    setOwnProperty(responseBody, 'totalCount', totalCount);
+    setOwnProperty(responseBody, 'nextCursor', nextCursor);
+    setOwnProperty(responseBody, 'hasMore', hasMore);
+    setOwnProperty(
+      responseBody,
+      'summary',
+      sanitizedSummary === undefined ? null : sanitizedSummary
     );
+    setOwnProperty(responseBody, 'data', sanitizedReviews);
+
+    return NextResponse.json(responseBody, {
+      status: 200,
+      headers: {
+        ...REVIEWS_CORS_HEADERS,
+        'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+      },
+    });
   } catch (err) {
-    return jsonApiError(
-      500,
-      'Failed to fetch product reviews',
-      safeIsError(err) ? err : undefined,
-      REVIEWS_GET_ERROR_HEADERS
+    if (safeIsRateDataUnavailableError(err)) {
+      return NextResponse.json(
+        buildNullProtoErrorBody(
+          'Reviews are temporarily unavailable',
+          'SERVICE_UNAVAILABLE'
+        ),
+        { status: 503, headers: REVIEWS_GET_ERROR_HEADERS }
+      );
+    }
+    return NextResponse.json(
+      buildNullProtoErrorBody('Failed to fetch product reviews'),
+      { status: 500, headers: REVIEWS_GET_ERROR_HEADERS }
     );
   }
 }
@@ -881,7 +1352,7 @@ async function shouldRouteToListinglessV2(
   } catch (err) {
     log.error('shouldRouteToListinglessV2 lookup failed', {
       masterId,
-      isRateDataUnavailable: isRateDataUnavailableError(err),
+      isRateDataUnavailable: safeIsRateDataUnavailableError(err),
       error: serializeError(err),
     });
     return 'unavailable';
@@ -935,7 +1406,7 @@ async function submitReviewV2(
   } catch (err) {
     log.error('submitReviewV2 category lookup unavailable', {
       masterProductId: body.masterProductId,
-      isRateDataUnavailable: isRateDataUnavailableError(err),
+      isRateDataUnavailable: safeIsRateDataUnavailableError(err),
       error: serializeError(err),
     });
     return reviewServiceUnavailableResponse();
