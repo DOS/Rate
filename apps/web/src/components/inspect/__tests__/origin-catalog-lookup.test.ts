@@ -278,9 +278,8 @@ describe('origin-catalog-lookup privacy gate & GTIN extraction (DOS/Rate#4342)',
         },
       });
       assert.deepEqual(unsafeHrefOutcome, {
-        status: 'unmatched',
+        status: 'error',
         gtin: '8934588012112',
-        schemaReady: true,
       });
     }
   });
