@@ -1,4 +1,10 @@
-import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  appendItem,
+  isPlainRecord,
+  safeIsArray,
+} from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { createLogger } from '@/lib/logger';
 import { getRateClient } from '@/lib/rate-api';
@@ -86,7 +92,49 @@ const VALID_LEDGER_TYPES = new Set<RewardLedgerEntryType>([
 
 const log = createLogger('server.rate.rewards-hub');
 
-function safeReadOwnObjectProp(
+const POSTGREST_STATUS_STR_RE = /^(?:0|[1-5]\d{2})$/;
+const MAX_STATUS_STRING_LENGTH = 16;
+
+function hasOwnProtoKey(target: object): boolean {
+  const keys = Reflect.ownKeys(target);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i] === '__proto__') {
+      return true;
+    }
+  }
+  return Object.prototype.hasOwnProperty.call(target, '__proto__');
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    return !hasOwnProtoKey(value);
+  } catch {
+    return false;
+  }
+}
+
+function isReadableOwnDescriptor(
+  desc: PropertyDescriptor
+):
+  | { readonly readable: true; readonly isData: boolean }
+  | { readonly readable: false } {
+  if (Object.prototype.hasOwnProperty.call(desc, 'value')) {
+    return { readable: true, isData: true };
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(desc, 'get') &&
+    typeof desc.get === 'function'
+  ) {
+    return { readable: true, isData: false };
+  }
+  return { readable: false };
+}
+
+/** @internal Exported for unit tests. */
+export function safeReadOwnObjectProp(
   target: unknown,
   key: string
 ):
@@ -95,19 +143,32 @@ function safeReadOwnObjectProp(
   if (!target || typeof target !== 'object' || safeIsArray(target)) {
     return { ok: false };
   }
+  if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+    return { ok: false };
+  }
   try {
-    const present = Object.prototype.hasOwnProperty.call(target, key);
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const check = isReadableOwnDescriptor(desc);
+    if (!check.readable) {
+      return { ok: false };
+    }
     return {
       ok: true,
-      present,
-      value: present ? (target as Record<string, unknown>)[key] : undefined,
+      present: true,
+      value: check.isData
+        ? desc.value
+        : (target as Record<string, unknown>)[key],
     };
   } catch {
     return { ok: false };
   }
 }
 
-function parseEnvelopeHttpStatus(raw: unknown): {
+/** @internal Exported for unit tests. */
+export function parseEnvelopeHttpStatus(raw: unknown): {
   readonly ok: boolean;
   readonly status: number | undefined;
 } {
@@ -115,32 +176,50 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || Object.is(raw, -0)) {
+      return { ok: false, status: undefined };
+    }
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
     if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
       return { ok: false, status: undefined };
     }
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false, status: undefined };
+    }
     const trimmed = raw.trim();
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
+    if (POSTGREST_STATUS_STR_RE.test(trimmed)) {
+      return { ok: true, status: Number(trimmed) };
     }
     return { ok: false, status: undefined };
   }
   return { ok: false, status: undefined };
 }
 
-function isNonActionableErrorStatus(status: number | undefined): boolean {
+function isNonActionableEnvelopeStatus(status: number | undefined): boolean {
   return (
     status !== undefined &&
     (status < 200 ||
       status === 204 ||
       status === 205 ||
       (status >= 300 && status < 400) ||
+      status === 429 ||
       status >= 500)
+  );
+}
+
+function isNonActionableErrorStatus(status: number | undefined): boolean {
+  return (
+    status !== undefined && (status < 400 || status === 429 || status >= 500)
   );
 }
 
@@ -152,7 +231,7 @@ interface SafeRowReader {
 }
 
 function createSafeRowReader(row: unknown): SafeRowReader | null {
-  if (!isPlainRecord(row)) {
+  if (!isStrictPlainRecord(row)) {
     return null;
   }
   let failed = false;
@@ -177,7 +256,8 @@ interface SafeRowExtraction {
   readonly rows: Record<string, unknown>[];
 }
 
-function extractPlainRows(raw: unknown): SafeRowExtraction {
+/** @internal Exported for unit tests. */
+export function extractPlainRows(raw: unknown): SafeRowExtraction {
   if (!safeIsArray(raw)) {
     return { ok: false, rawCount: 0, rows: [] };
   }
@@ -187,7 +267,8 @@ function extractPlainRows(raw: unknown): SafeRowExtraction {
     if (
       typeof rawLen !== 'number' ||
       !Number.isSafeInteger(rawLen) ||
-      rawLen < 0
+      rawLen < 0 ||
+      Object.is(rawLen, -0)
     ) {
       return { ok: false, rawCount: 0, rows: [] };
     }
@@ -195,28 +276,43 @@ function extractPlainRows(raw: unknown): SafeRowExtraction {
   } catch {
     return { ok: false, rawCount: 0, rows: [] };
   }
+  try {
+    if (Object.getPrototypeOf(raw) !== Array.prototype || hasOwnProtoKey(raw)) {
+      return { ok: false, rawCount: length, rows: [] };
+    }
+  } catch {
+    return { ok: false, rawCount: length, rows: [] };
+  }
   if (length === 0) {
     return { ok: true, rawCount: 0, rows: [] };
   }
+  if (length > MAX_SAFE_ROW_SCAN) {
+    return { ok: false, rawCount: length, rows: [] };
+  }
   const rows: Record<string, unknown>[] = [];
-  const limit = Math.min(length, MAX_SAFE_ROW_SCAN);
-  for (let i = 0; i < limit; i += 1) {
+  for (let i = 0; i < length; i += 1) {
     const key = String(i);
-    let present: boolean;
     let entry: unknown;
     try {
-      present = Object.prototype.hasOwnProperty.call(raw, key);
-      entry = present ? raw[i] : undefined;
+      const desc = Object.getOwnPropertyDescriptor(raw, key);
+      if (desc === undefined) {
+        return { ok: false, rawCount: length, rows: [] };
+      }
+      const check = isReadableOwnDescriptor(desc);
+      if (!check.readable) {
+        return { ok: false, rawCount: length, rows: [] };
+      }
+      entry = check.isData ? desc.value : raw[i];
     } catch {
-      continue;
+      return { ok: false, rawCount: length, rows: [] };
     }
-    if (!present || !isPlainRecord(entry)) {
-      continue;
+    if (!isStrictPlainRecord(entry)) {
+      return { ok: false, rawCount: length, rows: [] };
     }
-    rows.push(entry);
+    appendItem(rows, entry);
   }
   return {
-    ok: rows.length > 0,
+    ok: true,
     rawCount: length,
     rows,
   };
@@ -230,10 +326,11 @@ interface NormalizedRewardsQueryResponse {
   readonly isServerStatusFailure: boolean;
 }
 
-function normalizeRewardsQueryResponse(
+/** @internal Exported for unit tests. */
+export function normalizeRewardsQueryResponse(
   raw: unknown
 ): NormalizedRewardsQueryResponse {
-  if (!isPlainRecord(raw)) {
+  if (!isStrictPlainRecord(raw)) {
     return {
       data: null,
       error: { message: 'Malformed database response envelope' },
@@ -265,18 +362,6 @@ function normalizeRewardsQueryResponse(
   }
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
-  if (rawStatus === 0) {
-    return {
-      data: null,
-      error:
-        rawError !== null && rawError !== undefined
-          ? rawError
-          : { status: 0, message: 'PostgREST transport failure (HTTP 0).' },
-      status: 0,
-      hasError: true,
-      isServerStatusFailure: true,
-    };
-  }
   const parsedStatus = parseEnvelopeHttpStatus(rawStatus);
   if (!parsedStatus.ok) {
     return {
@@ -288,7 +373,19 @@ function normalizeRewardsQueryResponse(
     };
   }
   const status = parsedStatus.status;
-  if (isNonActionableErrorStatus(status)) {
+  if (status === 0) {
+    return {
+      data: null,
+      error:
+        rawError !== null && rawError !== undefined
+          ? rawError
+          : { status: 0, message: 'PostgREST transport failure (HTTP 0).' },
+      status: 0,
+      hasError: true,
+      isServerStatusFailure: true,
+    };
+  }
+  if (isNonActionableEnvelopeStatus(status)) {
     return {
       data: null,
       error:
@@ -301,15 +398,15 @@ function normalizeRewardsQueryResponse(
     };
   }
   if (rawError !== null && rawError !== undefined) {
-    let errIsServerStatus = false;
-    if (typeof rawError === 'object' && !safeIsArray(rawError)) {
-      const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
-      if (!errStatusProp.ok) {
+    let errIsServerStatus = isNonActionableErrorStatus(status);
+    if (!errIsServerStatus) {
+      if (!isStrictPlainRecord(rawError)) {
         errIsServerStatus = true;
-      } else if (errStatusProp.present) {
-        if (errStatusProp.value === 0) {
+      } else {
+        const errStatusProp = safeReadOwnObjectProp(rawError, 'status');
+        if (!errStatusProp.ok) {
           errIsServerStatus = true;
-        } else {
+        } else if (errStatusProp.present) {
           const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
           if (
             !parsedErrStatus.ok ||
@@ -360,7 +457,7 @@ export function isMissingRelationError(
   responseStatus?: unknown
 ): boolean {
   if (isRateDataUnavailableError(error)) return false;
-  if (!error || typeof error !== 'object' || safeIsArray(error)) return false;
+  if (!isStrictPlainRecord(error)) return false;
   const nameProp = safeReadOwnObjectProp(error, 'name');
   if (!nameProp.ok || nameProp.value === 'RateDataUnavailableError') {
     return false;
@@ -369,7 +466,6 @@ export function isMissingRelationError(
   if (!errStatusProp.ok) return false;
   let errStatus: number | undefined;
   if (errStatusProp.present) {
-    if (errStatusProp.value === 0) return false;
     const parsedErrStatus = parseEnvelopeHttpStatus(errStatusProp.value);
     if (
       !parsedErrStatus.ok ||
@@ -381,7 +477,6 @@ export function isMissingRelationError(
   }
   let resStatus: number | undefined;
   if (responseStatus !== undefined) {
-    if (responseStatus === 0) return false;
     const parsedResStatus = parseEnvelopeHttpStatus(responseStatus);
     if (
       !parsedResStatus.ok ||
@@ -410,16 +505,7 @@ export function isMissingRelationError(
   }
   const effectiveStatus = errStatus ?? resStatus;
   if (effectiveStatus === 404) return true;
-  let rawMessage: unknown = msgProp.present ? msgProp.value : undefined;
-  if (rawMessage === undefined) {
-    try {
-      if (error instanceof Error) {
-        rawMessage = error.message;
-      }
-    } catch {
-      return false;
-    }
-  }
+  const rawMessage: unknown = msgProp.present ? msgProp.value : undefined;
   const message =
     typeof rawMessage === 'string' ? rawMessage.toLowerCase() : '';
   return (
