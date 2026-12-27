@@ -51,13 +51,32 @@ import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 const logger = createImporterLogger('ImageHealthReportJob');
 const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_ARRAY_ITEMS = 200;
-const MAX_ROWS = 200_000;
+export const MAX_ROWS = 200_000;
 const MAX_URL_LENGTH = 2000;
-const PAGE_SIZE = 500;
+const MAX_SUPABASE_URL_LENGTH = 2048;
+const MAX_SUPABASE_KEY_LENGTH = 4096;
+export const PAGE_SIZE = 500;
+export const MAX_PAGES = Math.ceil(MAX_ROWS / PAGE_SIZE) + 1;
 const MASTER_PICTURES_PROBED = 6;
 const EXAMPLES_PER_HOST = 3;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const OWN_PROP_WRITE_ONLY = Symbol('OWN_PROP_WRITE_ONLY');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 const HOST_PATTERN = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
+const PRINTABLE_ASCII_RE = /^[\x21-\x7E]+$/;
+const READ_ALLOWED_HTTP_STATUSES: ReadonlySet<number> = new Set([200, 206]);
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
 
 export const EXIT_OK = 0;
 export const EXIT_ERROR = 1;
@@ -67,13 +86,210 @@ export const EXIT_UNHEALTHY = 2;
 /* Guards                                                                      */
 /* -------------------------------------------------------------------------- */
 
-function readOwnPropStrict(obj: unknown, key: string): unknown {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return undefined;
-  if (key === '__proto__' || key === 'constructor' || key === 'prototype') return undefined;
+function isUnsafeObjectKey(key: unknown): boolean {
+  if (typeof key !== 'string') return true;
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function isWellFormedUtf16(value: string): boolean {
+  const maybe = value as string & { isWellFormed?: () => boolean };
+  if (typeof maybe.isWellFormed === 'function') {
+    return maybe.isWellFormed();
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return false;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function toWellFormedUtf16(value: string): string {
+  const maybe = value as string & { toWellFormed?: () => string };
+  if (typeof maybe.toWellFormed === 'function') {
+    return maybe.toWellFormed();
+  }
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function sliceWellFormedUtf16(value: string, maxUnits: number): string {
+  const safe = toWellFormedUtf16(value);
+  if (safe.length <= maxUnits) return safe;
+  let end = maxUnits;
+  if (end > 0) {
+    const prev = safe.charCodeAt(end - 1);
+    const next = safe.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return safe.slice(0, end);
+}
+
+function sanitizeText(value: unknown, maxUnits = 500): string {
+  if (typeof value !== 'string') return '';
+  return sliceWellFormedUtf16(value.replace(/\p{Cc}+/gu, ' ').trim(), maxUnits).trimEnd();
+}
+
+function safeIsArray(value: unknown): value is unknown[] {
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsPromise(value: unknown): value is Promise<unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsDate(value: unknown): value is Date {
+  try {
+    return value instanceof Date;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsMap(value: unknown): value is Map<unknown, unknown> {
+  try {
+    return value instanceof Map;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsSet(value: unknown): value is Set<unknown> {
+  try {
+    return value instanceof Set;
+  } catch {
+    return false;
+  }
+}
+
+function defineOwnDataProp(
+  target: object,
+  key: string | number,
+  value: unknown,
+  enumerable = true
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = enumerable;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  defineOwnDataProp(arr, arr.length, value, true);
+}
+
+function hasOwnStrict(obj: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return !Object.prototype.hasOwnProperty.call(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isPlainArray(value: unknown): value is unknown[] {
+  if (!safeIsArray(value)) {
+    return false;
+  }
+  try {
+    if (Object.getPrototypeOf(value) !== Array.prototype) {
+      return false;
+    }
+    Reflect.ownKeys(value);
+    return !Object.prototype.hasOwnProperty.call(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isProcessEnvOrPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  if (typeof process !== 'undefined' && value === process.env) {
+    try {
+      Reflect.ownKeys(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return isPlainEnvelope(value);
+}
+
+function readOwnPropStrict(obj: unknown, key: string): unknown {
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return undefined;
+    }
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) {
+      return OWN_PROP_THREW;
+    }
+    if (('get' in desc || 'set' in desc) && typeof desc.get !== 'function') {
+      return OWN_PROP_WRITE_ONLY;
+    }
+    return (obj as Record<string, unknown>)[key];
   } catch {
     return OWN_PROP_THREW;
   }
@@ -81,41 +297,120 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
 
 function ownProp(obj: unknown, key: string): unknown {
   const value = readOwnPropStrict(obj, key);
-  return value === OWN_PROP_THREW ? undefined : value;
+  return value === OWN_PROP_THREW || value === OWN_PROP_WRITE_ONLY ? undefined : value;
 }
 
 function readOwnString(obj: unknown, key: string): string | null {
   const value = ownProp(obj, key);
-  return typeof value === 'string' && !/\p{Cc}/u.test(value) ? value : null;
+  return typeof value === 'string' && !/\p{Cc}/u.test(value) && isWellFormedUtf16(value)
+    ? value
+    : null;
 }
 
-function readEnvString(env: unknown, key: string): string {
-  const value = ownProp(env, key);
-  return typeof value === 'string' ? value : '';
+function readOptionalOwnFunction<T extends (...args: never[]) => unknown>(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string
+): T | undefined {
+  const hasOwn = hasOwnStrict(obj, key);
+  if (hasOwn === OWN_PROP_THREW) {
+    throw new Error(`${label} could not be inspected.`);
+  }
+  if (!hasOwn) {
+    return undefined;
+  }
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(obj, key);
+  } catch {
+    throw new Error(`${label} could not be read.`);
+  }
+  if (!desc || !('value' in desc)) {
+    throw new Error(`${label} must be a plain data property.`);
+  }
+  if (desc.value === undefined) {
+    return undefined;
+  }
+  if (typeof desc.value !== 'function') {
+    throw new Error(`${label} must be a function.`);
+  }
+  return desc.value as unknown as T;
 }
 
-function denseArrayElements(value: unknown, maxItems = MAX_ARRAY_ITEMS): unknown[] {
-  if (!Array.isArray(value)) return [];
-  let rawLength = 0;
+function denseArrayElements(
+  value: unknown,
+  maxItems = MAX_ARRAY_ITEMS,
+  options?: { readonly strict?: boolean; readonly label?: string }
+): unknown[] {
+  const strict = options?.strict === true;
+  const label = options?.label ?? 'array';
+  let isArr: boolean;
+  try {
+    isArr = Array.isArray(value);
+  } catch {
+    throw new Error(`${label} is unreadable`);
+  }
+  if (!isArr) {
+    if (strict) {
+      const desc = value === null ? 'null' : typeof value;
+      throw new Error(`${label} returned non-array data (${desc})`);
+    }
+    return [];
+  }
+  if (!isPlainArray(value)) {
+    throw new Error(`${label} must be a plain Array.prototype array`);
+  }
+  let rawLength: unknown;
   try {
     rawLength = value.length;
   } catch {
-    return [];
+    throw new Error(`${label} length could not be read`);
   }
-  const limit = Number.isInteger(rawLength) && rawLength > 0 ? Math.min(rawLength, maxItems) : 0;
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0)
+  ) {
+    throw new Error(`${label} length is invalid`);
+  }
+  if (strict && rawLength > maxItems) {
+    throw new Error(`${label} returned oversized page (${rawLength} > ${maxItems})`);
+  }
+  const limit = Math.min(rawLength, maxItems);
   const out: unknown[] = [];
   for (let i = 0; i < limit; i += 1) {
-    try {
-      if (Object.prototype.hasOwnProperty.call(value, i)) out.push(value[i]);
-    } catch {
-      // Skip elements whose index getter throws.
+    const present = hasOwnStrict(value, String(i));
+    if (present === OWN_PROP_THREW) {
+      throw new Error(`${label} element at index ${i} could not be inspected`);
     }
+    if (!present) {
+      throw new Error(`${label} contains a sparse array hole at index ${i}`);
+    }
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(value, i);
+    } catch {
+      throw new Error(`${label} element at index ${i} could not be read`);
+    }
+    if (!desc || (('get' in desc || 'set' in desc) && typeof desc.get !== 'function')) {
+      throw new Error(`${label} contains a write-only element at index ${i}`);
+    }
+    let item: unknown;
+    try {
+      item = (value as Record<number, unknown>)[i];
+    } catch {
+      throw new Error(`${label} element getter threw at index ${i}`);
+    }
+    appendArrayElement(out, item);
   }
   return out;
 }
 
 function resolveMethod(obj: unknown, name: string): ((...a: unknown[]) => unknown) | null {
-  if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) return null;
+  if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(name)) {
+    return null;
+  }
   try {
     let cur: object | null = obj;
     while (cur && cur !== Object.prototype) {
@@ -140,31 +435,433 @@ function callClientMethod(target: unknown, methodName: string, ...args: unknown[
   return fn(...args);
 }
 
-async function awaitQueryResult(value: unknown): Promise<unknown> {
-  if (value instanceof Promise) return await value;
-  const thenFn = resolveMethod(value, 'then');
-  if (!thenFn) return value;
-  return await new Promise<unknown>((resolve, reject) => {
-    thenFn(resolve, reject);
+function wrapResolvedRaw(raw: unknown): { readonly raw: unknown } {
+  const box = Object.create(null) as { raw: unknown };
+  box.raw = raw;
+  return box;
+}
+
+function hasAccessorThenTrap(value: unknown): boolean {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return false;
+  }
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (desc && ('get' in desc || 'set' in desc)) {
+          return true;
+        }
+        return false;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function sanitizeResolvedValue(v: unknown): unknown {
+  if ((typeof v === 'object' || typeof v === 'function') && v !== null) {
+    try {
+      Object.getPrototypeOf(v);
+    } catch {
+      return MALFORMED_ENVELOPE;
+    }
+    if (hasAccessorThenTrap(v)) {
+      return MALFORMED_ENVELOPE;
+    }
+  }
+  return v;
+}
+
+type ThenHandlerResult =
+  | {
+      readonly kind: 'fn';
+      readonly fn: (
+        onFulfilled: (v: unknown) => void,
+        onRejected: (err: unknown) => void
+      ) => unknown;
+    }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'malformed' };
+
+function resolveThenHandler(value: unknown): ThenHandlerResult {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return { kind: 'none' };
+  }
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (!desc) return { kind: 'malformed' };
+        if ('get' in desc || 'set' in desc) {
+          if (typeof desc.get !== 'function') return { kind: 'malformed' };
+          const candidate = desc.get.call(value);
+          if (typeof candidate !== 'function') return { kind: 'malformed' };
+          return {
+            kind: 'fn',
+            fn: (candidate as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        if (typeof desc.value === 'function') {
+          return {
+            kind: 'fn',
+            fn: (desc.value as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        return { kind: 'none' };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { kind: 'none' };
+  } catch {
+    return { kind: 'malformed' };
+  }
+}
+
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
+  if (safeIsPromise(value)) {
+    const resolved = await value;
+    return wrapResolvedRaw(sanitizeResolvedValue(resolved));
+  }
+  if ((typeof value === 'object' || typeof value === 'function') && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return wrapResolvedRaw(MALFORMED_ENVELOPE);
+    }
+  }
+  const thenRes = resolveThenHandler(value);
+  if (thenRes.kind === 'malformed') {
+    return wrapResolvedRaw(MALFORMED_ENVELOPE);
+  }
+  if (thenRes.kind === 'none') {
+    return wrapResolvedRaw(sanitizeResolvedValue(value));
+  }
+  return await new Promise<{ readonly raw: unknown }>((resolve, reject) => {
+    let settled = false;
+    const finish = (v: unknown) => {
+      if (settled) return;
+      settled = true;
+      resolve(wrapResolvedRaw(sanitizeResolvedValue(v)));
+    };
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    try {
+      thenRes.fn(v => {
+        if (safeIsPromise(v)) {
+          v.then(finish, fail);
+          return;
+        }
+        finish(v);
+      }, fail);
+    } catch (err) {
+      fail(err);
+    }
   });
 }
 
-function readSupabaseResponse(raw: unknown): { data: unknown; errorMessage: string | null } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return { data: null, errorMessage: null };
+type HttpStatusClassification =
+  | { readonly kind: 'omitted'; readonly status: undefined }
+  | { readonly kind: 'ok_read'; readonly status: number }
+  | { readonly kind: 'http_error'; readonly status: number; readonly described: string }
+  | { readonly kind: 'invalid'; readonly status: undefined; readonly described: string };
+
+function describeInvalidStatus(raw: unknown): string {
+  if (Object.is(raw, -0)) return '-0';
+  if (typeof raw === 'number') return String(raw);
+  if (typeof raw === 'string') {
+    const cleaned = sanitizeText(raw, 64);
+    return cleaned ? `string ${JSON.stringify(cleaned)}` : 'empty string';
   }
-  const rawError = readOwnPropStrict(raw, 'error');
-  let errorMessage: string | null = null;
-  if (rawError !== undefined && rawError !== null && rawError !== false) {
-    const msg = rawError === OWN_PROP_THREW ? undefined : ownProp(rawError, 'message');
-    errorMessage =
-      (typeof msg === 'string' ? msg : 'unknown error')
-        .replace(/\p{Cc}+/gu, ' ')
-        .trim()
-        .slice(0, 500) || 'unknown error';
+  if (raw === null) return 'null';
+  return typeof raw;
+}
+
+function classifyHttpStatus(rawStatus: unknown): HttpStatusClassification {
+  if (rawStatus === undefined) {
+    return { kind: 'omitted', status: undefined };
   }
-  const data = ownProp(raw, 'data');
-  return { data: data === undefined ? null : data, errorMessage };
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isInteger(rawStatus) ||
+    Object.is(rawStatus, -0) ||
+    rawStatus < 0 ||
+    rawStatus > 599
+  ) {
+    return { kind: 'invalid', status: undefined, described: describeInvalidStatus(rawStatus) };
+  }
+  if (rawStatus === 0) {
+    return { kind: 'http_error', status: 0, described: '0' };
+  }
+  if (rawStatus < 100) {
+    return { kind: 'invalid', status: undefined, described: String(rawStatus) };
+  }
+  if (READ_ALLOWED_HTTP_STATUSES.has(rawStatus)) {
+    return { kind: 'ok_read', status: rawStatus };
+  }
+  return { kind: 'http_error', status: rawStatus, described: String(rawStatus) };
+}
+
+function readNonPlainErrorMessage(rawError: unknown): string {
+  if (typeof rawError === 'string') {
+    return sanitizeText(rawError) || 'unknown error';
+  }
+  if (typeof rawError === 'boolean') {
+    return `unexpected error value (${String(rawError)})`;
+  }
+  if (typeof rawError === 'number') {
+    return `unexpected error value (${Object.is(rawError, -0) ? '-0' : String(rawError)})`;
+  }
+  if (typeof rawError === 'bigint') {
+    return `unexpected error value (${String(rawError)})`;
+  }
+  if (typeof rawError === 'symbol') {
+    return 'unexpected error value (symbol)';
+  }
+  if (
+    typeof rawError !== 'object' ||
+    rawError === null ||
+    safeIsArray(rawError) ||
+    safeIsDate(rawError) ||
+    safeIsMap(rawError) ||
+    safeIsSet(rawError)
+  ) {
+    return 'malformed non-plain error';
+  }
+  try {
+    if (rawError instanceof Error) {
+      return sanitizeText(rawError.message) || 'malformed non-plain error';
+    }
+  } catch {
+    return 'malformed non-plain error';
+  }
+  return 'malformed non-plain error';
+}
+
+/**
+ * Strictly validates a PostgREST read response envelope and returns its dense row array.
+ * Fails closed (throws) on non-plain/revoked/own-`__proto__` envelopes, write-only or throwing
+ * `status`/`error`/`data` accessors, invalid or non-read HTTP statuses, nested `error.status` or
+ * non-null errors (including `error: false`, primitive errors, and contradictory `2xx + error`),
+ * and missing, non-array, oversized, sparse, or unreadable `data`.
+ * Keeps omitted `status` (`undefined`) valid on clean `{ data: rows, error: null }` responses.
+ */
+export function readSupabaseResponse(
+  raw: unknown,
+  table = 'query',
+  maxPageSize = PAGE_SIZE
+): unknown[] {
+  const safeTable = sanitizeText(table, 128) || 'query';
+  if (
+    typeof maxPageSize !== 'number' ||
+    !Number.isInteger(maxPageSize) ||
+    Object.is(maxPageSize, -0) ||
+    maxPageSize < 1 ||
+    maxPageSize > PAGE_SIZE
+  ) {
+    throw new Error(`Failed to read ${safeTable}: invalid maxPageSize`);
+  }
+  if (!isPlainEnvelope(raw)) {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST returned a malformed response envelope`
+    );
+  }
+
+  const hasStatus = hasOwnStrict(raw, 'status');
+  const hasError = hasOwnStrict(raw, 'error');
+  const hasData = hasOwnStrict(raw, 'data');
+  if (hasStatus === OWN_PROP_THREW || hasError === OWN_PROP_THREW || hasData === OWN_PROP_THREW) {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST returned an unreadable response envelope`
+    );
+  }
+
+  const rawStatus = hasStatus ? readOwnPropStrict(raw, 'status') : undefined;
+  if (rawStatus === OWN_PROP_WRITE_ONLY) {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST response status is a write-only accessor`
+    );
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    throw new Error(`Failed to read ${safeTable}: PostgREST response status getter threw`);
+  }
+
+  const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
+  if (rawError === OWN_PROP_WRITE_ONLY) {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST response error is a write-only accessor`
+    );
+  }
+  if (rawError === OWN_PROP_THREW) {
+    throw new Error(`Failed to read ${safeTable}: PostgREST response error getter threw`);
+  }
+
+  const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
+  if (rawData === OWN_PROP_WRITE_ONLY) {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST response data is a write-only accessor`
+    );
+  }
+  if (rawData === OWN_PROP_THREW) {
+    throw new Error(`Failed to read ${safeTable}: PostgREST response data getter threw`);
+  }
+
+  const topStatus = classifyHttpStatus(rawStatus);
+
+  if (hasError && rawError !== null && rawError !== undefined) {
+    if (!isPlainEnvelope(rawError)) {
+      const msg = readNonPlainErrorMessage(rawError);
+      if (topStatus.kind === 'ok_read') {
+        throw new Error(
+          `Failed to read ${safeTable}: PostgREST returned contradictory HTTP ${topStatus.status} with error: ${msg}`
+        );
+      }
+      if (topStatus.kind === 'http_error' || topStatus.kind === 'invalid') {
+        throw new Error(
+          `Failed to read ${safeTable}: PostgREST returned HTTP status ${topStatus.described}: ${msg}`
+        );
+      }
+      throw new Error(`Failed to read ${safeTable}: ${msg}`);
+    }
+
+    const errHasStatus = hasOwnStrict(rawError, 'status');
+    const errHasStatusCode = hasOwnStrict(rawError, 'statusCode');
+    const errHasCode = hasOwnStrict(rawError, 'code');
+    const errHasMessage = hasOwnStrict(rawError, 'message');
+    const errHasDetails = hasOwnStrict(rawError, 'details');
+    if (
+      errHasStatus === OWN_PROP_THREW ||
+      errHasStatusCode === OWN_PROP_THREW ||
+      errHasCode === OWN_PROP_THREW ||
+      errHasMessage === OWN_PROP_THREW ||
+      errHasDetails === OWN_PROP_THREW
+    ) {
+      throw new Error(`Failed to read ${safeTable}: PostgREST response error object is unreadable`);
+    }
+
+    const rawNestedStatus = errHasStatus ? readOwnPropStrict(rawError, 'status') : undefined;
+    if (rawNestedStatus === OWN_PROP_WRITE_ONLY) {
+      throw new Error(
+        `Failed to read ${safeTable}: PostgREST error.status is a write-only accessor`
+      );
+    }
+    if (rawNestedStatus === OWN_PROP_THREW) {
+      throw new Error(`Failed to read ${safeTable}: PostgREST error.status getter threw`);
+    }
+
+    const rawNestedStatusCode = errHasStatusCode
+      ? readOwnPropStrict(rawError, 'statusCode')
+      : undefined;
+    if (rawNestedStatusCode === OWN_PROP_WRITE_ONLY) {
+      throw new Error(
+        `Failed to read ${safeTable}: PostgREST error.statusCode is a write-only accessor`
+      );
+    }
+    if (rawNestedStatusCode === OWN_PROP_THREW) {
+      throw new Error(`Failed to read ${safeTable}: PostgREST error.statusCode getter threw`);
+    }
+
+    const rawCode = errHasCode ? readOwnPropStrict(rawError, 'code') : undefined;
+    if (rawCode === OWN_PROP_WRITE_ONLY || rawCode === OWN_PROP_THREW) {
+      throw new Error(`Failed to read ${safeTable}: PostgREST error.code accessor failed`);
+    }
+
+    const rawMessage = errHasMessage ? readOwnPropStrict(rawError, 'message') : undefined;
+    if (rawMessage === OWN_PROP_WRITE_ONLY || rawMessage === OWN_PROP_THREW) {
+      throw new Error(`Failed to read ${safeTable}: PostgREST error.message accessor failed`);
+    }
+
+    const rawDetails = errHasDetails ? readOwnPropStrict(rawError, 'details') : undefined;
+    if (rawDetails === OWN_PROP_WRITE_ONLY || rawDetails === OWN_PROP_THREW) {
+      throw new Error(`Failed to read ${safeTable}: PostgREST error.details accessor failed`);
+    }
+
+    const nestedStatus = classifyHttpStatus(rawNestedStatus);
+    const nestedStatusCode = classifyHttpStatus(rawNestedStatusCode);
+    const cleanMessage = sanitizeText(rawMessage);
+    const cleanDetails = sanitizeText(rawDetails);
+    const cleanCode = typeof rawCode === 'string' ? sanitizeText(rawCode, 64) : '';
+    const baseMessage = cleanMessage || cleanDetails || cleanCode || 'unknown error';
+    const nestedDesc =
+      nestedStatus.kind !== 'omitted'
+        ? nestedStatus.kind === 'ok_read'
+          ? String(nestedStatus.status)
+          : nestedStatus.described
+        : nestedStatusCode.kind !== 'omitted'
+          ? nestedStatusCode.kind === 'ok_read'
+            ? String(nestedStatusCode.status)
+            : nestedStatusCode.described
+          : '';
+
+    if (topStatus.kind === 'ok_read') {
+      const nestedSuffix = nestedDesc ? ` (error.status ${nestedDesc})` : '';
+      throw new Error(
+        `Failed to read ${safeTable}: PostgREST returned contradictory HTTP ${topStatus.status}${nestedSuffix} with error: ${baseMessage}`
+      );
+    }
+    if (topStatus.kind === 'http_error' || topStatus.kind === 'invalid') {
+      throw new Error(
+        `Failed to read ${safeTable}: PostgREST returned HTTP status ${topStatus.described}: ${baseMessage}`
+      );
+    }
+    if (nestedDesc) {
+      throw new Error(
+        `Failed to read ${safeTable}: PostgREST error (HTTP ${nestedDesc}): ${baseMessage}`
+      );
+    }
+    throw new Error(`Failed to read ${safeTable}: ${baseMessage}`);
+  }
+
+  if (hasError && rawError === undefined) {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST returned an incomplete response envelope with undefined error`
+    );
+  }
+
+  if (topStatus.kind === 'invalid') {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST returned invalid HTTP status (${topStatus.described})`
+    );
+  }
+
+  if (topStatus.kind === 'http_error') {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST returned HTTP status ${topStatus.described}`
+    );
+  }
+
+  if (!hasData && !hasError) {
+    throw new Error(`Failed to read ${safeTable}: PostgREST returned an empty response envelope`);
+  }
+
+  if (!hasError) {
+    throw new Error(
+      `Failed to read ${safeTable}: PostgREST returned an incomplete response envelope missing error`
+    );
+  }
+
+  if (!hasData) {
+    throw new Error(`Failed to read ${safeTable}: PostgREST returned missing data`);
+  }
+
+  return denseArrayElements(rawData, maxPageSize, {
+    strict: true,
+    label: `Failed to read ${safeTable}: PostgREST`,
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -650,39 +1347,192 @@ export function evaluate(
 /* Reading                                                                     */
 /* -------------------------------------------------------------------------- */
 
-async function readAll(
+export interface ReadAllOptions {
+  readonly pageSize?: number;
+  readonly maxPages?: number;
+  readonly maxRows?: number;
+}
+
+function resolveReadAllOptions(options: ReadAllOptions | undefined): {
+  readonly pageSize: number;
+  readonly maxPages: number;
+  readonly maxRows: number;
+} {
+  if (options === undefined) {
+    return { pageSize: PAGE_SIZE, maxPages: MAX_PAGES, maxRows: MAX_ROWS };
+  }
+  if (!isPlainEnvelope(options)) {
+    throw new Error('readAll options must be a plain object');
+  }
+  const parseBound = (key: string, fallback: number, ceiling: number): number => {
+    const raw = readOwnPropStrict(options, key);
+    if (raw === OWN_PROP_THREW || raw === OWN_PROP_WRITE_ONLY) {
+      throw new Error(`Invalid readAll option: ${key}`);
+    }
+    if (raw === undefined) return fallback;
+    if (
+      typeof raw !== 'number' ||
+      !Number.isInteger(raw) ||
+      Object.is(raw, -0) ||
+      raw < 1 ||
+      raw > ceiling
+    ) {
+      throw new Error(`Invalid readAll option: ${key}`);
+    }
+    return raw;
+  };
+  return {
+    pageSize: parseBound('pageSize', PAGE_SIZE, PAGE_SIZE),
+    maxPages: parseBound('maxPages', MAX_PAGES, MAX_PAGES),
+    maxRows: parseBound('maxRows', MAX_ROWS, MAX_ROWS),
+  };
+}
+
+function validateAndMaterializeRow(
+  rawRow: unknown,
+  table: string,
+  index: number
+): Record<string, unknown> {
+  if (!isPlainEnvelope(rawRow)) {
+    throw new Error(`Failed to read ${table}: PostgREST returned non-plain row at index ${index}`);
+  }
+  let ownKeys: Array<string | symbol>;
+  try {
+    ownKeys = Reflect.ownKeys(rawRow);
+  } catch {
+    throw new Error(`Failed to read ${table}: PostgREST returned unreadable row at index ${index}`);
+  }
+  const materialized: Record<string, unknown> = {};
+  for (let k = 0; k < ownKeys.length; k += 1) {
+    const key = ownKeys[k]!;
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(rawRow, key);
+    } catch {
+      throw new Error(
+        `Failed to read ${table}: PostgREST returned unreadable row property at index ${index}`
+      );
+    }
+    if (!desc) {
+      throw new Error(
+        `Failed to read ${table}: PostgREST returned unreadable row property at index ${index}`
+      );
+    }
+    let value: unknown;
+    if ('get' in desc || 'set' in desc) {
+      if (typeof desc.get !== 'function') {
+        throw new Error(
+          `Failed to read ${table}: PostgREST returned write-only row property "${String(key)}" at index ${index}`
+        );
+      }
+      try {
+        value = desc.get.call(rawRow);
+      } catch {
+        throw new Error(
+          `Failed to read ${table}: PostgREST returned throwing row getter "${String(key)}" at index ${index}`
+        );
+      }
+    } else {
+      value = desc.value;
+    }
+    if (typeof key === 'string' && !isUnsafeObjectKey(key)) {
+      if (key === 'images' && value !== null && value !== undefined) {
+        let isImagesArray: boolean;
+        try {
+          isImagesArray = Array.isArray(value);
+        } catch {
+          throw new Error(
+            `Failed to read ${table}: PostgREST returned unreadable images array at index ${index}`
+          );
+        }
+        if (isImagesArray) {
+          value = denseArrayElements(value, MAX_ARRAY_ITEMS, {
+            strict: false,
+            label: `Failed to read ${table}: row images at index ${index}`,
+          });
+        }
+      }
+      defineOwnDataProp(materialized, key, value, Boolean(desc.enumerable));
+    }
+  }
+  const id = readOwnPropStrict(materialized, 'id');
+  if (
+    typeof id !== 'string' ||
+    id.trim().length === 0 ||
+    /\p{Cc}/u.test(id) ||
+    !isWellFormedUtf16(id)
+  ) {
+    throw new Error(`Failed to read ${table}: row at index ${index} has missing or invalid id`);
+  }
+  return materialized;
+}
+
+export async function readAll(
   supabase: unknown,
   table: 'master_products' | 'items' | 'products',
   columns: string,
-  filters: ReadonlyArray<readonly [string, string]>
-): Promise<unknown[]> {
-  const out: unknown[] = [];
+  filters: ReadonlyArray<readonly [string, string]>,
+  options?: ReadAllOptions
+): Promise<Record<string, unknown>[]> {
+  const { pageSize, maxPages, maxRows } = resolveReadAllOptions(options);
+  const out: Record<string, unknown>[] = [];
   const seen = new Set<string>();
-  for (let from = 0; ; from += PAGE_SIZE) {
+  for (let page = 0; page < maxPages; page += 1) {
+    const from = page * pageSize;
     let q: unknown = callClientMethod(callClientMethod(supabase, 'from', table), 'select', columns);
     for (const [c, v] of filters) q = callClientMethod(q, 'eq', c, v);
     q = callClientMethod(q, 'order', 'id');
-    q = callClientMethod(q, 'range', from, from + PAGE_SIZE - 1);
-    const { data, errorMessage } = readSupabaseResponse(await awaitQueryResult(q));
-    if (errorMessage !== null) throw new Error(`Failed to read ${table}: ${errorMessage}`);
-    const rows = denseArrayElements(data, PAGE_SIZE);
-    for (const raw of rows) {
-      const id = readOwnString(raw, 'id');
-      if (id === null || seen.has(id)) continue;
+    q = callClientMethod(q, 'range', from, from + pageSize - 1);
+    const { raw } = await awaitQueryResult(q);
+    const rows = readSupabaseResponse(raw, table, pageSize);
+    let newlySeenOnPage = 0;
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = validateAndMaterializeRow(rows[i], table, i);
+      const id = row['id'] as string;
+      if (seen.has(id)) continue;
       seen.add(id);
-      out.push(raw);
+      newlySeenOnPage += 1;
+      appendArrayElement(out, row);
+      if (out.length > maxRows) {
+        throw new Error(`${table} has more than ${maxRows} rows`);
+      }
     }
-    if (out.length > MAX_ROWS) throw new Error(`${table} has more than ${MAX_ROWS} rows`);
-    if (rows.length < PAGE_SIZE) return out;
+    if (rows.length === pageSize && newlySeenOnPage === 0) {
+      throw new Error(
+        `Failed to read ${table}: pagination stalled at offset ${from} (full page yielded 0 new unique ids)`
+      );
+    }
+    if (rows.length < pageSize) return out;
   }
+  throw new Error(`Failed to read ${table}: exceeded maximum page limit (${maxPages})`);
 }
 
 function picturesOf(row: unknown, withThumbnail: boolean): string[] {
   const urls: string[] = [];
-  const thumb = withThumbnail ? ownProp(row, 'thumbnail') : null;
-  if (typeof thumb === 'string' && thumb.length > 0) urls.push(thumb);
-  for (const u of denseArrayElements(ownProp(row, 'images'))) {
-    if (typeof u === 'string' && u.length > 0) urls.push(u);
+  if (withThumbnail) {
+    const thumb = readOwnPropStrict(row, 'thumbnail');
+    if (thumb === OWN_PROP_WRITE_ONLY) {
+      throw new Error('Row thumbnail property is a write-only accessor');
+    }
+    if (thumb === OWN_PROP_THREW) {
+      throw new Error('Row thumbnail getter threw');
+    }
+    if (typeof thumb === 'string' && thumb.length > 0) urls.push(thumb);
+  }
+  const rawImages = readOwnPropStrict(row, 'images');
+  if (rawImages === OWN_PROP_WRITE_ONLY) {
+    throw new Error('Row images property is a write-only accessor');
+  }
+  if (rawImages === OWN_PROP_THREW) {
+    throw new Error('Row images getter threw');
+  }
+  if (rawImages !== undefined && rawImages !== null) {
+    for (const u of denseArrayElements(rawImages, MAX_ARRAY_ITEMS, {
+      strict: false,
+      label: 'Row images',
+    })) {
+      if (typeof u === 'string' && u.length > 0) urls.push(u);
+    }
   }
   return urls;
 }
@@ -762,29 +1612,169 @@ export async function imageHealthReportWith(
 /* CLI                                                                         */
 /* -------------------------------------------------------------------------- */
 
-async function createRateSupabaseClientFromEnv(
-  env: Record<string, string | undefined> = process.env
-): Promise<RateSupabaseClient> {
-  const rawUrl =
-    readEnvString(env, 'SUPABASE_URL') || readEnvString(env, 'NEXT_PUBLIC_SUPABASE_URL');
-  const key = (
-    readEnvString(env, 'SUPABASE_SECRET_KEY') ||
-    readEnvString(env, 'SUPABASE_KEY') ||
-    readEnvString(env, 'SUPABASE_PUBLISHABLE_KEY')
-  ).trim();
-  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
+export interface ImageHealthSupabaseEnvConfig {
+  readonly url: string;
+  readonly host: string;
+  readonly key: string;
+}
+
+export interface CreateRateSupabaseClientDeps {
+  readonly createSupabaseClient?: (
+    url: string,
+    key: string,
+    options: {
+      auth: {
+        persistSession: false;
+        autoRefreshToken: false;
+        detectSessionInUrl: false;
+      };
+    }
+  ) => unknown;
+}
+
+function readStrictEnvVar(env: Record<string, unknown>, key: string): string | undefined {
+  const present = hasOwnStrict(env, key);
+  if (present === OWN_PROP_THREW) {
+    throw new Error(`Environment variable ${key} could not be inspected.`);
+  }
+  if (!present) {
+    return undefined;
+  }
+  const value = readOwnPropStrict(env, key);
+  if (value === OWN_PROP_WRITE_ONLY) {
+    throw new Error(`Environment variable ${key} is a write-only accessor.`);
+  }
+  if (value === OWN_PROP_THREW) {
+    throw new Error(`Environment variable ${key} getter threw.`);
+  }
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Environment variable ${key} must be a string.`);
+  }
+  return value;
+}
+
+function validateRawSupabaseUrl(
+  rawUrl: string | undefined,
+  envName: string
+): { url: string; host: string } {
+  if (rawUrl === undefined || rawUrl === '') {
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
-  const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
+  if (rawUrl.length > MAX_SUPABASE_URL_LENGTH) {
+    throw new Error(`${envName} exceeds maximum length (${MAX_SUPABASE_URL_LENGTH}).`);
+  }
+  if (/\p{Cc}/u.test(rawUrl)) {
+    throw new Error(`${envName} contains control characters.`);
+  }
+  if (!isWellFormedUtf16(rawUrl)) {
+    throw new Error(`${envName} contains a lone surrogate.`);
+  }
+  if (/\s/.test(rawUrl)) {
+    throw new Error(`${envName} must not contain whitespace.`);
+  }
+  return resolveBackfillSupabaseTarget(rawUrl);
+}
+
+function validateSupabaseKey(rawKey: string | undefined, envName: string): string {
+  if (rawKey === undefined || rawKey === '') {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
+  }
+  if (rawKey.length > MAX_SUPABASE_KEY_LENGTH) {
+    throw new Error(`${envName} exceeds maximum length (${MAX_SUPABASE_KEY_LENGTH}).`);
+  }
+  if (/\p{Cc}/u.test(rawKey)) {
+    throw new Error(`${envName} contains control characters.`);
+  }
+  if (!isWellFormedUtf16(rawKey)) {
+    throw new Error(`${envName} contains a lone surrogate.`);
+  }
+  if (/\s/.test(rawKey)) {
+    throw new Error(`${envName} must not contain whitespace.`);
+  }
+  if (!PRINTABLE_ASCII_RE.test(rawKey)) {
+    throw new Error(`${envName} must contain only printable ASCII characters.`);
+  }
+  return rawKey;
+}
+
+/**
+ * Validates and resolves the Supabase target URL and API key from an injectable env record.
+ * Preserves URL fallback (`SUPABASE_URL || NEXT_PUBLIC_SUPABASE_URL`) and key fallback
+ * (`SUPABASE_SECRET_KEY || SUPABASE_KEY || SUPABASE_PUBLISHABLE_KEY`), delegates URL validation
+ * to `resolveBackfillSupabaseTarget`, and rejects non-plain/revoked/own-`__proto__` env objects,
+ * write-only/throwing accessors, whitespace, control characters, lone surrogates, and oversized values.
+ */
+export function resolveImageHealthSupabaseEnv(
+  env: Record<string, string | undefined> = process.env
+): ImageHealthSupabaseEnvConfig {
+  if (!isProcessEnvOrPlainRecord(env)) {
+    throw new Error('Environment record must be a plain object.');
+  }
+  const primaryUrl = readStrictEnvVar(env, 'SUPABASE_URL');
+  const urlEnvName =
+    primaryUrl !== undefined && primaryUrl !== '' ? 'SUPABASE_URL' : 'NEXT_PUBLIC_SUPABASE_URL';
+  const rawUrl =
+    primaryUrl !== undefined && primaryUrl !== ''
+      ? primaryUrl
+      : readStrictEnvVar(env, 'NEXT_PUBLIC_SUPABASE_URL');
+
+  const primaryKey = readStrictEnvVar(env, 'SUPABASE_SECRET_KEY');
+  let keyEnvName = 'SUPABASE_SECRET_KEY';
+  let rawKey: string | undefined = primaryKey;
+  if (rawKey === undefined || rawKey === '') {
+    keyEnvName = 'SUPABASE_KEY';
+    rawKey = readStrictEnvVar(env, 'SUPABASE_KEY');
+  }
+  if (rawKey === undefined || rawKey === '') {
+    keyEnvName = 'SUPABASE_PUBLISHABLE_KEY';
+    rawKey = readStrictEnvVar(env, 'SUPABASE_PUBLISHABLE_KEY');
+  }
+
+  const { url, host } = validateRawSupabaseUrl(rawUrl, urlEnvName);
+  const key = validateSupabaseKey(rawKey, keyEnvName);
+  return { url, host, key };
+}
+
+export async function createRateSupabaseClientFromEnv(
+  env: Record<string, string | undefined> = process.env,
+  deps?: CreateRateSupabaseClientDeps
+): Promise<RateSupabaseClient> {
+  const { url, host, key } = resolveImageHealthSupabaseEnv(env);
+  let factory: CreateRateSupabaseClientDeps['createSupabaseClient'];
+  if (deps !== undefined) {
+    if (!isPlainEnvelope(deps)) {
+      throw new Error('Client deps must be a plain object.');
+    }
+    factory = readOptionalOwnFunction<
+      NonNullable<CreateRateSupabaseClientDeps['createSupabaseClient']>
+    >(deps as Record<string, unknown>, 'createSupabaseClient', 'deps.createSupabaseClient');
+  }
   logger.info('image.health.target', `Database host: ${host}`);
-  const { createClient } = await import('@supabase/supabase-js');
-  return scopeSupabaseToRate(createClient(url, key, { auth: { persistSession: false } }));
+  const createClient = factory ?? (await import('@supabase/supabase-js')).createClient;
+  const client = createClient(url, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+  if (typeof client !== 'object' || client === null || safeIsArray(client)) {
+    throw new Error('Supabase client factory returned an invalid client.');
+  }
+  const schemaFn = resolveMethod(client, 'schema');
+  if (!schemaFn) {
+    throw new Error('scopeSupabaseToRate requires a valid SupabaseClient with a .schema() method');
+  }
+  return scopeSupabaseToRate(client as Parameters<typeof scopeSupabaseToRate>[0]);
 }
 
 const entryArg =
   typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Object.prototype.hasOwnProperty.call(process.argv, 1)
+  safeIsArray(process.argv) &&
+  hasOwnStrict(process.argv, '1') === true
     ? process.argv[1]
     : undefined;
 const isDirectExecution =
@@ -796,8 +1786,7 @@ if (isDirectExecution) {
   dotenv.config({ quiet: true });
   dotenv.config({ path: '../../.env', quiet: true });
   void (async () => {
-    const rawArgv =
-      typeof process !== 'undefined' && Array.isArray(process.argv) ? process.argv : [];
+    const rawArgv = typeof process !== 'undefined' && safeIsArray(process.argv) ? process.argv : [];
     const args = parseHealthArgs(rawArgv.slice(2));
     const { code } = await imageHealthReportWith(
       await createRateSupabaseClientFromEnv(process.env),
