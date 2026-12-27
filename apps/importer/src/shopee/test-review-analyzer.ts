@@ -2848,13 +2848,12 @@ async function run() {
       return builder;
     },
   };
-  const backfillRes968 = await runReviewRiskBackfill(fakeBackfillClient as never, {
-    apply: 'false' as unknown as boolean,
-  });
-  assert.equal(
-    backfillRes968.apply,
-    false,
-    'runReviewRiskBackfill must require strict boolean apply === true'
+  await assert.rejects(
+    () =>
+      runReviewRiskBackfill(fakeBackfillClient as never, {
+        apply: 'false' as unknown as boolean,
+      }),
+    /options\.apply must be a boolean/
   );
 
   console.log(

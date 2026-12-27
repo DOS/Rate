@@ -185,8 +185,8 @@ test('backfill-review-risk guards revoked Proxies, sparse holes, lone surrogates
 
   // Sparse argv fails closed without probing intermediate holes.
   const { array: sparseArgv, probedHoles: argvProbes } = createHoleWatchingSparseArray<string>(
-    1000,
-    [[999, '--apply']]
+    200,
+    [[199, '--apply']]
   );
   assert.throws(() => parseReviewRiskBackfillArgs(sparseArgv), /sparse/);
   assert.deepEqual(argvProbes, []);
@@ -248,7 +248,11 @@ test('backfill-review-risk guards revoked Proxies, sparse holes, lone surrogates
   });
 
   const revokedOpts = createRevokedProxy<{ apply?: boolean }>({});
-  const summary = await runReviewRiskBackfill(supabase, revokedOpts);
+  await assert.rejects(
+    () => runReviewRiskBackfill(supabase, revokedOpts),
+    /options must be a plain object/
+  );
+  const summary = await runReviewRiskBackfill(supabase, {});
   assert.equal(summary.apply, false);
   assert.equal(summary.scored, 1);
   assert.equal(summary.written, 0);

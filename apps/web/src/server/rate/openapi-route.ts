@@ -360,11 +360,23 @@ function enrichMarkdownDealsAndComboParity(
   const markdownPath = readOwnRecord(paths, '/api/v1/rate/markdown');
   const markdownGet = markdownPath ? readOwnRecord(markdownPath, 'get') : null;
   if (markdownGet) {
-    setOwnProperty(
-      markdownGet,
-      'description',
-      'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), plus direct API `/combo-cart` (multi-platform combo cart optimizer plan or usage guide). `/deals` renders verified genuine deals, fake-sale traps, cross-platform price spread leaders, and strict 5-star ratings (`★ X.X/5`, User rating before Expert rating). Backed strictly by cached server loaders and static locale catalogs, and also served via `Accept: text/markdown` content negotiation for public HTML routes.'
-    );
+    const existingMarkdownDesc = Object.hasOwn(markdownGet, 'description')
+      ? markdownGet.description
+      : '';
+    if (
+      typeof existingMarkdownDesc !== 'string' ||
+      !existingMarkdownDesc.includes('/combo-cart') ||
+      !existingMarkdownDesc.includes('/deals') ||
+      !existingMarkdownDesc.includes('/categories') ||
+      !existingMarkdownDesc.includes('/chains') ||
+      !existingMarkdownDesc.includes('/requests')
+    ) {
+      setOwnProperty(
+        markdownGet,
+        'description',
+        'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), plus direct API `/combo-cart` (multi-platform combo cart optimizer plan or usage guide). `/deals` renders verified genuine deals, fake-sale traps, cross-platform price spread leaders, and strict 5-star ratings (`★ X.X/5`, User rating before Expert rating). Backed strictly by cached server loaders and static locale catalogs, and also served via `Accept: text/markdown` content negotiation for public HTML routes.'
+      );
+    }
 
     const existingParams = readOwnArray(markdownGet, 'parameters') ?? [];
     setOwnProperty(markdownGet, 'parameters', existingParams);
@@ -376,11 +388,23 @@ function enrichMarkdownDealsAndComboParity(
       if (typeof name === 'string') {
         paramNames.add(name);
         if (name === 'path') {
-          setOwnProperty(
-            param,
-            'description',
-            'Canonical public Rate route path or direct API Markdown view to render (e.g. `/`, `/categories`, `/chains`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/combo-cart`, `/inspect`, `/leaderboard`, `/requests`, `/reviewers/tech-reviewer`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).'
-          );
+          const existingParamDesc = Object.hasOwn(param, 'description')
+            ? param.description
+            : '';
+          if (
+            typeof existingParamDesc !== 'string' ||
+            !existingParamDesc.includes('/combo-cart') ||
+            !existingParamDesc.includes('/deals') ||
+            !existingParamDesc.includes('/categories') ||
+            !existingParamDesc.includes('/chains') ||
+            !existingParamDesc.includes('/requests')
+          ) {
+            setOwnProperty(
+              param,
+              'description',
+              'Canonical public Rate route path or direct API Markdown view to render (e.g. `/`, `/categories`, `/chains`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/combo-cart`, `/inspect`, `/leaderboard`, `/requests`, `/reviewers/tech-reviewer`, `/compare`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).'
+            );
+          }
         }
       }
     }
