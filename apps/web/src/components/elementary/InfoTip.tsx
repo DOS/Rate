@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
+import { normalizeZero, sliceUtf16Safe } from '@/lib/client-guards';
 import { cn } from '@/lib/utils';
 
 /**
@@ -34,21 +35,6 @@ const FALLBACK_GAP_PX = 6;
 const FALLBACK_VIEWPORT_MARGIN_PX = 12;
 const MAX_OPEN_POPOVER_SCAN = 1024;
 
-function sliceSurrogateSafe(value: string, maxLength: number): string {
-  if (value.length <= maxLength) return value;
-  if (maxLength <= 0) return '';
-  let end = maxLength;
-  const lastCode = value.charCodeAt(end - 1);
-  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-    end -= 1;
-  }
-  return value.slice(0, end);
-}
-
-function normalizeZero(value: number): number {
-  return Object.is(value, -0) ? 0 : value;
-}
-
 function readFiniteNumberProp(
   source: unknown,
   key: string,
@@ -70,7 +56,7 @@ export const sanitizeInfoTipText = (value: unknown): string => {
   if (typeof value !== 'string') return '';
   const cleaned = value.replace(UNSAFE_TEXT_RE, '').trim();
   if (!cleaned) return '';
-  return sliceSurrogateSafe(cleaned, MAX_INFOTIP_TEXT_LENGTH).trim();
+  return sliceUtf16Safe(cleaned, MAX_INFOTIP_TEXT_LENGTH).trim();
 };
 
 export function buildInfoTipAnchorName(rawId: unknown): string {
