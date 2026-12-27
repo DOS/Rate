@@ -1704,7 +1704,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render a clean, bounded Markdown view for negotiable public Rate routes',
           description:
-            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), plus direct API `/combo-cart` (multi-platform combo cart optimizer plan or usage guide). `/deals` renders verified genuine deals, fake-sale traps, cross-platform price spread leaders, and strict 5-star ratings (`★ X.X/5`, User rating before Expert rating). Fail-fast validates bounded request URLs before checking rate limits (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Direct API requests are limited to 120 requests/min (`RateLimit-Policy: 120;w=60` on 429), and `/combo-cart?items=...` is additionally limited to 60 requests/min (`RateLimit-Policy: 60;w=60`), returning HTTP 429 (`code: "RATE_LIMIT_EXCEEDED"`). Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across routes when upstream data is temporarily unavailable, while preserving Wave 118 degraded HTTP `200` (`Cache-Control: no-store`) when auxiliary `place_details` enrichment fails on place product routes. Every response includes `X-Content-Type-Options: nosniff`, and error plus direct Markdown responses include `X-Robots-Tag: noindex`. Backed strictly by cached server loaders and static locale catalogs, and also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
+            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), plus direct API `/combo-cart` (multi-platform combo cart optimizer plan or usage guide). `/deals` renders verified genuine deals, fake-sale traps, cross-platform price spread leaders, and strict 5-star ratings (`★ X.X/5`, User rating before Expert rating). Fail-fast validates bounded request URLs before checking rate limits (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, raw or decoded query ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Direct API requests are limited to 120 requests/min (`RateLimit-Policy: 120;w=60` on 429), and `/combo-cart?items=...` is additionally limited to 60 requests/min (`RateLimit-Policy: 60;w=60`), returning HTTP 429 (`code: "RATE_LIMIT_EXCEEDED"`). Healthy CDN-cacheable `/combo-cart?items=...` HTTP `200` (`Cache-Control: public, s-maxage=60, stale-while-revalidate=300`) responses emit static-only `RateLimit-Policy: 60;w=60` and omit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` headers to prevent shared CDN cache leakage; degraded `no-store` `/combo-cart?items=...` responses retain per-caller `RateLimit-*` headers. Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across routes when upstream data is temporarily unavailable, while preserving Wave 118 degraded HTTP `200` (`Cache-Control: no-store`) when auxiliary `place_details` enrichment fails on place product routes. Every response includes `X-Content-Type-Options: nosniff`, and error plus direct Markdown responses include `X-Robots-Tag: noindex`. Backed strictly by cached server loaders and static locale catalogs, and also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1730,7 +1730,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Clean Markdown document (`text/markdown; charset=utf-8`) with canonical URL, `Observed At` timestamp, VND pricing, 5-star ratings, `Vary: Accept, Accept-Language`, and `X-Content-Type-Options: nosniff`.',
+                'Clean Markdown document (`text/markdown; charset=utf-8`) with canonical URL, `Observed At` timestamp, VND pricing, 5-star ratings, `Vary: Accept, Accept-Language`, and `X-Content-Type-Options: nosniff`. Healthy cacheable `/combo-cart?items=...` (`public, s-maxage=60, stale-while-revalidate=300`) responses emit static-only `RateLimit-Policy: 60;w=60` without per-caller `RateLimit-Limit`, `RateLimit-Remaining`, or `RateLimit-Reset` headers.',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=300, stale-while-revalidate=3600',
@@ -1738,7 +1738,7 @@ function buildBaseRateOpenApiSpec(
                     degradedReason:
                       'primary or auxiliary DB reads degrade (covering `/`, `/categories`, `/chains`, `/combo-cart`, `/deals`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/requests`, `/merchants/{slug}`, `/compare/{a}-vs-{b}`, `/{category}`, and `/{category}/{slug}`, including Wave 118 auxiliary `place_details` enrichment failures on place product routes)',
                     extraNotes:
-                      'Static routes (`/compare`, `/developers`, `/inspect`, `/faq`, `/about-us`, `/methodology`, `/privacy-policy`, `/terms`, `/contact-us`, and `/combo-cart` without `items`) use `public, s-maxage=3600, stale-while-revalidate=86400`; `/combo-cart?items=...` uses `public, s-maxage=60, stale-while-revalidate=300` on clean reads (or `no-store` when Item slug/compare-pin resolution or auxiliary item category-slug reads degrade); cookie-customized negotiated requests return `private, no-store`.',
+                      'Static routes (`/compare`, `/developers`, `/inspect`, `/faq`, `/about-us`, `/methodology`, `/privacy-policy`, `/terms`, `/contact-us`, and `/combo-cart` without `items`) use `public, s-maxage=3600, stale-while-revalidate=86400`; `/combo-cart?items=...` uses `public, s-maxage=60, stale-while-revalidate=300` on clean reads with static-only `RateLimit-Policy: 60;w=60` and no per-caller `RateLimit-Limit`/`RateLimit-Remaining`/`RateLimit-Reset` headers (or `no-store` with per-caller `RateLimit-*` headers when Item slug/compare-pin resolution or auxiliary item category-slug reads degrade); cookie-customized negotiated requests return `private, no-store`.',
                   }
                 ),
                 Vary: {
@@ -1770,6 +1770,11 @@ function buildBaseRateOpenApiSpec(
                     'Prevents search engines from indexing direct `/api/v1/rate/markdown` responses (`noindex`).',
                   schema: { type: 'string', example: 'noindex' },
                 },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header emitted on `/combo-cart?items=...` responses (`60;w=60`). Healthy CDN-cacheable `public, s-maxage=60` `/combo-cart?items=...` responses emit static-only `RateLimit-Policy: 60;w=60` and omit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` headers; degraded `no-store` `/combo-cart?items=...` responses retain per-caller `RateLimit-*` headers.',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
               },
               content: {
                 'text/markdown': {
@@ -1778,7 +1783,7 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '400': errorResponse(
-              'Malformed or oversized request URL (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative/backslash prefix, ASCII control characters, or raw UTF-16 lone surrogates; rejected fail-fast before rate limits with `code: "INVALID_QUERY"`), invalid or non-negotiable `path` parameter, or invalid `/combo-cart` query parameters (`code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex`.',
+              'Malformed or oversized request URL (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative/backslash prefix, raw or decoded query key/value ASCII control characters including percent-encoded control chars, or raw UTF-16 lone surrogates; rejected fail-fast before rate limits with `code: "INVALID_QUERY"`), invalid or non-negotiable `path` parameter, or invalid `/combo-cart` query parameters (`code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex`.',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -6295,12 +6300,51 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Get /rewards gamification hub summary (open weekly pool, active quests, and optional authenticated account/ledger)',
           description:
-            'Returns the active weekly fixed-cap RATE pool, public quest catalog, rank perks table, and RATE spend utilities. When called with a valid session cookie or Bearer token, also includes the caller account HUD, quest progress, and recent 25 immutable RATE ledger entries. Fails open to the public catalog if reward tables are not yet provisioned and always responds with `Cache-Control: private, no-store` and `Vary: Cookie, Authorization`.',
+            'Returns the active weekly fixed-cap RATE pool, public quest catalog, rank perks table, and RATE spend utilities. When called with a valid session cookie or Bearer token, also includes the caller account HUD, quest progress, and recent 25 immutable RATE ledger entries. Fails open to the public catalog if reward tables are not yet provisioned. Fail-fast validates bounded request URLs and query parameters before charging the 60/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative `//`, backslash `/\\`/`\\`, raw or decoded query ASCII control chars, and raw UTF-16 lone surrogates with HTTP 400 `code: "INVALID_QUERY"` and static uncharged policy headers `RateLimit-Policy: 60;w=60`, `RateLimit-Limit: 60`, `RateLimit-Remaining: 60`, `RateLimit-Reset: 60`). Exceeding 60 requests per minute from one client returns HTTP 429 (`code: "RATE_LIMIT_EXCEEDED"`) with `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 60;w=60`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy`. Returns guarded HTTP 503 (`code: "SERVICE_UNAVAILABLE"`) if both primary and anonymous fallback reads fail. Every GET response sets `Cache-Control: private, no-store`, `Vary: Cookie, Authorization`, and `X-Content-Type-Options: nosniff`.',
           tags: ['Platform Telemetry'],
           responses: {
             '200': {
               description:
-                'Rewards hub summary payload (public catalog or personalized when authenticated).',
+                'Rewards hub summary payload (public catalog or personalized when authenticated). Always returned with `Cache-Control: private, no-store`, `Vary: Cookie, Authorization`, `X-Content-Type-Options: nosniff`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy: 60;w=60`.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Never cached: rewards hub responses are private and non-cacheable.',
+                  schema: { type: 'string', example: 'private, no-store' },
+                },
+                Vary: {
+                  description:
+                    'Varies by session authentication headers (`Cookie, Authorization`).',
+                  schema: {
+                    type: 'string',
+                    example: 'Cookie, Authorization',
+                  },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second rate-limit window.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window.',
+                  schema: { type: 'integer', example: 59 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 requests per minute quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+              },
               content: jsonBody({
                 type: 'object',
                 required: [
@@ -6455,6 +6499,145 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
+            '400': errorResponse(
+              'Malformed or oversized request URL or query parameters (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative `//`, backslash `/\\`/`\\`, raw or decoded query ASCII control characters, or raw UTF-16 lone surrogates). Rejected fail-fast before charging the 60/min rate limiter (`code: "INVALID_QUERY"`) with static uncharged policy headers (`RateLimit-Policy: 60;w=60`, `RateLimit-Limit: 60`, `RateLimit-Remaining: 60`, `RateLimit-Reset: 60`), `Cache-Control: private, no-store`, `Vary: Cookie, Authorization`, and `X-Content-Type-Options: nosniff`.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Never cached: error responses are private and non-cacheable.',
+                  schema: { type: 'string', example: 'private, no-store' },
+                },
+                Vary: {
+                  description:
+                    'Varies by session authentication headers (`Cookie, Authorization`).',
+                  schema: {
+                    type: 'string',
+                    example: 'Cookie, Authorization',
+                  },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second rate-limit window (uncharged pre-limit policy header).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static full window quota (60) because fail-fast URL validation rejects before charging the rate limiter.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Window duration in seconds (static pre-limit policy header).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 requests per minute quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+              }
+            ),
+            '429': errorResponse(
+              'More than 60 requests per minute from one client (`code: "RATE_LIMIT_EXCEEDED"`). Always returned with `Cache-Control: private, no-store`, `Vary: Cookie, Authorization`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 60;w=60`, and `Access-Control-Expose-Headers`.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Never cached: rate-limited responses are private and non-cacheable.',
+                  schema: { type: 'string', example: 'private, no-store' },
+                },
+                Vary: {
+                  description:
+                    'Varies by session authentication headers (`Cookie, Authorization`).',
+                  schema: {
+                    type: 'string',
+                    example: 'Cookie, Authorization',
+                  },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'Retry-After': {
+                  description: 'Seconds to wait before retrying.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second rate-limit window.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window (0 on 429).',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 requests per minute quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+              }
+            ),
+            '503': errorResponse(
+              'Rewards summary is temporarily unavailable after both primary and anonymous fallback reads failed (`code: "SERVICE_UNAVAILABLE"`). Always returned with `Cache-Control: private, no-store`, `Vary: Cookie, Authorization`, `X-Content-Type-Options: nosniff`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy: 60;w=60`.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Never cached: service unavailable responses are private and non-cacheable.',
+                  schema: { type: 'string', example: 'private, no-store' },
+                },
+                Vary: {
+                  description:
+                    'Varies by session authentication headers (`Cookie, Authorization`).',
+                  schema: {
+                    type: 'string',
+                    example: 'Cookie, Authorization',
+                  },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second rate-limit window.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window.',
+                  schema: { type: 'integer', example: 59 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 requests per minute quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+              }
+            ),
           },
         },
       },
