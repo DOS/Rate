@@ -401,22 +401,29 @@ afterEach(async () => {
 });
 
 describe('origin-evidence, markdown, and OG 5xx envelope guards (DOS/Rate#4968)', () => {
-  it('GET /api/v1/rate/origin-evidence/[uid] returns 500 + Cache-Control: no-store on error-less 5xx, PGRST205+503, and malformed envelopes', async () => {
+  it('GET /api/v1/rate/origin-evidence/[uid] returns 503 on gateway 502/503 envelopes and 500 on malformed envelopes (both with Cache-Control: no-store, never 404)', async () => {
     const { NextRequest } = await import('next/server');
     const { setRateClientForTests } = await import('@/lib/rate-api');
     const originEvidenceRoute = await import('../origin-evidence/[uid]/route');
-    const failClosedCases: Array<{ label: string; response: unknown }> = [
+    const failClosedCases: Array<{
+      label: string;
+      response: unknown;
+      expectedStatus: 500 | 503;
+    }> = [
       {
         label: 'error-less 503',
         response: { data: null, error: null, status: 503 },
+        expectedStatus: 503,
       },
       {
         label: 'error-less string 502',
         response: { data: null, error: null, status: '502' },
+        expectedStatus: 503,
       },
       {
         label: 'PGRST205 with envelope status 503',
         response: { data: null, error: { code: 'PGRST205' }, status: 503 },
+        expectedStatus: 503,
       },
       {
         label: 'PGRST205 with error.status 503',
@@ -425,26 +432,35 @@ describe('origin-evidence, markdown, and OG 5xx envelope guards (DOS/Rate#4968)'
           error: { code: 'PGRST205', status: 503 },
           status: 503,
         },
+        expectedStatus: 503,
       },
-      { label: 'null envelope', response: null },
-      { label: 'array envelope', response: [] },
-      { label: 'empty envelope', response: {} },
+      { label: 'null envelope', response: null, expectedStatus: 500 },
+      { label: 'array envelope', response: [], expectedStatus: 500 },
+      { label: 'empty envelope', response: {}, expectedStatus: 500 },
       {
         label: 'throwing getter on status',
         response: makeThrowingGetterEnvelope('status'),
+        expectedStatus: 500,
       },
       {
         label: 'throwing getter on data',
         response: makeThrowingGetterEnvelope('data'),
+        expectedStatus: 500,
       },
-      { label: 'revoked proxy envelope', response: makeRevokedProxy() },
+      {
+        label: 'revoked proxy envelope',
+        response: makeRevokedProxy(),
+        expectedStatus: 500,
+      },
       {
         label: 'malformed string data',
         response: { data: '<html>503</html>', error: null, status: 200 },
+        expectedStatus: 500,
       },
       {
         label: 'malformed array data',
         response: { data: [], error: null, status: 200 },
+        expectedStatus: 500,
       },
     ];
 
@@ -459,14 +475,19 @@ describe('origin-evidence, markdown, and OG 5xx envelope guards (DOS/Rate#4968)'
       });
       assert.equal(
         res.status,
-        500,
-        `${testCase.label} must return HTTP 500 instead of 404`
+        testCase.expectedStatus,
+        `${testCase.label} must return HTTP ${testCase.expectedStatus} instead of 404`
       );
       assert.equal(
         res.headers.get('cache-control'),
         'no-store',
         `${testCase.label} must set Cache-Control: no-store`
       );
+      if (testCase.expectedStatus === 503) {
+        const body = (await res.json()) as { ok?: unknown; code?: unknown };
+        assert.equal(body.ok, false);
+        assert.equal(body.code, 'SERVICE_UNAVAILABLE');
+      }
     }
 
     // Genuine pre-rollout PGRST205 (404) and genuine not-found (200, null) still return 404 + short public cache.
