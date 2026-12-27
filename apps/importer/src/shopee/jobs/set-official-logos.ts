@@ -32,9 +32,11 @@
  * that changed since is skipped and reported. A revert puts back each row's snapshot only where
  * the row still holds the logo this job wrote: its `metadata.image_source` records that logo write,
  * and its Item is put back only while it still belongs to the master. A snapshot whose previous
- * pictures are not https URLs is refused. Unknown, repeated or `--flag=value` arguments fail.
+ * pictures are not https URLs is refused. Unknown, repeated or `--flag=value` arguments fail, and
+ * so does a snapshot or report path that goes through a symbolic link.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -66,12 +68,27 @@ const PAGE_SIZE = 1000;
 export const MAX_OFFICIAL_LOGO_PAGES = 1_000;
 const IN_CHUNK = 100;
 const FETCH_CONCURRENCY = 4;
+const MAX_FETCH_CONCURRENCY = 32;
 const MAX_CLI_ARG_LENGTH = 4096;
 /** A pinned plan lists every model_key it approves, so `--only` may be long. */
 const MAX_ONLY_ARG_LENGTH = 65_536;
+const MAX_CREATED_AT_LENGTH = 64;
+const MAX_SNAPSHOT_DEPTH = 64;
 const MAX_SAMPLES = 10;
 
 export type LogoEntity = 'organization' | 'service' | 'place';
+
+/** A C0/C1 control character, or a UTF-16 surrogate without its pair (`\p{Cs}` under the `u` flag). */
+const UNSAFE_TEXT = /[\p{Cc}\p{Cs}]/u;
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** The table's own entry: a key such as `toString` never finds what `Object.prototype` holds. */
+function ownEntry<T>(table: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
 
 /* ------------------------------------------------------------------------------------------ */
 /* Arguments                                                                                  */
@@ -92,6 +109,10 @@ export function parseLogoArgs(argv: readonly string[]): LogoArgs {
   const flags = new Set<string>();
   const values = new Map<string, string>();
   const valued = new Set(['--expect', '--snapshot-dir', '--revert', '--report-json', '--only']);
+  const paths = new Set(['--snapshot-dir', '--revert', '--report-json']);
+  for (let i = 0; i < argv.length; i++) {
+    if (typeof argv[i] !== 'string') throw new Error(`argument ${i + 1} is not a string`);
+  }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--apply') {
@@ -101,9 +122,12 @@ export function parseLogoArgs(argv: readonly string[]): LogoArgs {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       const maxLength = arg === '--only' ? MAX_ONLY_ARG_LENGTH : MAX_CLI_ARG_LENGTH;
-      if (value.length > maxLength || /\p{Cc}/u.test(value)) {
-        throw new Error(`${arg} has a value that is too long or holds a control character`);
+      if (value.length > maxLength || UNSAFE_TEXT.test(value)) {
+        throw new Error(
+          `${arg} has a value that is too long or holds a control character or a lone surrogate`
+        );
       }
+      if (paths.has(arg) && value.trim() === '') throw new Error(`${arg} needs a path`);
       if (values.has(arg)) throw new Error(`${arg} is repeated`);
       values.set(arg, value);
       i++;
@@ -115,7 +139,7 @@ export function parseLogoArgs(argv: readonly string[]): LogoArgs {
   let expect: number | undefined;
   const expectRaw = values.get('--expect');
   if (expectRaw !== undefined) {
-    if (!/^\d+$/.test(expectRaw.trim()) || !Number.isSafeInteger(Number(expectRaw))) {
+    if (!/^\d+$/.test(expectRaw) || !Number.isSafeInteger(Number(expectRaw))) {
       throw new Error(`--expect needs a whole number, got ${JSON.stringify(expectRaw)}`);
     }
     expect = Number(expectRaw);
@@ -670,22 +694,42 @@ function hasImage(row: { images: readonly string[]; thumbnail: string | null }):
   return (row.thumbnail ?? '').trim() !== '' || row.images.some(i => (i ?? '').trim() !== '');
 }
 
-async function mapLimit<T, R>(
+/**
+ * Runs `fn` over the items, at most `limit` at a time, and returns the results in order. A hole in
+ * `items` is skipped, and a `limit` that is no whole number from 1 up counts as 1: with NaN or 0 no
+ * worker would start and the result would be nothing but holes.
+ */
+export async function mapLimit<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T) => Promise<R>
 ): Promise<R[]> {
-  const out: R[] = new Array(items.length);
+  // `filter` never visits a hole, so this is dense.
+  const dense = items.filter(() => true);
+  const workers = Number.isSafeInteger(limit) && limit >= 1 ? limit : 1;
+  const out: R[] = new Array(dense.length);
   let next = 0;
   await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) {
+    Array.from({ length: Math.min(workers, MAX_FETCH_CONCURRENCY, dense.length) }, async () => {
+      while (next < dense.length) {
         const i = next++;
-        out[i] = await fn(items[i]!);
+        out[i] = await fn(dense[i]!);
       }
     })
   );
   return out;
+}
+
+/** A row the plan can read: a hole, a null or a row of another entity type is not planned. */
+function isPlannableMaster(row: unknown): row is LogoMasterRow {
+  return (
+    isPlainRecord(row) &&
+    ['id', 'model_key', 'name', 'brand'].every(k => typeof row[k] === 'string') &&
+    typeof row.entity_type === 'string' &&
+    VALID_LOGO_ENTITIES.has(row.entity_type) &&
+    safeIsArray(row.images) &&
+    isPlainRecord(row.metadata)
+  );
 }
 
 export async function planLogos(
@@ -693,7 +737,7 @@ export async function planLogos(
   deps: PlanDeps,
   only?: readonly string[]
 ): Promise<LogoPlan> {
-  const masters = await store.listMasters();
+  const masters = (await store.listMasters()).filter(isPlannableMaster);
   if (only !== undefined) {
     assertOnlyKnown(
       only,
@@ -743,7 +787,7 @@ export async function planLogos(
   }
   // The logo of each organization: its own picture if it has one, else the one found on its site.
   const reports = await mapLimit(neededOrgs, FETCH_CONCURRENCY, async (org): Promise<OrgReport> => {
-    const pin = PINNED_LOGOS[org.model_key];
+    const pin = ownEntry(PINNED_LOGOS, org.model_key);
     if (pin && deps.pickPinned && !pictureOf(org)?.startsWith('https://')) {
       const pinTokens = brandTokensOf(org.name, org.brand, org.model_key.split(':')[1] ?? '');
       const result = await deps.pickPinned(pin.url, siteOf(org), pinTokens);
@@ -767,7 +811,7 @@ export async function planLogos(
         rejected: result.rejected,
       };
     }
-    if (EXCLUDED_ORGS[org.model_key]) {
+    if (ownEntry(EXCLUDED_ORGS, org.model_key)) {
       return {
         modelKey: org.model_key,
         name: org.name,
@@ -826,7 +870,7 @@ export async function planLogos(
   const pickedAt = (deps.now ?? (() => new Date()))().toISOString();
 
   const consider = (m: LogoMasterRow, owner: LogoMasterRow | null): void => {
-    if (outside(m)) return;
+    if (outside(m) || !Object.hasOwn(byType, m.entity_type)) return;
     const counts = byType[m.entity_type];
     const item = itemOf(m);
     const logo = owner ? logoOfOrg(owner) : null;
@@ -995,8 +1039,9 @@ export function formatLogoPlan(plan: LogoPlan): string {
   const missing = plan.orgs.filter(o => o.outcome !== 'logo' && o.outcome !== 'has-image');
   lines.push(`organizations without a logo (${missing.length}):`);
   for (const o of missing) {
-    const why = EXCLUDED_ORGS[o.modelKey]
-      ? `; excluded after review: ${EXCLUDED_ORGS[o.modelKey]}`
+    const excluded = ownEntry(EXCLUDED_ORGS, o.modelKey);
+    const why = excluded
+      ? `; excluded after review: ${excluded}`
       : o.rejected.length
         ? `; tried ${o.rejected.length}: ${[...new Set(o.rejected.map(r => r.reason))].join(', ')}`
         : '';
@@ -1043,14 +1088,64 @@ export function buildLogoSnapshot(plan: LogoPlan, now: Date = new Date()): LogoS
   return { version: 1, createdAt: now.toISOString(), writes: plan.writes };
 }
 
+/** Throws unless `file` lies strictly inside `dir` (both are resolved first). */
+function assertPathWithinDir(dir: string, file: string): void {
+  const rel = path.relative(path.resolve(dir), path.resolve(file));
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`${file} is outside ${dir}`);
+  }
+}
+
+/**
+ * Throws when `file`, or a directory on the way to it, is a symbolic link: the job would then read
+ * or write somewhere other than the path says. A link directly under the filesystem root is
+ * allowed, because only the system can put one there (macOS links `/tmp` and `/var`). Parts that
+ * do not exist yet are fine.
+ */
+async function assertNoSymlink(file: string): Promise<void> {
+  const full = path.resolve(file);
+  const { root } = path.parse(full);
+  const parts = full.slice(root.length).split(path.sep).filter(Boolean);
+  let current = root;
+  for (const [depth, part] of parts.entries()) {
+    current = path.join(current, part);
+    let isLink: boolean;
+    try {
+      isLink = (await lstat(current)).isSymbolicLink();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw err;
+    }
+    if (isLink && (depth > 0 || parts.length === 1)) {
+      throw new Error(`${current} is a symbolic link: use the real path`);
+    }
+  }
+}
+
+/** `createdAt` names the snapshot file, so it must be one plain path segment. */
+function assertSafeCreatedAt(value: unknown): asserts value is string {
+  if (
+    typeof value !== 'string' ||
+    value.length > MAX_CREATED_AT_LENGTH ||
+    !/^[0-9A-Za-z][0-9A-Za-z.:+-]*$/.test(value) ||
+    value.includes('..')
+  ) {
+    throw new Error('createdAt is not a plain timestamp');
+  }
+}
+
 export function createLogoSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): LogoSnapshotWriter {
   return async snapshot => {
+    assertSafeCreatedAt(snapshot.createdAt);
     const file = path.resolve(
       dir,
       `set-official-logos-${snapshot.createdAt.replace(/[:.]/g, '-')}.json`
     );
+    assertPathWithinDir(dir, file);
+    await assertNoSymlink(file);
     const text = `${JSON.stringify(snapshot, null, 2)}\n`;
     await mkdir(path.dirname(file), { recursive: true });
+    // `wx` also refuses a link that appeared at the file since the check.
     await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
     const back = await readFile(file, 'utf8');
     if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
@@ -1058,13 +1153,58 @@ export function createLogoSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): Lo
   };
 }
 
-/** A picture a revert may put back: an https URL, or a blank entry (a row that had no picture). */
-function isRestorableSourceUrl(value: unknown): boolean {
-  return value === null || (typeof value === 'string' && /^https:\/\/[^\s]+$/.test(value));
+/** Reads and checks the snapshot a `--revert` names; a symbolic link is refused. */
+export async function readLogoSnapshot(file: string): Promise<LogoSnapshot> {
+  await assertNoSymlink(file);
+  // O_NOFOLLOW (absent on Windows) closes the gap between the check and the read.
+  const flag = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  return parseLogoSnapshot(JSON.parse(await readFile(file, { encoding: 'utf8', flag })));
 }
 
+/** Writes the `--report-json` file: a new file only, never through a symbolic link. */
+export async function writeLogoReport(file: string, orgs: readonly OrgReport[]): Promise<void> {
+  await assertNoSymlink(file);
+  await writeFile(file, `${JSON.stringify(orgs, null, 2)}\n`, { flag: 'wx', encoding: 'utf8' });
+}
+
+function isRestorableHttpsUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https:\/\/[^\s]+$/.test(value) && !UNSAFE_TEXT.test(value);
+}
+
+function isRestorableSourceUrl(value: unknown): boolean {
+  return value === null || isRestorableHttpsUrl(value);
+}
+
+/** A picture a revert may put back: an https URL, or a blank entry (a row that had no picture). */
 function isRestorablePicture(value: unknown): boolean {
-  return typeof value === 'string' && (value.trim() === '' || /^https:\/\/[^\s]+$/.test(value));
+  return typeof value === 'string' && (value.trim() === '' || isRestorableHttpsUrl(value));
+}
+
+const POLLUTING_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * What is wrong with the shape of a snapshot value at any depth, or null: only plain objects with
+ * plain data properties, no key that reaches a prototype, and no hole in an array.
+ */
+function snapshotShapeProblem(value: unknown, at: string, depth = 0): string | null {
+  if (typeof value !== 'object' || value === null) return null;
+  if (depth > MAX_SNAPSHOT_DEPTH) return `${at} is nested too deeply`;
+  const isArray = safeIsArray(value);
+  if (!isArray) {
+    const proto: unknown = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return `${at} is not a plain object`;
+  }
+  const keys = isArray ? value.keys() : Object.getOwnPropertyNames(value);
+  for (const key of keys) {
+    const name = String(key);
+    if (!isArray && POLLUTING_KEYS.has(name)) return `${at} has the unsafe key ${name}`;
+    const prop = Object.getOwnPropertyDescriptor(value, name);
+    if (!prop) return `${at} is a sparse array`;
+    if (!('value' in prop)) return `${at} has the accessor ${name}`;
+    const problem = snapshotShapeProblem(prop.value, `${at}.${name}`, depth + 1);
+    if (problem) return problem;
+  }
+  return null;
 }
 
 export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
@@ -1074,7 +1214,14 @@ export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('not an object');
   const rec = raw as Record<string, unknown>;
   if (rec.version !== 1) return fail('version is not 1');
-  if (typeof rec.createdAt !== 'string') return fail('createdAt');
+  const shapeProblem = snapshotShapeProblem(rec, 'snapshot');
+  if (shapeProblem) return fail(shapeProblem);
+  const createdAt = rec.createdAt;
+  try {
+    assertSafeCreatedAt(createdAt);
+  } catch (err) {
+    return fail(errorText(err));
+  }
   if (!Array.isArray(rec.writes)) return fail('writes');
   const isObj = (v: unknown): v is Record<string, unknown> =>
     !!v && typeof v === 'object' && !Array.isArray(v);
@@ -1100,9 +1247,12 @@ export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
     if (!isObj(pm.metadata)) return fail(`write ${i} metadata`);
     // The metadata is written back as it is, and the web app reads `image_source.url` as the logo
     // address: a stored one must be an object whose url, if any, is https.
-    if ('image_source' in pm.metadata) {
+    if (Object.hasOwn(pm.metadata, 'image_source')) {
       const src = pm.metadata.image_source;
-      if (src !== null && (!isObj(src) || ('url' in src && !isRestorableSourceUrl(src.url)))) {
+      if (
+        src !== null &&
+        (!isObj(src) || (Object.hasOwn(src, 'url') && !isRestorableSourceUrl(src.url)))
+      ) {
         return fail(`write ${i} previous metadata.image_source url must be https`);
       }
     }
@@ -1117,11 +1267,10 @@ export function parseLogoSnapshot(raw: unknown): LogoSnapshot {
         return fail(`write ${i} previous item pictures must be https URLs`);
       }
     }
-    if (!/^https:\/\/[^\s]+$/.test(w.logoUrl as string))
-      return fail(`write ${i} logoUrl is not https`);
+    if (!isRestorableHttpsUrl(w.logoUrl)) return fail(`write ${i} logoUrl is not https`);
     return w as unknown as LogoWrite;
   });
-  return { version: 1, createdAt: rec.createdAt, writes };
+  return { version: 1, createdAt, writes };
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1164,9 +1313,7 @@ export async function runLogos(
       parseLogoSnapshot(JSON.parse(JSON.stringify(snapshot)));
       snapshotPath = await deps.writeSnapshot(snapshot);
     } catch (err) {
-      throw new Error(
-        `snapshot could not be written, nothing changed: ${err instanceof Error ? err.message : String(err)}`
-      );
+      throw new Error(`snapshot could not be written, nothing changed: ${errorText(err)}`);
     }
     deps.announce?.(`snapshot: ${snapshotPath}`);
   }
@@ -1178,7 +1325,7 @@ export async function runLogos(
       changed = await store.writeLogo(w);
     } catch (err) {
       throw new Error(
-        `write failed at ${w.modelKey}: ${err instanceof Error ? err.message : String(err)} (written so far: ${written}; snapshot ${snapshotPath ?? 'none'})`
+        `write failed at ${w.modelKey}: ${errorText(err)} (written so far: ${written}; snapshot ${snapshotPath ?? 'none'})`
       );
     }
     if (changed.master === 1 || changed.item === 1) written += 1;
@@ -1208,7 +1355,14 @@ export async function runRevert(
   let restored = 0;
   const skipped: string[] = [];
   for (const w of snapshot.writes) {
-    const changed = await store.restoreLogo(w);
+    let changed: { master: number; item: number };
+    try {
+      changed = await store.restoreLogo(w);
+    } catch (err) {
+      throw new Error(
+        `revert failed at ${w.modelKey}: ${errorText(err)} (restored so far: ${restored})`
+      );
+    }
     if (changed.master === 1) restored += 1;
     else skipped.push(`${w.modelKey} (no longer holds the logo this job wrote)`);
   }
@@ -2083,8 +2237,8 @@ if (isDirectExecution) {
     dotenv.config({ quiet: true });
     dotenv.config({ path: '../../.env', quiet: true });
     const args = parseLogoArgs(process.argv.slice(2));
-    if (args.revert) {
-      const snapshot = parseLogoSnapshot(JSON.parse(await readFile(args.revert, 'utf8')));
+    if (args.revert !== undefined) {
+      const snapshot = await readLogoSnapshot(args.revert);
       if (!args.apply) {
         process.stdout.write(`${formatRevert(snapshot)}\n`);
         return;
@@ -2096,13 +2250,10 @@ if (isDirectExecution) {
       );
       return;
     }
+    // A bad report path fails here, not after minutes of fetching.
+    if (args.reportJson !== undefined) await assertNoSymlink(args.reportJson);
     const result = await setOfficialLogos(args);
-    if (args.reportJson) {
-      await writeFile(args.reportJson, `${JSON.stringify(result.plan.orgs, null, 2)}\n`, {
-        flag: 'wx',
-        encoding: 'utf8',
-      });
-    }
+    if (args.reportJson !== undefined) await writeLogoReport(args.reportJson, result.plan.orgs);
     process.stdout.write(`${formatLogoPlan(result.plan)}\n`);
     if (result.dryRun) {
       process.stdout.write(
@@ -2116,10 +2267,7 @@ if (isDirectExecution) {
       );
     }
   })().catch((err: unknown) => {
-    logger.error(
-      'logos.fatal',
-      `Logo run failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    logger.error('logos.fatal', `Logo run failed: ${errorText(err)}`);
     process.exit(1);
   });
 }
