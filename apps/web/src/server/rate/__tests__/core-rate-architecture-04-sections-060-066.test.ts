@@ -224,7 +224,7 @@ async function runPart04() {
     )
   );
 
-  assert.ok([200, 500].includes(leaderboardGet.status));
+  assert.ok([200, 500, 503].includes(leaderboardGet.status));
 
   const statsGet = await statsRoute.GET();
 
@@ -1530,7 +1530,7 @@ async function runPart04() {
       'getRatePlatformStats must never scan the entire products table via unfiltered GET (#386)'
     );
 
-    // 66.3 GET /api/v1/rate/leaderboard computes deal_radar via getMasterProductOffersBatch and returns CORS on 500
+    // 66.3 GET /api/v1/rate/leaderboard computes deal_radar via getMasterProductOffersBatch and returns CORS on 503 outage
     const { GET: getLeaderboardRoute } =
       await import('@/app/api/v1/rate/leaderboard/route');
     globalThis.fetch = (async () =>
@@ -1543,11 +1543,11 @@ async function runPart04() {
         'https://rate.vn/api/v1/rate/leaderboard?category=earbuds&brand=bose-err-386'
       )
     );
-    assert.equal(lbErrRes.status, 500);
+    assert.equal(lbErrRes.status, 503);
     assert.equal(
       lbErrRes.headers.get('access-control-allow-origin'),
       '*',
-      'GET /api/v1/rate/leaderboard 500 response must include Access-Control-Allow-Origin: * (#386)'
+      'GET /api/v1/rate/leaderboard 503 response must include Access-Control-Allow-Origin: * (#386)'
     );
 
     // 66.4 GET /api/v1/rate/watchlist filters out > MAX_VALID_VND_PRICE and normalizes inverted price_original
