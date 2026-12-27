@@ -32,6 +32,7 @@ import type { SupportedRateLocale } from '@/lib/rate-i18n';
 import { parseApiDisplayLocale } from '../display-name';
 import {
   HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -54,6 +55,7 @@ const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
 const MAX_LOCALE_PARAM_LENGTH = 64;
 const MAX_LEADERBOARD_ITEMS = 500;
+const MAX_LEADERBOARD_RADAR_OFFERS = 20_000;
 const MAX_KEY_SPEC_DEPTH = 4;
 const MAX_KEY_SPEC_KEYS = 64;
 const MAX_KEY_SPEC_ARRAY_ITEMS = 64;
@@ -292,6 +294,46 @@ function copyBoundedSearchParams(
   return { kind: 'ok', params: clean };
 }
 
+function isMalformedRawUrl(rawUrl: string): boolean {
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return true;
+  }
+  const trimmedUrl = rawUrl.trim();
+  return (
+    trimmedUrl.length === 0 ||
+    trimmedUrl.startsWith('//') ||
+    trimmedUrl.startsWith('/\\') ||
+    trimmedUrl.startsWith('\\')
+  );
+}
+
+function parseValidatedRawUrl(rawUrl: string): URL | null {
+  if (isMalformedRawUrl(rawUrl)) {
+    return null;
+  }
+  const trimmedUrl = rawUrl.trim();
+  try {
+    const isRelative = trimmedUrl.startsWith('/');
+    const parsed = isRelative
+      ? new URL(trimmedUrl, 'https://rate.vn')
+      : new URL(trimmedUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (isRelative && parsed.origin !== 'https://rate.vn') {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
   if (request === null || typeof request !== 'object' || safeIsArray(request)) {
     return { kind: 'error', error: new TypeError('Invalid request object') };
@@ -304,6 +346,7 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
     return { kind: 'error', error };
   }
 
+  let nextUrlParams: URLSearchParams | null = null;
   if (hasNextUrl) {
     let nextUrl: unknown;
     try {
@@ -321,9 +364,8 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
         if (hasNonObjectProtoProp(nextUrl, 'href')) {
           const href = (nextUrl as { href?: unknown }).href;
           if (
-            typeof href === 'string' &&
-            (href.length > MAX_REQUEST_URL_LENGTH ||
-              HAS_CONTROL_CHAR_RE.test(href))
+            href !== undefined &&
+            (typeof href !== 'string' || parseValidatedRawUrl(href) === null)
           ) {
             return { kind: 'invalid_url' };
           }
@@ -336,8 +378,11 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
         if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
           const sp = (nextUrl as { searchParams?: unknown }).searchParams;
           const copied = copyBoundedSearchParams(sp);
-          if (copied.kind === 'ok' || copied.kind === 'invalid_url') {
+          if (copied.kind === 'invalid_url') {
             return copied;
+          }
+          if (copied.kind === 'ok') {
+            nextUrlParams = copied.params;
           }
         }
       } catch {
@@ -364,43 +409,23 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
       if (typeof rawUrl !== 'string') {
         return { kind: 'invalid_url' };
       }
-      if (
-        rawUrl.length === 0 ||
-        rawUrl.length > MAX_REQUEST_URL_LENGTH ||
-        HAS_CONTROL_CHAR_RE.test(rawUrl)
-      ) {
+      const parsed = parseValidatedRawUrl(rawUrl);
+      if (parsed === null) {
         return { kind: 'invalid_url' };
       }
-      const cleanedUrl = sanitizeLoneSurrogates(rawUrl);
-      const trimmedUrl = cleanedUrl.trim();
-      if (
-        trimmedUrl.length === 0 ||
-        trimmedUrl.startsWith('//') ||
-        trimmedUrl.startsWith('/\\') ||
-        trimmedUrl.startsWith('\\')
-      ) {
-        return { kind: 'invalid_url' };
+      if (nextUrlParams !== null) {
+        return { kind: 'ok', params: nextUrlParams };
       }
-      try {
-        const isRelative = trimmedUrl.startsWith('/');
-        const parsed = isRelative
-          ? new URL(trimmedUrl, 'https://rate.vn')
-          : new URL(trimmedUrl);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          return { kind: 'invalid_url' };
-        }
-        if (isRelative && parsed.origin !== 'https://rate.vn') {
-          return { kind: 'invalid_url' };
-        }
-        const copied = copyBoundedSearchParams(parsed.searchParams);
-        if (copied.kind === 'ok') {
-          return copied;
-        }
-        return { kind: 'invalid_url' };
-      } catch {
-        return { kind: 'invalid_url' };
+      const copied = copyBoundedSearchParams(parsed.searchParams);
+      if (copied.kind === 'ok') {
+        return copied;
       }
+      return { kind: 'invalid_url' };
     }
+  }
+
+  if (nextUrlParams !== null) {
+    return { kind: 'ok', params: nextUrlParams };
   }
 
   return { kind: 'ok', params: new URLSearchParams() };
@@ -539,7 +564,7 @@ function safeMapGetOffers(
     if (offersMap instanceof Map) {
       return denseArrayItems<MerchantOffer>(
         offersMap.get(masterId),
-        MAX_LEADERBOARD_ITEMS
+        MAX_LEADERBOARD_RADAR_OFFERS
       );
     }
   } catch {
