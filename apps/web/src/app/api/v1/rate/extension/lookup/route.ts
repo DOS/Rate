@@ -56,7 +56,13 @@ const MAX_QUERY_PARAMS = 64;
 const MAX_LOCALE_PARAM_LENGTH = 64;
 const MAX_SANITIZE_DEPTH = 8;
 const MAX_SANITIZE_KEYS = 256;
+// Preserve per-offer price history maps for up to MAX_OFFER_ARRAY_ITEMS (500)
+// offers while keeping generic plain records capped at MAX_SANITIZE_KEYS (256).
+const MAX_BY_OFFER_KEYS = 512;
 const MAX_SANITIZE_ARRAY_ITEMS = 1_024;
+// Cover up to 1,000 history observations + 500 live_listing points produced by
+// getMasterProductPriceHistory without dropping newest points.
+const MAX_PRICE_HISTORY_POINTS = 1_536;
 const MAX_OFFER_ARRAY_ITEMS = 500;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -168,10 +174,13 @@ function isArrayIndexKey(key: string, length: number): boolean {
 
 function denseArrayItems<T>(
   input: unknown,
-  maxItems: number = MAX_SANITIZE_ARRAY_ITEMS
+  maxItems: number = MAX_SANITIZE_ARRAY_ITEMS,
+  preserveTail = false
 ): T[] {
   const out: T[] = [];
-  if (!safeIsArray(input)) return out;
+  if (!safeIsArray(input) || !Number.isSafeInteger(maxItems) || maxItems <= 0) {
+    return out;
+  }
   const len = safeArrayLength(input);
   if (len === 0) return out;
   let ownKeys: string[];
@@ -188,8 +197,12 @@ function denseArrayItems<T>(
     }
   }
   indices.sort((a, b) => a - b);
-  const limit = Math.min(indices.length, maxItems);
-  for (let i = 0; i < limit; i += 1) {
+  const start =
+    preserveTail && indices.length > maxItems ? indices.length - maxItems : 0;
+  const end = preserveTail
+    ? indices.length
+    : Math.min(indices.length, maxItems);
+  for (let i = start; i < end; i += 1) {
     const idx = indices[i];
     if (idx === undefined) continue;
     let entry: unknown;
@@ -209,7 +222,11 @@ function denseArrayItems<T>(
 function sanitizeJsonValue(
   value: unknown,
   depth = 0,
-  seen: WeakSet<object> = new WeakSet<object>()
+  seen: WeakSet<object> = new WeakSet<object>(),
+  maxKeys: number = MAX_SANITIZE_KEYS,
+  parentKey?: string,
+  maxArrayItems: number = MAX_SANITIZE_ARRAY_ITEMS,
+  preserveArrayTail = false
 ): unknown {
   if (depth > MAX_SANITIZE_DEPTH) return undefined;
   if (value === null || value === undefined || typeof value === 'boolean') {
@@ -229,7 +246,11 @@ function sanitizeJsonValue(
   if (safeIsArray(value)) {
     seen.add(value);
     try {
-      const dense = denseArrayItems<unknown>(value, MAX_SANITIZE_ARRAY_ITEMS);
+      const dense = denseArrayItems<unknown>(
+        value,
+        maxArrayItems,
+        preserveArrayTail
+      );
       const out: unknown[] = [];
       for (let i = 0; i < dense.length; i += 1) {
         const sanitized = sanitizeJsonValue(dense[i], depth + 1, seen);
@@ -246,7 +267,7 @@ function sanitizeJsonValue(
   if (isPlainRecord(value)) {
     seen.add(value);
     try {
-      const keys = safeOwnRecordKeys(value, MAX_SANITIZE_KEYS);
+      const keys = safeOwnRecordKeys(value, maxKeys);
       const out = Object.create(null) as Record<string, unknown>;
       for (let i = 0; i < keys.length; i += 1) {
         const key = keys[i];
@@ -261,7 +282,25 @@ function sanitizeJsonValue(
           continue;
         }
         if (prop === undefined) continue;
-        const sanitized = sanitizeJsonValue(prop, depth + 1, seen);
+        const isRootPriceHistory = depth === 1 && parentKey === 'priceHistory';
+        const childMaxKeys =
+          isRootPriceHistory && cleanKey === 'byOffer'
+            ? MAX_BY_OFFER_KEYS
+            : MAX_SANITIZE_KEYS;
+        const isPriceHistoryPoints =
+          isRootPriceHistory && cleanKey === 'points';
+        const childMaxArrayItems = isPriceHistoryPoints
+          ? MAX_PRICE_HISTORY_POINTS
+          : MAX_SANITIZE_ARRAY_ITEMS;
+        const sanitized = sanitizeJsonValue(
+          prop,
+          depth + 1,
+          seen,
+          childMaxKeys,
+          undefined,
+          childMaxArrayItems,
+          isPriceHistoryPoints
+        );
         if (sanitized !== undefined) {
           setOwnProperty(out, cleanKey, sanitized);
         }
@@ -303,7 +342,13 @@ function copySafeOwnRecord(
         continue;
       }
       if (prop === undefined) continue;
-      const sanitized = sanitizeJsonValue(prop, depth + 1, seen);
+      const sanitized = sanitizeJsonValue(
+        prop,
+        depth + 1,
+        seen,
+        MAX_SANITIZE_KEYS,
+        depth === 0 ? cleanKey : undefined
+      );
       if (sanitized !== undefined) {
         setOwnProperty(out, cleanKey, sanitized);
       }
