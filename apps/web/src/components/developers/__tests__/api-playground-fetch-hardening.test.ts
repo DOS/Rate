@@ -262,7 +262,8 @@ describe('executePlaygroundRequest fetch hardening', () => {
     assert.equal(getRes.statusCode, 200);
     assert.equal(seenGetInit?.method, 'GET');
     assert.equal(seenGetInit?.redirect, 'error');
-    assert.equal(seenGetInit?.signal, controllerGet.signal);
+    assert.ok(seenGetInit?.signal instanceof AbortSignal);
+    assert.equal(seenGetInit?.signal?.aborted, false);
 
     const controllerPost = new AbortController();
     let seenPostInit: RequestInit | undefined;
@@ -282,8 +283,30 @@ describe('executePlaygroundRequest fetch hardening', () => {
     assert.equal(postRes.statusCode, 202);
     assert.equal(seenPostInit?.method, 'POST');
     assert.equal(seenPostInit?.redirect, 'error');
-    assert.equal(seenPostInit?.signal, controllerPost.signal);
+    assert.ok(seenPostInit?.signal instanceof AbortSignal);
+    assert.equal(seenPostInit?.signal?.aborted, false);
     assert.equal(seenPostInit?.body, '{"userConsentOptIn":true}');
+
+    const controllerLinked = new AbortController();
+    let linkedSignal: AbortSignal | undefined;
+    const pendingLinked = executePlaygroundRequest({
+      method: 'GET',
+      customPath: '/api/v1/rate/stats',
+      requestBody: '',
+      invalidPathMessage: 'Invalid path',
+      connectErrorMessage: 'Connect error',
+      signal: controllerLinked.signal,
+      fetchImpl: (_input, init) => {
+        linkedSignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => {});
+      },
+    });
+    assert.ok(linkedSignal instanceof AbortSignal);
+    assert.equal(linkedSignal.aborted, false);
+    controllerLinked.abort();
+    assert.equal(linkedSignal.aborted, true);
+    const linkedRes = await pendingLinked;
+    assert.equal(linkedRes.aborted, true);
   });
 
   test('returns aborted: true immediately when signal is already aborted', async () => {

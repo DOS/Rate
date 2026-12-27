@@ -46,6 +46,10 @@ export const MAX_PLAYGROUND_PATH_LENGTH = 2_048;
 export const MAX_PLAYGROUND_REQUEST_BODY_CHARS = 65_536;
 export const MAX_PLAYGROUND_JSON_DEPTH = 12;
 export const MAX_PLAYGROUND_RESPONSE_BYTES = 1_048_576;
+export const DEFAULT_PLAYGROUND_REQUEST_TIMEOUT_MS = 15_000;
+
+const MAX_PLAYGROUND_REQUEST_TIMEOUT_MS = 60_000;
+const ABORTED_PLAYGROUND_OP = Symbol('aborted_playground_op');
 
 const MAX_PLAYGROUND_PATH_RAW_LENGTH = 4_096;
 const MAX_PLAYGROUND_SEARCH_LENGTH = MAX_PLAYGROUND_PATH_RAW_LENGTH * 2;
@@ -1327,13 +1331,56 @@ export function formatPlaygroundResponsePayload(
   }
 }
 
-function isPlaygroundAbortError(err: unknown): boolean {
-  if (typeof err !== 'object' || err === null) return false;
-  try {
-    return (err as { name?: unknown }).name === 'AbortError';
-  } catch {
-    return false;
+function noopPlayground(): void {}
+
+function resolvePlaygroundTimeoutMs(timeoutMs: unknown): number {
+  if (
+    typeof timeoutMs === 'number' &&
+    Number.isFinite(timeoutMs) &&
+    timeoutMs > 0
+  ) {
+    return Math.max(
+      1,
+      Math.min(Math.floor(timeoutMs), MAX_PLAYGROUND_REQUEST_TIMEOUT_MS)
+    );
   }
+  return DEFAULT_PLAYGROUND_REQUEST_TIMEOUT_MS;
+}
+
+function stripTrailingIncompleteUtf8(bytes: Uint8Array): Uint8Array {
+  const len = bytes.byteLength;
+  if (len === 0) return bytes;
+  const last = bytes[len - 1]!;
+  if (last < 0x80) return bytes;
+
+  let leadIdx = len - 1;
+  let continuations = 0;
+  while (
+    leadIdx > 0 &&
+    continuations < 3 &&
+    (bytes[leadIdx]! & 0xc0) === 0x80
+  ) {
+    leadIdx -= 1;
+    continuations += 1;
+  }
+
+  const lead = bytes[leadIdx]!;
+  let expectedLen = 1;
+  if (lead >= 0xc2 && lead <= 0xdf) {
+    expectedLen = 2;
+  } else if (lead >= 0xe0 && lead <= 0xef) {
+    expectedLen = 3;
+  } else if (lead >= 0xf0 && lead <= 0xf4) {
+    expectedLen = 4;
+  } else {
+    return bytes;
+  }
+
+  const available = len - leadIdx;
+  if (available < expectedLen) {
+    return bytes.subarray(0, leadIdx);
+  }
+  return bytes;
 }
 
 function readSafeHeaderValue(res: Response, headerName: string): string | null {
@@ -1345,79 +1392,318 @@ function readSafeHeaderValue(res: Response, headerName: string): string | null {
   }
 }
 
+async function racePlaygroundFetchWithSignal(
+  fetchPromise: Promise<Response>,
+  signal: AbortSignal
+): Promise<
+  | { readonly aborted: true }
+  | { readonly aborted: false; readonly response: Response }
+> {
+  let settledAsAborted = false;
+  let resolvedRes: Response | undefined;
+  let hasResolvedRes = false;
+  let cancelledRes = false;
+  const cancelOnce = (res: Response | undefined): void => {
+    if (cancelledRes || res === undefined) return;
+    cancelledRes = true;
+    cancelUnreadResponseBody(res);
+  };
+
+  fetchPromise.then((lateRes) => {
+    resolvedRes = lateRes;
+    hasResolvedRes = true;
+    if (settledAsAborted || signal.aborted) {
+      cancelOnce(lateRes);
+    }
+  }, noopPlayground);
+
+  if (signal.aborted) {
+    settledAsAborted = true;
+    if (hasResolvedRes) cancelOnce(resolvedRes);
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof ABORTED_PLAYGROUND_OP>((resolve) => {
+    if (signal.aborted) {
+      resolve(ABORTED_PLAYGROUND_OP);
+      return;
+    }
+    onAbort = () => {
+      settledAsAborted = true;
+      if (hasResolvedRes) cancelOnce(resolvedRes);
+      resolve(ABORTED_PLAYGROUND_OP);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+  try {
+    const raced = await Promise.race([fetchPromise, abortPromise]);
+    if (raced === ABORTED_PLAYGROUND_OP || signal.aborted) {
+      settledAsAborted = true;
+      if (raced !== ABORTED_PLAYGROUND_OP) {
+        cancelOnce(raced);
+      } else if (hasResolvedRes) {
+        cancelOnce(resolvedRes);
+      }
+      return { aborted: true };
+    }
+    return { aborted: false, response: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore listener cleanup errors.
+      }
+    }
+  }
+}
+
 async function readBoundedResponseText(
   res: Response,
   maxBytes: number,
   signal?: AbortSignal
 ): Promise<{ text: string; oversized: boolean; aborted: boolean }> {
+  if (signal?.aborted) {
+    cancelUnreadResponseBody(res);
+    return { text: '', oversized: false, aborted: true };
+  }
+
   let body: ReadableStream<Uint8Array> | null | undefined;
   try {
     body = res.body;
   } catch {
-    body = null;
+    cancelUnreadResponseBody(res);
+    throw new Error('Unreadable response body stream.');
   }
 
-  let getReader: (() => ReadableStreamDefaultReader<Uint8Array>) | undefined;
-  try {
-    if (body && typeof body.getReader === 'function') {
-      getReader = body.getReader.bind(body);
+  let getReaderFn: unknown;
+  if (body != null) {
+    try {
+      getReaderFn = body.getReader;
+    } catch {
+      cancelUnreadResponseBody(res);
+      throw new Error('Unreadable response body stream.');
     }
-  } catch {
-    getReader = undefined;
   }
 
-  if (getReader) {
-    const reader = getReader();
-    const decoder = new TextDecoder('utf-8', { fatal: false });
-    const chunks: string[] = [];
+  if (body != null && typeof getReaderFn === 'function') {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    try {
+      reader = (
+        getReaderFn as (
+          this: ReadableStream<Uint8Array>
+        ) => ReadableStreamDefaultReader<Uint8Array>
+      ).call(body);
+      if (!reader || typeof reader.read !== 'function') {
+        cancelStreamReaderBestEffort(reader);
+        releaseStreamReaderLockBestEffort(reader);
+        cancelUnreadResponseBody(res);
+        throw new Error('Invalid response stream reader.');
+      }
+    } catch (err) {
+      cancelStreamReaderBestEffort(reader);
+      releaseStreamReaderLockBestEffort(reader);
+      cancelUnreadResponseBody(res);
+      if (signal?.aborted) {
+        return { text: '', oversized: false, aborted: true };
+      }
+      throw err;
+    }
+
+    let cancelled = false;
+    const cancelOnce = (): void => {
+      if (cancelled) return;
+      cancelled = true;
+      cancelStreamReaderBestEffort(reader);
+    };
+
+    let onAbort: (() => void) | null = null;
+    const abortPromise: Promise<typeof ABORTED_PLAYGROUND_OP> | null = signal
+      ? new Promise<typeof ABORTED_PLAYGROUND_OP>((resolve) => {
+          if (signal.aborted) {
+            resolve(ABORTED_PLAYGROUND_OP);
+            return;
+          }
+          onAbort = () => {
+            cancelOnce();
+            resolve(ABORTED_PLAYGROUND_OP);
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+        })
+      : null;
+
+    const chunks: Uint8Array[] = [];
     let totalBytes = 0;
     let oversized = false;
     try {
       while (true) {
         if (signal?.aborted) {
-          cancelStreamReaderBestEffort(reader);
+          cancelOnce();
           return { text: '', oversized: false, aborted: true };
         }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || value.byteLength === 0) continue;
+        const readPromise = Promise.resolve(reader.read());
+        if (abortPromise) {
+          readPromise.then(noopPlayground, noopPlayground);
+        }
+        const raced = abortPromise
+          ? await Promise.race([readPromise, abortPromise])
+          : await readPromise;
+        if (raced === ABORTED_PLAYGROUND_OP || signal?.aborted) {
+          cancelOnce();
+          return { text: '', oversized: false, aborted: true };
+        }
+        if (typeof raced !== 'object' || raced === null) {
+          cancelOnce();
+          throw new Error('Malformed stream read result.');
+        }
+        if (raced.done === true) break;
+        const value: unknown = raced.value;
+        if (!(value instanceof Uint8Array)) {
+          cancelOnce();
+          throw new Error('Unexpected non-Uint8Array stream chunk.');
+        }
+        const chunkLen = value.byteLength;
+        if (
+          typeof chunkLen !== 'number' ||
+          !Number.isSafeInteger(chunkLen) ||
+          chunkLen < 0
+        ) {
+          cancelOnce();
+          throw new Error('Invalid stream chunk byte length.');
+        }
+        if (chunkLen === 0) continue;
         const remaining = maxBytes - totalBytes;
-        if (value.byteLength > remaining) {
+        if (chunkLen > remaining) {
           if (remaining > 0) {
-            chunks.push(
-              decoder.decode(value.subarray(0, remaining), { stream: true })
-            );
+            chunks.push(value.slice(0, remaining));
+            totalBytes += remaining;
           }
           oversized = true;
-          cancelStreamReaderBestEffort(reader);
+          cancelOnce();
           break;
         }
-        totalBytes += value.byteLength;
-        chunks.push(decoder.decode(value, { stream: true }));
+        chunks.push(value.slice());
+        totalBytes += chunkLen;
       }
-      chunks.push(decoder.decode());
-      return { text: chunks.join(''), oversized, aborted: false };
+
+      if (signal?.aborted) {
+        cancelOnce();
+        return { text: '', oversized: false, aborted: true };
+      }
+
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const decodeSlice = oversized
+        ? stripTrailingIncompleteUtf8(combined)
+        : combined;
+      const decoded = new TextDecoder('utf-8', { fatal: false }).decode(
+        decodeSlice
+      );
+      return { text: decoded, oversized, aborted: false };
     } catch (err) {
-      cancelStreamReaderBestEffort(reader);
+      cancelOnce();
+      if (signal?.aborted) {
+        return { text: '', oversized: false, aborted: true };
+      }
       throw err;
     } finally {
+      if (signal && onAbort) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore listener cleanup errors.
+        }
+      }
       releaseStreamReaderLockBestEffort(reader);
     }
   }
 
-  const rawText = await res.text();
-  if (signal?.aborted) {
-    return { text: '', oversized: false, aborted: true };
+  let textFn: unknown;
+  try {
+    textFn = res.text;
+  } catch {
+    cancelUnreadResponseBody(res);
+    throw new Error('Unreadable response text method.');
   }
-  const safeText = typeof rawText === 'string' ? rawText : '';
-  if (safeText.length > maxBytes) {
+  if (typeof textFn !== 'function') {
+    cancelUnreadResponseBody(res);
+    throw new Error('Response does not provide text().');
+  }
+
+  let onAbortText: (() => void) | null = null;
+  const abortTextPromise: Promise<typeof ABORTED_PLAYGROUND_OP> | null = signal
+    ? new Promise<typeof ABORTED_PLAYGROUND_OP>((resolve) => {
+        if (signal.aborted) {
+          resolve(ABORTED_PLAYGROUND_OP);
+          return;
+        }
+        onAbortText = () => {
+          resolve(ABORTED_PLAYGROUND_OP);
+        };
+        signal.addEventListener('abort', onAbortText, { once: true });
+      })
+    : null;
+
+  let rawText: string;
+  try {
+    const textPromise = Promise.resolve(
+      (textFn as (this: Response) => Promise<unknown>).call(res)
+    );
+    if (abortTextPromise) {
+      textPromise.then(noopPlayground, noopPlayground);
+    }
+    const raced = abortTextPromise
+      ? await Promise.race([textPromise, abortTextPromise])
+      : await textPromise;
+    if (raced === ABORTED_PLAYGROUND_OP || signal?.aborted) {
+      cancelUnreadResponseBody(res);
+      return { text: '', oversized: false, aborted: true };
+    }
+    if (typeof raced !== 'string') {
+      cancelUnreadResponseBody(res);
+      throw new Error('Response text() returned non-string.');
+    }
+    rawText = raced;
+  } catch (err) {
+    if (signal?.aborted) {
+      cancelUnreadResponseBody(res);
+      return { text: '', oversized: false, aborted: true };
+    }
+    throw err;
+  } finally {
+    if (signal && onAbortText) {
+      try {
+        signal.removeEventListener('abort', onAbortText);
+      } catch {
+        // Ignore listener cleanup errors.
+      }
+    }
+  }
+
+  // Every UTF-16 code unit encodes to at least 1 UTF-8 byte, so bounding the
+  // candidate to maxBytes UTF-16 code units avoids allocating oversized buffers
+  // while preserving exact UTF-8 byte cap enforcement via TextEncoder.
+  const candidate =
+    rawText.length > maxBytes ? sliceUtf16Safe(rawText, maxBytes) : rawText;
+  const encoded = new TextEncoder().encode(candidate);
+  if (rawText.length > maxBytes || encoded.byteLength > maxBytes) {
+    const boundedBytes =
+      encoded.byteLength > maxBytes
+        ? stripTrailingIncompleteUtf8(encoded.subarray(0, maxBytes))
+        : encoded;
     return {
-      text: sliceUtf16Safe(safeText, maxBytes),
+      text: new TextDecoder('utf-8', { fatal: false }).decode(boundedBytes),
       oversized: true,
       aborted: false,
     };
   }
-  return { text: safeText, oversized: false, aborted: false };
+  return { text: rawText, oversized: false, aborted: false };
 }
 
 const ABORTED_PLAYGROUND_RESULT: PlaygroundRequestResult = {
@@ -1437,6 +1723,7 @@ export async function executePlaygroundRequest(options: {
   fetchImpl?: typeof fetch;
   now?: () => number;
   maxResponseBytes?: number;
+  timeoutMs?: number;
 }): Promise<PlaygroundRequestResult> {
   const {
     method,
@@ -1444,10 +1731,11 @@ export async function executePlaygroundRequest(options: {
     requestBody,
     invalidPathMessage,
     connectErrorMessage,
-    signal,
+    signal: callerSignal,
     fetchImpl = fetch,
     now = () => performance.now(),
     maxResponseBytes = MAX_PLAYGROUND_RESPONSE_BYTES,
+    timeoutMs,
   } = options;
 
   const safeMethod = sanitizePlaygroundMethod(method);
@@ -1462,7 +1750,7 @@ export async function executePlaygroundRequest(options: {
     };
   }
 
-  if (signal?.aborted) {
+  if (callerSignal?.aborted) {
     return ABORTED_PLAYGROUND_RESULT;
   }
 
@@ -1472,9 +1760,59 @@ export async function executePlaygroundRequest(options: {
     maxResponseBytes > 0
       ? Math.floor(maxResponseBytes)
       : MAX_PLAYGROUND_RESPONSE_BYTES;
+  const resolvedTimeoutMs = resolvePlaygroundTimeoutMs(timeoutMs);
 
-  const start = now();
+  const requestController = new AbortController();
+  const signal = requestController.signal;
+  let timedOut = false;
+  let callerAborted = false;
+
+  const onCallerAbort = () => {
+    callerAborted = true;
+    try {
+      requestController.abort();
+    } catch {
+      // Ignore abort errors on linked controller.
+    }
+  };
+
+  if (callerSignal) {
+    try {
+      if (callerSignal.aborted) {
+        return ABORTED_PLAYGROUND_RESULT;
+      }
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    } catch {
+      // Ignore hostile AbortSignal listener errors.
+    }
+  }
+
+  const timeoutId = setTimeout(() => {
+    if (callerAborted || callerSignal?.aborted) return;
+    timedOut = true;
+    try {
+      requestController.abort();
+    } catch {
+      // Ignore abort errors on timeout.
+    }
+  }, resolvedTimeoutMs);
+
+  const buildNetworkError = (details: string): PlaygroundRequestResult => ({
+    statusCode: 500,
+    latencyMs: null,
+    responseJson: JSON.stringify(
+      {
+        error: connectErrorMessage,
+        details,
+      },
+      null,
+      2
+    ),
+    outcomeType: 'network_error',
+  });
+
   try {
+    const start = now();
     const fetchInit: RequestInit = {
       method: safeMethod,
       redirect: 'error',
@@ -1488,20 +1826,73 @@ export async function executePlaygroundRequest(options: {
       ...(signal ? { signal } : {}),
     };
 
-    const res = await fetchImpl(targetPath, fetchInit);
-    if (signal?.aborted) {
-      cancelUnreadResponseBody(res);
-      return ABORTED_PLAYGROUND_RESULT;
+    const fetchPromise = Promise.resolve(fetchImpl(targetPath, fetchInit));
+    const fetchOutcome = await racePlaygroundFetchWithSignal(
+      fetchPromise,
+      signal
+    );
+    if (fetchOutcome.aborted || signal.aborted) {
+      if (!fetchOutcome.aborted) {
+        cancelUnreadResponseBody(fetchOutcome.response);
+      }
+      if (callerAborted || callerSignal?.aborted) {
+        return ABORTED_PLAYGROUND_RESULT;
+      }
+      if (timedOut) {
+        return buildNetworkError(
+          `Request timed out after ${resolvedTimeoutMs} ms.`
+        );
+      }
+      return buildNetworkError('Request was aborted.');
+    }
+
+    const res = fetchOutcome.response;
+    if (res === null || typeof res !== 'object') {
+      throw new Error('Invalid response object.');
     }
 
     let rawStatus: unknown;
     try {
       rawStatus = res.status;
     } catch {
-      rawStatus = 500;
+      cancelUnreadResponseBody(res);
+      throw new Error('Unreadable HTTP response status.');
     }
-    const statusCode = sanitizePlaygroundStatusCode(rawStatus, 500);
+
+    if (
+      typeof rawStatus !== 'number' ||
+      !Number.isInteger(rawStatus) ||
+      rawStatus < 100 ||
+      rawStatus >= 600
+    ) {
+      cancelUnreadResponseBody(res);
+      throw new Error('Invalid HTTP response status.');
+    }
+    const statusCode = normalizeZero(rawStatus);
     const contentType = readSafeHeaderValue(res, 'content-type');
+
+    if (callerAborted || callerSignal?.aborted) {
+      cancelUnreadResponseBody(res);
+      return ABORTED_PLAYGROUND_RESULT;
+    }
+
+    // Handle bodyless 204/205/304 responses ahead of declared Content-Length
+    // checks because 304 Not Modified can advertise the full entity size.
+    if (statusCode === 204 || statusCode === 205 || statusCode === 304) {
+      cancelUnreadResponseBody(res);
+      const elapsed = sanitizePlaygroundLatencyMs(now() - start);
+      return {
+        statusCode,
+        latencyMs: elapsed,
+        responseJson: formatPlaygroundResponsePayload(
+          '',
+          statusCode,
+          contentType
+        ),
+        outcomeType: 'http_response',
+      };
+    }
+
     const contentLengthHeader = readSafeHeaderValue(res, 'content-length');
     const declaredLength = parseSafeDecimalNumber(contentLengthHeader);
 
@@ -1524,30 +1915,44 @@ export async function executePlaygroundRequest(options: {
       };
     }
 
-    if (statusCode === 204 || statusCode === 205 || statusCode === 304) {
+    const readResult = await readBoundedResponseText(res, maxBytes, signal);
+    if (readResult.aborted || signal.aborted) {
       cancelUnreadResponseBody(res);
-      const elapsed = sanitizePlaygroundLatencyMs(now() - start);
+      if (callerAborted || callerSignal?.aborted) {
+        return ABORTED_PLAYGROUND_RESULT;
+      }
+      if (timedOut) {
+        return buildNetworkError(
+          `Request timed out after ${resolvedTimeoutMs} ms.`
+        );
+      }
+      return buildNetworkError('Request was aborted.');
+    }
+
+    const elapsed = sanitizePlaygroundLatencyMs(now() - start);
+    if (readResult.oversized) {
+      cancelUnreadResponseBody(res);
+      const boundedBody =
+        readResult.text.length > MAX_NON_JSON_BODY_CHARS
+          ? `${sliceUtf16Safe(readResult.text, MAX_NON_JSON_BODY_CHARS)}...`
+          : readResult.text;
       return {
         statusCode,
         latencyMs: elapsed,
-        responseJson: formatPlaygroundResponsePayload(
-          '',
-          statusCode,
-          contentType
+        responseJson: JSON.stringify(
+          {
+            status: statusCode,
+            truncated: true,
+            error: 'Response body exceeded maximum allowed size.',
+            body: boundedBody,
+          },
+          null,
+          2
         ),
         outcomeType: 'http_response',
       };
     }
 
-    const readResult = await readBoundedResponseText(res, maxBytes, signal);
-    if (readResult.aborted || signal?.aborted) {
-      cancelUnreadResponseBody(res);
-      return ABORTED_PLAYGROUND_RESULT;
-    }
-    if (readResult.oversized) {
-      cancelUnreadResponseBody(res);
-    }
-    const elapsed = sanitizePlaygroundLatencyMs(now() - start);
     return {
       statusCode,
       latencyMs: elapsed,
@@ -1559,8 +1964,13 @@ export async function executePlaygroundRequest(options: {
       outcomeType: 'http_response',
     };
   } catch (err) {
-    if (signal?.aborted || isPlaygroundAbortError(err)) {
+    if (callerAborted || callerSignal?.aborted) {
       return ABORTED_PLAYGROUND_RESULT;
+    }
+    if (timedOut) {
+      return buildNetworkError(
+        `Request timed out after ${resolvedTimeoutMs} ms.`
+      );
     }
     let details: string;
     try {
@@ -1568,19 +1978,16 @@ export async function executePlaygroundRequest(options: {
     } catch {
       details = 'Unknown error';
     }
-    return {
-      statusCode: 500,
-      latencyMs: null,
-      responseJson: JSON.stringify(
-        {
-          error: connectErrorMessage,
-          details,
-        },
-        null,
-        2
-      ),
-      outcomeType: 'network_error',
-    };
+    return buildNetworkError(details);
+  } finally {
+    clearTimeout(timeoutId);
+    if (callerSignal) {
+      try {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      } catch {
+        // Ignore listener cleanup errors.
+      }
+    }
   }
 }
 
@@ -1598,6 +2005,8 @@ export async function runControlledPlaygroundRequest(options: {
   setAcceptedResponse: (state: PlaygroundAcceptedResponseState) => void;
   fetchImpl?: typeof fetch;
   now?: () => number;
+  maxResponseBytes?: number;
+  timeoutMs?: number;
 }): Promise<void> {
   const {
     method,
@@ -1613,6 +2022,8 @@ export async function runControlledPlaygroundRequest(options: {
     setAcceptedResponse,
     fetchImpl,
     now,
+    maxResponseBytes,
+    timeoutMs,
   } = options;
 
   const isMounted = () => !mountedRef || mountedRef.current;
@@ -1651,6 +2062,8 @@ export async function runControlledPlaygroundRequest(options: {
       signal: controller.signal,
       fetchImpl,
       now,
+      maxResponseBytes,
+      timeoutMs,
     });
     if (
       !isMounted() ||
@@ -1671,7 +2084,6 @@ export async function runControlledPlaygroundRequest(options: {
   } catch (err) {
     if (
       !isMounted() ||
-      isPlaygroundAbortError(err) ||
       controller.signal.aborted ||
       requestSeqRef.current !== seq
     ) {
