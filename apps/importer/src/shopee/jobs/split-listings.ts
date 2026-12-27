@@ -81,7 +81,92 @@ const logger = createImporterLogger('SplitListingsJob');
 const MAX_LISTINGS = 500;
 const IN_CHUNK = 100;
 const MAX_CLI_ARG_LENGTH = 64 * 1024;
+const MAX_CLI_ARGS = 256;
+const MAX_PATH_ARG_LENGTH = 1024;
+const MAX_KEY_LENGTH = 256;
+export const MAX_SNAPSHOT_ENTRIES = 10_000;
+const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
+const MAX_SNAPSHOT_STRING_LENGTH = 4096;
+export const MAX_POSTGREST_ROWS = 10_000;
+const MAX_JSONB_DEPTH = 8;
+const MAX_JSONB_ENTRIES = 200;
 const ID_PATTERN = /^[0-9a-zA-Z_-]{1,64}$/;
+
+const UNSAFE_JSONB_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeUtf16(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function formatUnexpectedValue(value: unknown): string {
+  if (Object.is(value, -0)) return '-0';
+  try {
+    const encoded = JSON.stringify(value);
+    return encoded === undefined ? String(value) : encoded;
+  } catch {
+    return typeof value;
+  }
+}
+
+function validateSafePathArg(value: unknown, flagName: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`${flagName} must be a non-empty path`);
+  }
+  if (
+    !value.trim() ||
+    value.length > MAX_PATH_ARG_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(`${flagName} contains invalid characters or exceeds length bounds`);
+  }
+  if (value === '..' || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(value)) {
+    throw new Error(`${flagName} must not contain path traversal segments (..)`);
+  }
+  return value;
+}
+
+function parseWholeNumberFlag(raw: string, flag: string): number {
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`${flag} needs a whole number, got ${JSON.stringify(raw)}`);
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || Object.is(parsed, -0)) {
+    throw new Error(`${flag} needs a whole number, got ${JSON.stringify(raw)}`);
+  }
+  return parsed;
+}
 
 export interface SplitMove {
   readonly listingId: string;
@@ -102,6 +187,14 @@ export interface SplitArgs {
 }
 
 function parseMoves(raw: string): SplitMove[] {
+  if (
+    typeof raw !== 'string' ||
+    raw.length > MAX_CLI_ARG_LENGTH ||
+    /\p{Cc}/u.test(raw) ||
+    hasLoneSurrogate(raw)
+  ) {
+    throw new Error('--moves has a value that is too long or holds an invalid character');
+  }
   const moves: SplitMove[] = [];
   const seen = new Set<string>();
   for (const part of raw.split(',')) {
@@ -117,19 +210,54 @@ function parseMoves(raw: string): SplitMove[] {
     const newKey = pieces[1]!.trim();
     if (!ID_PATTERN.test(listingId))
       throw new Error(`--moves has a malformed listing id ${listingId}`);
-    if (!MODEL_KEY_PATTERN.test(newKey)) throw new Error(`--moves has a malformed key ${newKey}`);
+    if (newKey.length > MAX_KEY_LENGTH || !MODEL_KEY_PATTERN.test(newKey)) {
+      throw new Error(`--moves has a malformed key ${newKey}`);
+    }
     if (seen.has(listingId)) throw new Error(`--moves names listing ${listingId} twice`);
     seen.add(listingId);
     moves.push({ listingId, newKey });
+    if (moves.length > MAX_LISTINGS) {
+      throw new Error(
+        `--moves names more than ${MAX_LISTINGS} listings; at most ${MAX_LISTINGS} per run`
+      );
+    }
   }
   if (moves.length === 0) throw new Error('--moves needs at least one <listing id>=<model key>');
-  if (moves.length > MAX_LISTINGS) {
-    throw new Error(`--moves names ${moves.length} listings; at most ${MAX_LISTINGS} per run`);
-  }
   return moves;
 }
 
 export function parseSplitArgs(argv: readonly string[]): SplitArgs {
+  if (!safeIsArray(argv)) {
+    throw new Error('argv must be an array of strings');
+  }
+  let argvLen: unknown;
+  try {
+    argvLen = argv.length;
+  } catch {
+    throw new Error('argv length is unreadable');
+  }
+  if (
+    typeof argvLen !== 'number' ||
+    Object.is(argvLen, -0) ||
+    !Number.isSafeInteger(argvLen) ||
+    argvLen < 0 ||
+    argvLen > MAX_CLI_ARGS
+  ) {
+    throw new Error(`argv length is invalid or exceeds limit (${MAX_CLI_ARGS})`);
+  }
+  const safeArgv: string[] = [];
+  for (let i = 0; i < argvLen; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(argv, indexKey);
+    if (present === OWN_PROP_THREW || !present) {
+      throw new Error(`argv contains a missing or unreadable element at index ${i}`);
+    }
+    const item = readOwnPropStrict(argv, indexKey);
+    if (item === OWN_PROP_THREW || typeof item !== 'string') {
+      throw new Error(`argv element at index ${i} must be a string`);
+    }
+    safeArgv.push(item);
+  }
   const flags = new Set<string>();
   const values = new Map<string, string>();
   const valued = new Set([
@@ -141,16 +269,18 @@ export function parseSplitArgs(argv: readonly string[]): SplitArgs {
     '--revert',
   ]);
   const plain = new Set(['--apply', '--suggest', '--allow-draft', '--create-targets']);
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
+  for (let i = 0; i < safeArgv.length; i++) {
+    const arg = safeArgv[i]!;
     if (plain.has(arg)) {
       if (flags.has(arg)) throw new Error(`${arg} is repeated`);
       flags.add(arg);
     } else if (valued.has(arg)) {
-      const value = argv[i + 1];
+      const value = safeArgv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
-      if (value.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(value)) {
-        throw new Error(`${arg} has a value that is too long or holds a control character`);
+      if (value.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
+        throw new Error(
+          `${arg} has a value that is too long or holds a control character or lone surrogate`
+        );
       }
       if (values.has(arg)) throw new Error(`${arg} is repeated`);
       values.set(arg, value);
@@ -161,38 +291,30 @@ export function parseSplitArgs(argv: readonly string[]): SplitArgs {
   }
   const apply = flags.has('--apply');
   const suggest = flags.has('--suggest');
-  const revert = values.get('--revert');
-  if (revert !== undefined) {
-    if (apply || suggest || values.size > 1 || flags.has('--create-targets')) {
+  const revertRaw = values.get('--revert');
+  if (revertRaw !== undefined) {
+    if (flags.size > 0 || values.size > 1) {
       throw new Error('--revert is a dry run on its own: it takes no other flag');
     }
+    const revert = validateSafePathArg(revertRaw, '--revert');
     return { from: '', suggest: false, apply: false, revert };
   }
   const from = values.get('--from');
   if (from === undefined) throw new Error('--from <model_key> is required');
-  if (!MODEL_KEY_PATTERN.test(from)) throw new Error(`--from has a malformed key ${from}`);
+  if (from.length > MAX_KEY_LENGTH || !MODEL_KEY_PATTERN.test(from)) {
+    throw new Error(`--from has a malformed key ${from}`);
+  }
   const movesRaw = values.get('--moves');
   if ((movesRaw === undefined) === !suggest) {
     throw new Error('give exactly one of --moves <id>=<key>,... or --suggest');
   }
   const expectRaw = values.get('--expect');
-  let expect: number | undefined;
-  if (expectRaw !== undefined) {
-    if (!/^\d+$/.test(expectRaw.trim()) || !Number.isSafeInteger(Number(expectRaw))) {
-      throw new Error(`--expect needs a whole number, got ${JSON.stringify(expectRaw)}`);
-    }
-    expect = Number(expectRaw);
-  }
+  const expect = expectRaw !== undefined ? parseWholeNumberFlag(expectRaw, '--expect') : undefined;
   const expectCreatesRaw = values.get('--expect-creates');
-  let expectCreates: number | undefined;
-  if (expectCreatesRaw !== undefined) {
-    if (!/^\d+$/.test(expectCreatesRaw) || !Number.isSafeInteger(Number(expectCreatesRaw))) {
-      throw new Error(
-        `--expect-creates needs a whole number, got ${JSON.stringify(expectCreatesRaw)}`
-      );
-    }
-    expectCreates = Number(expectCreatesRaw);
-  }
+  const expectCreates =
+    expectCreatesRaw !== undefined
+      ? parseWholeNumberFlag(expectCreatesRaw, '--expect-creates')
+      : undefined;
   if (
     suggest &&
     (apply || expect !== undefined || expectCreates !== undefined || values.has('--snapshot-dir'))
@@ -212,7 +334,11 @@ export function parseSplitArgs(argv: readonly string[]): SplitArgs {
   if (flags.has('--create-targets') && (suggest || movesRaw === undefined)) {
     throw new Error('--create-targets goes with --moves (not --suggest or --revert)');
   }
-  const snapshotDir = values.get('--snapshot-dir');
+  const snapshotDirRaw = values.get('--snapshot-dir');
+  const snapshotDir =
+    snapshotDirRaw !== undefined
+      ? validateSafePathArg(snapshotDirRaw, '--snapshot-dir')
+      : undefined;
   return {
     from,
     ...(movesRaw !== undefined ? { moves: parseMoves(movesRaw) } : {}),
@@ -383,7 +509,9 @@ function targetProblem(
   if (category && target.category_id && category !== target.category_id) {
     return `the master ${key} is in another category`;
   }
-  if (!target.item_id && !planned) return `the master ${key} has no Item`;
+  if ((typeof target.item_id !== 'string' || !target.item_id.trim()) && !planned) {
+    return `the master ${key} has no Item`;
+  }
   return undefined;
 }
 
@@ -610,9 +738,9 @@ export async function planSplit(
   };
 }
 
-/** A scraped string as one printable line: no control or format characters (RTL overrides). */
+/** A scraped string as one printable line: no control, format or lone-surrogate characters. */
 function printable(value: string): string {
-  return value.replace(/[\p{Cc}\p{Cf}]/gu, ' ');
+  return sanitizeUtf16(value).replace(/[\p{Cc}\p{Cf}]/gu, ' ');
 }
 
 function describeMaster(m: SplitMaster | null, key: string): string {
@@ -736,14 +864,63 @@ export function buildSplitSnapshot(plan: SplitPlan, now: Date = new Date()): Spl
 
 export type SplitSnapshotWriter = (snapshot: SplitSnapshot) => Promise<string>;
 
+function validateSnapshotCreatedAt(value: unknown, label: string): string {
+  if (
+    typeof value !== 'string' ||
+    !value.trim() ||
+    value !== value.trim() ||
+    value.length > MAX_SNAPSHOT_CREATED_AT_LENGTH ||
+    /[\p{Cc}\p{Cf}]/u.test(value) ||
+    hasLoneSurrogate(value) ||
+    /[\\/]/.test(value) ||
+    value.includes('..')
+  ) {
+    throw new Error(`${label} has an invalid createdAt timestamp`);
+  }
+  return value;
+}
+
 export function createSplitSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): SplitSnapshotWriter {
+  const safeDir = validateSafePathArg(dir, '--snapshot-dir');
+  const resolvedDir = path.resolve(safeDir);
   return async snapshot => {
-    const file = path.resolve(
-      dir,
-      `split-listings-${snapshot.createdAt.replace(/[:.]/g, '-')}.json`
-    );
+    if (!isPlainRecord(snapshot)) {
+      throw new Error('snapshot must be a plain object');
+    }
+    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
+    if (rawCreatedAt === OWN_PROP_THREW) {
+      throw new Error('snapshot createdAt is unreadable');
+    }
+    const createdAt = validateSnapshotCreatedAt(rawCreatedAt, 'snapshot');
+    const fileName = `split-listings-${createdAt.replace(/[:.]/g, '-')}.json`;
+    if (
+      !fileName ||
+      path.basename(fileName) !== fileName ||
+      /[\\/]/.test(fileName) ||
+      fileName.includes('..') ||
+      /\p{Cc}/u.test(fileName) ||
+      hasLoneSurrogate(fileName)
+    ) {
+      throw new Error('snapshot createdAt produces an invalid filename');
+    }
+    const file = path.resolve(resolvedDir, fileName);
+    const rel = path.relative(resolvedDir, file);
+    if (
+      !rel ||
+      rel === '.' ||
+      rel === '..' ||
+      rel.startsWith(`..${path.sep}`) ||
+      rel.includes('/') ||
+      rel.includes('\\') ||
+      path.isAbsolute(rel) ||
+      path.dirname(file) !== resolvedDir
+    ) {
+      throw new Error('snapshot path escapes the snapshot directory');
+    }
     const text = `${JSON.stringify(snapshot, null, 2)}\n`;
-    await mkdir(path.dirname(file), { recursive: true });
+    // Verify the serialized snapshot round-trips through the strict parser before writing to disk.
+    parseSplitSnapshot(JSON.parse(text));
+    await mkdir(resolvedDir, { recursive: true });
     await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
     const back = await readFile(file, 'utf8');
     if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
@@ -751,53 +928,127 @@ export function createSplitSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): S
   };
 }
 
+function readStrictSnapshotArray(
+  value: unknown,
+  name: string,
+  maxLen: number,
+  fail: (why: string) => never
+): unknown[] {
+  if (!safeIsArray(value)) return fail(name);
+  let len: unknown;
+  try {
+    len = value.length;
+  } catch {
+    return fail(`${name} length is unreadable`);
+  }
+  if (typeof len !== 'number' || Object.is(len, -0) || !Number.isSafeInteger(len) || len < 0) {
+    return fail(`${name} has an invalid length`);
+  }
+  if (len > maxLen) {
+    return fail(`${name} exceeds maximum length (${maxLen})`);
+  }
+  const out: unknown[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(value, indexKey);
+    if (present === OWN_PROP_THREW) return fail(`${name} entry ${i} is unreadable`);
+    if (!present) return fail(`${name} has a sparse hole at index ${i}`);
+    const item = readOwnPropStrict(value, indexKey);
+    if (item === OWN_PROP_THREW) return fail(`${name} entry ${i} is unreadable`);
+    out.push(item);
+  }
+  return out;
+}
+
+function hasUnsafePrototypeKey(record: Record<string, unknown>): boolean {
+  for (const key of UNSAFE_JSONB_KEYS) {
+    if (hasOwnStrict(record, key) !== false) return true;
+  }
+  return false;
+}
+
 export function parseSplitSnapshot(raw: unknown): SplitSnapshot {
   const fail = (why: string): never => {
     throw new Error(`not a split snapshot: ${why}`);
   };
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('not an object');
-  const rec = raw as Record<string, unknown>;
-  if (rec.version !== 1) return fail('version is not 1');
-  if (typeof rec.createdAt !== 'string') return fail('createdAt');
-  if (!Array.isArray(rec.moves)) return fail('moves');
-  const str = (v: unknown, name: string): string =>
-    typeof v === 'string' && v ? v : (fail(`${name} is not a string`) as never);
+  if (!isPlainRecord(raw)) return fail('not an object');
+  if (hasUnsafePrototypeKey(raw)) return fail('unsafe prototype key');
+  const version = readOwnPropStrict(raw, 'version');
+  if (version !== 1) return fail('version is not 1');
+  const createdAtRaw = readOwnPropStrict(raw, 'createdAt');
+  if (
+    createdAtRaw === OWN_PROP_THREW ||
+    typeof createdAtRaw !== 'string' ||
+    !createdAtRaw.trim() ||
+    createdAtRaw !== createdAtRaw.trim() ||
+    createdAtRaw.length > MAX_SNAPSHOT_CREATED_AT_LENGTH ||
+    /[\p{Cc}\p{Cf}]/u.test(createdAtRaw) ||
+    hasLoneSurrogate(createdAtRaw) ||
+    /[\\/]/.test(createdAtRaw) ||
+    createdAtRaw.includes('..')
+  ) {
+    return fail('createdAt');
+  }
+  const rawMoves = readOwnPropStrict(raw, 'moves');
+  if (rawMoves === OWN_PROP_THREW) return fail('moves');
+  const safeMoves = readStrictSnapshotArray(rawMoves, 'moves', MAX_SNAPSHOT_ENTRIES, fail);
+  const str = (v: unknown, name: string): string => {
+    if (
+      v === OWN_PROP_THREW ||
+      typeof v !== 'string' ||
+      !v.trim() ||
+      v.length > MAX_SNAPSHOT_STRING_LENGTH ||
+      /[\p{Cc}\p{Cf}]/u.test(v) ||
+      hasLoneSurrogate(v)
+    ) {
+      return fail(`${name} is not a valid string`);
+    }
+    return v;
+  };
   const orNull = (v: unknown, name: string): string | null => (v === null ? null : str(v, name));
-  const moves = rec.moves.map((m, i) => {
-    if (!m || typeof m !== 'object' || Array.isArray(m)) return fail(`move ${i}`);
-    const r = m as Record<string, unknown>;
+  const moves: SplitSnapshotMove[] = safeMoves.map((m, i) => {
+    if (!isPlainRecord(m)) return fail(`move ${i}`);
+    if (hasUnsafePrototypeKey(m)) return fail(`move ${i} has unsafe prototype key`);
     return {
-      listing_id: str(r.listing_id, 'listing_id'),
-      variant_source: orNull(r.variant_source, 'variant_source'),
-      from_cluster_id: str(r.from_cluster_id, 'from_cluster_id'),
-      from_item_id: orNull(r.from_item_id, 'from_item_id'),
-      from_key: str(r.from_key, 'from_key'),
-      to_cluster_id: str(r.to_cluster_id, 'to_cluster_id'),
-      to_item_id: orNull(r.to_item_id, 'to_item_id'),
-      to_key: str(r.to_key, 'to_key'),
+      listing_id: str(readOwnPropStrict(m, 'listing_id'), 'listing_id'),
+      variant_source: orNull(readOwnPropStrict(m, 'variant_source'), 'variant_source'),
+      from_cluster_id: str(readOwnPropStrict(m, 'from_cluster_id'), 'from_cluster_id'),
+      from_item_id: orNull(readOwnPropStrict(m, 'from_item_id'), 'from_item_id'),
+      from_key: str(readOwnPropStrict(m, 'from_key'), 'from_key'),
+      to_cluster_id: str(readOwnPropStrict(m, 'to_cluster_id'), 'to_cluster_id'),
+      to_item_id: orNull(readOwnPropStrict(m, 'to_item_id'), 'to_item_id'),
+      to_key: str(readOwnPropStrict(m, 'to_key'), 'to_key'),
     };
   });
   let created: SplitSnapshotCreated[] | undefined;
-  if (rec.created_masters !== undefined) {
-    if (!Array.isArray(rec.created_masters)) return fail('created_masters');
-    created = rec.created_masters.map((c, i) => {
-      if (!c || typeof c !== 'object' || Array.isArray(c)) return fail(`created master ${i}`);
-      const r = c as Record<string, unknown>;
-      if (typeof r.item_existed !== 'boolean') return fail('item_existed is not a boolean');
+  const rawCreated = readOwnPropStrict(raw, 'created_masters');
+  if (rawCreated === OWN_PROP_THREW) return fail('created_masters');
+  if (rawCreated !== undefined) {
+    const safeCreated = readStrictSnapshotArray(
+      rawCreated,
+      'created_masters',
+      MAX_SNAPSHOT_ENTRIES,
+      fail
+    );
+    created = safeCreated.map((c, i) => {
+      if (!isPlainRecord(c)) return fail(`created master ${i}`);
+      if (hasUnsafePrototypeKey(c)) return fail(`created master ${i} has unsafe prototype key`);
+      const itemExisted = readOwnPropStrict(c, 'item_existed');
+      if (typeof itemExisted !== 'boolean') return fail('item_existed is not a boolean');
       return {
-        id: str(r.id, 'created id'),
-        model_key: str(r.model_key, 'created model_key'),
-        slug: str(r.slug, 'created slug'),
-        name: str(r.name, 'created name'),
-        item_key: str(r.item_key, 'created item_key'),
-        item_id: orNull(r.item_id, 'created item_id'),
-        item_existed: r.item_existed,
+        id: str(readOwnPropStrict(c, 'id'), 'created id'),
+        model_key: str(readOwnPropStrict(c, 'model_key'), 'created model_key'),
+        slug: str(readOwnPropStrict(c, 'slug'), 'created slug'),
+        name: str(readOwnPropStrict(c, 'name'), 'created name'),
+        item_key: str(readOwnPropStrict(c, 'item_key'), 'created item_key'),
+        item_id: orNull(readOwnPropStrict(c, 'item_id'), 'created item_id'),
+        item_existed: itemExisted,
       };
     });
   }
   return {
     version: 1,
-    createdAt: rec.createdAt,
+    createdAt: createdAtRaw,
     moves,
     ...(created && created.length > 0 ? { created_masters: created } : {}),
   };
@@ -806,19 +1057,19 @@ export function parseSplitSnapshot(raw: unknown): SplitSnapshot {
 /** The reverse of a snapshot as text: which listing goes back to which master. Writes nothing. */
 export function formatSplitRevert(snapshot: SplitSnapshot): string {
   const lines = [
-    `revert of ${snapshot.createdAt}: ${snapshot.moves.length} listing(s) would go back (nothing written); refresh the stats of every master and Item named here afterwards`,
+    `revert of ${printable(snapshot.createdAt)}: ${snapshot.moves.length} listing(s) would go back (nothing written); refresh the stats of every master and Item named here afterwards`,
   ];
   for (const m of snapshot.moves) {
     lines.push(
-      `  ${m.listing_id}: ${m.to_key} (${m.to_cluster_id}) -> ${m.from_key} (${m.from_cluster_id}, item ${m.from_item_id ?? 'none'}, variant_source ${m.variant_source ?? 'null'})`
+      `  ${printable(m.listing_id)}: ${printable(m.to_key)} (${printable(m.to_cluster_id)}) -> ${printable(m.from_key)} (${printable(m.from_cluster_id)}, item ${m.from_item_id !== null ? printable(m.from_item_id) : 'none'}, variant_source ${m.variant_source !== null ? printable(m.variant_source) : 'null'})`
     );
   }
   for (const c of snapshot.created_masters ?? []) {
     lines.push(
-      `  created by this run: draft master ${c.model_key} (${c.id}, slug ${c.slug}): after the listings above are back, delete it only if it holds no listing; ${
+      `  created by this run: draft master ${printable(c.model_key)} (${printable(c.id)}, slug ${printable(c.slug)}): after the listings above are back, delete it only if it holds no listing; ${
         c.item_existed
-          ? `its Item ${c.item_key} existed before: keep it`
-          : `its Item ${c.item_key} was created with it: delete the Item only if no other master uses it`
+          ? `its Item ${printable(c.item_key)} existed before: keep it`
+          : `its Item ${printable(c.item_key)} was created with it: delete the Item only if no other master uses it`
       }`
     );
   }
@@ -850,6 +1101,18 @@ export async function runSplit(
   args: SplitArgs,
   deps: SplitDeps = {}
 ): Promise<SplitResult> {
+  if (args.expect !== undefined) {
+    if (
+      typeof args.expect !== 'number' ||
+      Object.is(args.expect, -0) ||
+      !Number.isSafeInteger(args.expect) ||
+      args.expect < 0
+    ) {
+      throw new Error(
+        `--expect needs a whole number, got ${formatUnexpectedValue(args.expect)}: nothing written`
+      );
+    }
+  }
   if (args.expectCreates !== undefined) {
     if (
       typeof args.expectCreates !== 'number' ||
@@ -858,7 +1121,7 @@ export async function runSplit(
       args.expectCreates < 0
     ) {
       throw new Error(
-        `--expect-creates needs a whole number, got ${JSON.stringify(args.expectCreates)}: nothing written`
+        `--expect-creates needs a whole number, got ${formatUnexpectedValue(args.expectCreates)}: nothing written`
       );
     }
   }
@@ -924,14 +1187,48 @@ export async function runSplit(
         entity_type: c.master.entity_type ?? 'product',
         seed: c.seed,
       });
-      if (row.id !== c.master.id || row.model_key !== c.master.model_key || !row.item_id) {
+      if (!isPlainRecord(row)) {
         throw new Error(
-          `the created master ${c.master.model_key} came back as ${row.model_key} (${row.id}, item ${row.item_id ?? 'none'})`
+          `the created master ${c.master.model_key} came back as a malformed record (item none)`
         );
       }
-      actual.set(c.master.id, row);
-      createdMasters.push(row);
-      logger.info('split.created', `created draft master ${row.model_key} (${row.id})`);
+      const rowId = readOwnPropStrict(row, 'id');
+      const rowModelKey = readOwnPropStrict(row, 'model_key');
+      const rowItemId = readOwnPropStrict(row, 'item_id');
+      if (
+        rowId === OWN_PROP_THREW ||
+        rowModelKey === OWN_PROP_THREW ||
+        rowItemId === OWN_PROP_THREW
+      ) {
+        throw new Error(
+          `the created master ${c.master.model_key} came back as an unreadable record (item none)`
+        );
+      }
+      const validId = typeof rowId === 'string' && rowId.trim().length > 0 && rowId === c.master.id;
+      const validKey =
+        typeof rowModelKey === 'string' &&
+        rowModelKey.trim().length > 0 &&
+        rowModelKey === c.master.model_key;
+      const validItemId =
+        typeof rowItemId === 'string' &&
+        rowItemId.trim().length > 0 &&
+        !/\p{Cc}/u.test(rowItemId) &&
+        !hasLoneSurrogate(rowItemId);
+      if (!validId || !validKey || !validItemId) {
+        const gotKey = typeof rowModelKey === 'string' && rowModelKey ? rowModelKey : 'invalid';
+        const gotId = typeof rowId === 'string' && rowId ? rowId : 'invalid';
+        const gotItem = typeof rowItemId === 'string' && rowItemId.trim() ? rowItemId : 'none';
+        throw new Error(
+          `the created master ${c.master.model_key} came back as ${gotKey} (${gotId}, item ${gotItem})`
+        );
+      }
+      const verifiedRow = row as unknown as SplitMaster;
+      actual.set(c.master.id, verifiedRow);
+      createdMasters.push(verifiedRow);
+      logger.info(
+        'split.created',
+        `created draft master ${verifiedRow.model_key} (${verifiedRow.id})`
+      );
     } catch (err) {
       failure = new Error(
         `create master ${c.master.model_key}: ${err instanceof Error ? err.message : String(err)} (created so far: ${createdMasters.map(m => m.model_key).join(', ') || 'none'}; no listing moved)`
@@ -948,13 +1245,36 @@ export async function runSplit(
   }
   for (const group of groups.values()) {
     const target = actual.get(group[0]!.newMaster!.id) ?? group[0]!.newMaster!;
+    if (
+      typeof target.item_id !== 'string' ||
+      !target.item_id.trim() ||
+      /\p{Cc}/u.test(target.item_id) ||
+      hasLoneSurrogate(target.item_id)
+    ) {
+      failure = new Error(
+        `${plan.from.model_key} -> ${target.model_key} has no valid target item_id`
+      );
+      break;
+    }
     try {
       const changed = await store.moveListings(
         group.map(p => p.listingId),
         plan.from.id,
         target.id,
-        target.item_id!
+        target.item_id
       );
+      if (
+        typeof changed !== 'number' ||
+        Object.is(changed, -0) ||
+        !Number.isSafeInteger(changed) ||
+        changed < 0 ||
+        changed > group.length
+      ) {
+        failure = new Error(
+          `${plan.from.model_key} -> ${target.model_key} returned an invalid moved count (${formatUnexpectedValue(changed)}) for ${group.length} listing(s)`
+        );
+        break;
+      }
       written += changed;
       if (changed !== group.length) {
         failure = new Error(
@@ -1032,7 +1352,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
   try {
-    return Object.prototype.hasOwnProperty.call(record, key);
+    return Object.hasOwn(record, key);
   } catch {
     return OWN_PROP_THREW;
   }
@@ -1040,9 +1360,7 @@ function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_TH
 
 function readOwnPropStrict(record: object, key: string): unknown {
   try {
-    return Object.prototype.hasOwnProperty.call(record, key)
-      ? (record as Record<string, unknown>)[key]
-      : undefined;
+    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
   } catch {
     return OWN_PROP_THREW;
   }
@@ -1180,8 +1498,13 @@ function readSplitPostgrestArrayResponse(raw: unknown, action: string): Record<s
   } catch {
     throw new Error(`${action}: PostgREST returned unreadable array data`);
   }
-  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+  if (typeof len !== 'number' || Object.is(len, -0) || !Number.isSafeInteger(len) || len < 0) {
     throw new Error(`${action}: PostgREST returned unreadable array data`);
+  }
+  if (len > MAX_POSTGREST_ROWS) {
+    throw new Error(
+      `${action}: PostgREST returned too many rows (${len} exceeds limit ${MAX_POSTGREST_ROWS})`
+    );
   }
   const rows: Record<string, unknown>[] = [];
   for (let i = 0; i < len; i += 1) {
@@ -1251,6 +1574,15 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
       return out;
     },
     async listListings(masterId, limit) {
+      if (
+        typeof limit !== 'number' ||
+        Object.is(limit, -0) ||
+        !Number.isSafeInteger(limit) ||
+        limit <= 0 ||
+        limit >= MAX_POSTGREST_ROWS
+      ) {
+        throw new Error(`read products: invalid limit (${formatUnexpectedValue(limit)})`);
+      }
       const raw = await supabase
         .from('products')
         .select(LISTING_COLUMNS)
@@ -1276,6 +1608,7 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
     },
     async moveListings(ids, fromMasterId, toMasterId, toItemId) {
       let changed = 0;
+      const seenMovedIds = new Set<string>();
       for (const part of chunks(ids, IN_CHUNK)) {
         const raw = await supabase
           .from('products')
@@ -1297,8 +1630,26 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
             `${msg}${changed > 0 ? ` (after ${changed} listing(s) of this group moved)` : ''}`
           );
         }
-        // A row a trigger sent elsewhere (cluster_id not the target) does not count as moved.
-        const landed = rows.filter(r => readOwnPropStrict(r, 'cluster_id') === toMasterId).length;
+        // Only count rows with a unique string id belonging to this requested chunk whose
+        // resulting cluster_id matches toMasterId (ignores duplicate, spoofed, or rewritten rows).
+        const partIds = new Set(part);
+        const landedIds = new Set<string>();
+        for (const row of rows) {
+          const rowId = readOwnPropStrict(row, 'id');
+          const rowClusterId = readOwnPropStrict(row, 'cluster_id');
+          if (
+            typeof rowId !== 'string' ||
+            rowId.length === 0 ||
+            !partIds.has(rowId) ||
+            seenMovedIds.has(rowId) ||
+            rowClusterId !== toMasterId
+          ) {
+            continue;
+          }
+          landedIds.add(rowId);
+          seenMovedIds.add(rowId);
+        }
+        const landed = landedIds.size;
         changed += landed;
         // A short chunk means a listing changed after the plan: stop, the caller reports it.
         if (landed !== part.length) return changed;
@@ -1394,35 +1745,151 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
   };
 }
 
-const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const str = (v: unknown): string | null => {
+  if (typeof v !== 'string') return null;
+  const cleaned = sanitizeUtf16(v)
+    .replace(/\p{Cf}+/gu, '')
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+  return cleaned ? cleaned : null;
+};
 const num = (v: unknown): number | null =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
-const rec = (v: unknown): Record<string, unknown> =>
-  v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {};
+
+function sanitizeJsonbValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (depth > MAX_JSONB_DEPTH) return undefined;
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return undefined;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value === 'string') {
+    return sanitizeUtf16(value).replace(/\p{Cc}+/gu, ' ');
+  }
+  if (safeIsArray(value)) {
+    if (seen.has(value)) return undefined;
+    let len: unknown;
+    try {
+      len = value.length;
+    } catch {
+      return undefined;
+    }
+    if (typeof len !== 'number' || Object.is(len, -0) || !Number.isSafeInteger(len) || len < 0) {
+      return undefined;
+    }
+    const capped = Math.min(len, MAX_JSONB_ENTRIES);
+    seen.add(value);
+    const out: unknown[] = [];
+    for (let i = 0; i < capped; i += 1) {
+      const indexKey = String(i);
+      if (hasOwnStrict(value, indexKey) !== true) continue;
+      const item = readOwnPropStrict(value, indexKey);
+      if (item === OWN_PROP_THREW) continue;
+      const clean = sanitizeJsonbValue(item, depth + 1, seen);
+      if (clean !== undefined) out.push(clean);
+    }
+    seen.delete(value);
+    return out;
+  }
+  if (isPlainRecord(value)) {
+    return sanitizeJsonbRecord(value, depth, seen);
+  }
+  return undefined;
+}
+
+function sanitizeJsonbRecord(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>()
+): Record<string, unknown> {
+  if (depth > MAX_JSONB_DEPTH || !isPlainRecord(value) || seen.has(value)) {
+    return {};
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return {};
+  }
+  seen.add(value);
+  const out: Record<string, unknown> = {};
+  let added = 0;
+  for (let i = 0; i < keys.length && added < MAX_JSONB_ENTRIES; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_JSONB_KEYS.has(key) || /\p{Cc}/u.test(key) || hasLoneSurrogate(key)) {
+      continue;
+    }
+    const propVal = readOwnPropStrict(value, key);
+    if (propVal === OWN_PROP_THREW) continue;
+    const clean = sanitizeJsonbValue(propVal, depth + 1, seen);
+    if (clean === undefined) continue;
+    Object.defineProperty(out, key, {
+      value: clean,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    added += 1;
+  }
+  seen.delete(value);
+  return out;
+}
 
 /** The seed fields of a normalizer candidate (null when it has no key, name or slug). */
 export function seedFromCandidate(candidate: unknown): SplitSeed | null {
-  const c = rec(candidate);
-  const model_key = str(c.model_key);
-  const name = str(c.name);
-  const slug = str(c.slug);
-  const brand = str(c.brand);
-  const model = str(c.model);
-  if (!model_key || !name || !slug || !brand || !model || c.keyable === false) return null;
+  if (!isPlainRecord(candidate)) return null;
+  const keyable = readOwnPropStrict(candidate, 'keyable');
+  if (keyable === OWN_PROP_THREW || keyable === false) return null;
+  const rawModelKey = readOwnPropStrict(candidate, 'model_key');
+  const rawName = readOwnPropStrict(candidate, 'name');
+  const rawSlug = readOwnPropStrict(candidate, 'slug');
+  const rawBrand = readOwnPropStrict(candidate, 'brand');
+  const rawModel = readOwnPropStrict(candidate, 'model');
+  const rawVariantName = readOwnPropStrict(candidate, 'variant_name');
+  const rawRamGb = readOwnPropStrict(candidate, 'ram_gb');
+  const rawStorageGb = readOwnPropStrict(candidate, 'storage_gb');
+  const rawScreenSize = readOwnPropStrict(candidate, 'screen_size_inch');
+  const rawBattery = readOwnPropStrict(candidate, 'battery_mah');
+  const rawHas5g = readOwnPropStrict(candidate, 'has_5g');
+  const rawSpecs = readOwnPropStrict(candidate, 'specifications');
+  const rawKeySpecs = readOwnPropStrict(candidate, 'key_specs');
+  if (
+    rawModelKey === OWN_PROP_THREW ||
+    rawName === OWN_PROP_THREW ||
+    rawSlug === OWN_PROP_THREW ||
+    rawBrand === OWN_PROP_THREW ||
+    rawModel === OWN_PROP_THREW ||
+    rawVariantName === OWN_PROP_THREW ||
+    rawRamGb === OWN_PROP_THREW ||
+    rawStorageGb === OWN_PROP_THREW ||
+    rawScreenSize === OWN_PROP_THREW ||
+    rawBattery === OWN_PROP_THREW ||
+    rawHas5g === OWN_PROP_THREW ||
+    rawSpecs === OWN_PROP_THREW ||
+    rawKeySpecs === OWN_PROP_THREW
+  ) {
+    return null;
+  }
+  const model_key = str(rawModelKey);
+  const name = str(rawName);
+  const slug = str(rawSlug);
+  const brand = str(rawBrand);
+  const model = str(rawModel);
+  if (!model_key || !name || !slug || !brand || !model) return null;
   return {
     model_key,
     brand,
     model,
-    variant_name: str(c.variant_name),
+    variant_name: str(rawVariantName),
     name,
     slug,
-    ram_gb: num(c.ram_gb),
-    storage_gb: num(c.storage_gb),
-    screen_size_inch: num(c.screen_size_inch),
-    battery_mah: num(c.battery_mah),
-    has_5g: typeof c.has_5g === 'boolean' ? c.has_5g : null,
-    specifications: rec(c.specifications),
-    key_specs: rec(c.key_specs),
+    ram_gb: num(rawRamGb),
+    storage_gb: num(rawStorageGb),
+    screen_size_inch: num(rawScreenSize),
+    battery_mah: num(rawBattery),
+    has_5g: typeof rawHas5g === 'boolean' ? rawHas5g : null,
+    specifications: sanitizeJsonbRecord(rawSpecs),
+    key_specs: sanitizeJsonbRecord(rawKeySpecs),
   };
 }
 
