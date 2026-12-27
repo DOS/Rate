@@ -1036,6 +1036,7 @@ describe('Wave 124 PostgREST HTTP 204 and invalid-status parity (DOS/Rate#5051)'
       const failClosedCases: ReadonlyArray<{
         label: string;
         response: unknown;
+        expectedStatus?: 500 | 503;
       }> = [
         {
           label: 'error-less numeric 204',
@@ -1134,6 +1135,7 @@ describe('Wave 124 PostgREST HTTP 204 and invalid-status parity (DOS/Rate#5051)'
             },
             status: 503,
           },
+          expectedStatus: 503 as const,
         },
         {
           label: 'status string 502 with 42P01 must not mask outage as 404',
@@ -1145,6 +1147,7 @@ describe('Wave 124 PostgREST HTTP 204 and invalid-status parity (DOS/Rate#5051)'
             },
             status: '502',
           },
+          expectedStatus: 503 as const,
         },
         {
           label: 'missing data field with null error on 200',
@@ -1175,6 +1178,7 @@ describe('Wave 124 PostgREST HTTP 204 and invalid-status parity (DOS/Rate#5051)'
       await withQuietConsole(async () => {
         for (let i = 0; i < failClosedCases.length; i += 1) {
           const tc = failClosedCases[i]!;
+          const expectedStatus = tc.expectedStatus ?? 500;
           rateApi.setRateClientForTests(makeQueryClient(() => tc.response));
           const req = new NextRequestCtor(
             `https://rate.vn/api/v1/rate/origin-evidence/${SAMPLE_UID}.json`,
@@ -1183,7 +1187,11 @@ describe('Wave 124 PostgREST HTTP 204 and invalid-status parity (DOS/Rate#5051)'
           const res = await originEvidenceRoute.GET(req, {
             params: Promise.resolve({ uid: `${SAMPLE_UID}.json` }),
           });
-          assert.equal(res.status, 500, `${tc.label} must return HTTP 500`);
+          assert.equal(
+            res.status,
+            expectedStatus,
+            `${tc.label} must return HTTP ${expectedStatus}`
+          );
           assert.equal(
             res.headers.get('cache-control'),
             'no-store',
@@ -1199,6 +1207,14 @@ describe('Wave 124 PostgREST HTTP 204 and invalid-status parity (DOS/Rate#5051)'
             '*',
             `${tc.label} must include public CORS headers`
           );
+          if (expectedStatus === 503) {
+            const body = (await res.json()) as {
+              ok?: unknown;
+              code?: unknown;
+            };
+            assert.equal(body.ok, false);
+            assert.equal(body.code, 'SERVICE_UNAVAILABLE');
+          }
         }
       });
     });

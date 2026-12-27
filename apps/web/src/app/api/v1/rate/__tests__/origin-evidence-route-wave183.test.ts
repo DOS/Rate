@@ -690,7 +690,7 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
       });
     });
 
-    it('keeps non-outage errors, Wave 118 PostgREST 5xx/PGRST205+503 envelopes, hostile errors, and throwing outage guard at 500 with null-proto body', async () => {
+    it('maps Wave 118 gateway 502/503 envelopes to 503 while keeping non-outage errors, status 205, hostile errors, and throwing outage guard at 500 with null-proto body', async () => {
       const throwingNameObj = Object.defineProperty({}, 'name', {
         enumerable: true,
         get() {
@@ -795,13 +795,20 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
           }
         );
 
-        // Wave 118 PostgREST 5xx and PGRST205+503 envelopes must still return 500 (NOT 404, NOT 503)
-        const wave118Envelopes: Array<[string, unknown]> = [
-          ['error-less 503', { data: null, error: null, status: 503 }],
-          ['error-less string 502', { data: null, error: null, status: '502' }],
+        // Wave 186 classifies real gateway 502/503 envelopes as 503 SERVICE_UNAVAILABLE
+        // (never 404), while protocol status 205 with RateDataUnavailableError still
+        // fails closed to 500 with null-proto body.
+        const wave118Envelopes: Array<[string, unknown, 500 | 503]> = [
+          ['error-less 503', { data: null, error: null, status: 503 }, 503],
+          [
+            'error-less string 502',
+            { data: null, error: null, status: '502' },
+            503,
+          ],
           [
             'PGRST205 with status 503',
             { data: null, error: { code: 'PGRST205' }, status: 503 },
+            503,
           ],
           [
             'PGRST205 with error.status 503',
@@ -810,6 +817,7 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
               error: { code: 'PGRST205', status: 503 },
               status: 503,
             },
+            503,
           ],
           [
             'status 205 with RateDataUnavailableError fails closed to 500',
@@ -818,9 +826,10 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
               error: new RateDataUnavailableError('db', { message: 'odd' }),
               status: 205,
             },
+            500,
           ],
         ];
-        for (const [label, envelope] of wave118Envelopes) {
+        for (const [label, envelope, expectedStatus] of wave118Envelopes) {
           const envBodies: unknown[] = [];
           class EnvCapture extends NextResponse {
             static override json<JsonBody>(
@@ -845,13 +854,21 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
                 }),
                 makeValidContext()
               );
-              assertErrorInvariants(res, 500, label);
+              assertErrorInvariants(res, expectedStatus, label);
               assert.equal(res.headers.get('ratelimit-policy'), '30;w=60');
               assert.equal(Object.getPrototypeOf(envBodies.at(-1)), null);
-              assert.deepEqual(await res.json(), {
-                ok: false,
-                error: 'Failed to load attestation evidence',
-              });
+              if (expectedStatus === 503) {
+                assert.deepEqual(await res.json(), {
+                  ok: false,
+                  code: 'SERVICE_UNAVAILABLE',
+                  error: 'Attestation evidence is temporarily unavailable',
+                });
+              } else {
+                assert.deepEqual(await res.json(), {
+                  ok: false,
+                  error: 'Failed to load attestation evidence',
+                });
+              }
             }
           );
         }
