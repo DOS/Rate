@@ -194,42 +194,71 @@ function hasNonObjectProtoProp(obj: object, key: string): boolean {
   return false;
 }
 
+type SearchParamsResult =
+  { kind: 'ok'; params: URLSearchParams } | { kind: 'invalid_query' };
+
+function isProtocolRelativeUrl(url: string): boolean {
+  let i = 0;
+  while (i < url.length && url.charCodeAt(i) <= 0x20) {
+    i += 1;
+  }
+  if (i >= url.length) return false;
+  const first = url.charCodeAt(i);
+  if (first !== 0x2f && first !== 0x5c) return false;
+  let j = i + 1;
+  while (j < url.length) {
+    const code = url.charCodeAt(j);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      j += 1;
+      continue;
+    }
+    return code === 0x2f || code === 0x5c;
+  }
+  return false;
+}
+
 function sanitizeSearchParams(
   rawParams: URLSearchParams | null | undefined
-): URLSearchParams {
+): SearchParamsResult {
   const clean = new URLSearchParams();
-  if (!rawParams || typeof rawParams.entries !== 'function') {
-    return clean;
+  if (!rawParams) {
+    return { kind: 'ok', params: clean };
   }
   try {
+    if (typeof rawParams.entries !== 'function') {
+      return { kind: 'ok', params: clean };
+    }
     let count = 0;
     let totalChars = 0;
     for (const [rawKey, rawVal] of rawParams.entries()) {
-      if (count >= MAX_QUERY_PARAMS) break;
       count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_query' };
+      }
       if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
       totalChars += rawKey.length + rawVal.length + 2;
       if (totalChars > MAX_REQUEST_URL_LENGTH) {
-        return new URLSearchParams();
+        return { kind: 'invalid_query' };
       }
       const key = sanitizeLoneSurrogates(rawKey);
       if (!key || UNSAFE_KEYS.has(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
-    return clean;
+    return { kind: 'ok', params: clean };
   }
-  return clean;
+  return { kind: 'ok', params: clean };
 }
 
-function safeGetSearchParams(request: NextRequest): URLSearchParams {
+function safeGetSearchParams(request: NextRequest): SearchParamsResult {
   if (!request || typeof request !== 'object') {
-    return new URLSearchParams();
+    return { kind: 'ok', params: new URLSearchParams() };
   }
   try {
     if (hasNonObjectProtoProp(request, 'nextUrl')) {
       const nextUrl = request.nextUrl;
       if (nextUrl && typeof nextUrl === 'object') {
+        let nextUrlOversized = false;
         try {
           if (hasNonObjectProtoProp(nextUrl, 'href')) {
             const href = (nextUrl as { href?: unknown }).href;
@@ -237,44 +266,59 @@ function safeGetSearchParams(request: NextRequest): URLSearchParams {
               typeof href === 'string' &&
               href.length > MAX_REQUEST_URL_LENGTH
             ) {
-              return new URLSearchParams();
+              nextUrlOversized = true;
             }
           }
         } catch {
           // Continue to searchParams or request.url fallback if href throws.
         }
-        if (nextUrl.searchParams) {
-          return sanitizeSearchParams(nextUrl.searchParams);
+        if (nextUrlOversized) {
+          return { kind: 'invalid_query' };
+        }
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const searchParams = nextUrl.searchParams;
+          if (searchParams) {
+            return sanitizeSearchParams(searchParams);
+          }
         }
       }
     }
   } catch {
     // Fallback to request.url below.
   }
+
+  let rawUrl: unknown;
   try {
     if (hasNonObjectProtoProp(request, 'url')) {
-      const rawUrl = request.url;
-      if (
-        typeof rawUrl === 'string' &&
-        rawUrl.length > 0 &&
-        rawUrl.length <= MAX_REQUEST_URL_LENGTH
-      ) {
-        const cleanedUrl = sanitizeLoneSurrogates(rawUrl);
-        if (
-          cleanedUrl.length > 0 &&
-          cleanedUrl.length <= MAX_REQUEST_URL_LENGTH &&
-          !cleanedUrl.startsWith('//')
-        ) {
-          return sanitizeSearchParams(
-            new URL(cleanedUrl, 'https://rate.vn').searchParams
-          );
-        }
-      }
+      rawUrl = request.url;
     }
   } catch {
-    // Return empty params on malformed URL, oversized URL, or revoked Proxy.
+    // Preserve safe fallback on throwing url getter or revoked Proxy.
+    return { kind: 'ok', params: new URLSearchParams() };
   }
-  return new URLSearchParams();
+
+  if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+    if (rawUrl.length > MAX_REQUEST_URL_LENGTH) {
+      return { kind: 'invalid_query' };
+    }
+    const cleanedUrl = sanitizeLoneSurrogates(rawUrl);
+    if (
+      cleanedUrl.length === 0 ||
+      cleanedUrl.length > MAX_REQUEST_URL_LENGTH ||
+      isProtocolRelativeUrl(cleanedUrl)
+    ) {
+      return { kind: 'invalid_query' };
+    }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(cleanedUrl, 'https://rate.vn');
+    } catch {
+      return { kind: 'invalid_query' };
+    }
+    return sanitizeSearchParams(parsedUrl.searchParams);
+  }
+
+  return { kind: 'ok', params: new URLSearchParams() };
 }
 
 function safeGetParam(sp: URLSearchParams, key: string): string | null {
@@ -362,6 +406,29 @@ function buildCorsHeaders(
     'nosniff'
   );
   return headers;
+}
+
+function buildErrorHeaders(
+  rateLimitHeaders: Record<string, string> | undefined
+): Record<string, string> {
+  const errorHeaders = Object.create(null) as Record<string, string>;
+  const freshnessLower = DATA_FRESHNESS_HEADER.toLowerCase();
+  if (rateLimitHeaders) {
+    const rlKeys = safeOwnRecordKeys(rateLimitHeaders);
+    for (let i = 0; i < rlKeys.length; i += 1) {
+      const key = rlKeys[i];
+      if (key === undefined) continue;
+      const lower = key.toLowerCase();
+      if (lower === 'cache-control' || lower === freshnessLower) continue;
+      const val = safeGetOwn(rateLimitHeaders, key);
+      if (typeof val === 'string') {
+        setOwnProperty(errorHeaders, key, val);
+      }
+    }
+  }
+  setOwnProperty(errorHeaders, 'Cache-Control', 'no-store');
+  setOwnProperty(errorHeaders, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  return buildCorsHeaders(errorHeaders);
 }
 
 function isSafeHeaderValue(value: unknown): value is string {
@@ -762,7 +829,21 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const sp = safeGetSearchParams(request);
+    const spResult = safeGetSearchParams(request);
+    if (spResult.kind === 'invalid_query') {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Invalid request URL or query parameters',
+          code: 'INVALID_QUERY',
+        },
+        {
+          status: 400,
+          headers: buildErrorHeaders(liveRateLimitHeaders),
+        }
+      );
+    }
+    const sp = spResult.params;
     const locale = safeParseDisplayLocale(request, sp);
     const filterBounds = parseProductsFilterBounds(sp);
     if (!filterBounds || !isPlainRecord(filterBounds)) {
@@ -1097,21 +1178,9 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
       headers: buildCorsHeaders(extraHeaders),
     });
   } catch (error) {
-    const errorHeaders = Object.create(null) as Record<string, string>;
-    const rlHeaders = safeBuildRateLimitHeaders(rateLimitCheck);
-    if (rlHeaders) {
-      const rlKeys = safeOwnRecordKeys(rlHeaders);
-      for (let i = 0; i < rlKeys.length; i += 1) {
-        const key = rlKeys[i];
-        if (key === undefined) continue;
-        const val = safeGetOwn(rlHeaders, key);
-        if (typeof val === 'string') {
-          setOwnProperty(errorHeaders, key, val);
-        }
-      }
-    }
-    setOwnProperty(errorHeaders, 'Cache-Control', 'no-store');
-    setOwnProperty(errorHeaders, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    const errorHeaders = buildErrorHeaders(
+      safeBuildRateLimitHeaders(rateLimitCheck)
+    );
 
     if (safeIsRateDataUnavailableError(error)) {
       return NextResponse.json(
@@ -1122,7 +1191,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
         },
         {
           status: 503,
-          headers: buildCorsHeaders(errorHeaders),
+          headers: errorHeaders,
         }
       );
     }
@@ -1131,7 +1200,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
       500,
       'Failed to fetch products catalog',
       safeIsError(error) ? error : undefined,
-      buildCorsHeaders(errorHeaders)
+      errorHeaders
     );
   }
 }
