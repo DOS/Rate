@@ -424,13 +424,12 @@ test('loadAndScore and runReviewRiskBackfill guard prototype pollution, throwing
       const res = await runReviewRiskBackfill(classClient as unknown as RateSupabaseClient, {});
       assert.deepEqual(res, { apply: false, scored: 1, changed: 1, written: 0 });
 
-      // Non-plain options objects ignore inherited apply = true.
+      // Non-plain options objects fail closed (DOS/Rate#5862).
       const nonPlainOpts = Object.create({ apply: true }) as { apply?: boolean };
-      const nonPlainRes = await runReviewRiskBackfill(
-        classClient as unknown as RateSupabaseClient,
-        nonPlainOpts
+      await assert.rejects(
+        () => runReviewRiskBackfill(classClient as unknown as RateSupabaseClient, nonPlainOpts),
+        /options must be a plain object/
       );
-      assert.deepEqual(nonPlainRes, { apply: false, scored: 1, changed: 1, written: 0 });
 
       // Null-prototype options with apply: false succeeds, apply: true fails closed.
       const nullFalse = await runReviewRiskBackfill(
