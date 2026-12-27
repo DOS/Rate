@@ -662,6 +662,20 @@ function setHeaderCaseInsensitive(
   setOwnProperty(headers, name, value);
 }
 
+function deleteHeaderCaseInsensitive(
+  headers: Record<string, string>,
+  name: string
+): void {
+  const lower = name.toLowerCase();
+  const existingKeys = Object.keys(headers);
+  for (let i = 0; i < existingKeys.length; i += 1) {
+    const existingKey = existingKeys[i]!;
+    if (existingKey.toLowerCase() === lower) {
+      delete headers[existingKey];
+    }
+  }
+}
+
 function buildNullProtoHeaders(
   base: Record<string, string>,
   extra?: Record<string, string>
@@ -817,6 +831,8 @@ function copyBoundedSearchParams(
         return { kind: 'invalid_url' };
       }
       if (
+        HAS_CONTROL_CHAR_RE.test(rawKey) ||
+        HAS_CONTROL_CHAR_RE.test(rawVal) ||
         HAS_LONE_SURROGATE_RE.test(rawKey) ||
         HAS_LONE_SURROGATE_RE.test(rawVal)
       ) {
@@ -1008,6 +1024,13 @@ const MARKDOWN_BASE_SUCCESS_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
 };
 
+const COMBO_CACHEABLE_RATE_LIMIT_POLICY_HEADERS: Record<string, string> =
+  Object.freeze(
+    buildNullProtoHeaders({
+      'RateLimit-Policy': `${MARKDOWN_COMBO_MAX_REQUESTS};w=${MARKDOWN_COMBO_WINDOW_SECONDS}`,
+    })
+  );
+
 const MARKDOWN_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'X-Robots-Tag': 'noindex',
@@ -1054,6 +1077,7 @@ function markdownResponse(
     isNegotiated: boolean;
     isCookieCustomized?: boolean;
     cacheControl?: string;
+    omitQuotaRateLimitHeaders?: boolean;
     extraHeaders?: Record<string, string>;
   }
 ): NextResponse {
@@ -1072,10 +1096,18 @@ function markdownResponse(
     options.cacheControl.length > 0
       ? options.cacheControl
       : undefined;
+  const ownOmitQuotaRateLimitHeaders =
+    Object.hasOwn(options, 'omitQuotaRateLimitHeaders') &&
+    options.omitQuotaRateLimitHeaders === true;
   const headers = buildNullProtoHeaders(
     MARKDOWN_BASE_SUCCESS_HEADERS,
     ownExtraHeaders
   );
+  if (ownOmitQuotaRateLimitHeaders) {
+    deleteHeaderCaseInsensitive(headers, 'RateLimit-Limit');
+    deleteHeaderCaseInsensitive(headers, 'RateLimit-Remaining');
+    deleteHeaderCaseInsensitive(headers, 'RateLimit-Reset');
+  }
   const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
   setHeaderCaseInsensitive(
     headers,
@@ -2100,9 +2132,14 @@ export async function GET(request: NextRequest | Request) {
           cacheControl: isComboDegraded
             ? 'no-store'
             : 'public, s-maxage=60, stale-while-revalidate=300',
-          ...(comboRateLimitHeaders
-            ? { extraHeaders: comboRateLimitHeaders }
-            : {}),
+          ...(!isComboDegraded
+            ? {
+                omitQuotaRateLimitHeaders: true,
+                extraHeaders: COMBO_CACHEABLE_RATE_LIMIT_POLICY_HEADERS,
+              }
+            : comboRateLimitHeaders
+              ? { extraHeaders: comboRateLimitHeaders }
+              : {}),
         }
       );
     }

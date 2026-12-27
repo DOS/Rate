@@ -549,14 +549,24 @@ async function main(): Promise<void> {
       );
       assert.equal(comboRes.headers.get('x-robots-tag'), 'noindex');
       assert.equal(
-        comboRes.headers.get('ratelimit-limit'),
-        '60',
-        '/combo-cart optimization must enforce and advertise 60 req/min even with forged proof'
-      );
-      assert.equal(
         comboRes.headers.get('ratelimit-policy'),
         '60;w=60',
-        '/combo-cart optimization must advertise RateLimit-Policy: 60;w=60'
+        '/combo-cart optimization must advertise RateLimit-Policy: 60;w=60 even with forged proof'
+      );
+      assert.equal(
+        comboRes.headers.get('ratelimit-limit'),
+        null,
+        'healthy CDN-cacheable /combo-cart 200 must omit per-caller RateLimit-Limit'
+      );
+      assert.equal(
+        comboRes.headers.get('ratelimit-remaining'),
+        null,
+        'healthy CDN-cacheable /combo-cart 200 must omit per-caller RateLimit-Remaining'
+      );
+      assert.equal(
+        comboRes.headers.get('ratelimit-reset'),
+        null,
+        'healthy CDN-cacheable /combo-cart 200 must omit per-caller RateLimit-Reset'
       );
       const comboBody = await comboRes.text();
       assert.equal(EM_EN_DASH_RE.test(comboBody), false);
