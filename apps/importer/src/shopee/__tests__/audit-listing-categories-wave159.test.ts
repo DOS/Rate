@@ -974,7 +974,8 @@ describe('resolveAuditEnv, createBoundedFetch, createRateSupabaseClientFromEnv, 
 
     for (const badEnv of [
       null,
-      undefined,
+      'not-an-object',
+      42,
       [],
       new Date(),
       revoked,
