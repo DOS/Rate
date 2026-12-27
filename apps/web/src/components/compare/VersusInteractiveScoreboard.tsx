@@ -7,6 +7,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -60,6 +61,11 @@ import {
   radarLabel,
   radarMarkdownCell,
 } from '@/lib/deal-radar-client';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  safeIsArray,
+} from '@/lib/client-guards';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { versusPersonaLeadCopy, versusVerdictFor } from '@/lib/versus-verdict';
 import {
@@ -117,6 +123,835 @@ interface VersusInteractiveScoreboardProps {
   readonly initialWeightMode?: ActiveWeightMode;
   readonly initialCategoryWeights?: CategoryCriterionWeights;
   readonly initialShowSliders?: boolean;
+}
+
+export const MAX_VERSUS_LOCATION_SEGMENT_LENGTH = 4_096;
+export const MAX_VERSUS_SEARCH_LENGTH = 8_192;
+export const MAX_VERSUS_AUDIT_URL_LENGTH = 2_048;
+export const VERSUS_COPIED_RESET_DELAY_MS = 2_200;
+export const VERSUS_CLIPBOARD_WRITE_TIMEOUT_MS = 5_000;
+export const VERSUS_OBJECT_URL_REVOKE_DELAY_MS = 1_000;
+export const MAX_PENDING_VERSUS_OBJECT_URLS = 32;
+
+const UNSET = Symbol('unset');
+
+export interface VersusHistoryLocationLike {
+  readonly pathname?: unknown;
+  readonly search?: unknown;
+  readonly hash?: unknown;
+  readonly href?: unknown;
+}
+
+export interface VersusHistoryLike {
+  readonly state?: unknown;
+  readonly replaceState?: (
+    data: unknown,
+    unused: string,
+    url?: string | URL | null
+  ) => void;
+}
+
+export interface VersusWindowLike {
+  readonly location?: VersusHistoryLocationLike | null;
+  readonly history?: VersusHistoryLike | null;
+}
+
+export interface SafeVersusLocationParts {
+  readonly pathname: string;
+  readonly search: string;
+  readonly hash: string;
+}
+
+export interface VersusClipboardLike {
+  readonly writeText?: (text: string) => Promise<void> | void;
+}
+
+export interface GuardedVersusCopyController {
+  readonly mountedRef: { current: boolean };
+  readonly seqRef: { current: number };
+  readonly timerRef: { current: ReturnType<typeof setTimeout> | null };
+  readonly setCopied: (copied: boolean) => void;
+  readonly resetDelayMs?: number;
+  readonly setTimeoutFn?: (
+    cb: () => void,
+    ms: number
+  ) => ReturnType<typeof setTimeout>;
+  readonly clearTimeoutFn?: (timer: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface VersusDownloadAnchorLike {
+  href: string;
+  download: string;
+  rel?: string;
+  click: () => void;
+  remove?: () => void;
+}
+
+export interface VersusDownloadBodyLike {
+  readonly appendChild?: (node: VersusDownloadAnchorLike) => unknown;
+  readonly removeChild?: (node: VersusDownloadAnchorLike) => unknown;
+}
+
+export interface VersusDownloadDocumentLike {
+  readonly createElement?: (tagName: string) => VersusDownloadAnchorLike;
+  readonly body?: VersusDownloadBodyLike | null;
+}
+
+export interface VersusDeferredObjectUrlRevoker {
+  readonly schedule: (objectUrl: string) => void;
+  readonly revokeNow: (objectUrl: string) => void;
+  readonly flushAll: () => void;
+  readonly pendingCount: () => number;
+}
+
+function resolveWindowCandidate(winOverride: unknown): unknown {
+  if (winOverride !== UNSET) return winOverride;
+  return typeof window !== 'undefined' ? window : undefined;
+}
+
+export function readSafeVersusLocationParts(
+  winOverride: unknown = UNSET
+): SafeVersusLocationParts | null {
+  try {
+    const win = resolveWindowCandidate(winOverride);
+    if (win === null || typeof win !== 'object' || safeIsArray(win)) {
+      return null;
+    }
+    const loc = (win as VersusWindowLike).location;
+    if (loc === null || typeof loc !== 'object' || safeIsArray(loc)) {
+      return null;
+    }
+    const pathname = loc.pathname;
+    const search = loc.search;
+    const hash = loc.hash;
+    if (
+      typeof pathname !== 'string' ||
+      pathname.length === 0 ||
+      pathname.length > MAX_VERSUS_LOCATION_SEGMENT_LENGTH ||
+      !pathname.startsWith('/') ||
+      pathname.startsWith('//') ||
+      pathname.startsWith('/\\') ||
+      pathname.includes('?') ||
+      pathname.includes('#') ||
+      HAS_CONTROL_CHAR_RE.test(pathname) ||
+      HAS_LONE_SURROGATE_RE.test(pathname)
+    ) {
+      return null;
+    }
+    if (
+      typeof search !== 'string' ||
+      search.length > MAX_VERSUS_SEARCH_LENGTH ||
+      (search !== '' && !search.startsWith('?')) ||
+      search.includes('#') ||
+      HAS_CONTROL_CHAR_RE.test(search) ||
+      HAS_LONE_SURROGATE_RE.test(search)
+    ) {
+      return null;
+    }
+    if (
+      typeof hash !== 'string' ||
+      hash.length > MAX_VERSUS_LOCATION_SEGMENT_LENGTH ||
+      (hash !== '' && !hash.startsWith('#')) ||
+      HAS_CONTROL_CHAR_RE.test(hash) ||
+      HAS_LONE_SURROGATE_RE.test(hash)
+    ) {
+      return null;
+    }
+    return { pathname, search, hash };
+  } catch {
+    return null;
+  }
+}
+
+export function replaceVersusHistoryQuery(
+  catSlug: string,
+  nextMode: ActiveWeightMode,
+  nextWeights: CategoryCriterionWeights,
+  available: readonly RatingCriterionKey[],
+  options?: {
+    readonly window?: unknown;
+    readonly mergeQuery?: typeof mergeUseCaseQueryIntoSearch;
+  }
+): boolean {
+  let winOverride: unknown = UNSET;
+  let mergeQueryFn: typeof mergeUseCaseQueryIntoSearch =
+    mergeUseCaseQueryIntoSearch;
+  try {
+    if (options !== undefined && options !== null) {
+      if (typeof options !== 'object' || safeIsArray(options)) {
+        return false;
+      }
+      if (Object.hasOwn(options, 'window')) {
+        winOverride = options.window;
+      }
+      if (Object.hasOwn(options, 'mergeQuery')) {
+        if (typeof options.mergeQuery !== 'function') {
+          return false;
+        }
+        mergeQueryFn = options.mergeQuery;
+      }
+    }
+  } catch {
+    return false;
+  }
+
+  const loc = readSafeVersusLocationParts(winOverride);
+  if (!loc) return false;
+
+  const safeAvailable = safeIsArray(available) ? available : [];
+  let merged: unknown;
+  try {
+    merged =
+      safeAvailable.length > 0
+        ? mergeQueryFn(
+            loc.search,
+            catSlug,
+            nextMode,
+            nextWeights,
+            safeAvailable
+          )
+        : mergeQueryFn(
+            loc.search,
+            catSlug,
+            'default',
+            defaultCategoryWeights(catSlug),
+            []
+          );
+  } catch {
+    return false;
+  }
+
+  if (
+    typeof merged !== 'string' ||
+    merged.length > MAX_VERSUS_SEARCH_LENGTH ||
+    (merged !== '' && !merged.startsWith('?')) ||
+    merged.includes('#') ||
+    HAS_CONTROL_CHAR_RE.test(merged) ||
+    HAS_LONE_SURROGATE_RE.test(merged)
+  ) {
+    return false;
+  }
+
+  const currentHref = `${loc.pathname}${loc.search}${loc.hash}`;
+  const nextHref = `${loc.pathname}${merged}${loc.hash}`;
+  if (nextHref === currentHref) {
+    return false;
+  }
+
+  let historyLike: VersusHistoryLike | null = null;
+  let replaceStateFn: VersusHistoryLike['replaceState'];
+  try {
+    const win = resolveWindowCandidate(winOverride);
+    if (win === null || typeof win !== 'object' || safeIsArray(win)) {
+      return false;
+    }
+    const candidateHistory = (win as VersusWindowLike).history;
+    if (
+      candidateHistory === null ||
+      typeof candidateHistory !== 'object' ||
+      safeIsArray(candidateHistory)
+    ) {
+      return false;
+    }
+    const candidateFn = candidateHistory.replaceState;
+    if (typeof candidateFn !== 'function') {
+      return false;
+    }
+    historyLike = candidateHistory;
+    replaceStateFn = candidateFn;
+  } catch {
+    return false;
+  }
+
+  // Pass null state so Next.js App Router's patched history.replaceState runs
+  // its URL/useSearchParams sync path (passing existing state with __NA: true
+  // triggers Next's early return and leaves canonicalUrl/useSearchParams stale).
+  try {
+    replaceStateFn.call(historyLike, null, '', nextHref);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readSafeVersusAuditUrl(winOverride: unknown = UNSET): string {
+  try {
+    const win = resolveWindowCandidate(winOverride);
+    if (win === null || typeof win !== 'object' || safeIsArray(win)) {
+      return '';
+    }
+    const loc = (win as VersusWindowLike).location;
+    if (loc === null || typeof loc !== 'object' || safeIsArray(loc)) {
+      return '';
+    }
+    const rawHref = loc.href;
+    if (
+      typeof rawHref !== 'string' ||
+      rawHref.length === 0 ||
+      rawHref.length > MAX_VERSUS_AUDIT_URL_LENGTH * 2 ||
+      HAS_CONTROL_CHAR_RE.test(rawHref) ||
+      HAS_LONE_SURROGATE_RE.test(rawHref)
+    ) {
+      return '';
+    }
+    const trimmed = rawHref.trim();
+    if (!trimmed) return '';
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    if (parsed.username || parsed.password) {
+      return '';
+    }
+    const normalized = parsed.toString();
+    if (
+      normalized.length > MAX_VERSUS_AUDIT_URL_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(normalized) ||
+      HAS_LONE_SURROGATE_RE.test(normalized)
+    ) {
+      return '';
+    }
+    return normalized;
+  } catch {
+    return '';
+  }
+}
+
+export function clearVersusCopyTimer(
+  timerRef: { current: ReturnType<typeof setTimeout> | null },
+  clearTimeoutFn?: (timer: ReturnType<typeof setTimeout>) => void
+): void {
+  try {
+    const timer = timerRef.current;
+    timerRef.current = null;
+    if (timer === null || timer === undefined) return;
+    const clearFn =
+      typeof clearTimeoutFn === 'function'
+        ? clearTimeoutFn
+        : typeof clearTimeout === 'function'
+          ? clearTimeout
+          : null;
+    if (clearFn) {
+      clearFn(timer);
+    }
+  } catch {
+    // Ignore timer cleanup errors
+  }
+}
+
+export function readSafeVersusClipboard(
+  navOverride: unknown = UNSET
+): VersusClipboardLike | null {
+  try {
+    const nav =
+      navOverride === UNSET
+        ? typeof navigator !== 'undefined'
+          ? navigator
+          : undefined
+        : navOverride;
+    if (nav === null || typeof nav !== 'object' || safeIsArray(nav)) {
+      return null;
+    }
+    const clipboard = (nav as { clipboard?: unknown }).clipboard;
+    if (
+      clipboard === null ||
+      typeof clipboard !== 'object' ||
+      safeIsArray(clipboard)
+    ) {
+      return null;
+    }
+    const writeText = (clipboard as VersusClipboardLike).writeText;
+    if (typeof writeText !== 'function') {
+      return null;
+    }
+    return clipboard as VersusClipboardLike;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeVersusTextToClipboard(
+  clipboard: unknown,
+  text: string,
+  timeoutMs: number = VERSUS_CLIPBOARD_WRITE_TIMEOUT_MS
+): Promise<boolean> {
+  if (typeof text !== 'string' || text.length === 0) return false;
+  if (
+    clipboard === null ||
+    typeof clipboard !== 'object' ||
+    safeIsArray(clipboard)
+  ) {
+    return false;
+  }
+  let writeTextFn: VersusClipboardLike['writeText'];
+  try {
+    const candidate = (clipboard as VersusClipboardLike).writeText;
+    if (typeof candidate === 'function') {
+      writeTextFn = candidate;
+    }
+  } catch {
+    return false;
+  }
+  if (typeof writeTextFn !== 'function') return false;
+
+  const safeTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(60_000, Math.floor(timeoutMs))
+      : VERSUS_CLIPBOARD_WRITE_TIMEOUT_MS;
+
+  let writePromise: Promise<unknown>;
+  try {
+    writePromise = Promise.resolve(writeTextFn.call(clipboard, text));
+  } catch {
+    return false;
+  }
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        try {
+          clearTimeout(timer);
+        } catch {
+          // Ignore timer cleanup errors
+        }
+        timer = null;
+      }
+      resolve(ok);
+    };
+
+    try {
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(() => {
+          timer = null;
+          finish(false);
+        }, safeTimeoutMs);
+      }
+    } catch {
+      timer = null;
+    }
+
+    writePromise.then(
+      () => finish(true),
+      () => finish(false)
+    );
+  });
+}
+
+export async function runGuardedVersusCopy(
+  performCopy: () => Promise<boolean>,
+  controller: GuardedVersusCopyController
+): Promise<boolean> {
+  let seq: number;
+  try {
+    if (!controller.mountedRef.current) return false;
+    seq = controller.seqRef.current + 1;
+    controller.seqRef.current = seq;
+    clearVersusCopyTimer(controller.timerRef, controller.clearTimeoutFn);
+  } catch {
+    return false;
+  }
+
+  let copied = false;
+  try {
+    copied = (await performCopy()) === true;
+  } catch {
+    copied = false;
+  }
+
+  try {
+    if (!controller.mountedRef.current || controller.seqRef.current !== seq) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  if (!copied) {
+    clearVersusCopyTimer(controller.timerRef, controller.clearTimeoutFn);
+    try {
+      controller.setCopied(false);
+    } catch {
+      // Ignore state setter errors
+    }
+    return false;
+  }
+
+  try {
+    controller.setCopied(true);
+  } catch {
+    // Ignore state setter errors
+  }
+  clearVersusCopyTimer(controller.timerRef, controller.clearTimeoutFn);
+
+  const safeDelay =
+    typeof controller.resetDelayMs === 'number' &&
+    Number.isFinite(controller.resetDelayMs) &&
+    controller.resetDelayMs >= 0
+      ? Math.min(60_000, Math.floor(controller.resetDelayMs))
+      : VERSUS_COPIED_RESET_DELAY_MS;
+
+  const scheduleTimeout:
+    ((cb: () => void, ms: number) => ReturnType<typeof setTimeout>) | null =
+    typeof controller.setTimeoutFn === 'function'
+      ? controller.setTimeoutFn
+      : typeof setTimeout === 'function'
+        ? (cb, ms) => setTimeout(cb, ms)
+        : null;
+
+  if (scheduleTimeout) {
+    try {
+      let fired = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      timer = scheduleTimeout(() => {
+        fired = true;
+        if (timer !== null && controller.timerRef.current === timer) {
+          controller.timerRef.current = null;
+        }
+        try {
+          if (
+            controller.mountedRef.current &&
+            controller.seqRef.current === seq
+          ) {
+            controller.setCopied(false);
+          }
+        } catch {
+          // Ignore state setter errors
+        }
+      }, safeDelay);
+      if (!fired && timer !== null) {
+        controller.timerRef.current = timer;
+      }
+    } catch {
+      controller.timerRef.current = null;
+    }
+  }
+
+  return true;
+}
+
+export function createVersusDeferredObjectUrlRevoker(options?: {
+  readonly delayMs?: number;
+  readonly maxPending?: number;
+  readonly revokeObjectURL?: (objectUrl: string) => void;
+  readonly setTimeoutFn?: (
+    cb: () => void,
+    ms: number
+  ) => ReturnType<typeof setTimeout>;
+  readonly clearTimeoutFn?: (timer: ReturnType<typeof setTimeout>) => void;
+}): VersusDeferredObjectUrlRevoker {
+  let delayMs = VERSUS_OBJECT_URL_REVOKE_DELAY_MS;
+  let maxPending = MAX_PENDING_VERSUS_OBJECT_URLS;
+  let hasCustomRevoke = false;
+  let customRevoke: ((objectUrl: string) => void) | undefined;
+  let customSetTimeout:
+    ((cb: () => void, ms: number) => ReturnType<typeof setTimeout>) | undefined;
+  let customClearTimeout:
+    ((timer: ReturnType<typeof setTimeout>) => void) | undefined;
+
+  try {
+    if (
+      options !== undefined &&
+      options !== null &&
+      typeof options === 'object' &&
+      !safeIsArray(options)
+    ) {
+      if (
+        typeof options.delayMs === 'number' &&
+        Number.isFinite(options.delayMs) &&
+        options.delayMs >= 0
+      ) {
+        delayMs = Math.min(60_000, Math.floor(options.delayMs));
+      }
+      if (
+        typeof options.maxPending === 'number' &&
+        Number.isFinite(options.maxPending) &&
+        options.maxPending >= 1
+      ) {
+        maxPending = Math.min(256, Math.floor(options.maxPending));
+      }
+      if (Object.hasOwn(options, 'revokeObjectURL')) {
+        hasCustomRevoke = true;
+        if (typeof options.revokeObjectURL === 'function') {
+          customRevoke = options.revokeObjectURL;
+        }
+      }
+      if (typeof options.setTimeoutFn === 'function') {
+        customSetTimeout = options.setTimeoutFn;
+      }
+      if (typeof options.clearTimeoutFn === 'function') {
+        customClearTimeout = options.clearTimeoutFn;
+      }
+    }
+  } catch {
+    // Fall back to safe defaults
+  }
+
+  const pending = new Map<ReturnType<typeof setTimeout>, string>();
+
+  const revokeNow = (objectUrl: string) => {
+    if (typeof objectUrl !== 'string' || !objectUrl) return;
+    try {
+      if (hasCustomRevoke) {
+        customRevoke?.(objectUrl);
+      } else if (
+        typeof URL !== 'undefined' &&
+        typeof URL.revokeObjectURL === 'function'
+      ) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch {
+      // Ignore revoke errors
+    }
+  };
+
+  const clearTimerSafe = (timer: ReturnType<typeof setTimeout>) => {
+    try {
+      const clearFn =
+        customClearTimeout ??
+        (typeof clearTimeout === 'function' ? clearTimeout : null);
+      if (clearFn) {
+        clearFn(timer);
+      }
+    } catch {
+      // Ignore timer cleanup errors
+    }
+  };
+
+  const schedule = (objectUrl: string) => {
+    if (typeof objectUrl !== 'string' || !objectUrl) return;
+    while (pending.size >= maxPending) {
+      const oldest = pending.entries().next();
+      if (oldest.done) break;
+      const [oldestTimer, oldestUrl] = oldest.value;
+      pending.delete(oldestTimer);
+      clearTimerSafe(oldestTimer);
+      revokeNow(oldestUrl);
+    }
+
+    const scheduleTimeout:
+      ((cb: () => void, ms: number) => ReturnType<typeof setTimeout>) | null =
+      customSetTimeout ??
+      (typeof setTimeout === 'function'
+        ? (cb, ms) => setTimeout(cb, ms)
+        : null);
+    if (!scheduleTimeout) {
+      revokeNow(objectUrl);
+      return;
+    }
+
+    try {
+      let fired = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      timer = scheduleTimeout(() => {
+        fired = true;
+        if (timer !== null) {
+          pending.delete(timer);
+        }
+        revokeNow(objectUrl);
+      }, delayMs);
+      if (!fired && timer !== null) {
+        pending.set(timer, objectUrl);
+      }
+    } catch {
+      revokeNow(objectUrl);
+    }
+  };
+
+  const flushAll = () => {
+    const entries = Array.from(pending.entries());
+    pending.clear();
+    for (const [timer, objectUrl] of entries) {
+      clearTimerSafe(timer);
+      revokeNow(objectUrl);
+    }
+  };
+
+  const pendingCount = () => pending.size;
+
+  return { schedule, revokeNow, flushAll, pendingCount };
+}
+
+export function serializeVersusJsonExport(payload: unknown): string | null {
+  try {
+    const serialized = JSON.stringify(payload, null, 2);
+    return typeof serialized === 'string' && serialized.length > 0
+      ? serialized
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function triggerVersusBlobDownload(
+  content: string,
+  mimeType: string,
+  filename: string,
+  options?: {
+    readonly document?: VersusDownloadDocumentLike;
+    readonly BlobCtor?: typeof Blob;
+    readonly createObjectURL?: (blob: Blob) => string;
+    readonly revokeObjectURL?: (objectUrl: string) => void;
+    readonly revoker?: VersusDeferredObjectUrlRevoker;
+  }
+): boolean {
+  if (
+    typeof content !== 'string' ||
+    typeof mimeType !== 'string' ||
+    !mimeType.trim() ||
+    typeof filename !== 'string' ||
+    !filename.trim() ||
+    HAS_CONTROL_CHAR_RE.test(filename) ||
+    HAS_LONE_SURROGATE_RE.test(filename)
+  ) {
+    return false;
+  }
+
+  let hasOptionsObj = false;
+  let BlobCtor: typeof Blob | undefined;
+  let doc: VersusDownloadDocumentLike | undefined;
+  let createElementFn: VersusDownloadDocumentLike['createElement'] | undefined;
+  let createUrl: ((blob: Blob) => string) | null = null;
+  let hasCustomRevoke = false;
+  let customRevokeUrl: ((objectUrl: string) => void) | null = null;
+  let revoker: VersusDeferredObjectUrlRevoker | null = null;
+
+  try {
+    if (options !== undefined && options !== null) {
+      if (typeof options !== 'object' || safeIsArray(options)) {
+        return false;
+      }
+      hasOptionsObj = true;
+    }
+
+    BlobCtor =
+      hasOptionsObj && Object.hasOwn(options!, 'BlobCtor')
+        ? options!.BlobCtor
+        : typeof Blob === 'function'
+          ? Blob
+          : undefined;
+    if (typeof BlobCtor !== 'function') return false;
+
+    doc =
+      hasOptionsObj && Object.hasOwn(options!, 'document')
+        ? options!.document
+        : typeof document !== 'undefined'
+          ? (document as unknown as VersusDownloadDocumentLike)
+          : undefined;
+    if (
+      doc &&
+      typeof doc === 'object' &&
+      typeof doc.createElement === 'function'
+    ) {
+      createElementFn = doc.createElement;
+    }
+    if (!doc || typeof createElementFn !== 'function') return false;
+
+    if (hasOptionsObj && Object.hasOwn(options!, 'createObjectURL')) {
+      createUrl =
+        typeof options!.createObjectURL === 'function'
+          ? options!.createObjectURL
+          : null;
+    } else {
+      createUrl =
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? (blob: Blob) => URL.createObjectURL(blob)
+          : null;
+    }
+    if (!createUrl) return false;
+
+    if (hasOptionsObj && Object.hasOwn(options!, 'revokeObjectURL')) {
+      hasCustomRevoke = true;
+      customRevokeUrl =
+        typeof options!.revokeObjectURL === 'function'
+          ? options!.revokeObjectURL
+          : null;
+    }
+
+    if (hasOptionsObj && Object.hasOwn(options!, 'revoker')) {
+      const candidateRevoker = options!.revoker;
+      if (
+        candidateRevoker &&
+        typeof candidateRevoker === 'object' &&
+        typeof candidateRevoker.schedule === 'function'
+      ) {
+        revoker = candidateRevoker;
+      }
+    }
+  } catch {
+    return false;
+  }
+
+  let objectUrl: string | null = null;
+  let anchor: VersusDownloadAnchorLike | null = null;
+  let attachedBody: VersusDownloadBodyLike | null = null;
+  let appended = false;
+  let scheduledDeferredRevoke = false;
+
+  try {
+    const blob = new BlobCtor([content], { type: mimeType });
+    objectUrl = createUrl(blob);
+    if (typeof objectUrl !== 'string' || !objectUrl) return false;
+    anchor = createElementFn.call(doc, 'a');
+    if (
+      !anchor ||
+      typeof anchor !== 'object' ||
+      typeof anchor.click !== 'function'
+    ) {
+      return false;
+    }
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    const body = doc.body ?? null;
+    if (body && typeof body.appendChild === 'function') {
+      attachedBody = body;
+      body.appendChild(anchor);
+      appended = true;
+    }
+    anchor.click();
+    if (revoker) {
+      revoker.schedule(objectUrl);
+      scheduledDeferredRevoke = true;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (anchor && appended) {
+      try {
+        if (typeof anchor.remove === 'function') {
+          anchor.remove();
+        } else if (
+          attachedBody &&
+          typeof attachedBody.removeChild === 'function'
+        ) {
+          attachedBody.removeChild(anchor);
+        }
+      } catch {
+        // Ignore DOM cleanup errors
+      }
+    }
+    if (objectUrl && !scheduledDeferredRevoke) {
+      try {
+        if (hasCustomRevoke) {
+          customRevokeUrl?.(objectUrl);
+        } else if (revoker && typeof revoker.revokeNow === 'function') {
+          revoker.revokeNow(objectUrl);
+        } else if (
+          typeof URL !== 'undefined' &&
+          typeof URL.revokeObjectURL === 'function'
+        ) {
+          URL.revokeObjectURL(objectUrl);
+        }
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+  }
 }
 
 export function sanitizeVersusExportSlug(value: unknown): string {
@@ -334,7 +1169,23 @@ export default function VersusInteractiveScoreboard({
     });
   const [showSliders, setShowSliders] = useState<boolean>(initialShowSliders);
   const [copiedVerdict, setCopiedVerdict] = useState<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const copySeqRef = useRef<number>(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadRevokerRef = useRef<VersusDeferredObjectUrlRevoker | null>(
+    null
+  );
   const radarIndex = useDealRadarIndex();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      clearVersusCopyTimer(copyTimerRef);
+      downloadRevokerRef.current?.flushAll();
+    };
+  }, []);
 
   const catScoresA = useMemo(
     () =>
@@ -367,28 +1218,7 @@ export default function VersusInteractiveScoreboard({
       nextWeights: CategoryCriterionWeights,
       available: readonly RatingCriterionKey[]
     ) => {
-      if (typeof window === 'undefined') return;
-      const merged =
-        available.length > 0
-          ? mergeUseCaseQueryIntoSearch(
-              window.location.search,
-              catSlug,
-              nextMode,
-              nextWeights,
-              available
-            )
-          : mergeUseCaseQueryIntoSearch(
-              window.location.search,
-              catSlug,
-              'default',
-              defaultCategoryWeights(catSlug),
-              []
-            );
-      window.history.replaceState(
-        null,
-        '',
-        `${window.location.pathname}${merged}`
-      );
+      replaceVersusHistoryQuery(catSlug, nextMode, nextWeights, available);
     },
     [catSlug]
   );
@@ -858,379 +1688,399 @@ export default function VersusInteractiveScoreboard({
 
   const handleCopy1v1Markdown = async () => {
     if (typeof window === 'undefined') return;
-    try {
-      const sigA = getRadarSignal(radarIndex, scoreA.slug);
-      const sigB = getRadarSignal(radarIndex, scoreB.slug);
-      const safeNameA = sanitizeVersusMarkdownCell(scoreA.name);
-      const safeNameB = sanitizeVersusMarkdownCell(scoreB.name);
-      const safeWinnerName = sanitizeVersusMarkdownCell(
-        overallResult.winner.name
-      );
-      const safePriceAdv = sanitizeVersusMarkdownCell(priceAdvantageLabel);
-      const { summaryBullet, weightedScoreRow } = formatVersusWeightedMarkdown(
-        overallResult,
-        safeWinnerName,
-        {
-          tie1v1Badge: t('tie1v1Badge'),
-          mdTieLine: (score) => t('mdTieLine', { score }),
-          valNoReviews: t('valNoReviews'),
-          mdLeadingDevice: t('mdLeadingDevice'),
-          mdScoreDelta: (delta) =>
-            t('mdScoreDelta', {
-              delta: formatStarsText(Number(delta), locale),
-            }),
-          mdRowWeightedScore: t('mdRowWeightedScore'),
-          mdRowTie: t('mdRowTie'),
-          expertSourceTag: t('overallSourceExpertBadge'),
-          expertSourceTagA: t(
-            isAutomatedA
-              ? 'overallSourceAutomatedBenchmarkBadge'
-              : 'overallSourceExpertBadge'
-          ),
-          expertSourceTagB: t(
-            isAutomatedB
-              ? 'overallSourceAutomatedBenchmarkBadge'
-              : 'overallSourceExpertBadge'
-          ),
-        }
-      );
-      const customMdBullet = customWeightedPair
-        ? `- **${sanitizeVersusMarkdownCell(t('yourCustomScoreLabel'))} (${sanitizeVersusMarkdownCell(activePresetTitle)}):** ${
-            customWeightedPair.isTie
-              ? t('customWinnerTie', {
-                  preset: sanitizeVersusMarkdownCell(activePresetTitle),
-                  score: formatStarsText(
-                    customWeightedPair.leadScore5,
-                    locale,
-                    2
-                  ),
-                })
-              : t('customWinnerSummary', {
-                  preset: sanitizeVersusMarkdownCell(activePresetTitle),
-                  winner: sanitizeVersusMarkdownCell(
-                    customWeightedPair.leadName
-                  ),
-                  score: formatStarsText(
-                    customWeightedPair.leadScore5,
-                    locale,
-                    2
-                  ),
-                  delta: formatStarsText(customWeightedPair.delta5, locale, 2),
-                })
-          }`
-        : personaLead
-          ? `- ${t(
-              personaLead.key,
-              personaLead.key === 'versusPersonaLead'
-                ? {
-                    ...personaLead.values,
-                    winner: sanitizeVersusMarkdownCell(
-                      personaResult?.winner.name
+    await runGuardedVersusCopy(
+      async () => {
+        const clipboard = readSafeVersusClipboard();
+        if (!clipboard) return false;
+        const safeAuditUrl = readSafeVersusAuditUrl();
+        const sigA = getRadarSignal(radarIndex, scoreA.slug);
+        const sigB = getRadarSignal(radarIndex, scoreB.slug);
+        const safeNameA = sanitizeVersusMarkdownCell(scoreA.name);
+        const safeNameB = sanitizeVersusMarkdownCell(scoreB.name);
+        const safeWinnerName = sanitizeVersusMarkdownCell(
+          overallResult.winner.name
+        );
+        const safePriceAdv = sanitizeVersusMarkdownCell(priceAdvantageLabel);
+        const { summaryBullet, weightedScoreRow } =
+          formatVersusWeightedMarkdown(overallResult, safeWinnerName, {
+            tie1v1Badge: t('tie1v1Badge'),
+            mdTieLine: (score) => t('mdTieLine', { score }),
+            valNoReviews: t('valNoReviews'),
+            mdLeadingDevice: t('mdLeadingDevice'),
+            mdScoreDelta: (delta) =>
+              t('mdScoreDelta', {
+                delta: formatStarsText(Number(delta), locale),
+              }),
+            mdRowWeightedScore: t('mdRowWeightedScore'),
+            mdRowTie: t('mdRowTie'),
+            expertSourceTag: t('overallSourceExpertBadge'),
+            expertSourceTagA: t(
+              isAutomatedA
+                ? 'overallSourceAutomatedBenchmarkBadge'
+                : 'overallSourceExpertBadge'
+            ),
+            expertSourceTagB: t(
+              isAutomatedB
+                ? 'overallSourceAutomatedBenchmarkBadge'
+                : 'overallSourceExpertBadge'
+            ),
+          });
+        const customMdBullet = customWeightedPair
+          ? `- **${sanitizeVersusMarkdownCell(t('yourCustomScoreLabel'))} (${sanitizeVersusMarkdownCell(activePresetTitle)}):** ${
+              customWeightedPair.isTie
+                ? t('customWinnerTie', {
+                    preset: sanitizeVersusMarkdownCell(activePresetTitle),
+                    score: formatStarsText(
+                      customWeightedPair.leadScore5,
+                      locale,
+                      2
                     ),
-                  }
-                : personaLead.values
-            )}`
-          : null;
-      const lines = [
-        `### ${t('md1v1Heading', { nameA: safeNameA, nameB: safeNameB })}`,
-        summaryBullet,
-        ...(customMdBullet ? [customMdBullet] : []),
-        `- **${t('mdAuditUrl')}:** ${window.location.href}`,
-        '',
-        `| ${t('mdColCriterion')} | ${safeNameA} | ${safeNameB} | ${t('mdColAdvantage')} |`,
-        `| --- | --- | --- | --- |`,
-        weightedScoreRow,
-        ...exportCriteriaRows.map((r) => {
-          const winName = !r.compared
-            ? '-'
-            : r.aWins
-              ? safeNameA
-              : r.bWins
-                ? safeNameB
-                : sanitizeVersusMarkdownCell(t('mdRowTie'));
-          return `| ${sanitizeVersusMarkdownCell(r.label)} | ${sanitizeVersusMarkdownCell(criterionCell(r.aVal, isAutomatedA, r.key))} | ${sanitizeVersusMarkdownCell(criterionCell(r.bVal, isAutomatedB, r.key))} | ${winName} |`;
-        }),
-        buildVersusMarkdownMinPriceRow(
-          t('mdRowMinPrice'),
-          safeMinPriceA,
-          safeMinPriceB,
-          safePriceAdv,
-          locale,
-          versusCurrency
-        ),
-        `| **${t('mdRowDealRadar')}** | ${radarMarkdownCell(sigA, locale)} | ${radarMarkdownCell(sigB, locale)} | ${sigA.verdict === 'genuine_deal' ? safeNameA : sigB.verdict === 'genuine_deal' ? safeNameB : '-'} |`,
-      ];
-      await navigator.clipboard.writeText(lines.join('\n'));
-      setCopiedVerdict(true);
-      setTimeout(() => setCopiedVerdict(false), 2200);
-    } catch {
-      // Ignore clipboard permission errors
-    }
+                  })
+                : t('customWinnerSummary', {
+                    preset: sanitizeVersusMarkdownCell(activePresetTitle),
+                    winner: sanitizeVersusMarkdownCell(
+                      customWeightedPair.leadName
+                    ),
+                    score: formatStarsText(
+                      customWeightedPair.leadScore5,
+                      locale,
+                      2
+                    ),
+                    delta: formatStarsText(
+                      customWeightedPair.delta5,
+                      locale,
+                      2
+                    ),
+                  })
+            }`
+          : personaLead
+            ? `- ${t(
+                personaLead.key,
+                personaLead.key === 'versusPersonaLead'
+                  ? {
+                      ...personaLead.values,
+                      winner: sanitizeVersusMarkdownCell(
+                        personaResult?.winner.name
+                      ),
+                    }
+                  : personaLead.values
+              )}`
+            : null;
+        const lines = [
+          `### ${t('md1v1Heading', { nameA: safeNameA, nameB: safeNameB })}`,
+          summaryBullet,
+          ...(customMdBullet ? [customMdBullet] : []),
+          ...(safeAuditUrl
+            ? [`- **${t('mdAuditUrl')}:** ${safeAuditUrl}`]
+            : []),
+          '',
+          `| ${t('mdColCriterion')} | ${safeNameA} | ${safeNameB} | ${t('mdColAdvantage')} |`,
+          `| --- | --- | --- | --- |`,
+          weightedScoreRow,
+          ...exportCriteriaRows.map((r) => {
+            const winName = !r.compared
+              ? '-'
+              : r.aWins
+                ? safeNameA
+                : r.bWins
+                  ? safeNameB
+                  : sanitizeVersusMarkdownCell(t('mdRowTie'));
+            return `| ${sanitizeVersusMarkdownCell(r.label)} | ${sanitizeVersusMarkdownCell(criterionCell(r.aVal, isAutomatedA, r.key))} | ${sanitizeVersusMarkdownCell(criterionCell(r.bVal, isAutomatedB, r.key))} | ${winName} |`;
+          }),
+          buildVersusMarkdownMinPriceRow(
+            t('mdRowMinPrice'),
+            safeMinPriceA,
+            safeMinPriceB,
+            safePriceAdv,
+            locale,
+            versusCurrency
+          ),
+          `| **${t('mdRowDealRadar')}** | ${radarMarkdownCell(sigA, locale)} | ${radarMarkdownCell(sigB, locale)} | ${sigA.verdict === 'genuine_deal' ? safeNameA : sigB.verdict === 'genuine_deal' ? safeNameB : '-'} |`,
+        ];
+        return writeVersusTextToClipboard(clipboard, lines.join('\n'));
+      },
+      {
+        mountedRef,
+        seqRef: copySeqRef,
+        timerRef: copyTimerRef,
+        setCopied: setCopiedVerdict,
+      }
+    );
   };
 
   const handleDownloadVersusCsv = () => {
     if (typeof window === 'undefined') return;
-    const sigA = getRadarSignal(radarIndex, scoreA.slug);
-    const sigB = getRadarSignal(radarIndex, scoreB.slug);
-    const cellsA = radarCsvCells(sigA);
-    const cellsB = radarCsvCells(sigB);
-    const headers = [
-      t('csvColCriterion'),
-      t('csvColWeight'),
-      scoreA.name,
-      scoreB.name,
-      t('csvColAdvantage'),
-    ];
-    const shownA = displayedScore5(overallResult.finalA);
-    const shownB = displayedScore5(overallResult.finalB);
-    const expertStarsA = expertScore10ToStars5(scoreA.expertScore10);
-    const expertStarsB = expertScore10ToStars5(scoreB.expertScore10);
-    const rows: Array<Array<string | number>> = [
-      [
-        t('csvRowWeightedScore5'),
-        '-',
-        shownA > 0 ? formatScoreFixed(shownA, 1) : '',
-        shownB > 0 ? formatScoreFixed(shownB, 1) : '',
-        shownA <= 0 && shownB <= 0
-          ? '-'
-          : overallResult.tie
-            ? t('mdRowTie')
-            : overallResult.winner.name,
-      ],
-      // Where each overall score comes from (DOS/Rate#1663).
-      [
-        t('csvRowOverallSource'),
-        '-',
-        overallSourceLabel(overallResult.sourceA, isAutomatedA),
-        overallSourceLabel(overallResult.sourceB, isAutomatedB),
-        '-',
-      ],
-      // The lead under the picked weights, apart from the overall row.
-      ...(customWeightedPair
-        ? [
-            [
-              `${t('yourCustomScoreLabel')} (${activePresetTitle})`,
-              100,
-              formatScoreFixed(customWeightedPair.scoreA5, 2),
-              formatScoreFixed(customWeightedPair.scoreB5, 2),
-              customWeightedPair.isTie
-                ? t('mdRowTie')
-                : customWeightedPair.leadName,
-            ],
-          ]
-        : personaResult
+    try {
+      const sigA = getRadarSignal(radarIndex, scoreA.slug);
+      const sigB = getRadarSignal(radarIndex, scoreB.slug);
+      const cellsA = radarCsvCells(sigA);
+      const cellsB = radarCsvCells(sigB);
+      const headers = [
+        t('csvColCriterion'),
+        t('csvColWeight'),
+        scoreA.name,
+        scoreB.name,
+        t('csvColAdvantage'),
+      ];
+      const shownA = displayedScore5(overallResult.finalA);
+      const shownB = displayedScore5(overallResult.finalB);
+      const expertStarsA = expertScore10ToStars5(scoreA.expertScore10);
+      const expertStarsB = expertScore10ToStars5(scoreB.expertScore10);
+      const rows: Array<Array<string | number>> = [
+        [
+          t('csvRowWeightedScore5'),
+          '-',
+          shownA > 0 ? formatScoreFixed(shownA, 1) : '',
+          shownB > 0 ? formatScoreFixed(shownB, 1) : '',
+          shownA <= 0 && shownB <= 0
+            ? '-'
+            : overallResult.tie
+              ? t('mdRowTie')
+              : overallResult.winner.name,
+        ],
+        // Where each overall score comes from (DOS/Rate#1663).
+        [
+          t('csvRowOverallSource'),
+          '-',
+          overallSourceLabel(overallResult.sourceA, isAutomatedA),
+          overallSourceLabel(overallResult.sourceB, isAutomatedB),
+          '-',
+        ],
+        // The lead under the picked weights, apart from the overall row.
+        ...(customWeightedPair
           ? [
               [
-                personaLabels[activePersona] ?? personaLabels.custom,
+                `${t('yourCustomScoreLabel')} (${activePresetTitle})`,
                 100,
-                formatScoreFixed(displayedScore5(personaResult.finalA), 1),
-                formatScoreFixed(displayedScore5(personaResult.finalB), 1),
-                personaResult.tie ? t('mdRowTie') : personaResult.winner.name,
+                formatScoreFixed(customWeightedPair.scoreA5, 2),
+                formatScoreFixed(customWeightedPair.scoreB5, 2),
+                customWeightedPair.isTie
+                  ? t('mdRowTie')
+                  : customWeightedPair.leadName,
               ],
             ]
-          : []),
-      ...exportCriteriaRows.map((r) => [
-        r.label,
-        r.weightPercent,
-        r.aVal != null ? formatScoreFixed(r.aVal, 1) : '',
-        r.bVal != null ? formatScoreFixed(r.bVal, 1) : '',
-        !r.compared
-          ? ''
-          : r.aWins
+          : personaResult
+            ? [
+                [
+                  personaLabels[activePersona] ?? personaLabels.custom,
+                  100,
+                  formatScoreFixed(displayedScore5(personaResult.finalA), 1),
+                  formatScoreFixed(displayedScore5(personaResult.finalB), 1),
+                  personaResult.tie ? t('mdRowTie') : personaResult.winner.name,
+                ],
+              ]
+            : []),
+        ...exportCriteriaRows.map((r) => [
+          r.label,
+          r.weightPercent,
+          r.aVal != null ? formatScoreFixed(r.aVal, 1) : '',
+          r.bVal != null ? formatScoreFixed(r.bVal, 1) : '',
+          !r.compared
+            ? ''
+            : r.aWins
+              ? scoreA.name
+              : r.bWins
+                ? scoreB.name
+                : t('mdRowTie'),
+        ]),
+        [
+          t(
+            (expertStarsA != null || expertStarsB != null) &&
+              (expertStarsA == null || isAutomatedA) &&
+              (expertStarsB == null || isAutomatedB)
+              ? 'csvRowAutomatedBenchmarkScore'
+              : 'csvRowExpertScore10'
+          ),
+          '-',
+          expertStarsA != null ? formatScoreFixed(expertStarsA, 1) : '',
+          expertStarsB != null ? formatScoreFixed(expertStarsB, 1) : '',
+          expertStarsA != null && expertStarsB != null
+            ? expertStarsA > expertStarsB
+              ? scoreA.name
+              : expertStarsB > expertStarsA
+                ? scoreB.name
+                : t('mdRowTie')
+            : expertStarsA != null
+              ? scoreA.name
+              : expertStarsB != null
+                ? scoreB.name
+                : '-',
+        ],
+        [
+          t('csvRowMinPriceVnd'),
+          '-',
+          safeMinPriceA > 0 ? safeMinPriceA : '',
+          safeMinPriceB > 0 ? safeMinPriceB : '',
+          priceAdvantageLabel,
+        ],
+        [
+          t('mdRowDealRadar'),
+          '-',
+          radarLabel(sigA, 0, locale),
+          radarLabel(sigB, 0, locale),
+          sigA.verdict === 'genuine_deal'
             ? scoreA.name
-            : r.bWins
-              ? scoreB.name
-              : t('mdRowTie'),
-      ]),
-      [
-        t(
-          (expertStarsA != null || expertStarsB != null) &&
-            (expertStarsA == null || isAutomatedA) &&
-            (expertStarsB == null || isAutomatedB)
-            ? 'csvRowAutomatedBenchmarkScore'
-            : 'csvRowExpertScore10'
-        ),
-        '-',
-        expertStarsA != null ? formatScoreFixed(expertStarsA, 1) : '',
-        expertStarsB != null ? formatScoreFixed(expertStarsB, 1) : '',
-        expertStarsA != null && expertStarsB != null
-          ? expertStarsA > expertStarsB
-            ? scoreA.name
-            : expertStarsB > expertStarsA
-              ? scoreB.name
-              : t('mdRowTie')
-          : expertStarsA != null
-            ? scoreA.name
-            : expertStarsB != null
+            : sigB.verdict === 'genuine_deal'
               ? scoreB.name
               : '-',
-      ],
-      [
-        t('csvRowMinPriceVnd'),
-        '-',
-        safeMinPriceA > 0 ? safeMinPriceA : '',
-        safeMinPriceB > 0 ? safeMinPriceB : '',
-        priceAdvantageLabel,
-      ],
-      [
-        t('mdRowDealRadar'),
-        '-',
-        radarLabel(sigA, 0, locale),
-        radarLabel(sigB, 0, locale),
-        sigA.verdict === 'genuine_deal'
-          ? scoreA.name
-          : sigB.verdict === 'genuine_deal'
-            ? scoreB.name
-            : '-',
-      ],
-      ...RADAR_CSV_HEADERS.map((hdr, idx) => [
-        hdr,
-        '-',
-        cellsA[idx] ?? '',
-        cellsB[idx] ?? '',
-        '-',
-      ]),
-    ];
-    const csvContent = `\uFEFF${[
-      headers.map(escapeCsvCell).join(','),
-      ...rows.map((r) => r.map(escapeCsvCell).join(',')),
-    ].join('\n')}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-1v1-${sanitizeVersusExportSlug(scoreA.slug)}-vs-${sanitizeVersusExportSlug(scoreB.slug)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+        ],
+        ...RADAR_CSV_HEADERS.map((hdr, idx) => [
+          hdr,
+          '-',
+          cellsA[idx] ?? '',
+          cellsB[idx] ?? '',
+          '-',
+        ]),
+      ];
+      const csvContent = `\uFEFF${[
+        headers.map(escapeCsvCell).join(','),
+        ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+      ].join('\n')}`;
+      downloadRevokerRef.current ??= createVersusDeferredObjectUrlRevoker();
+      triggerVersusBlobDownload(
+        csvContent,
+        'text/csv;charset=utf-8;',
+        `rate-1v1-${sanitizeVersusExportSlug(scoreA.slug)}-vs-${sanitizeVersusExportSlug(scoreB.slug)}.csv`,
+        { revoker: downloadRevokerRef.current }
+      );
+    } catch {
+      // Ignore CSV export errors
+    }
   };
 
   const handleDownloadVersusJson = () => {
     if (typeof window === 'undefined') return;
-    const sigA = getRadarSignal(radarIndex, scoreA.slug);
-    const sigB = getRadarSignal(radarIndex, scoreB.slug);
-    const safeSlugA = sanitizeVersusExportSlug(scoreA.slug);
-    const safeSlugB = sanitizeVersusExportSlug(scoreB.slug);
-    const shownA = displayedScore5(overallResult.finalA);
-    const shownB = displayedScore5(overallResult.finalB);
-    const payload = {
-      source: 'Rate 1v1 Versus Scoreboard',
-      versusSlug: `${safeSlugA}-vs-${safeSlugB}`,
-      persona: activePersona,
-      weights: activeWeights,
-      useCaseMode: weightMode,
-      categoryWeights: normalizeCategoryWeights(
-        catSlug,
-        categoryWeights,
-        sharedCategoryCriteria
-      ).normalizedPercent,
-      customWeightedResult: customWeightedPair
-        ? {
-            tie: customWeightedPair.isTie,
-            winnerSlug: customWeightedPair.isTie
-              ? null
-              : sanitizeVersusExportSlug(customWeightedPair.leadSlug),
-            winnerName: customWeightedPair.isTie
-              ? null
-              : customWeightedPair.leadName,
-            scoreA5: customWeightedPair.scoreA5,
-            scoreB5: customWeightedPair.scoreB5,
-            delta5: customWeightedPair.delta5,
-          }
-        : null,
-      exportedAt: new Date().toISOString(),
-      tie: overallResult.tie,
-      winner: overallResult.tie
-        ? null
-        : {
-            slug: sanitizeVersusExportSlug(overallResult.winner.slug),
-            name: overallResult.winner.name,
-            scoreDelta5:
-              overallResult.delta != null ? Number(overallResult.delta) : null,
-          },
-      productA: {
-        slug: safeSlugA,
-        name: scoreA.name,
-        brand: scoreA.brand,
-        weightedScore5: shownA > 0 ? shownA : null,
-        // As the API's `overall_score_source` (DOS/Rate#1663).
-        overallScoreSource: overallResult.sourceA,
-        currency: versusCurrency,
-        expertScore10: scoreA.expertScore10,
-        ...(scoreA.expertScoreOrigin
-          ? { expertScoreOrigin: scoreA.expertScoreOrigin }
-          : {}),
-        minPrice: safeMinPriceA,
-        minPriceVnd: safeMinPriceA,
-        dealRadar: radarExportFields(sigA),
-      },
-      productB: {
-        slug: safeSlugB,
-        name: scoreB.name,
-        brand: scoreB.brand,
-        weightedScore5: shownB > 0 ? shownB : null,
-        overallScoreSource: overallResult.sourceB,
-        currency: versusCurrency,
-        expertScore10: scoreB.expertScore10,
-        ...(scoreB.expertScoreOrigin
-          ? { expertScoreOrigin: scoreB.expertScoreOrigin }
-          : {}),
-        minPrice: safeMinPriceB,
-        minPriceVnd: safeMinPriceB,
-        dealRadar: radarExportFields(sigB),
-      },
-      // The lead under the picked preset or weights; never the winner.
-      personaResult: personaResult
-        ? {
-            tie: personaResult.tie,
-            winnerSlug: personaResult.tie
-              ? null
-              : sanitizeVersusExportSlug(personaResult.winner.slug),
-            scoreA5: displayedScore5(personaResult.finalA) || null,
-            scoreB5: displayedScore5(personaResult.finalB) || null,
-          }
-        : null,
-      criteriaBreakdown: criteriaRows.map((r) => ({
-        key: r.key,
-        label: r.label,
-        weightPercent: activeWeights[r.key],
-        scoreA: r.aVal,
-        scoreB: r.bVal,
-      })),
-      categoryCriteriaBreakdown: visibleCategoryCriteriaRows.map((r) => {
-        const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
+    try {
+      const sigA = getRadarSignal(radarIndex, scoreA.slug);
+      const sigB = getRadarSignal(radarIndex, scoreB.slug);
+      const safeSlugA = sanitizeVersusExportSlug(scoreA.slug);
+      const safeSlugB = sanitizeVersusExportSlug(scoreB.slug);
+      const shownA = displayedScore5(overallResult.finalA);
+      const shownB = displayedScore5(overallResult.finalB);
+      const payload = {
+        source: 'Rate 1v1 Versus Scoreboard',
+        versusSlug: `${safeSlugA}-vs-${safeSlugB}`,
+        persona: activePersona,
+        weights: activeWeights,
+        useCaseMode: weightMode,
+        categoryWeights: normalizeCategoryWeights(
           catSlug,
-          r.key
-        );
-        return {
+          categoryWeights,
+          sharedCategoryCriteria
+        ).normalizedPercent,
+        customWeightedResult: customWeightedPair
+          ? {
+              tie: customWeightedPair.isTie,
+              winnerSlug: customWeightedPair.isTie
+                ? null
+                : sanitizeVersusExportSlug(customWeightedPair.leadSlug),
+              winnerName: customWeightedPair.isTie
+                ? null
+                : customWeightedPair.leadName,
+              scoreA5: customWeightedPair.scoreA5,
+              scoreB5: customWeightedPair.scoreB5,
+              delta5: customWeightedPair.delta5,
+            }
+          : null,
+        exportedAt: new Date().toISOString(),
+        tie: overallResult.tie,
+        winner: overallResult.tie
+          ? null
+          : {
+              slug: sanitizeVersusExportSlug(overallResult.winner.slug),
+              name: overallResult.winner.name,
+              scoreDelta5:
+                overallResult.delta != null
+                  ? Number(overallResult.delta)
+                  : null,
+            },
+        productA: {
+          slug: safeSlugA,
+          name: scoreA.name,
+          brand: scoreA.brand,
+          weightedScore5: shownA > 0 ? shownA : null,
+          // As the API's `overall_score_source` (DOS/Rate#1663).
+          overallScoreSource: overallResult.sourceA,
+          currency: versusCurrency,
+          expertScore10: scoreA.expertScore10,
+          ...(scoreA.expertScoreOrigin
+            ? { expertScoreOrigin: scoreA.expertScoreOrigin }
+            : {}),
+          minPrice: safeMinPriceA,
+          minPriceVnd: safeMinPriceA,
+          dealRadar: radarExportFields(sigA),
+        },
+        productB: {
+          slug: safeSlugB,
+          name: scoreB.name,
+          brand: scoreB.brand,
+          weightedScore5: shownB > 0 ? shownB : null,
+          overallScoreSource: overallResult.sourceB,
+          currency: versusCurrency,
+          expertScore10: scoreB.expertScore10,
+          ...(scoreB.expertScoreOrigin
+            ? { expertScoreOrigin: scoreB.expertScoreOrigin }
+            : {}),
+          minPrice: safeMinPriceB,
+          minPriceVnd: safeMinPriceB,
+          dealRadar: radarExportFields(sigB),
+        },
+        // The lead under the picked preset or weights; never the winner.
+        personaResult: personaResult
+          ? {
+              tie: personaResult.tie,
+              winnerSlug: personaResult.tie
+                ? null
+                : sanitizeVersusExportSlug(personaResult.winner.slug),
+              scoreA5: displayedScore5(personaResult.finalA) || null,
+              scoreB5: displayedScore5(personaResult.finalB) || null,
+            }
+          : null,
+        criteriaBreakdown: criteriaRows.map((r) => ({
           key: r.key,
           label: r.label,
-          weightPercent: r.weightPercent,
+          weightPercent: activeWeights[r.key],
           scoreA: r.aVal,
           scoreB: r.bVal,
-          emptyStateA:
-            r.aVal != null
-              ? null
-              : isAutomatedA && isSubjRow
-                ? notRatedYet
-                : noData,
-          emptyStateB:
-            r.bVal != null
-              ? null
-              : isAutomatedB && isSubjRow
-                ? notRatedYet
-                : noData,
-        };
-      }),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-1v1-${safeSlugA}-vs-${safeSlugB}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+        })),
+        categoryCriteriaBreakdown: visibleCategoryCriteriaRows.map((r) => {
+          const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
+            catSlug,
+            r.key
+          );
+          return {
+            key: r.key,
+            label: r.label,
+            weightPercent: r.weightPercent,
+            scoreA: r.aVal,
+            scoreB: r.bVal,
+            emptyStateA:
+              r.aVal != null
+                ? null
+                : isAutomatedA && isSubjRow
+                  ? notRatedYet
+                  : noData,
+            emptyStateB:
+              r.bVal != null
+                ? null
+                : isAutomatedB && isSubjRow
+                  ? notRatedYet
+                  : noData,
+          };
+        }),
+      };
+      const jsonContent = serializeVersusJsonExport(payload);
+      if (!jsonContent) return;
+      downloadRevokerRef.current ??= createVersusDeferredObjectUrlRevoker();
+      triggerVersusBlobDownload(
+        jsonContent,
+        'application/json;charset=utf-8;',
+        `rate-1v1-${safeSlugA}-vs-${safeSlugB}.json`,
+        { revoker: downloadRevokerRef.current }
+      );
+    } catch {
+      // Ignore JSON export errors
+    }
   };
 
   // The final verdict reads the overall stars, so it names no weights.
