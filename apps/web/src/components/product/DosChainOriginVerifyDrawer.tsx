@@ -13,11 +13,25 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import {
+  CONTROL_CHARS_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  MAX_EXTERNAL_HTTP_URL_CODE_POINTS,
+  isPlainRecord,
+  readSafeOwnProp,
+  safeExternalHttpUrl,
+  safeIsArray,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
+import {
   buildDosChainAttestationUrl,
   buildDosChainTxUrl,
   buildOriginEvidencePath,
   buildUnavailableOriginProofResult,
   getDosChainConfig,
+  normalizeHex32,
+  normalizeProductAttestationSummary,
   refreshAttestationSummaryFromOriginLookup,
   truncateHexMiddle,
   verifyOriginProofClient,
@@ -29,6 +43,233 @@ import {
 } from '@/lib/product-origin-verify-client';
 
 export type { DosChainOriginVerifyLabels };
+
+export const DOSCHAIN_VERIFY_OVERALL_TIMEOUT_MS = 15_000;
+const MAX_DOSCHAIN_VERIFY_TIMEOUT_MS = 60_000;
+export const MAX_EXPECTED_GTIN_KEY_ENTRIES = 64;
+export const MAX_EXPECTED_GTIN_TOKEN_LENGTH = 64;
+const MAX_EXPECTED_GTIN_SCAN_ENTRIES = 256;
+const MAX_PROP_KEY_FIELD_LENGTH = 128;
+const ORIGIN_EVIDENCE_PATH_PREFIX = '/api/v1/rate/origin-evidence/';
+const ABORTED_VERIFY_RACE = Symbol('doschain_verify_aborted_race');
+
+const ALLOWED_VERIFY_STATUSES: ReadonlySet<string> = new Set([
+  'verified',
+  'revoked',
+  'expired',
+  'mismatch',
+  'unavailable',
+]);
+
+function noop(): void {}
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined
+): void {
+  if (!controller) return;
+  try {
+    controller.abort();
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveVerifyOverallTimeoutMs(rawTimeoutMs?: number): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_DOSCHAIN_VERIFY_TIMEOUT_MS);
+  }
+  return DOSCHAIN_VERIFY_OVERALL_TIMEOUT_MS;
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<typeof ABORTED_VERIFY_RACE>((resolve) => {
+    if (isSignalAbortedSafe(signal)) {
+      resolve(ABORTED_VERIFY_RACE);
+      return;
+    }
+    onAbort = () => {
+      resolve(ABORTED_VERIFY_RACE);
+    };
+    try {
+      signal.addEventListener('abort', onAbort, { once: true });
+    } catch {
+      // Ignore non-standard AbortSignal implementations.
+    }
+  });
+
+  try {
+    const workPromise = Promise.resolve(work());
+    workPromise.then(noop, noop);
+    const raced = await Promise.race([workPromise, abortPromise]);
+    if (raced === ABORTED_VERIFY_RACE || isSignalAbortedSafe(signal)) {
+      return { aborted: true };
+    }
+    return { aborted: false, value: raced };
+  } finally {
+    if (onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+  }
+}
+
+function isValidOriginProofVerificationResult(
+  value: unknown
+): value is OriginProofVerificationResult {
+  if (!isSafePlainRecord(value)) return false;
+  const status = readSafeOwnProp(value, 'status');
+  const ok = readSafeOwnProp(value, 'ok');
+  const reason = readSafeOwnProp(value, 'reason');
+  const network = readSafeOwnProp(value, 'network');
+  const chainId = readSafeOwnProp(value, 'chainId');
+  const attestationUid = readSafeOwnProp(value, 'attestationUid');
+  const attestationUrl = readSafeOwnProp(value, 'attestationUrl');
+  const txUrl = readSafeOwnProp(value, 'txUrl');
+  const evidenceUrl = readSafeOwnProp(value, 'evidenceUrl');
+
+  if (typeof status !== 'string' || !ALLOWED_VERIFY_STATUSES.has(status)) {
+    return false;
+  }
+  if (typeof ok !== 'boolean') return false;
+  if (status === 'verified' ? !ok : ok) return false;
+  if (
+    reason !== null &&
+    (typeof reason !== 'string' || reason.trim().length === 0)
+  ) {
+    return false;
+  }
+  if (status === 'verified' && reason !== null) return false;
+  if (!(
+    (network === 'mainnet' && chainId === 7979) ||
+    (network === 'testnet' && chainId === 3939)
+  )) {
+    return false;
+  }
+  if (normalizeHex32(attestationUid) === null) return false;
+  if (
+    typeof attestationUrl !== 'string' ||
+    typeof txUrl !== 'string' ||
+    typeof evidenceUrl !== 'string'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isDrawerRunCurrent(params: {
+  readonly signalAborted: boolean;
+  readonly isMounted: boolean;
+  readonly currentRunSeq: number;
+  readonly expectedRunSeq: number;
+}): boolean {
+  return (
+    !params.signalAborted &&
+    params.isMounted &&
+    params.currentRunSeq === params.expectedRunSeq
+  );
+}
+
+/**
+ * Sanitizes dynamic DOS Chain explorer URLs (`attestationUrl`, `txUrl`) to
+ * strictly `https:` public URLs, falling back to the static URL on empty,
+ * malformed, or unsafe schemes.
+ */
+export function sanitizeDosChainHttpsUrl(
+  raw: unknown,
+  fallback: string
+): string {
+  const normalized = safeExternalHttpUrl(raw);
+  if (normalized && normalized.startsWith('https://')) {
+    return normalized;
+  }
+  return fallback;
+}
+
+/**
+ * Sanitizes dynamic evidence URLs (`evidenceUrl`) to either a safe relative
+ * `/api/v1/rate/origin-evidence/...` path or an `https:` public URL, falling
+ * back to the static URL on empty, traversal, or unsafe schemes.
+ */
+export function sanitizeDosChainEvidenceUrl(
+  raw: unknown,
+  fallback: string
+): string {
+  if (typeof raw !== 'string') return fallback;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_EXTERNAL_HTTP_URL_CODE_POINTS * 4 ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_EXTERNAL_HTTP_URL_CODE_POINTS) {
+    return fallback;
+  }
+
+  if (trimmed.startsWith(ORIGIN_EVIDENCE_PATH_PREFIX)) {
+    if (
+      trimmed.includes('\\') ||
+      /\s/.test(trimmed) ||
+      /%5c/i.test(trimmed) ||
+      /%2e%2e/i.test(trimmed) ||
+      /(?:^|\/)\.\.(?:\/|$)/.test(trimmed)
+    ) {
+      return fallback;
+    }
+    try {
+      const parsed = new URL(trimmed, 'https://rate.invalid');
+      if (
+        parsed.origin === 'https://rate.invalid' &&
+        parsed.pathname.startsWith(ORIGIN_EVIDENCE_PATH_PREFIX) &&
+        parsed.pathname.length > ORIGIN_EVIDENCE_PATH_PREFIX.length
+      ) {
+        return trimmed;
+      }
+    } catch {
+      return fallback;
+    }
+    return fallback;
+  }
+
+  return sanitizeDosChainHttpsUrl(trimmed, fallback);
+}
 
 export interface DosChainOriginVerifyDrawerProps {
   readonly attestation: ProductAttestationSummary;
@@ -160,10 +401,13 @@ export async function verifyDosChainOriginWithRefresh(params: {
   readonly expectedGtin?: string | null;
   readonly expectedGtins?: readonly string[] | null;
   readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly subtleImpl?: Pick<SubtleCrypto, 'digest'>;
   readonly nowMs?: number;
   readonly onSummaryRefreshed?: (summary: ProductAttestationSummary) => void;
+  readonly refreshSummaryImpl?: typeof refreshAttestationSummaryFromOriginLookup;
+  readonly verifyOriginProofImpl?: typeof verifyOriginProofClient;
 }): Promise<OriginProofVerificationResult | null> {
   const {
     currentSummary,
@@ -171,47 +415,177 @@ export async function verifyDosChainOriginWithRefresh(params: {
     expectedGtin,
     expectedGtins,
     signal,
+    timeoutMs,
     fetchImpl,
     subtleImpl,
     nowMs,
     onSummaryRefreshed,
+    refreshSummaryImpl,
+    verifyOriginProofImpl,
   } = params;
 
-  const refreshed = await refreshAttestationSummaryFromOriginLookup({
-    currentSummary,
-    expectedMasterProductId,
-    expectedGtin,
-    expectedGtins,
-    signal,
-    fetchImpl,
-    nowMs,
-  });
-  if (signal?.aborted) return null;
+  if (isSignalAbortedSafe(signal)) {
+    return null;
+  }
 
-  if (refreshed.refreshThrottled) {
-    return buildUnavailableOriginProofResult(
-      currentSummary,
-      'REFRESH_RATE_LIMITED'
+  const resolvedTimeoutMs = resolveVerifyOverallTimeoutMs(timeoutMs);
+  const safeNowMs =
+    typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : undefined;
+  const refreshFn =
+    refreshSummaryImpl ?? refreshAttestationSummaryFromOriginLookup;
+  const verifyFn = verifyOriginProofImpl ?? verifyOriginProofClient;
+
+  const linkedController = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const onExternalAbort = () => {
+    abortControllerBestEffort(linkedController);
+  };
+  if (signal) {
+    try {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    } catch {
+      // Ignore non-standard AbortSignal implementations.
+    }
+    if (isSignalAbortedSafe(signal)) {
+      try {
+        signal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+      return null;
+    }
+  }
+
+  let activeSummary = currentSummary;
+
+  try {
+    timer = setTimeout(() => {
+      timedOut = true;
+      abortControllerBestEffort(linkedController);
+    }, resolvedTimeoutMs);
+
+    const refreshRace = await raceWithAbortSignal(
+      () =>
+        refreshFn({
+          currentSummary,
+          expectedMasterProductId,
+          expectedGtin,
+          expectedGtins,
+          signal: linkedController.signal,
+          fetchImpl,
+          nowMs: safeNowMs,
+        }),
+      linkedController.signal
     );
-  }
 
-  const activeSummary = refreshed.summary;
-  if (refreshed.refreshed) {
-    onSummaryRefreshed?.(activeSummary);
-  }
+    if (isSignalAbortedSafe(signal)) return null;
+    if (timedOut || refreshRace.aborted) {
+      return buildUnavailableOriginProofResult(
+        activeSummary,
+        timedOut ? 'TIMEOUT' : 'NETWORK_ERROR'
+      );
+    }
 
-  const outcome = await verifyOriginProofClient({
-    summary: activeSummary,
-    expectedMasterProductId,
-    expectedGtin,
-    expectedGtins,
-    signal,
-    fetchImpl,
-    subtleImpl,
-    nowMs,
-  });
-  if (signal?.aborted) return null;
-  return outcome;
+    const refreshed = refreshRace.value;
+    if (!isSafePlainRecord(refreshed)) {
+      return buildUnavailableOriginProofResult(activeSummary, 'NETWORK_ERROR');
+    }
+
+    const refreshThrottled = readSafeOwnProp(refreshed, 'refreshThrottled');
+    const wasRefreshed = readSafeOwnProp(refreshed, 'refreshed');
+    if (
+      typeof refreshThrottled !== 'boolean' ||
+      typeof wasRefreshed !== 'boolean'
+    ) {
+      return buildUnavailableOriginProofResult(activeSummary, 'NETWORK_ERROR');
+    }
+
+    if (refreshThrottled) {
+      return buildUnavailableOriginProofResult(
+        currentSummary,
+        'REFRESH_RATE_LIMITED'
+      );
+    }
+
+    const rawNextSummary = readSafeOwnProp(refreshed, 'summary');
+    if (wasRefreshed) {
+      const normalizedNextSummary = isSafePlainRecord(rawNextSummary)
+        ? normalizeProductAttestationSummary(rawNextSummary, safeNowMs)
+        : null;
+      if (!normalizedNextSummary) {
+        return buildUnavailableOriginProofResult(
+          currentSummary,
+          'NETWORK_ERROR'
+        );
+      }
+      activeSummary = normalizedNextSummary;
+      if (typeof onSummaryRefreshed === 'function') {
+        try {
+          onSummaryRefreshed(activeSummary);
+        } catch {
+          // Isolate UI callback errors so verification still fails closed cleanly.
+        }
+      }
+      if (isSignalAbortedSafe(signal)) return null;
+      if (timedOut) {
+        return buildUnavailableOriginProofResult(activeSummary, 'TIMEOUT');
+      }
+    } else if (
+      rawNextSummary !== currentSummary &&
+      !isSafePlainRecord(rawNextSummary)
+    ) {
+      return buildUnavailableOriginProofResult(currentSummary, 'NETWORK_ERROR');
+    }
+
+    const verifyRace = await raceWithAbortSignal(
+      () =>
+        verifyFn({
+          summary: activeSummary,
+          expectedMasterProductId,
+          expectedGtin,
+          expectedGtins,
+          signal: linkedController.signal,
+          fetchImpl,
+          subtleImpl,
+          nowMs: safeNowMs,
+        }),
+      linkedController.signal
+    );
+
+    if (isSignalAbortedSafe(signal)) return null;
+    if (timedOut || verifyRace.aborted) {
+      return buildUnavailableOriginProofResult(
+        activeSummary,
+        timedOut ? 'TIMEOUT' : 'NETWORK_ERROR'
+      );
+    }
+
+    const outcome = verifyRace.value;
+    if (!isValidOriginProofVerificationResult(outcome)) {
+      return buildUnavailableOriginProofResult(activeSummary, 'NETWORK_ERROR');
+    }
+
+    return outcome;
+  } catch (err) {
+    if (isSignalAbortedSafe(signal)) return null;
+    if (timedOut) {
+      return buildUnavailableOriginProofResult(activeSummary, 'TIMEOUT');
+    }
+    throw err;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    if (signal) {
+      try {
+        signal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+  }
 }
 
 function ShieldIcon() {
@@ -255,13 +629,64 @@ function CloseIcon() {
 
 function normalizeExpectedGtinKeyToken(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const compact = trimmed.replace(/[\s-]+/g, '');
+  const bounded = sliceUtf16Safe(raw, MAX_EXPECTED_GTIN_TOKEN_LENGTH * 4);
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
+  if (!cleaned) return null;
+  const compact = cleaned.replace(/[\s-]+/g, '');
   if (/^\d+$/.test(compact)) {
-    return compact;
+    return compact.length <= MAX_EXPECTED_GTIN_TOKEN_LENGTH
+      ? compact
+      : compact.slice(0, MAX_EXPECTED_GTIN_TOKEN_LENGTH);
   }
-  return trimmed;
+  return sliceUtf16Safe(cleaned, MAX_EXPECTED_GTIN_TOKEN_LENGTH).trim() || null;
+}
+
+function readSafePropKeyString(record: unknown, key: string): string {
+  const value = readSafeOwnProp(record, key);
+  if (typeof value !== 'string') return '';
+  return sliceUtf16Safe(stripLoneSurrogates(value), MAX_PROP_KEY_FIELD_LENGTH);
+}
+
+function readSafePropKeyNumber(record: unknown, key: string): number {
+  const value = readSafeOwnProp(record, key);
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function collectBoundedExpectedGtins(raw: unknown): string[] {
+  if (!safeIsArray(raw)) return [];
+  let scanLimit: number;
+  try {
+    const rawLen = raw.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen <= 0
+    ) {
+      return [];
+    }
+    scanLimit = Math.min(rawLen, MAX_EXPECTED_GTIN_SCAN_ENTRIES);
+  } catch {
+    return [];
+  }
+
+  const unique = new Set<string>();
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (unique.size >= MAX_EXPECTED_GTIN_KEY_ENTRIES) break;
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(raw, String(i))) continue;
+      entry = raw[i];
+    } catch {
+      continue;
+    }
+    const token = normalizeExpectedGtinKeyToken(entry);
+    if (token !== null) {
+      unique.add(token);
+    }
+  }
+  return Array.from(unique).sort();
 }
 
 /**
@@ -276,37 +701,48 @@ export function buildDosChainAttestationPropKey(params: {
   readonly expectedGtin?: string | null;
   readonly expectedGtins?: readonly string[] | null;
 }): string {
-  const { attestation, expectedMasterProductId, expectedGtin, expectedGtins } =
-    params;
+  const safeParams = isSafePlainRecord(params) ? params : null;
+  const rawAttestation = safeParams
+    ? readSafeOwnProp(safeParams, 'attestation')
+    : undefined;
+  const att = isSafePlainRecord(rawAttestation) ? rawAttestation : null;
+
+  const rawMasterProductId = safeParams
+    ? readSafeOwnProp(safeParams, 'expectedMasterProductId')
+    : undefined;
+  const normalizedMasterProductId =
+    typeof rawMasterProductId === 'string'
+      ? sliceUtf16Safe(
+          stripLoneSurrogates(rawMasterProductId)
+            .replace(CONTROL_CHARS_RE, '')
+            .trim()
+            .toLowerCase(),
+          MAX_PROP_KEY_FIELD_LENGTH
+        )
+      : '';
 
   const normalizedExpectedGtin =
-    normalizeExpectedGtinKeyToken(expectedGtin) ?? '';
-  const normalizedExpectedGtins = Array.isArray(expectedGtins)
-    ? Array.from(
-        new Set(
-          expectedGtins
-            .map((entry) => normalizeExpectedGtinKeyToken(entry))
-            .filter((entry): entry is string => entry !== null)
-        )
-      ).sort()
-    : [];
+    normalizeExpectedGtinKeyToken(
+      safeParams ? readSafeOwnProp(safeParams, 'expectedGtin') : undefined
+    ) ?? '';
+  const normalizedExpectedGtins = collectBoundedExpectedGtins(
+    safeParams ? readSafeOwnProp(safeParams, 'expectedGtins') : undefined
+  );
 
   return JSON.stringify([
-    attestation.attestationUid,
-    attestation.chainId,
-    attestation.schemaUid,
-    attestation.status,
-    attestation.revokedAt ?? '',
-    attestation.revocationReason ?? '',
-    attestation.supersededByUid ?? '',
-    attestation.evidenceBundleHash,
-    attestation.txHash,
-    attestation.verifierTier,
-    attestation.activeCertCount,
-    attestation.expiresAt ?? '',
-    typeof expectedMasterProductId === 'string'
-      ? expectedMasterProductId.trim().toLowerCase()
-      : '',
+    readSafePropKeyString(att, 'attestationUid'),
+    readSafePropKeyNumber(att, 'chainId'),
+    readSafePropKeyString(att, 'schemaUid'),
+    readSafePropKeyString(att, 'status'),
+    readSafePropKeyString(att, 'revokedAt'),
+    readSafePropKeyString(att, 'revocationReason'),
+    readSafePropKeyString(att, 'supersededByUid'),
+    readSafePropKeyString(att, 'evidenceBundleHash'),
+    readSafePropKeyString(att, 'txHash'),
+    readSafePropKeyNumber(att, 'verifierTier'),
+    readSafePropKeyNumber(att, 'activeCertCount'),
+    readSafePropKeyString(att, 'expiresAt'),
+    normalizedMasterProductId,
     normalizedExpectedGtin,
     normalizedExpectedGtins,
   ]);
@@ -335,14 +771,17 @@ export default function DosChainOriginVerifyDrawer({
   const [result, setResult] = useState<OriginProofVerificationResult | null>(
     null
   );
+  const isMountedRef = useRef(true);
+  const runSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const liveAttestationRef = useRef<ProductAttestationSummary>(attestation);
   const verifyButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreFocusOnFirstCloseRef = useRef(Boolean(autoOpenOnMount));
 
   const cancelInFlight = useCallback(() => {
+    runSeqRef.current += 1;
     if (abortRef.current) {
-      abortRef.current.abort();
+      abortControllerBestEffort(abortRef.current);
       abortRef.current = null;
     }
   }, []);
@@ -386,13 +825,18 @@ export default function DosChainOriginVerifyDrawer({
     : null;
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       cancelInFlight();
     };
   }, [cancelInFlight]);
 
   const runVerification = useCallback(async () => {
+    if (!isMountedRef.current) return;
     cancelInFlight();
+    const runSeq = runSeqRef.current + 1;
+    runSeqRef.current = runSeq;
     const controller = new AbortController();
     abortRef.current = controller;
     setVerifying(true);
@@ -407,13 +851,34 @@ export default function DosChainOriginVerifyDrawer({
         expectedGtin,
         expectedGtins,
         signal: controller.signal,
+        timeoutMs: DOSCHAIN_VERIFY_OVERALL_TIMEOUT_MS,
         onSummaryRefreshed: (nextSummary) => {
+          if (
+            !isDrawerRunCurrent({
+              signalAborted: controller.signal.aborted,
+              isMounted: isMountedRef.current,
+              currentRunSeq: runSeqRef.current,
+              expectedRunSeq: runSeq,
+            })
+          ) {
+            return;
+          }
           activeSummary = nextSummary;
           liveAttestationRef.current = nextSummary;
           setLiveAttestation(nextSummary);
         },
       });
-      if (controller.signal.aborted || !outcome) return;
+      if (
+        !isDrawerRunCurrent({
+          signalAborted: controller.signal.aborted,
+          isMounted: isMountedRef.current,
+          currentRunSeq: runSeqRef.current,
+          expectedRunSeq: runSeq,
+        }) ||
+        !outcome
+      ) {
+        return;
+      }
       setResult(outcome);
     } catch {
       if (controller.signal.aborted) return;
@@ -421,7 +886,9 @@ export default function DosChainOriginVerifyDrawer({
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
-        setVerifying(false);
+        if (isMountedRef.current && runSeqRef.current === runSeq) {
+          setVerifying(false);
+        }
       }
     }
   }, [expectedMasterProductId, expectedGtin, expectedGtins, cancelInFlight]);
@@ -454,6 +921,7 @@ export default function DosChainOriginVerifyDrawer({
         if (restoreFocusOnFirstCloseRef.current) {
           restoreFocusOnFirstCloseRef.current = false;
           queueMicrotask(() => {
+            if (!isMountedRef.current) return;
             try {
               verifyButtonRef.current?.focus();
             } catch {
@@ -479,6 +947,15 @@ export default function DosChainOriginVerifyDrawer({
   const resultCopy = result
     ? resolveDosChainVerifyResultCopy(result, labels)
     : null;
+  const safeAttestationUrl = sanitizeDosChainHttpsUrl(
+    result?.attestationUrl,
+    staticAttestationUrl
+  );
+  const safeTxUrl = sanitizeDosChainHttpsUrl(result?.txUrl, staticTxUrl);
+  const safeEvidenceUrl = sanitizeDosChainEvidenceUrl(
+    result?.evidenceUrl,
+    staticEvidenceUrl
+  );
 
   return (
     <div
@@ -754,7 +1231,7 @@ export default function DosChainOriginVerifyDrawer({
 
             <div className="flex flex-col gap-[8px]">
               <a
-                href={result?.attestationUrl ?? staticAttestationUrl}
+                href={safeAttestationUrl}
                 target="_blank"
                 rel="noopener noreferrer nofollow"
                 data-testid="doschain-attestation-link"
@@ -764,7 +1241,7 @@ export default function DosChainOriginVerifyDrawer({
                 <span aria-hidden="true">-&gt;</span>
               </a>
               <a
-                href={result?.txUrl ?? staticTxUrl}
+                href={safeTxUrl}
                 target="_blank"
                 rel="noopener noreferrer nofollow"
                 data-testid="doschain-tx-link"
@@ -774,7 +1251,7 @@ export default function DosChainOriginVerifyDrawer({
                 <span aria-hidden="true">-&gt;</span>
               </a>
               <a
-                href={result?.evidenceUrl ?? staticEvidenceUrl}
+                href={safeEvidenceUrl}
                 target="_blank"
                 rel="noopener noreferrer nofollow"
                 data-testid="doschain-evidence-link"
