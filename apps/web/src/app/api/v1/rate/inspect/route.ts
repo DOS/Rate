@@ -68,6 +68,7 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
 const MAX_INSPECT_LIST_ITEMS = 250;
+const MAX_INSPECT_VERDICT_OFFERS = 20_000;
 
 function safeFiniteNumber(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -406,7 +407,7 @@ async function handleInspectGet(
       : null;
     const allOffers = denseArrayItems<(typeof inspection.allOffers)[number]>(
       allOffersProp,
-      MAX_INSPECT_LIST_ITEMS
+      MAX_INSPECT_VERDICT_OFFERS
     );
     const safeAllOffers: typeof allOffers = [];
     for (let i = 0; i < allOffers.length; i += 1) {
@@ -525,7 +526,12 @@ async function handleInspectGet(
       : null;
 
     const publicAllOffers: typeof safeAllOffers = [];
-    for (let i = 0; i < safeAllOffers.length; i += 1) {
+    for (
+      let i = 0;
+      i < safeAllOffers.length &&
+      publicAllOffers.length < MAX_INSPECT_LIST_ITEMS;
+      i += 1
+    ) {
       const offer = safeAllOffers[i];
       if (!offer) continue;
       const sanitizedOffer = safePublicOfferReviewRisk(offer);
