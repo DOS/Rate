@@ -48,11 +48,13 @@ import {
   isPlainRecord,
   readSafeOwnProp,
   safeIsArray,
-  safeIsError,
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import type ReviewModerationConsole from './ReviewModerationConsole';
 
 type ReviewModerationConsoleModule = typeof import('./ReviewModerationConsole');
@@ -1536,8 +1538,13 @@ export interface AdminModerationResponseLike extends Pick<
   Response,
   'ok' | 'status' | 'json'
 > {
+  readonly type?: ResponseType | string;
   readonly headers?: { get?: (name: string) => string | null } | null;
-  readonly body?: { cancel?: () => unknown } | null;
+  readonly body?: {
+    cancel?: () => unknown;
+    getReader?: () => unknown;
+  } | null;
+  readonly text?: () => Promise<string>;
 }
 
 export interface AdminModerationNotice {
@@ -1545,14 +1552,29 @@ export interface AdminModerationNotice {
   readonly message: string;
 }
 
+export const MAX_ADMIN_MODERATION_QUEUE_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const MAX_ADMIN_MODERATION_MUTATION_RESPONSE_BYTES = 64 * 1024;
+export const ADMIN_MODERATION_QUEUE_TIMEOUT_MS = 15_000;
+export const ADMIN_MODERATION_MUTATION_TIMEOUT_MS = 15_000;
+
+const MAX_ADMIN_MODERATION_TIMEOUT_MS = 60_000;
 const MAX_CONTENT_TYPE_LENGTH = 512;
+const MAX_CONTENT_LENGTH_HEADER_LENGTH = 64;
 const MAX_SERVER_ERROR_MESSAGE_LEN = 240;
 const MAX_SERVER_ERROR_CODE_LEN = 80;
 const MAX_QUEUE_ITEMS_SCANNED = 500;
 const JSON_MEDIA_TYPE_RE =
   /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ALLOWED_RESPONSE_TYPES: ReadonlySet<string> = new Set([
+  'basic',
+  'cors',
+  'default',
+]);
 const BIDI_AND_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const ABORTED_OR_TIMED_OUT = Symbol('admin_moderation_aborted_or_timed_out');
+const TIMEOUT_ABORT_REASON = Symbol('admin_moderation_timeout_abort');
 const MODERATION_QUEUE_SCOPES: readonly ModerationQueueScope[] = [
   'photos',
   'claims',
@@ -1562,17 +1584,336 @@ const MODERATION_QUEUE_SCOPES: readonly ModerationQueueScope[] = [
 
 function noop(): void {}
 
-function isAbortError(err: unknown): boolean {
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
   try {
-    return (
-      (typeof DOMException !== 'undefined' &&
-        err instanceof DOMException &&
-        err.name === 'AbortError') ||
-      (safeIsError(err) && err.name === 'AbortError')
-    );
+    return !Object.hasOwn(value, '__proto__');
   } catch {
     return false;
   }
+}
+
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveAdminModerationTimeoutMs(
+  rawTimeoutMs: number | undefined,
+  fallbackMs: number
+): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_ADMIN_MODERATION_TIMEOUT_MS);
+  }
+  return fallbackMs;
+}
+
+interface AdminModerationResponseMeta {
+  readonly ok: boolean;
+  readonly status: number;
+}
+
+function snapshotAdminModerationResponseMeta(
+  res: AdminModerationResponseLike | null | undefined
+): AdminModerationResponseMeta | null {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return null;
+  }
+  let ok: unknown;
+  let status: unknown;
+  let type: unknown;
+  try {
+    ok = res.ok;
+    status = res.status;
+    type = res.type;
+  } catch {
+    return null;
+  }
+  if (
+    typeof ok !== 'boolean' ||
+    typeof status !== 'number' ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599 ||
+    ok !== (status >= 200 && status <= 299)
+  ) {
+    return null;
+  }
+  if (type !== undefined) {
+    if (
+      typeof type !== 'string' ||
+      HAS_CONTROL_CHAR_RE.test(type) ||
+      HAS_LONE_SURROGATE_RE.test(type)
+    ) {
+      return null;
+    }
+    if (!ALLOWED_RESPONSE_TYPES.has(type.trim().toLowerCase())) {
+      return null;
+    }
+  }
+  return { ok, status };
+}
+
+function isBoundedContentLengthAllowed(
+  res: AdminModerationResponseLike,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = res.headers;
+    if (headers === undefined || headers === null) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (
+    raw.length > MAX_CONTENT_LENGTH_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+interface SafeBridgedAbortSignal {
+  readonly signal?: AbortSignal;
+  readonly alreadyAborted: boolean;
+  readonly cleanup: () => void;
+}
+
+function createSafeBridgedAbortSignal(
+  signal?: AbortSignal
+): SafeBridgedAbortSignal {
+  if (!signal) {
+    return { signal: undefined, alreadyAborted: false, cleanup: noop };
+  }
+  if (isSignalAbortedSafe(signal)) {
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const bridged = new AbortController();
+  let attached = false;
+  const onAbort = (): void => {
+    abortControllerBestEffort(bridged);
+  };
+  try {
+    signal.addEventListener('abort', onAbort, { once: true });
+    attached = true;
+  } catch {
+    // Ignore hostile or non-standard AbortSignal implementations.
+  }
+  if (isSignalAbortedSafe(signal)) {
+    abortControllerBestEffort(bridged);
+    if (attached) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore hostile or non-standard AbortSignal implementations.
+      }
+      attached = false;
+    }
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const cleanup = (): void => {
+    if (!attached) return;
+    attached = false;
+    try {
+      signal.removeEventListener('abort', onAbort);
+    } catch {
+      // Ignore hostile or non-standard AbortSignal implementations.
+    }
+  };
+  return { signal: bridged.signal, alreadyAborted: false, cleanup };
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbortCleanup: () => void
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    onAbortCleanup();
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  let attached = false;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (isSignalAbortedSafe(signal)) {
+          onAbortCleanup();
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          onAbortCleanup();
+          resolve(ABORTED_JSON_READ);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+          attached = true;
+        } catch {
+          // Ignore hostile or non-standard AbortSignal implementations.
+        }
+        if (isSignalAbortedSafe(signal)) {
+          onAbortCleanup();
+          resolve(ABORTED_JSON_READ);
+        }
+      })
+    : null;
+
+  try {
+    const workPromise = Promise.resolve().then(work);
+    if (abortPromise) {
+      workPromise.then(noop, noop);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
+        onAbortCleanup();
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (isSignalAbortedSafe(signal)) {
+      onAbortCleanup();
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort && attached) {
+      attached = false;
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore hostile or non-standard AbortSignal implementations.
+      }
+    }
+  }
+}
+
+interface LinkedRequestTimeoutGuard {
+  readonly signal: AbortSignal;
+  readonly racePromise: Promise<typeof ABORTED_OR_TIMED_OUT>;
+  readonly didTimeout: () => boolean;
+  readonly cleanup: () => void;
+}
+
+function createLinkedRequestTimeoutGuard(options: {
+  readonly externalSignal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly defaultTimeoutMs: number;
+}): LinkedRequestTimeoutGuard {
+  const resolvedTimeoutMs = resolveAdminModerationTimeoutMs(
+    options.timeoutMs,
+    options.defaultTimeoutMs
+  );
+  const linkedController = new AbortController();
+  let timedOut = false;
+  let cleanedUp = false;
+  let attached = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let resolveRace!: (value: typeof ABORTED_OR_TIMED_OUT) => void;
+  const racePromise = new Promise<typeof ABORTED_OR_TIMED_OUT>((resolve) => {
+    resolveRace = resolve;
+  });
+
+  const clearTimer = (): void => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const onExternalAbort = (): void => {
+    clearTimer();
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  };
+
+  const externalSignal = options.externalSignal;
+  if (externalSignal && isSignalAbortedSafe(externalSignal)) {
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  } else {
+    if (externalSignal) {
+      try {
+        externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+        attached = true;
+      } catch {
+        // Ignore hostile or non-standard AbortSignal implementations.
+      }
+    }
+    if (externalSignal && isSignalAbortedSafe(externalSignal)) {
+      abortControllerBestEffort(linkedController);
+      resolveRace(ABORTED_OR_TIMED_OUT);
+    } else {
+      timerId = setTimeout(() => {
+        timerId = null;
+        if (cleanedUp || isSignalAbortedSafe(externalSignal)) {
+          return;
+        }
+        timedOut = true;
+        abortControllerBestEffort(linkedController, TIMEOUT_ABORT_REASON);
+        resolveRace(ABORTED_OR_TIMED_OUT);
+      }, resolvedTimeoutMs);
+    }
+  }
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimer();
+    if (attached && externalSignal) {
+      attached = false;
+      try {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore hostile or non-standard AbortSignal implementations.
+      }
+    }
+  };
+
+  return {
+    signal: linkedController.signal,
+    racePromise,
+    didTimeout: () => timedOut,
+    cleanup,
+  };
 }
 
 function isSuccessHttpStatus(ok: boolean, status: number): boolean {
@@ -1652,63 +1993,170 @@ export function hasAcceptableAdminModerationJsonContentType(
 
 async function readAdminModerationJsonSafely(
   res: AdminModerationResponseLike,
+  maxBytes: number,
   signal?: AbortSignal
 ): Promise<Record<string, unknown> | null> {
-  if (signal?.aborted) {
+  let cancelled = false;
+  const cancelOnce = (): void => {
+    if (cancelled) return;
+    cancelled = true;
     cancelUnreadResponseBody(res);
+  };
+
+  if (isSignalAbortedSafe(signal)) {
+    cancelOnce();
     return null;
   }
-  let jsonFn: unknown;
-  try {
-    jsonFn = res.json;
-  } catch {
-    cancelUnreadResponseBody(res);
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
+    cancelOnce();
     return null;
   }
-  if (typeof jsonFn !== 'function') {
-    cancelUnreadResponseBody(res);
+  const effectiveMaxBytes = Math.floor(maxBytes);
+
+  if (!isBoundedContentLengthAllowed(res, effectiveMaxBytes)) {
+    cancelOnce();
+    return null;
+  }
+  if (isSignalAbortedSafe(signal)) {
+    cancelOnce();
     return null;
   }
 
-  let onAbort: (() => void) | null = null;
-  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
-    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
-        if (signal.aborted) {
-          resolve(ABORTED_JSON_READ);
-          return;
-        }
-        onAbort = () => {
-          cancelUnreadResponseBody(res);
-          resolve(ABORTED_JSON_READ);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      })
-    : null;
+  let bodyIsNullish = false;
+  let hasStreamBody = false;
+  try {
+    const body = res.body;
+    bodyIsNullish = body == null;
+    const rawGetReader = bodyIsNullish ? undefined : body?.getReader;
+    if (
+      !bodyIsNullish &&
+      rawGetReader !== undefined &&
+      typeof rawGetReader !== 'function'
+    ) {
+      cancelOnce();
+      return null;
+    }
+    hasStreamBody = !bodyIsNullish && typeof rawGetReader === 'function';
+  } catch {
+    cancelOnce();
+    return null;
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = res.text;
+  } catch {
+    cancelOnce();
+    return null;
+  }
+  const hasTextMethod = typeof textFn === 'function';
 
   let parsed: unknown;
-  try {
-    const jsonPromise = Promise.resolve().then(() =>
-      (jsonFn as (this: unknown) => Promise<unknown>).call(res)
-    );
-    if (abortPromise) {
-      jsonPromise.then(noop, noop);
-      parsed = await Promise.race([jsonPromise, abortPromise]);
-    } else {
-      parsed = await jsonPromise;
+  if (hasStreamBody || (bodyIsNullish && hasTextMethod)) {
+    const bridged = createSafeBridgedAbortSignal(signal);
+    if (bridged.alreadyAborted) {
+      bridged.cleanup();
+      cancelOnce();
+      return null;
     }
-  } catch {
-    cancelUnreadResponseBody(res);
-    return null;
-  } finally {
-    if (signal && onAbort) {
-      signal.removeEventListener('abort', onAbort);
+    let bounded: Awaited<ReturnType<typeof readBoundedJsonResponse>>;
+    try {
+      bounded = await readBoundedJsonResponse(
+        res as unknown as Response,
+        effectiveMaxBytes,
+        bridged.signal
+      );
+    } catch {
+      cancelOnce();
+      return null;
+    } finally {
+      bridged.cleanup();
+    }
+    if (!bounded.ok || isSignalAbortedSafe(signal)) {
+      return null;
+    }
+    parsed = bounded.value;
+  } else if (hasTextMethod) {
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (textFn as (this: unknown) => Promise<unknown>).call(res),
+        signal,
+        cancelOnce
+      );
+      if (raced.aborted) {
+        return null;
+      }
+      if (typeof raced.value !== 'string') {
+        cancelOnce();
+        return null;
+      }
+      const rawText = raced.value;
+      if (
+        rawText.length > effectiveMaxBytes ||
+        new TextEncoder().encode(rawText).byteLength > effectiveMaxBytes
+      ) {
+        cancelOnce();
+        return null;
+      }
+      parsed = JSON.parse(rawText) as unknown;
+    } catch {
+      cancelOnce();
+      return null;
+    }
+  } else {
+    let jsonFn: unknown;
+    try {
+      jsonFn = res.json;
+    } catch {
+      cancelOnce();
+      return null;
+    }
+    if (typeof jsonFn !== 'function') {
+      cancelOnce();
+      return null;
+    }
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (jsonFn as (this: unknown) => Promise<unknown>).call(res),
+        signal,
+        cancelOnce
+      );
+      if (raced.aborted) {
+        return null;
+      }
+      parsed = raced.value;
+    } catch {
+      cancelOnce();
+      return null;
+    }
+    if (!isSafePlainRecord(parsed)) {
+      cancelOnce();
+      return null;
+    }
+    try {
+      const serialized = JSON.stringify(parsed);
+      if (
+        typeof serialized !== 'string' ||
+        serialized.length > effectiveMaxBytes ||
+        new TextEncoder().encode(serialized).byteLength > effectiveMaxBytes
+      ) {
+        cancelOnce();
+        return null;
+      }
+    } catch {
+      cancelOnce();
+      return null;
     }
   }
 
-  if (parsed === ABORTED_JSON_READ || signal?.aborted) {
+  if (isSignalAbortedSafe(signal)) {
     return null;
   }
-  return isPlainRecord(parsed) ? parsed : null;
+  return isSafePlainRecord(parsed) ? parsed : null;
 }
 
 export function shouldUnlockFromQueueFetchResults(
@@ -1730,11 +2178,20 @@ export async function parseAdminModerationQueueResponse<T>(
   },
   signal?: AbortSignal
 ): Promise<AdminModerationQueueFetchOutcome<T>> {
-  if (res.status === 401) {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'queue_error', error: messages.genericError };
+  }
+  const meta = snapshotAdminModerationResponseMeta(res);
+  if (isSignalAbortedSafe(signal) || !meta) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'queue_error', error: messages.genericError };
+  }
+  if (meta.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth_locked', error: messages.unauthorizedError };
   }
-  if (res.status === 204 || res.status === 205) {
+  if (meta.status === 204 || meta.status === 205) {
     cancelUnreadResponseBody(res);
     return { kind: 'queue_error', error: messages.genericError };
   }
@@ -1742,11 +2199,22 @@ export async function parseAdminModerationQueueResponse<T>(
     cancelUnreadResponseBody(res);
     return { kind: 'queue_error', error: messages.genericError };
   }
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'queue_error', error: messages.genericError };
+  }
 
-  const json = await readAdminModerationJsonSafely(res, signal);
+  const json = await readAdminModerationJsonSafely(
+    res,
+    MAX_ADMIN_MODERATION_QUEUE_RESPONSE_BYTES,
+    signal
+  );
+  if (isSignalAbortedSafe(signal)) {
+    return { kind: 'queue_error', error: messages.genericError };
+  }
   const rawCode = json ? readSafeOwnProp(json, 'code') : undefined;
 
-  if (isModerationNotConfiguredResponse(res.status, rawCode)) {
+  if (isModerationNotConfiguredResponse(meta.status, rawCode)) {
     return { kind: 'auth_locked', error: messages.notConfiguredError };
   }
 
@@ -1755,7 +2223,7 @@ export async function parseAdminModerationQueueResponse<T>(
     ? sanitizeAdminModerationErrorMessage(readSafeOwnProp(json, 'error'))
     : null;
 
-  if (!isSuccessHttpStatus(res.ok, res.status) || !json || okField !== true) {
+  if (!isSuccessHttpStatus(meta.ok, meta.status) || !json || okField !== true) {
     return {
       kind: 'queue_error',
       error: sanitizedError ?? messages.genericError,
@@ -1763,7 +2231,7 @@ export async function parseAdminModerationQueueResponse<T>(
   }
 
   const data = readSafeOwnProp(json, 'data');
-  if (!isPlainRecord(data)) {
+  if (!isSafePlainRecord(data)) {
     return { kind: 'queue_error', error: messages.genericError };
   }
 
@@ -1774,7 +2242,7 @@ export async function parseAdminModerationQueueResponse<T>(
 
   const items: T[] = [];
   forEachOwnArrayEntry(rawList, MAX_QUEUE_ITEMS_SCANNED, (entry) => {
-    if (isPlainRecord(entry)) {
+    if (isSafePlainRecord(entry)) {
       appendItem(items, entry as T);
     }
   });
@@ -1808,7 +2276,26 @@ export async function parseAdminModerationMutationResponse(
   mapError?: (status: number, payload: ApiErrorPayload | null) => string,
   signal?: AbortSignal
 ): Promise<BatchItemOutcome> {
-  if (res.status === 401) {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: null,
+      code: null,
+      error: messages.genericError,
+    };
+  }
+  const meta = snapshotAdminModerationResponseMeta(res);
+  if (isSignalAbortedSafe(signal) || !meta) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: null,
+      code: null,
+      error: messages.genericError,
+    };
+  }
+  if (meta.status === 401) {
     cancelUnreadResponseBody(res);
     return {
       ok: false,
@@ -1818,11 +2305,11 @@ export async function parseAdminModerationMutationResponse(
       error: messages.unauthorizedError,
     };
   }
-  if (res.status === 204 || res.status === 205) {
+  if (meta.status === 204 || meta.status === 205) {
     cancelUnreadResponseBody(res);
     return {
       ok: false,
-      status: res.status,
+      status: meta.status,
       code: null,
       error: messages.genericError,
     };
@@ -1831,15 +2318,36 @@ export async function parseAdminModerationMutationResponse(
     cancelUnreadResponseBody(res);
     return {
       ok: false,
-      status: res.status,
+      status: meta.status,
+      code: null,
+      error: messages.genericError,
+    };
+  }
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return {
+      ok: false,
+      status: meta.status,
       code: null,
       error: messages.genericError,
     };
   }
 
-  const json = await readAdminModerationJsonSafely(res, signal);
+  const json = await readAdminModerationJsonSafely(
+    res,
+    MAX_ADMIN_MODERATION_MUTATION_RESPONSE_BYTES,
+    signal
+  );
+  if (isSignalAbortedSafe(signal)) {
+    return {
+      ok: false,
+      status: meta.status,
+      code: null,
+      error: messages.genericError,
+    };
+  }
   const rawCode = json ? readSafeOwnProp(json, 'code') : undefined;
-  if (isModerationNotConfiguredResponse(res.status, rawCode)) {
+  if (isModerationNotConfiguredResponse(meta.status, rawCode)) {
     return {
       ok: false,
       authLocked: true,
@@ -1855,7 +2363,7 @@ export async function parseAdminModerationMutationResponse(
     ? sanitizeAdminModerationErrorMessage(readSafeOwnProp(json, 'error'))
     : null;
 
-  if (!isSuccessHttpStatus(res.ok, res.status) || !json || okField !== true) {
+  if (!isSuccessHttpStatus(meta.ok, meta.status) || !json || okField !== true) {
     const sanitizedPayload: ApiErrorPayload | null = json
       ? {
           ok: okField === true,
@@ -1864,15 +2372,20 @@ export async function parseAdminModerationMutationResponse(
         }
       : null;
 
-    const mappedError = mapError
-      ? sanitizeAdminModerationErrorMessage(
-          mapError(res.status, sanitizedPayload)
-        )
-      : null;
+    let mappedError: string | null = null;
+    if (mapError) {
+      try {
+        mappedError = sanitizeAdminModerationErrorMessage(
+          mapError(meta.status, sanitizedPayload)
+        );
+      } catch {
+        mappedError = null;
+      }
+    }
 
     return {
       ok: false,
-      status: res.status,
+      status: meta.status,
       code: sanitizedCode,
       error: mappedError ?? sanitizedError ?? messages.genericError,
     };
@@ -1969,6 +2482,7 @@ export interface AdminModerationQueueFetchParams<
     readonly setStatusNotice: (notice: AdminModerationNotice) => void;
     readonly lockWithError: (message: string | null) => void;
   };
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly suppressErrorNotice?: boolean;
 }
@@ -1983,56 +2497,114 @@ export async function executeAdminModerationQueueFetch<
   parseResponse,
   refs,
   callbacks,
+  timeoutMs,
   fetchImpl,
   suppressErrorNotice = false,
 }: AdminModerationQueueFetchParams<T>): Promise<AdminQueueFetchResult> {
   if (!refs.mountedRef.current) return 'stale';
 
   const startGen = refs.sessionGenerationRef.current;
-  refs.fetchAbortRef.current[scope]?.abort();
+  abortControllerBestEffort(refs.fetchAbortRef.current[scope]);
   const controller = new AbortController();
   refs.fetchAbortRef.current[scope] = controller;
   const seq = (refs.fetchSeqRef.current[scope] += 1);
 
-  const isStale = () =>
+  const isCallerStale = () =>
     !refs.mountedRef.current ||
     refs.sessionGenerationRef.current !== startGen ||
     refs.fetchSeqRef.current[scope] !== seq ||
-    controller.signal.aborted;
+    isSignalAbortedSafe(controller.signal);
+
+  const surfaceQueueError = (errorMessage: string): 'queue_error' => {
+    callbacks.setQueueError(true, errorMessage);
+    if (!suppressErrorNotice) {
+      callbacks.setStatusNotice({
+        kind: 'error',
+        message: errorMessage,
+      });
+    }
+    return 'queue_error';
+  };
 
   callbacks.setLoading(true);
   callbacks.setQueueError(false, null);
 
-  try {
-    const res = fetchImpl
-      ? await fetchImpl(url, {
-          method: 'GET',
-          cache: 'no-store',
-          redirect: 'error',
-          headers: {
-            'X-Rate-Moderation-Secret': secret,
-          },
-          signal: controller.signal,
-        })
-      : await fetch(url, {
-          method: 'GET',
-          cache: 'no-store',
-          redirect: 'error',
-          headers: {
-            'X-Rate-Moderation-Secret': secret,
-          },
-          signal: controller.signal,
-        });
+  const guard = createLinkedRequestTimeoutGuard({
+    externalSignal: controller.signal,
+    timeoutMs,
+    defaultTimeoutMs: ADMIN_MODERATION_QUEUE_TIMEOUT_MS,
+  });
 
-    if (isStale()) {
-      cancelUnreadResponseBody(res);
+  try {
+    let raceEnded = false;
+    let responseHandled = false;
+    const fetchPromise = Promise.resolve(
+      fetchImpl
+        ? fetchImpl(url, {
+            method: 'GET',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+          })
+        : fetch(url, {
+            method: 'GET',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+          })
+    );
+    fetchPromise.then((lateRes) => {
+      if (raceEnded && !responseHandled) {
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (isCallerStale()) {
+        return 'stale';
+      }
+      if (guard.didTimeout()) {
+        return surfaceQueueError(messages.genericError);
+      }
       return 'stale';
     }
 
-    const outcome = await parseResponse(res, controller.signal);
-
-    if (isStale()) {
+    responseHandled = true;
+    const res = raced;
+    if (isCallerStale()) {
+      cancelUnreadResponseBody(res);
       return 'stale';
+    }
+    if (guard.didTimeout()) {
+      cancelUnreadResponseBody(res);
+      return surfaceQueueError(messages.genericError);
+    }
+
+    const parsePromise = Promise.resolve(parseResponse(res, guard.signal));
+    parsePromise.then(noop, noop);
+    const parsedRaced = await Promise.race([parsePromise, guard.racePromise]);
+    if (parsedRaced === ABORTED_OR_TIMED_OUT) {
+      cancelUnreadResponseBody(res);
+      if (isCallerStale()) {
+        return 'stale';
+      }
+      return surfaceQueueError(messages.genericError);
+    }
+
+    const outcome = parsedRaced;
+    if (isCallerStale()) {
+      return 'stale';
+    }
+    if (guard.didTimeout()) {
+      return surfaceQueueError(messages.genericError);
     }
 
     if (outcome.kind === 'auth_locked') {
@@ -2041,14 +2613,7 @@ export async function executeAdminModerationQueueFetch<
     }
 
     if (outcome.kind === 'queue_error') {
-      callbacks.setQueueError(true, outcome.error);
-      if (!suppressErrorNotice) {
-        callbacks.setStatusNotice({
-          kind: 'error',
-          message: outcome.error,
-        });
-      }
-      return 'queue_error';
+      return surfaceQueueError(outcome.error);
     }
 
     const list = outcome.items;
@@ -2056,19 +2621,13 @@ export async function executeAdminModerationQueueFetch<
     callbacks.setQueueError(false, null);
     callbacks.pruneSelection(list.map((item) => item.id));
     return 'ok';
-  } catch (err) {
-    if (isStale() || isAbortError(err)) {
+  } catch {
+    if (isCallerStale()) {
       return 'stale';
     }
-    callbacks.setQueueError(true, messages.genericError);
-    if (!suppressErrorNotice) {
-      callbacks.setStatusNotice({
-        kind: 'error',
-        message: messages.genericError,
-      });
-    }
-    return 'queue_error';
+    return surfaceQueueError(messages.genericError);
   } finally {
+    guard.cleanup();
     if (refs.fetchAbortRef.current[scope] === controller) {
       refs.fetchAbortRef.current[scope] = null;
     }
@@ -2145,6 +2704,148 @@ export async function executeAdminModerationUnlock({
   }
 }
 
+async function settleAdminModerationPatchFetch(options: {
+  readonly guard: LinkedRequestTimeoutGuard;
+  readonly isStaleSession: () => boolean;
+  readonly messages: {
+    readonly unauthorizedError: string;
+    readonly notConfiguredError: string;
+    readonly genericError: string;
+  };
+  readonly mapError?: (
+    status: number,
+    payload: ApiErrorPayload | null
+  ) => string;
+  readonly startFetch: () => Promise<Response>;
+}): Promise<BatchItemOutcome> {
+  const { guard, isStaleSession, messages, mapError, startFetch } = options;
+  let raceEnded = false;
+  let responseHandled = false;
+  try {
+    const fetchPromise = Promise.resolve(startFetch());
+    fetchPromise.then((lateRes) => {
+      if (raceEnded && !responseHandled) {
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (isStaleSession()) {
+        return {
+          ok: false,
+          status: null,
+          code: 'STALE_SESSION',
+          error: messages.genericError,
+        };
+      }
+      return {
+        ok: false,
+        status: null,
+        code: 'REQUEST_TIMEOUT',
+        error: messages.genericError,
+      };
+    }
+
+    responseHandled = true;
+    const res = raced;
+    if (isStaleSession()) {
+      cancelUnreadResponseBody(res);
+      return {
+        ok: false,
+        status: null,
+        code: 'STALE_SESSION',
+        error: messages.genericError,
+      };
+    }
+    if (guard.didTimeout()) {
+      cancelUnreadResponseBody(res);
+      return {
+        ok: false,
+        status: null,
+        code: 'REQUEST_TIMEOUT',
+        error: messages.genericError,
+      };
+    }
+
+    const parsePromise = Promise.resolve(
+      parseAdminModerationMutationResponse(
+        res,
+        {
+          unauthorizedError: messages.unauthorizedError,
+          notConfiguredError: messages.notConfiguredError,
+          genericError: messages.genericError,
+        },
+        mapError,
+        guard.signal
+      )
+    );
+    parsePromise.then(noop, noop);
+    const parsedRaced = await Promise.race([parsePromise, guard.racePromise]);
+    if (parsedRaced === ABORTED_OR_TIMED_OUT) {
+      cancelUnreadResponseBody(res);
+      if (isStaleSession()) {
+        return {
+          ok: false,
+          status: null,
+          code: 'STALE_SESSION',
+          error: messages.genericError,
+        };
+      }
+      return {
+        ok: false,
+        status: null,
+        code: 'REQUEST_TIMEOUT',
+        error: messages.genericError,
+      };
+    }
+
+    if (isStaleSession()) {
+      return {
+        ok: false,
+        status: null,
+        code: 'STALE_SESSION',
+        error: messages.genericError,
+      };
+    }
+    if (guard.didTimeout()) {
+      return {
+        ok: false,
+        status: null,
+        code: 'REQUEST_TIMEOUT',
+        error: messages.genericError,
+      };
+    }
+    return parsedRaced;
+  } catch {
+    if (isStaleSession()) {
+      return {
+        ok: false,
+        status: null,
+        code: 'STALE_SESSION',
+        error: messages.genericError,
+      };
+    }
+    if (guard.didTimeout()) {
+      return {
+        ok: false,
+        status: null,
+        code: 'REQUEST_TIMEOUT',
+        error: messages.genericError,
+      };
+    }
+    return {
+      ok: false,
+      status: null,
+      code: 'NETWORK_ERROR',
+      error: messages.genericError,
+    };
+  } finally {
+    guard.cleanup();
+  }
+}
+
 export async function executeAdminBusinessModerationPatch(params: {
   readonly secret: string;
   readonly business: AdminBusinessRow;
@@ -2160,6 +2861,7 @@ export async function executeAdminBusinessModerationPatch(params: {
     readonly mountedRef: { current: boolean };
     readonly sessionGenerationRef: { current: number };
   };
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }): Promise<BatchItemOutcome> {
   const {
@@ -2169,9 +2871,12 @@ export async function executeAdminBusinessModerationPatch(params: {
     verifyDomain,
     messages,
     refs,
+    timeoutMs,
     fetchImpl,
   } = params;
   const startGen = refs.sessionGenerationRef.current;
+  const isStaleSession = () =>
+    !refs.mountedRef.current || refs.sessionGenerationRef.current !== startGen;
   const body = JSON.stringify({
     entity: 'business',
     business_id: business.id,
@@ -2180,55 +2885,46 @@ export async function executeAdminBusinessModerationPatch(params: {
   });
 
   // Do not abort already-dispatched user-confirmed PATCH mutations on unmount;
-  // only cancel unread response bodies and gate React state updates on session/mount.
-  const res = fetchImpl
-    ? await fetchImpl('/api/v1/rate/admin/businesses', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': secret,
-        },
-        body,
-      })
-    : await fetch('/api/v1/rate/admin/businesses', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': secret,
-        },
-        body,
-      });
+  // only abort on per-request timeout and cancel unread response bodies on unmount/stale session.
+  const guard = createLinkedRequestTimeoutGuard({
+    timeoutMs,
+    defaultTimeoutMs: ADMIN_MODERATION_MUTATION_TIMEOUT_MS,
+  });
 
-  if (
-    !refs.mountedRef.current ||
-    refs.sessionGenerationRef.current !== startGen
-  ) {
-    cancelUnreadResponseBody(res);
-    return {
-      ok: false,
-      status: null,
-      code: 'STALE_SESSION',
-      error: messages.genericError,
-    };
-  }
-
-  return parseAdminModerationMutationResponse(
-    res,
-    {
-      unauthorizedError: messages.unauthorizedError,
-      notConfiguredError: messages.notConfiguredError,
-      genericError: messages.genericError,
-    },
-    (status, payload) =>
+  return settleAdminModerationPatchFetch({
+    guard,
+    isStaleSession,
+    messages,
+    mapError: (status, payload) =>
       mapAdminBusinessModerationError(status, payload, {
         businessDomainConflictError: messages.businessDomainConflictError,
         genericError: messages.genericError,
-      })
-  );
+      }),
+    startFetch: () =>
+      fetchImpl
+        ? fetchImpl('/api/v1/rate/admin/businesses', {
+            method: 'PATCH',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+            body,
+          })
+        : fetch('/api/v1/rate/admin/businesses', {
+            method: 'PATCH',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+            body,
+          }),
+  });
 }
 
 export async function executeAdminBusinessListingModerationPatch(params: {
@@ -2247,6 +2943,7 @@ export async function executeAdminBusinessListingModerationPatch(params: {
     readonly mountedRef: { current: boolean };
     readonly sessionGenerationRef: { current: number };
   };
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }): Promise<BatchItemOutcome> {
   const {
@@ -2257,9 +2954,12 @@ export async function executeAdminBusinessListingModerationPatch(params: {
     itemId,
     messages,
     refs,
+    timeoutMs,
     fetchImpl,
   } = params;
   const startGen = refs.sessionGenerationRef.current;
+  const isStaleSession = () =>
+    !refs.mountedRef.current || refs.sessionGenerationRef.current !== startGen;
   const payloadBody: Record<string, unknown> = {
     entity: 'listing',
     listing_id: listing.id,
@@ -2273,55 +2973,46 @@ export async function executeAdminBusinessListingModerationPatch(params: {
   }
   const body = JSON.stringify(payloadBody);
 
-  const res = fetchImpl
-    ? await fetchImpl('/api/v1/rate/admin/businesses', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': secret,
-        },
-        body,
-      })
-    : await fetch('/api/v1/rate/admin/businesses', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': secret,
-        },
-        body,
-      });
+  const guard = createLinkedRequestTimeoutGuard({
+    timeoutMs,
+    defaultTimeoutMs: ADMIN_MODERATION_MUTATION_TIMEOUT_MS,
+  });
 
-  if (
-    !refs.mountedRef.current ||
-    refs.sessionGenerationRef.current !== startGen
-  ) {
-    cancelUnreadResponseBody(res);
-    return {
-      ok: false,
-      status: null,
-      code: 'STALE_SESSION',
-      error: messages.genericError,
-    };
-  }
-
-  return parseAdminModerationMutationResponse(
-    res,
-    {
-      unauthorizedError: messages.unauthorizedError,
-      notConfiguredError: messages.notConfiguredError,
-      genericError: messages.genericError,
-    },
-    (status, payload) =>
+  return settleAdminModerationPatchFetch({
+    guard,
+    isStaleSession,
+    messages,
+    mapError: (status, payload) =>
       mapAdminBusinessListingModerationError(status, payload, {
         listingExclusiveRoleConflictError:
           messages.listingExclusiveRoleConflictError,
         genericError: messages.genericError,
-      })
-  );
+      }),
+    startFetch: () =>
+      fetchImpl
+        ? fetchImpl('/api/v1/rate/admin/businesses', {
+            method: 'PATCH',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+            body,
+          })
+        : fetch('/api/v1/rate/admin/businesses', {
+            method: 'PATCH',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+            body,
+          }),
+  });
 }
 
 export async function executeAdminPhotoModerationPatch(params: {
@@ -2338,11 +3029,22 @@ export async function executeAdminPhotoModerationPatch(params: {
     readonly mountedRef: { current: boolean };
     readonly sessionGenerationRef: { current: number };
   };
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }): Promise<BatchItemOutcome> {
-  const { secret, photo, action, resolvedReason, messages, refs, fetchImpl } =
-    params;
+  const {
+    secret,
+    photo,
+    action,
+    resolvedReason,
+    messages,
+    refs,
+    timeoutMs,
+    fetchImpl,
+  } = params;
   const startGen = refs.sessionGenerationRef.current;
+  const isStaleSession = () =>
+    !refs.mountedRef.current || refs.sessionGenerationRef.current !== startGen;
   const payloadBody: Record<string, unknown> = {
     photo_id: photo.id,
     action,
@@ -2352,45 +3054,39 @@ export async function executeAdminPhotoModerationPatch(params: {
   }
   const body = JSON.stringify(payloadBody);
 
-  const res = fetchImpl
-    ? await fetchImpl('/api/v1/rate/admin/place-photos', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': secret,
-        },
-        body,
-      })
-    : await fetch('/api/v1/rate/admin/place-photos', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': secret,
-        },
-        body,
-      });
+  const guard = createLinkedRequestTimeoutGuard({
+    timeoutMs,
+    defaultTimeoutMs: ADMIN_MODERATION_MUTATION_TIMEOUT_MS,
+  });
 
-  if (
-    !refs.mountedRef.current ||
-    refs.sessionGenerationRef.current !== startGen
-  ) {
-    cancelUnreadResponseBody(res);
-    return {
-      ok: false,
-      status: null,
-      code: 'STALE_SESSION',
-      error: messages.genericError,
-    };
-  }
-
-  return parseAdminModerationMutationResponse(res, {
-    unauthorizedError: messages.unauthorizedError,
-    notConfiguredError: messages.notConfiguredError,
-    genericError: messages.genericError,
+  return settleAdminModerationPatchFetch({
+    guard,
+    isStaleSession,
+    messages,
+    startFetch: () =>
+      fetchImpl
+        ? fetchImpl('/api/v1/rate/admin/place-photos', {
+            method: 'PATCH',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+            body,
+          })
+        : fetch('/api/v1/rate/admin/place-photos', {
+            method: 'PATCH',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+            body,
+          }),
   });
 }
 
@@ -2412,11 +3108,22 @@ export async function executeAdminClaimModerationPatch(params: {
     readonly mountedRef: { current: boolean };
     readonly sessionGenerationRef: { current: number };
   };
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }): Promise<BatchItemOutcome> {
-  const { secret, claim, nextStatus, resolvedNote, messages, refs, fetchImpl } =
-    params;
+  const {
+    secret,
+    claim,
+    nextStatus,
+    resolvedNote,
+    messages,
+    refs,
+    timeoutMs,
+    fetchImpl,
+  } = params;
   const startGen = refs.sessionGenerationRef.current;
+  const isStaleSession = () =>
+    !refs.mountedRef.current || refs.sessionGenerationRef.current !== startGen;
   const payloadBody: Record<string, unknown> = {
     claim_id: claim.id,
     status: nextStatus,
@@ -2426,57 +3133,48 @@ export async function executeAdminClaimModerationPatch(params: {
   }
   const body = JSON.stringify(payloadBody);
 
-  const res = fetchImpl
-    ? await fetchImpl('/api/v1/rate/admin/place-claims', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': secret,
-        },
-        body,
-      })
-    : await fetch('/api/v1/rate/admin/place-claims', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': secret,
-        },
-        body,
-      });
+  const guard = createLinkedRequestTimeoutGuard({
+    timeoutMs,
+    defaultTimeoutMs: ADMIN_MODERATION_MUTATION_TIMEOUT_MS,
+  });
 
-  if (
-    !refs.mountedRef.current ||
-    refs.sessionGenerationRef.current !== startGen
-  ) {
-    cancelUnreadResponseBody(res);
-    return {
-      ok: false,
-      status: null,
-      code: 'STALE_SESSION',
-      error: messages.genericError,
-    };
-  }
-
-  return parseAdminModerationMutationResponse(
-    res,
-    {
-      unauthorizedError: messages.unauthorizedError,
-      notConfiguredError: messages.notConfiguredError,
-      genericError: messages.genericError,
-    },
-    (status, payload) =>
+  return settleAdminModerationPatchFetch({
+    guard,
+    isStaleSession,
+    messages,
+    mapError: (status, payload) =>
       mapAdminClaimModerationError(status, payload, {
         claimDnsNotVerifiedError: messages.claimDnsNotVerifiedError,
         claimAlreadyVerifiedError: messages.claimAlreadyVerifiedError,
         claimInvalidTransitionError: messages.claimInvalidTransitionError,
         claimStateConflictError: messages.claimStateConflictError,
         genericError: messages.genericError,
-      })
-  );
+      }),
+    startFetch: () =>
+      fetchImpl
+        ? fetchImpl('/api/v1/rate/admin/place-claims', {
+            method: 'PATCH',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+            body,
+          })
+        : fetch('/api/v1/rate/admin/place-claims', {
+            method: 'PATCH',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            signal: guard.signal,
+            body,
+          }),
+  });
 }
 
 export interface AdminModerationSingleMutationParams {
@@ -2545,6 +3243,13 @@ export async function executeAdminModerationSingleMutation({
         kind: 'error',
         message: outcome.error || messages.genericError,
       });
+      if (outcome.code === 'REQUEST_TIMEOUT') {
+        try {
+          await callbacks.refreshQueue();
+        } catch {
+          // Preserve the timeout error notice if reconciliation queue refresh throws.
+        }
+      }
       return 'error';
     }
 
@@ -2625,14 +3330,14 @@ export default function PlaceModerationConsole({
 
   const abortScopeQueueFetch = useCallback((scope: ModerationQueueScope) => {
     fetchSeqRef.current[scope] += 1;
-    fetchAbortRef.current[scope]?.abort();
+    abortControllerBestEffort(fetchAbortRef.current[scope]);
     fetchAbortRef.current[scope] = null;
   }, []);
 
   const abortAllQueueFetches = useCallback(() => {
     for (const scope of MODERATION_QUEUE_SCOPES) {
       fetchSeqRef.current[scope] += 1;
-      fetchAbortRef.current[scope]?.abort();
+      abortControllerBestEffort(fetchAbortRef.current[scope]);
       fetchAbortRef.current[scope] = null;
     }
   }, []);
