@@ -858,7 +858,9 @@ async function main() {
     assert.match(src, /export async function OPTIONS\(/);
     assert.match(src, /public, s-maxage=300, stale-while-revalidate=600/);
     assert.doesNotMatch(src, /export function generateStaticParams\(/);
-    assert.doesNotMatch(src, /searchParams|\bheaders\(|\bcookies\(/);
+    // Bounded URLSearchParams parsing is used only for ?locale= (#2419, #5738);
+    // the route still never opts into Next.js headers() or cookies().
+    assert.doesNotMatch(src, /\bheaders\(|\bcookies\(/);
     assert.doesNotMatch(src, /export const dynamic\b|force-dynamic/);
     assert.doesNotMatch(src, /_request\.(url|nextUrl|headers)/);
   }
