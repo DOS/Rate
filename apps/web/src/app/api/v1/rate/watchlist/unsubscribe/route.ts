@@ -341,6 +341,7 @@ async function fetchWithUpstreamTimeout(
     const fetchPromise = Promise.resolve(
       fetch(url, {
         ...init,
+        redirect: 'error',
         signal: controller.signal,
       })
     );
@@ -656,11 +657,12 @@ async function readBoundedRawBody(
   }
 
   let reader: ReadableStreamDefaultReader<Uint8Array>;
+  let candidate: unknown = null;
   try {
     if (typeof body.getReader !== 'function') {
       return { kind: 'malformed' };
     }
-    const candidate: unknown = body.getReader();
+    candidate = body.getReader();
     if (
       candidate === null ||
       typeof candidate !== 'object' ||
@@ -677,6 +679,14 @@ async function readBoundedRawBody(
     }
     reader = candidate as ReadableStreamDefaultReader<Uint8Array>;
   } catch {
+    if (candidate !== null && typeof candidate === 'object') {
+      cancelStreamReaderBestEffort(
+        candidate as { cancel?: () => unknown } | null
+      );
+      releaseStreamReaderLockBestEffort(
+        candidate as { releaseLock?: () => unknown } | null
+      );
+    }
     return { kind: 'malformed' };
   }
   const chunks: Uint8Array[] = [];

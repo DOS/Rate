@@ -1108,7 +1108,7 @@ describe('Wave 157 upstream response status, timeout isolation, stream/body, and
     );
 
     // 2. Webhook-only config succeeds even when Object.prototype is polluted with Resend env vars,
-    //    VERCEL, APP_PUBLIC_URL, and descriptor keys (get/set/value/toJSON/event/unsubscribedAt).
+    //    VERCEL, APP_PUBLIC_URL, VERCEL_URL, and webhook payload keys (event, unsubscribedAt, polluted).
     process.env.RATE_ALERT_UNSUBSCRIBE_SECRET = TEST_SECRET;
     process.env.RATE_UNSUBSCRIBE_WEBHOOK_URL = WEBHOOK_URL;
     delete process.env.RESEND_API_KEY;
