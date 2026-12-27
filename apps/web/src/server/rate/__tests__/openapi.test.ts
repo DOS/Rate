@@ -3041,7 +3041,7 @@ async function main() {
       '/api/v1/rate/extension/lookup': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '429', '500'],
+        expectedStatuses: ['200', '400', '429', '500', '503'],
       },
       '/api/v1/rate/merchants': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
