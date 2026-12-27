@@ -1466,6 +1466,86 @@ async function cleanupUploadedStorage(
   }
 }
 
+async function rollbackPlacePhotoRow(
+  adminClient: NonNullable<ReturnType<typeof getPlacePhotosAdminClient>> | null,
+  meta: { readonly placeId: string; readonly photoId: string }
+): Promise<boolean> {
+  if (!adminClient || !meta.photoId) {
+    safeLogWarn(
+      'cannot rollback place_photos row: admin client or photoId unavailable; preserving storage objects for reconciliation',
+      {
+        placeId: meta.placeId || undefined,
+        photoId: meta.photoId || undefined,
+      }
+    );
+    return false;
+  }
+
+  try {
+    const rawDelete: unknown = await adminClient
+      .schema('rate')
+      .from('place_photos')
+      .delete()
+      .eq('id', meta.photoId);
+    const deleteEnvelope = validatePlacePhotoPostgrestEnvelope(rawDelete, {
+      expectArray: null,
+    });
+    const deleteOk = readPostgrestEnvelopeOk(deleteEnvelope);
+    if (deleteOk !== true) {
+      const deleteStatus = readPostgrestEnvelopeStatus(deleteEnvelope);
+      safeLogWarn(
+        'failed to rollback place_photos row; preserving storage objects for reconciliation',
+        {
+          placeId: meta.placeId || undefined,
+          photoId: meta.photoId,
+          ...(deleteStatus !== null ? { status: deleteStatus } : {}),
+        },
+        readPostgrestEnvelopeError(
+          deleteEnvelope,
+          'Malformed place_photos rollback delete envelope'
+        )
+      );
+      return false;
+    }
+    return true;
+  } catch (rollbackError) {
+    safeLogWarn(
+      'unexpected error rolling back place_photos row; preserving storage objects for reconciliation',
+      {
+        placeId: meta.placeId || undefined,
+        photoId: meta.photoId,
+      },
+      rollbackError
+    );
+    return false;
+  }
+}
+
+async function rollbackFailedPlacePhotoUpload(options: {
+  readonly adminClient: NonNullable<
+    ReturnType<typeof getPlacePhotosAdminClient>
+  > | null;
+  readonly bucket: StorageBucketClient | null;
+  readonly paths: readonly string[];
+  readonly insertAttempted: boolean;
+  readonly placeId: string;
+  readonly photoId: string;
+}): Promise<void> {
+  if (options.insertAttempted) {
+    const dbDeleted = await rollbackPlacePhotoRow(options.adminClient, {
+      placeId: options.placeId,
+      photoId: options.photoId,
+    });
+    if (!dbDeleted) {
+      return;
+    }
+  }
+  await cleanupUploadedStorage(options.bucket, options.paths, {
+    placeId: options.placeId,
+    photoId: options.photoId,
+  });
+}
+
 function safeIsSchemaUnavailableEnvelope(
   envelope: Extract<
     ReturnType<typeof validatePlacePhotoPostgrestEnvelope>,
@@ -1870,7 +1950,11 @@ export async function POST(
   let validatedOrigin: string | null = null;
   let placeId = '';
   let photoId = '';
+  let adminClientForCleanup: NonNullable<
+    ReturnType<typeof getPlacePhotosAdminClient>
+  > | null = null;
   let storageBucketForCleanup: StorageBucketClient | null = null;
+  let insertAttempted = false;
   const uploadedPaths: string[] = [];
 
   try {
@@ -1953,6 +2037,7 @@ export async function POST(
         { status: 503, headers }
       );
     }
+    adminClientForCleanup = adminClient;
 
     const contentLengthHeader = safeReadRequestHeader(
       request,
@@ -2463,6 +2548,7 @@ export async function POST(
     }
     storageBucketForCleanup = storageBucket;
 
+    uploadedPaths.push(storagePath);
     const mainUpload: unknown = await storageBucket.upload(
       storagePath,
       processed.buffer,
@@ -2474,6 +2560,11 @@ export async function POST(
     );
     const mainUploadCheck = validateStorageUploadResponse(mainUpload);
     if (!mainUploadCheck.ok) {
+      await cleanupUploadedStorage(storageBucket, uploadedPaths, {
+        placeId,
+        photoId,
+      });
+      uploadedPaths.length = 0;
       safeLogError(
         'failed to upload main place photo to storage',
         { placeId, photoId },
@@ -2488,8 +2579,8 @@ export async function POST(
         { status: 502, headers }
       );
     }
-    uploadedPaths.push(storagePath);
 
+    uploadedPaths.push(thumbStoragePath);
     const thumbUpload: unknown = await storageBucket.upload(
       thumbStoragePath,
       processed.thumbBuffer,
@@ -2520,7 +2611,6 @@ export async function POST(
         { status: 502, headers }
       );
     }
-    uploadedPaths.push(thumbStoragePath);
 
     const nowIso = new Date().toISOString();
     const status = source === 'owner' ? 'approved' : 'pending';
@@ -2559,6 +2649,7 @@ export async function POST(
       report_count: 0,
     };
 
+    insertAttempted = true;
     const insertEnvelope = validatePlacePhotoPostgrestEnvelope(
       await adminClient
         .schema('rate')
@@ -2573,10 +2664,15 @@ export async function POST(
 
     const insertOk = readPostgrestEnvelopeOk(insertEnvelope);
     if (insertOk !== true) {
-      await cleanupUploadedStorage(storageBucket, uploadedPaths, {
+      await rollbackFailedPlacePhotoUpload({
+        adminClient,
+        bucket: storageBucket,
+        paths: uploadedPaths,
+        insertAttempted,
         placeId,
         photoId,
       });
+      insertAttempted = false;
       uploadedPaths.length = 0;
 
       const failedInsert = insertEnvelope as Extract<
@@ -2636,10 +2732,15 @@ export async function POST(
     }
     const photoItem = isStrictPlainRecord(rawPhotoItem) ? rawPhotoItem : null;
     if (!photoItem) {
-      await cleanupUploadedStorage(storageBucket, uploadedPaths, {
+      await rollbackFailedPlacePhotoUpload({
+        adminClient,
+        bucket: storageBucket,
+        paths: uploadedPaths,
+        insertAttempted,
         placeId,
         photoId,
       });
+      insertAttempted = false;
       uploadedPaths.length = 0;
       safeLogError(
         'place_photos insert returned empty or invalid photo record',
@@ -2658,6 +2759,7 @@ export async function POST(
       );
     }
 
+    insertAttempted = false;
     uploadedPaths.length = 0;
 
     return NextResponse.json(
@@ -2670,11 +2772,16 @@ export async function POST(
       { status: 201, headers }
     );
   } catch (error) {
-    if (uploadedPaths.length > 0) {
-      await cleanupUploadedStorage(storageBucketForCleanup, uploadedPaths, {
+    if (insertAttempted || uploadedPaths.length > 0) {
+      await rollbackFailedPlacePhotoUpload({
+        adminClient: adminClientForCleanup,
+        bucket: storageBucketForCleanup,
+        paths: uploadedPaths,
+        insertAttempted,
         placeId,
         photoId,
       });
+      insertAttempted = false;
       uploadedPaths.length = 0;
     }
     safeLogError(
