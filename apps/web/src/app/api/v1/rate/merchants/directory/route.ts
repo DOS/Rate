@@ -329,6 +329,8 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
     return { kind: 'error', error };
   }
 
+  let nextUrlParams: URLSearchParams | null = null;
+  let validatedHref: string | null = null;
   if (hasNextUrl) {
     let nextUrl: unknown;
     try {
@@ -342,15 +344,24 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
       typeof nextUrl === 'object' &&
       !safeIsArray(nextUrl)
     ) {
+      let parsedHrefParams: URLSearchParams | null = null;
       try {
         if (hasNonObjectProtoProp(nextUrl, 'href')) {
           const href = (nextUrl as { href?: unknown }).href;
-          if (
-            href !== undefined &&
-            (typeof href !== 'string' ||
-              parseValidatedHttpOrRelativeUrl(href) === null)
-          ) {
-            return { kind: 'invalid_url' };
+          if (href !== undefined) {
+            if (typeof href !== 'string') {
+              return { kind: 'invalid_url' };
+            }
+            const parsedHref = parseValidatedHttpOrRelativeUrl(href);
+            if (parsedHref === null) {
+              return { kind: 'invalid_url' };
+            }
+            const copiedHref = copyBoundedSearchParams(parsedHref.searchParams);
+            if (copiedHref.kind !== 'ok') {
+              return { kind: 'invalid_url' };
+            }
+            validatedHref = href;
+            parsedHrefParams = copiedHref.params;
           }
         }
       } catch {
@@ -361,12 +372,19 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
         if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
           const sp = (nextUrl as { searchParams?: unknown }).searchParams;
           const copied = copyBoundedSearchParams(sp);
-          if (copied.kind === 'ok' || copied.kind === 'invalid_url') {
+          if (copied.kind === 'invalid_url') {
             return copied;
+          }
+          if (copied.kind === 'ok') {
+            nextUrlParams = copied.params;
           }
         }
       } catch {
-        // Fall back to request.url when nextUrl.searchParams throws.
+        // Fall back to parsedHrefParams or request.url when nextUrl.searchParams throws.
+      }
+
+      if (nextUrlParams === null && parsedHrefParams !== null) {
+        nextUrlParams = parsedHrefParams;
       }
     }
   }
@@ -389,16 +407,28 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
       if (typeof rawUrl !== 'string') {
         return { kind: 'invalid_url' };
       }
+      if (validatedHref !== null && rawUrl === validatedHref) {
+        return {
+          kind: 'ok',
+          params: nextUrlParams ?? new URLSearchParams(),
+        };
+      }
       const parsed = parseValidatedHttpOrRelativeUrl(rawUrl);
       if (!parsed) {
         return { kind: 'invalid_url' };
       }
       const copied = copyBoundedSearchParams(parsed.searchParams);
-      if (copied.kind === 'ok') {
-        return copied;
+      if (copied.kind !== 'ok') {
+        return { kind: 'invalid_url' };
       }
-      return { kind: 'invalid_url' };
+      return nextUrlParams !== null
+        ? { kind: 'ok', params: nextUrlParams }
+        : copied;
     }
+  }
+
+  if (nextUrlParams !== null) {
+    return { kind: 'ok', params: nextUrlParams };
   }
 
   return { kind: 'ok', params: new URLSearchParams() };
