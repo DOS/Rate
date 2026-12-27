@@ -891,17 +891,29 @@ describe('server/rate/extension PostgREST envelope & outage hardening (DOS/Rate#
       holeWatch.assertNoHoleScan();
     });
 
-    it('returns queue_error on 0, -0, 1xx, 204, 205, 3xx, 4xx, 429, 5xx, and invalid statuses', async () => {
+    it('propagates RateDataUnavailableError on 502/503/504 and returns queue_error on 0, -0, 1xx, 204, 205, 3xx, 4xx, 429, 500, and invalid statuses', async () => {
       await withQuietConsole(async () => {
         for (const [label, status] of BAD_HTTP_STATUSES) {
-          const res = await ingestExtensionCrowdSignal(makeValidCrowdInput(), {
-            rpc: async () =>
-              ({
-                data: { state: 'enqueued', job_id: 'job-should-not-accept' },
-                error: null,
-                status,
-              }) as unknown as Awaited<ReturnType<CrowdIngestRpcClient['rpc']>>,
-          });
+          const run = () =>
+            ingestExtensionCrowdSignal(makeValidCrowdInput(), {
+              rpc: async () =>
+                ({
+                  data: { state: 'enqueued', job_id: 'job-should-not-accept' },
+                  error: null,
+                  status,
+                }) as unknown as Awaited<
+                  ReturnType<CrowdIngestRpcClient['rpc']>
+                >,
+            });
+          if (status === 502 || status === 503 || status === 504) {
+            await assert.rejects(
+              run,
+              RateDataUnavailableError,
+              `crowd ingest must propagate RateDataUnavailableError on status=${label}`
+            );
+            continue;
+          }
+          const res = await run();
           assert.equal(
             res.accepted,
             false,
@@ -1077,20 +1089,21 @@ describe('server/rate/extension PostgREST envelope & outage hardening (DOS/Rate#
           assert.equal(res.reason.includes('secret_internal_code'), false);
         }
 
-        // Async rejection and synchronous throw from rpcFn both return queue_error.
-        const asyncRejectRes = await ingestExtensionCrowdSignal(
-          makeValidCrowdInput(),
-          {
-            rpc: async () => {
-              throw new Error('ECONNRESET secret_db_host');
-            },
+        // Transient async rejection propagates sanitized RateDataUnavailableError,
+        // while non-transient synchronous throw returns queue_error.
+        await assert.rejects(
+          () =>
+            ingestExtensionCrowdSignal(makeValidCrowdInput(), {
+              rpc: async () => {
+                throw new Error('ECONNRESET secret_db_host');
+              },
+            }),
+          (err: unknown) => {
+            assert.ok(err instanceof RateDataUnavailableError);
+            assert.equal(err.message.includes('secret_db_host'), false);
+            return true;
           }
         );
-        assert.equal(asyncRejectRes.accepted, false);
-        assert.equal(asyncRejectRes.quarantinedForWorker, false);
-        assert.equal(asyncRejectRes.jobState, 'queue_error');
-        assert.equal(asyncRejectRes.jobId, null);
-        assert.equal(asyncRejectRes.reason.includes('secret_db_host'), false);
 
         const syncThrowRes = await ingestExtensionCrowdSignal(
           makeValidCrowdInput(),
@@ -1156,18 +1169,17 @@ describe('server/rate/extension PostgREST envelope & outage hardening (DOS/Rate#
                 assert.equal(emptyArr.jobState, 'queue_error');
 
                 // Own status 503 must not be masked by Object.prototype.status = 200.
-                const own503 = await ingestExtensionCrowdSignal(
-                  makeValidCrowdInput(),
-                  {
-                    rpc: async () => ({
-                      data: { state: 'enqueued', job_id: 'job-1' },
-                      error: null,
-                      status: 503,
+                await assert.rejects(
+                  () =>
+                    ingestExtensionCrowdSignal(makeValidCrowdInput(), {
+                      rpc: async () => ({
+                        data: { state: 'enqueued', job_id: 'job-1' },
+                        error: null,
+                        status: 503,
+                      }),
                     }),
-                  }
+                  RateDataUnavailableError
                 );
-                assert.equal(own503.accepted, false);
-                assert.equal(own503.jobState, 'queue_error');
               }
             );
           }
