@@ -30,7 +30,8 @@
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -44,7 +45,12 @@ const logger = createImporterLogger('ClearZeroCountStarsJob');
 const MAX_LISTINGS = 500;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_PATH_ARG_LENGTH = 1024;
+const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
+export const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 const objectHasOwn = Object.hasOwn;
@@ -124,12 +130,66 @@ function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
   return isPlainRecord(value);
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeIsValidDate(value: unknown): value is Date {
+  try {
+    return value instanceof Date && Number.isFinite(value.getTime());
+  } catch {
+    return false;
+  }
+}
+
+export function safeErrorMessage(err: unknown): string {
+  let raw: string | null = null;
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      raw = err.message;
+    }
+  } catch {
+    return 'unknown error';
+  }
+  if (raw === null) {
+    try {
+      raw = typeof err === 'string' ? err : String(err);
+    } catch {
+      return 'unknown error';
+    }
+  }
+  const clean = sanitizeErrorText(raw, 2000);
+  return clean || 'unknown error';
+}
+
 function readOwnPropStrict(obj: unknown, key: string): unknown {
   if (typeof obj !== 'object' || obj === null || safeIsArray(obj) || isUnsafeObjectKey(key)) {
     return undefined;
   }
   try {
-    return objectHasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+    if (!objectHasOwn(obj, key)) return undefined;
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) return OWN_PROP_THREW;
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return OWN_PROP_THREW;
+    }
+    return (obj as Record<string, unknown>)[key];
   } catch {
     return OWN_PROP_THREW;
   }
@@ -492,20 +552,205 @@ export interface ClearStarsArgs {
   readonly snapshotDir?: string;
 }
 
+export function validateSafePathArg(value: unknown, flagName: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`${flagName} must be a non-empty path`);
+  }
+  if (value.length > MAX_PATH_ARG_LENGTH || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
+    throw new Error(
+      `${flagName} must be a non-empty path without control characters or lone surrogates (max ${MAX_PATH_ARG_LENGTH} chars)`
+    );
+  }
+  if (value.trim() === '') {
+    throw new Error(`${flagName} is empty`);
+  }
+  if (value === '..' || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(value)) {
+    throw new Error(`${flagName} must not contain path traversal segments (..)`);
+  }
+  return value;
+}
+
+function validateSnapshotCreatedAt(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Error('createdAt must be a non-empty ISO timestamp string');
+  }
+  if (
+    value.trim() === '' ||
+    value.length > MAX_SNAPSHOT_CREATED_AT_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(
+      'createdAt must be a non-empty timestamp without control characters or lone surrogates'
+    );
+  }
+  if (/[\\/]/.test(value) || value.includes('..') || !ISO_TIMESTAMP_PATTERN.test(value)) {
+    throw new Error(`createdAt must be a valid ISO timestamp, got ${JSON.stringify(value)}`);
+  }
+  if (Number.isNaN(Date.parse(value))) {
+    throw new Error(`createdAt is not a parseable timestamp: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return typeof err === 'object' && err !== null && readOwnPropStrict(err, 'code') === code;
+}
+
+async function isAllowedSystemRootSymlink(
+  cur: string,
+  segmentIndex: number,
+  realpathFn: typeof realpath
+): Promise<boolean> {
+  if (
+    process.platform !== 'darwin' ||
+    segmentIndex !== 0 ||
+    (cur !== '/var' && cur !== '/tmp' && cur !== '/etc')
+  ) {
+    return false;
+  }
+  try {
+    return (await realpathFn(cur)) === `/private${cur}`;
+  } catch {
+    return false;
+  }
+}
+
+async function assertNoSymlinkPath(
+  resolvedPath: string,
+  lstatFn: typeof lstat,
+  realpathFn: typeof realpath,
+  label: string
+): Promise<void> {
+  const { root } = path.parse(resolvedPath);
+  const rest = resolvedPath.slice(root.length);
+  const segments = rest.split(path.sep).filter(seg => seg.length > 0);
+  let cur = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = path.join(cur, segments[i]!);
+    let st: Awaited<ReturnType<typeof lstat>>;
+    try {
+      st = await lstatFn(cur);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return;
+      }
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (await isAllowedSystemRootSymlink(cur, i, realpathFn)) {
+        continue;
+      }
+      throw new Error(`${label} must not traverse a symbolic link: ${cur}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`${label} is not a directory: ${cur}`);
+    }
+  }
+}
+
+async function writeRegularFileExclusiveNoFollow(
+  resolvedPath: string,
+  text: string,
+  openFn: typeof open = open
+): Promise<void> {
+  const flags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await openFn(resolvedPath, flags, 0o600);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new Error(`snapshot ${resolvedPath} must not be a symbolic link`);
+    }
+    throw err;
+  }
+  try {
+    const buf = Buffer.from(text, 'utf8');
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesWritten } = await handle.write(buf, offset, buf.length - offset);
+      if (bytesWritten <= 0) {
+        throw new Error(`snapshot ${resolvedPath} write made no progress`);
+      }
+      offset += bytesWritten;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readRegularFileUtf8NoFollow(
+  resolvedPath: string,
+  maxBytes: number,
+  label: string,
+  openFn: typeof open = open
+): Promise<string> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await openFn(resolvedPath, flags);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new Error(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new Error(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (!Number.isSafeInteger(st.size) || st.size < 0 || st.size > maxBytes) {
+      throw new Error(
+        `${label} exceeds maximum allowed size (${st.size} bytes > ${maxBytes} bytes)`
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 65_536;
+    while (true) {
+      const remaining = maxBytes - total + 1;
+      const toRead = Math.min(chunkSize, remaining);
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum allowed size (max ${maxBytes} bytes)`);
+      }
+      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
 export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
   if (!safeIsArray(argv)) throw new Error('CLI arguments must be an array.');
-  let rawLength = 0;
+  let rawLength: unknown;
   try {
     rawLength = argv.length;
   } catch {
     throw new Error('CLI arguments length could not be read.');
   }
-  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > 16) {
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isInteger(rawLength) ||
+    rawLength < 0 ||
+    rawLength > 16 ||
+    Object.is(rawLength, -0)
+  ) {
     throw new Error('CLI arguments exceed allowed length bounds.');
   }
   const args: string[] = [];
   for (let i = 0; i < rawLength; i += 1) {
-    if (!objectHasOwn(argv, i)) {
+    const present = hasOwnStrict(argv, String(i));
+    if (present === OWN_PROP_THREW) {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (!present) {
       throw new Error('CLI arguments must not contain sparse holes.');
     }
     let item: unknown;
@@ -515,7 +760,7 @@ export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
       throw new Error('CLI argument could not be read.');
     }
     if (typeof item !== 'string') throw new Error('CLI argument must be a string.');
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
     args.push(item);
@@ -524,7 +769,7 @@ export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
   let apply = false;
   let expectRaw: string | undefined;
   let planHashRaw: string | undefined;
-  let snapshotDir: string | undefined;
+  let snapshotDirRaw: string | undefined;
   const takeValue = (flag: string, i: number): string => {
     const next = args[i + 1];
     if (next === undefined || next.startsWith('--')) throw new Error(`${flag} needs a value`);
@@ -544,8 +789,8 @@ export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
       planHashRaw = takeValue(arg, i);
       i += 1;
     } else if (arg === '--snapshot-dir') {
-      if (snapshotDir !== undefined) throw new Error('--snapshot-dir is repeated');
-      snapshotDir = takeValue(arg, i);
+      if (snapshotDirRaw !== undefined) throw new Error('--snapshot-dir is repeated');
+      snapshotDirRaw = takeValue(arg, i);
       i += 1;
     } else {
       throw new Error(`Unknown argument ${JSON.stringify(arg)}`);
@@ -564,11 +809,13 @@ export function parseClearStarsArgs(argv: readonly string[]): ClearStarsArgs {
     expect = parsed;
   }
   const planHash = planHashRaw === undefined ? undefined : parsePlanHash(planHashRaw);
+  const snapshotDir =
+    snapshotDirRaw === undefined
+      ? undefined
+      : validateSafePathArg(snapshotDirRaw, '--snapshot-dir');
   if (apply && expect === undefined) throw new Error('--apply needs --expect');
   if (planHash !== undefined && !apply) throw new Error('--plan-hash only goes with --apply');
   if (snapshotDir !== undefined && !apply) throw new Error('--snapshot-dir only goes with --apply');
-  if (snapshotDir !== undefined && snapshotDir.trim() === '')
-    throw new Error('--snapshot-dir is empty');
 
   return {
     apply,
@@ -736,6 +983,9 @@ export interface StarSnapshot {
 export type SnapshotWriter = (snapshot: StarSnapshot) => Promise<string>;
 
 export function buildStarSnapshot(plan: StarPlan, now: Date = new Date()): StarSnapshot {
+  if (!safeIsValidDate(now)) {
+    throw new Error('snapshot timestamp must be a valid Date');
+  }
   return {
     job: 'clear-zero-count-stars',
     createdAt: now.toISOString(),
@@ -753,20 +1003,134 @@ export function buildStarSnapshot(plan: StarPlan, now: Date = new Date()): StarS
 }
 
 export function snapshotFileName(now: Date): string {
+  if (!safeIsValidDate(now)) {
+    throw new Error('snapshot timestamp must be a valid Date');
+  }
   return `clear-zero-count-stars-${now.toISOString().replace(/[:.]/g, '-')}.json`;
 }
 
+export interface FileSnapshotWriterDeps {
+  readonly mkdirFn?: typeof mkdir;
+  readonly openFn?: typeof open;
+  readonly lstatFn?: typeof lstat;
+  readonly realpathFn?: typeof realpath;
+}
+
+function readOptionalWriterDep<T extends (...args: never[]) => unknown>(
+  deps: Record<string, unknown>,
+  key: string
+): T | undefined {
+  const val = readOwnPropStrict(deps, key);
+  if (val === OWN_PROP_THREW) {
+    throw new Error(`createFileSnapshotWriter deps.${key} could not be read`);
+  }
+  if (val === undefined) return undefined;
+  if (typeof val !== 'function') {
+    throw new Error(`createFileSnapshotWriter deps.${key} must be a function`);
+  }
+  return val as T;
+}
+
 /**
- * Writes `<dir>/clear-zero-count-stars-<timestamp>.json` (never overwrites), then reads it back and
- * compares: a snapshot that is not on disk and intact is the same as no snapshot.
+ * Writes `<dir>/clear-zero-count-stars-<timestamp>.json` (never overwrites, mode 0o600,
+ * symlink-safe, size-bounded), then reads it back via no-follow regular-file open and compares:
+ * a snapshot that is not on disk and intact is the same as no snapshot.
  */
-export function createFileSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): SnapshotWriter {
+export function createFileSnapshotWriter(
+  dir: string = DEFAULT_SNAPSHOT_DIR,
+  deps?: FileSnapshotWriterDeps
+): SnapshotWriter {
+  const safeDir = validateSafePathArg(dir, 'snapshotDir');
+  const resolvedDir = path.resolve(safeDir);
+  let mkdirFn = mkdir;
+  let openFn = open;
+  let lstatFn = lstat;
+  let realpathFn = realpath;
+  if (deps !== undefined) {
+    if (!isPlainRecord(deps)) {
+      throw new Error('createFileSnapshotWriter deps must be a plain object');
+    }
+    mkdirFn = readOptionalWriterDep<typeof mkdir>(deps, 'mkdirFn') ?? mkdir;
+    openFn = readOptionalWriterDep<typeof open>(deps, 'openFn') ?? open;
+    lstatFn = readOptionalWriterDep<typeof lstat>(deps, 'lstatFn') ?? lstat;
+    realpathFn = readOptionalWriterDep<typeof realpath>(deps, 'realpathFn') ?? realpath;
+  }
+
   return async snapshot => {
-    const file = path.resolve(dir, snapshotFileName(new Date(snapshot.createdAt)));
-    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
-    const back = await readFile(file, 'utf8');
+    if (!isPlainRecord(snapshot)) {
+      throw new Error('snapshot must be a plain object');
+    }
+    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
+    if (rawCreatedAt === OWN_PROP_THREW) {
+      throw new Error('snapshot createdAt getter threw');
+    }
+    const createdAt = validateSnapshotCreatedAt(rawCreatedAt);
+    const filename = snapshotFileName(new Date(createdAt));
+    if (path.basename(filename) !== filename || filename.includes('..') || /[\\/]/.test(filename)) {
+      throw new Error(
+        `snapshot createdAt produces an unsafe filename: ${JSON.stringify(createdAt)}`
+      );
+    }
+    const file = path.resolve(resolvedDir, filename);
+    const rel = path.relative(resolvedDir, file);
+    if (
+      !rel ||
+      rel === '.' ||
+      rel === '..' ||
+      rel !== filename ||
+      rel.startsWith(`..${path.sep}`) ||
+      rel.includes(path.sep) ||
+      rel.includes('/') ||
+      rel.includes('\\') ||
+      path.isAbsolute(rel)
+    ) {
+      throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
+    }
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(snapshot, null, 2);
+    } catch (err) {
+      throw new Error(`snapshot could not be serialized: ${safeErrorMessage(err)}`);
+    }
+    if (typeof serialized !== 'string') {
+      throw new Error('snapshot could not be serialized');
+    }
+    const text = `${serialized}\n`;
+    const byteLength = Buffer.byteLength(text, 'utf8');
+    if (byteLength > MAX_SNAPSHOT_BYTES) {
+      throw new Error(
+        `snapshot exceeds maximum allowed size (${byteLength} bytes > ${MAX_SNAPSHOT_BYTES} bytes)`
+      );
+    }
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
+    await mkdirFn(resolvedDir, { recursive: true });
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
+    const dirStat = await lstatFn(resolvedDir);
+    const allowedRootSymlink =
+      dirStat.isSymbolicLink() && (await isAllowedSystemRootSymlink(resolvedDir, 0, realpathFn));
+    if (!allowedRootSymlink && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+      throw new Error('snapshot directory must be a real directory, not a symbolic link');
+    }
+    let existingStat: Awaited<ReturnType<typeof lstat>> | null = null;
+    try {
+      existingStat = await lstatFn(file);
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw err;
+      }
+    }
+    if (existingStat !== null && existingStat.isSymbolicLink()) {
+      throw new Error(`snapshot ${file} must not be a symbolic link`);
+    }
+    await writeRegularFileExclusiveNoFollow(file, text, openFn);
+    const fileStat = await lstatFn(file);
+    if (fileStat.isSymbolicLink()) {
+      throw new Error(`snapshot ${file} must not be a symbolic link`);
+    }
+    if (!fileStat.isFile()) {
+      throw new Error(`snapshot ${file} is not a regular file`);
+    }
+    const back = await readRegularFileUtf8NoFollow(file, MAX_SNAPSHOT_BYTES, 'snapshot', openFn);
     if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
     return file;
   };
@@ -842,7 +1206,7 @@ async function refreshStats(
       await callRpc(supabase, name, { [param]: id });
       refreshed += 1;
     } catch (err) {
-      failures.push(`${name}(${id}): ${err instanceof Error ? err.message : String(err)}`);
+      failures.push(`${name}(${id}): ${safeErrorMessage(err)}`);
     }
   };
   for (const id of masterIds) await run('refresh_master_market_stats', 'p_master_id', id);
@@ -850,20 +1214,84 @@ async function refreshStats(
   return { refreshed, failures };
 }
 
+function validateClearStarsArgs(args: unknown): ClearStarsArgs {
+  if (!isPlainRecord(args)) {
+    throw new Error('clearZeroCountStarsWith requires a plain args object');
+  }
+  const rawApply = readOwnPropStrict(args, 'apply');
+  if (rawApply === OWN_PROP_THREW) {
+    throw new Error('clearZeroCountStarsWith: args.apply could not be read');
+  }
+  if (typeof rawApply !== 'boolean') {
+    throw new Error('clearZeroCountStarsWith requires args.apply');
+  }
+
+  const rawExpect = readOwnPropStrict(args, 'expect');
+  if (rawExpect === OWN_PROP_THREW) {
+    throw new Error('clearZeroCountStarsWith: args.expect could not be read');
+  }
+  let expect: number | undefined;
+  if (rawExpect !== undefined) {
+    if (
+      typeof rawExpect !== 'number' ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0 ||
+      Object.is(rawExpect, -0)
+    ) {
+      throw new Error('clearZeroCountStarsWith: args.expect must be a non-negative safe integer');
+    }
+    expect = rawExpect;
+  }
+
+  const rawPlanHash = readOwnPropStrict(args, 'planHash');
+  if (rawPlanHash === OWN_PROP_THREW) {
+    throw new Error('clearZeroCountStarsWith: args.planHash could not be read');
+  }
+  const planHash = rawPlanHash === undefined ? undefined : parsePlanHash(rawPlanHash);
+
+  const rawSnapshotDir = readOwnPropStrict(args, 'snapshotDir');
+  if (rawSnapshotDir === OWN_PROP_THREW) {
+    throw new Error('clearZeroCountStarsWith: args.snapshotDir could not be read');
+  }
+  const snapshotDir =
+    rawSnapshotDir === undefined
+      ? undefined
+      : validateSafePathArg(rawSnapshotDir, 'args.snapshotDir');
+
+  if (rawApply && expect === undefined) {
+    throw new Error('clearZeroCountStarsWith: --apply needs --expect');
+  }
+  if (!rawApply && planHash !== undefined) {
+    throw new Error('clearZeroCountStarsWith: --plan-hash only goes with --apply');
+  }
+  if (!rawApply && snapshotDir !== undefined) {
+    throw new Error('clearZeroCountStarsWith: --snapshot-dir only goes with --apply');
+  }
+
+  const validated = Object.create(null) as {
+    apply: boolean;
+    expect?: number;
+    planHash?: string;
+    snapshotDir?: string;
+  };
+  validated.apply = rawApply;
+  if (expect !== undefined) validated.expect = expect;
+  if (planHash !== undefined) validated.planHash = planHash;
+  if (snapshotDir !== undefined) validated.snapshotDir = snapshotDir;
+  return validated;
+}
+
 export async function clearZeroCountStarsWith(
   supabase: RateSupabaseClient,
   args: ClearStarsArgs,
-  writeSnapshot: SnapshotWriter = createFileSnapshotWriter(args.snapshotDir)
+  writeSnapshot?: SnapshotWriter
 ): Promise<ClearStarsResult> {
-  if (!isPlainRecord(args)) throw new Error('clearZeroCountStarsWith requires a plain args object');
-  if (typeof args.apply !== 'boolean') {
-    throw new Error('clearZeroCountStarsWith requires args.apply');
-  }
-  if (typeof writeSnapshot !== 'function') {
+  const validArgs = validateClearStarsArgs(args);
+  if (writeSnapshot !== undefined && typeof writeSnapshot !== 'function') {
     throw new Error('clearZeroCountStarsWith requires a snapshot writer');
   }
-  const rawPlanHash = ownProp(args, 'planHash');
-  const planHashArg = rawPlanHash === undefined ? undefined : parsePlanHash(rawPlanHash);
+  const resolvedWriter: SnapshotWriter =
+    writeSnapshot ?? createFileSnapshotWriter(validArgs.snapshotDir);
 
   const plan = await planClearStars(supabase);
   const planHash = clearStarsPlanHash(plan);
@@ -877,33 +1305,43 @@ export async function clearZeroCountStarsWith(
   for (const s of plan.skipped) {
     logger.error('stars.skip', `${s.id}: skipped, ${s.reason}`, { id: s.id });
   }
-  const matches = args.expect === undefined ? undefined : plan.listings.length === args.expect;
+  const matches =
+    validArgs.expect === undefined ? undefined : plan.listings.length === validArgs.expect;
   logger.info(
     'stars.summary',
-    `Plan [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}]: ${plan.listings.length} listing(s) lose their star, ${plan.skipped.length} skipped, ${plan.masterIds.length} master(s) and ${plan.itemIds.length} Item(s) to refresh, plan_hash=${planHash}${args.expect === undefined ? '' : `, expected ${args.expect}${matches ? '' : ' (MISMATCH)'}`}`,
+    `Plan [mode=${validArgs.apply ? 'APPLY' : 'DRY-RUN'}]: ${plan.listings.length} listing(s) lose their star, ${plan.skipped.length} skipped, ${plan.masterIds.length} master(s) and ${plan.itemIds.length} Item(s) to refresh, plan_hash=${planHash}${validArgs.expect === undefined ? '' : `, expected ${validArgs.expect}${matches ? '' : ' (MISMATCH)'}`}`,
     {
       listings: plan.listings.length,
       skipped: plan.skipped.length,
       masters: plan.masterIds.length,
       items: plan.itemIds.length,
-      expect: args.expect,
+      expect: validArgs.expect,
       planHash,
     }
   );
   if (matches === false) {
     throw new Error(
-      `--expect ${String(args.expect)} does not match the plan (${plan.listings.length} listing(s)): nothing written`
+      `--expect ${String(validArgs.expect)} does not match the plan (${plan.listings.length} listing(s)): nothing written`
     );
   }
-  assertPlanHashMatch(planHashArg, planHash);
-  if (plan.skipped.length > 0 && args.apply) {
+  assertPlanHashMatch(validArgs.planHash, planHash);
+  if (plan.skipped.length > 0 && validArgs.apply) {
     throw new Error(`${plan.skipped.length} listing(s) could not be read cleanly: nothing written`);
   }
-  if (!args.apply || plan.listings.length === 0) {
+  if (!validArgs.apply || plan.listings.length === 0) {
     return { plan, written: 0, refreshed: 0, snapshotPath: null };
   }
 
-  const snapshotPath = await writeSnapshot(buildStarSnapshot(plan));
+  const snapshotPath = await resolvedWriter(buildStarSnapshot(plan));
+  if (
+    typeof snapshotPath !== 'string' ||
+    snapshotPath.trim() === '' ||
+    snapshotPath.length > MAX_CLI_ARG_LENGTH ||
+    /\p{Cc}/u.test(snapshotPath) ||
+    hasLoneSurrogate(snapshotPath)
+  ) {
+    throw new Error('clearZeroCountStarsWith: snapshot writer returned an invalid snapshotPath');
+  }
   logger.info('stars.snapshot', `Snapshot written: ${snapshotPath}`);
 
   let written = 0;
@@ -916,7 +1354,7 @@ export async function clearZeroCountStarsWith(
         stop = `Listing ${l.id} changed since the read (${rows} row(s) updated, expected 1): stopped`;
       }
     } catch (err) {
-      stop = `Updating listing ${l.id} failed: ${err instanceof Error ? err.message : String(err)}`;
+      stop = `Updating listing ${l.id} failed: ${safeErrorMessage(err)}`;
     }
     if (stop !== null) {
       // A re-run cannot list the rows already cleared, so refresh what was written before stopping.
@@ -956,7 +1394,7 @@ async function createRateSupabaseClientFromEnv(
   const key = (
     readEnvString(env, 'SUPABASE_SECRET_KEY') || readEnvString(env, 'SUPABASE_KEY')
   ).trim();
-  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
+  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key) || hasLoneSurrogate(key)) {
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
   const { url } = resolveBackfillSupabaseTarget(rawUrl);
@@ -981,10 +1419,7 @@ if (isDirectExecution) {
     const args = parseClearStarsArgs(rawArgv.slice(2));
     await clearZeroCountStarsWith(await createRateSupabaseClientFromEnv(process.env), args);
   })().catch((err: unknown) => {
-    logger.error(
-      'stars.fatal',
-      `Clear zero-count stars failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    logger.error('stars.fatal', `Clear zero-count stars failed: ${safeErrorMessage(err)}`);
     process.exit(1);
   });
 }

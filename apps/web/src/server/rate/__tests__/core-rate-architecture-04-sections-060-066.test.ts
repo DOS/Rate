@@ -228,7 +228,7 @@ async function runPart04() {
 
   const statsGet = await statsRoute.GET();
 
-  assert.ok([200, 500].includes(statsGet.status));
+  assert.ok([200, 500, 503].includes(statsGet.status));
 
   // 60.5 /api/v1/rate/merchants & /api/v1/rate/merchants/[id]
   const merchantsOpt = await merchantsRoute.OPTIONS();

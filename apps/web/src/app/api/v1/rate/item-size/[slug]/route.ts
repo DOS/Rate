@@ -29,12 +29,15 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const VALID_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const MAX_SLUG_LENGTH = 120;
-const MAX_ITEM_SIZE_OFFERS = 250;
+const MAX_ITEM_SIZE_OFFERS = 500;
 const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
 const MAX_LOCALE_PARAM_LENGTH = 64;
 const MAX_SANITIZE_DEPTH = 8;
 const MAX_SANITIZE_KEYS = 256;
+// Preserve per-offer price history maps for up to MAX_ITEM_SIZE_OFFERS (500)
+// offers while keeping generic plain records capped at MAX_SANITIZE_KEYS (256).
+const MAX_BY_OFFER_KEYS = 512;
 // Match getMasterProductPriceHistory()'s 1,000-observation window so lazy
 // size charts never drop the newest chronological history points.
 const MAX_SANITIZE_ARRAY_ITEMS = 1_000;
@@ -375,7 +378,9 @@ function safeDisplayLocale(sp: URLSearchParams): SupportedRateLocale {
 function sanitizeJsonValue(
   value: unknown,
   depth = 0,
-  seen: WeakSet<object> = new WeakSet<object>()
+  seen: WeakSet<object> = new WeakSet<object>(),
+  maxKeys: number = MAX_SANITIZE_KEYS,
+  parentKey?: string
 ): unknown {
   if (depth > MAX_SANITIZE_DEPTH) return undefined;
   if (value === null || value === undefined || typeof value === 'boolean') {
@@ -415,7 +420,7 @@ function sanitizeJsonValue(
     seen.add(value);
     try {
       const out = Object.create(null) as Record<string, unknown>;
-      const keys = safeOwnRecordKeys(value, MAX_SANITIZE_KEYS);
+      const keys = safeOwnRecordKeys(value, maxKeys);
       for (let i = 0; i < keys.length; i += 1) {
         const key = keys[i];
         if (key === undefined) continue;
@@ -423,7 +428,17 @@ function sanitizeJsonValue(
         if (!cleanKey || isUnsafeKey(cleanKey)) continue;
         const prop = safeGetOwn(value, key);
         if (prop === undefined) continue;
-        const sanitized = sanitizeJsonValue(prop, depth + 1, seen);
+        const childMaxKeys =
+          depth === 1 && parentKey === 'priceHistory' && cleanKey === 'byOffer'
+            ? MAX_BY_OFFER_KEYS
+            : MAX_SANITIZE_KEYS;
+        const sanitized = sanitizeJsonValue(
+          prop,
+          depth + 1,
+          seen,
+          childMaxKeys,
+          cleanKey
+        );
         if (sanitized !== undefined) {
           setOwnProperty(out, cleanKey, sanitized);
         }
@@ -560,9 +575,13 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const locale = safeDisplayLocale(searchParamsResult.params);
-    const resolvedParams = hasNonObjectProtoProp(context, 'params')
-      ? await context.params
-      : undefined;
+    const resolvedParams =
+      context !== null &&
+      typeof context === 'object' &&
+      !safeIsArray(context) &&
+      hasNonObjectProtoProp(context, 'params')
+        ? await context.params
+        : undefined;
     const rawSlug = isPlainRecord(resolvedParams)
       ? safeGetOwn(resolvedParams, 'slug')
       : undefined;
@@ -662,7 +681,13 @@ export async function GET(request: Request, context: RouteContext) {
       ) {
         continue;
       }
-      const sanitized = sanitizeJsonValue(safeGetOwn(data, key), 1, rootSeen);
+      const sanitized = sanitizeJsonValue(
+        safeGetOwn(data, key),
+        1,
+        rootSeen,
+        MAX_SANITIZE_KEYS,
+        cleanKey
+      );
       if (sanitized !== undefined) {
         setOwnProperty(safeData, cleanKey, sanitized);
       }

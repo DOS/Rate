@@ -355,6 +355,33 @@ function isEventDefaultPrevented(event: unknown): boolean {
   }
 }
 
+export function reportConsumerHandlerError(error: unknown): void {
+  try {
+    const reportErrorFn = (globalThis as { reportError?: unknown }).reportError;
+    if (typeof reportErrorFn === 'function') {
+      (reportErrorFn as (err: unknown) => void).call(globalThis, error);
+      return;
+    }
+  } catch {
+    // Fall back to console.error if reportError is unavailable or throws.
+  }
+
+  try {
+    const consoleObj = (globalThis as { console?: unknown }).console;
+    if (
+      (typeof consoleObj === 'object' || typeof consoleObj === 'function') &&
+      consoleObj !== null
+    ) {
+      const consoleError = (consoleObj as { error?: unknown }).error;
+      if (typeof consoleError === 'function') {
+        (consoleError as (err: unknown) => void).call(consoleObj, error);
+      }
+    }
+  } catch {
+    // Never let error reporting disrupt menu state transitions or focus/close logic.
+  }
+}
+
 function invokeConsumerHandler<TEvent>(
   handler: ((event: TEvent) => void) | null | undefined,
   event: TEvent
@@ -362,24 +389,22 @@ function invokeConsumerHandler<TEvent>(
   if (typeof handler !== 'function') return;
   try {
     handler(event);
-  } catch {
-    // Isolate throwing consumer callbacks so internal menu logic still runs.
+  } catch (error) {
+    // Report throwing consumer callbacks without breaking internal menu logic.
+    reportConsumerHandlerError(error);
   }
 }
 
-function omitLowercasePopoverTarget<T extends Record<string, unknown>>(
+function isBlockedPopoverTriggerPropKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return lower === 'popovertarget' || lower === 'popovertargetaction';
+}
+
+export function omitLowercasePopoverTarget<T extends Record<string, unknown>>(
   props: T
 ): T {
   if (!isObjectLike(props)) return props;
-  try {
-    if (!Object.hasOwn(props, 'popovertarget')) {
-      return props;
-    }
-  } catch {
-    return props;
-  }
 
-  const next: Record<string, unknown> = {};
   let keys: string[];
   try {
     keys = Object.keys(props);
@@ -387,8 +412,20 @@ function omitLowercasePopoverTarget<T extends Record<string, unknown>>(
     return {} as T;
   }
 
+  let hasBlockedKey = false;
   for (const key of keys) {
-    if (key === 'popovertarget') continue;
+    if (isBlockedPopoverTriggerPropKey(key)) {
+      hasBlockedKey = true;
+      break;
+    }
+  }
+  if (!hasBlockedKey) {
+    return props;
+  }
+
+  const next: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (isBlockedPopoverTriggerPropKey(key)) continue;
     try {
       const value = props[key];
       if (key === '__proto__') {
