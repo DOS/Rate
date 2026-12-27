@@ -15,10 +15,10 @@ import {
   mkdir,
   open,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
-  unlink,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -1226,6 +1226,15 @@ test('#5893 P1: createPlacePhotoSnapshotWriter does not unlink a replacement fil
     const snap = makeSnapshot();
     const snapFilename = 'set-free-place-photos-2026-12-27T12-00-00-000Z.json';
 
+    // Helper: atomically replace `targetFile` via writeFile(tmp) + rename(tmp, target) so the
+    // replacement is guaranteed a distinct inode on both macOS APFS and Linux ext4/tmpfs
+    // (whereas unlink + writeFile can immediately reuse the freed inode on Linux ext4).
+    const replaceWithNewInode = async (targetFile: string, content: string): Promise<void> => {
+      const staging = `${targetFile}.replacement`;
+      await writeFile(staging, content, 'utf8');
+      await rename(staging, targetFile);
+    };
+
     // 1. Replacement race between initial lstat and read-back open (caught by fd dev/ino check)
     const raceDir = path.join(tmpRoot, 'race-dir');
     const raceFile = path.join(raceDir, snapFilename);
@@ -1237,9 +1246,8 @@ test('#5893 P1: createPlacePhotoSnapshotWriter does not unlink a replacement fil
         if (openCount === 1) {
           return open(fp, flags, mode);
         }
-        // Simulate another process unlinking our snapshot and creating a brand-new file (new inode)
-        await unlink(raceFile);
-        await writeFile(raceFile, replacementContent, 'utf8');
+        // Simulate another process atomically replacing our snapshot with a brand-new inode
+        await replaceWithNewInode(raceFile, replacementContent);
         return open(fp, flags, mode);
       }) as typeof open,
     });
@@ -1268,9 +1276,8 @@ test('#5893 P1: createPlacePhotoSnapshotWriter does not unlink a replacement fil
           async read(buf: Buffer, offset: number, length: number) {
             if (served) return { bytesRead: 0, buffer: buf };
             served = true;
-            // Replace the path on disk mid-read so cleanup sees a different inode
-            await unlink(cleanupRaceFile);
-            await writeFile(cleanupRaceFile, replacementContent, 'utf8');
+            // Atomically replace the path on disk mid-read so cleanup sees a different inode
+            await replaceWithNewInode(cleanupRaceFile, replacementContent);
             const n = badBuf.copy(buf, offset, 0, Math.min(length, badBuf.length));
             return { bytesRead: n, buffer: buf };
           },
@@ -1299,9 +1306,8 @@ test('#5893 P1: createPlacePhotoSnapshotWriter does not unlink a replacement fil
             write: (...args: Parameters<typeof realHandle.write>) => realHandle.write(...args),
             async close() {
               await realHandle.close();
-              // Replace file immediately after writer closes it
-              await unlink(preLstatFile);
-              await writeFile(preLstatFile, replacementContent, 'utf8');
+              // Atomically replace file immediately after writer closes it
+              await replaceWithNewInode(preLstatFile, replacementContent);
             },
           } as unknown as Awaited<ReturnType<typeof open>>;
         }
