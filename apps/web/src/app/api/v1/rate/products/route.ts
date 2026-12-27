@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   getCachedVariantCategoryDirectoryFacets,
   getMasterProductOffersBatch,
@@ -51,6 +52,8 @@ import {
 } from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -67,7 +70,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
+const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
+const MAX_HEADER_VALUE_LENGTH = 256;
 
 function normalizeFiniteOrUndefined(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
@@ -177,6 +183,17 @@ function forEachDenseOwnItem(
   }
 }
 
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  while (cur !== null && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return false;
+}
+
 function sanitizeSearchParams(
   rawParams: URLSearchParams | null | undefined
 ): URLSearchParams {
@@ -186,10 +203,15 @@ function sanitizeSearchParams(
   }
   try {
     let count = 0;
+    let totalChars = 0;
     for (const [rawKey, rawVal] of rawParams.entries()) {
       if (count >= MAX_QUERY_PARAMS) break;
       count += 1;
       if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return new URLSearchParams();
+      }
       const key = sanitizeLoneSurrogates(rawKey);
       if (!key || UNSAFE_KEYS.has(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
@@ -201,20 +223,56 @@ function sanitizeSearchParams(
 }
 
 function safeGetSearchParams(request: NextRequest): URLSearchParams {
+  if (!request || typeof request !== 'object') {
+    return new URLSearchParams();
+  }
   try {
-    const nextUrl = request.nextUrl;
-    if (nextUrl && nextUrl.searchParams) {
-      return sanitizeSearchParams(nextUrl.searchParams);
+    if (hasNonObjectProtoProp(request, 'nextUrl')) {
+      const nextUrl = request.nextUrl;
+      if (nextUrl && typeof nextUrl === 'object') {
+        try {
+          if (hasNonObjectProtoProp(nextUrl, 'href')) {
+            const href = (nextUrl as { href?: unknown }).href;
+            if (
+              typeof href === 'string' &&
+              href.length > MAX_REQUEST_URL_LENGTH
+            ) {
+              return new URLSearchParams();
+            }
+          }
+        } catch {
+          // Continue to searchParams or request.url fallback if href throws.
+        }
+        if (nextUrl.searchParams) {
+          return sanitizeSearchParams(nextUrl.searchParams);
+        }
+      }
     }
   } catch {
     // Fallback to request.url below.
   }
   try {
-    if (typeof request.url === 'string' && request.url.length > 0) {
-      return sanitizeSearchParams(new URL(request.url).searchParams);
+    if (hasNonObjectProtoProp(request, 'url')) {
+      const rawUrl = request.url;
+      if (
+        typeof rawUrl === 'string' &&
+        rawUrl.length > 0 &&
+        rawUrl.length <= MAX_REQUEST_URL_LENGTH
+      ) {
+        const cleanedUrl = sanitizeLoneSurrogates(rawUrl);
+        if (
+          cleanedUrl.length > 0 &&
+          cleanedUrl.length <= MAX_REQUEST_URL_LENGTH &&
+          !cleanedUrl.startsWith('//')
+        ) {
+          return sanitizeSearchParams(
+            new URL(cleanedUrl, 'https://rate.vn').searchParams
+          );
+        }
+      }
     }
   } catch {
-    // Return empty params on malformed URL or revoked Proxy.
+    // Return empty params on malformed URL, oversized URL, or revoked Proxy.
   }
   return new URLSearchParams();
 }
@@ -244,10 +302,26 @@ function safeParseDisplayLocale(
   }
 }
 
+function setHeaderDeduplicated(
+  headers: Record<string, string>,
+  existingByLower: Map<string, string>,
+  key: string,
+  value: string
+): void {
+  const lower = key.toLowerCase();
+  const prevKey = existingByLower.get(lower);
+  if (prevKey && prevKey !== key) {
+    delete headers[prevKey];
+  }
+  setOwnProperty(headers, key, value);
+  existingByLower.set(lower, key);
+}
+
 function buildCorsHeaders(
   extra?: Record<string, string>
 ): Record<string, string> {
   const headers = Object.create(null) as Record<string, string>;
+  const existingByLower = new Map<string, string>();
   const corsKeys = safeOwnRecordKeys(
     PUBLIC_API_CORS_HEADERS as Record<string, unknown>
   );
@@ -259,7 +333,12 @@ function buildCorsHeaders(
       key
     );
     if (typeof val === 'string') {
-      setOwnProperty(headers, key, sanitizeLoneSurrogates(val));
+      setHeaderDeduplicated(
+        headers,
+        existingByLower,
+        key,
+        sanitizeLoneSurrogates(val)
+      );
     }
   }
   if (extra && isPlainRecord(extra)) {
@@ -271,12 +350,68 @@ function buildCorsHeaders(
       if (typeof val === 'string') {
         const cleanVal = sanitizeToken(val);
         if (cleanVal.length > 0) {
-          setOwnProperty(headers, key, cleanVal);
+          setHeaderDeduplicated(headers, existingByLower, key, cleanVal);
         }
       }
     }
   }
+  setHeaderDeduplicated(
+    headers,
+    existingByLower,
+    'X-Content-Type-Options',
+    'nosniff'
+  );
   return headers;
+}
+
+function isSafeHeaderValue(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_HEADER_VALUE_LENGTH &&
+    !HAS_CONTROL_CHAR_RE.test(value) &&
+    !HAS_LONE_SURROGATE_RE.test(value) &&
+    PRINTABLE_ASCII_HEADER_VALUE_RE.test(value)
+  );
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
+function safeBuildRateLimitHeaders(
+  rateLimitCheck: RateLimitCheckResult | null
+): Record<string, string> | undefined {
+  if (!rateLimitCheck) return undefined;
+  try {
+    const headers = buildRateLimitHeaders(rateLimitCheck);
+    return isPlainRecord(headers)
+      ? (headers as Record<string, string>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeExtractRecordsFreshness(
+  ...inputs: Parameters<typeof extractRecordsFreshness>
+): string {
+  try {
+    const raw = extractRecordsFreshness(...inputs);
+    if (isSafeHeaderValue(raw)) {
+      const trimmed = raw.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  } catch {
+    // Freshness extraction failures must never break valid catalog responses.
+  }
+  return DATA_FRESHNESS_UNKNOWN;
 }
 
 function copySafeOwnProperties(
@@ -367,10 +502,22 @@ function safeStringArray(values: unknown): string[] | undefined {
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
     headers: buildCorsHeaders(),
   });
+  try {
+    const existing = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existing !== 'string' ||
+      existing.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 export function parseBooleanFlag(raw: string | null): boolean | undefined {
@@ -500,7 +647,7 @@ async function answerItemGroup(
       400,
       `Filters not available with group=item: ${combined.join(', ')}`,
       undefined,
-      buildCorsHeaders(buildRateLimitHeaders(rateLimitCheck))
+      buildCorsHeaders(safeBuildRateLimitHeaders(rateLimitCheck))
     );
   }
   const sort = filterParams.sort ?? 'default';
@@ -523,7 +670,7 @@ async function answerItemGroup(
       400,
       `Filters not available with group=item: ${specFilters.join(', ')}`,
       undefined,
-      buildCorsHeaders(buildRateLimitHeaders(rateLimitCheck))
+      buildCorsHeaders(safeBuildRateLimitHeaders(rateLimitCheck))
     );
   }
   const data: unknown[] = [];
@@ -554,7 +701,7 @@ async function answerItemGroup(
     status: 200,
     headers: buildCorsHeaders({
       'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
-      [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(rows),
+      [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(rows),
     }),
   });
 }
@@ -602,7 +749,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
     rateLimitCheck = productsCatalogRateLimiter.check(
       extractClientRateLimitKey(requestHeaders)
     );
-    const liveRateLimitHeaders = buildRateLimitHeaders(rateLimitCheck);
+    const liveRateLimitHeaders = safeBuildRateLimitHeaders(rateLimitCheck);
     if (!rateLimitCheck.allowed) {
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 120 catalog requests per minute.',
@@ -936,7 +1083,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
     setOwnProperty(
       extraHeaders,
       DATA_FRESHNESS_HEADER,
-      extractRecordsFreshness(products, offersByMasterId)
+      safeExtractRecordsFreshness(products, offersByMasterId)
     );
     if (typeof serverTiming === 'string' && serverTiming.length > 0) {
       const cleanTiming = sanitizeToken(serverTiming);
@@ -950,36 +1097,137 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
       headers: buildCorsHeaders(extraHeaders),
     });
   } catch (error) {
+    const errorHeaders = Object.create(null) as Record<string, string>;
+    const rlHeaders = safeBuildRateLimitHeaders(rateLimitCheck);
+    if (rlHeaders) {
+      const rlKeys = safeOwnRecordKeys(rlHeaders);
+      for (let i = 0; i < rlKeys.length; i += 1) {
+        const key = rlKeys[i];
+        if (key === undefined) continue;
+        const val = safeGetOwn(rlHeaders, key);
+        if (typeof val === 'string') {
+          setOwnProperty(errorHeaders, key, val);
+        }
+      }
+    }
+    setOwnProperty(errorHeaders, 'Cache-Control', 'no-store');
+    setOwnProperty(errorHeaders, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+
+    if (safeIsRateDataUnavailableError(error)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Products catalog is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        {
+          status: 503,
+          headers: buildCorsHeaders(errorHeaders),
+        }
+      );
+    }
+
     return jsonApiError(
       500,
       'Failed to fetch products catalog',
       safeIsError(error) ? error : undefined,
-      buildCorsHeaders(
-        rateLimitCheck ? buildRateLimitHeaders(rateLimitCheck) : undefined
-      )
+      buildCorsHeaders(errorHeaders)
     );
   }
 }
 
 export async function GET(request: NextRequest) {
-  const startedAt = Date.now();
-  const userAgent = extractRequestUserAgent(request);
-  const response = await handleProductsGet(request);
-  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
-    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
   }
-  const exposeHeaders = response.headers.get('Access-Control-Expose-Headers');
-  if (exposeHeaders && !exposeHeaders.includes(DATA_FRESHNESS_HEADER)) {
-    response.headers.set(
-      'Access-Control-Expose-Headers',
-      `${exposeHeaders}, ${DATA_FRESHNESS_HEADER}`
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleProductsGet(request);
+  } catch (error) {
+    const isOutage = safeIsRateDataUnavailableError(error);
+    response = NextResponse.json(
+      isOutage
+        ? {
+            ok: false,
+            error: 'Products catalog is temporarily unavailable',
+            code: 'SERVICE_UNAVAILABLE',
+          }
+        : {
+            ok: false,
+            error: 'Failed to fetch products catalog',
+          },
+      {
+        status: isOutage ? 503 : 500,
+        headers: buildCorsHeaders({
+          'Cache-Control': 'no-store',
+          [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+        }),
+      }
     );
   }
-  recordPublicApiCallMetric({
-    endpoint: '/api/v1/rate/products',
-    userAgent,
-    outcome: classifyHttpOutcome(response.status),
-    durationMs: Date.now() - startedAt,
-  });
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement reject a built response.
+  }
+
+  try {
+    const exposeHeaders = response.headers.get('Access-Control-Expose-Headers');
+    if (exposeHeaders && !exposeHeaders.includes(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(
+        'Access-Control-Expose-Headers',
+        `${exposeHeaders}, ${DATA_FRESHNESS_HEADER}`
+      );
+    }
+  } catch {
+    // Never let CORS expose-header enforcement reject a built response.
+  }
+
+  try {
+    const existingNosniff = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existingNosniff !== 'string' ||
+      existingNosniff.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Never let nosniff header enforcement reject a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/products',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
   return response;
 }

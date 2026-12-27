@@ -169,7 +169,7 @@ async function runPart04() {
     )
   );
 
-  assert.ok([200, 500].includes(productsGet.status));
+  assert.ok([200, 500, 503].includes(productsGet.status));
 
   const productsBody = (await productsGet.json()) as {
     ok: boolean;
