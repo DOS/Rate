@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   MAX_VALID_VND_PRICE,
   resolveListingPriceCurrency,
@@ -52,7 +53,19 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+const OVERRIDDEN_INSPECTION_KEYS: ReadonlySet<string> = new Set([
+  'masterProduct',
+  'suggestions',
+  'matchedOffer',
+  'allOffers',
+  'merchantProfile',
+  'canonicalUrl',
+  'gatekeeper',
+  'priceVerdict',
+  'radarSignal',
+]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
 const MAX_INSPECT_LIST_ITEMS = 250;
 
@@ -147,7 +160,7 @@ function denseArrayItems<T>(
   return out;
 }
 
-function safeRequestHeaders(request: NextRequest): Headers {
+function safeRequestHeaders(request: NextRequest | Request): Headers {
   try {
     const headers = request.headers;
     if (headers && typeof headers.get === 'function') {
@@ -159,13 +172,24 @@ function safeRequestHeaders(request: NextRequest): Headers {
   return new Headers();
 }
 
-function sanitizeSearchParams(
-  rawParams: URLSearchParams | null | undefined
-): URLSearchParams {
-  const clean = new URLSearchParams();
-  if (!rawParams || typeof rawParams.entries !== 'function') {
-    return clean;
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  while (cur !== null && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
   }
+  return false;
+}
+
+function sanitizeSearchParamsStrict(
+  rawParams: URLSearchParams | null | undefined
+): URLSearchParams | null {
+  if (!rawParams || typeof rawParams.entries !== 'function') {
+    return null;
+  }
+  const clean = new URLSearchParams();
   try {
     let count = 0;
     for (const [rawKey, rawVal] of rawParams.entries()) {
@@ -177,30 +201,142 @@ function sanitizeSearchParams(
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
-    return clean;
+    return null;
   }
   return clean;
 }
 
-function safeDisplayLocale(request: NextRequest) {
+function sanitizeSearchParams(
+  rawParams: URLSearchParams | null | undefined
+): URLSearchParams {
+  return sanitizeSearchParamsStrict(rawParams) ?? new URLSearchParams();
+}
+
+function extractInspectSearchParams(
+  request: NextRequest | Request
+): URLSearchParams {
+  if (request === null || typeof request !== 'object') {
+    return new URLSearchParams();
+  }
+  if (hasNonObjectProtoProp(request, 'nextUrl')) {
+    // Intentionally read `request.nextUrl` directly when present on the request
+    // or its non-Object prototype so throwing `nextUrl` getters propagate to
+    // the route's 500 `Cache-Control: no-store` handler, while standard Request
+    // objects or `nextUrl` values with missing/throwing `searchParams` fall
+    // back cleanly to `request.url`.
+    const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    if (nextUrl !== null && typeof nextUrl === 'object') {
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const rawSearchParams = (nextUrl as { searchParams?: unknown })
+            .searchParams;
+          const sanitized = sanitizeSearchParamsStrict(
+            rawSearchParams as URLSearchParams | null | undefined
+          );
+          if (sanitized !== null) {
+            return sanitized;
+          }
+        }
+      } catch {
+        // Fall back to request.url when nextUrl.searchParams throws.
+      }
+    }
+  }
+  let rawUrl: unknown;
   try {
+    if (hasNonObjectProtoProp(request, 'url')) {
+      rawUrl = (request as { url?: unknown }).url;
+    }
+  } catch {
+    return new URLSearchParams();
+  }
+  if (
+    typeof rawUrl === 'string' &&
+    rawUrl.length > 0 &&
+    rawUrl.length <= MAX_REQUEST_URL_LENGTH
+  ) {
+    try {
+      const parsed = new URL(sanitizeLoneSurrogates(rawUrl), 'https://rate.vn');
+      return sanitizeSearchParams(parsed.searchParams);
+    } catch {
+      return new URLSearchParams();
+    }
+  }
+  return new URLSearchParams();
+}
+
+function safeDisplayLocale(
+  request: NextRequest | Request,
+  searchParams: URLSearchParams
+) {
+  try {
+    const fromParam = searchParams.get('locale');
+    if (fromParam !== null) {
+      return parseApiDisplayLocale({
+        url: `https://rate.vn/api/v1/rate/inspect?locale=${encodeURIComponent(fromParam)}`,
+      } as Request);
+    }
     return parseApiDisplayLocale(request);
   } catch {
     return 'vi' as const;
   }
 }
 
+function safePublicOfferReviewRisk<
+  T extends Parameters<typeof withPublicOfferReviewRisk>[0],
+>(offer: T): T | null {
+  if (!isPlainRecord(offer)) return null;
+  try {
+    const sanitized = [offer].map(withPublicOfferReviewRisk)[0];
+    return isPlainRecord(sanitized) ? (sanitized as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safePublicReviewRisk<
+  T extends Parameters<typeof withPublicReviewRisk>[0],
+>(merchant: T): ReturnType<typeof withPublicReviewRisk<T>> | null {
+  if (!isPlainRecord(merchant)) return null;
+  try {
+    const sanitized = withPublicReviewRisk(merchant);
+    return isPlainRecord(sanitized)
+      ? (sanitized as ReturnType<typeof withPublicReviewRisk<T>>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeExtractRecordsFreshness(candidates: unknown[]): string {
+  try {
+    const freshness = extractRecordsFreshness(candidates);
+    return typeof freshness === 'string' && freshness.length > 0
+      ? freshness
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
   [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
     headers: PUBLIC_API_CORS_HEADERS,
   });
+  try {
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 /**
@@ -209,7 +345,9 @@ export async function OPTIONS() {
  * Combines getCachedInspectProductOrShopUrl with 5-level evidence-based price verdict
  * and accessory gatekeeper check.
  */
-async function handleInspectGet(request: NextRequest): Promise<NextResponse> {
+async function handleInspectGet(
+  request: NextRequest | Request
+): Promise<NextResponse> {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     rateLimitCheck = inspectRateLimiter.check(
@@ -218,8 +356,8 @@ async function handleInspectGet(request: NextRequest): Promise<NextResponse> {
     if (!rateLimitCheck.allowed) {
       return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
     }
-    const sp = sanitizeSearchParams(request.nextUrl.searchParams);
-    const locale = safeDisplayLocale(request);
+    const sp = extractInspectSearchParams(request);
+    const locale = safeDisplayLocale(request, sp);
     const rawQuery = parseBoundedStringParam(
       sp.get('q') || sp.get('url'),
       1024
@@ -245,22 +383,40 @@ async function handleInspectGet(request: NextRequest): Promise<NextResponse> {
       });
     }
 
-    const rawMasterProduct = isPlainRecord(inspection.masterProduct)
-      ? inspection.masterProduct
+    const masterProductProp = safeGetOwn(inspection, 'masterProduct');
+    const matchedOfferProp = safeGetOwn(inspection, 'matchedOffer');
+    const merchantProfileProp = safeGetOwn(inspection, 'merchantProfile');
+    const allOffersProp = safeGetOwn(inspection, 'allOffers');
+    const suggestionsProp = safeGetOwn(inspection, 'suggestions');
+
+    const rawMasterProduct = isPlainRecord(masterProductProp)
+      ? (masterProductProp as unknown as NonNullable<
+          typeof inspection.masterProduct
+        >)
       : null;
-    const rawMatchedOffer = isPlainRecord(inspection.matchedOffer)
-      ? inspection.matchedOffer
+    const rawMatchedOffer = isPlainRecord(matchedOfferProp)
+      ? (matchedOfferProp as unknown as NonNullable<
+          typeof inspection.matchedOffer
+        >)
       : null;
-    const rawMerchantProfile = isPlainRecord(inspection.merchantProfile)
-      ? inspection.merchantProfile
+    const rawMerchantProfile = isPlainRecord(merchantProfileProp)
+      ? (merchantProfileProp as unknown as NonNullable<
+          typeof inspection.merchantProfile
+        >)
       : null;
     const allOffers = denseArrayItems<(typeof inspection.allOffers)[number]>(
-      inspection.allOffers,
+      allOffersProp,
       MAX_INSPECT_LIST_ITEMS
     );
+    const safeAllOffers: typeof allOffers = [];
+    for (let i = 0; i < allOffers.length; i += 1) {
+      const offer = allOffers[i];
+      if (!isPlainRecord(offer)) continue;
+      appendItem(safeAllOffers, offer);
+    }
     const rawSuggestions = denseArrayItems<
       (typeof inspection.suggestions)[number]
-    >(inspection.suggestions, MAX_INSPECT_LIST_ITEMS);
+    >(suggestionsProp, MAX_INSPECT_LIST_ITEMS);
 
     const masterCategorySlug = rawMasterProduct
       ? getMasterProductCategorySlug(rawMasterProduct)
@@ -284,7 +440,7 @@ async function handleInspectGet(request: NextRequest): Promise<NextResponse> {
           ? sanitizeLoneSurrogates(matchedOfferCurrency)
           : undefined),
       master: masterProduct ?? undefined,
-      offers: allOffers,
+      offers: safeAllOffers,
     });
     const rawQueryPrice = parseOptionalVndPriceParam(
       sp.get('price'),
@@ -337,8 +493,24 @@ async function handleInspectGet(request: NextRequest): Promise<NextResponse> {
         maxVnd: MAX_VALID_VND_PRICE,
       });
 
+    const safeInspectionForVerdict: Pick<
+      typeof inspection,
+      'matchedType' | 'matchedOffer' | 'allOffers' | 'priceHistory'
+    > = {
+      matchedType: safeGetOwn(
+        inspection,
+        'matchedType'
+      ) as typeof inspection.matchedType,
+      matchedOffer: rawMatchedOffer,
+      allOffers: safeAllOffers,
+      priceHistory: safeGetOwn(
+        inspection,
+        'priceHistory'
+      ) as typeof inspection.priceHistory,
+    };
+
     const { gatekeeper, priceVerdict } = evaluateInspectListingVerdict({
-      inspection,
+      inspection: safeInspectionForVerdict,
       masterProduct,
       categorySlug: masterCategorySlug,
       currency: inspectCurrency,
@@ -349,50 +521,52 @@ async function handleInspectGet(request: NextRequest): Promise<NextResponse> {
       observedOriginalPrice,
     });
     const radarSignal = masterProduct
-      ? computeProductRadarSignal(masterProduct, allOffers)
+      ? computeProductRadarSignal(masterProduct, safeAllOffers)
       : null;
 
-    const safeAllOffers: typeof allOffers = [];
-    for (let i = 0; i < allOffers.length; i += 1) {
-      const offer = allOffers[i];
-      if (!isPlainRecord(offer)) continue;
-      appendItem(safeAllOffers, offer);
+    const publicAllOffers: typeof safeAllOffers = [];
+    for (let i = 0; i < safeAllOffers.length; i += 1) {
+      const offer = safeAllOffers[i];
+      if (!offer) continue;
+      const sanitizedOffer = safePublicOfferReviewRisk(offer);
+      if (sanitizedOffer !== null) {
+        appendItem(publicAllOffers, sanitizedOffer);
+      }
     }
-    const publicAllOffers = safeAllOffers.map(withPublicOfferReviewRisk);
+    const publicMatchedOffer = rawMatchedOffer
+      ? safePublicOfferReviewRisk(rawMatchedOffer)
+      : null;
+    const publicMerchantProfile = rawMerchantProfile
+      ? safePublicReviewRisk(rawMerchantProfile)
+      : null;
 
     const data: Record<string, unknown> = {};
     const inspectionKeys = safeOwnRecordKeys(inspection);
     for (let i = 0; i < inspectionKeys.length; i += 1) {
       const key = inspectionKeys[i];
-      if (key === undefined) continue;
+      if (key === undefined || OVERRIDDEN_INSPECTION_KEYS.has(key)) continue;
       setOwnProperty(data, key, safeGetOwn(inspection, key));
     }
     setOwnProperty(data, 'masterProduct', masterProduct);
     setOwnProperty(data, 'suggestions', suggestions);
     // A seller with no analysed review has no review risk (#1376).
-    setOwnProperty(
-      data,
-      'matchedOffer',
-      rawMatchedOffer ? withPublicOfferReviewRisk(rawMatchedOffer) : null
-    );
+    setOwnProperty(data, 'matchedOffer', publicMatchedOffer);
     setOwnProperty(data, 'allOffers', publicAllOffers);
-    setOwnProperty(
-      data,
-      'merchantProfile',
-      rawMerchantProfile ? withPublicReviewRisk(rawMerchantProfile) : null
-    );
+    setOwnProperty(data, 'merchantProfile', publicMerchantProfile);
     setOwnProperty(data, 'canonicalUrl', canonicalUrl);
     setOwnProperty(data, 'gatekeeper', gatekeeper);
     setOwnProperty(data, 'priceVerdict', priceVerdict);
     setOwnProperty(data, 'radarSignal', radarSignal);
 
     const freshnessCandidates: unknown[] = [];
-    if (rawMatchedOffer) appendItem(freshnessCandidates, rawMatchedOffer);
-    for (let i = 0; i < safeAllOffers.length; i += 1) {
-      appendItem(freshnessCandidates, safeAllOffers[i]);
+    if (publicMatchedOffer) appendItem(freshnessCandidates, publicMatchedOffer);
+    for (let i = 0; i < publicAllOffers.length; i += 1) {
+      appendItem(freshnessCandidates, publicAllOffers[i]);
     }
     if (rawMasterProduct) appendItem(freshnessCandidates, rawMasterProduct);
-    if (rawMerchantProfile) appendItem(freshnessCandidates, rawMerchantProfile);
+    if (publicMerchantProfile) {
+      appendItem(freshnessCandidates, publicMerchantProfile);
+    }
 
     return NextResponse.json(
       {
@@ -405,37 +579,94 @@ async function handleInspectGet(request: NextRequest): Promise<NextResponse> {
           ...PUBLIC_API_CORS_HEADERS,
           ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
-          [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(freshnessCandidates),
+          'X-Content-Type-Options': 'nosniff',
+          [DATA_FRESHNESS_HEADER]:
+            safeExtractRecordsFreshness(freshnessCandidates),
         },
       }
     );
   } catch (error) {
+    let isUnavailable = false;
+    try {
+      isUnavailable = isRateDataUnavailableError(error) === true;
+    } catch {
+      isUnavailable = false;
+    }
+    let rateLimitHeaders: Record<string, string>;
+    try {
+      rateLimitHeaders = rateLimitCheck
+        ? buildRateLimitHeaders(rateLimitCheck)
+        : buildPublicPolicyRateLimitHeaders(30, 60);
+    } catch {
+      rateLimitHeaders = buildPublicPolicyRateLimitHeaders(30, 60);
+    }
+    if (isUnavailable) {
+      return jsonApiError(
+        503,
+        'Rate inspection service is temporarily unavailable',
+        undefined,
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...rateLimitHeaders,
+        }
+      );
+    }
     return jsonApiError(
       500,
       'Failed to inspect URL or query',
       safeIsError(error) ? error : undefined,
       {
         ...PUBLIC_API_ERROR_HEADERS,
-        ...(rateLimitCheck
-          ? buildRateLimitHeaders(rateLimitCheck)
-          : buildPublicPolicyRateLimitHeaders(30, 60)),
+        ...rateLimitHeaders,
       }
     );
   }
 }
 
-export async function GET(request: NextRequest) {
-  const startedAt = Date.now();
-  const userAgent = extractRequestUserAgent(request);
-  const response = await handleInspectGet(request);
-  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
-    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+export async function GET(request: NextRequest | Request) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
   }
-  recordPublicApiCallMetric({
-    endpoint: '/api/v1/rate/inspect',
-    userAgent,
-    outcome: classifyHttpOutcome(response.status),
-    durationMs: Date.now() - startedAt,
-  });
+
+  let userAgent: string | null = null;
+  try {
+    userAgent = extractRequestUserAgent(request);
+  } catch {
+    userAgent = null;
+  }
+
+  const response = await handleInspectGet(request);
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement reject a built response.
+  }
+
+  try {
+    if (!response.headers.has('X-Content-Type-Options')) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Never let nosniff header enforcement reject a built response.
+  }
+
+  try {
+    const durationMs = startedAt > 0 ? Math.max(0, Date.now() - startedAt) : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/inspect',
+      userAgent,
+      outcome: classifyHttpOutcome(response.status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
   return response;
 }
