@@ -1264,7 +1264,9 @@ describe('requestBusinessDirectory & runBusinessDirectoryFetch abort and race sa
           method: init?.method,
           cache: init?.cache,
           redirect: init?.redirect,
-          hasSignal: init?.signal === controller.signal,
+          hasSignal:
+            init?.signal instanceof AbortSignal &&
+            init.signal !== controller.signal,
         });
         return createMockResponse({
           status: 200,
