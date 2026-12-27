@@ -25,6 +25,7 @@ import {
   planLogos,
   readLogoSnapshot,
   runRevert,
+  setOfficialLogos,
   writeLogoReport,
   type LogoEntity,
   type LogoMasterRow,
@@ -157,7 +158,8 @@ test('#5730 plan: holes, nulls and rows of an unknown entity type are left out',
   rows[1] = null as unknown as LogoMasterRow;
   rows[2] = master('toString' as LogoEntity, 'a:one:x');
   rows[3] = master('organization', 'a:two:x', { images: null as unknown as string[] });
-  rows[5] = master('organization', 'banks:acb:standard');
+  rows[4] = master('organization', 'a:three:x', { thumbnail: 5 as unknown as string });
+  rows[6] = master('organization', 'banks:acb:standard');
   const plan = await planLogos(storeOf(rows), planDeps().deps);
   assert.deepEqual(
     plan.writes.map(w => w.modelKey),
@@ -266,6 +268,47 @@ test('#5730 paths: a symbolic link at the file or above it is refused', async t 
   await writeLogoReport(report, []);
   assert.equal(await readFile(report, 'utf8'), '[]\n');
   await assert.rejects(writeLogoReport(report, []), /EEXIST/);
+});
+
+test('#5730 paths: `link/..` is refused, since the system follows the link before the `..`', async t => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, 'elsewhere', 'sub'), { recursive: true });
+  await mkdir(path.join(dir, 'safe'));
+  await symlink(path.join(dir, 'elsewhere', 'sub'), path.join(dir, 'safe', 'linked'));
+  await writeFile(path.join(dir, 'elsewhere', 'snap.json'), JSON.stringify(snapshot()));
+  await writeFile(path.join(dir, 'safe', 'snap.json'), JSON.stringify(snapshot()));
+  const through = `${dir}/safe/linked/..`;
+  await assert.rejects(readLogoSnapshot(`${through}/snap.json`), /symbolic link/);
+  await assert.rejects(
+    readLogoSnapshot(path.relative('.', dir) + '/safe/linked/../snap.json'),
+    /symbolic link/
+  );
+  await assert.rejects(writeLogoReport(`${through}/report.json`, []), /symbolic link/);
+  assert.deepEqual((await readdir(path.join(dir, 'elsewhere'))).sort(), ['snap.json', 'sub']);
+  // A `..` that passes no link still works.
+  assert.equal((await readLogoSnapshot(`${dir}/elsewhere/../safe/snap.json`)).writes.length, 1);
+});
+
+test('#5730 paths: a system link under the root (`/tmp`, `/var`, `/bin`) may be on the way', async t => {
+  const link = (await readdir('/', { withFileTypes: true })).find(e => e.isSymbolicLink());
+  if (!link) return t.skip('this system has no link under the root');
+  await assert.rejects(readLogoSnapshot(`/${link.name}/no-such-5730.json`), /ENOENT|ENOTDIR/);
+  await assert.rejects(readLogoSnapshot(`/${link.name}`), /symbolic link/);
+});
+
+test('#5730 run: a linked snapshot directory or report fails before the database is opened', async t => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, 'real'));
+  await symlink(path.join(dir, 'real'), path.join(dir, 'linked'));
+  const linked = path.join(dir, 'linked');
+  await assert.rejects(
+    setOfficialLogos({ apply: true, expect: 1, snapshotDir: linked }),
+    /symbolic link/
+  );
+  await assert.rejects(
+    setOfficialLogos({ apply: false, reportJson: path.join(linked, 'r.json') }),
+    /symbolic link/
+  );
 });
 
 test('#5730 snapshot: unsafe keys, foreign prototypes, accessors and holes are refused', () => {

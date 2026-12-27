@@ -36,7 +36,7 @@
  * so does a snapshot or report path that goes through a symbolic link.
  */
 import { constants as fsConstants } from 'node:fs';
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -728,6 +728,7 @@ function isPlannableMaster(row: unknown): row is LogoMasterRow {
     typeof row.entity_type === 'string' &&
     VALID_LOGO_ENTITIES.has(row.entity_type) &&
     safeIsArray(row.images) &&
+    [...row.images, row.thumbnail].every(v => v == null || typeof v === 'string') &&
     isPlainRecord(row.metadata)
   );
 }
@@ -1103,21 +1104,30 @@ function assertPathWithinDir(dir: string, file: string): void {
  * do not exist yet are fine.
  */
 async function assertNoSymlink(file: string): Promise<void> {
-  const full = path.resolve(file);
+  // Not `path.resolve`: it drops `link/..` as text, while the system follows the link first.
+  const full = path.isAbsolute(file) ? file : `${process.cwd()}${path.sep}${file}`;
   const { root } = path.parse(full);
-  const parts = full.slice(root.length).split(path.sep).filter(Boolean);
+  const parts = full
+    .slice(root.length)
+    .split(path.sep === '\\' ? /[\\/]/ : '/')
+    .filter(part => part !== '' && part !== '.');
   let current = root;
-  for (const [depth, part] of parts.entries()) {
-    current = path.join(current, part);
-    let isLink: boolean;
+  for (const [i, part] of parts.entries()) {
+    if (part === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const parent = current;
+    current = path.join(parent, part);
     try {
-      isLink = (await lstat(current)).isSymbolicLink();
+      if (!(await lstat(current)).isSymbolicLink()) continue;
+      if (parent !== root || i === parts.length - 1) {
+        throw new Error(`${current} is a symbolic link: use the real path`);
+      }
+      current = await realpath(current);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw err;
-    }
-    if (isLink && (depth > 0 || parts.length === 1)) {
-      throw new Error(`${current} is a symbolic link: use the real path`);
     }
   }
 }
@@ -2217,11 +2227,15 @@ export async function pickPinnedOverNetwork(
 }
 
 export async function setOfficialLogos(args: LogoArgs): Promise<LogoResult> {
+  const snapshotDir = path.resolve(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR);
+  // A bad path fails here, not after minutes of fetching. (The file name is checked at the write.)
+  if (args.apply) await assertNoSymlink(path.join(snapshotDir, 'snapshot.json'));
+  if (args.reportJson !== undefined) await assertNoSymlink(args.reportJson);
   const store = createSupabaseLogoStore(await createRateSupabaseClientFromEnv());
   return runLogos(store, args, {
     pickForSite: pickForSiteOverNetwork,
     pickPinned: pickPinnedOverNetwork,
-    writeSnapshot: createLogoSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
+    writeSnapshot: createLogoSnapshotWriter(snapshotDir),
     announce: line => process.stdout.write(`${line}\n`),
   });
 }
@@ -2250,8 +2264,6 @@ if (isDirectExecution) {
       );
       return;
     }
-    // A bad report path fails here, not after minutes of fetching.
-    if (args.reportJson !== undefined) await assertNoSymlink(args.reportJson);
     const result = await setOfficialLogos(args);
     if (args.reportJson !== undefined) await writeLogoReport(args.reportJson, result.plan.orgs);
     process.stdout.write(`${formatLogoPlan(result.plan)}\n`);
