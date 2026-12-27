@@ -251,6 +251,89 @@ const PLACEHOLDER_PATH_RE =
 const LOGO_OR_ICON_PATH_RE =
   /(?:^|[/_.-])(?:logo|logos|favicon|apple[-_]?touch[-_]?icon|site[-_]?icon|brand[-_]?mark|wordmark|sprite|qr[-_]?code|qrcode|badge|seal|watermark|icon|icons|coat[-_]?of[-_]?arms|locator[-_]?map|flag[-_]?of)(?:[/_.-]|$)/i;
 
+const MAX_HTML_SCAN_CHARS = 400_000;
+const MAX_SCRIPT_OPEN_TAG_CHARS = 600;
+const MAX_JSONLD_BLOCK_CHARS = 100_000;
+const MAX_JSONLD_DEPTH = 6;
+const MAX_JSONLD_URL_ARRAY_DEPTH = 4;
+const MAX_JSONLD_URLS = 64;
+const MAX_TAG_ATTRS = 64;
+const MAX_PLACE_TEXT_CHARS = 2_048;
+const MAX_COMMONS_HTML_CHARS = 16_384;
+const MAX_LICENSE_NAME_CHARS = 256;
+const MAX_LICENSE_URL_CHARS = 2_048;
+const MAX_COMMONS_RAW_HITS = 500;
+
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasControlOrLoneSurrogate(value: string): boolean {
+  return CONTROL_CHAR_RE.test(value) || hasLoneSurrogate(value);
+}
+
+function stripLoneSurrogates(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+/** Slices `value` to at most `maxChars` UTF-16 code units without splitting a surrogate pair. */
+function safeSlice(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  if (maxChars <= 0) return '';
+  let end = maxChars;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    const next = value.charCodeAt(end);
+    if (next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return value.slice(0, end);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  try {
+    const proto = Object.getPrototypeOf(value) as unknown;
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasAuthorityAtSign(rawUrl: string): boolean {
+  return /^(?:https?:)?\/\/[^/?#]*@/i.test(rawUrl);
+}
+
 /**
  * True when `hostname` belongs to an OTA, travel/review aggregator, social network, Google,
  * stock/image host, or logo aggregator.
@@ -262,9 +345,13 @@ export function isBlockedPlacePhotoHost(
   hostname: string,
   options: { readonly allowWikimediaUpload?: boolean } = {}
 ): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, '');
+  if (typeof hostname !== 'string') return true;
+  const trimmed = hostname.trim();
+  if (!trimmed || hasControlOrLoneSurrogate(trimmed) || /\s/.test(trimmed)) return true;
+  if (trimmed.startsWith('.') || trimmed.includes('..')) return true;
+  const host = trimmed.toLowerCase().replace(/\.+$/, '');
   if (!host) return true;
-  if (options.allowWikimediaUpload && host === 'upload.wikimedia.org') {
+  if (options?.allowWikimediaUpload === true && host === 'upload.wikimedia.org') {
     return false;
   }
   if (isAggregatorHost(host)) return true;
@@ -288,26 +375,40 @@ export function isBlockedOfficialWebsiteHost(hostname: string): boolean {
 /* HTML parsing helpers (entity decode, attributes, JSON-LD)                                  */
 /* ------------------------------------------------------------------------------------------ */
 
-const NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&',
-  quot: '"',
-  apos: "'",
-  lt: '<',
-  gt: '>',
-};
+const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
+    amp: '&',
+    quot: '"',
+    apos: "'",
+    lt: '<',
+    gt: '>',
+  })
+);
 
-function codePoint(n: number): string {
-  return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+function codePoint(n: number, whitespaceControlsAsSpace = false): string {
+  if (!Number.isInteger(n)) return '';
+  if (whitespaceControlsAsSpace && (n === 0x09 || n === 0x0a || n === 0x0d)) {
+    return ' ';
+  }
+  if (n < 0x20 || n > 0x10ffff) return '';
+  if (n >= 0x7f && n <= 0x9f) return '';
+  if (n >= 0xd800 && n <= 0xdfff) return '';
+  return String.fromCodePoint(n);
 }
 
-function decodeEntities(value: string): string {
+function decodeEntities(
+  value: string,
+  options: { readonly whitespaceControlsAsSpace?: boolean } = {}
+): string {
+  const whitespaceControlsAsSpace = options.whitespaceControlsAsSpace === true;
   return value
     .replace(
       /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,5}));/gi,
       (whole, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
-        if (hex !== undefined) return codePoint(parseInt(hex, 16));
-        if (dec !== undefined) return codePoint(parseInt(dec, 10));
-        return NAMED_ENTITIES[(name ?? '').toLowerCase()] ?? whole;
+        if (hex !== undefined) return codePoint(parseInt(hex, 16), whitespaceControlsAsSpace);
+        if (dec !== undefined) return codePoint(parseInt(dec, 10), whitespaceControlsAsSpace);
+        const lower = (name ?? '').toLowerCase();
+        return Object.hasOwn(NAMED_ENTITIES, lower) ? NAMED_ENTITIES[lower]! : whole;
       }
     )
     .trim();
@@ -318,7 +419,9 @@ function parseAttrs(tag: string): Map<string, string> {
   const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
   let m: RegExpExecArray | null;
   const body = tag.replace(/^<\s*[a-zA-Z0-9-]+/, '');
-  while ((m = re.exec(body)) !== null) {
+  let count = 0;
+  while ((m = re.exec(body)) !== null && count < MAX_TAG_ATTRS) {
+    count += 1;
     const name = m[1]!.toLowerCase();
     if (!attrs.has(name)) attrs.set(name, decodeEntities(m[2] ?? m[3] ?? m[4] ?? ''));
   }
@@ -326,48 +429,78 @@ function parseAttrs(tag: string): Map<string, string> {
 }
 
 function resolveHttpsUrl(raw: string | undefined, base: string): string | null {
-  if (!raw) return null;
+  if (typeof raw !== 'string' || typeof base !== 'string') return null;
   const value = raw.trim();
-  if (!value || /^(?:data|javascript|blob|about|mailto|tel):/i.test(value)) return null;
+  if (
+    !value ||
+    hasControlOrLoneSurrogate(value) ||
+    hasControlOrLoneSurrogate(base) ||
+    hasAuthorityAtSign(value) ||
+    /^(?:data|javascript|blob|about|mailto|tel):/i.test(value)
+  ) {
+    return null;
+  }
   try {
     const u = new URL(value, base);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
     if (u.username || u.password) return null;
     u.protocol = 'https:';
     u.hash = '';
-    return u.toString();
+    const serialized = u.toString();
+    return hasControlOrLoneSurrogate(serialized) ? null : serialized;
   } catch {
     return null;
   }
 }
 
 function imagesFromJsonLd(node: unknown, out: string[], depth = 0): void {
-  if (depth > 6 || node === null || node === undefined) return;
-  if (Array.isArray(node)) {
-    for (const item of node.slice(0, 50)) imagesFromJsonLd(item, out, depth + 1);
+  if (
+    depth > MAX_JSONLD_DEPTH ||
+    out.length >= MAX_JSONLD_URLS ||
+    node === null ||
+    node === undefined
+  ) {
     return;
   }
-  if (typeof node !== 'object') return;
-  const rec = node as Record<string, unknown>;
-  const pushUrl = (v: unknown): void => {
+  if (Array.isArray(node)) {
+    const limit = Math.min(node.length, 50);
+    for (let i = 0; i < limit && out.length < MAX_JSONLD_URLS; i += 1) {
+      imagesFromJsonLd(node[i], out, depth + 1);
+    }
+    return;
+  }
+  if (!isPlainRecord(node)) return;
+
+  const pushUrl = (v: unknown, nestedDepth: number): void => {
+    if (out.length >= MAX_JSONLD_URLS || nestedDepth > MAX_JSONLD_URL_ARRAY_DEPTH) return;
     if (typeof v === 'string') {
       out.push(v);
-    } else if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const o = v as Record<string, unknown>;
+    } else if (isPlainRecord(v)) {
       for (const key of ['url', 'contentUrl', '@id']) {
-        if (typeof o[key] === 'string') {
-          out.push(o[key] as string);
+        if (Object.hasOwn(v, key) && typeof v[key] === 'string') {
+          out.push(v[key]);
           return;
         }
       }
     } else if (Array.isArray(v)) {
-      for (const x of v.slice(0, 8)) pushUrl(x);
+      const limit = Math.min(v.length, 8);
+      for (let i = 0; i < limit && out.length < MAX_JSONLD_URLS; i += 1) {
+        pushUrl(v[i], nestedDepth + 1);
+      }
     }
   };
-  if (rec.image !== undefined) pushUrl(rec.image);
-  if (rec.photo !== undefined) pushUrl(rec.photo);
+
+  if (Object.hasOwn(node, 'image') && node.image !== undefined) {
+    pushUrl(node.image, 0);
+  }
+  if (out.length < MAX_JSONLD_URLS && Object.hasOwn(node, 'photo') && node.photo !== undefined) {
+    pushUrl(node.photo, 0);
+  }
   for (const key of ['@graph', 'mainEntity', 'about', 'itemReviewed']) {
-    if (rec[key] !== undefined) imagesFromJsonLd(rec[key], out, depth + 1);
+    if (out.length >= MAX_JSONLD_URLS) break;
+    if (Object.hasOwn(node, key) && node[key] !== undefined) {
+      imagesFromJsonLd(node[key], out, depth + 1);
+    }
   }
 }
 
@@ -378,16 +511,24 @@ function imagesFromJsonLd(node: unknown, out: string[], depth = 0): void {
  *   3. JSON-LD `image` / `photo`
  */
 export function extractPlacePhotoCandidates(html: string, pageUrl: string): PlacePhotoCandidate[] {
+  if (
+    typeof html !== 'string' ||
+    typeof pageUrl !== 'string' ||
+    hasControlOrLoneSurrogate(pageUrl)
+  ) {
+    return [];
+  }
   const out: PlacePhotoCandidate[] = [];
   const seen = new Set<string>();
   const add = (raw: string | undefined, source: PlacePhotoCandidate['source']): void => {
+    if (out.length >= MAX_PHOTO_CANDIDATES) return;
     const url = resolveHttpsUrl(raw, pageUrl);
     if (!url || seen.has(url)) return;
     seen.add(url);
     out.push({ url, source });
   };
 
-  const head = html.slice(0, 400_000);
+  const head = safeSlice(html, MAX_HTML_SCAN_CHARS);
   const ogUrls: string[] = [];
   const twitterUrls: string[] = [];
 
@@ -414,10 +555,17 @@ export function extractPlacePhotoCandidates(html: string, pageUrl: string): Plac
   const scriptClose = /<\/script\b/gi;
   let so: RegExpExecArray | null;
   let ldCount = 0;
-  while ((so = scriptOpen.exec(head)) !== null && ldCount < 20) {
+  while (
+    (so = scriptOpen.exec(head)) !== null &&
+    ldCount < 20 &&
+    out.length < MAX_PHOTO_CANDIDATES
+  ) {
     const tagEnd = head.indexOf('>', so.index);
     if (tagEnd < 0) break;
-    const openTag = head.slice(so.index, Math.min(tagEnd + 1, so.index + 600));
+    const openTag = safeSlice(
+      head.slice(so.index, Math.min(tagEnd + 1, so.index + MAX_SCRIPT_OPEN_TAG_CHARS + 1)),
+      MAX_SCRIPT_OPEN_TAG_CHARS
+    );
     scriptOpen.lastIndex = tagEnd + 1;
     if (!/\btype\s*=\s*["']?application\/ld\+json/i.test(openTag)) continue;
     scriptClose.lastIndex = tagEnd + 1;
@@ -425,21 +573,39 @@ export function extractPlacePhotoCandidates(html: string, pageUrl: string): Plac
     if (!close) break;
     ldCount += 1;
     scriptOpen.lastIndex = close.index;
+    const blockLen = close.index - (tagEnd + 1);
+    if (blockLen <= 0 || blockLen > MAX_JSONLD_BLOCK_CHARS) continue;
+    const rawJson = head.slice(tagEnd + 1, close.index).trim();
+    if (!rawJson) continue;
     try {
       const urls: string[] = [];
-      imagesFromJsonLd(JSON.parse(head.slice(tagEnd + 1, close.index).trim()), urls);
+      imagesFromJsonLd(JSON.parse(rawJson), urls);
       for (const u of urls) add(u, 'official_jsonld');
     } catch {
       // Malformed JSON-LD block is skipped; other sources still apply.
     }
   }
 
-  return out.slice(0, MAX_PHOTO_CANDIDATES);
+  return out;
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Photo judging                                                                              */
 /* ------------------------------------------------------------------------------------------ */
+
+function snapshotFetchedImage(raw: unknown): FetchedImage | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  try {
+    const rec = raw as Record<string, unknown>;
+    return {
+      url: rec.url as string,
+      contentType: typeof rec.contentType === 'string' ? rec.contentType : '',
+      bytes: rec.bytes as Uint8Array,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function judgePlacePhoto(
   image: FetchedImage,
@@ -454,13 +620,33 @@ export function judgePlacePhoto(
       };
     }
   | { readonly ok: false; readonly reason: PlacePhotoRejection } {
-  if (!image.url.startsWith('https://')) {
+  if (typeof image !== 'object' || image === null) {
+    return { ok: false, reason: 'not-an-image' };
+  }
+  let imageUrl: unknown;
+  let imageBytes: unknown;
+  try {
+    imageUrl = image.url;
+    imageBytes = image.bytes;
+  } catch {
+    return { ok: false, reason: 'not-an-image' };
+  }
+  if (
+    typeof imageUrl !== 'string' ||
+    imageUrl !== imageUrl.trim() ||
+    !imageUrl.startsWith('https://') ||
+    hasControlOrLoneSurrogate(imageUrl) ||
+    hasAuthorityAtSign(imageUrl)
+  ) {
     return { ok: false, reason: 'insecure' };
   }
   let host = '';
   let pathTail = '';
   try {
-    const parsed = new URL(image.url);
+    const parsed = new URL(imageUrl);
+    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
+      return { ok: false, reason: 'insecure' };
+    }
     host = parsed.hostname;
     pathTail = parsed.pathname.split('/').slice(-2).join('/');
   } catch {
@@ -475,17 +661,20 @@ export function judgePlacePhoto(
   if (LOGO_OR_ICON_PATH_RE.test(pathTail)) {
     return { ok: false, reason: 'logo-or-icon' };
   }
-  if (image.bytes.length >= MAX_PHOTO_BYTES) {
+  if (!(imageBytes instanceof Uint8Array)) {
+    return { ok: false, reason: 'not-an-image' };
+  }
+  if (imageBytes.length >= MAX_PHOTO_BYTES) {
     return { ok: false, reason: 'too-large' };
   }
-  const info: ImageInfo | 'unsafe-svg' | null = sniffImage(image.bytes);
+  const info: ImageInfo | 'unsafe-svg' | null = sniffImage(imageBytes);
   if (!info || info === 'unsafe-svg') {
     return { ok: false, reason: 'not-an-image' };
   }
   if (info.format !== 'jpeg' && info.format !== 'png' && info.format !== 'webp') {
     return { ok: false, reason: 'not-a-photo' };
   }
-  if (image.bytes.length < MIN_PHOTO_BYTES) {
+  if (imageBytes.length < MIN_PHOTO_BYTES) {
     return { ok: false, reason: 'tiny-file' };
   }
   if (info.width === null || info.height === null || info.width <= 1 || info.height <= 1) {
@@ -513,11 +702,27 @@ export async function pickOfficialWebsitePhoto(
   websiteUrl: string,
   deps: Pick<PlacePhotoDeps, 'fetchPage' | 'fetchImage'>
 ): Promise<PlacePhotoPickResult> {
+  if (
+    typeof websiteUrl !== 'string' ||
+    typeof deps !== 'object' ||
+    deps === null ||
+    typeof deps.fetchPage !== 'function' ||
+    typeof deps.fetchImage !== 'function'
+  ) {
+    return { photo: null, rejected: [], candidates: 0 };
+  }
   let normalizedUrl: string;
   let siteHost: string;
   try {
     const raw = websiteUrl.trim();
-    const parsed = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+    if (!raw || hasControlOrLoneSurrogate(raw)) {
+      return { photo: null, rejected: [], candidates: 0 };
+    }
+    const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    if (hasAuthorityAtSign(candidate)) {
+      return { photo: null, rejected: [], candidates: 0 };
+    }
+    const parsed = new URL(candidate);
     if (
       (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
       parsed.username ||
@@ -538,18 +743,48 @@ export async function pickOfficialWebsitePhoto(
     return { photo: null, rejected: [], candidates: 0 };
   }
 
-  const page = await deps.fetchPage(normalizedUrl);
-  if (!page) {
+  let rawPage: { readonly url: string; readonly html: string } | null = null;
+  try {
+    rawPage = await deps.fetchPage(normalizedUrl);
+  } catch {
+    return {
+      photo: null,
+      rejected: [{ url: normalizedUrl, source: 'official_og_image', reason: 'fetch-failed' }],
+      candidates: 0,
+    };
+  }
+  if (typeof rawPage !== 'object' || rawPage === null) {
+    return { photo: null, rejected: [], candidates: 0 };
+  }
+  let pageUrl: string;
+  let pageHtml: string;
+  try {
+    if (typeof rawPage.url !== 'string' || typeof rawPage.html !== 'string') {
+      return { photo: null, rejected: [], candidates: 0 };
+    }
+    pageUrl = rawPage.url;
+    pageHtml = rawPage.html;
+  } catch {
     return { photo: null, rejected: [], candidates: 0 };
   }
 
   // If the official website redirected to a blocked OTA/social page, refuse it outright.
+  if (hasControlOrLoneSurrogate(pageUrl) || hasAuthorityAtSign(pageUrl)) {
+    return { photo: null, rejected: [], candidates: 0 };
+  }
   try {
-    const finalPageHost = new URL(page.url).hostname;
-    if (isBlockedOfficialWebsiteHost(finalPageHost)) {
+    const finalPageUrl = new URL(pageUrl);
+    if (
+      (finalPageUrl.protocol !== 'https:' && finalPageUrl.protocol !== 'http:') ||
+      finalPageUrl.username !== '' ||
+      finalPageUrl.password !== ''
+    ) {
+      return { photo: null, rejected: [], candidates: 0 };
+    }
+    if (isBlockedOfficialWebsiteHost(finalPageUrl.hostname)) {
       return {
         photo: null,
-        rejected: [{ url: page.url, source: 'official_og_image', reason: 'blocked-host' }],
+        rejected: [{ url: pageUrl, source: 'official_og_image', reason: 'blocked-host' }],
         candidates: 0,
       };
     }
@@ -557,7 +792,7 @@ export async function pickOfficialWebsitePhoto(
     return { photo: null, rejected: [], candidates: 0 };
   }
 
-  const candidates = extractPlacePhotoCandidates(page.html, page.url);
+  const candidates = extractPlacePhotoCandidates(pageHtml, pageUrl);
   const rejected: RejectedPlacePhoto[] = [];
 
   for (const candidate of candidates) {
@@ -571,9 +806,20 @@ export async function pickOfficialWebsitePhoto(
       rejected.push({ url: candidate.url, source: candidate.source, reason: 'blocked-host' });
       continue;
     }
-    const fetched = await deps.fetchImage(candidate.url);
-    if (!fetched) {
+    let rawFetched: FetchedImage | null = null;
+    try {
+      rawFetched = await deps.fetchImage(candidate.url);
+    } catch {
       rejected.push({ url: candidate.url, source: candidate.source, reason: 'fetch-failed' });
+      continue;
+    }
+    if (!rawFetched) {
+      rejected.push({ url: candidate.url, source: candidate.source, reason: 'fetch-failed' });
+      continue;
+    }
+    const fetched = snapshotFetchedImage(rawFetched);
+    if (!fetched) {
+      rejected.push({ url: candidate.url, source: candidate.source, reason: 'not-an-image' });
       continue;
     }
     const verdict = judgePlacePhoto(fetched, { allowWikimediaUpload: false });
@@ -595,7 +841,7 @@ export async function pickOfficialWebsitePhoto(
         width: verdict.info.width,
         height: verdict.info.height,
         sameSite: siteHost !== '' && registrableHost(finalHost) === siteHost,
-        pageUrl: page.url,
+        pageUrl,
       },
       rejected,
       candidates: candidates.length,
@@ -714,9 +960,16 @@ const LOCALITY_PHRASES: readonly string[] = [
   'thanh pho',
 ];
 
+const LOCALITY_PHRASE_RES: readonly RegExp[] = LOCALITY_PHRASES.map(
+  phrase => new RegExp(`(?:^| )${phrase}(?= |$)`, 'g')
+);
+
 /** Fold Vietnamese accents and split into lowercase ASCII words. */
 export function foldPlaceText(text: string): string {
-  return text
+  if (typeof text !== 'string' || text.length === 0) return '';
+  const bounded = safeSlice(text, MAX_PLACE_TEXT_CHARS);
+  return stripLoneSurrogates(bounded)
+    .replace(/\p{Cc}+/gu, ' ')
     .normalize('NFD')
     .replace(/\p{M}+/gu, '')
     .replace(/đ/gi, 'd')
@@ -725,14 +978,23 @@ export function foldPlaceText(text: string): string {
 
 function stripLocalityPhrases(foldedText: string): string {
   let cleaned = foldedText.replace(/[^a-z0-9]+/g, ' ').trim();
-  for (const phrase of LOCALITY_PHRASES) {
-    cleaned = cleaned.replace(new RegExp(`(?:^| )${phrase}(?= |$)`, 'g'), ' ');
+  for (const re of LOCALITY_PHRASE_RES) {
+    re.lastIndex = 0;
+    cleaned = cleaned.replace(re, ' ');
   }
   return cleaned.replace(/\s+/g, ' ').trim();
 }
 
 /** Distinctive tokens of a place name used to verify Wikimedia Commons file matches. */
 export function placeNameTokens(name: string): string[] {
+  if (
+    typeof name !== 'string' ||
+    name.length === 0 ||
+    name.length > MAX_PLACE_TEXT_CHARS ||
+    hasControlOrLoneSurrogate(name)
+  ) {
+    return [];
+  }
   const words = stripLocalityPhrases(foldPlaceText(name))
     .split(/[^a-z0-9]+/)
     .filter(w => w.length >= 3 && !PLACE_NAME_STOP_WORDS.has(w));
@@ -751,6 +1013,15 @@ export function matchesPlaceTokens(
   candidateText: string,
   _mode: 'geosearch' | 'search' = 'geosearch'
 ): boolean {
+  if (typeof placeName !== 'string' || typeof candidateText !== 'string') return false;
+  if (
+    placeName.length > MAX_PLACE_TEXT_CHARS ||
+    candidateText.length > MAX_PLACE_TEXT_CHARS ||
+    hasControlOrLoneSurrogate(placeName) ||
+    hasControlOrLoneSurrogate(candidateText)
+  ) {
+    return false;
+  }
   const tokens = placeNameTokens(placeName);
   if (tokens.length === 0) return false;
   const hay = stripLocalityPhrases(foldPlaceText(candidateText));
@@ -771,11 +1042,16 @@ export function matchesPlaceTokens(
  * `ImageDescription`) into clean plain text.
  */
 export function stripCommonsHtml(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const text = decodeEntities(raw.replace(/<[^>]*>/g, ' '))
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const bounded = safeSlice(raw, MAX_COMMONS_HTML_CHARS);
+  const withoutTags = bounded.replace(/<[^>]*>/g, ' ').replace(/<[^>]*$/, ' ');
+  const decoded = decodeEntities(withoutTags, { whitespaceControlsAsSpace: true });
+  const cleaned = stripLoneSurrogates(decoded)
+    .replace(/[\t\r\n]+/g, ' ')
+    .replace(/\p{Cc}+/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
-  return text === '' ? null : text;
+  return cleaned === '' ? null : cleaned;
 }
 
 const DISALLOWED_LICENSE_RE =
@@ -798,8 +1074,15 @@ export function classifyWikimediaLicense(
   licenseShortName: string | null | undefined,
   nonFree = false
 ): WikimediaLicenseClass {
-  if (nonFree) return 'rejected';
-  const raw = (licenseShortName ?? '').trim();
+  if (nonFree !== false) return 'rejected';
+  if (typeof licenseShortName !== 'string') return 'rejected';
+  if (
+    licenseShortName.length > MAX_LICENSE_NAME_CHARS ||
+    hasControlOrLoneSurrogate(licenseShortName)
+  ) {
+    return 'rejected';
+  }
+  const raw = licenseShortName.trim();
   if (!raw) return 'rejected';
   if (DISALLOWED_LICENSE_RE.test(raw)) return 'rejected';
   if (PUBLIC_DOMAIN_LICENSE_RE.test(raw)) return 'public-domain';
@@ -819,7 +1102,7 @@ export function isFreeWikimediaLicense(
 ): boolean {
   const kind = classifyWikimediaLicense(licenseShortName, nonFree);
   if (kind === 'public-domain') return true;
-  if (kind === 'attribution-required') return options.allowAttribution === true;
+  if (kind === 'attribution-required') return options?.allowAttribution === true;
   return false;
 }
 
@@ -830,8 +1113,127 @@ const ALLOWED_COMMONS_MIME: ReadonlySet<string> = new Set([
 ]);
 
 function commonsPageUrl(fileTitle: string): string {
-  const normalized = fileTitle.startsWith('File:') ? fileTitle : `File:${fileTitle}`;
+  const trimmed = fileTitle.trim();
+  const normalized = trimmed.startsWith('File:') ? trimmed : `File:${trimmed}`;
   return `https://commons.wikimedia.org/wiki/${encodeURIComponent(normalized.replace(/ /g, '_')).replace(/%3A/g, ':')}`;
+}
+
+function isWikimediaUploadUrl(rawUrl: string): boolean {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl !== rawUrl.trim() ||
+    hasControlOrLoneSurrogate(rawUrl) ||
+    hasAuthorityAtSign(rawUrl)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.toLowerCase() === 'upload.wikimedia.org' &&
+      parsed.port === '' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      !isBlockedPlacePhotoHost(parsed.hostname, { allowWikimediaUpload: true })
+    );
+  } catch {
+    return false;
+  }
+}
+
+function normalizeLicenseUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_LICENSE_URL_CHARS ||
+    hasControlOrLoneSurrogate(trimmed) ||
+    hasAuthorityAtSign(trimmed)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username !== '' ||
+      parsed.password !== ''
+    ) {
+      return null;
+    }
+    const serialized = parsed.toString();
+    return hasControlOrLoneSurrogate(serialized) ? null : serialized;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeGeoHit(raw: unknown): WikimediaGeoHit | null {
+  if (!isPlainRecord(raw)) return null;
+  try {
+    const pageId = Object.hasOwn(raw, 'pageId') ? raw.pageId : undefined;
+    const title = Object.hasOwn(raw, 'title') ? raw.title : undefined;
+    const distMeters = Object.hasOwn(raw, 'distMeters') ? raw.distMeters : undefined;
+    if (
+      typeof pageId !== 'number' ||
+      !Number.isSafeInteger(pageId) ||
+      pageId <= 0 ||
+      typeof title !== 'string' ||
+      typeof distMeters !== 'number' ||
+      !Number.isFinite(distMeters) ||
+      distMeters < 0
+    ) {
+      return null;
+    }
+    return { pageId, title, distMeters };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeCommonsImageInfo(raw: unknown): WikimediaImageInfo | null {
+  if (!isPlainRecord(raw)) return null;
+  try {
+    const read = (key: string): unknown => (Object.hasOwn(raw, key) ? raw[key] : undefined);
+    const pageId = read('pageId');
+    if (typeof pageId !== 'number' || !Number.isSafeInteger(pageId) || pageId <= 0) {
+      return null;
+    }
+    const title = read('title');
+    const url = read('url');
+    const thumbUrl = read('thumbUrl');
+    const width = read('width');
+    const height = read('height');
+    const mime = read('mime');
+    const licenseShortName = read('licenseShortName');
+    const licenseUrl = read('licenseUrl');
+    const nonFree = read('nonFree');
+    const artist = read('artist');
+    const credit = read('credit');
+    const objectName = read('objectName');
+    const description = read('description');
+
+    return {
+      pageId,
+      title: typeof title === 'string' ? title : '',
+      url: typeof url === 'string' ? url : '',
+      thumbUrl: typeof thumbUrl === 'string' && thumbUrl.trim() !== '' ? thumbUrl : null,
+      width: typeof width === 'number' && Number.isFinite(width) && width >= 0 ? width : 0,
+      height: typeof height === 'number' && Number.isFinite(height) && height >= 0 ? height : 0,
+      mime: typeof mime === 'string' ? mime : '',
+      licenseShortName: typeof licenseShortName === 'string' ? licenseShortName : null,
+      licenseUrl: typeof licenseUrl === 'string' ? licenseUrl : null,
+      nonFree: nonFree !== false,
+      artist: typeof artist === 'string' ? artist : null,
+      credit: typeof credit === 'string' ? credit : null,
+      objectName: typeof objectName === 'string' ? objectName : null,
+      description: typeof description === 'string' ? description : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function evaluateCommonsCandidates(
@@ -849,7 +1251,13 @@ async function evaluateCommonsCandidates(
 
   for (const { info, distMeters } of candidates) {
     const candidateUrl = info.thumbUrl ?? info.url;
-    if (distMeters !== null && distMeters > MAX_COMMONS_GEO_RADIUS_M) {
+    if (
+      distMeters !== null &&
+      (typeof distMeters !== 'number' ||
+        !Number.isFinite(distMeters) ||
+        distMeters < 0 ||
+        distMeters > MAX_COMMONS_GEO_RADIUS_M)
+    ) {
       rejected.push({ url: candidateUrl, source, reason: 'too-far' });
       continue;
     }
@@ -862,35 +1270,61 @@ async function evaluateCommonsCandidates(
       rejected.push({ url: candidateUrl, source, reason: 'attribution-required' });
       continue;
     }
+    if (
+      typeof info.title !== 'string' ||
+      info.title.trim() === '' ||
+      hasControlOrLoneSurrogate(info.title)
+    ) {
+      rejected.push({ url: candidateUrl, source, reason: 'name-mismatch' });
+      continue;
+    }
     // Match against file title and ObjectName only (never free-form description, which frequently
     // mentions surrounding streets/districts/cities).
-    const candidateText = [
-      info.title.replace(/^File:/i, ''),
-      stripCommonsHtml(info.objectName) ?? '',
-    ].join(' ');
+    const candidateText = safeSlice(
+      [info.title.replace(/^File:/i, ''), stripCommonsHtml(info.objectName) ?? ''].join(' '),
+      MAX_PLACE_TEXT_CHARS
+    );
     if (!matchesPlaceTokens(placeName, candidateText, mode)) {
       rejected.push({ url: candidateUrl, source, reason: 'name-mismatch' });
       continue;
     }
-    if (!ALLOWED_COMMONS_MIME.has(info.mime.toLowerCase())) {
+    const mime = typeof info.mime === 'string' ? info.mime.trim().toLowerCase() : '';
+    if (!ALLOWED_COMMONS_MIME.has(mime)) {
       rejected.push({ url: candidateUrl, source, reason: 'not-a-photo' });
       continue;
     }
-    if (
-      !candidateUrl.startsWith('https://upload.wikimedia.org/') ||
-      isBlockedPlacePhotoHost(new URL(candidateUrl).hostname, { allowWikimediaUpload: true })
-    ) {
+    if (hasControlOrLoneSurrogate(candidateUrl) || hasAuthorityAtSign(candidateUrl)) {
+      rejected.push({ url: candidateUrl, source, reason: 'insecure' });
+      continue;
+    }
+    if (!isWikimediaUploadUrl(candidateUrl)) {
       rejected.push({ url: candidateUrl, source, reason: 'blocked-host' });
       continue;
     }
-    const fetched = await deps.fetchImage(candidateUrl);
-    if (!fetched) {
+    let rawFetched: FetchedImage | null = null;
+    try {
+      rawFetched = await deps.fetchImage(candidateUrl);
+    } catch {
       rejected.push({ url: candidateUrl, source, reason: 'fetch-failed' });
+      continue;
+    }
+    if (!rawFetched) {
+      rejected.push({ url: candidateUrl, source, reason: 'fetch-failed' });
+      continue;
+    }
+    const fetched = snapshotFetchedImage(rawFetched);
+    if (!fetched) {
+      rejected.push({ url: candidateUrl, source, reason: 'not-an-image' });
       continue;
     }
     const verdict = judgePlacePhoto(fetched, { allowWikimediaUpload: true });
     if (!verdict.ok) {
       rejected.push({ url: candidateUrl, source, reason: verdict.reason });
+      continue;
+    }
+    // Enforce post-redirect Wikimedia Commons upload host verification on fetched.url.
+    if (!isWikimediaUploadUrl(fetched.url)) {
+      rejected.push({ url: candidateUrl, source, reason: 'blocked-host' });
       continue;
     }
     return {
@@ -905,8 +1339,7 @@ async function evaluateCommonsCandidates(
           fileTitle: info.title,
           pageUrl: commonsPageUrl(info.title),
           license: info.licenseShortName!.trim(),
-          licenseUrl:
-            info.licenseUrl && /^https?:\/\//i.test(info.licenseUrl) ? info.licenseUrl : null,
+          licenseUrl: normalizeLicenseUrl(info.licenseUrl),
           author: stripCommonsHtml(info.artist),
           credit: stripCommonsHtml(info.credit),
           distanceMeters: distMeters,
@@ -931,6 +1364,16 @@ export async function pickWikimediaCommonsPhoto(
     | 'allowAttributionLicenses'
   >
 ): Promise<PlacePhotoPickResult> {
+  if (
+    typeof input !== 'object' ||
+    input === null ||
+    typeof deps !== 'object' ||
+    deps === null ||
+    typeof deps.fetchImage !== 'function'
+  ) {
+    return { photo: null, rejected: [], candidates: 0 };
+  }
+  const placeName = typeof input.name === 'string' ? input.name : '';
   const rejected: RejectedPlacePhoto[] = [];
   let totalCandidates = 0;
 
@@ -943,55 +1386,156 @@ export async function pickWikimediaCommonsPhoto(
     Math.abs(input.geoLat) <= 90 &&
     Math.abs(input.geoLng) <= 180;
 
-  if (hasCoords && deps.searchCommonsGeo && deps.fetchCommonsImageInfo) {
-    const geoHits = await deps.searchCommonsGeo(
-      input.geoLat!,
-      input.geoLng!,
-      MAX_COMMONS_GEO_RADIUS_M
-    );
-    const nearHits = geoHits
-      .filter(h => Number.isFinite(h.distMeters) && h.distMeters <= MAX_COMMONS_GEO_RADIUS_M)
-      .sort((a, b) => a.distMeters - b.distMeters)
-      .slice(0, MAX_PHOTO_CANDIDATES);
-
-    if (nearHits.length > 0) {
-      const distByPageId = new Map(nearHits.map(h => [h.pageId, h.distMeters]));
-      const infos = await deps.fetchCommonsImageInfo(nearHits.map(h => h.pageId));
-      const ordered = nearHits
-        .map(h => infos.find(i => i.pageId === h.pageId))
-        .filter((i): i is WikimediaImageInfo => i !== undefined)
-        .map(info => ({ info, distMeters: distByPageId.get(info.pageId) ?? null }));
-
-      const geoResult = await evaluateCommonsCandidates(
-        input.name,
-        ordered,
-        'wikimedia_commons_geosearch',
-        deps
+  if (
+    hasCoords &&
+    typeof deps.searchCommonsGeo === 'function' &&
+    typeof deps.fetchCommonsImageInfo === 'function'
+  ) {
+    let rawGeoHits: unknown = null;
+    try {
+      rawGeoHits = await deps.searchCommonsGeo(
+        input.geoLat!,
+        input.geoLng!,
+        MAX_COMMONS_GEO_RADIUS_M
       );
-      totalCandidates += geoResult.candidates;
-      rejected.push(...geoResult.rejected);
-      if (geoResult.photo) {
-        return { photo: geoResult.photo, rejected, candidates: totalCandidates };
+    } catch {
+      rawGeoHits = null;
+    }
+
+    if (Array.isArray(rawGeoHits)) {
+      const bestByPageId = new Map<number, WikimediaGeoHit>();
+      let geoLen = 0;
+      try {
+        geoLen = Math.min(rawGeoHits.length, MAX_COMMONS_RAW_HITS);
+      } catch {
+        geoLen = 0;
+      }
+      for (let i = 0; i < geoLen; i += 1) {
+        let rawHit: unknown;
+        try {
+          rawHit = rawGeoHits[i];
+        } catch {
+          continue;
+        }
+        const hit = sanitizeGeoHit(rawHit);
+        if (!hit || hit.distMeters > MAX_COMMONS_GEO_RADIUS_M) continue;
+        const existing = bestByPageId.get(hit.pageId);
+        if (!existing || hit.distMeters < existing.distMeters) {
+          bestByPageId.set(hit.pageId, hit);
+        }
+      }
+
+      const nearHits = [...bestByPageId.values()]
+        .sort((a, b) => a.distMeters - b.distMeters)
+        .slice(0, MAX_PHOTO_CANDIDATES);
+
+      if (nearHits.length > 0) {
+        let rawInfos: unknown = null;
+        try {
+          rawInfos = await deps.fetchCommonsImageInfo(nearHits.map(h => h.pageId));
+        } catch {
+          rawInfos = null;
+        }
+
+        if (Array.isArray(rawInfos)) {
+          const infoByPageId = new Map<number, WikimediaImageInfo>();
+          let infoLen = 0;
+          try {
+            infoLen = Math.min(rawInfos.length, MAX_COMMONS_RAW_HITS);
+          } catch {
+            infoLen = 0;
+          }
+          for (let i = 0; i < infoLen; i += 1) {
+            let rawInfo: unknown;
+            try {
+              rawInfo = rawInfos[i];
+            } catch {
+              continue;
+            }
+            const info = sanitizeCommonsImageInfo(rawInfo);
+            if (info && !infoByPageId.has(info.pageId)) {
+              infoByPageId.set(info.pageId, info);
+            }
+          }
+
+          const ordered: Array<{
+            readonly info: WikimediaImageInfo;
+            readonly distMeters: number;
+          }> = [];
+          for (const hit of nearHits) {
+            const info = infoByPageId.get(hit.pageId);
+            if (info !== undefined) {
+              ordered.push({ info, distMeters: hit.distMeters });
+            }
+          }
+
+          const geoResult = await evaluateCommonsCandidates(
+            placeName,
+            ordered,
+            'wikimedia_commons_geosearch',
+            deps
+          );
+          totalCandidates += geoResult.candidates;
+          rejected.push(...geoResult.rejected);
+          if (geoResult.photo) {
+            return { photo: geoResult.photo, rejected, candidates: totalCandidates };
+          }
+        }
       }
     }
   }
 
   // 2b. Exact place name + city/province search fallback.
-  if (deps.searchCommonsText && placeNameTokens(input.name).length > 0) {
-    const cleanName = input.name.replace(/"/g, ' ').trim();
-    const city = (input.cityOrProvince ?? '').replace(/"/g, ' ').trim();
+  if (typeof deps.searchCommonsText === 'function' && placeNameTokens(placeName).length > 0) {
+    const cleanName = placeName.replace(/"/g, ' ').trim();
+    const rawCity =
+      typeof input.cityOrProvince === 'string' &&
+      input.cityOrProvince.length <= MAX_PLACE_TEXT_CHARS &&
+      !hasControlOrLoneSurrogate(input.cityOrProvince)
+        ? input.cityOrProvince
+        : '';
+    const city = rawCity.replace(/"/g, ' ').trim();
     const query = city ? `"${cleanName}" ${city}` : `"${cleanName}"`;
-    const searchHits = (await deps.searchCommonsText(query)).slice(0, MAX_PHOTO_CANDIDATES);
-    const searchResult = await evaluateCommonsCandidates(
-      input.name,
-      searchHits.map(info => ({ info, distMeters: null })),
-      'wikimedia_commons_search',
-      deps
-    );
-    totalCandidates += searchResult.candidates;
-    rejected.push(...searchResult.rejected);
-    if (searchResult.photo) {
-      return { photo: searchResult.photo, rejected, candidates: totalCandidates };
+    let rawSearchHits: unknown = null;
+    try {
+      rawSearchHits = await deps.searchCommonsText(query);
+    } catch {
+      rawSearchHits = null;
+    }
+
+    if (Array.isArray(rawSearchHits)) {
+      const searchHits: Array<{ readonly info: WikimediaImageInfo; readonly distMeters: null }> =
+        [];
+      let searchLen = 0;
+      try {
+        searchLen = Math.min(rawSearchHits.length, MAX_COMMONS_RAW_HITS);
+      } catch {
+        searchLen = 0;
+      }
+      for (let i = 0; i < searchLen && searchHits.length < MAX_PHOTO_CANDIDATES; i += 1) {
+        let rawHit: unknown;
+        try {
+          rawHit = rawSearchHits[i];
+        } catch {
+          continue;
+        }
+        const info = sanitizeCommonsImageInfo(rawHit);
+        if (info) {
+          searchHits.push({ info, distMeters: null });
+        }
+      }
+
+      const searchResult = await evaluateCommonsCandidates(
+        placeName,
+        searchHits,
+        'wikimedia_commons_search',
+        deps
+      );
+      totalCandidates += searchResult.candidates;
+      rejected.push(...searchResult.rejected);
+      if (searchResult.photo) {
+        return { photo: searchResult.photo, rejected, candidates: totalCandidates };
+      }
     }
   }
 
@@ -1006,11 +1550,14 @@ export async function resolvePlacePhoto(
   input: PlacePhotoInput,
   deps: PlacePhotoDeps
 ): Promise<PlacePhotoPickResult> {
+  if (typeof input !== 'object' || input === null || typeof deps !== 'object' || deps === null) {
+    return { photo: null, rejected: [], candidates: 0 };
+  }
   const rejected: RejectedPlacePhoto[] = [];
   let candidates = 0;
 
   // Source 1: Official place website
-  if (input.website && input.website.trim() !== '') {
+  if (typeof input.website === 'string' && input.website.trim() !== '') {
     const siteResult = await pickOfficialWebsitePhoto(input.website, deps);
     candidates += siteResult.candidates;
     rejected.push(...siteResult.rejected);

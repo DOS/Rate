@@ -10,13 +10,31 @@ import {
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Button } from '@/components/ui/button';
 import {
+  CANONICAL_CATEGORIES_PATH,
   MAX_CATEGORIES_QUERY_LENGTH,
   readCategoriesUrlStateFromLocation,
   sanitizeCategorySearchQuery,
   subscribeCategoriesPopState,
   syncCategoriesHistory,
+  type CategoriesHistoryLike,
+  type CategoriesLocationLike,
+  type CategoriesPopStateWindowLike,
+  type CategoriesUrlState,
   type CategoryGroupFilter,
 } from '@/lib/categories-url';
+import {
+  CONTROL_CHARS_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  appendItem,
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  normalizeZero,
+  readSafeOwnProp,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
 import {
   LEADERBOARD_MACRO_GROUP_ORDER,
   normalizeCategorySearchText,
@@ -57,30 +75,598 @@ export interface CategoriesDirectoryCopy {
   readonly showingSummaryTemplate: string;
 }
 
-function formatTemplate(
-  template: string,
-  values: Readonly<Record<string, string>>
-): string {
-  let result = template;
-  for (const [key, val] of Object.entries(values)) {
-    result = result.replace(`{${key}}`, val);
+export interface CategoriesWindowLike extends CategoriesPopStateWindowLike {
+  readonly history?: CategoriesHistoryLike | null;
+}
+
+const MAX_CATEGORY_GROUPS = 64;
+const MAX_CATEGORY_ITEMS = 512;
+const MAX_TEMPLATE_LENGTH = 4_096;
+const MAX_TEMPLATE_VALUES = 64;
+const MAX_TEMPLATE_KEY_LENGTH = 64;
+const MAX_DISPLAY_TEXT_LENGTH = 512;
+const MAX_CATEGORY_HREF_LENGTH = 2_048;
+const MAX_CATEGORY_SLUG_LENGTH = 128;
+
+const SAFE_CATEGORY_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
+const SCHEME_PREFIX_RE = /^[a-z][a-z0-9+.-]*:/i;
+const BIDI_AND_FORMAT_RE =
+  /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\uFFFD]+/g;
+const HAS_BIDI_OR_FORMAT_RE =
+  /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+const TEMPLATE_TOKEN_RE = /\{([^{}]+)\}/g;
+
+const VALID_MACRO_GROUP_IDS: ReadonlySet<string> = new Set(
+  LEADERBOARD_MACRO_GROUP_ORDER
+);
+
+function sanitizeDisplayText(raw: unknown, fallback = ''): string {
+  if (typeof raw !== 'string') return fallback;
+  if (
+    raw.length <= MAX_DISPLAY_TEXT_LENGTH &&
+    !HAS_LONE_SURROGATE_RE.test(raw) &&
+    !HAS_CONTROL_CHAR_RE.test(raw)
+  ) {
+    return raw.length > 0 ? raw : fallback;
   }
+  const bounded = sliceUtf16Safe(raw, MAX_DISPLAY_TEXT_LENGTH * 2);
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
+  const clamped = sliceUtf16Safe(cleaned, MAX_DISPLAY_TEXT_LENGTH).trim();
+  return clamped.length > 0 ? clamped : fallback;
+}
+
+function readSafeCopyString(
+  copy: unknown,
+  key: keyof CategoriesDirectoryCopy,
+  fallback = ''
+): string {
+  const raw = readSafeOwnProp(copy, key);
+  if (typeof raw !== 'string') return fallback;
+  if (
+    raw.length <= MAX_DISPLAY_TEXT_LENGTH &&
+    !HAS_LONE_SURROGATE_RE.test(raw) &&
+    !HAS_CONTROL_CHAR_RE.test(raw)
+  ) {
+    return raw;
+  }
+  const bounded = sliceUtf16Safe(raw, MAX_DISPLAY_TEXT_LENGTH * 2);
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_RE, '');
+  return sliceUtf16Safe(cleaned, MAX_DISPLAY_TEXT_LENGTH) || fallback;
+}
+
+export function normalizeCategoriesDirectoryCopy(
+  copy: unknown
+): CategoriesDirectoryCopy {
+  return {
+    searchLabel: readSafeCopyString(copy, 'searchLabel'),
+    searchPlaceholder: readSafeCopyString(copy, 'searchPlaceholder'),
+    clearSearchAria: readSafeCopyString(copy, 'clearSearchAria'),
+    filterAll: readSafeCopyString(copy, 'filterAll'),
+    filterGroupAria: readSafeCopyString(copy, 'filterGroupAria'),
+    groupCountOneTemplate: readSafeCopyString(copy, 'groupCountOneTemplate'),
+    groupCountFewTemplate: readSafeCopyString(copy, 'groupCountFewTemplate'),
+    groupCountTemplate: readSafeCopyString(copy, 'groupCountTemplate'),
+    emptyTitle: readSafeCopyString(copy, 'emptyTitle'),
+    emptyDesc: readSafeCopyString(copy, 'emptyDesc'),
+    resetFilters: readSafeCopyString(copy, 'resetFilters'),
+    exploreCategory: readSafeCopyString(copy, 'exploreCategory'),
+    showingSummaryTemplate: readSafeCopyString(copy, 'showingSummaryTemplate'),
+  };
+}
+
+export function formatTemplate(
+  template: unknown,
+  values?: Readonly<Record<string, unknown>> | null
+): string {
+  if (typeof template !== 'string' || template.length === 0) {
+    return '';
+  }
+  const boundedTemplate =
+    template.length > MAX_TEMPLATE_LENGTH
+      ? sliceUtf16Safe(template, MAX_TEMPLATE_LENGTH)
+      : template;
+  if (!isPlainRecord(values)) {
+    return boundedTemplate;
+  }
+
+  let keys: string[];
+  try {
+    keys = Object.keys(values);
+  } catch {
+    return boundedTemplate;
+  }
+
+  const safeValues = new Map<string, string>();
+  const limit = Math.min(keys.length, MAX_TEMPLATE_VALUES);
+  for (let i = 0; i < limit; i += 1) {
+    const key = keys[i]!;
+    if (
+      key.length === 0 ||
+      key.length > MAX_TEMPLATE_KEY_LENGTH ||
+      UNSAFE_OBJECT_KEYS.has(key.toLowerCase()) ||
+      HAS_LONE_SURROGATE_RE.test(key)
+    ) {
+      continue;
+    }
+    let rawVal: unknown;
+    try {
+      if (!Object.hasOwn(values, key)) continue;
+      rawVal = values[key];
+    } catch {
+      continue;
+    }
+    if (typeof rawVal === 'string') {
+      safeValues.set(
+        key,
+        rawVal.length > MAX_TEMPLATE_LENGTH
+          ? sliceUtf16Safe(rawVal, MAX_TEMPLATE_LENGTH)
+          : rawVal
+      );
+    } else if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+      safeValues.set(key, String(normalizeZero(rawVal)));
+    }
+  }
+
+  if (safeValues.size === 0) {
+    return boundedTemplate;
+  }
+
+  return boundedTemplate.replace(TEMPLATE_TOKEN_RE, (match, key: string) => {
+    const replacement = safeValues.get(key);
+    return replacement !== undefined ? replacement : match;
+  });
+}
+
+export function formatGroupCount(
+  count: unknown,
+  locale: unknown,
+  copy: unknown
+): string {
+  const safeCount =
+    typeof count === 'number' && Number.isFinite(count) && count > 0
+      ? normalizeZero(Math.min(Number.MAX_SAFE_INTEGER, Math.floor(count)))
+      : 0;
+  const safeLocale = typeof locale === 'string' ? locale : undefined;
+  const formatted = formatRatingCount(safeCount, safeLocale);
+  const oneTemplate = readSafeCopyString(copy, 'groupCountOneTemplate');
+  const manyTemplate = readSafeCopyString(copy, 'groupCountTemplate');
+  const template =
+    safeCount === 1 ? oneTemplate || manyTemplate : manyTemplate || oneTemplate;
+  if (!template) {
+    return formatted;
+  }
+  return formatTemplate(template, { count: formatted });
+}
+
+export function isSafeCategorySlug(raw: unknown): raw is string {
+  return (
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    raw.length <= MAX_CATEGORY_SLUG_LENGTH &&
+    !HAS_LONE_SURROGATE_RE.test(raw) &&
+    !HAS_CONTROL_CHAR_RE.test(raw) &&
+    !HAS_BIDI_OR_FORMAT_RE.test(raw) &&
+    SAFE_CATEGORY_SLUG_RE.test(raw) &&
+    !UNSAFE_OBJECT_KEYS.has(raw.toLowerCase()) &&
+    !raw.includes('..')
+  );
+}
+
+function hasUnsafePathTraversal(rawPathname: string): boolean {
+  if (
+    rawPathname.length === 0 ||
+    !rawPathname.startsWith('/') ||
+    rawPathname.startsWith('//') ||
+    rawPathname.includes('//') ||
+    rawPathname.includes('\\') ||
+    rawPathname.includes('..')
+  ) {
+    return true;
+  }
+
+  const segments = rawPathname.split('/');
+  for (let i = 1; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    if (seg === '.' || seg === '..') {
+      return true;
+    }
+    let decoded = seg;
+    for (let pass = 0; pass < 2; pass += 1) {
+      let next: string;
+      try {
+        next = decodeURIComponent(decoded);
+      } catch {
+        return true;
+      }
+      if (
+        next === '.' ||
+        next === '..' ||
+        next.includes('..') ||
+        next.includes('/') ||
+        next.includes('\\') ||
+        HAS_CONTROL_CHAR_RE.test(next) ||
+        HAS_LONE_SURROGATE_RE.test(next) ||
+        HAS_BIDI_OR_FORMAT_RE.test(next)
+      ) {
+        return true;
+      }
+      if (next === decoded) break;
+      decoded = next;
+    }
+  }
+  return false;
+}
+
+export function isSafeCategoryHref(rawHref: unknown): rawHref is string {
+  if (
+    typeof rawHref !== 'string' ||
+    rawHref.length === 0 ||
+    rawHref.length > MAX_CATEGORY_HREF_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(rawHref) ||
+    HAS_CONTROL_CHAR_RE.test(rawHref) ||
+    HAS_BIDI_OR_FORMAT_RE.test(rawHref)
+  ) {
+    return false;
+  }
+  const trimmed = rawHref.trim();
+  if (
+    trimmed.length === 0 ||
+    /\s/.test(trimmed) ||
+    SCHEME_PREFIX_RE.test(trimmed) ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\')
+  ) {
+    return false;
+  }
+
+  const queryIdx = trimmed.indexOf('?');
+  const hashIdx = trimmed.indexOf('#');
+  const pathEnd =
+    queryIdx !== -1 && hashIdx !== -1
+      ? Math.min(queryIdx, hashIdx)
+      : queryIdx !== -1
+        ? queryIdx
+        : hashIdx !== -1
+          ? hashIdx
+          : trimmed.length;
+  const rawPathname = trimmed.slice(0, pathEnd);
+  if (hasUnsafePathTraversal(rawPathname)) {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(trimmed, 'https://rate.vn');
+    if (
+      parsed.origin !== 'https://rate.vn' ||
+      parsed.username !== '' ||
+      parsed.password !== ''
+    ) {
+      return false;
+    }
+    if (
+      !parsed.pathname.startsWith('/') ||
+      parsed.pathname.includes('..') ||
+      parsed.pathname !== rawPathname
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeCategoryHref(
+  rawHref: unknown,
+  fallbackSlug?: unknown
+): string {
+  if (isSafeCategoryHref(rawHref)) {
+    return rawHref.trim();
+  }
+  if (isSafeCategorySlug(fallbackSlug)) {
+    return `/${fallbackSlug}`;
+  }
+  return CANONICAL_CATEGORIES_PATH;
+}
+
+export function normalizeCategoryGroups(
+  rawGroups: unknown
+): readonly CategoryMacroGroupMeta[] {
+  const result: CategoryMacroGroupMeta[] = [];
+  const seenIds = new Set<LeaderboardMacroGroupId>();
+
+  forEachOwnArrayEntry(rawGroups, MAX_CATEGORY_GROUPS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const rawId = readSafeOwnProp(entry, 'id');
+    if (typeof rawId !== 'string' || !VALID_MACRO_GROUP_IDS.has(rawId)) {
+      return;
+    }
+    const id = rawId as LeaderboardMacroGroupId;
+    if (seenIds.has(id)) return;
+    const rawLabel = readSafeOwnProp(entry, 'label');
+    const label = sanitizeDisplayText(rawLabel, id);
+    seenIds.add(id);
+    appendItem(result, { id, label });
+  });
+
   return result;
 }
 
-function formatGroupCount(
-  count: number,
-  locale: string,
-  copy: CategoriesDirectoryCopy
-): string {
-  const formatted = formatRatingCount(count, locale);
-  if (count === 1) {
-    return formatTemplate(copy.groupCountOneTemplate, { count: formatted });
+export function normalizeCategoryItems(
+  rawCategories: unknown
+): readonly CategoryDirectoryItem[] {
+  const result: CategoryDirectoryItem[] = [];
+  const seenSlugs = new Set<string>();
+
+  forEachOwnArrayEntry(rawCategories, MAX_CATEGORY_ITEMS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+
+    const rawSlug = readSafeOwnProp(entry, 'slug');
+    if (!isSafeCategorySlug(rawSlug)) return;
+    const slugKey = rawSlug.toLowerCase();
+    if (seenSlugs.has(slugKey)) return;
+
+    const rawMacroGroup = readSafeOwnProp(entry, 'macroGroup');
+    if (
+      typeof rawMacroGroup !== 'string' ||
+      !VALID_MACRO_GROUP_IDS.has(rawMacroGroup)
+    ) {
+      return;
+    }
+    const macroGroup = rawMacroGroup as LeaderboardMacroGroupId;
+
+    const rawHref = readSafeOwnProp(entry, 'href');
+    const href = sanitizeCategoryHref(rawHref, rawSlug);
+
+    const rawName = readSafeOwnProp(entry, 'name');
+    const name = sanitizeDisplayText(rawName, rawSlug);
+
+    const rawDescription = readSafeOwnProp(entry, 'description');
+    const description =
+      typeof rawDescription === 'string'
+        ? sanitizeDisplayText(rawDescription, '') || null
+        : null;
+
+    const rawProductCount = readSafeOwnProp(entry, 'productCount');
+    const productCount =
+      typeof rawProductCount === 'number' &&
+      Number.isFinite(rawProductCount) &&
+      rawProductCount > 0
+        ? normalizeZero(
+            Math.min(Number.MAX_SAFE_INTEGER, Math.floor(rawProductCount))
+          )
+        : 0;
+
+    const rawItemCountLabel = readSafeOwnProp(entry, 'itemCountLabel');
+    const itemCountLabel = sanitizeDisplayText(rawItemCountLabel, '');
+
+    seenSlugs.add(slugKey);
+    appendItem(result, {
+      slug: rawSlug as CanonicalCategorySlug,
+      href,
+      name,
+      description,
+      productCount,
+      itemCountLabel,
+      macroGroup,
+    });
+  });
+
+  return result;
+}
+
+export function sanitizeCategoriesInputQuery(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const bounded = sliceUtf16Safe(raw, MAX_CATEGORIES_QUERY_LENGTH * 4);
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(BIDI_AND_FORMAT_RE, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_RE, '');
+  return sliceUtf16Safe(cleaned, MAX_CATEGORIES_QUERY_LENGTH);
+}
+
+export function safeNormalizeCategorySearchText(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  try {
+    const cleaned = stripLoneSurrogates(
+      sliceUtf16Safe(raw, MAX_DISPLAY_TEXT_LENGTH * 4)
+    )
+      .replace(BIDI_AND_FORMAT_RE, '')
+      .replace(CONTROL_CHARS_RE, ' ');
+    return normalizeCategorySearchText(cleaned);
+  } catch {
+    return '';
   }
-  return formatTemplate(copy.groupCountTemplate, { count: formatted });
+}
+
+export function resolveSelectableCategoryGroup(
+  nextGroup: unknown,
+  populatedGroupIds: ReadonlySet<LeaderboardMacroGroupId> | null | undefined
+): CategoryGroupFilter {
+  if (nextGroup === 'all') return 'all';
+  if (
+    typeof nextGroup !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(nextGroup.toLowerCase()) ||
+    !VALID_MACRO_GROUP_IDS.has(nextGroup)
+  ) {
+    return 'all';
+  }
+  try {
+    if (
+      populatedGroupIds &&
+      typeof populatedGroupIds.has === 'function' &&
+      populatedGroupIds.has(nextGroup as LeaderboardMacroGroupId)
+    ) {
+      return nextGroup as LeaderboardMacroGroupId;
+    }
+  } catch {
+    return 'all';
+  }
+  return 'all';
+}
+
+function getSafeWindow(
+  win?: CategoriesWindowLike | null
+): CategoriesWindowLike | null {
+  if (win !== undefined) return win;
+  try {
+    return typeof window !== 'undefined'
+      ? (window as unknown as CategoriesWindowLike)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function safeReadCategoriesUrlState(
+  allowedGroups: ReadonlySet<string> | null | undefined,
+  win?: CategoriesWindowLike | null
+): CategoriesUrlState | null {
+  const target = getSafeWindow(win);
+  if (!target) return null;
+  try {
+    const loc: CategoriesLocationLike | null | undefined = target.location;
+    if (!loc) return null;
+    return readCategoriesUrlStateFromLocation(loc, allowedGroups);
+  } catch {
+    return null;
+  }
+}
+
+export function safeSyncCategoriesUrl(
+  state: Partial<CategoriesUrlState>,
+  options: {
+    readonly allowedGroups?: ReadonlySet<string> | null;
+    readonly lastLocationKeyRef?: { current: string | null } | null;
+    readonly win?: CategoriesWindowLike | null;
+  }
+): boolean {
+  const target = getSafeWindow(options.win);
+  if (!target) return false;
+  try {
+    const loc = target.location;
+    const hist = target.history;
+    if (!loc || !hist) return false;
+    return syncCategoriesHistory(
+      loc,
+      hist,
+      {
+        group: state.group,
+        q: sanitizeCategorySearchQuery(state.q),
+      },
+      {
+        allowedGroups: options.allowedGroups,
+        lastLocationKeyRef: options.lastLocationKeyRef,
+      }
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function safeSubscribeCategoriesPopState(options: {
+  readonly win?: CategoriesPopStateWindowLike | null;
+  readonly allowedGroups?: ReadonlySet<string> | null;
+  readonly lastLocationKeyRef?: { current: string | null } | null;
+  readonly onStateChange: (state: CategoriesUrlState) => void;
+}): () => void {
+  try {
+    const unsubscribe = subscribeCategoriesPopState(options);
+    if (typeof unsubscribe !== 'function') {
+      return () => {};
+    }
+    return () => {
+      try {
+        unsubscribe();
+      } catch {
+        // Ignore cleanup errors in restricted browser environments.
+      }
+    };
+  } catch {
+    return () => {};
+  }
+}
+
+export function safeClearTimer(
+  timerRef: { current: ReturnType<typeof setTimeout> | null },
+  clearTimerFn: (timer: ReturnType<typeof setTimeout>) => void = clearTimeout
+): void {
+  const timer = timerRef.current;
+  if (timer === null) return;
+  timerRef.current = null;
+  try {
+    clearTimerFn(timer);
+  } catch {
+    // Ignore timer cancellation errors in restricted environments.
+  }
+}
+
+export function safeFocusElement(
+  el: { focus?: () => void } | null | undefined
+): boolean {
+  if (!el) return false;
+  try {
+    if (typeof el.focus === 'function') {
+      el.focus();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 const QUERY_URL_SYNC_DEBOUNCE_MS = 200;
+
+export function scheduleDebouncedQuerySync(options: {
+  readonly timerRef: { current: ReturnType<typeof setTimeout> | null };
+  readonly mountedRef: { readonly current: boolean };
+  readonly activeGroupRef: { readonly current: CategoryGroupFilter };
+  readonly nextQuery: string;
+  readonly delayMs?: number;
+  readonly syncUrl: (nextGroup: CategoryGroupFilter, nextQuery: string) => void;
+  readonly setTimerFn?: (
+    cb: () => void,
+    ms: number
+  ) => ReturnType<typeof setTimeout>;
+  readonly clearTimerFn?: (timer: ReturnType<typeof setTimeout>) => void;
+}): boolean {
+  safeClearTimer(options.timerRef, options.clearTimerFn);
+  if (!options.mountedRef.current) return false;
+  const clampedQuery = sanitizeCategoriesInputQuery(options.nextQuery);
+  const delay =
+    typeof options.delayMs === 'number' &&
+    Number.isFinite(options.delayMs) &&
+    options.delayMs >= 0
+      ? options.delayMs
+      : QUERY_URL_SYNC_DEBOUNCE_MS;
+  const schedule: (
+    cb: () => void,
+    ms: number
+  ) => ReturnType<typeof setTimeout> =
+    options.setTimerFn ?? ((cb, ms) => setTimeout(cb, ms));
+  try {
+    options.timerRef.current = schedule(() => {
+      options.timerRef.current = null;
+      if (!options.mountedRef.current) return;
+      try {
+        options.syncUrl(options.activeGroupRef.current, clampedQuery);
+      } catch {
+        // Ignore URL sync failures in restricted browser environments.
+      }
+    }, delay);
+    return true;
+  } catch {
+    options.timerRef.current = null;
+    return false;
+  }
+}
 
 export default function CategoriesDirectoryClient({
   categories,
@@ -98,33 +684,45 @@ export default function CategoriesDirectoryClient({
   const activeGroupRef = useRef<CategoryGroupFilter>('all');
   const hasUserSelectedGroupRef = useRef(false);
   const hasUserEditedQueryRef = useRef(false);
+  const mountedRef = useRef(true);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const lastLocationKeyRef = useRef<string | null>(null);
   const querySyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const safeLocale = typeof locale === 'string' ? locale : '';
+  const safeCopy = useMemo(
+    () => normalizeCategoriesDirectoryCopy(copy),
+    [copy]
+  );
+  const safeGroups = useMemo(() => normalizeCategoryGroups(groups), [groups]);
+  const safeCategories = useMemo(
+    () => normalizeCategoryItems(categories),
+    [categories]
+  );
+
   const groupLabelMap = useMemo(() => {
     const map = new Map<LeaderboardMacroGroupId, string>();
-    for (const g of groups) {
+    for (const g of safeGroups) {
       map.set(g.id, g.label);
     }
     return map;
-  }, [groups]);
+  }, [safeGroups]);
 
   const groupCounts = useMemo(() => {
     const counts = new Map<LeaderboardMacroGroupId, number>();
     for (const g of LEADERBOARD_MACRO_GROUP_ORDER) counts.set(g, 0);
-    for (const cat of categories) {
+    for (const cat of safeCategories) {
       counts.set(cat.macroGroup, (counts.get(cat.macroGroup) ?? 0) + 1);
     }
     return counts;
-  }, [categories]);
+  }, [safeCategories]);
 
   const populatedGroupKey = useMemo(
     () =>
       LEADERBOARD_MACRO_GROUP_ORDER.filter(
-        (id) => (groupCounts.get(id) ?? 0) > 0
+        (id) => groupLabelMap.has(id) && (groupCounts.get(id) ?? 0) > 0
       ).join(','),
-    [groupCounts]
+    [groupCounts, groupLabelMap]
   );
 
   const populatedGroupIds = useMemo(
@@ -137,20 +735,22 @@ export default function CategoriesDirectoryClient({
     [populatedGroupKey]
   );
 
+  const effectiveActiveGroup = resolveSelectableCategoryGroup(
+    activeGroup,
+    populatedGroupIds
+  );
+
   const cancelPendingQuerySync = useCallback(() => {
-    if (querySyncTimerRef.current !== null) {
-      clearTimeout(querySyncTimerRef.current);
-      querySyncTimerRef.current = null;
-    }
+    safeClearTimer(querySyncTimerRef);
   }, []);
 
   const syncUrl = useCallback(
     (nextGroup: CategoryGroupFilter, nextQuery: string) => {
-      if (typeof window === 'undefined') return;
-      syncCategoriesHistory(
-        window.location,
-        window.history,
-        { group: nextGroup, q: nextQuery },
+      safeSyncCategoriesUrl(
+        {
+          group: resolveSelectableCategoryGroup(nextGroup, populatedGroupIds),
+          q: sanitizeCategorySearchQuery(nextQuery),
+        },
         {
           allowedGroups: populatedGroupIds,
           lastLocationKeyRef,
@@ -160,36 +760,50 @@ export default function CategoriesDirectoryClient({
     [populatedGroupIds]
   );
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelPendingQuerySync();
+    };
+  }, [cancelPendingQuerySync]);
+
   // Hydrate shareable ?group= and ?q= params on mount via the browser History
   // API (keeping /categories 100% static/ISR without Next.js navigation hooks)
   // and keep state synchronized across browser Back/Forward (popstate).
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if (!hasUserSelectedGroupRef.current || !hasUserEditedQueryRef.current) {
-      const initialUrlState = readCategoriesUrlStateFromLocation(
-        window.location,
-        populatedGroupIds
-      );
+      const initialUrlState = safeReadCategoriesUrlState(populatedGroupIds);
       if (initialUrlState) {
+        const validatedInitialGroup = resolveSelectableCategoryGroup(
+          initialUrlState.group,
+          populatedGroupIds
+        );
+        const sanitizedInitialQuery = sanitizeCategoriesInputQuery(
+          initialUrlState.q
+        );
         if (!hasUserSelectedGroupRef.current) {
-          activeGroupRef.current = initialUrlState.group;
-          setActiveGroup(initialUrlState.group);
+          activeGroupRef.current = validatedInitialGroup;
+          setActiveGroup(validatedInitialGroup);
         }
         if (!hasUserEditedQueryRef.current) {
           setQuery((prev) =>
-            sanitizeCategorySearchQuery(prev) === initialUrlState.q
+            sanitizeCategorySearchQuery(prev) ===
+            sanitizeCategorySearchQuery(sanitizedInitialQuery)
               ? prev
-              : initialUrlState.q
+              : sanitizedInitialQuery
           );
         }
         if (
           !hasUserSelectedGroupRef.current &&
           !hasUserEditedQueryRef.current
         ) {
-          syncCategoriesHistory(
-            window.location,
-            window.history,
-            initialUrlState,
+          safeSyncCategoriesUrl(
+            {
+              group: validatedInitialGroup,
+              q: sanitizedInitialQuery,
+            },
             {
               allowedGroups: populatedGroupIds,
               lastLocationKeyRef,
@@ -199,15 +813,24 @@ export default function CategoriesDirectoryClient({
       }
     }
 
-    const unsubscribe = subscribeCategoriesPopState({
+    const unsubscribe = safeSubscribeCategoriesPopState({
       allowedGroups: populatedGroupIds,
       lastLocationKeyRef,
       onStateChange: (nextState) => {
+        if (!mountedRef.current) return;
         cancelPendingQuerySync();
-        activeGroupRef.current = nextState.group;
-        setActiveGroup(nextState.group);
+        const validatedGroup = resolveSelectableCategoryGroup(
+          nextState?.group,
+          populatedGroupIds
+        );
+        const sanitizedQuery = sanitizeCategoriesInputQuery(nextState?.q);
+        activeGroupRef.current = validatedGroup;
+        setActiveGroup(validatedGroup);
         setQuery((prev) =>
-          sanitizeCategorySearchQuery(prev) === nextState.q ? prev : nextState.q
+          sanitizeCategorySearchQuery(prev) ===
+          sanitizeCategorySearchQuery(sanitizedQuery)
+            ? prev
+            : sanitizedQuery
         );
       },
     });
@@ -219,24 +842,31 @@ export default function CategoriesDirectoryClient({
   }, [populatedGroupIds, cancelPendingQuerySync]);
 
   const selectGroup = (nextGroup: CategoryGroupFilter) => {
+    const validatedGroup = resolveSelectableCategoryGroup(
+      nextGroup,
+      populatedGroupIds
+    );
     hasUserSelectedGroupRef.current = true;
     cancelPendingQuerySync();
-    activeGroupRef.current = nextGroup;
-    setActiveGroup(nextGroup);
-    syncUrl(nextGroup, query);
+    activeGroupRef.current = validatedGroup;
+    setActiveGroup(validatedGroup);
+    syncUrl(validatedGroup, query);
   };
 
-  const handleQueryChange = (nextQuery: string) => {
+  const handleQueryChange = (rawQuery: string) => {
+    const nextQuery = sanitizeCategoriesInputQuery(rawQuery);
     hasUserEditedQueryRef.current = true;
     setQuery(nextQuery);
     // Debounce History API writes on rapid typing to avoid browser rate-limit
     // throttling (especially Safari's 100 calls / 30s SecurityError cap) while
     // keeping instant client-side category filtering responsive.
-    cancelPendingQuerySync();
-    querySyncTimerRef.current = setTimeout(() => {
-      querySyncTimerRef.current = null;
-      syncUrl(activeGroupRef.current, nextQuery);
-    }, QUERY_URL_SYNC_DEBOUNCE_MS);
+    scheduleDebouncedQuerySync({
+      timerRef: querySyncTimerRef,
+      mountedRef,
+      activeGroupRef,
+      nextQuery,
+      syncUrl,
+    });
   };
 
   const clearSearch = () => {
@@ -244,23 +874,26 @@ export default function CategoriesDirectoryClient({
     cancelPendingQuerySync();
     setQuery('');
     syncUrl(activeGroupRef.current, '');
-    searchInputRef.current?.focus();
+    safeFocusElement(searchInputRef.current);
   };
 
-  const normalizedQuery = normalizeCategorySearchText(query);
+  const normalizedQuery = safeNormalizeCategorySearchText(query);
 
   const filteredCategories = useMemo(() => {
-    return categories.filter((cat) => {
-      if (activeGroup !== 'all' && cat.macroGroup !== activeGroup) {
+    return safeCategories.filter((cat) => {
+      if (
+        effectiveActiveGroup !== 'all' &&
+        cat.macroGroup !== effectiveActiveGroup
+      ) {
         return false;
       }
       if (!normalizedQuery) return true;
-      const haystack = normalizeCategorySearchText(
+      const haystack = safeNormalizeCategorySearchText(
         `${cat.name} ${cat.slug.replace(/-/g, ' ')} ${groupLabelMap.get(cat.macroGroup) ?? ''} ${cat.description ?? ''}`
       );
       return haystack.includes(normalizedQuery);
     });
-  }, [categories, activeGroup, normalizedQuery, groupLabelMap]);
+  }, [safeCategories, effectiveActiveGroup, normalizedQuery, groupLabelMap]);
 
   const groupedSections = useMemo(() => {
     const bucket = new Map<LeaderboardMacroGroupId, CategoryDirectoryItem[]>();
@@ -269,14 +902,14 @@ export default function CategoriesDirectoryClient({
       if (list) list.push(cat);
       else bucket.set(cat.macroGroup, [cat]);
     }
-    return groups
+    return safeGroups
       .map((g) => ({
         id: g.id,
         label: g.label,
         items: bucket.get(g.id) ?? [],
       }))
       .filter((section) => section.items.length > 0);
-  }, [filteredCategories, groups]);
+  }, [filteredCategories, safeGroups]);
 
   const resetFilters = () => {
     hasUserSelectedGroupRef.current = true;
@@ -295,7 +928,7 @@ export default function CategoriesDirectoryClient({
         <div className="flex flex-col gap-[12px] md:flex-row md:items-center md:justify-between">
           <div className="relative flex-1 md:max-w-[440px]">
             <label htmlFor="categories-search-input" className="sr-only">
-              {copy.searchLabel}
+              {safeCopy.searchLabel}
             </label>
             <CategorySpriteIcon
               name="search"
@@ -309,14 +942,14 @@ export default function CategoriesDirectoryClient({
               value={query}
               maxLength={MAX_CATEGORIES_QUERY_LENGTH}
               onChange={(e) => handleQueryChange(e.target.value)}
-              placeholder={copy.searchPlaceholder}
+              placeholder={safeCopy.searchPlaceholder}
               autoComplete="off"
               className="min-h-[44px] w-full rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-[var(--rate-bg-surface)] py-[9px] pr-[48px] pl-[36px] text-[14px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] sm:min-h-0 sm:pr-[36px] [&::-webkit-search-cancel-button]:hidden"
             />
             {query ? (
               <button
                 type="button"
-                aria-label={copy.clearSearchAria}
+                aria-label={safeCopy.clearSearchAria}
                 onClick={clearSearch}
                 className="absolute top-1/2 right-[0px] inline-flex min-h-[44px] min-w-[44px] -translate-y-1/2 cursor-pointer items-center justify-center rounded-[6px] border-0 bg-transparent text-fg-muted hover:bg-[var(--rate-bg-elevated)] hover:text-fg-primary focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] sm:right-[8px] sm:h-[28px] sm:w-[28px] sm:min-h-0 sm:min-w-0"
               >
@@ -333,45 +966,45 @@ export default function CategoriesDirectoryClient({
             className="text-[13px] font-medium text-fg-muted"
             aria-live="polite"
           >
-            {formatTemplate(copy.showingSummaryTemplate, {
-              shown: formatRatingCount(filteredCategories.length, locale),
-              total: formatRatingCount(categories.length, locale),
+            {formatTemplate(safeCopy.showingSummaryTemplate, {
+              shown: formatRatingCount(filteredCategories.length, safeLocale),
+              total: formatRatingCount(safeCategories.length, safeLocale),
             })}
           </div>
         </div>
 
         <div
           role="group"
-          aria-label={copy.filterGroupAria}
+          aria-label={safeCopy.filterGroupAria}
           className="mt-[12px] flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
         >
           <button
             type="button"
             data-group-filter="all"
-            aria-pressed={activeGroup === 'all'}
+            aria-pressed={effectiveActiveGroup === 'all'}
             onClick={() => selectGroup('all')}
             className={
-              activeGroup === 'all'
+              effectiveActiveGroup === 'all'
                 ? 'inline-flex min-h-[44px] shrink-0 snap-start cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-brand)] bg-[var(--rate-brand)] px-[12px] py-[6px] text-[13px] font-semibold text-[var(--rate-brand-fg)] transition-colors focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] motion-reduce:transition-none sm:min-h-[36px]'
                 : 'inline-flex min-h-[44px] shrink-0 snap-start cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary transition-colors hover:border-[var(--rate-border-strong)] focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] motion-reduce:transition-none sm:min-h-[36px]'
             }
           >
-            <span>{copy.filterAll}</span>
+            <span>{safeCopy.filterAll}</span>
             <span
               className={
-                activeGroup === 'all'
+                effectiveActiveGroup === 'all'
                   ? 'rate-tabular font-mono text-[12px]'
                   : 'rate-tabular font-mono text-[12px] text-fg-secondary'
               }
             >
-              {categories.length}
+              {safeCategories.length}
             </span>
           </button>
 
-          {groups.map((group) => {
+          {safeGroups.map((group) => {
             const count = groupCounts.get(group.id) ?? 0;
             if (count === 0) return null;
-            const isSelected = activeGroup === group.id;
+            const isSelected = effectiveActiveGroup === group.id;
             return (
               <button
                 key={group.id}
@@ -409,10 +1042,10 @@ export default function CategoriesDirectoryClient({
           className="rate-card flex flex-col items-center justify-center px-[24px] py-[48px] text-center"
         >
           <h2 className="mt-[0px]! mb-[8px]! text-[18px]! font-bold! text-fg-primary">
-            {copy.emptyTitle}
+            {safeCopy.emptyTitle}
           </h2>
           <p className="mb-[16px]! max-w-[440px] text-[14px] text-fg-secondary!">
-            {copy.emptyDesc}
+            {safeCopy.emptyDesc}
           </p>
           <Button
             variant="primary"
@@ -421,7 +1054,7 @@ export default function CategoriesDirectoryClient({
             data-categories-reset="true"
             onClick={resetFilters}
           >
-            {copy.resetFilters}
+            {safeCopy.resetFilters}
           </Button>
         </div>
       ) : (
@@ -448,7 +1081,7 @@ export default function CategoriesDirectoryClient({
                   <span>{section.label}</span>
                 </h2>
                 <span className="rate-tabular rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-surface)] px-[10px] py-[3px] font-mono text-[12px] font-semibold text-fg-secondary">
-                  {formatGroupCount(section.items.length, locale, copy)}
+                  {formatGroupCount(section.items.length, safeLocale, safeCopy)}
                 </span>
               </div>
 
@@ -485,7 +1118,7 @@ export default function CategoriesDirectoryClient({
                       </p>
                     ) : null}
                     <span className="rate-category-card-cta">
-                      {copy.exploreCategory}
+                      {safeCopy.exploreCategory}
                       <CategorySpriteIcon
                         name="arrowRight"
                         aria-hidden="true"
