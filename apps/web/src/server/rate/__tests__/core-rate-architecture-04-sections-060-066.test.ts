@@ -241,7 +241,7 @@ async function runPart04() {
     )
   );
 
-  assert.ok([200, 500].includes(merchantsGet.status));
+  assert.ok([200, 500, 503].includes(merchantsGet.status));
 
   const merchDetailOpt = await merchantDetailRoute.OPTIONS();
 

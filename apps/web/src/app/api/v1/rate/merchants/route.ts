@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { getCachedMerchantsList } from '@/server/rate';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -18,6 +19,8 @@ import {
   recordPublicApiCallMetric,
 } from '@/server/rate/agent-telemetry';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -41,7 +44,11 @@ const ALLOWED_MERCHANT_SORTS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
 
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const MAX_HEADER_VALUE_LENGTH = 256;
 const MAX_MERCHANTS_ITEMS = 50_000;
 const MAX_SANITIZE_DEPTH = 6;
 const MAX_SANITIZE_KEYS = 128;
@@ -50,8 +57,46 @@ const MAX_SANITIZE_ARRAY_ITEMS = 50_000;
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
   [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
+
+type ExtractedSearchParams =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'error'; readonly error: unknown };
+
+function safeHasUnsafeOwnKey(value: object): boolean {
+  try {
+    return (
+      Object.hasOwn(value, '__proto__') ||
+      Object.hasOwn(value, 'constructor') ||
+      Object.hasOwn(value, 'prototype')
+    );
+  } catch {
+    return true;
+  }
+}
+
+function safeHasOwnToJson(value: object): boolean {
+  try {
+    return Object.hasOwn(value, 'toJSON');
+  } catch {
+    return true;
+  }
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value) || safeHasUnsafeOwnKey(value)) {
+    return false;
+  }
+  try {
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function safeGetOwn(obj: unknown, key: string): unknown {
   if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
@@ -140,7 +185,79 @@ function denseArrayItems<T>(
   return out;
 }
 
-function sanitizeJsonValue(value: unknown, depth = 0): unknown {
+function validateMerchantsEnvelope(
+  input: unknown
+): readonly Record<string, unknown>[] | null {
+  if (!safeIsArray(input)) return null;
+
+  let len: number;
+  let ownKeys: string[];
+  try {
+    if (
+      Object.getPrototypeOf(input) !== Array.prototype ||
+      safeHasUnsafeOwnKey(input) ||
+      safeHasOwnToJson(input)
+    ) {
+      return null;
+    }
+    const rawLen = input.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > MAX_MERCHANTS_ITEMS
+    ) {
+      return null;
+    }
+    len = rawLen;
+    ownKeys = Object.getOwnPropertyNames(input);
+  } catch {
+    return null;
+  }
+
+  if (len === 0) return [];
+
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i];
+    if (typeof key === 'string' && isArrayIndexKey(key, len)) {
+      appendItem(indices, Number.parseInt(key, 10));
+    }
+  }
+  // Reject sparse arrays without scanning prototype holes.
+  if (indices.length !== len) {
+    return null;
+  }
+  indices.sort((a, b) => a - b);
+
+  const out: Record<string, unknown>[] = [];
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i];
+    if (idx === undefined) return null;
+    let entry: unknown;
+    try {
+      const desc = Object.getOwnPropertyDescriptor(input, idx);
+      if (!desc || !desc.enumerable) {
+        return null;
+      }
+      entry = input[idx];
+    } catch {
+      return null;
+    }
+    if (!isStrictPlainRecord(entry) || safeHasOwnToJson(entry)) {
+      return null;
+    }
+    appendItem(out, entry);
+  }
+  return out;
+}
+
+function sanitizeJsonValue(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet<object>()
+): unknown {
   if (depth > MAX_SANITIZE_DEPTH) return undefined;
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') return sanitizeLoneSurrogates(value);
@@ -148,54 +265,214 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
     return Number.isFinite(value) ? normalizeZero(value) : null;
   }
   if (typeof value === 'boolean') return value;
+  if (typeof value !== 'object') return undefined;
+  if (seen.has(value)) return undefined;
+
   if (safeIsArray(value)) {
-    const items = denseArrayItems<unknown>(value, MAX_SANITIZE_ARRAY_ITEMS);
-    const out: unknown[] = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const sanitized = sanitizeJsonValue(items[i], depth + 1);
-      if (sanitized !== undefined) {
-        appendItem(out, sanitized);
+    seen.add(value);
+    try {
+      const items = denseArrayItems<unknown>(value, MAX_SANITIZE_ARRAY_ITEMS);
+      const out: unknown[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const sanitized = sanitizeJsonValue(items[i], depth + 1, seen);
+        if (sanitized !== undefined) {
+          appendItem(out, sanitized);
+        }
       }
+      return out;
+    } finally {
+      seen.delete(value);
     }
-    return out;
   }
   if (isPlainRecord(value)) {
-    const out: Record<string, unknown> = {};
-    const keys = safeOwnRecordKeys(value);
-    for (let i = 0; i < keys.length; i += 1) {
-      const key = keys[i];
-      if (!key) continue;
-      const sanitized = sanitizeJsonValue(safeGetOwn(value, key), depth + 1);
-      if (sanitized !== undefined) {
-        setOwnProperty(out, sanitizeLoneSurrogates(key), sanitized);
+    seen.add(value);
+    try {
+      const out: Record<string, unknown> = {};
+      const keys = safeOwnRecordKeys(value);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (!key) continue;
+        const sanitized = sanitizeJsonValue(
+          safeGetOwn(value, key),
+          depth + 1,
+          seen
+        );
+        if (sanitized !== undefined) {
+          setOwnProperty(out, sanitizeLoneSurrogates(key), sanitized);
+        }
       }
+      return out;
+    } finally {
+      seen.delete(value);
     }
-    return out;
   }
   return undefined;
 }
 
-function extractSearchParams(request: unknown): URLSearchParams {
-  if (request !== null && typeof request === 'object') {
-    if ('nextUrl' in request) {
-      const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
-      if (nextUrl !== null && typeof nextUrl === 'object') {
-        const sp = (nextUrl as { searchParams?: unknown }).searchParams;
-        if (sp instanceof URLSearchParams) {
-          return sp;
-        }
-      }
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  while (cur !== null && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
     }
-    const rawUrl = (request as { url?: unknown }).url;
-    if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+    cur = Object.getPrototypeOf(cur);
+  }
+  return false;
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (!safeIsArray(entry) || entry.length < 2) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { kind: 'unreadable' };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      const key = sanitizeLoneSurrogates(rawKey);
+      if (!key || UNSAFE_KEYS.has(key)) continue;
+      clean.append(key, sanitizeLoneSurrogates(rawVal));
+    }
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  return { kind: 'ok', params: clean };
+}
+
+function extractSearchParams(request: unknown): ExtractedSearchParams {
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    return { kind: 'error', error: new TypeError('Invalid request object') };
+  }
+
+  let hasNextUrl = false;
+  try {
+    hasNextUrl = hasNonObjectProtoProp(request, 'nextUrl');
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+
+  if (hasNextUrl) {
+    let nextUrl: unknown;
+    try {
+      nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    } catch (error) {
+      return { kind: 'error', error };
+    }
+
+    if (
+      nextUrl !== null &&
+      typeof nextUrl === 'object' &&
+      !safeIsArray(nextUrl)
+    ) {
       try {
-        return new URL(rawUrl).searchParams;
+        if (hasNonObjectProtoProp(nextUrl, 'href')) {
+          const href = (nextUrl as { href?: unknown }).href;
+          if (
+            typeof href === 'string' &&
+            href.length > MAX_REQUEST_URL_LENGTH
+          ) {
+            return { kind: 'invalid_url' };
+          }
+        }
       } catch {
-        return new URLSearchParams();
+        // Fall back to searchParams or request.url if nextUrl.href throws.
+      }
+
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const sp = (nextUrl as { searchParams?: unknown }).searchParams;
+          const copied = copyBoundedSearchParams(sp);
+          if (copied.kind === 'ok' || copied.kind === 'invalid_url') {
+            return copied;
+          }
+        }
+      } catch {
+        // Fall back to request.url when nextUrl.searchParams throws.
       }
     }
   }
-  return new URLSearchParams();
+
+  let hasUrl = false;
+  try {
+    hasUrl = hasNonObjectProtoProp(request, 'url');
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+
+  if (hasUrl) {
+    let rawUrl: unknown;
+    try {
+      rawUrl = (request as { url?: unknown }).url;
+    } catch (error) {
+      return { kind: 'error', error };
+    }
+    if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+      if (rawUrl.length > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      try {
+        const parsed = new URL(
+          sanitizeLoneSurrogates(rawUrl),
+          'https://rate.vn'
+        );
+        const copied = copyBoundedSearchParams(parsed.searchParams);
+        if (copied.kind === 'ok') {
+          return copied;
+        }
+        return { kind: 'invalid_url' };
+      } catch {
+        return { kind: 'invalid_url' };
+      }
+    }
+  }
+
+  return { kind: 'ok', params: new URLSearchParams() };
 }
 
 function safeSearchParam(sp: URLSearchParams, key: string): string | null {
@@ -214,20 +491,80 @@ function safeDecimalParam(raw: string | null): string | null {
   return cleaned;
 }
 
+function isSafeHeaderValue(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_HEADER_VALUE_LENGTH &&
+    !HAS_CONTROL_CHAR_RE.test(value) &&
+    !HAS_LONE_SURROGATE_RE.test(value) &&
+    PRINTABLE_ASCII_HEADER_VALUE_RE.test(value)
+  );
+}
+
+function safeExtractRecordsFreshness(records: readonly unknown[]): string {
+  try {
+    const freshness = extractRecordsFreshness(records);
+    if (isSafeHeaderValue(freshness)) {
+      const trimmed = freshness.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  } catch {
+    // Fall back to unknown when freshness extraction throws.
+  }
+  return DATA_FRESHNESS_UNKNOWN;
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
     headers: PUBLIC_API_CORS_HEADERS,
   });
+  try {
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 /**
  * GET /api/v1/rate/merchants
  * Returns tracked merchants with Dual Risk Scores (DOSafe + AI Review Risk) and listing counts.
  */
-async function handleMerchantsGet(request: NextRequest): Promise<NextResponse> {
+async function handleMerchantsGet(
+  request: NextRequest | Request
+): Promise<NextResponse> {
   try {
-    const sp = extractSearchParams(request);
+    const extracted = extractSearchParams(request);
+    if (extracted.kind === 'error') {
+      return jsonApiError(
+        500,
+        'Failed to fetch merchants list',
+        safeIsError(extracted.error) ? extracted.error : undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+    if (extracted.kind === 'invalid_url') {
+      return jsonApiError(
+        400,
+        'Invalid request URL',
+        undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+
+    const sp = extracted.params;
     const q =
       parseBoundedStringParam(safeSearchParam(sp, 'q'), 160) || undefined;
     const rawPlatform = (
@@ -294,26 +631,61 @@ async function handleMerchantsGet(request: NextRequest): Promise<NextResponse> {
       limit,
     });
 
-    const safeMerchants = denseArrayItems<unknown>(
-      merchants,
-      MAX_MERCHANTS_ITEMS
-    );
+    const safeMerchants = validateMerchantsEnvelope(merchants);
+    if (safeMerchants === null) {
+      return jsonApiError(
+        500,
+        'Failed to fetch merchants list',
+        undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+
     const data: unknown[] = [];
     for (let i = 0; i < safeMerchants.length; i += 1) {
       const entry = safeMerchants[i];
-      if (!isPlainRecord(entry)) continue;
+      if (!entry) {
+        return jsonApiError(
+          500,
+          'Failed to fetch merchants list',
+          undefined,
+          PUBLIC_API_ERROR_HEADERS
+        );
+      }
       let publicMerchant: unknown;
       try {
         publicMerchant = withPublicReviewRisk(
           entry as Parameters<typeof withPublicReviewRisk>[0]
         );
       } catch {
-        continue;
+        return jsonApiError(
+          500,
+          'Failed to fetch merchants list',
+          undefined,
+          PUBLIC_API_ERROR_HEADERS
+        );
       }
-      const sanitized = sanitizeJsonValue(publicMerchant, 0);
-      if (isPlainRecord(sanitized)) {
-        appendItem(data, sanitized);
+      if (
+        !isStrictPlainRecord(publicMerchant) ||
+        safeHasOwnToJson(publicMerchant)
+      ) {
+        return jsonApiError(
+          500,
+          'Failed to fetch merchants list',
+          undefined,
+          PUBLIC_API_ERROR_HEADERS
+        );
       }
+      const sanitized = sanitizeJsonValue(publicMerchant, 0, new WeakSet());
+      if (!isPlainRecord(sanitized)) {
+        return jsonApiError(
+          500,
+          'Failed to fetch merchants list',
+          undefined,
+          PUBLIC_API_ERROR_HEADERS
+        );
+      }
+      appendItem(data, sanitized);
     }
 
     const payload: Record<string, unknown> = {};
@@ -326,10 +698,19 @@ async function handleMerchantsGet(request: NextRequest): Promise<NextResponse> {
       headers: {
         ...PUBLIC_API_CORS_HEADERS,
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
-        [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(safeMerchants),
+        'X-Content-Type-Options': 'nosniff',
+        [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(safeMerchants),
       },
     });
   } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      return jsonApiError(
+        503,
+        'Merchants list is temporarily unavailable',
+        undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
     return jsonApiError(
       500,
       'Failed to fetch merchants list',
@@ -339,18 +720,79 @@ async function handleMerchantsGet(request: NextRequest): Promise<NextResponse> {
   }
 }
 
-export async function GET(request: NextRequest) {
-  const startedAt = Date.now();
-  const userAgent = extractRequestUserAgent(request);
-  const response = await handleMerchantsGet(request);
-  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
-    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+export async function GET(request: NextRequest | Request) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
   }
-  recordPublicApiCallMetric({
-    endpoint: '/api/v1/rate/merchants',
-    userAgent,
-    outcome: classifyHttpOutcome(response.status),
-    durationMs: Date.now() - startedAt,
-  });
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleMerchantsGet(request);
+  } catch (error) {
+    response = safeIsRateDataUnavailableError(error)
+      ? jsonApiError(
+          503,
+          'Merchants list is temporarily unavailable',
+          undefined,
+          PUBLIC_API_ERROR_HEADERS
+        )
+      : jsonApiError(
+          500,
+          'Failed to fetch merchants list',
+          safeIsError(error) ? error : undefined,
+          PUBLIC_API_ERROR_HEADERS
+        );
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement reject a built response.
+  }
+
+  try {
+    const existingNosniff = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existingNosniff !== 'string' ||
+      existingNosniff.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Never let nosniff header enforcement reject a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/merchants',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
   return response;
 }
