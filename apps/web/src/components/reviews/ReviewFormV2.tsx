@@ -17,7 +17,10 @@ import {
 } from '@repo/shared-data/rules';
 import type { ReviewItem } from '@/lib/rate-domain';
 import { jsonWriteHeaders } from '@/lib/auth/access-token';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import { buildReviewSignInHref, submitErrorKey } from '@/lib/review-display';
 import { formatDecimal } from '@/lib/locale-format';
 import {
@@ -201,34 +204,20 @@ export type ParsedReviewSubmitPayload =
   | { ok: true; review: ReviewItem }
   | { ok: false; code?: string; fieldErrors: ReviewV2Error[] };
 
+export const MAX_REVIEW_SUBMIT_RESPONSE_BYTES = 64 * 1024;
+export const REVIEW_SUBMIT_TIMEOUT_MS = 15_000;
+
+const MAX_REVIEW_SUBMIT_TIMEOUT_MS = 60_000;
 const MAX_REVIEW_SUBMIT_CONTENT_TYPE_LENGTH = 512;
 const REVIEW_SUBMIT_JSON_MEDIA_TYPE_RE =
   /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
 const ABORTED_JSON_READ = Symbol('aborted_json_read');
 const INVALID_JSON_READ = Symbol('invalid_json_read');
+const ABORTED_OR_TIMED_OUT = Symbol('review_submit_aborted_or_timed_out');
+const TIMEOUT_ABORT_REASON = Symbol('review_submit_timeout_abort');
 
 function noop(): void {}
-
-function isAbortError(err: unknown): boolean {
-  try {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      return true;
-    }
-    if (err instanceof Error && err.name === 'AbortError') {
-      return true;
-    }
-    if (
-      typeof err === 'object' &&
-      err !== null &&
-      (err as { name?: unknown }).name === 'AbortError'
-    ) {
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
 
 function isSignalAborted(signal: AbortSignal | undefined): boolean {
   if (!signal) return false;
@@ -237,6 +226,35 @@ function isSignalAborted(signal: AbortSignal | undefined): boolean {
   } catch {
     return true;
   }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveReviewSubmitTimeoutMs(
+  rawTimeoutMs: number | undefined
+): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_REVIEW_SUBMIT_TIMEOUT_MS);
+  }
+  return REVIEW_SUBMIT_TIMEOUT_MS;
 }
 
 function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -248,9 +266,22 @@ function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
   }
 }
 
-function readSafeHttpStatus(res: Response | null | undefined): number | null {
+export function readSafeHttpStatus(
+  res: Response | null | undefined
+): number | null {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return null;
+  }
   try {
-    const status = res?.status;
+    const type = (res as { type?: unknown }).type;
+    if (
+      type !== undefined &&
+      (typeof type !== 'string' ||
+        (type !== 'basic' && type !== 'cors' && type !== 'default'))
+    ) {
+      return null;
+    }
+    const status = res.status;
     if (
       typeof status !== 'number' ||
       !Number.isInteger(status) ||
@@ -263,6 +294,31 @@ function readSafeHttpStatus(res: Response | null | undefined): number | null {
   } catch {
     return null;
   }
+}
+
+function isBoundedContentLengthAllowed(
+  res: Response,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = res?.headers;
+    if (headers === null || headers === undefined) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
 }
 
 function isSuccessReviewSubmitStatus(
@@ -343,6 +399,59 @@ async function readReviewSubmitJsonOrCancel(
     cancelUnreadResponseBody(res);
     return ABORTED_JSON_READ;
   }
+  if (!isBoundedContentLengthAllowed(res, MAX_REVIEW_SUBMIT_RESPONSE_BYTES)) {
+    cancelUnreadResponseBody(res);
+    return INVALID_JSON_READ;
+  }
+
+  let bodyIsNullish = false;
+  let hasStreamBody = false;
+  try {
+    const body = res.body;
+    bodyIsNullish = body == null;
+    const rawGetReader = bodyIsNullish ? undefined : body?.getReader;
+    if (
+      !bodyIsNullish &&
+      rawGetReader !== undefined &&
+      typeof rawGetReader !== 'function'
+    ) {
+      cancelUnreadResponseBody(res);
+      return INVALID_JSON_READ;
+    }
+    hasStreamBody = !bodyIsNullish && typeof rawGetReader === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return INVALID_JSON_READ;
+  }
+
+  let hasTextMethod = false;
+  try {
+    hasTextMethod = typeof res.text === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return INVALID_JSON_READ;
+  }
+
+  if (hasStreamBody || hasTextMethod) {
+    try {
+      const bounded = await readBoundedJsonResponse(
+        res,
+        MAX_REVIEW_SUBMIT_RESPONSE_BYTES,
+        signal
+      );
+      if (!bounded.ok) {
+        cancelUnreadResponseBody(res);
+        return bounded.aborted || isSignalAborted(signal)
+          ? ABORTED_JSON_READ
+          : INVALID_JSON_READ;
+      }
+      return bounded.value;
+    } catch {
+      cancelUnreadResponseBody(res);
+      return isSignalAborted(signal) ? ABORTED_JSON_READ : INVALID_JSON_READ;
+    }
+  }
+
   let jsonFn: unknown;
   try {
     jsonFn = res.json;
@@ -399,21 +508,15 @@ async function readReviewSubmitJsonOrCancel(
   }
 }
 
-/**
- * Reads and validates a review submit/edit Response safely:
- * - Rejects 204/205, invalid statuses, and non-JSON Content-Type while cancelling unread bodies.
- * - On non-2xx JSON responses, preserves `code` and `fieldErrors` while forcing `ok: false`.
- * - Cancels unread bodies if `signal` aborts before or during JSON parsing.
- */
-export async function readReviewSubmitResponse(
+async function readReviewSubmitResponseWithStatus(
   res: Response,
+  status: number | null,
   signal?: AbortSignal
 ): Promise<ParsedReviewSubmitPayload> {
   if (isSignalAborted(signal)) {
     cancelUnreadResponseBody(res);
     return { ok: false, fieldErrors: [] };
   }
-  const status = readSafeHttpStatus(res);
   if (
     status === null ||
     status === 204 ||
@@ -445,6 +548,24 @@ export async function readReviewSubmitResponse(
     return parsed;
   }
   return parsed;
+}
+
+/**
+ * Reads and validates a review submit/edit Response safely:
+ * - Rejects 204/205, invalid statuses, oversized payloads, and non-JSON Content-Type while cancelling unread bodies.
+ * - On non-2xx JSON responses, preserves `code` and `fieldErrors` while forcing `ok: false`.
+ * - Cancels unread bodies if `signal` aborts before or during JSON parsing.
+ */
+export async function readReviewSubmitResponse(
+  res: Response,
+  signal?: AbortSignal
+): Promise<ParsedReviewSubmitPayload> {
+  if (isSignalAborted(signal)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, fieldErrors: [] };
+  }
+  const status = readSafeHttpStatus(res);
+  return readReviewSubmitResponseWithStatus(res, status, signal);
 }
 
 export type ReviewSubmitMutationRequest =
@@ -480,12 +601,15 @@ export interface SubmitReviewMutationParams {
     readonly resolveSubmitError: (code: string | undefined) => string;
   };
   readonly getHeaders?: () => Promise<HeadersInit>;
+  readonly fetchImpl?: typeof fetch;
+  readonly timeoutMs?: number;
 }
 
 /**
  * Executes a community review POST/PATCH mutation with a synchronous double-submit
- * lock, pre-dispatch AbortController cancellation, unread-body cleanup, and
- * unmount-safe local state updates while still delivering committed results.
+ * lock, linked per-request timeout AbortController, bounded JSON reads,
+ * unread-body cleanup, and unmount-safe local state updates while still
+ * delivering committed results.
  */
 export async function submitReviewMutation({
   request,
@@ -493,14 +617,16 @@ export async function submitReviewMutation({
   callbacks,
   messages,
   getHeaders = jsonWriteHeaders,
+  fetchImpl,
+  timeoutMs,
 }: SubmitReviewMutationParams): Promise<ReviewSubmitMutationOutcome> {
   if (refs.submittingRef.current || !refs.mountedRef.current) {
     return 'locked';
   }
   refs.submittingRef.current = true;
   refs.submitAbortRef.current?.abort();
-  const controller = new AbortController();
-  refs.submitAbortRef.current = controller;
+  const callerController = new AbortController();
+  refs.submitAbortRef.current = callerController;
 
   const setSubmitting = (value: boolean) => {
     if (refs.mountedRef.current) {
@@ -521,51 +647,200 @@ export async function submitReviewMutation({
 
   let res: Response | null = null;
   let responseHandedToReader = false;
+  const controller = new AbortController();
+  let timedOut = false;
+  let cleanedUp = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let onCallerAbort: (() => void) | null = null;
+
+  const cleanupRequestTimeout = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (onCallerAbort) {
+      try {
+        callerController.signal.removeEventListener('abort', onCallerAbort);
+      } catch {
+        // Ignore teardown failures on synthetic AbortSignal objects.
+      }
+      onCallerAbort = null;
+    }
+  };
+
   try {
-    const headers = await getHeaders();
-    if (controller.signal.aborted || !refs.mountedRef.current) {
+    let resolveAbortOrTimeout!: (value: typeof ABORTED_OR_TIMED_OUT) => void;
+    const abortOrTimeoutPromise = new Promise<typeof ABORTED_OR_TIMED_OUT>(
+      (resolve) => {
+        resolveAbortOrTimeout = resolve;
+      }
+    );
+
+    onCallerAbort = () => {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      abortControllerBestEffort(controller);
+      resolveAbortOrTimeout(ABORTED_OR_TIMED_OUT);
+    };
+
+    if (isSignalAborted(callerController.signal)) {
+      abortControllerBestEffort(controller);
       return 'aborted';
     }
+    try {
+      callerController.signal.addEventListener('abort', onCallerAbort, {
+        once: true,
+      });
+    } catch {
+      // Ignore non-standard AbortSignal implementations.
+    }
+
+    const resolvedTimeoutMs = resolveReviewSubmitTimeoutMs(timeoutMs);
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (cleanedUp || isSignalAborted(callerController.signal)) {
+        return;
+      }
+      timedOut = true;
+      abortControllerBestEffort(controller, TIMEOUT_ABORT_REASON);
+      resolveAbortOrTimeout(ABORTED_OR_TIMED_OUT);
+    }, resolvedTimeoutMs);
+
+    const headersPromise = Promise.resolve(getHeaders());
+    headersPromise.then(noop, noop);
+    const racedHeaders = await Promise.race([
+      headersPromise,
+      abortOrTimeoutPromise,
+    ]);
+    if (racedHeaders === ABORTED_OR_TIMED_OUT) {
+      if (timedOut) {
+        setSubmitError(messages.networkFailed);
+        return 'error';
+      }
+      return 'aborted';
+    }
+    if (timedOut) {
+      setSubmitError(messages.networkFailed);
+      return 'error';
+    }
+    if (isSignalAborted(callerController.signal) || !refs.mountedRef.current) {
+      return 'aborted';
+    }
+    const headers = racedHeaders;
     // Detach before dispatching the write: the reviews API routes do not honor
     // request.signal, so aborting on form unmount would silently discard a
     // committed create/edit and leave stale drafts behind.
-    if (refs.submitAbortRef.current === controller) {
+    if (refs.submitAbortRef.current === callerController) {
       refs.submitAbortRef.current = null;
     }
-    if (request.mode === 'edit') {
-      res = await fetch(
-        `/api/v1/rate/reviews/${encodeURIComponent(request.reviewId)}`,
-        {
-          method: 'PATCH',
-          headers,
-          redirect: 'error',
-          signal: controller.signal,
-          body: request.body,
-        }
-      );
-    } else {
-      res = await fetch('/api/v1/rate/reviews', {
-        method: 'POST',
-        headers,
-        redirect: 'error',
-        signal: controller.signal,
-        body: request.body,
-      });
+
+    const fetchPromise = Promise.resolve(
+      request.mode === 'edit'
+        ? fetchImpl
+          ? fetchImpl(
+              `/api/v1/rate/reviews/${encodeURIComponent(request.reviewId)}`,
+              {
+                method: 'PATCH',
+                headers,
+                redirect: 'error',
+                signal: controller.signal,
+                body: request.body,
+              }
+            )
+          : fetch(
+              `/api/v1/rate/reviews/${encodeURIComponent(request.reviewId)}`,
+              {
+                method: 'PATCH',
+                headers,
+                redirect: 'error',
+                signal: controller.signal,
+                body: request.body,
+              }
+            )
+        : fetchImpl
+          ? fetchImpl('/api/v1/rate/reviews', {
+              method: 'POST',
+              headers,
+              redirect: 'error',
+              signal: controller.signal,
+              body: request.body,
+            })
+          : fetch('/api/v1/rate/reviews', {
+              method: 'POST',
+              headers,
+              redirect: 'error',
+              signal: controller.signal,
+              body: request.body,
+            })
+    );
+    fetchPromise.then((lateRes) => {
+      if (timedOut || isSignalAborted(callerController.signal)) {
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noop);
+
+    const racedFetch = await Promise.race([
+      fetchPromise,
+      abortOrTimeoutPromise,
+    ]);
+    if (racedFetch === ABORTED_OR_TIMED_OUT) {
+      if (timedOut) {
+        setSubmitError(messages.networkFailed);
+        return 'error';
+      }
+      return 'aborted';
     }
-    if (controller.signal.aborted) {
+    res = racedFetch;
+
+    if (timedOut) {
+      cancelUnreadResponseBody(res);
+      setSubmitError(messages.networkFailed);
+      return 'error';
+    }
+    if (
+      isSignalAborted(callerController.signal) ||
+      isSignalAborted(controller.signal)
+    ) {
       cancelUnreadResponseBody(res);
       return 'aborted';
     }
-    if (res.status === 401) {
+
+    const status = readSafeHttpStatus(res);
+    if (status === 401) {
       cancelUnreadResponseBody(res);
       setSubmitError(messages.loginRequired);
       return 'auth';
     }
+    if (status === null) {
+      cancelUnreadResponseBody(res);
+      setServerErrors([]);
+      setSubmitError(messages.resolveSubmitError(undefined));
+      return 'error';
+    }
+
     responseHandedToReader = true;
-    const parsed = await readReviewSubmitResponse(res, controller.signal);
-    if (controller.signal.aborted) {
+    const parsed = await readReviewSubmitResponseWithStatus(
+      res,
+      status,
+      controller.signal
+    );
+    if (timedOut) {
+      cancelUnreadResponseBody(res);
+      setSubmitError(messages.networkFailed);
+      return 'error';
+    }
+    if (
+      isSignalAborted(callerController.signal) ||
+      isSignalAborted(controller.signal)
+    ) {
+      cancelUnreadResponseBody(res);
       return 'aborted';
     }
+    cleanupRequestTimeout();
     if (!parsed.ok) {
       setServerErrors(parsed.fieldErrors);
       setSubmitError(messages.resolveSubmitError(parsed.code));
@@ -573,18 +848,26 @@ export async function submitReviewMutation({
     }
     callbacks.onSuccess(parsed.review);
     return 'ok';
-  } catch (err) {
+  } catch {
     if (res && !responseHandedToReader) {
       cancelUnreadResponseBody(res);
     }
-    if (controller.signal.aborted || isAbortError(err)) {
+    if (timedOut) {
+      setSubmitError(messages.networkFailed);
+      return 'error';
+    }
+    if (
+      isSignalAborted(callerController.signal) ||
+      isSignalAborted(controller.signal)
+    ) {
       return 'aborted';
     }
     setSubmitError(messages.networkFailed);
     return 'error';
   } finally {
+    cleanupRequestTimeout();
     refs.submittingRef.current = false;
-    if (refs.submitAbortRef.current === controller) {
+    if (refs.submitAbortRef.current === callerController) {
       refs.submitAbortRef.current = null;
     }
     setSubmitting(false);
