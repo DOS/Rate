@@ -15,7 +15,13 @@ import {
 } from '@/server/rate/api-handler';
 import { RATE_CACHE_TAGS, merchantCacheTag } from '@/server/rate/cache-tags';
 import { authenticateRateRequest } from '@/server/rate/request-auth';
-import { isPlainRecord } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsArray,
+  safeIsError,
+} from '@/lib/client-guards';
 
 const log = createLogger('api.merchants.bait-report');
 
@@ -78,6 +84,7 @@ type BaitReportEnvelopeValidation<TData> =
       readonly error: unknown;
       readonly status: number | null;
       readonly outage: boolean;
+      readonly errorStatusOutage?: boolean;
     };
 
 type BaitReportRowQueryResult =
@@ -91,17 +98,11 @@ type BaitReportRowQueryResult =
       readonly error: unknown;
       readonly status: number | null;
       readonly outage: boolean;
+      readonly errorStatusOutage?: boolean;
     };
 
-function safeCheckIsArray(
-  value: unknown
-): { readonly ok: true; readonly isArray: boolean } | { readonly ok: false } {
-  try {
-    return { ok: true, isArray: Array.isArray(value) };
-  } catch {
-    return { ok: false };
-  }
-}
+const MAX_HTTP_STATUS_STRING_LENGTH = 16;
+const STRICT_HTTP_STATUS_STRING_RE = /^ *(?:0|[1-5]\d{2}) *$/;
 
 function safeReadOwnProp(
   obj: object,
@@ -110,27 +111,66 @@ function safeReadOwnProp(
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
   try {
-    const present = Object.hasOwn(obj, key);
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const hasValue = Object.hasOwn(desc, 'value');
+    const hasGetter =
+      Object.hasOwn(desc, 'get') && typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return { ok: false };
+    }
     return {
       ok: true,
-      present,
-      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+      present: true,
+      value: hasValue ? desc.value : (obj as Record<string, unknown>)[key],
     };
   } catch {
     return { ok: false };
   }
 }
 
-function safeIsAccessibleRecord(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  const arrCheck = safeCheckIsArray(value);
-  if (!arrCheck.ok || arrCheck.isArray) return false;
+function hasUnsafeOwnKeyOrWriteOnlyAccessor(value: object): boolean {
   try {
-    Reflect.ownKeys(value);
-    return true;
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (key === '__proto__') {
+        return true;
+      }
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc) {
+        return true;
+      }
+      const hasValue = Object.hasOwn(desc, 'value');
+      const hasGetter =
+        Object.hasOwn(desc, 'get') && typeof desc.get === 'function';
+      if (!hasValue && !hasGetter) {
+        return true;
+      }
+    }
+    return false;
   } catch {
+    return true;
+  }
+}
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
     return false;
   }
+  return !hasUnsafeOwnKeyOrWriteOnlyAccessor(value);
+}
+
+function isSafeErrorRecord(value: unknown): value is object {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  if (!isPlainRecord(value) && !safeIsError(value)) {
+    return false;
+  }
+  return !hasUnsafeOwnKeyOrWriteOnlyAccessor(value);
 }
 
 function parseEnvelopeHttpStatus(raw: unknown): {
@@ -153,27 +193,56 @@ function parseEnvelopeHttpStatus(raw: unknown): {
     return { ok: true, status: raw };
   }
   if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (trimmed === '0') {
-      return { ok: true, status: 0 };
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_HTTP_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw) ||
+      !STRICT_HTTP_STATUS_STRING_RE.test(raw)
+    ) {
+      return { ok: false, status: null };
     }
-    if (/^\d{3}$/.test(trimmed)) {
-      const parsed = Number(trimmed);
-      if (parsed >= 100 && parsed < 600) {
-        return { ok: true, status: parsed };
-      }
-    }
-    return { ok: false, status: null };
+    return { ok: true, status: Number(raw.trim()) };
   }
   return { ok: false, status: null };
 }
 
+function isActionableNestedErrorHttpStatus(status: number): boolean {
+  return (
+    status >= 400 &&
+    status < 500 &&
+    status !== 401 &&
+    status !== 403 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
+function isSuccessEnvelopeHttpStatus(
+  status: number | null,
+  operation: 'read' | 'write'
+): boolean {
+  if (status === null) {
+    return true;
+  }
+  if (operation === 'read') {
+    return status === 200;
+  }
+  return status === 200 || status === 201;
+}
+
 function readOwnErrorCode(error: unknown): string | null {
-  if (!safeIsAccessibleRecord(error)) {
+  if (!isSafeErrorRecord(error)) {
     return null;
   }
-  const prop = safeReadOwnProp(error as object, 'code');
+  const prop = safeReadOwnProp(error, 'code');
   if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+    return null;
+  }
+  if (
+    HAS_CONTROL_CHAR_RE.test(prop.value) ||
+    HAS_LONE_SURROGATE_RE.test(prop.value)
+  ) {
     return null;
   }
   const trimmed = prop.value.trim();
@@ -181,10 +250,10 @@ function readOwnErrorCode(error: unknown): string | null {
 }
 
 function readOwnErrorMessage(error: unknown): string | null {
-  if (!safeIsAccessibleRecord(error)) {
+  if (!isSafeErrorRecord(error)) {
     return null;
   }
-  const prop = safeReadOwnProp(error as object, 'message');
+  const prop = safeReadOwnProp(error, 'message');
   if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
     return null;
   }
@@ -205,23 +274,18 @@ function isTransientPgErrorCode(code: string | null): boolean {
 
 function validateBaitReportPostgrestEnvelope(
   raw: unknown,
-  options: { readonly expectData: 'nullable-object' }
-): BaitReportEnvelopeValidation<Record<string, unknown> | null> {
-  if (!raw || typeof raw !== 'object') {
-    return {
-      ok: false,
-      error: new Error('Malformed PostgREST response envelope.'),
-      status: null,
-      outage: true,
-    };
+  options: {
+    readonly expectData: 'nullable-object';
+    readonly operation: 'read' | 'write';
   }
-  const rawArrCheck = safeCheckIsArray(raw);
-  if (!rawArrCheck.ok || rawArrCheck.isArray) {
+): BaitReportEnvelopeValidation<Record<string, unknown> | null> {
+  if (!isSafePlainRecord(raw)) {
     return {
       ok: false,
       error: new Error('Malformed PostgREST response envelope.'),
       status: null,
       outage: true,
+      errorStatusOutage: true,
     };
   }
 
@@ -234,6 +298,7 @@ function validateBaitReportPostgrestEnvelope(
       error: new Error('Unreadable PostgREST response envelope.'),
       status: null,
       outage: true,
+      errorStatusOutage: true,
     };
   }
 
@@ -243,6 +308,7 @@ function validateBaitReportPostgrestEnvelope(
       error: new Error('Empty PostgREST response envelope.'),
       status: null,
       outage: true,
+      errorStatusOutage: true,
     };
   }
 
@@ -255,6 +321,7 @@ function validateBaitReportPostgrestEnvelope(
       error: new Error('Invalid PostgREST HTTP status.'),
       status: null,
       outage: true,
+      errorStatusOutage: true,
     };
   }
 
@@ -270,32 +337,11 @@ function validateBaitReportPostgrestEnvelope(
         : new Error('PostgREST transport failure (HTTP 0).'),
       status: 0,
       outage: true,
+      errorStatusOutage: true,
     };
   }
 
-  if (status === 204) {
-    return {
-      ok: false,
-      error: hasError
-        ? rawError
-        : new Error('PostgREST upstream returned HTTP 204.'),
-      status: 204,
-      outage: true,
-    };
-  }
-
-  if (status === 429) {
-    return {
-      ok: false,
-      error: hasError
-        ? rawError
-        : new Error('PostgREST upstream returned HTTP 429.'),
-      status: 429,
-      outage: true,
-    };
-  }
-
-  if (status !== null && status >= 500) {
+  if (status === 204 || status === 205) {
     return {
       ok: false,
       error: hasError
@@ -303,6 +349,51 @@ function validateBaitReportPostgrestEnvelope(
         : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       outage: true,
+      errorStatusOutage: true,
+    };
+  }
+
+  if (status === 401 || status === 408 || status === 429) {
+    return {
+      ok: false,
+      error: hasError
+        ? rawError
+        : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      outage: true,
+      errorStatusOutage: true,
+    };
+  }
+
+  if (status !== null && status >= 500) {
+    let errorStatusOutage = status !== 500;
+    if (hasError) {
+      if (!isSafeErrorRecord(rawError)) {
+        errorStatusOutage = true;
+      } else {
+        const codeProp = safeReadOwnProp(rawError, 'code');
+        const messageProp = safeReadOwnProp(rawError, 'message');
+        const errorStatusProp = safeReadOwnProp(rawError, 'status');
+        if (!codeProp.ok || !messageProp.ok || !errorStatusProp.ok) {
+          errorStatusOutage = true;
+        } else if (errorStatusProp.present) {
+          const parsedErrorStatus = parseEnvelopeHttpStatus(
+            errorStatusProp.value
+          );
+          if (!parsedErrorStatus.ok || parsedErrorStatus.status !== null) {
+            errorStatusOutage = true;
+          }
+        }
+      }
+    }
+    return {
+      ok: false,
+      error: hasError
+        ? rawError
+        : new Error(`PostgREST upstream returned HTTP ${status}.`),
+      status,
+      outage: true,
+      ...(errorStatusOutage ? { errorStatusOutage: true } : {}),
     };
   }
 
@@ -314,6 +405,7 @@ function validateBaitReportPostgrestEnvelope(
         : new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       outage: true,
+      errorStatusOutage: true,
     };
   }
 
@@ -324,31 +416,73 @@ function validateBaitReportPostgrestEnvelope(
         error: rawError,
         status,
         outage: true,
+        errorStatusOutage: true,
       };
     }
-    if (!safeIsAccessibleRecord(rawError)) {
+    if (!isSafeErrorRecord(rawError)) {
       return {
         ok: false,
         error: rawError,
         status,
         outage: true,
+        errorStatusOutage: true,
       };
+    }
+    const codeProp = safeReadOwnProp(rawError, 'code');
+    const messageProp = safeReadOwnProp(rawError, 'message');
+    const errorStatusProp = safeReadOwnProp(rawError, 'status');
+    if (!codeProp.ok || !messageProp.ok || !errorStatusProp.ok) {
+      return {
+        ok: false,
+        error: rawError,
+        status,
+        outage: true,
+        errorStatusOutage: true,
+      };
+    }
+    let effectiveStatus = status;
+    if (errorStatusProp.present) {
+      const parsedErrorStatus = parseEnvelopeHttpStatus(errorStatusProp.value);
+      if (!parsedErrorStatus.ok) {
+        return {
+          ok: false,
+          error: rawError,
+          status,
+          outage: true,
+          errorStatusOutage: true,
+        };
+      }
+      if (parsedErrorStatus.status !== null) {
+        if (!isActionableNestedErrorHttpStatus(parsedErrorStatus.status)) {
+          return {
+            ok: false,
+            error: rawError,
+            status: status ?? parsedErrorStatus.status,
+            outage: true,
+            errorStatusOutage: true,
+          };
+        }
+        if (effectiveStatus === null) {
+          effectiveStatus = parsedErrorStatus.status;
+        }
+      }
     }
     const code = readOwnErrorCode(rawError);
     return {
       ok: false,
       error: rawError,
-      status,
+      status: effectiveStatus,
       outage: isTransientPgErrorCode(code),
     };
   }
 
-  if (status !== null && (status < 200 || status >= 300)) {
+  if (!isSuccessEnvelopeHttpStatus(status, options.operation)) {
     return {
       ok: false,
       error: new Error(`PostgREST upstream returned HTTP ${status}.`),
       status,
       outage: true,
+      errorStatusOutage: true,
     };
   }
 
@@ -358,6 +492,7 @@ function validateBaitReportPostgrestEnvelope(
       error: new Error('Missing data field in PostgREST response envelope.'),
       status,
       outage: true,
+      errorStatusOutage: true,
     };
   }
 
@@ -369,19 +504,20 @@ function validateBaitReportPostgrestEnvelope(
         status,
       };
     }
-    if (!safeIsAccessibleRecord(dataProp.value)) {
+    if (!isSafePlainRecord(dataProp.value)) {
       return {
         ok: false,
         error: new Error(
-          'Expected object or null data in PostgREST response envelope.'
+          'Expected plain object or null data in PostgREST response envelope.'
         ),
         status,
         outage: true,
+        errorStatusOutage: true,
       };
     }
     return {
       ok: true,
-      data: dataProp.value as Record<string, unknown>,
+      data: dataProp.value,
       status,
     };
   }
@@ -391,12 +527,16 @@ function validateBaitReportPostgrestEnvelope(
     error: new Error('Unsupported PostgREST response expectation.'),
     status,
     outage: true,
+    errorStatusOutage: true,
   };
 }
 
 async function executeBaitReportQuery(
   query: PromiseLike<unknown>,
-  options: { readonly expectData: 'nullable-object' }
+  options: {
+    readonly expectData: 'nullable-object';
+    readonly operation: 'read' | 'write';
+  }
 ): Promise<BaitReportEnvelopeValidation<Record<string, unknown> | null>> {
   let raw: unknown;
   try {
@@ -407,16 +547,23 @@ async function executeBaitReportQuery(
       error,
       status: null,
       outage: true,
+      errorStatusOutage: true,
     };
   }
   return validateBaitReportPostgrestEnvelope(raw, options);
 }
 
 async function executeBaitReportRowQuery(
-  query: PromiseLike<unknown>
+  query: PromiseLike<unknown>,
+  options: {
+    readonly operation: 'read' | 'write';
+    readonly expectedMerchantId: string;
+    readonly expectedProductId: string | null;
+  }
 ): Promise<BaitReportRowQueryResult> {
   const envelope = await executeBaitReportQuery(query, {
     expectData: 'nullable-object',
+    operation: options.operation,
   });
   if (!envelope.ok) {
     return envelope;
@@ -424,13 +571,18 @@ async function executeBaitReportRowQuery(
   if (envelope.data === null) {
     return { ok: true, data: null, status: envelope.status };
   }
-  const row = sanitizeReportRow(envelope.data);
+  const row = sanitizeReportRow(
+    envelope.data,
+    options.expectedMerchantId,
+    options.expectedProductId
+  );
   if (!row) {
     return {
       ok: false,
       error: new Error('Malformed merchant_bait_reports row payload.'),
       status: envelope.status,
       outage: true,
+      errorStatusOutage: true,
     };
   }
   return { ok: true, data: row, status: envelope.status };
@@ -460,8 +612,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
@@ -662,37 +812,147 @@ interface MerchantBaitReportRow {
   updated_at: string;
 }
 
-function sanitizeReportRow(raw: unknown): MerchantBaitReportRow | null {
-  if (!isPlainRecord(raw)) return null;
-  const id = safeGetOwn(raw, 'id');
-  const merchantId = safeGetOwn(raw, 'merchant_id');
-  const productId = safeGetOwn(raw, 'product_id');
-  const reason = safeGetOwn(raw, 'reason');
-  const status = safeGetOwn(raw, 'status');
-  const updatedAt = safeGetOwn(raw, 'updated_at');
+function parseValidatedRowPriceVnd(
+  row: Record<string, unknown>,
+  key: 'listed_price_vnd' | 'quoted_price_vnd'
+):
+  | { readonly ok: true; readonly value: number | null }
+  | { readonly ok: false } {
+  const prop = safeReadOwnProp(row, key);
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || prop.value === null) {
+    return { ok: true, value: null };
+  }
   if (
-    typeof id !== 'string' ||
-    typeof merchantId !== 'string' ||
-    typeof reason !== 'string' ||
-    !REASON_SET.has(reason) ||
-    (status !== 'active' && status !== 'retracted' && status !== 'dismissed') ||
-    typeof updatedAt !== 'string'
+    typeof prop.value !== 'number' ||
+    Object.is(prop.value, -0) ||
+    !Number.isSafeInteger(prop.value) ||
+    prop.value < 0 ||
+    prop.value > MAX_PRICE_VND
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value: prop.value };
+}
+
+function readCleanOwnUuid(
+  row: Record<string, unknown>,
+  key: 'id' | 'merchant_id' | 'product_id',
+  required: boolean
+):
+  | { readonly ok: true; readonly value: string | null }
+  | { readonly ok: false } {
+  const prop = safeReadOwnProp(row, key);
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || prop.value === null) {
+    return required ? { ok: false } : { ok: true, value: null };
+  }
+  if (typeof prop.value !== 'string') {
+    return { ok: false };
+  }
+  if (
+    prop.value.length === 0 ||
+    prop.value.length > 64 ||
+    HAS_CONTROL_CHAR_RE.test(prop.value) ||
+    HAS_LONE_SURROGATE_RE.test(prop.value) ||
+    !UUID_REGEX.test(prop.value)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value: prop.value };
+}
+
+function sanitizeReportRow(
+  raw: unknown,
+  expectedMerchantId: string,
+  expectedProductId?: string | null
+): MerchantBaitReportRow | null {
+  if (!isSafePlainRecord(raw)) return null;
+
+  const idProp = readCleanOwnUuid(raw, 'id', true);
+  if (!idProp.ok || idProp.value === null) return null;
+
+  const merchantIdProp = readCleanOwnUuid(raw, 'merchant_id', true);
+  if (
+    !merchantIdProp.ok ||
+    merchantIdProp.value === null ||
+    merchantIdProp.value.toLowerCase() !== expectedMerchantId.toLowerCase()
   ) {
     return null;
   }
-  const listed = safeGetOwn(raw, 'listed_price_vnd');
-  const quoted = safeGetOwn(raw, 'quoted_price_vnd');
+
+  const productIdProp = readCleanOwnUuid(raw, 'product_id', false);
+  if (!productIdProp.ok) return null;
+  if (expectedProductId !== undefined) {
+    if (expectedProductId === null) {
+      if (productIdProp.value !== null) return null;
+    } else if (
+      productIdProp.value === null ||
+      productIdProp.value.toLowerCase() !== expectedProductId.toLowerCase()
+    ) {
+      return null;
+    }
+  }
+
+  const reasonProp = safeReadOwnProp(raw, 'reason');
+  if (
+    !reasonProp.ok ||
+    !reasonProp.present ||
+    typeof reasonProp.value !== 'string' ||
+    !REASON_SET.has(reasonProp.value)
+  ) {
+    return null;
+  }
+
+  const statusProp = safeReadOwnProp(raw, 'status');
+  if (
+    !statusProp.ok ||
+    !statusProp.present ||
+    (statusProp.value !== 'active' &&
+      statusProp.value !== 'retracted' &&
+      statusProp.value !== 'dismissed')
+  ) {
+    return null;
+  }
+
+  const updatedAtProp = safeReadOwnProp(raw, 'updated_at');
+  if (
+    !updatedAtProp.ok ||
+    !updatedAtProp.present ||
+    typeof updatedAtProp.value !== 'string' ||
+    updatedAtProp.value.length === 0 ||
+    updatedAtProp.value.length > 64 ||
+    HAS_CONTROL_CHAR_RE.test(updatedAtProp.value) ||
+    HAS_LONE_SURROGATE_RE.test(updatedAtProp.value)
+  ) {
+    return null;
+  }
+  const trimmedUpdatedAt = updatedAtProp.value.trim();
+  if (trimmedUpdatedAt.length === 0) return null;
+  const updatedAtMs = Date.parse(trimmedUpdatedAt);
+  if (!Number.isFinite(updatedAtMs) || updatedAtMs <= 0) {
+    return null;
+  }
+
+  const listedProp = parseValidatedRowPriceVnd(raw, 'listed_price_vnd');
+  if (!listedProp.ok) return null;
+
+  const quotedProp = parseValidatedRowPriceVnd(raw, 'quoted_price_vnd');
+  if (!quotedProp.ok) return null;
+
   return {
-    id,
-    merchant_id: merchantId,
-    product_id: typeof productId === 'string' ? productId : null,
-    reason: reason as BaitReportReason,
-    listed_price_vnd:
-      typeof listed === 'number' && Number.isFinite(listed) ? listed : null,
-    quoted_price_vnd:
-      typeof quoted === 'number' && Number.isFinite(quoted) ? quoted : null,
-    status,
-    updated_at: updatedAt,
+    id: idProp.value,
+    merchant_id: merchantIdProp.value,
+    product_id: productIdProp.value,
+    reason: reasonProp.value as BaitReportReason,
+    listed_price_vnd: listedProp.value,
+    quoted_price_vnd: quotedProp.value,
+    status: statusProp.value,
+    updated_at: trimmedUpdatedAt,
   };
 }
 
@@ -821,7 +1081,12 @@ async function handleGet(
     const queryRes = await executeBaitReportRowQuery(
       parsedProductId.value
         ? baseQuery.eq('product_id', parsedProductId.value).maybeSingle()
-        : baseQuery.is('product_id', null).maybeSingle()
+        : baseQuery.is('product_id', null).maybeSingle(),
+      {
+        operation: 'read',
+        expectedMerchantId: merchantId,
+        expectedProductId: parsedProductId.value,
+      }
     );
 
     if (!queryRes.ok) {
@@ -1057,7 +1322,12 @@ async function handlePost(
       return executeBaitReportRowQuery(
         productId
           ? q.eq('product_id', productId).maybeSingle()
-          : q.is('product_id', null).maybeSingle()
+          : q.is('product_id', null).maybeSingle(),
+        {
+          operation: 'read',
+          expectedMerchantId: merchantId,
+          expectedProductId: productId,
+        }
       );
     };
 
@@ -1102,7 +1372,12 @@ async function handlePost(
             .select(
               'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
             )
-            .maybeSingle()
+            .maybeSingle(),
+          {
+            operation: 'write',
+            expectedMerchantId: merchantId,
+            expectedProductId: productId,
+          }
         );
       }
     } else if (existing) {
@@ -1121,7 +1396,12 @@ async function handlePost(
           .select(
             'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
           )
-          .maybeSingle()
+          .maybeSingle(),
+        {
+          operation: 'write',
+          expectedMerchantId: merchantId,
+          expectedProductId: productId,
+        }
       );
     } else {
       const insertRes = await executeBaitReportRowQuery(
@@ -1139,7 +1419,12 @@ async function handlePost(
           .select(
             'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
           )
-          .maybeSingle()
+          .maybeSingle(),
+        {
+          operation: 'write',
+          expectedMerchantId: merchantId,
+          expectedProductId: productId,
+        }
       );
 
       // Handle concurrent duplicate insert race (23505) by updating the existing row once.
@@ -1186,7 +1471,12 @@ async function handlePost(
               .select(
                 'id, merchant_id, product_id, reason, listed_price_vnd, quoted_price_vnd, status, updated_at'
               )
-              .maybeSingle()
+              .maybeSingle(),
+            {
+              operation: 'write',
+              expectedMerchantId: merchantId,
+              expectedProductId: productId,
+            }
           );
         } else {
           writeResult = insertRes;
@@ -1201,11 +1491,13 @@ async function handlePost(
       const errMsg = readOwnErrorMessage(writeResult.error);
       // PostgREST maps Postgres SQLSTATE 54000 (program_limit_exceeded) to HTTP 500.
       // Preserve 429 for own SQLSTATE 54000 on HTTP 500, HTTP 400, or omitted status
-      // (non-outage), while keeping proxy/gateway 502/503/504/0 and thrown outages as 503.
+      // (non-outage), while keeping proxy/gateway 502/503/504/0, error.status outages,
+      // and thrown outages as 503.
       const isAllowedQuotaStatus =
-        writeResult.status === 500 ||
-        writeResult.status === 400 ||
-        (writeResult.status === null && !writeResult.outage);
+        !writeResult.errorStatusOutage &&
+        (writeResult.status === 500 ||
+          writeResult.status === 400 ||
+          (writeResult.status === null && !writeResult.outage));
       if (errCode === '54000' && isAllowedQuotaStatus) {
         return ensurePrivateNoStore(
           rateLimitExceededResponse(
