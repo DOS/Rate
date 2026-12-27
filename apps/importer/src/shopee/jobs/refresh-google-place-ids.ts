@@ -73,6 +73,7 @@ const MAX_MODULE_URL_LENGTH = 4096;
 const MAX_ENV_CREDENTIAL_LENGTH = 4096;
 const MAX_REDACT_INPUT_LENGTH = 16_384;
 const MAX_AUDIT_LINE_LENGTH = 1024;
+const MAX_AUDIT_ENTRIES = MAX_REFRESH_PAGES * PAGE_SIZE + 1;
 const MAX_ID_LENGTH = 128;
 const MAX_MODEL_KEY_LENGTH = 256;
 const MAX_NAME_LENGTH = 1000;
@@ -457,6 +458,9 @@ function collectEnvSecrets(env?: unknown): Array<string | undefined> {
   if (isEnvRecord(env)) {
     for (const key of [
       'GOOGLE_PLACES_SERVER_KEY',
+      'GOOGLE_PLACES_API_KEY',
+      'SUPABASE_URL',
+      'NEXT_PUBLIC_SUPABASE_URL',
       'SUPABASE_SECRET_KEY',
       'SUPABASE_KEY',
       'SUPABASE_SERVICE_ROLE_KEY',
@@ -550,6 +554,28 @@ export class PartialRefreshApplyError extends Error {
   }
 }
 
+function snapshotAuditLines(raw: unknown): string[] {
+  if (!isPlainArray(raw)) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < keys.length && out.length < MAX_AUDIT_ENTRIES; i += 1) {
+    const key = keys[i]!;
+    if (!/^(?:0|[1-9]\d*)$/.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffff_ffff) continue;
+    const entry = readOwnArrayElementStrict(raw, index);
+    if (typeof entry === 'string' && entry.length > 0) {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 function redactAuditLine(line: string, extraSecrets?: readonly (string | undefined)[]): string {
   const redacted = redactSecretPatterns(line, extraSecrets);
   return sliceUtf16WellFormed(redacted, MAX_AUDIT_LINE_LENGTH).trimEnd();
@@ -575,22 +601,10 @@ export function extractPartialApplyAudit(
   );
   const rawWritten = readOwnPropStrict(partial, 'writtenSoFar');
   const writtenSoFar: string[] = [];
-  if (isPlainArray(rawWritten)) {
-    let len = 0;
-    try {
-      len =
-        Number.isSafeInteger(rawWritten.length) && rawWritten.length > 0 ? rawWritten.length : 0;
-    } catch {
-      len = 0;
-    }
-    for (let i = 0; i < len; i += 1) {
-      const entry = readOwnArrayElementStrict(rawWritten, i);
-      if (typeof entry === 'string' && entry.length > 0) {
-        const cleaned = redactAuditLine(entry, secrets);
-        if (cleaned.length > 0) {
-          writtenSoFar.push(cleaned);
-        }
-      }
+  for (const entry of snapshotAuditLines(rawWritten)) {
+    const cleaned = redactAuditLine(entry, secrets);
+    if (cleaned.length > 0) {
+      writtenSoFar.push(cleaned);
     }
   }
   return { summary, writtenSoFar };
@@ -609,47 +623,54 @@ export function formatErrorMessage(
   return redactSecrets(err, collectEnvSecrets(env));
 }
 
-function sanitizeErrorText(value: unknown, maxUnits = 500): string {
+function sanitizeErrorText(
+  value: unknown,
+  maxUnits = 500,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
   if (typeof value !== 'string') return '';
   const env = typeof process !== 'undefined' ? process.env : undefined;
-  const redacted = redactSecretPatterns(value, collectEnvSecrets(env));
+  const secrets = extraSecrets
+    ? [...extraSecrets, ...collectEnvSecrets(env)]
+    : collectEnvSecrets(env);
+  const redacted = redactSecretPatterns(value, secrets);
   return sliceUtf16WellFormed(redacted, maxUnits).trimEnd();
 }
 
-function safeThrownErrorMessage(err: unknown): string {
-  try {
-    if (err instanceof Error) {
-      return sanitizeErrorText(err.message) || 'unknown error';
-    }
-    if (typeof err === 'string') {
-      return sanitizeErrorText(err) || 'unknown error';
-    }
-    return sanitizeErrorText(String(err)) || 'unknown error';
-  } catch {
-    return 'unknown error';
-  }
+function safeThrownErrorMessage(
+  err: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  const env = typeof process !== 'undefined' ? process.env : undefined;
+  const secrets = extraSecrets
+    ? [...extraSecrets, ...collectEnvSecrets(env)]
+    : collectEnvSecrets(env);
+  return redactSecrets(err, secrets);
 }
 
-function readSupabaseErrorMessage(rawError: unknown): string | null {
+function readSupabaseErrorMessage(
+  rawError: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string | null {
   if (rawError === undefined || rawError === null) return null;
   if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
   if (rawError === OWN_PROP_WRITE_ONLY) return 'PostgREST response error is a write-only accessor';
   if (typeof rawError === 'string') {
-    return sanitizeErrorText(rawError) || 'unknown error';
+    return sanitizeErrorText(rawError, 500, extraSecrets) || 'unknown error';
   }
   if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
-  const message = sanitizeErrorText(ownProp(rawError, 'message'));
+  const message = sanitizeErrorText(ownProp(rawError, 'message'), 500, extraSecrets);
   const rawCode = ownProp(rawError, 'code');
   const code =
     typeof rawCode === 'string'
-      ? sanitizeErrorText(rawCode, 100)
+      ? sanitizeErrorText(rawCode, 100, extraSecrets)
       : typeof rawCode === 'number' && Number.isFinite(rawCode)
         ? String(Object.is(rawCode, -0) ? 0 : rawCode)
         : '';
-  const details = sanitizeErrorText(ownProp(rawError, 'details'));
-  const hint = sanitizeErrorText(ownProp(rawError, 'hint'));
+  const details = sanitizeErrorText(ownProp(rawError, 'details'), 500, extraSecrets);
+  const hint = sanitizeErrorText(ownProp(rawError, 'hint'), 500, extraSecrets);
 
   const parts = [
     message,
@@ -708,7 +729,10 @@ type SupabaseParsedResponse =
 
 function readSupabaseResponse(
   raw: unknown,
-  options: { readonly maxRows: number }
+  options: {
+    readonly maxRows: number;
+    readonly extraSecrets?: readonly (string | undefined)[];
+  }
 ): SupabaseParsedResponse {
   if (!isPlainRecord(raw)) {
     return {
@@ -725,7 +749,7 @@ function readSupabaseResponse(
     };
   }
   const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
-  const errorMessage = readSupabaseErrorMessage(rawError);
+  const errorMessage = readSupabaseErrorMessage(rawError, options.extraSecrets);
   if (errorMessage !== null) {
     const hasStatus = hasOwnStrict(raw, 'status');
     const rawStatus =
@@ -1457,7 +1481,10 @@ export interface PlaceIdRefreshStore {
   swapPlaceId(masterId: string, previous: string, next: string | null): Promise<boolean>;
 }
 
-export function createSupabaseRefreshStore(client: RateSupabaseClient): PlaceIdRefreshStore {
+function createSupabaseRefreshStoreInternal(
+  client: RateSupabaseClient,
+  extraSecrets?: readonly (string | undefined)[]
+): PlaceIdRefreshStore {
   return {
     async listResolved(only) {
       if (only && only.length === 0) return [];
@@ -1497,7 +1524,7 @@ export function createSupabaseRefreshStore(client: RateSupabaseClient): PlaceIdR
             query = callClientMethod(query, 'in', 'master_products.model_key', [...keyChunk]);
           }
           const { raw } = await awaitQueryResult(query);
-          const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE });
+          const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE, extraSecrets });
           if (parsed.errorMessage !== null) {
             if (parsed.isMissingPlaceIdColumn) {
               throw new Error(
@@ -1567,7 +1594,7 @@ export function createSupabaseRefreshStore(client: RateSupabaseClient): PlaceIdR
       query = callClientMethod(query, 'eq', 'google_place_id', previous);
       query = callClientMethod(query, 'select', 'master_id');
       const { raw } = await awaitQueryResult(query);
-      const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE });
+      const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE, extraSecrets });
       if (parsed.errorMessage !== null) {
         throw new Error(`place id write failed: ${parsed.errorMessage}`);
       }
@@ -1591,6 +1618,10 @@ export function createSupabaseRefreshStore(client: RateSupabaseClient): PlaceIdR
       return true;
     },
   };
+}
+
+export function createSupabaseRefreshStore(client: RateSupabaseClient): PlaceIdRefreshStore {
+  return createSupabaseRefreshStoreInternal(client);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1621,13 +1652,13 @@ export interface RefreshResult {
   readonly skipped: readonly string[];
 }
 
-export async function planRefresh(
+async function planRefreshInternal(
   store: PlaceIdRefreshStore,
   check: CheckFn,
   search: SearchFn,
-  args: RefreshArgs
+  safeArgs: RefreshArgs,
+  extraSecrets?: readonly (string | undefined)[]
 ): Promise<RefreshPlan> {
-  const safeArgs = validateRefreshArgs(args);
   const places = await store.listResolved(safeArgs.only);
   if (safeArgs.only) {
     const found = new Set(places.map(p => p.modelKey));
@@ -1681,10 +1712,10 @@ export async function planRefresh(
         }
       } catch (err) {
         if (err instanceof GoogleStopError) {
-          stoppedEarly = err.message;
+          stoppedEarly = safeThrownErrorMessage(err, extraSecrets);
           return;
         }
-        failed.push({ place, reason: safeThrownErrorMessage(err) });
+        failed.push({ place, reason: safeThrownErrorMessage(err, extraSecrets) });
       }
     }
   };
@@ -1702,14 +1733,24 @@ export async function planRefresh(
   };
 }
 
-export async function runRefresh(
+export async function planRefresh(
   store: PlaceIdRefreshStore,
   check: CheckFn,
   search: SearchFn,
   args: RefreshArgs
-): Promise<RefreshResult> {
+): Promise<RefreshPlan> {
   const safeArgs = validateRefreshArgs(args);
-  const plan = await planRefresh(store, check, search, safeArgs);
+  return planRefreshInternal(store, check, search, safeArgs);
+}
+
+async function runRefreshInternal(
+  store: PlaceIdRefreshStore,
+  check: CheckFn,
+  search: SearchFn,
+  safeArgs: RefreshArgs,
+  extraSecrets?: readonly (string | undefined)[]
+): Promise<RefreshResult> {
+  const plan = await planRefreshInternal(store, check, search, safeArgs, extraSecrets);
   if (!safeArgs.apply) return { dryRun: true, plan, written: 0, skipped: [] };
   if (plan.stoppedEarly) {
     throw new Error(`the run stopped early (${plan.stoppedEarly}): nothing written`);
@@ -1729,13 +1770,27 @@ export async function runRefresh(
         done.push(`${c.place.modelKey}  ${c.place.googlePlaceId} -> ${c.next ?? '(cleared)'}`);
       } else skipped.push(`${c.place.modelKey} (changed since the plan)`);
     } catch (err) {
-      // The old ids of the rows already written exist nowhere else: keep them in the error.
-      const base = safeThrownErrorMessage(err);
-      const summary = `${base} (after ${written} id(s) written; stopped at ${c.place.modelKey})`;
-      throw new PartialRefreshApplyError(summary, done, { cause: err });
+      // The old ids of the rows already written (and the in-flight failing row, which may have
+      // committed on the server before the transport failed) exist nowhere else: keep them all.
+      const base = safeThrownErrorMessage(err, extraSecrets);
+      const rawSummary = `after ${written} id(s) written; stopped at ${c.place.modelKey}: ${base}`;
+      const summary = sliceUtf16WellFormed(rawSummary, 500).trimEnd();
+      const unconfirmedLine = `UNCONFIRMED (write threw; verify DB): ${c.place.modelKey}  ${c.place.googlePlaceId} -> ${c.next ?? '(cleared)'}`;
+      const auditLines = [...done, unconfirmedLine];
+      throw new PartialRefreshApplyError(summary, auditLines);
     }
   }
   return { dryRun: false, plan, written, skipped };
+}
+
+export async function runRefresh(
+  store: PlaceIdRefreshStore,
+  check: CheckFn,
+  search: SearchFn,
+  args: RefreshArgs
+): Promise<RefreshResult> {
+  const safeArgs = validateRefreshArgs(args);
+  return runRefreshInternal(store, check, search, safeArgs);
 }
 
 /** One line per change with the old and the new id: the only record once an apply has run. */
@@ -1917,6 +1972,14 @@ export async function refreshGooglePlaceIds(
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
 
+  const rawApiKeyAlias = ownProp(safeEnv, 'GOOGLE_PLACES_API_KEY');
+  const runSecrets: readonly string[] = [
+    rawUrl,
+    secretKey,
+    key,
+    ...(typeof rawApiKeyAlias === 'string' && rawApiKeyAlias.length > 0 ? [rawApiKeyAlias] : []),
+  ];
+
   const secretEnv: Record<string, string | undefined> = {
     SUPABASE_URL: rawUrl,
     SUPABASE_SECRET_KEY: secretKey,
@@ -1926,17 +1989,17 @@ export async function refreshGooglePlaceIds(
   try {
     client = await clientFactory(secretEnv);
   } catch (err) {
-    throw new Error(redactSecrets(err, [rawUrl, secretKey, key]));
+    throw new Error(redactSecrets(err, runSecrets));
   }
   if (!resolveMethod(client, 'from')) {
     throw new Error('Supabase client method "from" is not available');
   }
 
-  const store = createSupabaseRefreshStore(client);
-  const check = (createCheckFn ?? createGoogleIdCheck)(key);
-  const search = (createSearchFn ?? createGoogleSearch)(key);
+  const store = createSupabaseRefreshStoreInternal(client, runSecrets);
   try {
-    return await runRefresh(store, check, search, safeArgs);
+    const check = (createCheckFn ?? createGoogleIdCheck)(key);
+    const search = (createSearchFn ?? createGoogleSearch)(key);
+    return await runRefreshInternal(store, check, search, safeArgs, runSecrets);
   } catch (err) {
     let isPartialApply = false;
     try {
@@ -1946,12 +2009,22 @@ export async function refreshGooglePlaceIds(
     }
     if (isPartialApply) {
       const partial = err as PartialRefreshApplyError;
-      const runSecrets: readonly string[] = [rawUrl, secretKey, key];
-      const redactedSummary = redactSecrets(partial.summary, runSecrets);
-      const redactedAudit = partial.writtenSoFar.map(line => redactAuditLine(line, runSecrets));
-      throw new PartialRefreshApplyError(redactedSummary, redactedAudit, { cause: err });
+      const rawSummary = readOwnPropStrict(partial, 'summary');
+      const redactedSummary = redactSecrets(
+        typeof rawSummary === 'string' && rawSummary.length > 0 ? rawSummary : partial,
+        runSecrets
+      );
+      const rawWritten = readOwnPropStrict(partial, 'writtenSoFar');
+      const redactedAudit: string[] = [];
+      for (const entry of snapshotAuditLines(rawWritten)) {
+        const cleaned = redactAuditLine(entry, runSecrets);
+        if (cleaned.length > 0) {
+          redactedAudit.push(cleaned);
+        }
+      }
+      throw new PartialRefreshApplyError(redactedSummary, redactedAudit);
     }
-    throw err;
+    throw new Error(redactSecrets(err, runSecrets));
   }
 }
 
@@ -2224,8 +2297,9 @@ if (isDirectExecution()) {
       const env = typeof process !== 'undefined' ? process.env : undefined;
       const partialAudit = extractPartialApplyAudit(err, env);
       if (partialAudit !== null && partialAudit.writtenSoFar.length > 0) {
-        // Flush every completed old -> new id record to stderr with backpressure
-        // handling so piped log collectors never lose recovery records on exit.
+        // Flush every completed old -> new id record (and the unconfirmed in-flight row,
+        // even when written === 0) to stderr with backpressure handling so piped log
+        // collectors never lose recovery records on exit.
         await writeAuditLinesToStderr(partialAudit.writtenSoFar);
         logger.error('refresh-google-place-ids.fatal', `Run failed: ${partialAudit.summary}`);
       } else {
