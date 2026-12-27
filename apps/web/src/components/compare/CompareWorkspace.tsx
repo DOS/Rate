@@ -27,6 +27,9 @@ import {
   forEachOwnArrayEntry,
   isPlainRecord,
   safeIsArray,
+  setOwnProperty,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
 } from '@/lib/client-guards';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
@@ -750,7 +753,8 @@ export function buildCompareMarkdownMinPriceRow(
     >)[],
   locale?: string | null
 ): string {
-  return `| **${rowLabel}** | ${items
+  const safeLabel = sanitizeCompareMarkdownCell(rowLabel);
+  return `| **${safeLabel}** | ${items
     .map((p) => {
       const catSlug = p.slug
         ? getMasterProductCategorySlug(p as MasterProduct)
@@ -765,7 +769,9 @@ export function buildCompareMarkdownMinPriceRow(
         categorySlug: catSlug,
         metadata: p.metadata as Record<string, unknown> | null | undefined,
       });
-      return formatComparePriceVnd(p.min_price, locale, cur, catSlug);
+      return sanitizeCompareMarkdownCell(
+        formatComparePriceVnd(p.min_price, locale, cur, catSlug)
+      );
     })
     .join(' | ')} |`;
 }
@@ -2378,18 +2384,784 @@ export function sanitizeCompareMerchantCount(value: unknown): number {
   return Math.min(10_000_000, Math.round(num));
 }
 
+export const COMPARE_CLIPBOARD_WRITE_TIMEOUT_MS = 5_000;
+export const COMPARE_COPIED_LINK_RESET_MS = 2_000;
+export const COMPARE_COPIED_MARKDOWN_RESET_MS = 2_200;
+export const COMPARE_WATCHED_ALL_TOAST_RESET_MS = 2_200;
+export const MAX_COMPARE_EXPORT_URL_LENGTH = 2_048;
+export const MAX_COMPARE_EXPORT_FILENAME_LENGTH = 128;
+
+const MAX_COMPARE_CLIPBOARD_TIMEOUT_MS = 60_000;
+const MAX_COMPARE_TOAST_RESET_MS = 60_000;
+const UNSAFE_COMPARE_FILENAME_CHARS_RE = /[/\\:*?"<>|]+/g;
+const COMPARE_UNSET = Symbol('compare-unset');
+
+export interface CompareClipboardLike {
+  readonly writeText?: (text: string) => Promise<void> | void;
+}
+
+export interface CompareClipboardDeps {
+  readonly navigator?: unknown;
+  readonly clipboard?: unknown;
+  readonly timeoutMs?: number;
+  readonly setTimeoutFn?: (
+    cb: () => void,
+    ms: number
+  ) => ReturnType<typeof setTimeout>;
+  readonly clearTimeoutFn?: (timer: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface CompareDownloadAnchorLike {
+  href: string;
+  download: string;
+  rel?: string;
+  style?: { display?: string } | null;
+  parentNode?: {
+    readonly removeChild?: (node: CompareDownloadAnchorLike) => unknown;
+  } | null;
+  click: () => void;
+  remove?: () => void;
+}
+
+export interface CompareDownloadBodyLike {
+  readonly appendChild?: (node: CompareDownloadAnchorLike) => unknown;
+  readonly removeChild?: (node: CompareDownloadAnchorLike) => unknown;
+}
+
+export interface CompareDownloadDocumentLike {
+  readonly createElement?: (tagName: string) => CompareDownloadAnchorLike;
+  readonly body?: CompareDownloadBodyLike | null;
+}
+
+export interface CompareDownloadUrlLike {
+  readonly createObjectURL?: (blob: Blob) => string;
+  readonly revokeObjectURL?: (url: string) => void;
+}
+
+export interface CompareFileDownloadDeps {
+  readonly BlobCtor?: typeof Blob;
+  readonly URLObj?: CompareDownloadUrlLike | null;
+  readonly createObjectURL?: (blob: Blob) => string;
+  readonly revokeObjectURL?: (url: string) => void;
+  readonly document?: CompareDownloadDocumentLike | null;
+}
+
 export function sanitizeCompareMarkdownCell(
   value: unknown,
   fallback = '-'
 ): string {
   if (typeof value !== 'string') return fallback;
-  const cleaned = value
-    .replace(COMPARE_CONTROL_CHARS_RE, ' ')
-    .replace(/\|/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 160);
+  const cleaned = sliceUtf16Safe(
+    stripLoneSurrogates(value)
+      .replace(COMPARE_CONTROL_CHARS_RE, ' ')
+      .replace(/\|/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    160
+  ).trim();
   return cleaned || fallback;
+}
+
+export function sanitizeCompareExportUrl(rawUrl: unknown): string {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_COMPARE_EXPORT_URL_LENGTH * 2 ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return '';
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\s\\]/u.test(trimmed)) {
+    return '';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    if (parsed.username || parsed.password || !parsed.hostname) {
+      return '';
+    }
+    const normalized = parsed.toString().replace(/\|/g, '%7C');
+    if (
+      normalized.length > MAX_COMPARE_EXPORT_URL_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(normalized) ||
+      HAS_LONE_SURROGATE_RE.test(normalized)
+    ) {
+      return '';
+    }
+    return normalized;
+  } catch {
+    return '';
+  }
+}
+
+function readSafeCompareLocationHref(): string {
+  try {
+    if (typeof window === 'undefined' || !window) return '';
+    const loc = window.location;
+    if (!loc || typeof loc !== 'object') return '';
+    return typeof loc.href === 'string' ? loc.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function trimOuterCompareFilenameChars(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (
+    start < end &&
+    (value.charCodeAt(start) === 45 || value.charCodeAt(start) === 46)
+  ) {
+    start += 1;
+  }
+  while (
+    end > start &&
+    (value.charCodeAt(end - 1) === 45 || value.charCodeAt(end - 1) === 46)
+  ) {
+    end -= 1;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
+function sanitizeCompareFilenameSegment(
+  raw: unknown,
+  maxSegmentLen: number
+): string {
+  if (typeof raw !== 'string') return '';
+  const bounded = sliceUtf16Safe(raw, Math.max(maxSegmentLen * 4, 256));
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(COMPARE_CONTROL_CHARS_RE, '')
+    .replace(UNSAFE_COMPARE_FILENAME_CHARS_RE, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-');
+  const trimmed = trimOuterCompareFilenameChars(cleaned);
+  if (!trimmed || trimmed === '.' || trimmed === '..') {
+    return '';
+  }
+  const sliced = trimOuterCompareFilenameChars(
+    sliceUtf16Safe(trimmed, maxSegmentLen)
+  );
+  return sliced && sliced !== '.' && sliced !== '..' ? sliced : '';
+}
+
+function sanitizeCompareExportExtension(ext: unknown): string {
+  if (typeof ext !== 'string') return 'txt';
+  const cleaned = stripLoneSurrogates(sliceUtf16Safe(ext, 32))
+    .replace(COMPARE_CONTROL_CHARS_RE, '')
+    .trim()
+    .replace(/^\.+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 8);
+  return cleaned || 'txt';
+}
+
+export function sanitizeCompareExportFilename(
+  category: unknown,
+  slugs: readonly unknown[],
+  ext: unknown,
+  maxLen: number = MAX_COMPARE_EXPORT_FILENAME_LENGTH
+): string {
+  const safeMaxLen =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen >= 24
+      ? Math.min(255, Math.floor(maxLen))
+      : MAX_COMPARE_EXPORT_FILENAME_LENGTH;
+  const safeCategory = sanitizeCompareFilenameSegment(category, 32) || 'items';
+  const safeExt = sanitizeCompareExportExtension(ext);
+  const safeSlugs: string[] = [];
+  if (safeIsArray(slugs)) {
+    forEachOwnArrayEntry(slugs, 16, (entry) => {
+      const seg = sanitizeCompareFilenameSegment(entry, 48);
+      if (seg) {
+        appendItem(safeSlugs, seg);
+      }
+    });
+  }
+  const slugPart = safeSlugs.length > 0 ? safeSlugs.join('-vs-') : 'export';
+  const extSuffix = `.${safeExt}`;
+  const stemCandidate = `rate-compare-${safeCategory}-${slugPart}`;
+  const full = `${stemCandidate}${extSuffix}`;
+  if (full.length <= safeMaxLen) {
+    return full;
+  }
+  const maxStemLen = Math.max(12, safeMaxLen - extSuffix.length);
+  const boundedStem =
+    trimOuterCompareFilenameChars(sliceUtf16Safe(stemCandidate, maxStemLen)) ||
+    'rate-compare';
+  return `${boundedStem}${extSuffix}`;
+}
+
+export function clearCompareToastTimer(
+  timerRef: { current: ReturnType<typeof setTimeout> | null },
+  clearTimeoutFn?: (timer: ReturnType<typeof setTimeout>) => void
+): void {
+  try {
+    const pending = timerRef.current;
+    timerRef.current = null;
+    if (pending === null || pending === undefined) return;
+    const clearFn =
+      typeof clearTimeoutFn === 'function'
+        ? clearTimeoutFn
+        : typeof clearTimeout === 'function'
+          ? clearTimeout
+          : null;
+    clearFn?.(pending);
+  } catch {
+    // Ignore timer cleanup errors
+  }
+}
+
+export function scheduleCompareToastReset(options: {
+  readonly timerRef: { current: ReturnType<typeof setTimeout> | null };
+  readonly mountedRef: { readonly current: boolean };
+  readonly onReset: () => void;
+  readonly delayMs: number;
+  readonly setTimeoutFn?: (
+    cb: () => void,
+    ms: number
+  ) => ReturnType<typeof setTimeout>;
+  readonly clearTimeoutFn?: (timer: ReturnType<typeof setTimeout>) => void;
+}): void {
+  clearCompareToastTimer(options.timerRef, options.clearTimeoutFn);
+  try {
+    if (!options.mountedRef.current) return;
+  } catch {
+    return;
+  }
+  const safeDelay =
+    typeof options.delayMs === 'number' &&
+    Number.isFinite(options.delayMs) &&
+    options.delayMs >= 0
+      ? Math.min(MAX_COMPARE_TOAST_RESET_MS, Math.floor(options.delayMs))
+      : COMPARE_COPIED_LINK_RESET_MS;
+  const scheduleFn =
+    typeof options.setTimeoutFn === 'function'
+      ? options.setTimeoutFn
+      : typeof setTimeout === 'function'
+        ? (cb: () => void, ms: number) => setTimeout(cb, ms)
+        : null;
+  if (!scheduleFn) return;
+  try {
+    let fired = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    timer = scheduleFn(() => {
+      fired = true;
+      if (timer !== null && options.timerRef.current === timer) {
+        options.timerRef.current = null;
+      }
+      try {
+        if (!options.mountedRef.current) return;
+        options.onReset();
+      } catch {
+        // Ignore state reset errors
+      }
+    }, safeDelay);
+    if (!fired && timer !== null) {
+      options.timerRef.current = timer;
+    }
+  } catch {
+    options.timerRef.current = null;
+  }
+}
+
+export async function writeCompareClipboardText(
+  text: string,
+  deps?: CompareClipboardDeps
+): Promise<boolean> {
+  if (typeof text !== 'string' || text.length === 0) return false;
+
+  let hasDeps = false;
+  let clipboardOverride: unknown = COMPARE_UNSET;
+  let navOverride: unknown = COMPARE_UNSET;
+  let safeTimeoutMs = COMPARE_CLIPBOARD_WRITE_TIMEOUT_MS;
+  let scheduleTimeout:
+    ((cb: () => void, ms: number) => ReturnType<typeof setTimeout>) | null =
+    null;
+  let clearFn: ((timer: ReturnType<typeof setTimeout>) => void) | null = null;
+
+  try {
+    if (deps !== undefined && deps !== null) {
+      if (typeof deps !== 'object' || safeIsArray(deps)) {
+        return false;
+      }
+      hasDeps = true;
+    }
+    if (hasDeps && Object.hasOwn(deps!, 'clipboard')) {
+      clipboardOverride = deps!.clipboard;
+    }
+    if (hasDeps && Object.hasOwn(deps!, 'navigator')) {
+      navOverride = deps!.navigator;
+    }
+    if (hasDeps && Object.hasOwn(deps!, 'timeoutMs')) {
+      const rawTimeout = deps!.timeoutMs;
+      if (
+        typeof rawTimeout === 'number' &&
+        Number.isFinite(rawTimeout) &&
+        rawTimeout > 0
+      ) {
+        safeTimeoutMs = Math.min(
+          MAX_COMPARE_CLIPBOARD_TIMEOUT_MS,
+          Math.floor(rawTimeout)
+        );
+      }
+    }
+    if (
+      hasDeps &&
+      Object.hasOwn(deps!, 'setTimeoutFn') &&
+      typeof deps!.setTimeoutFn === 'function'
+    ) {
+      scheduleTimeout = deps!.setTimeoutFn;
+    } else if (typeof setTimeout === 'function') {
+      scheduleTimeout = (cb, ms) => setTimeout(cb, ms);
+    }
+    if (
+      hasDeps &&
+      Object.hasOwn(deps!, 'clearTimeoutFn') &&
+      typeof deps!.clearTimeoutFn === 'function'
+    ) {
+      clearFn = deps!.clearTimeoutFn;
+    } else if (typeof clearTimeout === 'function') {
+      clearFn = (timer) => clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+
+  let clipboard: unknown = null;
+  let writeTextFn: CompareClipboardLike['writeText'] | undefined;
+  try {
+    if (clipboardOverride !== COMPARE_UNSET) {
+      clipboard = clipboardOverride;
+    } else {
+      const nav =
+        navOverride !== COMPARE_UNSET
+          ? navOverride
+          : typeof navigator !== 'undefined'
+            ? navigator
+            : undefined;
+      if (nav === null || typeof nav !== 'object' || safeIsArray(nav)) {
+        return false;
+      }
+      clipboard = (nav as { clipboard?: unknown }).clipboard;
+    }
+    if (
+      clipboard === null ||
+      typeof clipboard !== 'object' ||
+      safeIsArray(clipboard)
+    ) {
+      return false;
+    }
+    const candidate = (clipboard as CompareClipboardLike).writeText;
+    if (typeof candidate !== 'function') {
+      return false;
+    }
+    writeTextFn = candidate;
+  } catch {
+    return false;
+  }
+
+  let writePromise: Promise<unknown>;
+  try {
+    writePromise = Promise.resolve(writeTextFn.call(clipboard, text));
+  } catch {
+    return false;
+  }
+  writePromise.catch(() => {
+    // Absorb late rejection if timeout settles first
+  });
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+
+      if (scheduleTimeout) {
+        try {
+          let fired = false;
+          const handle = scheduleTimeout(() => {
+            fired = true;
+            timer = null;
+            finish(false);
+          }, safeTimeoutMs);
+          if (!fired) {
+            timer = handle;
+          }
+        } catch {
+          timer = null;
+          finish(false);
+          return;
+        }
+      }
+
+      writePromise.then(
+        () => finish(true),
+        () => finish(false)
+      );
+    });
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null) {
+      const pendingTimer = timer;
+      timer = null;
+      try {
+        clearFn?.(pendingTimer);
+      } catch {
+        // Ignore timer cleanup errors
+      }
+    }
+  }
+}
+
+export function triggerCompareFileDownload(
+  content: string,
+  mimeType: string,
+  filename: string,
+  deps?: CompareFileDownloadDeps
+): boolean {
+  if (
+    typeof content !== 'string' ||
+    typeof mimeType !== 'string' ||
+    !mimeType.trim() ||
+    typeof filename !== 'string' ||
+    !filename.trim() ||
+    filename.length > 255 ||
+    filename === '.' ||
+    filename === '..' ||
+    /[/\\]/.test(filename) ||
+    HAS_CONTROL_CHAR_RE.test(filename) ||
+    HAS_LONE_SURROGATE_RE.test(filename)
+  ) {
+    return false;
+  }
+
+  let hasDeps = false;
+  let BlobCtor: typeof Blob | undefined;
+  let doc: CompareDownloadDocumentLike | null | undefined;
+  let createElementFn: CompareDownloadDocumentLike['createElement'] | undefined;
+  let body: CompareDownloadBodyLike | null = null;
+  let appendChildFn: ((node: CompareDownloadAnchorLike) => unknown) | undefined;
+  let createUrl: ((blob: Blob) => string) | null = null;
+  let revokeUrl: ((url: string) => void) | null = null;
+
+  try {
+    if (deps !== undefined && deps !== null) {
+      if (typeof deps !== 'object' || safeIsArray(deps)) {
+        return false;
+      }
+      hasDeps = true;
+    }
+
+    BlobCtor =
+      hasDeps && Object.hasOwn(deps!, 'BlobCtor')
+        ? deps!.BlobCtor
+        : typeof Blob === 'function'
+          ? Blob
+          : undefined;
+    if (typeof BlobCtor !== 'function') return false;
+
+    doc =
+      hasDeps && Object.hasOwn(deps!, 'document')
+        ? deps!.document
+        : typeof document !== 'undefined'
+          ? (document as unknown as CompareDownloadDocumentLike)
+          : undefined;
+    if (
+      !doc ||
+      typeof doc !== 'object' ||
+      safeIsArray(doc) ||
+      typeof doc.createElement !== 'function'
+    ) {
+      return false;
+    }
+    createElementFn = doc.createElement;
+
+    body = doc.body ?? null;
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      safeIsArray(body) ||
+      typeof body.appendChild !== 'function'
+    ) {
+      return false;
+    }
+    appendChildFn = body.appendChild;
+
+    if (hasDeps && Object.hasOwn(deps!, 'createObjectURL')) {
+      createUrl =
+        typeof deps!.createObjectURL === 'function'
+          ? deps!.createObjectURL
+          : null;
+    } else if (hasDeps && Object.hasOwn(deps!, 'URLObj')) {
+      const urlObj = deps!.URLObj;
+      if (
+        urlObj &&
+        typeof urlObj === 'object' &&
+        !safeIsArray(urlObj) &&
+        typeof urlObj.createObjectURL === 'function'
+      ) {
+        const boundCreate = urlObj.createObjectURL;
+        createUrl = (blob: Blob) => boundCreate.call(urlObj, blob);
+      }
+    } else if (
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      createUrl = (blob: Blob) => URL.createObjectURL(blob);
+    }
+    if (!createUrl) return false;
+  } catch {
+    return false;
+  }
+
+  try {
+    if (hasDeps && Object.hasOwn(deps!, 'revokeObjectURL')) {
+      revokeUrl =
+        typeof deps!.revokeObjectURL === 'function'
+          ? deps!.revokeObjectURL
+          : null;
+    } else if (hasDeps && Object.hasOwn(deps!, 'URLObj')) {
+      const urlObj = deps!.URLObj;
+      if (
+        urlObj &&
+        typeof urlObj === 'object' &&
+        !safeIsArray(urlObj) &&
+        typeof urlObj.revokeObjectURL === 'function'
+      ) {
+        const boundRevoke = urlObj.revokeObjectURL;
+        revokeUrl = (url: string) => boundRevoke.call(urlObj, url);
+      }
+    } else if (
+      typeof URL !== 'undefined' &&
+      typeof URL.revokeObjectURL === 'function'
+    ) {
+      revokeUrl = (url: string) => URL.revokeObjectURL(url);
+    }
+  } catch {
+    revokeUrl = null;
+  }
+
+  let objectUrl: string | null = null;
+  let anchor: CompareDownloadAnchorLike | null = null;
+  let appended = false;
+
+  try {
+    const blob = new BlobCtor([content], { type: mimeType });
+    objectUrl = createUrl(blob);
+    if (typeof objectUrl !== 'string' || !objectUrl) return false;
+    anchor = createElementFn.call(doc, 'a');
+    if (
+      !anchor ||
+      typeof anchor !== 'object' ||
+      typeof anchor.click !== 'function'
+    ) {
+      return false;
+    }
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    try {
+      if (anchor.style && typeof anchor.style === 'object') {
+        anchor.style.display = 'none';
+      }
+    } catch {
+      // Ignore read-only or hostile anchor.style
+    }
+    appendChildFn.call(body, anchor);
+    appended = true;
+    anchor.click();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (anchor && appended) {
+      try {
+        if (typeof anchor.remove === 'function') {
+          anchor.remove();
+        } else if (
+          anchor.parentNode &&
+          typeof anchor.parentNode.removeChild === 'function'
+        ) {
+          anchor.parentNode.removeChild(anchor);
+        } else if (typeof body.removeChild === 'function') {
+          body.removeChild(anchor);
+        }
+      } catch {
+        // Ignore DOM cleanup errors
+      }
+    }
+    if (objectUrl) {
+      try {
+        revokeUrl?.(objectUrl);
+      } catch {
+        // Ignore revokeObjectURL errors
+      }
+    }
+  }
+}
+
+export function buildCompareMatrixRowValues(
+  products: readonly MasterProduct[],
+  renderValue: (p: MasterProduct) => string
+): Record<string, string> {
+  const values: Record<string, string> = Object.create(null);
+  if (!safeIsArray(products) || typeof renderValue !== 'function') {
+    return values;
+  }
+  forEachOwnArrayEntry(products, 32, (entry) => {
+    if (!isComparePlainRecord(entry)) return;
+    const rawSlug = readCompareOwnField(entry, 'slug');
+    if (typeof rawSlug !== 'string') return;
+    if (
+      !rawSlug.trim() ||
+      rawSlug.length > 256 ||
+      HAS_CONTROL_CHAR_RE.test(rawSlug) ||
+      HAS_LONE_SURROGATE_RE.test(rawSlug) ||
+      UNSAFE_OBJECT_KEYS.has(rawSlug.toLowerCase())
+    ) {
+      return;
+    }
+    let rendered: unknown;
+    try {
+      rendered = renderValue(entry as unknown as MasterProduct);
+    } catch {
+      return;
+    }
+    const safeVal =
+      typeof rendered === 'string' ? stripLoneSurrogates(rendered) : '-';
+    setOwnProperty(values, rawSlug, safeVal);
+  });
+  return values;
+}
+
+function readCompareKeySpecString(
+  keySpecs: unknown,
+  field: keyof KeySpecs
+): string {
+  if (!isComparePlainRecord(keySpecs)) return '';
+  const val = readCompareOwnField(keySpecs, field);
+  return typeof val === 'string' ? val : '';
+}
+
+export interface CompareMarkdownReportInput {
+  readonly title: string;
+  readonly auditUrlLabel: string;
+  readonly rawUrl: unknown;
+  readonly colSpecLabel: string;
+  readonly rowUserRatingLabel: string;
+  readonly rowExpertRatingLabel: string;
+  readonly rowMinPriceLabel: string;
+  readonly rowDealRadarLabel: string;
+  readonly rowHardwareMemoryLabel: string;
+  readonly rowBatteryEnergyLabel: string;
+  readonly unratedShortLabel: string;
+  readonly expertPrefix: string;
+  readonly automatedPrefix: string;
+  readonly products: readonly MasterProduct[];
+  readonly locale: string;
+  readonly getSignal: (slug: string) => RadarSignal | null | undefined;
+}
+
+export function buildCompareMarkdownReport(
+  input: CompareMarkdownReportInput
+): string {
+  if (!safeIsArray(input.products) || input.products.length === 0) return '';
+  const { products, locale } = input;
+  const headerCols = [
+    sanitizeCompareMarkdownCell(input.colSpecLabel),
+    ...products.map((p) => sanitizeCompareMarkdownCell(p.name)),
+  ];
+  const sepCols = headerCols.map(() => '---');
+  const safeAuditUrl = sanitizeCompareExportUrl(input.rawUrl);
+  const lines: string[] = [
+    `### ${sanitizeCompareMarkdownCell(input.title)}`,
+    ...(safeAuditUrl
+      ? [
+          `- **${sanitizeCompareMarkdownCell(input.auditUrlLabel)}:** ${safeAuditUrl}`,
+        ]
+      : []),
+    '',
+    `| ${headerCols.join(' | ')} |`,
+    `| ${sepCols.join(' | ')} |`,
+    `| **${sanitizeCompareMarkdownCell(input.rowUserRatingLabel)}** | ${products
+      .map((p) => {
+        const r = getEffectiveRating(p);
+        const cnt = resolveEffectiveReviewCount(p);
+        return sanitizeCompareMarkdownCell(
+          r > 0
+            ? `★ ${formatScoreFixed(shownRating(p), 1)}/5.0 (${cnt} review)`
+            : input.unratedShortLabel
+        );
+      })
+      .join(' | ')} |`,
+    `| **${sanitizeCompareMarkdownCell(input.rowExpertRatingLabel)}** | ${products
+      .map((p) => {
+        const exp5 = resolveCompareExpertRating5Shown(p);
+        const prefix = isRecordAutomatedBenchmarkOnly(p)
+          ? input.automatedPrefix
+          : input.expertPrefix;
+        return sanitizeCompareMarkdownCell(
+          exp5 != null
+            ? `${prefix} ${formatScoreFixed(exp5, 1)}/5.0`
+            : input.unratedShortLabel
+        );
+      })
+      .join(' | ')} |`,
+    buildCompareMarkdownMinPriceRow(input.rowMinPriceLabel, products, locale),
+    `| **${sanitizeCompareMarkdownCell(input.rowDealRadarLabel)}** | ${products
+      .map((p) =>
+        sanitizeCompareMarkdownCell(
+          radarMarkdownCell(input.getSignal(p.slug), locale)
+        )
+      )
+      .join(' | ')} |`,
+    `| **${sanitizeCompareMarkdownCell(input.rowHardwareMemoryLabel)}** | ${products
+      .map((p) => {
+        const ram = resolveCompareRamGb(p);
+        const rom = resolveCompareStorageGb(p);
+        const chipPart = sanitizeCompareMarkdownCell(
+          readCompareKeySpecString(p.key_specs, 'chip'),
+          ''
+        );
+        const ramPart = ram
+          ? `${ram}GB RAM`
+          : sanitizeCompareMarkdownCell(
+              readCompareKeySpecString(p.key_specs, 'ram'),
+              ''
+            );
+        const storagePart = rom
+          ? `${rom >= 1024 ? `${rom / 1024}TB` : `${rom}GB`}`
+          : sanitizeCompareMarkdownCell(
+              readCompareKeySpecString(p.key_specs, 'storage'),
+              ''
+            );
+        const parts = [chipPart, ramPart, storagePart].filter(Boolean);
+        return sanitizeCompareMarkdownCell(
+          parts.length > 0 ? parts.join(' / ') : '-'
+        );
+      })
+      .join(' | ')} |`,
+    `| **${sanitizeCompareMarkdownCell(input.rowBatteryEnergyLabel)}** | ${products
+      .map((p) => {
+        const mah = resolveCompareBatteryMah(p);
+        const batterySpec = readCompareKeySpecString(p.key_specs, 'battery');
+        return sanitizeCompareMarkdownCell(
+          mah ? `${mah} mAh` : batterySpec || '-'
+        );
+      })
+      .join(' | ')} |`,
+  ];
+  return lines.join('\n');
 }
 
 function buildCategoryTabs(t: CompareTranslator): Array<{
@@ -3553,11 +4325,25 @@ export default function CompareWorkspace({
   const [isSearching, setIsSearching] = useState(false);
   const mountedRef = useRef(true);
   const remoteSearchGenerationRef = useRef(0);
+  const copiedLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copiedMarkdownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const watchedAllToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const copiedLinkSeqRef = useRef(0);
+  const copiedMarkdownSeqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       remoteSearchGenerationRef.current += 1;
+      copiedLinkSeqRef.current += 1;
+      copiedMarkdownSeqRef.current += 1;
+      clearCompareToastTimer(copiedLinkTimerRef);
+      clearCompareToastTimer(copiedMarkdownTimerRef);
+      clearCompareToastTimer(watchedAllToastTimerRef);
     };
   }, []);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -4759,89 +5545,85 @@ export default function CompareWorkspace({
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
 
   const handleCopyShareLink = async () => {
-    if (typeof window === 'undefined') return;
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      // Ignore clipboard permission errors
+    if (typeof window === 'undefined' || !mountedRef.current) return;
+    const safeHref = sanitizeCompareExportUrl(readSafeCompareLocationHref());
+    if (!safeHref) return;
+    const seq = copiedLinkSeqRef.current + 1;
+    copiedLinkSeqRef.current = seq;
+    clearCompareToastTimer(copiedLinkTimerRef);
+    const copied = await writeCompareClipboardText(safeHref);
+    if (!mountedRef.current || copiedLinkSeqRef.current !== seq) return;
+    if (!copied) {
+      setCopiedLink(false);
+      return;
     }
+    setCopiedLink(true);
+    scheduleCompareToastReset({
+      timerRef: copiedLinkTimerRef,
+      mountedRef,
+      onReset: () => {
+        if (copiedLinkSeqRef.current === seq) {
+          setCopiedLink(false);
+        }
+      },
+      delayMs: COMPARE_COPIED_LINK_RESET_MS,
+    });
   };
 
   const handleCopyMarkdownReport = async () => {
-    if (typeof window === 'undefined' || products.length === 0) return;
-    try {
-      const headerCols = [
-        t('mdReportColSpec'),
-        ...products.map((p) => sanitizeCompareMarkdownCell(p.name)),
-      ];
-      const sepCols = headerCols.map(() => '---');
-      const lines: string[] = [
-        `### ${t('mdReportTitle', { category: activeCategoryMeta.label })}`,
-        `- **${t('mdAuditUrl')}:** ${window.location.href}`,
-        '',
-        `| ${headerCols.join(' | ')} |`,
-        `| ${sepCols.join(' | ')} |`,
-        `| **${t('mdRowUserRating')}** | ${products
-          .map((p) => {
-            const r = getEffectiveRating(p);
-            const cnt = resolveEffectiveReviewCount(p);
-            return r > 0
-              ? `★ ${formatScoreFixed(shownRating(p), 1)}/5.0 (${cnt} review)`
-              : t('unratedShort');
-          })
-          .join(' | ')} |`,
-        `| **${t(
-          allExpertScoredAreAutomated
-            ? 'mdRowAutomatedBenchmarkRating'
-            : 'mdRowExpertRating'
-        )}** | ${products
-          .map((p) => {
-            const exp5 = resolveCompareExpertRating5Shown(p);
-            const prefix = isRecordAutomatedBenchmarkOnly(p)
-              ? automatedPrefix
-              : expertPrefix;
-            return exp5 != null
-              ? `${prefix} ${formatScoreFixed(exp5, 1)}/5.0`
-              : t('unratedShort');
-          })
-          .join(' | ')} |`,
-        buildCompareMarkdownMinPriceRow(t('mdRowMinPrice'), products, locale),
-        `| **${t('mdRowDealRadar')}** | ${products
-          .map((p) =>
-            radarMarkdownCell(getRadarSignal(radarIndex, p.slug), locale)
-          )
-          .join(' | ')} |`,
-        `| **${t('mdRowHardwareMemory')}** | ${products
-          .map((p) => {
-            const ks = (p.key_specs || {}) as KeySpecs;
-            const ram = resolveCompareRamGb(p);
-            const rom = resolveCompareStorageGb(p);
-            const parts = [
-              ks.chip,
-              ram ? `${ram}GB RAM` : ks.ram,
-              rom
-                ? `${rom >= 1024 ? `${rom / 1024}TB` : `${rom}GB`}`
-                : ks.storage,
-            ].filter(Boolean);
-            return parts.length > 0 ? parts.join(' / ') : '-';
-          })
-          .join(' | ')} |`,
-        `| **${t('mdRowBatteryEnergy')}** | ${products
-          .map((p) => {
-            const ks = (p.key_specs || {}) as KeySpecs;
-            const mah = resolveCompareBatteryMah(p);
-            return mah ? `${mah} mAh` : ks.battery || '-';
-          })
-          .join(' | ')} |`,
-      ];
-      await navigator.clipboard.writeText(lines.join('\n'));
-      setCopiedMarkdown(true);
-      setTimeout(() => setCopiedMarkdown(false), 2200);
-    } catch {
-      // Ignore clipboard permission errors
+    if (
+      typeof window === 'undefined' ||
+      products.length === 0 ||
+      !mountedRef.current
+    ) {
+      return;
     }
+    const seq = copiedMarkdownSeqRef.current + 1;
+    copiedMarkdownSeqRef.current = seq;
+    clearCompareToastTimer(copiedMarkdownTimerRef);
+    const safeCategoryLabel = sanitizeCompareMarkdownCell(
+      activeCategoryMeta.label
+    );
+    const markdown = buildCompareMarkdownReport({
+      title: t('mdReportTitle', { category: safeCategoryLabel }),
+      auditUrlLabel: t('mdAuditUrl'),
+      rawUrl: readSafeCompareLocationHref(),
+      colSpecLabel: t('mdReportColSpec'),
+      rowUserRatingLabel: t('mdRowUserRating'),
+      rowExpertRatingLabel: t(
+        allExpertScoredAreAutomated
+          ? 'mdRowAutomatedBenchmarkRating'
+          : 'mdRowExpertRating'
+      ),
+      rowMinPriceLabel: t('mdRowMinPrice'),
+      rowDealRadarLabel: t('mdRowDealRadar'),
+      rowHardwareMemoryLabel: t('mdRowHardwareMemory'),
+      rowBatteryEnergyLabel: t('mdRowBatteryEnergy'),
+      unratedShortLabel: t('unratedShort'),
+      expertPrefix,
+      automatedPrefix,
+      products,
+      locale,
+      getSignal: (slug) => getRadarSignal(radarIndex, slug),
+    });
+    if (!markdown) return;
+    const copied = await writeCompareClipboardText(markdown);
+    if (!mountedRef.current || copiedMarkdownSeqRef.current !== seq) return;
+    if (!copied) {
+      setCopiedMarkdown(false);
+      return;
+    }
+    setCopiedMarkdown(true);
+    scheduleCompareToastReset({
+      timerRef: copiedMarkdownTimerRef,
+      mountedRef,
+      onReset: () => {
+        if (copiedMarkdownSeqRef.current === seq) {
+          setCopiedMarkdown(false);
+        }
+      },
+      delayMs: COMPARE_COPIED_MARKDOWN_RESET_MS,
+    });
   };
 
   const handleDownloadCompareCsv = () => {
@@ -4890,15 +5672,16 @@ export default function CompareWorkspace({
         );
       }
     }
-    const blob = new Blob([`\uFEFF${rows.join('\n')}`], {
-      type: 'text/csv;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-compare-${activeCategory}-${products.map((p) => p.slug).join('-vs-')}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const filename = sanitizeCompareExportFilename(
+      activeCategory,
+      products.map((p) => p.slug),
+      'csv'
+    );
+    triggerCompareFileDownload(
+      `\uFEFF${rows.join('\n')}`,
+      'text/csv;charset=utf-8;',
+      filename
+    );
   };
 
   const handleDownloadCompareJson = () => {
@@ -4925,21 +5708,29 @@ export default function CompareWorkspace({
           .map((row) => ({
             id: row.id,
             label: row.label,
-            values: Object.fromEntries(
-              products.map((p) => [p.slug, row.renderValue(p)])
+            values: buildCompareMatrixRowValues(products, (p) =>
+              row.renderValue(p)
             ),
           })),
       })),
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-compare-${activeCategory}-${products.map((p) => p.slug).join('-vs-')}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(payload, null, 2);
+    } catch {
+      return;
+    }
+    if (typeof serialized !== 'string' || !serialized) return;
+    const filename = sanitizeCompareExportFilename(
+      activeCategory,
+      products.map((p) => p.slug),
+      'json'
+    );
+    triggerCompareFileDownload(
+      serialized,
+      'application/json;charset=utf-8;',
+      filename
+    );
   };
 
   const handleWatchAllCompared = () => {
@@ -4952,8 +5743,14 @@ export default function CompareWorkspace({
         currency: pCur,
       });
     }
+    if (!mountedRef.current) return;
     setWatchedAllToast(true);
-    setTimeout(() => setWatchedAllToast(false), 2200);
+    scheduleCompareToastReset({
+      timerRef: watchedAllToastTimerRef,
+      mountedRef,
+      onReset: () => setWatchedAllToast(false),
+      delayMs: COMPARE_WATCHED_ALL_TOAST_RESET_MS,
+    });
   };
 
   const headToHeadSummary = useMemo(
