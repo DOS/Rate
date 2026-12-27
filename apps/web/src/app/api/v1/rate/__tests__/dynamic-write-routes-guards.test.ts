@@ -549,13 +549,17 @@ describe('places/[id]/photos/route.ts hardening (DOS/Rate#4083)', () => {
         schema() {
           return {
             from(table: string) {
-              let mode: 'select' | 'insert' = 'select';
+              let mode: 'select' | 'insert' | 'delete' = 'select';
               const builder: Record<string, unknown> = {
                 select() {
                   return builder;
                 },
                 insert() {
                   mode = 'insert';
+                  return builder;
+                },
+                delete() {
+                  mode = 'delete';
                   return builder;
                 },
                 eq() {
@@ -576,6 +580,16 @@ describe('places/[id]/photos/route.ts hardening (DOS/Rate#4083)', () => {
                     throw makeSensitiveError('place_photos_insert_crash');
                   }
                   return { data: null, error: null };
+                },
+                then(
+                  resolve: (val: unknown) => unknown,
+                  reject?: (err: unknown) => unknown
+                ) {
+                  const result =
+                    table === 'place_photos' && mode === 'delete'
+                      ? { data: null, error: null, status: 200 }
+                      : { data: null, error: null, status: 200 };
+                  return Promise.resolve(result).then(resolve, reject);
                 },
               };
               return builder;
@@ -675,10 +689,10 @@ describe('places/[id]/photos/route.ts hardening (DOS/Rate#4083)', () => {
     assert.equal(
       thumbCrash.uploaded.size,
       0,
-      'main photo must be cleaned up when thumbnail upload throws'
+      'main and thumbnail paths must be cleaned up when thumbnail upload throws'
     );
     assert.equal(thumbCrash.removedCalls.length, 1);
-    assert.equal(thumbCrash.removedCalls[0]?.length, 1);
+    assert.equal(thumbCrash.removedCalls[0]?.length, 2);
 
     // Scenario 3: DB insert throws AND storage cleanup also throws -> still sanitized 500
     const doubleCrash = makeUploadScenario({
