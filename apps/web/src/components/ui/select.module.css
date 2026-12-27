@@ -16,6 +16,10 @@
     white-space: nowrap;
   }
 
+  .select:disabled {
+    cursor: not-allowed;
+  }
+
   .select selectedcontent {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -25,6 +29,9 @@
   .select::picker(select) {
     margin-block-start: 4px;
     padding: 4px;
+    max-block-size: min(20rem, 60dvb);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     border: 1px solid var(--rate-border-strong);
     border-radius: var(--rate-radius-btn);
     background-color: var(--rate-bg-surface);
@@ -54,9 +61,15 @@
     cursor: pointer;
   }
 
-  .select option:hover,
-  .select option:focus-visible {
+  .select option:not(:disabled):hover,
+  .select option:not(:disabled):focus-visible {
     background-color: var(--rate-bg-elevated);
+  }
+
+  .select option:disabled {
+    color: var(--rate-fg-muted);
+    cursor: not-allowed;
+    opacity: 0.6;
   }
 
   .select option:checked {
