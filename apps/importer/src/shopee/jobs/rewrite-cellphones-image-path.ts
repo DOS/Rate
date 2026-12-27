@@ -35,7 +35,8 @@
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, open, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -51,12 +52,14 @@ const JOB_NAME = 'rewrite-cellphones-image-path';
 const CDN_HOST = 'cdn2.cellphones.com.vn';
 const NEW_PREFIX = `https://${CDN_HOST}/x/media/catalog/product/`;
 const MAX_CLI_ARG_LENGTH = 65_536;
+const MAX_PATH_ARG_LENGTH = 1024;
+const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
 const MAX_URL_LENGTH = 500;
 const MAX_ARRAY_ITEMS = 200;
 const MAX_ROWS = 5000;
 const MAX_DISTINCT_URLS = 3000;
 const MAX_SNAPSHOT_ROWS = 5000;
-const MAX_SNAPSHOT_CHARS = 8_000_000;
+export const MAX_SNAPSHOT_CHARS = 8_000_000;
 const MAX_ID_LENGTH = 100;
 const PAGE_SIZE = 500;
 /** Hard upper bound on offset pages per table (allows bounded overlap while preventing runaway paging). */
@@ -64,6 +67,8 @@ export const MAX_REWRITE_PAGES = Math.ceil(MAX_ROWS / PAGE_SIZE) * 2 + 1;
 const IN_CHUNK = 50;
 const PROBE_CONCURRENCY = 6;
 const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 const objectHasOwn = Object.hasOwn;
@@ -164,6 +169,46 @@ function safeIsArray(value: unknown): value is unknown[] {
   }
 }
 
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeIsValidDate(value: unknown): value is Date {
+  try {
+    return value instanceof Date && Number.isFinite(value.getTime());
+  } catch {
+    return false;
+  }
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return err.message;
+    }
+  } catch {
+    return 'unknown error';
+  }
+  try {
+    return String(err);
+  } catch {
+    return 'unknown error';
+  }
+}
+
 function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
   try {
     return value instanceof Promise;
@@ -213,7 +258,16 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
     return undefined;
   }
   try {
-    return objectHasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+    if (!objectHasOwn(obj, key)) return undefined;
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) return OWN_PROP_THREW;
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return OWN_PROP_THREW;
+    }
+    return (obj as Record<string, unknown>)[key];
   } catch {
     return OWN_PROP_THREW;
   }
@@ -226,12 +280,219 @@ function ownProp(obj: unknown, key: string): unknown {
 
 function readOwnString(obj: unknown, key: string): string | null {
   const value = ownProp(obj, key);
-  return typeof value === 'string' && !/\p{Cc}/u.test(value) ? value : null;
+  return typeof value === 'string' && !/\p{Cc}/u.test(value) && !hasLoneSurrogate(value)
+    ? value
+    : null;
 }
 
 function readEnvString(env: unknown, key: string): string {
-  const value = ownProp(env, key);
+  const value = readOwnPropStrict(env, key);
+  if (value === OWN_PROP_THREW) {
+    throw new Error(`Environment variable ${key} could not be read.`);
+  }
   return typeof value === 'string' ? value : '';
+}
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return typeof err === 'object' && err !== null && readOwnPropStrict(err, 'code') === code;
+}
+
+async function isAllowedSystemRootSymlink(
+  cur: string,
+  segmentIndex: number,
+  realpathFn: typeof realpath
+): Promise<boolean> {
+  if (
+    process.platform !== 'darwin' ||
+    segmentIndex !== 0 ||
+    (cur !== '/var' && cur !== '/tmp' && cur !== '/etc')
+  ) {
+    return false;
+  }
+  try {
+    return (await realpathFn(cur)) === `/private${cur}`;
+  } catch {
+    return false;
+  }
+}
+
+async function assertNoSymlinkPath(
+  resolvedPath: string,
+  lstatFn: typeof lstat,
+  realpathFn: typeof realpath,
+  label: string
+): Promise<void> {
+  const { root } = path.parse(resolvedPath);
+  const rest = resolvedPath.slice(root.length);
+  const segments = rest.split(path.sep).filter(seg => seg.length > 0);
+  let cur = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = path.join(cur, segments[i]!);
+    let st: Awaited<ReturnType<typeof lstat>>;
+    try {
+      st = await lstatFn(cur);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return;
+      }
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (await isAllowedSystemRootSymlink(cur, i, realpathFn)) {
+        continue;
+      }
+      throw new Error(`${label} must not traverse a symbolic link: ${cur}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`${label} is not a directory: ${cur}`);
+    }
+  }
+}
+
+async function readRegularFileUtf8NoFollow(
+  resolvedPath: string,
+  maxBytes: number,
+  label: string
+): Promise<string> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(resolvedPath, flags);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new Error(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new Error(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (!Number.isSafeInteger(st.size) || st.size > maxBytes) {
+      throw new Error(
+        `${label} exceeds maximum allowed size (${st.size} bytes > ${maxBytes} bytes)`
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 65_536;
+    while (true) {
+      const remaining = maxBytes - total + 1;
+      const toRead = Math.min(chunkSize, remaining);
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum allowed size (max ${maxBytes} bytes)`);
+      }
+      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+function validateSafePathArg(value: unknown, flagName: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`${flagName} must be a non-empty path`);
+  }
+  if (value.trim() === '') {
+    throw new Error(`${flagName} is empty`);
+  }
+  if (value.length > MAX_PATH_ARG_LENGTH || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
+    throw new Error(
+      `${flagName} must be a non-empty path without control characters or lone surrogates (max ${MAX_PATH_ARG_LENGTH} chars)`
+    );
+  }
+  if (value === '..' || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(value)) {
+    throw new Error(`${flagName} must not contain path traversal segments (..)`);
+  }
+  return value;
+}
+
+function validateSnapshotCreatedAt(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Error('createdAt must be a non-empty ISO timestamp string');
+  }
+  if (
+    value.trim() === '' ||
+    value.length > MAX_SNAPSHOT_CREATED_AT_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(
+      'createdAt must be a non-empty timestamp without control characters or lone surrogates'
+    );
+  }
+  if (/[\\/]/.test(value) || value.includes('..') || !ISO_TIMESTAMP_PATTERN.test(value)) {
+    throw new Error(`createdAt must be a valid ISO timestamp, got ${JSON.stringify(value)}`);
+  }
+  if (Number.isNaN(Date.parse(value))) {
+    throw new Error(`createdAt is not a parseable timestamp: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+async function readSnapshotFileSafe(filePath: string): Promise<string> {
+  const safePath = validateSafePathArg(filePath, '--revert');
+  const resolvedPath = path.resolve(safePath);
+  await assertNoSymlinkPath(path.dirname(resolvedPath), lstat, realpath, 'snapshot directory');
+  const st = await lstat(resolvedPath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`snapshot file must not be a symbolic link: ${safePath}`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`snapshot file is not a regular file: ${safePath}`);
+  }
+  if (!Number.isSafeInteger(st.size) || st.size > MAX_SNAPSHOT_CHARS) {
+    throw new Error(
+      `snapshot file exceeds maximum allowed size (${st.size} bytes > ${MAX_SNAPSHOT_CHARS} bytes)`
+    );
+  }
+  return readRegularFileUtf8NoFollow(resolvedPath, MAX_SNAPSHOT_CHARS, 'snapshot file');
+}
+
+function validateOnlyEntries(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const noun = 'row keys (<table>:<id>)';
+  if (!safeIsArray(raw)) {
+    throw new Error(`--only needs a comma-separated list of ${noun}`);
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = raw.length;
+  } catch {
+    throw new Error(`--only needs a comma-separated list of ${noun}`);
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength <= 0 ||
+    rawLength > MAX_ROWS
+  ) {
+    throw new Error(`--only needs a comma-separated list of ${noun}`);
+  }
+  const dense: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    const present = hasOwnStrict(raw, String(i));
+    if (present === OWN_PROP_THREW || !present) {
+      throw new Error(`--only needs a comma-separated list of ${noun}`);
+    }
+    let item: unknown;
+    try {
+      item = raw[i];
+    } catch {
+      throw new Error(`--only needs a comma-separated list of ${noun}`);
+    }
+    if (typeof item !== 'string' || hasLoneSurrogate(item)) {
+      throw new Error(`--only needs a comma-separated list of ${noun}`);
+    }
+    dense.push(item);
+  }
+  return normalizeOnlyList(dense, noun);
 }
 
 function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
@@ -559,7 +820,8 @@ export function isCarriableUrl(value: unknown): value is string {
     typeof value === 'string' &&
     value.length > 0 &&
     value.length <= MAX_URL_LENGTH &&
-    !/[\p{Cc}\s"\\{},]/u.test(value)
+    !/[\p{Cc}\s"\\{},]/u.test(value) &&
+    !hasLoneSurrogate(value)
   );
 }
 
@@ -594,19 +856,29 @@ export interface RewriteArgs {
 export const rowKey = (table: string, id: string): string => `${table}:${id}`;
 
 export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
-  if (!Array.isArray(argv)) throw new Error('CLI arguments must be an array.');
-  let rawLength = 0;
+  if (!safeIsArray(argv)) throw new Error('CLI arguments must be an array.');
+  let rawLength: unknown;
   try {
     rawLength = argv.length;
   } catch {
     throw new Error('CLI arguments length could not be read.');
   }
-  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > 32) {
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    Object.is(rawLength, -0) ||
+    rawLength > 32
+  ) {
     throw new Error('CLI arguments exceed allowed length bounds.');
   }
   const args: string[] = [];
   for (let i = 0; i < rawLength; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+    const present = hasOwnStrict(argv, String(i));
+    if (present === OWN_PROP_THREW) {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (!present) {
       throw new Error('CLI arguments must not contain sparse holes.');
     }
     let item: unknown;
@@ -616,7 +888,7 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
       throw new Error('CLI argument could not be read.');
     }
     if (typeof item !== 'string') throw new Error('CLI argument must be a string.');
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
     args.push(item);
@@ -625,7 +897,7 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
   let revertRaw: string | undefined;
   let expectRaw: string | undefined;
   let planHashRaw: string | undefined;
-  let snapshotDir: string | undefined;
+  let snapshotDirRaw: string | undefined;
   let onlyRaw: string | undefined;
   const takeValue = (flag: string, i: number): string => {
     const next = args[i + 1];
@@ -654,14 +926,14 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
       planHashRaw = takeValue(arg, i);
       i += 1;
     } else if (arg === '--snapshot-dir') {
-      if (snapshotDir !== undefined) throw new Error('--snapshot-dir is repeated');
-      snapshotDir = takeValue(arg, i);
+      if (snapshotDirRaw !== undefined) throw new Error('--snapshot-dir is repeated');
+      snapshotDirRaw = takeValue(arg, i);
       i += 1;
     } else {
       throw new Error(`Unknown argument ${JSON.stringify(arg)}`);
     }
   }
-  if (revertRaw !== undefined && revertRaw.trim() === '') throw new Error('--revert is empty');
+  const revert = revertRaw === undefined ? undefined : validateSafePathArg(revertRaw, '--revert');
   let expect: number | undefined;
   if (expectRaw !== undefined) {
     if (!/^\d+$/.test(expectRaw)) {
@@ -677,17 +949,20 @@ export function parseRewriteArgs(argv: readonly string[]): RewriteArgs {
   if (apply && expect === undefined) throw new Error('--apply needs --expect');
   if (expect !== undefined && !apply) throw new Error('--expect only goes with --apply');
   if (planHash !== undefined && !apply) throw new Error('--plan-hash only goes with --apply');
-  if (snapshotDir !== undefined && !apply) throw new Error('--snapshot-dir only goes with --apply');
-  if (snapshotDir !== undefined && snapshotDir.trim() === '') {
-    throw new Error('--snapshot-dir is empty');
+  if (snapshotDirRaw !== undefined && !apply) {
+    throw new Error('--snapshot-dir only goes with --apply');
   }
-  if (onlyRaw !== undefined && revertRaw !== undefined) {
+  const snapshotDir =
+    snapshotDirRaw === undefined
+      ? undefined
+      : validateSafePathArg(snapshotDirRaw, '--snapshot-dir');
+  if (onlyRaw !== undefined && revert !== undefined) {
     throw new Error('--only and --revert cannot be used together');
   }
   const only =
     onlyRaw === undefined ? undefined : parseOnlyList(onlyRaw, 'row keys (<table>:<id>)');
   return {
-    ...(revertRaw !== undefined ? { revert: revertRaw } : {}),
+    ...(revert !== undefined ? { revert } : {}),
     apply,
     ...(only !== undefined ? { only } : {}),
     ...(expect !== undefined ? { expect } : {}),
@@ -1033,21 +1308,81 @@ export function buildSnapshot(
   plan: { changes: readonly RowChange[] },
   now = new Date()
 ): RewriteSnapshot {
+  if (!safeIsValidDate(now)) {
+    throw new Error('snapshot timestamp must be a valid Date');
+  }
   return { job: JOB_NAME, createdAt: now.toISOString(), rows: plan.changes };
 }
 
 export function snapshotFileName(now: Date): string {
+  if (!safeIsValidDate(now)) {
+    throw new Error('snapshot timestamp must be a valid Date');
+  }
   return `${JOB_NAME}-${now.toISOString().replace(/[:.]/g, '-')}.json`;
 }
 
 /** Writes the snapshot (never overwrites), reads it back and compares: not intact means no snapshot. */
 export function createFileSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): SnapshotWriter {
+  const safeDir = validateSafePathArg(dir, 'snapshotDir');
+  const resolvedDir = path.resolve(safeDir);
   return async snapshot => {
-    const file = path.resolve(dir, snapshotFileName(new Date(snapshot.createdAt)));
-    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
-    const back = await readFile(file, 'utf8');
+    if (!isPlainRecord(snapshot)) {
+      throw new Error('snapshot must be a plain object');
+    }
+    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
+    if (rawCreatedAt === OWN_PROP_THREW) {
+      throw new Error('snapshot createdAt getter threw');
+    }
+    const createdAt = validateSnapshotCreatedAt(rawCreatedAt);
+    const filename = snapshotFileName(new Date(createdAt));
+    if (path.basename(filename) !== filename || filename.includes('..') || /[\\/]/.test(filename)) {
+      throw new Error(
+        `snapshot createdAt produces an unsafe filename: ${JSON.stringify(createdAt)}`
+      );
+    }
+    const file = path.resolve(resolvedDir, filename);
+    const rel = path.relative(resolvedDir, file);
+    if (
+      !rel ||
+      rel === '.' ||
+      rel === '..' ||
+      rel !== filename ||
+      rel.startsWith(`..${path.sep}`) ||
+      rel.includes(path.sep) ||
+      rel.includes('/') ||
+      rel.includes('\\') ||
+      path.isAbsolute(rel)
+    ) {
+      throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
+    }
+    const serialized = JSON.stringify(snapshot, null, 2);
+    if (typeof serialized !== 'string') {
+      throw new Error('snapshot could not be serialized');
+    }
+    const text = `${serialized}\n`;
+    const byteLength = Buffer.byteLength(text, 'utf8');
+    if (byteLength > MAX_SNAPSHOT_CHARS) {
+      throw new Error(
+        `snapshot exceeds maximum allowed size (${byteLength} bytes > ${MAX_SNAPSHOT_CHARS} bytes)`
+      );
+    }
+    await assertNoSymlinkPath(resolvedDir, lstat, realpath, 'snapshot directory');
+    await mkdir(resolvedDir, { recursive: true });
+    const dirStat = await lstat(resolvedDir);
+    const allowedRootSymlink =
+      dirStat.isSymbolicLink() && (await isAllowedSystemRootSymlink(resolvedDir, 0, realpath));
+    if (!allowedRootSymlink && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+      throw new Error('snapshot directory must be a real directory, not a symbolic link');
+    }
+    await writeFile(file, text, { flag: 'wx', mode: 0o600, encoding: 'utf8' });
+    const fileStat = await lstat(file);
+    if (fileStat.isSymbolicLink()) {
+      throw new Error(`snapshot ${file} must not be a symbolic link`);
+    }
+    if (!fileStat.isFile()) {
+      throw new Error(`snapshot ${file} is not a regular file`);
+    }
+    const back = await readRegularFileUtf8NoFollow(file, MAX_SNAPSHOT_CHARS, 'snapshot');
     if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
     return file;
   };
@@ -1059,8 +1394,7 @@ function readUrl(raw: unknown, where: string): string {
 }
 
 function readUrlList(raw: unknown, where: string): string[] {
-  if (!Array.isArray(raw) || raw.length > MAX_ARRAY_ITEMS)
-    throw new Error(`${where} is not a list`);
+  if (!safeIsArray(raw) || raw.length > MAX_ARRAY_ITEMS) throw new Error(`${where} is not a list`);
   const items = denseArrayElements(raw, MAX_ARRAY_ITEMS + 1);
   if (items.length !== raw.length) throw new Error(`${where} has a sparse list`);
   return items.map(u => readUrl(u, where));
@@ -1068,7 +1402,12 @@ function readUrlList(raw: unknown, where: string): string[] {
 
 /** Reads a snapshot this job wrote. Anything that is not exactly that shape is refused. */
 export function parseSnapshot(text: string): RowChange[] {
-  if (typeof text !== 'string' || text.length === 0 || text.length > MAX_SNAPSHOT_CHARS) {
+  if (
+    typeof text !== 'string' ||
+    text.length === 0 ||
+    text.length > MAX_SNAPSHOT_CHARS ||
+    Buffer.byteLength(text, 'utf8') > MAX_SNAPSHOT_CHARS
+  ) {
     throw new Error('the snapshot is empty or too large');
   }
   let parsed: unknown;
@@ -1080,8 +1419,13 @@ export function parseSnapshot(text: string): RowChange[] {
   if (!isPlainRecord(parsed) || readOwnString(parsed, 'job') !== JOB_NAME) {
     throw new Error(`the file is not a ${JOB_NAME} snapshot`);
   }
-  const rawRows = ownProp(parsed, 'rows');
-  if (!Array.isArray(rawRows) || rawRows.length === 0 || rawRows.length > MAX_SNAPSHOT_ROWS) {
+  const rawRows = readOwnPropStrict(parsed, 'rows');
+  if (
+    rawRows === OWN_PROP_THREW ||
+    !safeIsArray(rawRows) ||
+    rawRows.length === 0 ||
+    rawRows.length > MAX_SNAPSHOT_ROWS
+  ) {
     throw new Error(`the snapshot needs 1 to ${MAX_SNAPSHOT_ROWS} rows`);
   }
   const seen = new Set<string>();
@@ -1286,29 +1630,103 @@ export async function rewriteCellphonesImagePathWith(
     readonly readSnapshotFile?: (file: string) => Promise<string>;
   } = {}
 ): Promise<RewriteResult> {
-  if (!isPlainRecord(args))
+  if (!isPlainRecord(args)) {
     throw new Error('rewriteCellphonesImagePathWith requires a plain args object');
-  if (typeof args.apply !== 'boolean')
+  }
+  if (!isPlainRecord(options)) {
+    throw new Error('rewriteCellphonesImagePathWith requires a plain options object');
+  }
+  const rawApply = readOwnPropStrict(args, 'apply');
+  if (rawApply === OWN_PROP_THREW || typeof rawApply !== 'boolean') {
     throw new Error('rewriteCellphonesImagePathWith requires args.apply');
-  const rawPlanHash = ownProp(args, 'planHash');
+  }
+  const rawPlanHash = readOwnPropStrict(args, 'planHash');
+  if (rawPlanHash === OWN_PROP_THREW) {
+    throw new Error('rewriteCellphonesImagePathWith: args.planHash could not be read');
+  }
   const planHashArg = rawPlanHash === undefined ? undefined : parsePlanHash(rawPlanHash);
-  const probe = options.probe ?? (url => probeImageUrlDetailed(url));
-  const writeSnapshot = options.writeSnapshot ?? createFileSnapshotWriter(args.snapshotDir);
-  const readSnapshotFile = options.readSnapshotFile ?? ((file: string) => readFile(file, 'utf8'));
-  const expectVal = args.expect;
-  if (
-    args.apply &&
-    (typeof expectVal !== 'number' || !Number.isSafeInteger(expectVal) || expectVal < 0)
-  ) {
+  const rawExpect = readOwnPropStrict(args, 'expect');
+  if (rawExpect === OWN_PROP_THREW) {
+    throw new Error('rewriteCellphonesImagePathWith: args.expect could not be read');
+  }
+  let expectVal: number | undefined;
+  if (rawExpect !== undefined) {
+    if (
+      typeof rawExpect !== 'number' ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0 ||
+      Object.is(rawExpect, -0)
+    ) {
+      throw new Error(
+        'rewriteCellphonesImagePathWith: args.expect must be a non-negative safe integer'
+      );
+    }
+    expectVal = rawExpect;
+  }
+  if (rawApply && expectVal === undefined) {
     throw new Error('--apply needs --expect');
   }
+  const rawRevert = readOwnPropStrict(args, 'revert');
+  if (rawRevert === OWN_PROP_THREW) {
+    throw new Error('rewriteCellphonesImagePathWith: args.revert could not be read');
+  }
+  const revertPath =
+    rawRevert === undefined ? undefined : validateSafePathArg(rawRevert, 'args.revert');
+  const rawSnapshotDir = readOwnPropStrict(args, 'snapshotDir');
+  if (rawSnapshotDir === OWN_PROP_THREW) {
+    throw new Error('rewriteCellphonesImagePathWith: args.snapshotDir could not be read');
+  }
+  const snapshotDir =
+    rawSnapshotDir === undefined
+      ? undefined
+      : validateSafePathArg(rawSnapshotDir, 'args.snapshotDir');
+  const rawOnly = readOwnPropStrict(args, 'only');
+  if (rawOnly === OWN_PROP_THREW) {
+    throw new Error('rewriteCellphonesImagePathWith: args.only could not be read');
+  }
+  if (rawOnly !== undefined && revertPath !== undefined) {
+    throw new Error('--only and --revert cannot be used together');
+  }
+  const onlyList = validateOnlyEntries(rawOnly);
+
+  const rawProbe = readOwnPropStrict(options, 'probe');
+  if (rawProbe === OWN_PROP_THREW) {
+    throw new Error('rewriteCellphonesImagePathWith: options.probe could not be read');
+  }
+  if (rawProbe !== undefined && typeof rawProbe !== 'function') {
+    throw new Error('rewriteCellphonesImagePathWith: options.probe must be a function');
+  }
+  const probe: ImageProbe =
+    (rawProbe as ImageProbe | undefined) ?? (url => probeImageUrlDetailed(url));
+
+  const rawWriteSnapshot = readOwnPropStrict(options, 'writeSnapshot');
+  if (rawWriteSnapshot === OWN_PROP_THREW) {
+    throw new Error('rewriteCellphonesImagePathWith: options.writeSnapshot could not be read');
+  }
+  if (rawWriteSnapshot !== undefined && typeof rawWriteSnapshot !== 'function') {
+    throw new Error('rewriteCellphonesImagePathWith: options.writeSnapshot must be a function');
+  }
+  const writeSnapshot: SnapshotWriter =
+    (rawWriteSnapshot as SnapshotWriter | undefined) ?? createFileSnapshotWriter(snapshotDir);
+
+  const rawReadSnapshotFile = readOwnPropStrict(options, 'readSnapshotFile');
+  if (rawReadSnapshotFile === OWN_PROP_THREW) {
+    throw new Error('rewriteCellphonesImagePathWith: options.readSnapshotFile could not be read');
+  }
+  if (rawReadSnapshotFile !== undefined && typeof rawReadSnapshotFile !== 'function') {
+    throw new Error('rewriteCellphonesImagePathWith: options.readSnapshotFile must be a function');
+  }
+  const readSnapshotFile: (file: string) => Promise<string> =
+    (rawReadSnapshotFile as ((file: string) => Promise<string>) | undefined) ??
+    readSnapshotFileSafe;
+
   const plan =
-    args.revert !== undefined
-      ? await planRevert(supabase, parseSnapshot(await readSnapshotFile(args.revert)))
-      : await planRewrite(supabase, probe, normalizeOnlyList(args.only, 'row keys (<table>:<id>)'));
-  const planHash = rewritePlanHash(plan, args.revert !== undefined ? 'revert' : 'apply');
-  logPlan(plan, args.apply ? 'APPLY' : 'DRY-RUN', planHash);
-  if (args.revert === undefined) {
+    revertPath !== undefined
+      ? await planRevert(supabase, parseSnapshot(await readSnapshotFile(revertPath)))
+      : await planRewrite(supabase, probe, onlyList);
+  const planHash = rewritePlanHash(plan, revertPath !== undefined ? 'revert' : 'apply');
+  logPlan(plan, rawApply ? 'APPLY' : 'DRY-RUN', planHash);
+  if (revertPath === undefined) {
     const pin = onlyHint(plan.changes.map(c => rowKey(c.table, c.id)));
     if (pin !== null) logger.info('rewrite.only', `To pin this plan: ${pin}`);
   }
@@ -1318,7 +1736,7 @@ export async function rewriteCellphonesImagePathWith(
     );
   }
   assertPlanHashMatch(planHashArg, planHash);
-  if (!args.apply || plan.changes.length === 0) return { plan, written: 0, snapshotPath: null };
+  if (!rawApply || plan.changes.length === 0) return { plan, written: 0, snapshotPath: null };
 
   // The snapshot must read back through the revert's own parser, or nothing is written.
   const snapshot = buildSnapshot(plan);
@@ -1332,7 +1750,7 @@ export async function rewriteCellphonesImagePathWith(
       changed = await updateRow(supabase, c);
     } catch (err) {
       throw new Error(
-        `Updating ${c.table} ${c.id} failed: ${err instanceof Error ? err.message : String(err)} (${written} written before it)`
+        `Updating ${c.table} ${c.id} failed: ${safeErrorMessage(err)} (${written} written before it)`
       );
     }
     if (changed !== 1) {
@@ -1350,15 +1768,24 @@ export async function rewriteCellphonesImagePathWith(
 /* CLI                                                                         */
 /* -------------------------------------------------------------------------- */
 
-async function createRateSupabaseClientFromEnv(
+export async function createRateSupabaseClientFromEnv(
   env: Record<string, string | undefined> = process.env
 ): Promise<RateSupabaseClient> {
+  if (typeof env !== 'object' || env === null || safeIsArray(env)) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
+  }
   const rawUrl =
     readEnvString(env, 'SUPABASE_URL') || readEnvString(env, 'NEXT_PUBLIC_SUPABASE_URL');
-  const key = (
-    readEnvString(env, 'SUPABASE_SECRET_KEY') || readEnvString(env, 'SUPABASE_KEY')
-  ).trim();
-  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
+  const rawKey = readEnvString(env, 'SUPABASE_SECRET_KEY') || readEnvString(env, 'SUPABASE_KEY');
+  const key = rawKey.trim();
+  if (
+    !rawUrl.trim() ||
+    /\p{Cc}/u.test(rawUrl) ||
+    hasLoneSurrogate(rawUrl) ||
+    !key ||
+    /\p{Cc}/u.test(rawKey) ||
+    hasLoneSurrogate(rawKey)
+  ) {
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
   const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
@@ -1384,10 +1811,7 @@ if (isDirectExecution) {
     const args = parseRewriteArgs(rawArgv.slice(2));
     await rewriteCellphonesImagePathWith(await createRateSupabaseClientFromEnv(process.env), args);
   })().catch((err: unknown) => {
-    logger.error(
-      'rewrite.fatal',
-      `Rewrite cellphones image path failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    logger.error('rewrite.fatal', `Rewrite cellphones image path failed: ${safeErrorMessage(err)}`);
     process.exit(1);
   });
 }

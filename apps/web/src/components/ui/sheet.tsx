@@ -27,6 +27,9 @@ const SHEET_SIDE_CLASS: Record<SheetSide, string | undefined> = {
 };
 
 const CONTROLLED_SHEET_PROP_KEYS = new Set<string>([
+  'open',
+  'role',
+  'aria-modal',
   'closedby',
   'closedBy',
   'data-slot',
