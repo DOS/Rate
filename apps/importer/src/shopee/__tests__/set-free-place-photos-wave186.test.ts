@@ -1535,3 +1535,443 @@ test('#5893 P2: runPlacePhotos, setFreePlacePhotos, and runPlacePhotoRevert pres
     }
   );
 });
+
+test('#5897 P1: redaction shrinks long Bearer token without pulling an unredacted secret prefix across the 20 KiB or 256 KiB scan boundary', () => {
+  const secret = 'ULTRA_SECRET_BOUNDARY_TOKEN_991122';
+  const secretPrefix = secret.slice(0, 8);
+  const env = { SUPABASE_SECRET_KEY: secret };
+
+  // 1. Exact repro: 'Bearer ' + '1'.repeat(20_456) + ' ' + secret
+  const repro20k = `Bearer ${'1'.repeat(20_456)} ${secret}`;
+  const out20k = formatErrorMessage(new Error(repro20k), env);
+  assert.equal(out20k.includes(secret), false, 'full secret must not appear');
+  assert.equal(out20k.includes(secretPrefix), false, `secret prefix leaked: ${out20k}`);
+  assert.equal(out20k, 'Bearer [REDACTED] [REDACTED]');
+
+  // 2. Extreme > 256 KiB + 4 KiB scan-limit repro where secret sits right across the scan cap
+  const repro256k = `Bearer ${'1'.repeat(266_225)} ${secret}`;
+  const out256k = formatErrorMessage(new Error(repro256k), env);
+  assert.equal(out256k.includes(secret), false, '256 KiB full secret must not appear');
+  assert.equal(out256k.includes(secretPrefix), false, `256 KiB secret prefix leaked: ${out256k}`);
+  assert.match(out256k, /\[truncated\]/);
+
+  // 3. Extreme > 256 KiB repro where secret straddles the safeLimit cut (262,144)
+  const reproSafeCut = `msg ${'a'.repeat(262_136)}${secret}${'b'.repeat(10_000)}`;
+  const outSafeCut = formatErrorMessage(new Error(reproSafeCut), env);
+  assert.equal(outSafeCut.includes(secretPrefix), false, 'straddling secret at 256 KiB leaked');
+
+  // 4. Built-in URL userinfo straddling the safeLimit cut after a huge Bearer token
+  const reproUrlCut = `Bearer ${'1'.repeat(262_100)} https://admin:topSecretPass@db.example.com/x${'z'.repeat(10_000)}`;
+  const outUrlCut = formatErrorMessage(new Error(reproUrlCut), env);
+  assert.equal(outUrlCut.includes('topSecretPass'), false, 'URL password at 256 KiB cut leaked');
+  assert.equal(outUrlCut.includes('topSec'), false, 'URL password prefix at 256 KiB cut leaked');
+
+  // 5. Quoted key/value secrets with internal whitespace straddling 256 KiB cut or unclosed at EOF
+  const reproQuotedPass = `Bearer ${'1'.repeat(262_100)} password="TOP_SECRET_PASS_991122 tail"${'x'.repeat(10_000)}`;
+  const outQuotedPass = formatErrorMessage(new Error(reproQuotedPass), {});
+  assert.equal(outQuotedPass.includes('TOP_SECRET_PASS'), false, 'quoted password leaked');
+
+  const reproQuotedKey = `Bearer ${'1'.repeat(262_100)} api_key='SECRET_KEY_PART1 SECRET_KEY_PART2'${'x'.repeat(10_000)}`;
+  const outQuotedKey = formatErrorMessage(new Error(reproQuotedKey), {});
+  assert.equal(outQuotedKey.includes('SECRET_KEY_PART1'), false, 'single-quoted api_key leaked');
+
+  const reproQuotedAuth = `Bearer ${'1'.repeat(262_080)} authorization="Token TOP_SECRET_AUTH_991122 tail"${'x'.repeat(10_000)}`;
+  const outQuotedAuth = formatErrorMessage(new Error(reproQuotedAuth), {});
+  assert.equal(outQuotedAuth.includes('TOP_SECRET_AUTH'), false, 'quoted authorization leaked');
+
+  const outUnclosedShort = formatErrorMessage(
+    new Error('db error: password="TOP_SECRET_PASS_991122'),
+    {}
+  );
+  assert.equal(outUnclosedShort.includes('TOP_SECRET_PASS'), false, 'unclosed quote secret leaked');
+});
+
+test('#5897 P1: handleMasterWriteError and runPlacePhotos preserve (item rollback failed: ...) alongside recovery counts and snapshot path within 500 chars', async () => {
+  const longMasterErr = `master update failed: ${'M'.repeat(373)}`;
+  const snapPath = '/tmp/place-photos/set-free-place-photos-2026-12-27T12-00-00-000Z.json';
+
+  // 1. End-to-end via setFreePlacePhotos + createSupabasePlacePhotoStore (373-char master DB error + failed item rollback)
+  let itemUpdates = 0;
+  const rollbackFailingClient = {
+    from(table: string) {
+      let op: 'select' | 'update' = 'select';
+      const chain: Record<string, unknown> = {};
+      for (const name of ['select', 'eq', 'is', 'in', 'order', 'range']) {
+        chain[name] = () => chain;
+      }
+      chain.update = () => {
+        op = 'update';
+        return chain;
+      };
+      chain.maybeSingle = async () => {
+        if (table === 'items') {
+          return { data: { images: [], thumbnail: null }, error: null, status: 200 };
+        }
+        // Post-error master re-read confirms master did NOT commit -> triggers item rollback
+        return { data: { thumbnail: null, metadata: {} }, error: null, status: 200 };
+      };
+      chain.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
+        try {
+          if (table === 'categories') {
+            resolve({ data: [{ id: 'cat-1', slug: 'hotels' }], error: null, status: 200 });
+            return;
+          }
+          if (table === 'master_products' && op === 'select') {
+            resolve({
+              data: [
+                {
+                  id: 'm1',
+                  slug: 'rex-hotel',
+                  model_key: 'place:rex-hotel:standard',
+                  name: 'Rex Hotel Saigon',
+                  category_id: 'cat-1',
+                  item_id: 'item-m1',
+                  images: [],
+                  thumbnail: null,
+                  metadata: {},
+                  updated_at: '2026-12-27T00:00:00.000Z',
+                },
+              ],
+              error: null,
+              status: 200,
+            });
+            return;
+          }
+          if (table === 'place_details') {
+            resolve({ data: [], error: null, status: 200 });
+            return;
+          }
+          if (table === 'items' && op === 'select') {
+            resolve({
+              data: [{ id: 'item-m1', images: [], thumbnail: null }],
+              error: null,
+              status: 200,
+            });
+            return;
+          }
+          if (table === 'items' && op === 'update') {
+            itemUpdates += 1;
+            if (itemUpdates === 1) {
+              resolve({ data: [{ id: 'item-m1' }], error: null, status: 200 });
+            } else {
+              resolve({ data: null, error: { message: 'offline' }, status: 503 });
+            }
+            return;
+          }
+          if (table === 'master_products' && op === 'update') {
+            resolve({ data: null, error: { message: longMasterErr }, status: 500 });
+            return;
+          }
+          resolve({ data: [], error: null, status: 200 });
+        } catch (err) {
+          reject?.(err);
+        }
+      };
+      return chain;
+    },
+  } as unknown as RateSupabaseClient;
+
+  await assert.rejects(
+    () =>
+      setFreePlacePhotos(
+        { apply: true, expect: 1 },
+        {
+          env: {
+            SUPABASE_URL: 'https://demo.supabase.co',
+            SUPABASE_SECRET_KEY: 'rollback-test-secret-123456',
+          },
+          createClient: async () => rollbackFailingClient,
+          resolvePhoto: async () => ({
+            photo: {
+              url: 'https://rexhotelsaigon.com/hero.jpg',
+              source: 'official_og_image',
+              format: 'jpeg',
+              width: 1200,
+              height: 800,
+              sameSite: true,
+            },
+            rejected: [],
+            candidates: 1,
+          }),
+          writeSnapshot: async () => snapPath,
+          announce: () => {},
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.ok(err.message.length <= 500, `error must fit 500 chars, got ${err.message.length}`);
+      assert.match(err.message, /written so far: 0/);
+      assert.equal(err.message.includes(snapPath), true, 'snapshot path must be preserved');
+      assert.match(err.message, /write failed at rex-hotel:/);
+      assert.match(err.message, /\(item rollback failed: offline\)/);
+      return true;
+    }
+  );
+
+  // 2. Defense-in-depth with custom PlacePhotoStore throwing 450-char error ending in (item rollback failed: offline)
+  const customStore = makeNoopStore();
+  customStore.listPlaces = async () => [
+    {
+      id: 'm1',
+      slug: 'rex-hotel',
+      model_key: 'place:rex-hotel:standard',
+      name: 'Rex Hotel',
+      category_id: 'cat-1',
+      category_slug: 'hotels',
+      item_id: 'item-m1',
+      images: [],
+      thumbnail: null,
+      metadata: {},
+      updated_at: '2026-12-27T00:00:00.000Z',
+      website: null,
+      province_code: 'hcm',
+      address: null,
+      geo_lat: null,
+      geo_lng: null,
+    },
+  ];
+  customStore.writePhoto = async () => {
+    throw new Error(`write master_products: ${'X'.repeat(450)} (item rollback failed: offline)`);
+  };
+  await assert.rejects(
+    () =>
+      runPlacePhotos(
+        customStore,
+        { apply: true, expect: 1 },
+        {
+          resolvePhoto: async () => ({
+            photo: {
+              url: 'https://rexhotelsaigon.com/hero.jpg',
+              source: 'official_og_image',
+              format: 'jpeg',
+              width: 1200,
+              height: 800,
+              sameSite: true,
+            },
+            rejected: [],
+            candidates: 1,
+          }),
+          writeSnapshot: async () => snapPath,
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.ok(err.message.length <= 500, 'custom store error must fit 500 chars');
+      assert.match(err.message, /\(item rollback failed: offline\)/);
+      return true;
+    }
+  );
+
+  // 3. CAS-miss item rollback failure redacts storeSecrets when rollback rejects with transport error
+  const casMissSecret = 'CAS_MISS_ROLLBACK_SECRET_112233';
+  let casMissItemUpdates = 0;
+  const casMissClient = {
+    from(table: string) {
+      let op: 'select' | 'update' = 'select';
+      const chain: Record<string, unknown> = {};
+      for (const name of ['select', 'eq', 'is', 'in', 'order', 'range']) {
+        chain[name] = () => chain;
+      }
+      chain.update = () => {
+        op = 'update';
+        return chain;
+      };
+      chain.maybeSingle = async () => ({
+        data: { images: [], thumbnail: null },
+        error: null,
+        status: 200,
+      });
+      chain.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
+        try {
+          if (table === 'items' && op === 'update') {
+            casMissItemUpdates += 1;
+            if (casMissItemUpdates === 1) {
+              resolve({ data: [{ id: 'item-m1' }], error: null, status: 200 });
+            } else {
+              reject?.(new Error(`rollback socket failed with ${casMissSecret}`));
+            }
+            return;
+          }
+          // Valid 0-row CAS miss on master_products
+          resolve({ data: [], error: null, status: 200 });
+        } catch (err) {
+          reject?.(err);
+        }
+      };
+      return chain;
+    },
+  } as unknown as RateSupabaseClient;
+
+  await assert.rejects(
+    () => createSupabasePlacePhotoStore(casMissClient, [casMissSecret]).writePhoto(makeWrite()),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /rollback items after master CAS miss:/);
+      assert.equal(err.message.includes(casMissSecret), false, 'CAS-miss rollback secret leaked');
+      assert.match(err.message, /\[REDACTED\]/);
+      return true;
+    }
+  );
+});
+
+test('#5897 P1: runPlacePhotos applies deps.extraSecrets to planning failures (listPlaces, listItems, resolvePhoto) including dry runs', async () => {
+  const secret = 'plan-phase-dummy-cred-111111';
+  const secretPrefix = secret.slice(0, 8);
+
+  // 1. store.listPlaces throws secret (straddling 500 chars) on dry run
+  const listPlacesFailStore = makeNoopStore();
+  listPlacesFailStore.listPlaces = async () => {
+    throw new Error(`${'L'.repeat(492)}${secret}__tail`);
+  };
+  await assert.rejects(
+    () =>
+      runPlacePhotos(
+        listPlacesFailStore,
+        { apply: false },
+        {
+          resolvePhoto: async () => ({ photo: null, rejected: [], candidates: 0 }),
+          extraSecrets: [secret],
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.equal('cause' in err && err.cause !== undefined, false);
+      assert.equal(err.message.includes(secret), false);
+      assert.equal(err.message.includes(secretPrefix), false);
+      return true;
+    }
+  );
+
+  // 2. store.listItems throws secret on dry run
+  const listItemsFailStore = makeNoopStore();
+  listItemsFailStore.listPlaces = async () => [
+    {
+      id: 'm1',
+      slug: 'rex-hotel',
+      model_key: 'place:rex-hotel:standard',
+      name: 'Rex Hotel',
+      category_id: 'cat-1',
+      category_slug: 'hotels',
+      item_id: 'item-m1',
+      images: [],
+      thumbnail: null,
+      metadata: {},
+      updated_at: '2026-12-27T00:00:00.000Z',
+      website: null,
+      province_code: 'hcm',
+      address: null,
+      geo_lat: null,
+      geo_lng: null,
+    },
+  ];
+  listItemsFailStore.listItems = async () => {
+    throw new Error(`items query failed with ${secret}`);
+  };
+  await assert.rejects(
+    () =>
+      runPlacePhotos(
+        listItemsFailStore,
+        { apply: false },
+        {
+          resolvePhoto: async () => ({ photo: null, rejected: [], candidates: 0 }),
+          extraSecrets: [secret],
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message.includes(secret), false);
+      assert.match(err.message, /\[REDACTED\]/);
+      return true;
+    }
+  );
+
+  // 3. resolvePhoto throws secret on dry run
+  const resolveFailStore = makeNoopStore();
+  resolveFailStore.listPlaces = listItemsFailStore.listPlaces;
+  await assert.rejects(
+    () =>
+      runPlacePhotos(
+        resolveFailStore,
+        { apply: false },
+        {
+          resolvePhoto: async () => {
+            throw new Error(`upstream fetch leaked ${secret}`);
+          },
+          extraSecrets: [secret],
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message.includes(secret), false);
+      assert.match(err.message, /\[REDACTED\]/);
+      return true;
+    }
+  );
+});
+
+test('#5897 P2: runPlacePhotos and setFreePlacePhotos bound very long snapshot paths to .../<basename> so errors stay <= 500 chars', async () => {
+  const baseName = 'set-free-place-photos-2026-12-27T12-00-00-000Z.json';
+  const hugeSnapPath = `/${'nested-backup-dir/'.repeat(40)}${baseName}`;
+  assert.ok(hugeSnapPath.length > 700, 'test fixture snapshot path must exceed 700 chars');
+
+  const store = makeNoopStore();
+  store.listPlaces = async () => [
+    {
+      id: 'm1',
+      slug: 'rex-hotel',
+      model_key: 'place:rex-hotel:standard',
+      name: 'Rex Hotel',
+      category_id: 'cat-1',
+      category_slug: 'hotels',
+      item_id: null,
+      images: [],
+      thumbnail: null,
+      metadata: {},
+      updated_at: '2026-12-27T00:00:00.000Z',
+      website: null,
+      province_code: 'hcm',
+      address: null,
+      geo_lat: null,
+      geo_lng: null,
+    },
+  ];
+  store.writePhoto = async () => {
+    throw new Error(`write master_products: ${'D'.repeat(400)} (item rollback failed: offline)`);
+  };
+
+  await assert.rejects(
+    () =>
+      runPlacePhotos(
+        store,
+        { apply: true, expect: 1 },
+        {
+          resolvePhoto: async () => ({
+            photo: {
+              url: 'https://rexhotelsaigon.com/hero.jpg',
+              source: 'official_og_image',
+              format: 'jpeg',
+              width: 1200,
+              height: 800,
+              sameSite: true,
+            },
+            rejected: [],
+            candidates: 1,
+          }),
+          writeSnapshot: async () => hugeSnapPath,
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.ok(
+        err.message.length <= 500,
+        `combined error must stay <= 500 chars even with 700-char snapshot path, got ${err.message.length}`
+      );
+      assert.match(err.message, /written so far: 0/);
+      assert.equal(err.message.includes(`.../${baseName}`), true, 'snapshot basename preserved');
+      assert.match(err.message, /write failed at rex-hotel:/);
+      assert.match(err.message, /write master_products:/);
+      assert.match(err.message, /\(item rollback failed: offline\)/);
+      return true;
+    }
+  );
+});

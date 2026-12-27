@@ -69,6 +69,9 @@ const MAX_PATH_ARG_LENGTH = 1024;
 const MAX_MODULE_URL_LENGTH = 4096;
 const MAX_ENV_CREDENTIAL_LENGTH = 4096;
 const MAX_REDACT_INPUT_LENGTH = 16_384;
+const MAX_REDACT_SCAN_LENGTH = 256 * 1024;
+const MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH = 120;
+const MAX_RECOVERY_PLACE_LABEL_LENGTH = 80;
 const MAX_PROTO_DEPTH = 32;
 const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
 const MAX_SANITIZE_DEPTH = 16;
@@ -399,20 +402,34 @@ function readEnvVarStrict(
   return trimmed;
 }
 
-function normalizeForRedaction(text: string, maxNormalizedUnits: number): string {
+function normalizeForRedaction(
+  text: string,
+  maxNormalizedUnits: number
+): { readonly text: string; readonly truncated: boolean } {
   let out = '';
   let prevWasControl = false;
   let started = false;
-  for (let i = 0; i < text.length && out.length < maxNormalizedUnits; i += 1) {
+  let truncated = false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (out.length >= maxNormalizedUnits) {
+      truncated = true;
+      break;
+    }
     const code = text.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff) {
       if (i + 1 < text.length) {
         const next = text.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
-          if (out.length + 2 > maxNormalizedUnits) break;
+          if (out.length + 2 > maxNormalizedUnits) {
+            truncated = true;
+            break;
+          }
           if (prevWasControl && started) {
             out += ' ';
-            if (out.length + 2 > maxNormalizedUnits) break;
+            if (out.length + 2 > maxNormalizedUnits) {
+              truncated = true;
+              break;
+            }
           }
           prevWasControl = false;
           started = true;
@@ -435,25 +452,63 @@ function normalizeForRedaction(text: string, maxNormalizedUnits: number): string
     }
     if (prevWasControl && started) {
       out += ' ';
-      if (out.length >= maxNormalizedUnits) break;
+      if (out.length >= maxNormalizedUnits) {
+        truncated = true;
+        break;
+      }
     }
     prevWasControl = false;
     started = true;
     out += text[i]!;
   }
-  return out.trimEnd();
+  return { text: out.trimEnd(), truncated };
+}
+
+function redactCandidatesWithLimit(
+  input: string,
+  candidates: readonly string[],
+  safeLimit: number | null
+): { readonly text: string; readonly limit: number } {
+  let current = input;
+  let limit = safeLimit ?? current.length;
+  for (const secret of candidates) {
+    if (!secret) continue;
+    let pos = 0;
+    let next = '';
+    let nextLimit = limit;
+    let found = false;
+    while (pos < current.length) {
+      const idx = current.indexOf(secret, pos);
+      if (idx === -1) {
+        next += current.slice(pos);
+        break;
+      }
+      found = true;
+      next += `${current.slice(pos, idx)}[REDACTED]`;
+      const matchEnd = idx + secret.length;
+      if (safeLimit !== null) {
+        if (matchEnd <= limit) {
+          nextLimit += '[REDACTED]'.length - secret.length;
+        } else if (idx < limit) {
+          nextLimit = next.length;
+        }
+      }
+      pos = matchEnd;
+    }
+    if (found) {
+      current = next;
+      limit = safeLimit !== null ? Math.max(0, nextLimit) : current.length;
+    }
+  }
+  return { text: current, limit };
 }
 
 function redactSecretPatterns(
   text: string,
   extraSecrets?: readonly (string | undefined)[]
 ): string {
-  // Normalize control characters and leading whitespace BEFORE applying the length cap, and
-  // retain a full MAX_ENV_CREDENTIAL_LENGTH lookahead margin so a secret straddling
-  // MAX_REDACT_INPUT_LENGTH is always matched and redacted before the final slice.
-  const lookaheadLimit = MAX_REDACT_INPUT_LENGTH + MAX_ENV_CREDENTIAL_LENGTH;
-  let out = normalizeForRedaction(text, lookaheadLimit);
-
+  const candidates: string[] = [];
+  let maxCandidateLength = 0;
   if (safeIsArray(extraSecrets)) {
     let secretsLen = 0;
     try {
@@ -461,7 +516,6 @@ function redactSecretPatterns(
     } catch {
       secretsLen = 0;
     }
-    const candidates: string[] = [];
     for (let i = 0; i < secretsLen; i += 1) {
       let secret: unknown;
       try {
@@ -475,15 +529,44 @@ function redactSecretPatterns(
         if (trimmed.length >= 6) {
           if (sanitizedRaw !== trimmed) {
             appendArrayElement(candidates, sanitizedRaw);
+            if (sanitizedRaw.length > maxCandidateLength) {
+              maxCandidateLength = sanitizedRaw.length;
+            }
           }
           appendArrayElement(candidates, trimmed);
+          if (trimmed.length > maxCandidateLength) {
+            maxCandidateLength = trimmed.length;
+          }
         }
       }
     }
     candidates.sort((a, b) => b.length - a.length);
-    for (const secret of candidates) {
-      out = out.split(secret).join('[REDACTED]');
+  }
+
+  // Normalize control characters and leading whitespace across a generous 256 KiB scan window
+  // so long tokens (e.g. a 20 KiB Bearer header) never push a trailing secret past a cut point.
+  // If an extreme >256 KiB string is truncated, redact all candidates across the full buffer
+  // first, then drop at least max(MAX_ENV_CREDENTIAL_LENGTH, maxCandidateLength) chars plus any
+  // partial trailing non-whitespace token BEFORE regex shrinking, and append `[truncated]`.
+  const dropMargin = Math.max(MAX_ENV_CREDENTIAL_LENGTH, maxCandidateLength, 64);
+  const scanLimit = MAX_REDACT_SCAN_LENGTH + dropMargin;
+  const normalized = normalizeForRedaction(text, scanLimit);
+
+  let out: string;
+  if (normalized.truncated) {
+    const safeLimit = Math.max(0, normalized.text.length - dropMargin);
+    const mapped = redactCandidatesWithLimit(normalized.text, candidates, safeLimit);
+    let cutAt = Math.min(mapped.limit, mapped.text.length);
+    if (cutAt > 0 && cutAt < mapped.text.length && !/\s/u.test(mapped.text[cutAt - 1]!)) {
+      let wsCut = cutAt;
+      while (wsCut > 0 && !/\s/u.test(mapped.text[wsCut - 1]!)) {
+        wsCut -= 1;
+      }
+      cutAt = wsCut;
     }
+    out = truncateUtf16Safe(mapped.text, cutAt).trimEnd();
+  } else {
+    out = redactCandidatesWithLimit(normalized.text, candidates, null).text;
   }
 
   const redacted = out
@@ -504,14 +587,19 @@ function redactSecretPatterns(
       '$1[REDACTED]'
     )
     .replace(
-      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}"']+)/gi,
       '$1[REDACTED]'
     )
     .replace(
-      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}"']+)/gi,
       '$1[REDACTED]'
     );
 
+  if (normalized.truncated) {
+    const suffix = ' [truncated]';
+    const trimmed = truncateUtf16Safe(redacted, MAX_REDACT_INPUT_LENGTH - suffix.length).trimEnd();
+    return trimmed ? `${trimmed}${suffix}` : '[truncated]';
+  }
   return truncateUtf16Safe(redacted, MAX_REDACT_INPUT_LENGTH).trimEnd();
 }
 
@@ -613,6 +701,78 @@ function mergeWithProcessEnvSecrets(
     }
   }
   return combined;
+}
+
+function formatBoundedSnapshotPath(snapshotPath: string | undefined): string {
+  if (!snapshotPath) return 'none';
+  const clean = stripLoneSurrogates(snapshotPath)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+  if (!clean) return 'none';
+  if (clean.length <= MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH) return clean;
+  const base = path.basename(clean);
+  if (base && base.length + 4 <= MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH) {
+    return `.../${base}`;
+  }
+  const tailBudget = MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH - 3;
+  return `...${truncateUtf16Safe(stripLoneSurrogates(clean.slice(-tailBudget)), tailBudget)}`;
+}
+
+function formatBoundedPlaceLabel(label: string): string {
+  const clean = stripLoneSurrogates(label)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+  if (!clean) return 'unknown';
+  if (clean.length <= MAX_RECOVERY_PLACE_LABEL_LENGTH) return clean;
+  return `${truncateUtf16Safe(clean, MAX_RECOVERY_PLACE_LABEL_LENGTH - 3)}...`;
+}
+
+function formatBoundedWriteErrorDetail(
+  err: unknown,
+  extraSecrets: readonly (string | undefined)[],
+  maxUnits: number
+): string {
+  const combined = mergeWithProcessEnvSecrets(extraSecrets);
+  const redacted = redactSecretPatterns(extractErrorText(err), combined) || 'unknown error';
+  if (redacted.length <= maxUnits) {
+    return redacted;
+  }
+  // Preserve critical trailing item-rollback / post-error recovery notes within `maxUnits`
+  // by budgeting the note separately from the leading DB error text.
+  const noteMarkers = [
+    ' (item rollback failed: ',
+    ' (master state unknown because post-error read failed: ',
+    ' (post-error check shows master holds the job photo; item left in place)',
+  ];
+  let noteStart = -1;
+  for (const marker of noteMarkers) {
+    const idx = redacted.lastIndexOf(marker);
+    if (idx !== -1 && idx > noteStart) {
+      noteStart = idx;
+    }
+  }
+  if (noteStart > 0) {
+    const head = redacted.slice(0, noteStart);
+    const note = redacted.slice(noteStart);
+    const minHeadBudget = Math.min(head.length, 48);
+    const maxNoteBudget = Math.max(
+      64,
+      Math.floor(maxUnits * 0.55),
+      Math.max(0, maxUnits - minHeadBudget)
+    );
+    const boundedNote =
+      note.length <= maxNoteBudget
+        ? note
+        : `${truncateUtf16Safe(note, maxNoteBudget - 1).trimEnd()})`;
+    const headBudget = Math.max(0, maxUnits - boundedNote.length);
+    if (headBudget <= 3) {
+      return truncateUtf16Safe(boundedNote.trimStart(), maxUnits).trimEnd() || 'unknown error';
+    }
+    const boundedHead =
+      head.length <= headBudget ? head : `${truncateUtf16Safe(head, headBudget - 3).trimEnd()}...`;
+    return `${boundedHead}${boundedNote}`;
+  }
+  return truncateUtf16Safe(redacted, maxUnits).trimEnd() || 'unknown error';
 }
 
 function formatErrorWithSecrets(
@@ -2576,11 +2736,16 @@ export async function runPlacePhotos(
     ...(typeof rawConcurrency === 'number' ? { concurrency: rawConcurrency } : {}),
   };
 
-  const plan = await planPlacePhotos(store, planDeps, {
-    ...(safeArgs.category !== undefined ? { category: safeArgs.category } : {}),
-    ...(safeArgs.only !== undefined ? { only: safeArgs.only } : {}),
-    ...(safeArgs.limit !== undefined ? { limit: safeArgs.limit } : {}),
-  });
+  let plan: PlacePhotoPlan;
+  try {
+    plan = await planPlacePhotos(store, planDeps, {
+      ...(safeArgs.category !== undefined ? { category: safeArgs.category } : {}),
+      ...(safeArgs.only !== undefined ? { only: safeArgs.only } : {}),
+      ...(safeArgs.limit !== undefined ? { limit: safeArgs.limit } : {}),
+    });
+  } catch (err) {
+    throw new Error(formatErrorWithSecrets(err, runExtraSecrets, 500));
+  }
   if (!safeArgs.apply) return { dryRun: true, plan, written: 0, skipped: [] };
   if (safeArgs.expect === undefined) throw new Error('apply needs expect: nothing written');
   if (safeArgs.expect !== plan.writes.length) {
@@ -2613,9 +2778,10 @@ export async function runPlacePhotos(
     try {
       changed = await store.writePhoto(w);
     } catch (err) {
-      const label = w.slug || w.modelKey;
-      const prefix = `(written so far: ${written}; snapshot ${snapshotPath ?? 'none'}) write failed at ${label}: `;
-      const detail = formatErrorWithSecrets(
+      const label = formatBoundedPlaceLabel(w.slug || w.modelKey);
+      const safeSnapshot = formatBoundedSnapshotPath(snapshotPath);
+      const prefix = `(written so far: ${written}; snapshot ${safeSnapshot}) write failed at ${label}: `;
+      const detail = formatBoundedWriteErrorDetail(
         err,
         runExtraSecrets,
         Math.max(32, 500 - prefix.length)
@@ -2719,7 +2885,8 @@ export async function runPlacePhotoRevert(
     try {
       changed = await store.restorePhoto(w);
     } catch (err) {
-      const prefix = `(restored so far: ${restored}; item-only restored so far: ${itemOnlyRestored}) revert failed at ${label}: `;
+      const safeLabel = formatBoundedPlaceLabel(label);
+      const prefix = `(restored so far: ${restored}; item-only restored so far: ${itemOnlyRestored}) revert failed at ${safeLabel}: `;
       const detail = formatErrorWithSecrets(
         err,
         runExtraSecrets,
@@ -3355,7 +3522,7 @@ export function createSupabasePlacePhotoStore(
           item = 0;
           return null;
         } catch (err) {
-          return err instanceof Error ? err.message : String(err);
+          return extractErrorText(err);
         }
       };
 
@@ -3374,9 +3541,28 @@ export function createSupabasePlacePhotoStore(
           ? masterQuery.is('thumbnail', null)
           : masterQuery.eq('thumbnail', w.previous.master.thumbnail);
 
+      const formatMasterErrorWithNote = (masterMsg: string, note: string): string => {
+        const prefix = 'write master_products: ';
+        const safeMaster = formatErrorWithSecrets(masterMsg, storeSecrets, 220);
+        const safeNote = formatErrorWithSecrets(note, storeSecrets, 200);
+        const maxTotal = 260;
+        const suffix = ` (${safeNote})`;
+        if (prefix.length + safeMaster.length + suffix.length <= maxTotal) {
+          return `${prefix}${safeMaster}${suffix}`;
+        }
+        const masterBudget = Math.max(40, maxTotal - prefix.length - suffix.length - 3);
+        const boundedMaster =
+          safeMaster.length <= masterBudget
+            ? safeMaster
+            : `${truncateUtf16Safe(safeMaster, masterBudget).trimEnd()}...`;
+        return `${prefix}${boundedMaster}${suffix}`;
+      };
+
       const handleMasterWriteError = async (masterMsg: string): Promise<never> => {
         if (item !== 1 || !w.itemId || !itemRollback) {
-          throw new Error(`write master_products: ${masterMsg}`);
+          throw new Error(
+            `write master_products: ${formatErrorWithSecrets(masterMsg, storeSecrets, 450)}`
+          );
         }
         // Re-read the master before rolling back the item: a transport timeout or reset
         // after commit must not roll back the item while leaving the master updated.
@@ -3409,21 +3595,31 @@ export function createSupabasePlacePhotoStore(
               rereadThumb === w.photoUrl && srcKind === 'free_place_photo' && srcUrl === w.photoUrl;
           }
         } catch (err) {
-          const readErr = err instanceof Error ? err.message : String(err);
+          const readErr = formatErrorWithSecrets(err, storeSecrets, 120);
           throw new Error(
-            `write master_products: ${masterMsg} (master state unknown because post-error read failed: ${readErr}; item left in place)`
+            formatMasterErrorWithNote(
+              masterMsg,
+              `master state unknown because post-error read failed: ${readErr}; item left in place`
+            )
           );
         }
         if (masterHoldsJobPhoto) {
           throw new Error(
-            `write master_products: ${masterMsg} (post-error check shows master holds the job photo; item left in place)`
+            formatMasterErrorWithNote(
+              masterMsg,
+              'post-error check shows master holds the job photo; item left in place'
+            )
           );
         }
         const rbErr = await rollbackItemIfNeeded();
+        if (rbErr) {
+          const safeRbErr = formatErrorWithSecrets(rbErr, storeSecrets, 120);
+          throw new Error(
+            formatMasterErrorWithNote(masterMsg, `item rollback failed: ${safeRbErr}`)
+          );
+        }
         throw new Error(
-          rbErr
-            ? `write master_products: ${masterMsg} (item rollback failed: ${rbErr})`
-            : `write master_products: ${masterMsg}`
+          `write master_products: ${formatErrorWithSecrets(masterMsg, storeSecrets, 450)}`
         );
       };
 
@@ -3432,13 +3628,15 @@ export function createSupabasePlacePhotoStore(
         const masterRaw = await masterQuery.select('id');
         masterRows = readArray(masterRaw);
       } catch (err) {
-        return await handleMasterWriteError(err instanceof Error ? err.message : String(err));
+        return await handleMasterWriteError(extractErrorText(err));
       }
       const master = masterRows.length;
       if (master !== 1) {
         const rbErr = await rollbackItemIfNeeded();
         if (rbErr) {
-          throw new Error(`rollback items after master CAS miss: ${rbErr}`);
+          throw new Error(
+            `rollback items after master CAS miss: ${formatErrorWithSecrets(rbErr, storeSecrets, 400)}`
+          );
         }
       }
       return { master, item };
