@@ -57,11 +57,87 @@ const PAGE_SIZE = 1000;
 export const MAX_PLACE_PHOTO_PAGES = 1_000;
 const IN_CHUNK = 100;
 const FETCH_CONCURRENCY = 4;
+const MAX_FETCH_CONCURRENCY = 32;
 const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_ONLY_ARG_LENGTH = 65_536;
+const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
+const MAX_SANITIZE_DEPTH = 16;
 const MAX_SAMPLES = 10;
 const COMMONS_API_BASE = 'https://commons.wikimedia.org/w/api.php';
 const MAX_COMMONS_API_BYTES = 600_000;
+const DEFAULT_COMMONS_GEO_RADIUS_M = 250;
+
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateSafePathArg(value: unknown, flagName: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`${flagName} must be a non-empty path`);
+  }
+  if (
+    value.trim() === '' ||
+    value.length > MAX_CLI_ARG_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(
+      `${flagName} must be a non-empty path without control characters or lone surrogates`
+    );
+  }
+  if (value === '..' || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(value)) {
+    throw new Error(`${flagName} must not contain path traversal segments (..)`);
+  }
+  return value;
+}
+
+function validateSnapshotCreatedAt(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Error('createdAt must be a non-empty string');
+  }
+  if (
+    value.trim() === '' ||
+    value.length > MAX_SNAPSHOT_CREATED_AT_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(
+      'createdAt must be a non-empty timestamp without control characters or lone surrogates'
+    );
+  }
+  if (/[\\/]/.test(value) || value.includes('..') || !/^[0-9A-Za-z._:+-]+$/.test(value)) {
+    throw new Error(`createdAt contains unsafe path characters: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function safeErrorMessage(err: unknown): string {
+  if (err instanceof Error && typeof err.message === 'string') return err.message;
+  try {
+    return String(err);
+  } catch {
+    return 'unknown error';
+  }
+}
 
 /* ------------------------------------------------------------------------------------------ */
 /* Arguments                                                                                  */
@@ -100,8 +176,10 @@ export function parsePlacePhotoArgs(argv: readonly string[]): PlacePhotoArgs {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       const maxLength = arg === '--only' ? MAX_ONLY_ARG_LENGTH : MAX_CLI_ARG_LENGTH;
-      if (value.length > maxLength || /\p{Cc}/u.test(value)) {
-        throw new Error(`${arg} has a value that is too long or holds a control character`);
+      if (value.length > maxLength || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
+        throw new Error(
+          `${arg} has a value that is too long or holds a control character or lone surrogate`
+        );
       }
       if (values.has(arg)) throw new Error(`${arg} is repeated`);
       values.set(arg, value);
@@ -144,15 +222,25 @@ export function parsePlacePhotoArgs(argv: readonly string[]): PlacePhotoArgs {
     category = trimmed;
   }
 
+  const snapshotDirRaw = values.get('--snapshot-dir');
+  const snapshotDir =
+    snapshotDirRaw !== undefined
+      ? validateSafePathArg(snapshotDirRaw, '--snapshot-dir')
+      : undefined;
+  const revertRaw = values.get('--revert');
+  const revert = revertRaw !== undefined ? validateSafePathArg(revertRaw, '--revert') : undefined;
+  const reportJsonRaw = values.get('--report-json');
+  const reportJson =
+    reportJsonRaw !== undefined ? validateSafePathArg(reportJsonRaw, '--report-json') : undefined;
+
   if (apply && expect === undefined) throw new Error('--apply needs --expect <masters>');
   if (!apply && expect !== undefined) throw new Error('--expect only goes with --apply');
-  if (!apply && values.has('--snapshot-dir')) {
+  if (!apply && snapshotDir !== undefined) {
     throw new Error('--snapshot-dir only goes with --apply');
   }
 
-  const revert = values.get('--revert');
   if (revert !== undefined) {
-    if (values.has('--snapshot-dir')) {
+    if (snapshotDir !== undefined) {
       throw new Error('--revert reads a snapshot: it takes no --snapshot-dir');
     }
     if (values.has('--only')) {
@@ -165,7 +253,7 @@ export function parsePlacePhotoArgs(argv: readonly string[]): PlacePhotoArgs {
       throw new Error('--revert reads a snapshot: it takes no --limit');
     }
   }
-  if (values.has('--report-json') && (apply || revert !== undefined)) {
+  if (reportJson !== undefined && (apply || revert !== undefined)) {
     throw new Error('--report-json only goes with a dry run of the plan');
   }
 
@@ -177,9 +265,9 @@ export function parsePlacePhotoArgs(argv: readonly string[]): PlacePhotoArgs {
     ...(category !== undefined ? { category } : {}),
     ...(limit !== undefined ? { limit } : {}),
     ...(only !== undefined ? { only } : {}),
-    ...(values.has('--snapshot-dir') ? { snapshotDir: values.get('--snapshot-dir')! } : {}),
+    ...(snapshotDir !== undefined ? { snapshotDir } : {}),
     ...(revert !== undefined ? { revert } : {}),
-    ...(values.has('--report-json') ? { reportJson: values.get('--report-json')! } : {}),
+    ...(reportJson !== undefined ? { reportJson } : {}),
   };
 }
 
@@ -251,29 +339,32 @@ export interface PlacePhotoStore {
 /* Province -> city/province search label                                                     */
 /* ------------------------------------------------------------------------------------------ */
 
-const PROVINCE_SEARCH_LABELS: Readonly<Record<string, string>> = {
-  hcm: 'Ho Chi Minh City',
-  hanoi: 'Hanoi',
-  danang: 'Da Nang',
-  haiphong: 'Hai Phong',
-  cantho: 'Can Tho',
-  dongnai: 'Dong Nai',
-  lamdong: 'Da Lat',
-  khanhhoa: 'Nha Trang',
-  laocai: 'Sa Pa',
-  quangnam: 'Hoi An',
-  binhduong: 'Binh Duong',
-  kiengiang: 'Phu Quoc',
-  bariavungtau: 'Vung Tau',
-  'hung-yen': 'Hung Yen',
-  thuathienhue: 'Hue',
-  hue: 'Hue',
-  quangninh: 'Ha Long',
-  binhthuan: 'Phan Thiet',
-  ninhthuan: 'Ninh Thuan',
-  nghean: 'Nghe An',
-  thanhhoa: 'Thanh Hoa',
-};
+const PROVINCE_SEARCH_LABELS: Readonly<Record<string, string>> = Object.assign(
+  Object.create(null) as Record<string, string>,
+  {
+    hcm: 'Ho Chi Minh City',
+    hanoi: 'Hanoi',
+    danang: 'Da Nang',
+    haiphong: 'Hai Phong',
+    cantho: 'Can Tho',
+    dongnai: 'Dong Nai',
+    lamdong: 'Da Lat',
+    khanhhoa: 'Nha Trang',
+    laocai: 'Sa Pa',
+    quangnam: 'Hoi An',
+    binhduong: 'Binh Duong',
+    kiengiang: 'Phu Quoc',
+    bariavungtau: 'Vung Tau',
+    'hung-yen': 'Hung Yen',
+    thuathienhue: 'Hue',
+    hue: 'Hue',
+    quangninh: 'Ha Long',
+    binhthuan: 'Phan Thiet',
+    ninhthuan: 'Ninh Thuan',
+    nghean: 'Nghe An',
+    thanhhoa: 'Thanh Hoa',
+  }
+);
 
 export function cityLabelForPlace(
   provinceCode: string | null,
@@ -281,8 +372,10 @@ export function cityLabelForPlace(
 ): string | null {
   const code = effectiveProvinceCode(provinceCode, address);
   if (!code || code === UNRESOLVED_PLACE_PROVINCE) return null;
-  const known = PROVINCE_SEARCH_LABELS[code.toLowerCase()];
-  if (known) return known;
+  const normalized = code.toLowerCase();
+  if (Object.hasOwn(PROVINCE_SEARCH_LABELS, normalized)) {
+    return PROVINCE_SEARCH_LABELS[normalized]!;
+  }
   return code.replace(/[-_]+/g, ' ').trim() || null;
 }
 
@@ -326,11 +419,22 @@ function hasPicture(row: { images: readonly string[]; thumbnail: string | null }
 function officialWebsiteOf(place: PlaceMasterRow): string | null {
   const direct = (place.website ?? '').trim();
   if (direct) return direct;
-  const sourceUrl = place.metadata.source_url;
+  const sourceUrl = isPlainRecord(place.metadata)
+    ? readOwnPropStrict(place.metadata, 'source_url')
+    : undefined;
   if (typeof sourceUrl === 'string' && sourceUrl.trim() !== '') {
     return sourceUrl.trim();
   }
   return null;
+}
+
+function normalizeConcurrency(limit: unknown): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 1) {
+    return FETCH_CONCURRENCY;
+  }
+  const truncated = Math.floor(limit);
+  if (truncated < 1) return FETCH_CONCURRENCY;
+  return Math.min(MAX_FETCH_CONCURRENCY, truncated);
 }
 
 async function mapLimit<T, R>(
@@ -338,13 +442,22 @@ async function mapLimit<T, R>(
   limit: number,
   fn: (item: T) => Promise<R>
 ): Promise<R[]> {
-  const out: R[] = new Array(items.length);
+  const dense: T[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (Object.hasOwn(items, String(i))) {
+      dense.push(items[i]!);
+    }
+  }
+  if (dense.length === 0) return [];
+  const concurrency = normalizeConcurrency(limit);
+  const out: R[] = new Array<R>(dense.length);
   let next = 0;
   await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) {
-        const i = next++;
-        out[i] = await fn(items[i]!);
+    Array.from({ length: Math.min(concurrency, dense.length) }, async () => {
+      while (next < dense.length) {
+        const i = next;
+        next += 1;
+        out[i] = await fn(dense[i]!);
       }
     })
   );
@@ -395,7 +508,13 @@ export async function planPlacePhotos(
     readonly limit?: number;
   } = {}
 ): Promise<PlacePhotoPlan> {
-  const allPlaces = await store.listPlaces(options.category);
+  const rawPlaces = await store.listPlaces(options.category);
+  const allPlaces: PlaceMasterRow[] = [];
+  for (let i = 0; i < rawPlaces.length; i += 1) {
+    if (Object.hasOwn(rawPlaces, String(i)) && rawPlaces[i]) {
+      allPlaces.push(rawPlaces[i]!);
+    }
+  }
 
   let selected = allPlaces;
   if (options.only !== undefined) {
@@ -567,13 +686,39 @@ export function buildPlacePhotoSnapshot(
 export function createPlacePhotoSnapshotWriter(
   dir: string = DEFAULT_SNAPSHOT_DIR
 ): PlacePhotoSnapshotWriter {
+  const safeDir = validateSafePathArg(dir, 'snapshotDir');
+  const resolvedDir = path.resolve(safeDir);
   return async snapshot => {
-    const file = path.resolve(
-      dir,
-      `set-free-place-photos-${snapshot.createdAt.replace(/[:.]/g, '-')}.json`
-    );
+    if (!isPlainRecord(snapshot)) {
+      throw new Error('snapshot must be a plain object');
+    }
+    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
+    if (rawCreatedAt === OWN_PROP_THREW) {
+      throw new Error('snapshot createdAt getter threw');
+    }
+    const createdAt = validateSnapshotCreatedAt(rawCreatedAt);
+    const filename = `set-free-place-photos-${createdAt.replace(/[:.]/g, '-')}.json`;
+    if (path.basename(filename) !== filename || filename.includes('..') || /[\\/]/.test(filename)) {
+      throw new Error(
+        `snapshot createdAt produces an unsafe filename: ${JSON.stringify(createdAt)}`
+      );
+    }
+    const file = path.resolve(resolvedDir, filename);
+    const rel = path.relative(resolvedDir, file);
+    if (
+      !rel ||
+      rel === '.' ||
+      rel === '..' ||
+      rel.startsWith(`..${path.sep}`) ||
+      rel.includes(path.sep) ||
+      rel.includes('/') ||
+      rel.includes('\\') ||
+      path.isAbsolute(rel)
+    ) {
+      throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
+    }
     const text = `${JSON.stringify(snapshot, null, 2)}\n`;
-    await mkdir(path.dirname(file), { recursive: true });
+    await mkdir(resolvedDir, { recursive: true });
     await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
     const back = await readFile(file, 'utf8');
     if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
@@ -601,63 +746,197 @@ export function parsePlacePhotoSnapshot(raw: unknown): PlacePhotoSnapshot {
   const fail = (why: string): never => {
     throw new Error(`not a place-photo snapshot: ${why}`);
   };
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('not an object');
-  const rec = raw as Record<string, unknown>;
-  if (rec.version !== 1) return fail('version is not 1');
-  if (typeof rec.createdAt !== 'string') return fail('createdAt');
-  if (!Array.isArray(rec.writes)) return fail('writes');
+  if (!isPlainRecord(raw)) return fail('not an object');
+  if (readOwnPropStrict(raw, 'version') !== 1) return fail('version is not 1');
+  const rawCreatedAt = readOwnPropStrict(raw, 'createdAt');
+  if (rawCreatedAt === OWN_PROP_THREW) return fail('createdAt');
+  let createdAt: string;
+  try {
+    createdAt = validateSnapshotCreatedAt(rawCreatedAt);
+  } catch (err) {
+    return fail(safeErrorMessage(err));
+  }
+  const rawWrites = readOwnPropStrict(raw, 'writes');
+  if (rawWrites === OWN_PROP_THREW || !isDenseArray(rawWrites)) return fail('writes');
 
-  const isObj = (v: unknown): v is Record<string, unknown> =>
-    !!v && typeof v === 'object' && !Array.isArray(v);
+  const writes: PlacePhotoWrite[] = [];
+  for (let i = 0; i < rawWrites.length; i += 1) {
+    const w = readOwnPropStrict(rawWrites, String(i));
+    if (w === OWN_PROP_THREW || !isPlainRecord(w)) return fail(`write ${i}`);
 
-  const writes = rec.writes.map((w, i) => {
-    if (!isObj(w)) return fail(`write ${i}`);
-    for (const k of ['masterId', 'modelKey', 'name', 'photoUrl', 'source']) {
-      if (typeof w[k] !== 'string' || !w[k]) return fail(`write ${i} ${k}`);
+    const readRequiredStr = (key: string): string => {
+      const val = readOwnPropStrict(w, key);
+      if (val === OWN_PROP_THREW || typeof val !== 'string' || !val) {
+        return fail(`write ${i} ${key}`);
+      }
+      return val;
+    };
+
+    const masterId = readRequiredStr('masterId');
+    const modelKey = readRequiredStr('modelKey');
+    const name = readRequiredStr('name');
+    const photoUrl = readRequiredStr('photoUrl');
+    const source = readRequiredStr('source');
+
+    const slug = readOwnPropStrict(w, 'slug');
+    if (slug === OWN_PROP_THREW || typeof slug !== 'string') return fail(`write ${i} slug`);
+
+    const itemId = readOwnPropStrict(w, 'itemId');
+    if (itemId === OWN_PROP_THREW || (itemId !== null && typeof itemId !== 'string')) {
+      return fail(`write ${i} itemId`);
     }
-    if (typeof w.slug !== 'string') return fail(`write ${i} slug`);
-    if (w.itemId !== null && typeof w.itemId !== 'string') return fail(`write ${i} itemId`);
-    if (w.categorySlug !== null && typeof w.categorySlug !== 'string') {
+
+    const categorySlug = readOwnPropStrict(w, 'categorySlug');
+    if (
+      categorySlug === OWN_PROP_THREW ||
+      (categorySlug !== null && typeof categorySlug !== 'string')
+    ) {
       return fail(`write ${i} categorySlug`);
     }
-    if (!VALID_SOURCES.has(w.source as string)) return fail(`write ${i} source`);
-    if (!/^https:\/\/[^\s]+$/.test(w.photoUrl as string)) {
+
+    if (!VALID_SOURCES.has(source)) return fail(`write ${i} source`);
+    if (!/^https:\/\/[^\s]+$/.test(photoUrl)) {
       return fail(`write ${i} photoUrl is not https`);
     }
-    if (!isObj(w.imageSource) || w.imageSource.kind !== 'free_place_photo') {
+
+    const rawImageSource = readOwnPropStrict(w, 'imageSource');
+    if (
+      rawImageSource === OWN_PROP_THREW ||
+      !isPlainRecord(rawImageSource) ||
+      readOwnPropStrict(rawImageSource, 'kind') !== 'free_place_photo'
+    ) {
       return fail(`write ${i} imageSource`);
     }
-    const prev = w.previous;
-    if (!isObj(prev) || !isObj(prev.master)) return fail(`write ${i} previous`);
-    const pm = prev.master;
-    if (!Array.isArray(pm.images) || !pm.images.every(isRestorablePicture)) {
+    let cleanImageSource: Record<string, unknown>;
+    try {
+      cleanImageSource = stripUnsafeRecordKeys(rawImageSource);
+    } catch {
+      return fail(`write ${i} imageSource`);
+    }
+
+    const prev = readOwnPropStrict(w, 'previous');
+    if (prev === OWN_PROP_THREW || !isPlainRecord(prev)) return fail(`write ${i} previous`);
+    const pm = readOwnPropStrict(prev, 'master');
+    if (pm === OWN_PROP_THREW || !isPlainRecord(pm)) return fail(`write ${i} previous`);
+
+    const pmImages = readOwnPropStrict(pm, 'images');
+    if (pmImages === OWN_PROP_THREW || !isDenseArray(pmImages)) {
       return fail(`write ${i} previous images must be https URLs`);
     }
-    if (pm.thumbnail !== null && !isRestorablePicture(pm.thumbnail)) {
+    const cleanMasterImages: string[] = [];
+    for (let j = 0; j < pmImages.length; j += 1) {
+      const img = readOwnPropStrict(pmImages, String(j));
+      if (img === OWN_PROP_THREW || !isRestorablePicture(img)) {
+        return fail(`write ${i} previous images must be https URLs`);
+      }
+      cleanMasterImages.push(img as string);
+    }
+
+    const pmThumbnail = readOwnPropStrict(pm, 'thumbnail');
+    if (
+      pmThumbnail === OWN_PROP_THREW ||
+      (pmThumbnail !== null && !isRestorablePicture(pmThumbnail))
+    ) {
       return fail(`write ${i} previous thumbnail must be an https URL`);
     }
-    if (!isObj(pm.metadata)) return fail(`write ${i} metadata`);
-    if ('image_source' in pm.metadata) {
-      const src = pm.metadata.image_source;
-      if (src !== null && (!isObj(src) || ('url' in src && !isRestorableSourceUrl(src.url)))) {
-        return fail(`write ${i} previous metadata.image_source url must be https`);
+
+    const pmMetadata = readOwnPropStrict(pm, 'metadata');
+    if (pmMetadata === OWN_PROP_THREW || !isPlainRecord(pmMetadata)) {
+      return fail(`write ${i} metadata`);
+    }
+    const hasImageSource = hasOwnStrict(pmMetadata, 'image_source');
+    if (hasImageSource === OWN_PROP_THREW) return fail(`write ${i} metadata`);
+    if (hasImageSource) {
+      const src = readOwnPropStrict(pmMetadata, 'image_source');
+      if (src === OWN_PROP_THREW) return fail(`write ${i} metadata`);
+      if (src !== null) {
+        if (!isPlainRecord(src)) {
+          return fail(`write ${i} previous metadata.image_source url must be https`);
+        }
+        const hasSrcUrl = hasOwnStrict(src, 'url');
+        if (hasSrcUrl === OWN_PROP_THREW) {
+          return fail(`write ${i} previous metadata.image_source url must be https`);
+        }
+        if (hasSrcUrl) {
+          const srcUrl = readOwnPropStrict(src, 'url');
+          if (srcUrl === OWN_PROP_THREW || !isRestorableSourceUrl(srcUrl)) {
+            return fail(`write ${i} previous metadata.image_source url must be https`);
+          }
+        }
       }
     }
-    if (typeof pm.updated_at !== 'string') return fail(`write ${i} updated_at`);
-    if (prev.item !== null) {
+    let cleanMetadata: Record<string, unknown>;
+    try {
+      cleanMetadata = stripUnsafeRecordKeys(pmMetadata);
+    } catch {
+      return fail(`write ${i} metadata`);
+    }
+
+    const pmUpdatedAt = readOwnPropStrict(pm, 'updated_at');
+    if (pmUpdatedAt === OWN_PROP_THREW || typeof pmUpdatedAt !== 'string') {
+      return fail(`write ${i} updated_at`);
+    }
+
+    const prevItem = readOwnPropStrict(prev, 'item');
+    if (prevItem === OWN_PROP_THREW) {
+      return fail(`write ${i} previous item pictures must be https URLs`);
+    }
+    let cleanPrevItem: {
+      readonly images: readonly string[];
+      readonly thumbnail: string | null;
+    } | null = null;
+    if (prevItem !== null) {
+      if (!isPlainRecord(prevItem)) {
+        return fail(`write ${i} previous item pictures must be https URLs`);
+      }
+      const piImages = readOwnPropStrict(prevItem, 'images');
+      if (piImages === OWN_PROP_THREW || !isDenseArray(piImages)) {
+        return fail(`write ${i} previous item pictures must be https URLs`);
+      }
+      const cleanItemImages: string[] = [];
+      for (let j = 0; j < piImages.length; j += 1) {
+        const img = readOwnPropStrict(piImages, String(j));
+        if (img === OWN_PROP_THREW || !isRestorablePicture(img)) {
+          return fail(`write ${i} previous item pictures must be https URLs`);
+        }
+        cleanItemImages.push(img as string);
+      }
+      const piThumbnail = readOwnPropStrict(prevItem, 'thumbnail');
       if (
-        !isObj(prev.item) ||
-        !Array.isArray(prev.item.images) ||
-        !prev.item.images.every(isRestorablePicture) ||
-        (prev.item.thumbnail !== null && !isRestorablePicture(prev.item.thumbnail))
+        piThumbnail === OWN_PROP_THREW ||
+        (piThumbnail !== null && !isRestorablePicture(piThumbnail))
       ) {
         return fail(`write ${i} previous item pictures must be https URLs`);
       }
+      cleanPrevItem = {
+        images: cleanItemImages,
+        thumbnail: piThumbnail as string | null,
+      };
     }
-    return w as unknown as PlacePhotoWrite;
-  });
 
-  return { version: 1, createdAt: rec.createdAt, writes };
+    writes.push({
+      masterId,
+      itemId: itemId as string | null,
+      slug,
+      modelKey,
+      name,
+      categorySlug: categorySlug as string | null,
+      photoUrl,
+      source: source as PlacePhotoSource,
+      imageSource: cleanImageSource,
+      previous: {
+        master: {
+          images: cleanMasterImages,
+          thumbnail: pmThumbnail as string | null,
+          metadata: cleanMetadata,
+          updated_at: pmUpdatedAt,
+        },
+        item: cleanPrevItem,
+      },
+    });
+  }
+
+  return { version: 1, createdAt, writes };
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -752,7 +1031,14 @@ export async function runPlacePhotoRevert(
   const warnings: string[] = [];
   for (const w of snapshot.writes) {
     const label = w.slug || w.modelKey;
-    const changed = await store.restorePhoto(w);
+    let changed: PlacePhotoRestoreOutcome;
+    try {
+      changed = await store.restorePhoto(w);
+    } catch (err) {
+      throw new Error(
+        `revert failed at ${label}: ${safeErrorMessage(err)} (restored so far: ${restored}; item-only restored so far: ${itemOnlyRestored})`
+      );
+    }
     if (changed.master === 1) {
       restored += 1;
     } else if (changed.itemOnlyRestore && changed.item > 0) {
@@ -795,10 +1081,23 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
-const asStrings = (v: unknown): string[] =>
-  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-const asRecord = (v: unknown): Record<string, unknown> =>
-  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const asStrings = (v: unknown): string[] => {
+  if (!safeIsArray(v)) return [];
+  let len: unknown;
+  try {
+    len = v.length;
+  } catch {
+    return [];
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) return [];
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (hasOwnStrict(v, String(i)) !== true) continue;
+    const item = readOwnPropStrict(v, String(i));
+    if (typeof item === 'string') out.push(item);
+  }
+  return out;
+};
 const asFiniteNumber = (v: unknown): number | null => {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   if (typeof v === 'string' && v.trim() !== '') {
@@ -816,6 +1115,21 @@ function safeIsArray(value: unknown): value is unknown[] {
   } catch {
     return false;
   }
+}
+
+function isDenseArray(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) return false;
+  let len: unknown;
+  try {
+    len = value.length;
+  } catch {
+    return false;
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) return false;
+  for (let i = 0; i < len; i += 1) {
+    if (hasOwnStrict(value, String(i)) !== true) return false;
+  }
+  return true;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -844,6 +1158,85 @@ function readOwnPropStrict(record: object, key: string): unknown {
   } catch {
     return OWN_PROP_THREW;
   }
+}
+
+function sanitizeNestedValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (depth >= MAX_SANITIZE_DEPTH) {
+    throw new Error(`metadata nested too deeply (max depth ${MAX_SANITIZE_DEPTH})`);
+  }
+  if (seen.has(value)) {
+    throw new Error('metadata contains circular reference');
+  }
+  if (safeIsArray(value)) {
+    seen.add(value);
+    try {
+      const out: unknown[] = [];
+      for (let i = 0; i < value.length; i += 1) {
+        if (hasOwnStrict(value, String(i)) !== true) continue;
+        const item = readOwnPropStrict(value, String(i));
+        if (item === OWN_PROP_THREW) {
+          throw new Error(`unreadable array index ${i}`);
+        }
+        out.push(sanitizeNestedValue(item, depth + 1, seen));
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (isPlainRecord(value)) {
+    return stripUnsafeRecordKeys(value, depth, seen);
+  }
+  return value;
+}
+
+function stripUnsafeRecordKeys(
+  record: Record<string, unknown>,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): Record<string, unknown> {
+  if (depth >= MAX_SANITIZE_DEPTH) {
+    throw new Error(`metadata nested too deeply (max depth ${MAX_SANITIZE_DEPTH})`);
+  }
+  if (seen.has(record)) {
+    throw new Error('metadata contains circular reference');
+  }
+  const clean: Record<string, unknown> = {};
+  seen.add(record);
+  try {
+    const keys = Object.keys(record);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (isUnsafeObjectKey(key)) continue;
+      const val = readOwnPropStrict(record, key);
+      if (val === OWN_PROP_THREW) {
+        throw new Error(`unreadable property ${JSON.stringify(key)}`);
+      }
+      Object.defineProperty(clean, key, {
+        value: sanitizeNestedValue(val, depth + 1, seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  } finally {
+    seen.delete(record);
+  }
+  return clean;
+}
+
+function requireRowId(row: Record<string, unknown>, field: string, action: string): string {
+  const raw = readOwnPropStrict(row, field);
+  if (raw === OWN_PROP_THREW) {
+    throw new Error(`${action}: row ${field} getter threw`);
+  }
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw new Error(`${action}: row missing valid string ${field}`);
+  }
+  return raw;
 }
 
 function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
@@ -1065,8 +1458,12 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           .range(from, from + PAGE_SIZE - 1);
         const page = readPlacePhotoPostgrestArray(raw, 'read categories');
         for (const c of page) {
-          const id = String(readOwnPropStrict(c, 'id'));
-          const slug = String(readOwnPropStrict(c, 'slug') ?? '').toLowerCase();
+          const id = requireRowId(c, 'id', 'read categories');
+          const rawSlug = readOwnPropStrict(c, 'slug');
+          if (rawSlug === OWN_PROP_THREW) {
+            throw new Error('read categories: row slug getter threw');
+          }
+          const slug = typeof rawSlug === 'string' ? rawSlug.toLowerCase() : '';
           categorySlugById.set(id, slug);
           if (slug) categoryIdBySlug.set(slug, id);
         }
@@ -1104,22 +1501,28 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         const raw = await query;
         const page = readPlacePhotoPostgrestArray(raw, 'read master_products');
         for (const r of page) {
+          const id = requireRowId(r, 'id', 'read master_products');
+          const rawSlug = readOwnPropStrict(r, 'slug');
+          const rawModelKey = readOwnPropStrict(r, 'model_key');
+          const rawName = readOwnPropStrict(r, 'name');
           const rawCategoryId = readOwnPropStrict(r, 'category_id');
           const categoryId = typeof rawCategoryId === 'string' ? rawCategoryId : null;
           const rawItemId = readOwnPropStrict(r, 'item_id');
           const rawThumbnail = readOwnPropStrict(r, 'thumbnail');
+          const rawMetadata = readOwnPropStrict(r, 'metadata');
+          const rawUpdatedAt = readOwnPropStrict(r, 'updated_at');
           rows.push({
-            id: String(readOwnPropStrict(r, 'id')),
-            slug: String(readOwnPropStrict(r, 'slug') ?? ''),
-            model_key: String(readOwnPropStrict(r, 'model_key') ?? ''),
-            name: String(readOwnPropStrict(r, 'name') ?? ''),
+            id,
+            slug: typeof rawSlug === 'string' ? rawSlug : '',
+            model_key: typeof rawModelKey === 'string' ? rawModelKey : '',
+            name: typeof rawName === 'string' ? rawName : '',
             category_id: categoryId,
             category_slug: categoryId ? (categorySlugById.get(categoryId) ?? null) : null,
             item_id: typeof rawItemId === 'string' ? rawItemId : null,
             images: asStrings(readOwnPropStrict(r, 'images')),
             thumbnail: typeof rawThumbnail === 'string' ? rawThumbnail : null,
-            metadata: asRecord(readOwnPropStrict(r, 'metadata')),
-            updated_at: String(readOwnPropStrict(r, 'updated_at') ?? ''),
+            metadata: isPlainRecord(rawMetadata) ? stripUnsafeRecordKeys(rawMetadata) : {},
+            updated_at: typeof rawUpdatedAt === 'string' ? rawUpdatedAt : '',
             website: null,
             province_code: null,
             address: null,
@@ -1150,10 +1553,11 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           .in('master_id', part);
         const detailRows = readPlacePhotoPostgrestArray(raw, 'read place_details');
         for (const d of detailRows) {
+          const masterId = requireRowId(d, 'master_id', 'read place_details');
           const rawWebsite = readOwnPropStrict(d, 'website');
           const rawProvinceCode = readOwnPropStrict(d, 'province_code');
           const rawAddress = readOwnPropStrict(d, 'address');
-          details.set(String(readOwnPropStrict(d, 'master_id')), {
+          details.set(masterId, {
             website: typeof rawWebsite === 'string' ? rawWebsite : null,
             province_code: typeof rawProvinceCode === 'string' ? rawProvinceCode : null,
             address: typeof rawAddress === 'string' ? rawAddress : null,
@@ -1175,7 +1579,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         const raw = await supabase.from('items').select('id, images, thumbnail').in('id', part);
         const itemRows = readPlacePhotoPostgrestArray(raw, 'read items');
         for (const r of itemRows) {
-          const id = String(readOwnPropStrict(r, 'id'));
+          const id = requireRowId(r, 'id', 'read items');
           const rawThumbnail = readOwnPropStrict(r, 'thumbnail');
           out.set(id, {
             id,
@@ -1188,6 +1592,13 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
     },
 
     async writePhoto(w) {
+      const metadata = {
+        ...stripUnsafeRecordKeys(
+          isPlainRecord(w.previous.master.metadata) ? w.previous.master.metadata : {}
+        ),
+        image_source: stripUnsafeRecordKeys(isPlainRecord(w.imageSource) ? w.imageSource : {}),
+      };
+
       // Update the linked Item BEFORE the master so that an item write failure can never
       // leave master_products updated without its linked item. If the subsequent master CAS
       // misses or errors, roll back the item thumbnail write.
@@ -1242,7 +1653,6 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
         }
       };
 
-      const metadata = { ...w.previous.master.metadata, image_source: w.imageSource };
       let masterQuery = supabase
         .from('master_products')
         .update({
@@ -1412,9 +1822,20 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
 
       for (let attempt = 0; attempt < MAX_MASTER_REVERT_ATTEMPTS; attempt += 1) {
         const rawMeta = readOwnPropStrict(currentRow, 'metadata');
-        const metadata: Record<string, unknown> = { ...(isPlainRecord(rawMeta) ? rawMeta : {}) };
-        if ('image_source' in prev.metadata) metadata.image_source = prev.metadata.image_source;
-        else delete metadata.image_source;
+        const metadata: Record<string, unknown> = isPlainRecord(rawMeta)
+          ? stripUnsafeRecordKeys(rawMeta)
+          : {};
+        if (isPlainRecord(prev.metadata) && Object.hasOwn(prev.metadata, 'image_source')) {
+          const prevSrc = readOwnPropStrict(prev.metadata, 'image_source');
+          if (prevSrc !== OWN_PROP_THREW) {
+            metadata.image_source = isPlainRecord(prevSrc)
+              ? stripUnsafeRecordKeys(prevSrc)
+              : prevSrc;
+          }
+        } else {
+          delete metadata.image_source;
+        }
+        const currentUpdatedAt = readOwnPropStrict(currentRow, 'updated_at');
         let masterUpdate = supabase
           .from('master_products')
           .update({
@@ -1424,7 +1845,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
             updated_at: new Date().toISOString(),
           })
           .eq('id', w.masterId)
-          .eq('updated_at', String(readOwnPropStrict(currentRow, 'updated_at')))
+          .eq('updated_at', typeof currentUpdatedAt === 'string' ? currentUpdatedAt : '')
           .eq('thumbnail', w.photoUrl);
         const currentItemId = readOwnPropStrict(currentRow, 'item_id');
         if (typeof currentItemId === 'string') {
@@ -1473,48 +1894,72 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
 /* ------------------------------------------------------------------------------------------ */
 
 async function fetchCommonsJson(
-  params: Record<string, string>
+  params: Record<string, string>,
+  fetchBodyFn: (
+    rawUrl: string,
+    options: FetchBodyOptions
+  ) => Promise<FetchedBody | null> = fetchBody
 ): Promise<Record<string, unknown> | null> {
   const url = new URL(COMMONS_API_BASE);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   url.searchParams.set('format', 'json');
-  const body = await fetchBody(url.toString(), {
+  const body = await fetchBodyFn(url.toString(), {
     maxBytes: MAX_COMMONS_API_BYTES,
     accept: 'application/json',
   });
   if (!body) return null;
   try {
     const parsed = JSON.parse(new TextDecoder('utf-8').decode(body.bytes)) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
+    return isPlainRecord(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
 
 export function parseCommonsPages(data: Record<string, unknown> | null): WikimediaImageInfo[] {
-  if (!data) return [];
-  const query = asRecord(data.query);
-  const pages = asRecord(query.pages);
+  if (!isPlainRecord(data)) return [];
+  const rawQuery = readOwnPropStrict(data, 'query');
+  if (!isPlainRecord(rawQuery)) return [];
+  const rawPages = readOwnPropStrict(rawQuery, 'pages');
+  if (!isPlainRecord(rawPages)) return [];
   const scored: Array<{ index: number; info: WikimediaImageInfo }> = [];
 
-  for (const rawPage of Object.values(pages)) {
-    const page = asRecord(rawPage);
-    const pageId = typeof page.pageid === 'number' ? page.pageid : NaN;
-    const title = typeof page.title === 'string' ? page.title : '';
-    const imageinfo = Array.isArray(page.imageinfo) ? page.imageinfo : [];
-    const first = asRecord(imageinfo[0]);
-    const url = typeof first.url === 'string' ? first.url : '';
+  const nonNegativeInt = (v: unknown): number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? (Object.is(v, -0) ? 0 : v) : 0;
+
+  for (const pageKey of Object.keys(rawPages)) {
+    if (isUnsafeObjectKey(pageKey)) continue;
+    const page = readOwnPropStrict(rawPages, pageKey);
+    if (!isPlainRecord(page)) continue;
+    const rawPageId = readOwnPropStrict(page, 'pageid');
+    const pageId = typeof rawPageId === 'number' && Number.isFinite(rawPageId) ? rawPageId : NaN;
+    const rawTitle = readOwnPropStrict(page, 'title');
+    const title = typeof rawTitle === 'string' ? rawTitle : '';
+    const rawImageInfo = readOwnPropStrict(page, 'imageinfo');
+    if (!isDenseArray(rawImageInfo) || rawImageInfo.length === 0) continue;
+    const first = readOwnPropStrict(rawImageInfo, '0');
+    if (!isPlainRecord(first)) continue;
+    const rawUrl = readOwnPropStrict(first, 'url');
+    const url = typeof rawUrl === 'string' ? rawUrl : '';
     if (!Number.isFinite(pageId) || !title || !url) continue;
 
-    const ext = asRecord(first.extmetadata);
+    const rawExt = readOwnPropStrict(first, 'extmetadata');
+    const ext = isPlainRecord(rawExt) ? rawExt : null;
     const metaVal = (key: string): string | null => {
-      const entry = asRecord(ext[key]);
-      return typeof entry.value === 'string' ? entry.value : null;
+      if (!ext || isUnsafeObjectKey(key) || !Object.hasOwn(ext, key)) return null;
+      const entry = readOwnPropStrict(ext, key);
+      if (!isPlainRecord(entry) || !Object.hasOwn(entry, 'value')) return null;
+      const value = readOwnPropStrict(entry, 'value');
+      return typeof value === 'string' ? value : null;
     };
     const nonFreeRaw = (metaVal('NonFree') ?? '').toLowerCase();
-    const index = typeof page.index === 'number' ? page.index : Number.MAX_SAFE_INTEGER;
+    const rawIndex = readOwnPropStrict(page, 'index');
+    const index =
+      typeof rawIndex === 'number' && Number.isFinite(rawIndex)
+        ? rawIndex
+        : Number.MAX_SAFE_INTEGER;
+    const rawThumbUrl = readOwnPropStrict(first, 'thumburl');
+    const rawMime = readOwnPropStrict(first, 'mime');
 
     scored.push({
       index,
@@ -1522,10 +1967,10 @@ export function parseCommonsPages(data: Record<string, unknown> | null): Wikimed
         pageId,
         title,
         url,
-        thumbUrl: typeof first.thumburl === 'string' ? first.thumburl : null,
-        width: typeof first.width === 'number' ? first.width : 0,
-        height: typeof first.height === 'number' ? first.height : 0,
-        mime: typeof first.mime === 'string' ? first.mime : '',
+        thumbUrl: typeof rawThumbUrl === 'string' ? rawThumbUrl : null,
+        width: nonNegativeInt(readOwnPropStrict(first, 'width')),
+        height: nonNegativeInt(readOwnPropStrict(first, 'height')),
+        mime: typeof rawMime === 'string' ? rawMime : '',
         licenseShortName: metaVal('LicenseShortName') ?? metaVal('License'),
         licenseUrl: metaVal('LicenseUrl'),
         nonFree: nonFreeRaw === 'true' || nonFreeRaw === '1',
@@ -1561,51 +2006,85 @@ export function createNetworkPlacePhotoDeps(
       return got ? { url: got.url, contentType: got.contentType, bytes: got.bytes } : null;
     },
     searchCommonsGeo: async (lat, lng, radiusMeters): Promise<WikimediaGeoHit[]> => {
-      const json = await fetchCommonsJson({
-        action: 'query',
-        list: 'geosearch',
-        gscoord: `${lat}|${lng}`,
-        gsradius: String(Math.min(250, Math.max(10, Math.round(radiusMeters)))),
-        gsnamespace: '6',
-        gslimit: '10',
-      });
-      const query = asRecord(json?.query);
-      const list = Array.isArray(query.geosearch) ? query.geosearch : [];
+      if (
+        typeof lat !== 'number' ||
+        typeof lng !== 'number' ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return [];
+      }
+      const safeRadius =
+        typeof radiusMeters === 'number' && Number.isFinite(radiusMeters)
+          ? Math.min(DEFAULT_COMMONS_GEO_RADIUS_M, Math.max(10, Math.round(radiusMeters)))
+          : DEFAULT_COMMONS_GEO_RADIUS_M;
+      const json = await fetchCommonsJson(
+        {
+          action: 'query',
+          list: 'geosearch',
+          gscoord: `${lat}|${lng}`,
+          gsradius: String(safeRadius),
+          gsnamespace: '6',
+          gslimit: '10',
+        },
+        fetchBodyFn
+      );
+      const rawQuery = isPlainRecord(json) ? readOwnPropStrict(json, 'query') : undefined;
+      const rawList = isPlainRecord(rawQuery)
+        ? readOwnPropStrict(rawQuery, 'geosearch')
+        : undefined;
+      const list = isDenseArray(rawList) ? rawList : [];
       const hits: WikimediaGeoHit[] = [];
-      for (const item of list) {
-        const rec = asRecord(item);
+      for (let i = 0; i < list.length; i += 1) {
+        const rec = readOwnPropStrict(list, String(i));
+        if (!isPlainRecord(rec)) continue;
+        const pageId = readOwnPropStrict(rec, 'pageid');
+        const title = readOwnPropStrict(rec, 'title');
+        const dist = readOwnPropStrict(rec, 'dist');
         if (
-          typeof rec.pageid === 'number' &&
-          typeof rec.title === 'string' &&
-          typeof rec.dist === 'number'
+          typeof pageId === 'number' &&
+          Number.isFinite(pageId) &&
+          typeof title === 'string' &&
+          typeof dist === 'number' &&
+          Number.isFinite(dist)
         ) {
-          hits.push({ pageId: rec.pageid, title: rec.title, distMeters: rec.dist });
+          hits.push({ pageId, title, distMeters: dist });
         }
       }
       return hits;
     },
     fetchCommonsImageInfo: async pageIds => {
       if (pageIds.length === 0) return [];
-      const json = await fetchCommonsJson({
-        action: 'query',
-        pageids: pageIds.slice(0, 20).join('|'),
-        prop: 'imageinfo',
-        iiprop: 'url|size|mime|extmetadata',
-        iiurlwidth: '1200',
-      });
+      const json = await fetchCommonsJson(
+        {
+          action: 'query',
+          pageids: pageIds.slice(0, 20).join('|'),
+          prop: 'imageinfo',
+          iiprop: 'url|size|mime|extmetadata',
+          iiurlwidth: '1200',
+        },
+        fetchBodyFn
+      );
       return parseCommonsPages(json);
     },
     searchCommonsText: async query => {
-      const json = await fetchCommonsJson({
-        action: 'query',
-        generator: 'search',
-        gsrnamespace: '6',
-        gsrsearch: query,
-        gsrlimit: '10',
-        prop: 'imageinfo',
-        iiprop: 'url|size|mime|extmetadata',
-        iiurlwidth: '1200',
-      });
+      const json = await fetchCommonsJson(
+        {
+          action: 'query',
+          generator: 'search',
+          gsrnamespace: '6',
+          gsrsearch: query,
+          gsrlimit: '10',
+          prop: 'imageinfo',
+          iiprop: 'url|size|mime|extmetadata',
+          iiurlwidth: '1200',
+        },
+        fetchBodyFn
+      );
       return parseCommonsPages(json);
     },
   };

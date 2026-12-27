@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   getCachedMasterProductBySlug,
   getCachedMasterProductExpertCitations,
@@ -42,6 +43,8 @@ import {
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import { parseApiDisplayLocale, withApiDisplayName } from '../../display-name';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -49,6 +52,7 @@ import {
   safeIsError,
   sanitizeLoneSurrogates,
   setOwnProperty,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 
 type RouteContext = {
@@ -63,7 +67,13 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const PRODUCT_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
+const MAX_LOCALE_PARAM_LENGTH = 64;
+
+type SearchParamsResult =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' };
 
 function normalizeFiniteOrNull(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -153,46 +163,170 @@ function forEachDenseOwnItem(
   }
 }
 
-function sanitizeSearchParams(
-  rawParams: URLSearchParams | null | undefined
-): URLSearchParams {
-  const clean = new URLSearchParams();
-  if (!rawParams || typeof rawParams.entries !== 'function') {
-    return clean;
-  }
+function safeIsRateDataUnavailableError(error: unknown): boolean {
   try {
-    let count = 0;
-    for (const [rawKey, rawVal] of rawParams.entries()) {
-      if (count >= MAX_QUERY_PARAMS) break;
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  while (cur !== null && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return false;
+}
+
+function isMalformedRawUrl(rawUrl: string): boolean {
+  return (
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\') ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  );
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
       count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (!safeIsArray(entry) || entry.length < 2) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
       if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
       const key = sanitizeLoneSurrogates(rawKey);
       if (!key || UNSAFE_KEYS.has(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
-    return clean;
+    return { kind: 'unreadable' };
   }
-  return clean;
+  return { kind: 'ok', params: clean };
 }
 
-function safeGetSearchParams(request: NextRequest): URLSearchParams {
+function safeGetSearchParams(request: NextRequest): SearchParamsResult {
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    return { kind: 'ok', params: new URLSearchParams() };
+  }
+
   try {
-    const nextUrl = request.nextUrl;
-    if (nextUrl && nextUrl.searchParams) {
-      return sanitizeSearchParams(nextUrl.searchParams);
+    if (hasNonObjectProtoProp(request, 'nextUrl')) {
+      const nextUrl = request.nextUrl;
+      if (
+        nextUrl !== null &&
+        typeof nextUrl === 'object' &&
+        !safeIsArray(nextUrl)
+      ) {
+        try {
+          if (hasNonObjectProtoProp(nextUrl, 'href')) {
+            const href = (nextUrl as { href?: unknown }).href;
+            if (typeof href === 'string' && isMalformedRawUrl(href)) {
+              return { kind: 'invalid_url' };
+            }
+          }
+        } catch {
+          // Continue to searchParams or request.url fallback if href throws.
+        }
+        try {
+          if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+            const copied = copyBoundedSearchParams(nextUrl.searchParams);
+            if (copied.kind === 'ok' || copied.kind === 'invalid_url') {
+              return copied;
+            }
+          }
+        } catch {
+          // Fall back to request.url below.
+        }
+      }
     }
   } catch {
-    // Fallback to request.url below.
+    // Fallback to request.url below (e.g. revoked Proxy or throwing getter).
   }
+
   try {
-    if (typeof request.url === 'string' && request.url.length > 0) {
-      return sanitizeSearchParams(new URL(request.url).searchParams);
+    if (hasNonObjectProtoProp(request, 'url')) {
+      const rawUrl = request.url;
+      if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+        if (isMalformedRawUrl(rawUrl)) {
+          return { kind: 'invalid_url' };
+        }
+        let parsed: URL;
+        try {
+          parsed = rawUrl.startsWith('/')
+            ? new URL(rawUrl, 'https://rate.vn')
+            : new URL(rawUrl);
+        } catch {
+          return { kind: 'invalid_url' };
+        }
+        if (
+          (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+          (rawUrl.startsWith('/') && parsed.origin !== 'https://rate.vn')
+        ) {
+          return { kind: 'invalid_url' };
+        }
+        const copied = copyBoundedSearchParams(parsed.searchParams);
+        if (copied.kind === 'ok') {
+          return copied;
+        }
+        return { kind: 'invalid_url' };
+      }
     }
   } catch {
-    // Return empty params on malformed URL or revoked Proxy.
+    // Return empty params on revoked Proxy or throwing request.url getter.
   }
-  return new URLSearchParams();
+
+  return { kind: 'ok', params: new URLSearchParams() };
 }
 
 function safeGetParam(sp: URLSearchParams, key: string): string | null {
@@ -205,25 +339,41 @@ function safeGetParam(sp: URLSearchParams, key: string): string | null {
   }
 }
 
-function safeParseDisplayLocale(
-  request: NextRequest,
-  sp: URLSearchParams
-): SupportedRateLocale {
+function safeParseDisplayLocale(sp: URLSearchParams): SupportedRateLocale {
   const fromSp = safeGetParam(sp, 'locale');
-  if (fromSp !== null) {
-    return normalizeRateLocale(fromSp);
-  }
-  try {
-    return parseApiDisplayLocale(request);
-  } catch {
+  if (fromSp === null) {
     return 'vi';
   }
+  try {
+    const bounded = sliceUtf16Safe(fromSp, MAX_LOCALE_PARAM_LENGTH);
+    const synthetic = Object.create(null) as { url: string };
+    synthetic.url = `https://rate.vn/api/v1/rate/products?locale=${encodeURIComponent(bounded)}`;
+    return parseApiDisplayLocale(synthetic as unknown as NextRequest);
+  } catch {
+    return normalizeRateLocale(fromSp);
+  }
+}
+
+function setHeaderDeduplicated(
+  headers: Record<string, string>,
+  existingByLower: Map<string, string>,
+  key: string,
+  value: string
+): void {
+  const lower = key.toLowerCase();
+  const prevKey = existingByLower.get(lower);
+  if (prevKey && prevKey !== key) {
+    delete headers[prevKey];
+  }
+  setOwnProperty(headers, key, value);
+  existingByLower.set(lower, key);
 }
 
 function buildCorsHeaders(
   extra?: Record<string, string>
 ): Record<string, string> {
   const headers = Object.create(null) as Record<string, string>;
+  const existingByLower = new Map<string, string>();
   const corsKeys = safeOwnRecordKeys(
     PUBLIC_API_CORS_HEADERS as Record<string, unknown>
   );
@@ -235,7 +385,12 @@ function buildCorsHeaders(
       key
     );
     if (typeof val === 'string') {
-      setOwnProperty(headers, key, sanitizeLoneSurrogates(val));
+      setHeaderDeduplicated(
+        headers,
+        existingByLower,
+        key,
+        sanitizeLoneSurrogates(val)
+      );
     }
   }
   if (extra && isPlainRecord(extra)) {
@@ -247,11 +402,17 @@ function buildCorsHeaders(
       if (typeof val === 'string') {
         const cleanVal = sanitizeHeaderValue(val);
         if (cleanVal.length > 0) {
-          setOwnProperty(headers, key, cleanVal);
+          setHeaderDeduplicated(headers, existingByLower, key, cleanVal);
         }
       }
     }
   }
+  setHeaderDeduplicated(
+    headers,
+    existingByLower,
+    'X-Content-Type-Options',
+    'nosniff'
+  );
   return headers;
 }
 
@@ -297,13 +458,84 @@ async function safeResolveSlugParam(
   return cleanSlug;
 }
 
+function cloneOwnPlainRecordStrict(
+  record: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(record);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (key === undefined || UNSAFE_KEYS.has(key)) continue;
+    const cleanKey = sanitizeLoneSurrogates(key);
+    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    // Read own enumerable values without an inner catch so a throwing getter
+    // skips the malformed record instead of crashing downstream serialization.
+    const val = record[key];
+    setOwnProperty(out, cleanKey, val);
+  }
+  return out;
+}
+
 function safeDensePlainArray<T>(raw: unknown): T[] {
   const out: T[] = [];
   forEachDenseOwnItem(raw, (item) => {
-    if (isPlainRecord(item)) {
-      appendItem(out, item as unknown as T);
+    if (!isPlainRecord(item)) return;
+    try {
+      appendItem(out, cloneOwnPlainRecordStrict(item) as unknown as T);
+    } catch {
+      // Skip malformed records with throwing getters.
     }
   });
+  return out;
+}
+
+function safeMapPublicOffers(offers: readonly MerchantOffer[]): unknown[] {
+  try {
+    const mapped = offers.map(withPublicOfferReviewRisk);
+    const out: unknown[] = [];
+    for (let i = 0; i < mapped.length; i += 1) {
+      const item = mapped[i];
+      if (!isPlainRecord(item)) {
+        throw new TypeError('Malformed public offer');
+      }
+      appendItem(out, cloneOwnPlainRecordStrict(item));
+    }
+    return out;
+  } catch {
+    const out: unknown[] = [];
+    for (let i = 0; i < offers.length; i += 1) {
+      const offer = offers[i];
+      if (!offer || !isPlainRecord(offer)) continue;
+      try {
+        const mapped = withPublicOfferReviewRisk(offer);
+        if (!isPlainRecord(mapped)) continue;
+        appendItem(out, cloneOwnPlainRecordStrict(mapped));
+      } catch {
+        // Skip malformed offer records or throwing getters.
+      }
+    }
+    return out;
+  }
+}
+
+function safeMapPublicCitations(
+  expertCitations: readonly Awaited<
+    ReturnType<typeof getCachedMasterProductExpertCitations>
+  >[number][]
+): unknown[] {
+  const out: unknown[] = [];
+  for (let i = 0; i < expertCitations.length; i += 1) {
+    const citation = expertCitations[i];
+    if (!citation || !isPlainRecord(citation)) continue;
+    try {
+      const snapshot = cloneOwnPlainRecordStrict(
+        citation as unknown as Record<string, unknown>
+      ) as unknown as Parameters<typeof toApiExpertCitation>[0];
+      appendItem(out, toApiExpertCitation(snapshot));
+    } catch {
+      // Skip malformed expert citation records or throwing getters.
+    }
+  }
   return out;
 }
 
@@ -330,10 +562,22 @@ function safeFilterCurrentOffers(
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
     headers: buildCorsHeaders(),
   });
+  try {
+    const existing = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existing !== 'string' ||
+      existing.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 /**
@@ -352,15 +596,30 @@ export async function OPTIONS() {
  */
 export async function GET(request: NextRequest, context: RouteContext) {
   try {
-    const sp = safeGetSearchParams(request);
-    const locale = safeParseDisplayLocale(request, sp);
+    const searchParamsResult = safeGetSearchParams(request);
+    if (searchParamsResult.kind === 'invalid_url') {
+      const invalidQueryBody = Object.create(null) as Record<string, unknown>;
+      setOwnProperty(invalidQueryBody, 'ok', false);
+      setOwnProperty(invalidQueryBody, 'error', 'Invalid request query');
+      setOwnProperty(invalidQueryBody, 'code', 'INVALID_QUERY');
+      return NextResponse.json(invalidQueryBody, {
+        status: 400,
+        headers: buildCorsHeaders({
+          'Cache-Control': 'no-store',
+        }),
+      });
+    }
+    const sp = searchParamsResult.params;
+    const locale = safeParseDisplayLocale(sp);
     const cleanSlug = await safeResolveSlugParam(context);
     if (!cleanSlug) {
       return jsonApiError(
         400,
         'Invalid product slug',
         undefined,
-        buildCorsHeaders()
+        buildCorsHeaders({
+          'Cache-Control': 'no-store',
+        })
       );
     }
 
@@ -538,14 +797,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
       )
     );
 
-    const publicOffers = offers.map(withPublicOfferReviewRisk);
-
-    const publicCitations: unknown[] = [];
-    for (let i = 0; i < expertCitations.length; i += 1) {
-      const citation = expertCitations[i];
-      if (!citation) continue;
-      appendItem(publicCitations, toApiExpertCitation(citation));
-    }
+    const publicOffers = safeMapPublicOffers(offers);
+    const publicCitations = safeMapPublicCitations(expertCitations);
 
     const dataObj = Object.create(null) as Record<string, unknown>;
     // Why there is no price, when there is none (DOS/Rate#1188).
@@ -580,13 +833,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
       );
       const unknownOffers =
         safeDensePlainArray<MerchantOffer>(rawUnknownOffers);
-      const publicUnknownOffers: unknown[] = [];
-      for (let i = 0; i < unknownOffers.length; i += 1) {
-        const offer = unknownOffers[i];
-        if (!offer) continue;
-        appendItem(publicUnknownOffers, withPublicOfferReviewRisk(offer));
-      }
-      setOwnProperty(dataObj, 'unknown_variant_offers', publicUnknownOffers);
+      setOwnProperty(
+        dataObj,
+        'unknown_variant_offers',
+        safeMapPublicOffers(unknownOffers)
+      );
     }
 
     const responseBody = Object.create(null) as Record<string, unknown>;
@@ -600,11 +851,29 @@ export async function GET(request: NextRequest, context: RouteContext) {
       }),
     });
   } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      const outageBody = Object.create(null) as Record<string, unknown>;
+      setOwnProperty(outageBody, 'ok', false);
+      setOwnProperty(
+        outageBody,
+        'error',
+        'Product detail is temporarily unavailable'
+      );
+      setOwnProperty(outageBody, 'code', 'SERVICE_UNAVAILABLE');
+      return NextResponse.json(outageBody, {
+        status: 503,
+        headers: buildCorsHeaders({
+          'Cache-Control': 'no-store',
+        }),
+      });
+    }
     return jsonApiError(
       500,
       'Failed to fetch product detail',
       safeIsError(error) ? error : undefined,
-      buildCorsHeaders()
+      buildCorsHeaders({
+        'Cache-Control': 'no-store',
+      })
     );
   }
 }

@@ -1148,7 +1148,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Invalid category, price range, or location/sector/bankType filter, or a spec/location/bankType filter the category or group=item does not support.'
+              'Invalid category, price range, or location/sector/bankType filter, a spec/location/bankType filter the category or group=item does not support, or offset above 2000 for category=all with spec filters.'
             ),
             '429': publicRateLimitedResponse(
               'More than 120 product catalog requests per minute from this client IP (counted on each server instance).',
@@ -1157,6 +1157,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while listing master products.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Products catalog is temporarily unavailable because the primary catalog read failed or the Supabase client is unavailable (`code: "SERVICE_UNAVAILABLE"`).'
             ),
           },
         },
@@ -6989,6 +6992,12 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': errorResponse('Invalid place UUID.'),
+            '500': errorResponse(
+              'Failed to load place photos or unexpected server error (`code: "QUERY_FAILED"` or `"INTERNAL_ERROR"`).'
+            ),
+            '503': errorResponse(
+              'Place photos read is temporarily unavailable due to a transient backend or query envelope failure (`code: "QUERY_FAILED"`).'
+            ),
           },
         },
         post: {
@@ -7039,7 +7048,15 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse('Place or review not found.'),
             '413': errorResponse('Photo exceeds the 5 MB size limit.'),
             '429': errorResponse('Upload rate limit exceeded.'),
-            '503': errorResponse('Place photos schema unavailable.'),
+            '500': errorResponse(
+              'Failed to verify or save the uploaded place photo, or unexpected server error (`code: "DB_INSERT_FAILED"`, `"QUERY_FAILED"`, `"COUNT_FAILED"`, `"REVIEW_VERIFICATION_FAILED"`, or `"INTERNAL_ERROR"`).'
+            ),
+            '502': errorResponse(
+              'Failed to store the uploaded photo or thumbnail in object storage (`code: "STORAGE_UPLOAD_FAILED"`).'
+            ),
+            '503': errorResponse(
+              'Place photos schema or backend service is temporarily unavailable.'
+            ),
           },
         },
       },
