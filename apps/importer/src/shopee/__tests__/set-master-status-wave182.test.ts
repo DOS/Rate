@@ -157,8 +157,13 @@ test('#5823 createFileSnapshotWriter verifies via O_RDONLY | O_NOFOLLOW openFn i
     });
 
     const file = await writer(snap);
-    const expectedFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+    const expectedFlags =
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
     assert.equal(capturedFlags, expectedFlags);
+    if (process.platform !== 'win32' && typeof fsConstants.O_NONBLOCK === 'number') {
+      assert.ok(fsConstants.O_NONBLOCK !== 0);
+      assert.equal((capturedFlags! & fsConstants.O_NONBLOCK) !== 0, true);
+    }
     assert.equal(fake.isClosed(), true);
     assert.equal(await readFile(file, 'utf8'), expectedText);
   } finally {

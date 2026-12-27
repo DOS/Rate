@@ -1508,7 +1508,8 @@ async function readRegularFileUtf8NoFollow(
   label: string,
   openFn: typeof open = open
 ): Promise<string> {
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   let handle: Awaited<ReturnType<typeof open>>;
   try {
     handle = await openFn(resolvedPath, flags);
