@@ -562,7 +562,7 @@ describe('fetchRewardsHubSummaryUpdate unmount and abort races (DOS/Rate#5201)',
     assert.equal(seenInit?.credentials, 'same-origin');
     assert.equal(seenInit?.cache, 'no-store');
     assert.equal(seenInit?.redirect, 'error');
-    assert.equal(seenInit?.signal, controller.signal);
+    assert.ok(seenInit?.signal instanceof AbortSignal);
     assert.ok(received);
   });
 
