@@ -7,7 +7,12 @@ import {
   filterExpertCriteriaScoresForOrigin,
   readExpertScoreOrigin,
 } from '@/lib/expert-citations';
-import type { MerchantOffer } from '@/lib/rate-api';
+import {
+  RateDataUnavailableError,
+  type MasterProduct,
+  type MerchantOffer,
+} from '@/lib/rate-api';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   getCachedCompareMasterProducts,
   getCachedMasterProductBySlug,
@@ -19,7 +24,12 @@ import { computeProductRadarSignal } from '@/server/rate/deals';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { isOfferCurrent } from '@/lib/product-market-stats';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
-import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
+import {
+  SALE_STATES,
+  listingCountForSaleState,
+  saleStateOfMaster,
+  type SaleState,
+} from '@/lib/sale-state';
 import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
@@ -32,13 +42,12 @@ import {
   type CompareResolution,
 } from '@/lib/item-compare';
 import { resolveCompareSlugs } from '@/server/rate/item-compare';
-import { whenItemModel } from '@/server/rate/item-directory';
+import { whenItemModelResult } from '@/server/rate/item-directory';
 import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
 } from '@/server/rate/item-route';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
-import type { MasterProduct } from '@/lib/rate-api';
 import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
@@ -49,11 +58,12 @@ import {
 } from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
   safeIsArray,
-  safeIsError,
   sanitizeLoneSurrogates,
   setOwnProperty,
 } from '@/lib/client-guards';
@@ -66,7 +76,20 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
 const MAX_QUERY_PARAMS = 64;
+const MAX_HEADER_NAME_LENGTH = 128;
+const MAX_HEADER_VALUE_LENGTH = 512;
+const MAX_CANONICAL_HREF_LENGTH = 512;
+const VALID_SALE_STATE_SET: ReadonlySet<string> = new Set<string>(SALE_STATES);
+const MAP_SIZE_GETTER = Object.getOwnPropertyDescriptor(
+  Map.prototype,
+  'size'
+)?.get;
+
+const PUBLIC_COMPARE_CACHE_CONTROL =
+  'public, s-maxage=60, stale-while-revalidate=300';
 
 function normalizeFiniteOrNull(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -74,9 +97,41 @@ function normalizeFiniteOrNull(value: unknown): number | null {
 }
 
 function sanitizeHeaderValue(value: string): string {
-  return sanitizeLoneSurrogates(value)
+  const cleaned = sanitizeLoneSurrogates(value)
     .replace(CONTROL_CHARS_GLOBAL_RE, '')
     .trim();
+  if (
+    cleaned.length === 0 ||
+    cleaned.length > MAX_HEADER_VALUE_LENGTH ||
+    !PRINTABLE_ASCII_HEADER_VALUE_RE.test(cleaned)
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+function safeHasUnsafeOwnKey(value: object): boolean {
+  try {
+    return (
+      Object.hasOwn(value, '__proto__') ||
+      Object.hasOwn(value, 'constructor') ||
+      Object.hasOwn(value, 'prototype')
+    );
+  } catch {
+    return true;
+  }
+}
+
+function safeHasOwnToJson(value: object): boolean {
+  try {
+    return Object.hasOwn(value, 'toJSON');
+  } catch {
+    return true;
+  }
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  return isPlainRecord(value) && !safeHasUnsafeOwnKey(value);
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
@@ -122,6 +177,58 @@ function isArrayIndexKey(key: string, length: number): boolean {
   return Number.isSafeInteger(index) && index >= 0 && index < length;
 }
 
+function isValidArrayEnvelope(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) return false;
+  try {
+    if (
+      Object.getPrototypeOf(value) !== Array.prototype ||
+      safeHasUnsafeOwnKey(value)
+    ) {
+      return false;
+    }
+    const len = value.length;
+    if (
+      typeof len !== 'number' ||
+      Object.is(len, -0) ||
+      !Number.isSafeInteger(len) ||
+      len < 0 ||
+      len > 0xffffffff
+    ) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidMapEnvelope(value: unknown): value is Map<string, unknown> {
+  if (!value || typeof value !== 'object') return false;
+  try {
+    if (!(value instanceof Map) || safeHasUnsafeOwnKey(value)) {
+      return false;
+    }
+    if (typeof MAP_SIZE_GETTER !== 'function') {
+      return false;
+    }
+    const size = MAP_SIZE_GETTER.call(value);
+    if (
+      typeof size !== 'number' ||
+      Object.is(size, -0) ||
+      !Number.isSafeInteger(size) ||
+      size < 0
+    ) {
+      return false;
+    }
+    return (
+      typeof value.get === 'function' && typeof value.values === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function forEachDenseOwnItem(
   value: unknown,
   visitor: (item: unknown, index: number) => void
@@ -154,6 +261,44 @@ function forEachDenseOwnItem(
     }
     visitor(entry, idx);
   }
+}
+
+function readValidatedProductsEnvelope(raw: unknown): MasterProduct[] {
+  if (!isValidArrayEnvelope(raw)) {
+    throw new Error('Malformed compare products envelope');
+  }
+  const len = safeArrayLength(raw);
+  if (len === 0) return [];
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(raw);
+  } catch {
+    throw new Error('Malformed compare products envelope');
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const k = ownKeys[i];
+    if (typeof k === 'string' && isArrayIndexKey(k, len)) {
+      appendItem(indices, Number.parseInt(k, 10));
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const products: MasterProduct[] = [];
+  for (let i = 0; i < indices.length; i += 1) {
+    const idx = indices[i];
+    if (idx === undefined) continue;
+    let entry: unknown;
+    try {
+      entry = raw[idx];
+    } catch {
+      throw new Error('Malformed compare product entry');
+    }
+    if (!isStrictPlainRecord(entry) || safeHasOwnToJson(entry)) {
+      throw new Error('Malformed compare product entry');
+    }
+    appendItem(products, entry as unknown as MasterProduct);
+  }
+  return products;
 }
 
 function sanitizeSearchParams(
@@ -223,39 +368,109 @@ function safeParseDisplayLocale(
   }
 }
 
+function setHeaderDeduplicated(
+  headers: Record<string, string>,
+  existingByLower: Map<string, string>,
+  key: string,
+  value: string
+): void {
+  const lower = key.toLowerCase();
+  const prevKey = existingByLower.get(lower);
+  if (prevKey && prevKey !== key) {
+    delete headers[prevKey];
+  }
+  setOwnProperty(headers, key, value);
+  existingByLower.set(lower, key);
+}
+
 function buildCorsHeaders(
   extra?: Record<string, string>
 ): Record<string, string> {
   const headers = Object.create(null) as Record<string, string>;
-  const corsKeys = safeOwnRecordKeys(
-    PUBLIC_API_CORS_HEADERS as Record<string, unknown>
-  );
-  for (let i = 0; i < corsKeys.length; i += 1) {
-    const key = corsKeys[i];
-    if (key === undefined) continue;
-    const val = safeGetOwn(
-      PUBLIC_API_CORS_HEADERS as Record<string, unknown>,
-      key
-    );
-    if (typeof val === 'string') {
-      setOwnProperty(headers, key, sanitizeLoneSurrogates(val));
-    }
-  }
-  if (extra && isPlainRecord(extra)) {
-    const extraKeys = safeOwnRecordKeys(extra);
-    for (let i = 0; i < extraKeys.length; i += 1) {
-      const key = extraKeys[i];
-      if (key === undefined) continue;
-      const val = safeGetOwn(extra, key);
-      if (typeof val === 'string') {
-        const cleanVal = sanitizeHeaderValue(val);
-        if (cleanVal.length > 0) {
-          setOwnProperty(headers, key, cleanVal);
-        }
+  const existingByLower = new Map<string, string>();
+  const copySource = (source: unknown) => {
+    if (!isPlainRecord(source)) return;
+    const keys = safeOwnRecordKeys(source);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (
+        key === undefined ||
+        key.length === 0 ||
+        key.length > MAX_HEADER_NAME_LENGTH ||
+        !HTTP_HEADER_NAME_RE.test(key)
+      ) {
+        continue;
+      }
+      const val = safeGetOwn(source, key);
+      if (typeof val !== 'string') continue;
+      const cleanVal = sanitizeHeaderValue(val);
+      if (cleanVal.length > 0) {
+        setHeaderDeduplicated(headers, existingByLower, key, cleanVal);
       }
     }
-  }
+  };
+  copySource(PUBLIC_API_CORS_HEADERS);
+  copySource(extra);
+  setHeaderDeduplicated(
+    headers,
+    existingByLower,
+    'X-Content-Type-Options',
+    'nosniff'
+  );
   return headers;
+}
+
+function buildFallbackErrorHeaders(): Record<string, string> {
+  return buildCorsHeaders({
+    'Cache-Control': 'no-store',
+    [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+  });
+}
+
+function isResponseLike(value: unknown): value is NextResponse {
+  if (!value || typeof value !== 'object') return false;
+  try {
+    return value instanceof Response;
+  } catch {
+    return false;
+  }
+}
+
+function safeJsonApiError(
+  status: number,
+  fallbackMessage: string,
+  err?: unknown
+): NextResponse {
+  const errorHeaders = buildCorsHeaders({ 'Cache-Control': 'no-store' });
+  try {
+    const res = jsonApiError(status, fallbackMessage, err, errorHeaders);
+    if (isResponseLike(res)) {
+      const resStatus = res.status;
+      if (resStatus === status) {
+        return res;
+      }
+    }
+  } catch {
+    // Fall back to direct NextResponse below if jsonApiError throws.
+  }
+  return NextResponse.json(
+    {
+      ok: false,
+      error: fallbackMessage,
+    },
+    {
+      status,
+      headers: buildFallbackErrorHeaders(),
+    }
+  );
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
 }
 
 function copySafeOwnProperties(
@@ -268,7 +483,9 @@ function copySafeOwnProperties(
     const key = keys[i];
     if (key === undefined) continue;
     const cleanKey = sanitizeLoneSurrogates(key);
-    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    if (!cleanKey || UNSAFE_KEYS.has(cleanKey) || cleanKey === 'toJSON') {
+      continue;
+    }
     const val = safeGetOwn(source, key);
     setOwnProperty(target, cleanKey, val);
   }
@@ -297,19 +514,17 @@ function safeDensePlainOffers(rawOffers: unknown): MerchantOffer[] {
   return out;
 }
 
-function safeMapGetOffers(
-  offersByMasterId: unknown,
+function readValidatedOffersForMaster(
+  offersByMasterId: Map<string, unknown>,
   masterId: string
 ): MerchantOffer[] {
   if (!masterId) return [];
-  try {
-    if (offersByMasterId instanceof Map) {
-      return safeDensePlainOffers(offersByMasterId.get(masterId));
-    }
-  } catch {
-    return [];
+  const rawOffers = offersByMasterId.get(masterId);
+  if (rawOffers === undefined) return [];
+  if (!isValidArrayEnvelope(rawOffers)) {
+    throw new Error('Malformed master product offers entry');
   }
-  return [];
+  return safeDensePlainOffers(rawOffers);
 }
 
 function safeCountCurrentOffers(offers: readonly MerchantOffer[]): number {
@@ -326,6 +541,128 @@ function safeCountCurrentOffers(offers: readonly MerchantOffer[]): number {
     }
   }
   return count;
+}
+
+function readValidatedCategorySlug(product: MasterProduct): string | null {
+  const slug = getMasterProductCategorySlug(product);
+  if (slug === null) return null;
+  if (typeof slug !== 'string') {
+    throw new Error('Invalid master product category slug');
+  }
+  const clean = sanitizeLoneSurrogates(slug).trim();
+  return clean.length > 0 ? clean : null;
+}
+
+function readValidatedCanonicalHref(product: MasterProduct): string {
+  const rawHref = getMasterProductHref(product);
+  if (
+    typeof rawHref !== 'string' ||
+    rawHref.length === 0 ||
+    rawHref.length > MAX_CANONICAL_HREF_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawHref) ||
+    HAS_LONE_SURROGATE_RE.test(rawHref) ||
+    !rawHref.startsWith('/') ||
+    rawHref.startsWith('//')
+  ) {
+    throw new Error('Invalid master product canonical href');
+  }
+  return rawHref;
+}
+
+function readValidatedScopedProduct(
+  lockedCategory: string | null,
+  product: MasterProduct
+): Record<string, unknown> {
+  const scoped = applyCategorySpecTemplate(lockedCategory, product);
+  if (!isStrictPlainRecord(scoped) || safeHasOwnToJson(scoped)) {
+    throw new Error('Invalid scoped compare product envelope');
+  }
+  return scoped;
+}
+
+function readValidatedRadarSignal(
+  product: MasterProduct,
+  offers: MerchantOffer[],
+  isNonRetail: boolean
+): Parameters<typeof radarExportFields>[0] {
+  const signal = isNonRetail
+    ? EMPTY_RADAR_SIGNAL
+    : computeProductRadarSignal(product, offers);
+  if (!isStrictPlainRecord(signal) || safeHasOwnToJson(signal)) {
+    throw new Error('Invalid product radar signal envelope');
+  }
+  return signal as Parameters<typeof radarExportFields>[0];
+}
+
+function assertValidatedRadarExport(
+  exported: unknown
+): asserts exported is Record<string, unknown> {
+  if (!isStrictPlainRecord(exported) || safeHasOwnToJson(exported)) {
+    throw new Error('Invalid product radar export envelope');
+  }
+}
+
+function readValidatedSaleState(
+  product: MasterProduct,
+  offers: readonly MerchantOffer[]
+): SaleState {
+  const listingCount = listingCountForSaleState(
+    offers.length,
+    safeCountCurrentOffers(offers)
+  );
+  const state = saleStateOfMaster(product, listingCount);
+  if (typeof state !== 'string' || !VALID_SALE_STATE_SET.has(state)) {
+    throw new Error('Invalid product sale state');
+  }
+  return state as SaleState;
+}
+
+function readValidatedDisplayNameProduct(
+  itemRecord: Record<string, unknown>,
+  locale: SupportedRateLocale,
+  categorySlug: string | null
+): Record<string, unknown> {
+  const decorated = withApiDisplayName(
+    itemRecord as unknown as Parameters<typeof withApiDisplayName>[0],
+    locale,
+    { categorySlug }
+  );
+  if (!isStrictPlainRecord(decorated) || safeHasOwnToJson(decorated)) {
+    throw new Error('Invalid display name product envelope');
+  }
+  const displayName = safeGetOwn(decorated, 'display_name');
+  if (
+    typeof displayName !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(displayName)
+  ) {
+    throw new Error('Invalid product display_name field');
+  }
+  return decorated;
+}
+
+function safeExtractRecordsFreshness(
+  products: readonly MasterProduct[],
+  offersByMasterId: ReadonlyMap<string, unknown>
+): string {
+  try {
+    const raw = extractRecordsFreshness(products, offersByMasterId);
+    if (typeof raw === 'string') {
+      const clean = sanitizeHeaderValue(raw);
+      if (clean.length > 0) return clean;
+    }
+  } catch {
+    // Freshness extraction failures must not break valid compare responses.
+  }
+  return DATA_FRESHNESS_UNKNOWN;
+}
+
+async function lookupMissingSlugExists(variantSlug: string): Promise<boolean> {
+  const product = await getCachedMasterProductBySlug(variantSlug);
+  if (product === null) return false;
+  if (!isStrictPlainRecord(product) || safeHasOwnToJson(product)) {
+    throw new Error('Malformed master product lookup envelope');
+  }
+  return true;
 }
 
 type ResolvedCompareEntry = {
@@ -354,168 +691,202 @@ async function resolveCompareEntries(
   requestedTokens: readonly string[]
 ): Promise<ResolvedCompareEntry[]> {
   const denseTokens = safeDenseStrings(requestedTokens);
-  if ((await resolveCompareSlugs([])) === null) {
+  const probe = await resolveCompareSlugs([]);
+  if (probe === null) {
     return makePassthroughEntries(denseTokens);
   }
+  if (!isValidArrayEnvelope(probe)) {
+    throw new Error('Malformed compare slug probe envelope');
+  }
 
-  const resolved = await whenItemModel('compare route tokens', async () => {
-    const tasks: Array<
-      Promise<{
-        requested: string;
-        target: ReturnType<typeof compareTarget>;
-      }>
-    > = [];
-    for (let i = 0; i < denseTokens.length; i += 1) {
-      const requested = denseTokens[i];
-      if (requested === undefined) continue;
-      appendItem(
-        tasks,
-        (async () => {
-          const typed = splitComparePinToken(requested, true);
-          const lower = splitComparePinToken(requested, false);
-          if (!ITEM_RESOLVER_SLUG_REGEX.test(typed.slug)) {
-            return typed.variantKey === null
-              ? {
-                  requested,
-                  target: {
-                    variantSlug: lower.slug,
-                    itemId: null,
-                    itemSlug: null,
-                  },
-                }
-              : { requested, target: null };
-          }
-          const found = await lookupSlugAnyCase(
-            typed.slug,
-            getCachedCatalogSlugResolution
-          );
-          const catalogRes =
-            found && isPlainRecord(found)
-              ? (safeGetOwn(
-                  found as unknown as Record<string, unknown>,
-                  'found'
-                ) as typeof found.found)
-              : null;
-          let cmpRes: CompareResolution = { kind: 'unlinked' };
-          if (catalogRes && isPlainRecord(catalogRes)) {
-            const catalogRecord = catalogRes as unknown as Record<
-              string,
-              unknown
-            >;
-            const kind = safeGetOwn(catalogRecord, 'kind');
-            const item = safeGetOwn(catalogRecord, 'item');
-            if (kind === 'item' && isPlainRecord(item)) {
-              const rateItem = item as unknown as Parameters<
-                typeof getCachedItemVariants
-              >[0];
-              cmpRes = {
-                kind: 'item',
-                item: rateItem,
-                variants: await getCachedItemVariants(rateItem),
-              };
-            } else if (kind === 'variant' && isPlainRecord(item)) {
-              const variant = safeGetOwn(catalogRecord, 'variant');
-              const retired = safeGetOwn(catalogRecord, 'retired');
-              if (isPlainRecord(variant)) {
+  const itemResult = await whenItemModelResult(
+    'compare route tokens',
+    async () => {
+      const tasks: Array<
+        Promise<{
+          requested: string;
+          target: ReturnType<typeof compareTarget>;
+        }>
+      > = [];
+      for (let i = 0; i < denseTokens.length; i += 1) {
+        const requested = denseTokens[i];
+        if (requested === undefined) continue;
+        appendItem(
+          tasks,
+          (async () => {
+            const typed = splitComparePinToken(requested, true);
+            const lower = splitComparePinToken(requested, false);
+            if (!ITEM_RESOLVER_SLUG_REGEX.test(typed.slug)) {
+              return typed.variantKey === null
+                ? {
+                    requested,
+                    target: {
+                      variantSlug: lower.slug,
+                      itemId: null,
+                      itemSlug: null,
+                    },
+                  }
+                : { requested, target: null };
+            }
+            const found = await lookupSlugAnyCase(
+              typed.slug,
+              getCachedCatalogSlugResolution
+            );
+            const catalogRes =
+              found && isPlainRecord(found)
+                ? (safeGetOwn(
+                    found as unknown as Record<string, unknown>,
+                    'found'
+                  ) as typeof found.found)
+                : null;
+            let cmpRes: CompareResolution = { kind: 'unlinked' };
+            if (catalogRes && isPlainRecord(catalogRes)) {
+              const catalogRecord = catalogRes as unknown as Record<
+                string,
+                unknown
+              >;
+              const kind = safeGetOwn(catalogRecord, 'kind');
+              const item = safeGetOwn(catalogRecord, 'item');
+              if (kind === 'item' && isPlainRecord(item)) {
                 const rateItem = item as unknown as Parameters<
                   typeof getCachedItemVariants
                 >[0];
+                const variants = await getCachedItemVariants(rateItem);
+                if (!isValidArrayEnvelope(variants)) {
+                  throw new Error('Malformed item variants envelope');
+                }
                 cmpRes = {
-                  kind: 'variant',
+                  kind: 'item',
                   item: rateItem,
-                  variant: variant as unknown as Extract<
-                    CompareResolution,
-                    { kind: 'variant' }
-                  >['variant'],
-                  variants: await getCachedItemVariants(rateItem),
-                  retired: Boolean(retired),
+                  variants: variants as Awaited<
+                    ReturnType<typeof getCachedItemVariants>
+                  >,
                 };
+              } else if (kind === 'variant' && isPlainRecord(item)) {
+                const variant = safeGetOwn(catalogRecord, 'variant');
+                const retired = safeGetOwn(catalogRecord, 'retired');
+                if (isPlainRecord(variant)) {
+                  const rateItem = item as unknown as Parameters<
+                    typeof getCachedItemVariants
+                  >[0];
+                  const variants = await getCachedItemVariants(rateItem);
+                  if (!isValidArrayEnvelope(variants)) {
+                    throw new Error('Malformed item variants envelope');
+                  }
+                  cmpRes = {
+                    kind: 'variant',
+                    item: rateItem,
+                    variant: variant as unknown as Extract<
+                      CompareResolution,
+                      { kind: 'variant' }
+                    >['variant'],
+                    variants: variants as Awaited<
+                      ReturnType<typeof getCachedItemVariants>
+                    >,
+                    retired: Boolean(retired),
+                  };
+                }
               }
             }
-          }
-          return {
-            requested,
-            target: compareTarget(cmpRes, lower),
-          };
-        })()
-      );
-    }
-    const rawTargets = await Promise.all(tasks);
+            return {
+              requested,
+              target: compareTarget(cmpRes, lower),
+            };
+          })()
+        );
+      }
+      const rawTargets = await Promise.all(tasks);
 
-    const seenItems = new Set<string>();
-    const seenVariantSlugs = new Set<string>();
-    const out: ResolvedCompareEntry[] = [];
-    for (let i = 0; i < rawTargets.length; i += 1) {
-      const row = rawTargets[i];
-      if (!row) continue;
-      const { requested, target } = row;
-      if (!target || !isPlainRecord(target)) {
-        appendItem(out, {
-          requested,
-          variantSlug: null,
-          deduplicated: false,
-        });
-        continue;
-      }
-      const rawVariantSlug = safeGetOwn(
-        target as unknown as Record<string, unknown>,
-        'variantSlug'
-      );
-      if (typeof rawVariantSlug !== 'string' || rawVariantSlug.length === 0) {
-        appendItem(out, {
-          requested,
-          variantSlug: null,
-          deduplicated: false,
-        });
-        continue;
-      }
-      const variantSlug = sanitizeLoneSurrogates(rawVariantSlug);
-      const rawItemId = safeGetOwn(
-        target as unknown as Record<string, unknown>,
-        'itemId'
-      );
-      const itemId = typeof rawItemId === 'string' ? rawItemId : null;
-      const lowerVariantSlug = variantSlug.toLowerCase();
-      if (
-        seenVariantSlugs.has(lowerVariantSlug) ||
-        (itemId !== null && seenItems.has(itemId))
-      ) {
+      const seenItems = new Set<string>();
+      const seenVariantSlugs = new Set<string>();
+      const out: ResolvedCompareEntry[] = [];
+      for (let i = 0; i < rawTargets.length; i += 1) {
+        const row = rawTargets[i];
+        if (!row) continue;
+        const { requested, target } = row;
+        if (!target || !isPlainRecord(target)) {
+          appendItem(out, {
+            requested,
+            variantSlug: null,
+            deduplicated: false,
+          });
+          continue;
+        }
+        const rawVariantSlug = safeGetOwn(
+          target as unknown as Record<string, unknown>,
+          'variantSlug'
+        );
+        if (typeof rawVariantSlug !== 'string' || rawVariantSlug.length === 0) {
+          appendItem(out, {
+            requested,
+            variantSlug: null,
+            deduplicated: false,
+          });
+          continue;
+        }
+        const variantSlug = sanitizeLoneSurrogates(rawVariantSlug);
+        const rawItemId = safeGetOwn(
+          target as unknown as Record<string, unknown>,
+          'itemId'
+        );
+        const itemId = typeof rawItemId === 'string' ? rawItemId : null;
+        const lowerVariantSlug = variantSlug.toLowerCase();
+        if (
+          seenVariantSlugs.has(lowerVariantSlug) ||
+          (itemId !== null && seenItems.has(itemId))
+        ) {
+          appendItem(out, {
+            requested,
+            variantSlug,
+            deduplicated: true,
+          });
+          continue;
+        }
+        seenVariantSlugs.add(lowerVariantSlug);
+        if (itemId !== null) seenItems.add(itemId);
         appendItem(out, {
           requested,
           variantSlug,
-          deduplicated: true,
+          deduplicated: false,
         });
-        continue;
       }
-      seenVariantSlugs.add(lowerVariantSlug);
-      if (itemId !== null) seenItems.add(itemId);
-      appendItem(out, {
-        requested,
-        variantSlug,
-        deduplicated: false,
-      });
+      return out;
     }
-    return out;
-  });
+  );
 
-  if (safeIsArray(resolved)) {
-    const out: ResolvedCompareEntry[] = [];
-    forEachDenseOwnItem(resolved, (entry) => {
-      if (isPlainRecord(entry)) {
-        appendItem(out, entry as unknown as ResolvedCompareEntry);
-      }
-    });
-    return out;
+  if (!isStrictPlainRecord(itemResult)) {
+    throw new Error('Malformed item model resolution envelope');
   }
-
-  return makePassthroughEntries(denseTokens);
+  if (safeGetOwn(itemResult, 'degraded') === true) {
+    throw new RateDataUnavailableError('compare route tokens', {
+      message: 'Item compare resolution temporarily unavailable',
+    });
+  }
+  if (safeGetOwn(itemResult, 'itemModelActive') === false) {
+    return makePassthroughEntries(denseTokens);
+  }
+  const resolved = safeGetOwn(itemResult, 'value');
+  if (!isValidArrayEnvelope(resolved)) {
+    throw new Error('Malformed compare resolution entries');
+  }
+  const out: ResolvedCompareEntry[] = [];
+  forEachDenseOwnItem(resolved, (entry) => {
+    if (isPlainRecord(entry)) {
+      appendItem(out, entry as unknown as ResolvedCompareEntry);
+    }
+  });
+  return out;
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 204,
-    headers: buildCorsHeaders(),
-  });
+  try {
+    return new NextResponse(null, {
+      status: 204,
+      headers: buildCorsHeaders(),
+    });
+  } catch {
+    return safeJsonApiError(500, 'Failed to handle compare preflight');
+  }
 }
 
 /**
@@ -527,16 +898,16 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
   try {
     const sp = safeGetSearchParams(request);
     const locale = safeParseDisplayLocale(request, sp);
-    const slugs = safeDenseStrings(
-      parseCompareSlugsParam(safeGetParam(sp, 'slugs'), 4)
-    );
+    const rawParsedSlugs = parseCompareSlugsParam(safeGetParam(sp, 'slugs'), 4);
+    if (!isValidArrayEnvelope(rawParsedSlugs)) {
+      throw new Error('Malformed parsed compare slugs');
+    }
+    const slugs = safeDenseStrings(rawParsedSlugs);
 
     if (slugs.length === 0) {
-      return jsonApiError(
+      return safeJsonApiError(
         400,
-        'Missing or invalid ?slugs= parameter (provide 1 to 4 comma-separated master product slugs)',
-        undefined,
-        buildCorsHeaders()
+        'Missing or invalid ?slugs= parameter (provide 1 to 4 comma-separated master product slugs)'
       );
     }
 
@@ -550,16 +921,12 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const rawProducts =
+    const products: MasterProduct[] =
       comparedSlugs.length > 0
-        ? await getCachedCompareMasterProducts(comparedSlugs.join(','))
+        ? readValidatedProductsEnvelope(
+            await getCachedCompareMasterProducts(comparedSlugs.join(','))
+          )
         : [];
-    const products: MasterProduct[] = [];
-    forEachDenseOwnItem(rawProducts, (entry) => {
-      if (isPlainRecord(entry)) {
-        appendItem(products, entry as unknown as MasterProduct);
-      }
-    });
 
     // Slugs are looked up lowercased, so `IPhone-16` came back as `iphone-16`.
     const returnedSlugSet = new Set<string>();
@@ -575,7 +942,7 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
       }
     }
     const lockedCategory = products[0]
-      ? getMasterProductCategorySlug(products[0])
+      ? readValidatedCategorySlug(products[0])
       : null;
 
     // A requested slug that did not come back is either a published product
@@ -604,7 +971,7 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
       );
       if (
         !isNonRetailCategoryOrEntity(
-          getMasterProductCategorySlug(p),
+          readValidatedCategorySlug(p),
           typeof rawEntityType === 'string' ? rawEntityType : undefined
         )
       ) {
@@ -623,19 +990,21 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
         missingTasks,
         entry.variantSlug === null
           ? Promise.resolve(false)
-          : getCachedMasterProductBySlug(entry.variantSlug).then(
-              (product) => product !== null && isPlainRecord(product),
-              () => true
-            )
+          : lookupMissingSlugExists(entry.variantSlug)
       );
     }
 
-    const [offersByMasterId, missingFound] = await Promise.all([
+    const [rawOffersByMasterId, missingFound] = await Promise.all([
       retailMasterIds.length > 0
         ? getMasterProductOffersBatch(retailMasterIds)
         : Promise.resolve(new Map<string, MerchantOffer[]>()),
       Promise.all(missingTasks),
     ]);
+
+    if (!isValidMapEnvelope(rawOffersByMasterId)) {
+      throw new Error('Malformed master product offers map envelope');
+    }
+    const offersByMasterId = rawOffersByMasterId;
 
     const excludedCrossCategorySlugs: string[] = [];
     const notFoundSlugs: string[] = [];
@@ -653,7 +1022,7 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
     for (let i = 0; i < products.length; i += 1) {
       const p = products[i];
       if (!p) continue;
-      const categorySlug = getMasterProductCategorySlug(p);
+      const categorySlug = readValidatedCategorySlug(p);
       const rawEntityType = safeGetOwn(
         p as unknown as Record<string, unknown>,
         'entity_type'
@@ -664,24 +1033,31 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
       );
       const rawId = safeGetOwn(p as unknown as Record<string, unknown>, 'id');
       const id = typeof rawId === 'string' ? rawId : '';
-      const offers = isNonRetail ? [] : safeMapGetOffers(offersByMasterId, id);
-      const radarSignal = isNonRetail
-        ? EMPTY_RADAR_SIGNAL
-        : computeProductRadarSignal(p, offers);
+      const offers = isNonRetail
+        ? []
+        : readValidatedOffersForMaster(offersByMasterId, id);
+      const radarSignal = readValidatedRadarSignal(p, offers, isNonRetail);
 
       const itemRecord = Object.create(null) as Record<string, unknown>;
       // The category's spec view, as /compare shows it (DOS/Rate#1166).
       copySafeOwnProperties(
         itemRecord,
-        applyCategorySpecTemplate(lockedCategory, p)
+        readValidatedScopedProduct(lockedCategory, p)
       );
-      setOwnProperty(itemRecord, 'canonical_href', getMasterProductHref(p));
+      setOwnProperty(
+        itemRecord,
+        'canonical_href',
+        readValidatedCanonicalHref(p)
+      );
       setOwnProperty(
         itemRecord,
         'rating_score_5',
         normalizeFiniteOrNull(productRatingScore5(p))
       );
       const resolvedOrigin = readExpertScoreOrigin(p);
+      if (resolvedOrigin !== null && typeof resolvedOrigin !== 'string') {
+        throw new Error('Invalid expert score origin');
+      }
       setOwnProperty(itemRecord, 'expert_score_origin', resolvedOrigin);
       if (resolvedOrigin === 'automated_benchmark') {
         const rawExpertCriteria = safeGetOwn(
@@ -700,27 +1076,19 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
           );
         }
       }
-      copySafeOwnProperties(itemRecord, {
+      const radarExportEnvelope = {
         deal_radar: radarExportFields(radarSignal),
-      });
+      };
+      assertValidatedRadarExport(radarExportEnvelope.deal_radar);
+      copySafeOwnProperties(itemRecord, radarExportEnvelope);
       setOwnProperty(
         itemRecord,
         'sale_state',
-        saleStateOfMaster(
-          p,
-          listingCountForSaleState(
-            offers.length,
-            safeCountCurrentOffers(offers)
-          )
-        )
+        readValidatedSaleState(p, offers)
       );
       appendItem(
         data,
-        withApiDisplayName(
-          itemRecord as unknown as Parameters<typeof withApiDisplayName>[0],
-          locale,
-          { categorySlug }
-        )
+        readValidatedDisplayNameProduct(itemRecord, locale, categorySlug)
       );
     }
 
@@ -740,35 +1108,127 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json(body, {
       status: 200,
       headers: buildCorsHeaders({
-        'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
-        [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(
+        'Cache-Control': PUBLIC_COMPARE_CACHE_CONTROL,
+        [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(
           products,
           offersByMasterId
         ),
       }),
     });
   } catch (error) {
-    return jsonApiError(
-      500,
-      'Failed to compare products',
-      safeIsError(error) ? error : undefined,
-      buildCorsHeaders()
+    if (safeIsRateDataUnavailableError(error)) {
+      return safeJsonApiError(
+        503,
+        'Product comparison is temporarily unavailable'
+      );
+    }
+    return safeJsonApiError(500, 'Failed to compare products');
+  }
+}
+
+function safeApplyResponseHeaders(response: NextResponse): NextResponse {
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+    const existingNosniff = response.headers.get('x-content-type-options');
+    if (
+      typeof existingNosniff !== 'string' ||
+      existingNosniff.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+    const exposeHeaders = response.headers.get('Access-Control-Expose-Headers');
+    if (exposeHeaders && !exposeHeaders.includes(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(
+        'Access-Control-Expose-Headers',
+        `${exposeHeaders}, ${DATA_FRESHNESS_HEADER}`
+      );
+    }
+    return response;
+  } catch {
+    // Fall back to cloning with canonical headers if response.headers is immutable or throws.
+  }
+
+  try {
+    const status =
+      typeof response.status === 'number' &&
+      Number.isSafeInteger(response.status) &&
+      response.status >= 200 &&
+      response.status <= 599
+        ? response.status
+        : 500;
+    const copied = Object.create(null) as Record<string, string>;
+    try {
+      for (const [key, val] of response.headers.entries()) {
+        if (
+          typeof key === 'string' &&
+          typeof val === 'string' &&
+          key.length > 0 &&
+          key.length <= MAX_HEADER_NAME_LENGTH &&
+          !UNSAFE_KEYS.has(key) &&
+          HTTP_HEADER_NAME_RE.test(key)
+        ) {
+          const cleanVal = sanitizeHeaderValue(val);
+          if (cleanVal.length > 0) {
+            setOwnProperty(copied, key, cleanVal);
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable source headers and fall back to canonical defaults.
+    }
+    const hasFreshness = Object.keys(copied).some(
+      (k) => k.toLowerCase() === DATA_FRESHNESS_HEADER.toLowerCase()
     );
+    if (!hasFreshness) {
+      setOwnProperty(copied, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+    if (status >= 400) {
+      setOwnProperty(copied, 'Cache-Control', 'no-store');
+    }
+    return new NextResponse(response.body, {
+      status,
+      headers: buildCorsHeaders(copied),
+    });
+  } catch {
+    return response;
   }
 }
 
 export async function GET(request: NextRequest) {
   const startedAt = Date.now();
-  const userAgent = extractRequestUserAgent(request);
-  const response = await handleCompareGet(request);
-  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
-    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
   }
-  recordPublicApiCallMetric({
-    endpoint: '/api/v1/rate/compare',
-    userAgent,
-    outcome: classifyHttpOutcome(response.status),
-    durationMs: Date.now() - startedAt,
-  });
+
+  let response: NextResponse;
+  try {
+    response = await handleCompareGet(request);
+  } catch (error) {
+    response = safeIsRateDataUnavailableError(error)
+      ? safeJsonApiError(503, 'Product comparison is temporarily unavailable')
+      : safeJsonApiError(500, 'Failed to compare products');
+  }
+
+  response = safeApplyResponseHeaders(response);
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/compare',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: Number.isFinite(durationMs) ? normalizeZero(durationMs) : 0,
+    });
+  } catch {
+    // Telemetry failures must never break or reject the HTTP response.
+  }
+
   return response;
 }
