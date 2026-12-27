@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   computeProductRadarSignal,
   getCachedCompareMasterProducts,
@@ -8,7 +9,7 @@ import {
   getMasterProductOffersBatch,
 } from '@/server/rate';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
-import type { MerchantOffer } from '@/lib/rate-api';
+import { RateDataUnavailableError, type MerchantOffer } from '@/lib/rate-api';
 import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
 import { readExpertScoreOrigin } from '@/lib/expert-citations';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
@@ -46,19 +47,30 @@ import {
 } from '@/lib/item-compare';
 import {
   resolveCompareSlugs,
-  resolveVersusPlan,
+  resolveVersusPlanResult,
 } from '@/server/rate/item-compare';
 import {
   getItemSlugsForResult,
-  whenItemModel,
+  whenItemModelResult,
 } from '@/server/rate/item-directory';
 import {
   getCachedCatalogSlugResolution,
   getCachedItemVariants,
 } from '@/server/rate/item-route';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
+import type { SupportedRateLocale } from '@/lib/rate-i18n';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale } from '../display-name';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -66,16 +78,27 @@ import {
   safeIsError,
   sanitizeLoneSurrogates,
   setOwnProperty,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 
 const ITEM_RESOLVER_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const MAX_HEADER_VALUE_LENGTH = 256;
+const MAX_LOCALE_PARAM_LENGTH = 64;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
 ]);
+
+type ExtractedSearchParams =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'error'; readonly error: unknown };
 
 function safeIsMap(value: unknown): value is Map<unknown, unknown> {
   try {
@@ -218,15 +241,307 @@ function sanitizePairSlugs(pair: readonly [string, string]): [string, string] {
   return [sanitizeLoneSurrogates(pair[0]), sanitizeLoneSurrogates(pair[1])];
 }
 
-function safeSearchParams(rawUrl: string): URLSearchParams {
-  const parsedUrl = new URL(sanitizeLoneSurrogates(rawUrl));
-  return parsedUrl.searchParams;
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  while (cur !== null && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+  }
+  return false;
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    if (isRateDataUnavailableError(error) === true) {
+      return true;
+    }
+  } catch {
+    // Fall through to duck-typed name check when guard throws.
+  }
+  if (error === null || typeof error !== 'object' || safeIsArray(error)) {
+    return false;
+  }
+  try {
+    if (hasNonObjectProtoProp(error, 'name')) {
+      return (error as { name?: unknown }).name === 'RateDataUnavailableError';
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let hasEntries = false;
+  try {
+    hasEntries = hasNonObjectProtoProp(rawParams, 'entries');
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (!hasEntries) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        !safeIsArray(entry) ||
+        entry.length < 2 ||
+        !Object.hasOwn(entry, 0) ||
+        !Object.hasOwn(entry, 1)
+      ) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { kind: 'unreadable' };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      const key = sanitizeLoneSurrogates(rawKey);
+      if (!key || UNSAFE_KEYS.has(key)) continue;
+      clean.append(key, sanitizeLoneSurrogates(rawVal));
+    }
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  return { kind: 'ok', params: clean };
+}
+
+function extractVersusSearchParams(request: unknown): ExtractedSearchParams {
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    return { kind: 'error', error: new TypeError('Invalid request object') };
+  }
+
+  let hasNextUrl = false;
+  try {
+    hasNextUrl = hasNonObjectProtoProp(request, 'nextUrl');
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+
+  if (hasNextUrl) {
+    let nextUrl: unknown;
+    try {
+      nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    } catch (error) {
+      return { kind: 'error', error };
+    }
+
+    if (
+      nextUrl !== null &&
+      typeof nextUrl === 'object' &&
+      !safeIsArray(nextUrl)
+    ) {
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'href')) {
+          const href = (nextUrl as { href?: unknown }).href;
+          if (typeof href === 'string') {
+            const trimmedHref = sanitizeLoneSurrogates(href).trim();
+            if (
+              trimmedHref.length === 0 ||
+              href.length > MAX_REQUEST_URL_LENGTH ||
+              HAS_CONTROL_CHAR_RE.test(href) ||
+              trimmedHref.startsWith('//') ||
+              trimmedHref.startsWith('/\\') ||
+              trimmedHref.startsWith('\\')
+            ) {
+              return { kind: 'invalid_url' };
+            }
+            if (!trimmedHref.startsWith('/')) {
+              try {
+                const parsedHref = new URL(trimmedHref);
+                if (
+                  parsedHref.protocol !== 'http:' &&
+                  parsedHref.protocol !== 'https:'
+                ) {
+                  return { kind: 'invalid_url' };
+                }
+              } catch {
+                return { kind: 'invalid_url' };
+              }
+            }
+          }
+        }
+      } catch {
+        // Fall back to searchParams or request.url if nextUrl.href throws.
+      }
+
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const sp = (nextUrl as { searchParams?: unknown }).searchParams;
+          const copied = copyBoundedSearchParams(sp);
+          if (copied.kind === 'ok' || copied.kind === 'invalid_url') {
+            return copied;
+          }
+        }
+      } catch {
+        // Fall back to request.url when nextUrl.searchParams throws.
+      }
+    }
+  }
+
+  let hasUrl = false;
+  try {
+    hasUrl = hasNonObjectProtoProp(request, 'url');
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+
+  if (hasUrl) {
+    let rawUrl: unknown;
+    try {
+      rawUrl = (request as { url?: unknown }).url;
+    } catch (error) {
+      return { kind: 'error', error };
+    }
+    if (rawUrl !== undefined) {
+      if (typeof rawUrl !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        rawUrl.length === 0 ||
+        rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+        HAS_CONTROL_CHAR_RE.test(rawUrl)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      const cleanedUrl = sanitizeLoneSurrogates(rawUrl);
+      const trimmedUrl = cleanedUrl.trim();
+      if (
+        trimmedUrl.length === 0 ||
+        trimmedUrl.startsWith('//') ||
+        trimmedUrl.startsWith('/\\') ||
+        trimmedUrl.startsWith('\\')
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      try {
+        const isRelative = trimmedUrl.startsWith('/');
+        const parsed = isRelative
+          ? new URL(trimmedUrl, 'https://rate.vn')
+          : new URL(trimmedUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          return { kind: 'invalid_url' };
+        }
+        if (isRelative && parsed.origin !== 'https://rate.vn') {
+          return { kind: 'invalid_url' };
+        }
+        const copied = copyBoundedSearchParams(parsed.searchParams);
+        if (copied.kind === 'ok') {
+          return copied;
+        }
+        return { kind: 'invalid_url' };
+      } catch {
+        return { kind: 'invalid_url' };
+      }
+    }
+  }
+
+  return { kind: 'ok', params: new URLSearchParams() };
+}
+
+function safeSearchParam(sp: URLSearchParams, key: string): string | null {
+  try {
+    const raw = URLSearchParams.prototype.get.call(sp, key);
+    return typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeDisplayLocale(searchParams: URLSearchParams): SupportedRateLocale {
+  try {
+    const fromParam = safeSearchParam(searchParams, 'locale');
+    if (fromParam === null) {
+      return 'vi';
+    }
+    const bounded = sliceUtf16Safe(fromParam, MAX_LOCALE_PARAM_LENGTH);
+    const synthetic = Object.create(null) as { url: string };
+    synthetic.url = `https://rate.vn/api/v1/rate/versus?locale=${encodeURIComponent(bounded)}`;
+    return parseApiDisplayLocale(synthetic as unknown as Request);
+  } catch {
+    return 'vi';
+  }
+}
+
+function isSafeHeaderValue(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_HEADER_VALUE_LENGTH &&
+    !HAS_CONTROL_CHAR_RE.test(value) &&
+    !HAS_LONE_SURROGATE_RE.test(value) &&
+    PRINTABLE_ASCII_HEADER_VALUE_RE.test(value)
+  );
+}
+
+function safeExtractRecordsFreshness(
+  records: unknown,
+  offersByMasterId?: unknown
+): string {
+  try {
+    const freshness = extractRecordsFreshness(records, offersByMasterId);
+    if (isSafeHeaderValue(freshness)) {
+      const trimmed = freshness.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  } catch {
+    // Fall back to unknown when freshness extraction throws.
+  }
+  return DATA_FRESHNESS_UNKNOWN;
 }
 
 async function resolveExtendedVersusTargets(
   rawSides: readonly [string, string]
 ): Promise<string[] | null> {
-  return whenItemModel('versus route tokens', async () => {
+  const result = await whenItemModelResult('versus route tokens', async () => {
     const targets = await Promise.all(
       rawSides.map(async (raw) => {
         const cleanRaw = sanitizeLoneSurrogates(raw);
@@ -273,6 +588,12 @@ async function resolveExtendedVersusTargets(
     }
     return slugs;
   });
+  if (result.degraded) {
+    throw new RateDataUnavailableError('versus route tokens', {
+      message: 'Extended versus target resolution temporarily unavailable',
+    });
+  }
+  return result.value;
 }
 
 export { parseVersusQueryParams };
@@ -282,13 +603,38 @@ export const revalidate = 300;
 const ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: {
+      ...PUBLIC_API_CORS_HEADERS,
+      'X-Content-Type-Options': 'nosniff',
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    },
   });
+  try {
+    const existingNosniff = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existingNosniff !== 'string' ||
+      existingNosniff.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Preserve 204 preflight response if freshness header mutation fails.
+  }
+  return response;
 }
 
 interface VersusPersonaConfig {
@@ -460,9 +806,9 @@ function readWeightParam(
   searchParams: URLSearchParams,
   key: WeightKey
 ): number | null {
-  const raw = searchParams.get(WEIGHT_PARAMS[key]);
+  const raw = safeSearchParam(searchParams, WEIGHT_PARAMS[key]);
   if (raw === null) return null;
-  const num = parseFiniteDecimalInput(sanitizeLoneSurrogates(raw));
+  const num = parseFiniteDecimalInput(raw);
   return Number.isFinite(num)
     ? normalizeZero(Math.max(0, Math.min(100, num)))
     : null;
@@ -550,9 +896,129 @@ function formatHeadToHeadRow<TKey extends string>(
 }
 
 export async function GET(req: NextRequest) {
+  let startedAt = 0;
   try {
-    const searchParams = safeSearchParams(req.url);
-    const locale = parseApiDisplayLocale(req);
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
+  }
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(req);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleVersusGet(req);
+  } catch (err) {
+    if (safeIsRateDataUnavailableError(err)) {
+      response = NextResponse.json(
+        {
+          ok: false,
+          error: 'Versus comparison is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        { status: 503, headers: ERROR_HEADERS }
+      );
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to compute 1v1 Head-to-Head Rate versus verdict',
+        safeErrorForApi(err),
+        ERROR_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement reject a built response.
+  }
+
+  try {
+    const exposeHeaders = response.headers.get('Access-Control-Expose-Headers');
+    if (typeof exposeHeaders !== 'string' || exposeHeaders.trim() === '') {
+      response.headers.set(
+        'Access-Control-Expose-Headers',
+        DATA_FRESHNESS_HEADER
+      );
+    } else if (
+      !exposeHeaders.toLowerCase().includes(DATA_FRESHNESS_HEADER.toLowerCase())
+    ) {
+      response.headers.set(
+        'Access-Control-Expose-Headers',
+        `${exposeHeaders}, ${DATA_FRESHNESS_HEADER}`
+      );
+    }
+  } catch {
+    // Never let CORS expose-header enforcement reject a built response.
+  }
+
+  try {
+    const existingNosniff = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existingNosniff !== 'string' ||
+      existingNosniff.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Never let nosniff header enforcement reject a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/versus',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
+}
+
+async function handleVersusGet(req: NextRequest): Promise<NextResponse> {
+  try {
+    const extracted = extractVersusSearchParams(req);
+    if (extracted.kind === 'error') {
+      return jsonApiError(
+        500,
+        'Failed to compute 1v1 Head-to-Head Rate versus verdict',
+        safeErrorForApi(extracted.error),
+        ERROR_HEADERS
+      );
+    }
+    if (extracted.kind === 'invalid_url') {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Invalid request URL or query parameters',
+          code: 'INVALID_QUERY',
+        },
+        { status: 400, headers: ERROR_HEADERS }
+      );
+    }
+
+    const searchParams = extracted.params;
+    const locale = safeDisplayLocale(searchParams);
     const parsedSlugs = parseVersusQueryParams(searchParams);
 
     if (!parsedSlugs) {
@@ -592,8 +1058,20 @@ export async function GET(req: NextRequest) {
     const hasPinnedVariant =
       typedA.variantKey !== null || typedB.variantKey !== null;
     let plan: VersusPlan | null = null;
+    let versusPlanDegraded = false;
     if (aInItemGrammar && bInItemGrammar) {
-      plan = await resolveVersusPlan(typedA.slug, typedB.slug);
+      const planResult = await resolveVersusPlanResult(
+        typedA.slug,
+        typedB.slug
+      );
+      if (isPlainRecord(planResult)) {
+        if (readOwnProperty(planResult, 'degraded') === true) {
+          versusPlanDegraded = true;
+        }
+        plan =
+          (readOwnProperty(planResult, 'plan') as
+            VersusPlan | null | undefined) ?? null;
+      }
       if (plan?.kind === 'not_found') {
         return NextResponse.json(
           {
@@ -645,6 +1123,11 @@ export async function GET(req: NextRequest) {
     );
 
     if (compared.length < 2 || !compared[0] || !compared[1]) {
+      if (versusPlanDegraded) {
+        throw new RateDataUnavailableError('versus route plan', {
+          message: 'Item versus plan lookup temporarily unavailable',
+        });
+      }
       return NextResponse.json(
         {
           ok: false,
@@ -693,7 +1176,8 @@ export async function GET(req: NextRequest) {
       : { ...rawScoreB, slug: prodB.slug };
 
     const requestedPersonaId = sanitizeLoneSurrogates(
-      parseBoundedStringParam(searchParams.get('persona'), 32) || 'balanced'
+      parseBoundedStringParam(safeSearchParam(searchParams, 'persona'), 32) ||
+        'balanced'
     )
       .toLowerCase()
       .trim();
@@ -899,7 +1383,8 @@ export async function GET(req: NextRequest) {
           string
         > | null) ?? null)
       : null;
-    const cacheDegraded = filteredCountsDegraded || itemSlugsDegraded;
+    const cacheDegraded =
+      filteredCountsDegraded || itemSlugsDegraded || versusPlanDegraded;
     const resolvedVersusUrl = sanitizeLoneSurrogates(
       planCanonicalUrl ?? versusHref(scoreA.slug, scoreB.slug, itemSlugBySlug)
     );
@@ -1082,10 +1567,25 @@ export async function GET(req: NextRequest) {
           'Cache-Control': cacheDegraded
             ? 'no-store'
             : 'public, s-maxage=300, stale-while-revalidate=600',
+          'X-Content-Type-Options': 'nosniff',
+          [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(
+            compared,
+            offersByMaster
+          ),
         },
       }
     );
   } catch (err) {
+    if (safeIsRateDataUnavailableError(err)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Versus comparison is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        { status: 503, headers: ERROR_HEADERS }
+      );
+    }
     return jsonApiError(
       500,
       'Failed to compute 1v1 Head-to-Head Rate versus verdict',

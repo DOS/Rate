@@ -268,13 +268,31 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
       });
     });
 
+    // Versus endpoint is allowlisted and emits bounded metrics.
+    captured.length = 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/versus',
+      userAgent: 'ClaudeBot/1.0',
+      outcome: 'success',
+      durationMs: 12.4,
+      emit: sink,
+    });
+    assert.equal(captured.length, 2);
+    assert.deepEqual(captured[0]!.attributes, {
+      endpoint: '/api/v1/rate/versus',
+      client_group: 'claude',
+      outcome: 'success',
+    });
+    assert.equal(captured[1]!.value, 12);
+
     // Exhaustively verify tag helper allowlists.
     assert.ok(MCP_METHOD_TAGS.includes(normalizeMcpMethodTag('__proto__')));
     assert.ok(
       MCP_TOOL_TAGS.includes(normalizeMcpToolTag('constructor', 'tools/call'))
     );
     assert.equal(TELEMETRY_OUTCOMES.length, 4);
-    assert.equal(PUBLIC_API_ENDPOINTS.length, 5);
+    assert.equal(PUBLIC_API_ENDPOINTS.length, 6);
+    assert.ok(PUBLIC_API_ENDPOINTS.includes('/api/v1/rate/versus'));
   });
 
   test('freshness timestamp helpers normalize valid ISO-8601 UTC, reject corrupt dates, and avoid sparse-array holes', () => {
