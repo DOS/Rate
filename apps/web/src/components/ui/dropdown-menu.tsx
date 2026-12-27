@@ -346,6 +346,205 @@ export function getEnabledMenuItems(menu: HTMLElement | null): HTMLElement[] {
   return enabled;
 }
 
+function isEventDefaultPrevented(event: unknown): boolean {
+  if (!isObjectLike(event)) return false;
+  try {
+    return event.defaultPrevented === true;
+  } catch {
+    return false;
+  }
+}
+
+function invokeConsumerHandler<TEvent>(
+  handler: ((event: TEvent) => void) | null | undefined,
+  event: TEvent
+): void {
+  if (typeof handler !== 'function') return;
+  try {
+    handler(event);
+  } catch {
+    // Isolate throwing consumer callbacks so internal menu logic still runs.
+  }
+}
+
+function omitLowercasePopoverTarget<T extends Record<string, unknown>>(
+  props: T
+): T {
+  if (!isObjectLike(props)) return props;
+  try {
+    if (!Object.hasOwn(props, 'popovertarget')) {
+      return props;
+    }
+  } catch {
+    return props;
+  }
+
+  const next: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(props);
+  } catch {
+    return {} as T;
+  }
+
+  for (const key of keys) {
+    if (key === 'popovertarget') continue;
+    try {
+      const value = props[key];
+      if (key === '__proto__') {
+        Object.defineProperty(next, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        next[key] = value;
+      }
+    } catch {
+      // Skip hostile throwing property getters.
+    }
+  }
+  return next as T;
+}
+
+export function openPopoverWithSource(
+  content: HTMLElement | null,
+  trigger: HTMLElement | null
+): boolean {
+  if (isObjectLike(content)) {
+    let showPopover: unknown;
+    try {
+      showPopover = content.showPopover;
+    } catch {
+      showPopover = undefined;
+    }
+    if (typeof showPopover === 'function') {
+      if (isObjectLike(trigger)) {
+        try {
+          (showPopover as (options?: { source?: HTMLElement }) => void).call(
+            content,
+            { source: trigger }
+          );
+          return true;
+        } catch {
+          // Fall back to zero-arg showPopover() if { source } is unsupported.
+        }
+      }
+      try {
+        (showPopover as () => void).call(content);
+        return true;
+      } catch {
+        // Fall through to trigger.click() fallback below.
+      }
+    }
+  }
+
+  if (isObjectLike(trigger)) {
+    try {
+      const click = trigger.click;
+      if (typeof click === 'function') {
+        (click as () => void).call(trigger);
+        return true;
+      }
+    } catch {
+      // Ignore click fallback failures on detached or restricted triggers.
+    }
+  }
+
+  return false;
+}
+
+export function invokeDropdownMenuTriggerPointerDown<TEvent>(options: {
+  readonly event: TEvent;
+  readonly onPointerDown?: ((event: TEvent) => void) | null;
+  readonly focusOnOpenRef: React.MutableRefObject<FocusTargetPosition>;
+  readonly pointerOpenRef: React.MutableRefObject<boolean>;
+}): void {
+  writeRefCurrent(options.pointerOpenRef, true);
+  writeRefCurrent(options.focusOnOpenRef, null);
+  invokeConsumerHandler(options.onPointerDown, options.event);
+}
+
+export function invokeDropdownMenuTriggerKeyDown<
+  TEvent extends {
+    readonly key?: unknown;
+    readonly defaultPrevented?: unknown;
+    readonly ctrlKey?: unknown;
+    readonly metaKey?: unknown;
+    readonly altKey?: unknown;
+    preventDefault?: () => void;
+  },
+>(options: {
+  readonly event: TEvent;
+  readonly onKeyDown?: ((event: TEvent) => void) | null;
+  readonly content: HTMLElement | null;
+  readonly menu: HTMLElement | null;
+  readonly trigger: HTMLElement | null;
+  readonly focusOnOpenRef: React.MutableRefObject<FocusTargetPosition>;
+  readonly pointerOpenRef: React.MutableRefObject<boolean>;
+}): void {
+  invokeConsumerHandler(options.onKeyDown, options.event);
+  handleDropdownMenuTriggerKeyDown({
+    event: options.event,
+    content: options.content,
+    menu: options.menu,
+    trigger: options.trigger,
+    focusOnOpenRef: options.focusOnOpenRef,
+    pointerOpenRef: options.pointerOpenRef,
+  });
+}
+
+export function invokeDropdownMenuItemClick<
+  TEvent extends { readonly defaultPrevented?: unknown },
+>(options: {
+  readonly event: TEvent | null | undefined;
+  readonly onSelect?: ((event: TEvent) => void) | null;
+  readonly onClick?: ((event: TEvent) => void) | null;
+  readonly closeOnSelect?: boolean;
+  readonly closeMenu?: ((restoreFocus?: boolean) => void) | null;
+}): boolean {
+  const { event, onSelect, onClick, closeOnSelect = true, closeMenu } = options;
+  invokeConsumerHandler(onSelect, event as TEvent);
+  invokeConsumerHandler(onClick, event as TEvent);
+  if (isEventDefaultPrevented(event) || !closeOnSelect) {
+    return false;
+  }
+  if (typeof closeMenu === 'function') {
+    try {
+      closeMenu(true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function invokeDropdownMenuLinkClick<
+  TEvent extends { readonly defaultPrevented?: unknown },
+>(options: {
+  readonly event: TEvent | null | undefined;
+  readonly onClick?: ((event: TEvent) => void) | null;
+  readonly closeOnSelect?: boolean;
+  readonly closeMenu?: ((restoreFocus?: boolean) => void) | null;
+}): boolean {
+  const { event, onClick, closeOnSelect = true, closeMenu } = options;
+  invokeConsumerHandler(onClick, event as TEvent);
+  if (isEventDefaultPrevented(event) || !closeOnSelect) {
+    return false;
+  }
+  if (typeof closeMenu === 'function') {
+    try {
+      closeMenu(false);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function handleDropdownMenuTriggerKeyDown(options: {
   readonly event: {
     readonly key?: unknown;
@@ -399,28 +598,7 @@ export function handleDropdownMenuTriggerKeyDown(options: {
     }
 
     writeRefCurrent(focusOnOpenRef, targetPos);
-    let opened = false;
-    if (isObjectLike(content)) {
-      try {
-        const showPopover = content.showPopover;
-        if (typeof showPopover === 'function') {
-          (showPopover as () => void).call(content);
-          opened = true;
-        }
-      } catch {
-        opened = false;
-      }
-    }
-    if (!opened && isObjectLike(trigger)) {
-      try {
-        const click = trigger.click;
-        if (typeof click === 'function') {
-          (click as () => void).call(trigger);
-        }
-      } catch {
-        // Ignore click fallback failures on detached or restricted triggers.
-      }
-    }
+    openPopoverWithSource(content, trigger);
     return;
   }
 
@@ -815,9 +993,9 @@ function DropdownMenu({
   return (
     <DropdownMenuContext.Provider value={value}>
       <div
+        {...props}
         data-slot="dropdown-menu"
         className={cn('relative inline-block', className)}
-        {...props}
       >
         {children}
       </div>
@@ -870,15 +1048,18 @@ function DropdownMenuTrigger({
   }, [explicitTriggerId, setCustomTriggerId]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
-    pointerOpenRef.current = true;
-    focusOnOpenRef.current = null;
-    onPointerDown?.(event);
+    invokeDropdownMenuTriggerPointerDown({
+      event,
+      onPointerDown,
+      focusOnOpenRef,
+      pointerOpenRef,
+    });
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    onKeyDown?.(event);
-    handleDropdownMenuTriggerKeyDown({
+    invokeDropdownMenuTriggerKeyDown({
       event,
+      onKeyDown,
       content: contentRef.current,
       menu: menuRef.current,
       trigger: triggerRef.current,
@@ -887,9 +1068,14 @@ function DropdownMenuTrigger({
     });
   };
 
+  const safeProps = omitLowercasePopoverTarget(
+    props as Record<string, unknown>
+  ) as typeof props;
+
   if (asChild) {
     return (
       <Slot
+        {...safeProps}
         ref={mergedRef}
         id={resolvedId}
         data-slot="dropdown-menu-trigger"
@@ -899,7 +1085,6 @@ function DropdownMenuTrigger({
         className={className}
         onPointerDown={handlePointerDown}
         onKeyDown={handleKeyDown}
-        {...props}
       >
         {children}
       </Slot>
@@ -908,6 +1093,7 @@ function DropdownMenuTrigger({
 
   return (
     <button
+      {...safeProps}
       ref={mergedRef as React.RefCallback<HTMLButtonElement>}
       id={resolvedId}
       data-slot="dropdown-menu-trigger"
@@ -921,7 +1107,6 @@ function DropdownMenuTrigger({
       )}
       onPointerDown={handlePointerDown}
       onKeyDown={handleKeyDown}
-      {...props}
     >
       {children}
     </button>
@@ -990,6 +1175,7 @@ function DropdownMenuContent({
 
   return (
     <div
+      {...props}
       ref={mergedRef}
       id={contentId}
       popover="auto"
@@ -997,7 +1183,6 @@ function DropdownMenuContent({
       data-align={align}
       className={cn(styles.panel, 'min-w-[210px]', className)}
       onToggle={onToggle}
-      {...props}
     >
       <div
         ref={menuRef}
@@ -1031,11 +1216,13 @@ function DropdownMenuItem({
   const { closeMenu } = useDropdownMenuContext('DropdownMenuItem');
 
   const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    onSelect?.(event);
-    onClick?.(event);
-    if (!event.defaultPrevented && closeOnSelect) {
-      closeMenu(true);
-    }
+    invokeDropdownMenuItemClick({
+      event,
+      onSelect,
+      onClick,
+      closeOnSelect,
+      closeMenu,
+    });
   };
 
   const toneClass =
@@ -1053,21 +1240,21 @@ function DropdownMenuItem({
   if (asChild) {
     return (
       <Slot
+        {...props}
         data-slot="dropdown-menu-item"
         className={baseClass}
         onClick={handleClick}
-        {...props}
       />
     );
   }
 
   return (
     <button
+      {...props}
       data-slot="dropdown-menu-item"
       type={type ?? 'button'}
       className={baseClass}
       onClick={handleClick}
-      {...props}
     />
   );
 }
@@ -1089,10 +1276,12 @@ function DropdownMenuLink({
   const { closeMenu } = useDropdownMenuContext('DropdownMenuLink');
 
   const handleClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
-    onClick?.(event);
-    if (!event.defaultPrevented && closeOnSelect) {
-      closeMenu(false);
-    }
+    invokeDropdownMenuLinkClick({
+      event,
+      onClick,
+      closeOnSelect,
+      closeMenu,
+    });
   };
 
   const baseClass = cn(
@@ -1103,10 +1292,10 @@ function DropdownMenuLink({
   if (asChild) {
     return (
       <Slot
+        {...props}
         data-slot="dropdown-menu-link"
         className={baseClass}
         onClick={handleClick}
-        {...props}
       >
         {children}
       </Slot>
@@ -1115,11 +1304,11 @@ function DropdownMenuLink({
 
   return (
     <a
+      {...props}
       data-slot="dropdown-menu-link"
       href={href}
       className={baseClass}
       onClick={handleClick}
-      {...props}
     >
       {children}
     </a>
@@ -1134,10 +1323,10 @@ function DropdownMenuSeparator({
 }: DropdownMenuSeparatorProps) {
   return (
     <hr
+      {...props}
       aria-hidden="true"
       data-slot="dropdown-menu-separator"
       className={cn(styles.separator, className)}
-      {...props}
     />
   );
 }

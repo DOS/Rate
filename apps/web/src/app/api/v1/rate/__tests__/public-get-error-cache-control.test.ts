@@ -510,12 +510,28 @@ async function testVersus() {
     }
   }
 
+  // 400: malformed URL fails closed with INVALID_QUERY and no-store (#5728)
+  const invalidUrlReq = {
+    url: 'not-a-valid-url',
+    headers: new Headers(),
+  } as unknown as NextRequest;
+  const res400InvalidUrl = await GET(invalidUrlReq);
+  assertNoStoreErrorHeaders(res400InvalidUrl, 400, 'versus 400 invalid URL');
+  const body400InvalidUrl = (await res400InvalidUrl.json()) as {
+    ok: boolean;
+    code?: string;
+  };
+  assert.equal(body400InvalidUrl.ok, false);
+  assert.equal(body400InvalidUrl.code, 'INVALID_QUERY');
+
   // 500: catch path emits no-store
   const origError = console.error;
   console.error = () => undefined;
   try {
     const brokenReq = {
-      url: 'not-a-valid-url',
+      get nextUrl() {
+        throw new Error('synthetic nextUrl failure');
+      },
       headers: new Headers(),
     } as unknown as NextRequest;
     const res500 = await GET(brokenReq);

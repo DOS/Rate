@@ -2970,7 +2970,7 @@ async function main() {
       '/api/v1/rate/products/{slug}': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '404', '500'],
+        expectedStatuses: ['200', '400', '404', '500', '503'],
       },
       '/api/v1/rate/item-size/{slug}': {
         healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
@@ -3071,7 +3071,7 @@ async function main() {
       '/api/v1/rate/leaderboard': {
         healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
         degraded200NoStore: true,
-        expectedStatuses: ['200', '500'],
+        expectedStatuses: ['200', '400', '500', '503'],
       },
       '/api/v1/rate/deals': {
         healthyCacheControl: 'public, s-maxage=120, stale-while-revalidate=300',
