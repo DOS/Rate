@@ -23,7 +23,12 @@ import {
   type AuthenticatedRateRequest,
   type RpcRejection,
 } from './request-auth';
-import { isPlainRecord, normalizeZero, safeIsArray } from '@/lib/client-guards';
+import {
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  safeIsError,
+} from '@/lib/client-guards';
 
 const LEGACY_CRITERIA_KEYS = [
   'screen',
@@ -904,20 +909,44 @@ const GATEWAY_OUTAGE_HTTP_STATUSES: ReadonlySet<number> = new Set([
   0, 429, 502, 503, 504,
 ]);
 
+const NESTED_ERROR_OUTAGE_HTTP_STATUSES: ReadonlySet<number> = new Set([
+  0, 401, 403, 408, 429,
+]);
+
 type SafeOwnPropRead =
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false };
+
+function hasOwnProtoKey(value: object): boolean {
+  const keys = Reflect.ownKeys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i] === '__proto__') {
+      return true;
+    }
+  }
+  return false;
+}
 
 function safeReadOwnProp(obj: object, key: string): SafeOwnPropRead {
   if (isUnsafeObjectKey(key)) {
     return { ok: false };
   }
   try {
-    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const hasValue = Object.prototype.hasOwnProperty.call(desc, 'value');
+    const hasGetter =
+      Object.prototype.hasOwnProperty.call(desc, 'get') &&
+      typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return { ok: false };
+    }
     return {
       ok: true,
-      present,
-      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+      present: true,
+      value: (obj as Record<string, unknown>)[key],
     };
   } catch {
     return { ok: false };
@@ -931,22 +960,23 @@ function safeIsAccessiblePlainRecord(
     return false;
   }
   try {
-    Reflect.ownKeys(value);
-    return true;
+    return !hasOwnProtoKey(value);
   } catch {
     return false;
   }
 }
 
-function safeIsAccessibleObject(
+function safeIsAccessibleErrorObject(
   value: unknown
-): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+): value is Record<string, unknown> | Error {
+  if (safeIsAccessiblePlainRecord(value)) {
+    return true;
+  }
+  if (!safeIsError(value)) {
     return false;
   }
   try {
-    Reflect.ownKeys(value);
-    return true;
+    return !hasOwnProtoKey(value);
   } catch {
     return false;
   }
@@ -981,6 +1011,15 @@ function isGatewayOrServerOutageStatus(status: number | null): boolean {
   );
 }
 
+function isNestedErrorOutageStatus(status: number | null): boolean {
+  if (status === null) return false;
+  return (
+    status < 400 ||
+    NESTED_ERROR_OUTAGE_HTTP_STATUSES.has(status) ||
+    (status >= 500 && status < 600)
+  );
+}
+
 function isTransientPgErrorCode(code: string | undefined): boolean {
   if (!code) return false;
   const upper = code.trim().toUpperCase();
@@ -1004,7 +1043,7 @@ function inspectRpcErrorObject(rawError: unknown): {
   readonly error: ReviewV2RpcError;
   readonly errorStatus: number | null;
 } {
-  if (!safeIsAccessibleObject(rawError)) {
+  if (!safeIsAccessibleErrorObject(rawError)) {
     return { readable: false, error: {}, errorStatus: null };
   }
   const codeProp = safeReadOwnProp(rawError, 'code');
@@ -1030,9 +1069,10 @@ function inspectRpcErrorObject(rawError: unknown): {
   let errorStatus: number | null = null;
   if (statusProp.present && statusProp.value !== undefined) {
     const parsedErrStatus = parsePostgrestHttpStatus(statusProp.value);
-    if (parsedErrStatus.ok) {
-      errorStatus = parsedErrStatus.status;
+    if (!parsedErrStatus.ok) {
+      return { readable: false, error: {}, errorStatus: null };
     }
+    errorStatus = parsedErrStatus.status;
   }
   return { readable: true, error: normalized, errorStatus };
 }
@@ -1042,8 +1082,10 @@ function inspectRpcErrorObject(rawError: unknown): {
  * reads, strict HTTP status validation, and gateway/transport outage detection.
  * Preserves deliberate Postgres RAISE EXCEPTION SQLSTATEs on HTTP 400-499
  * (excluding 429) and HTTP 500 while failing closed on gateway/server outages
- * (0, 429, 501-599), 204, error-less non-2xx, malformed envelopes, throwing
- * getters, and missing/invalid mutation IDs.
+ * (0, 429, 501-599), nested error.status outages (0, 401, 403, 408, 429,
+ * 500-599, or contradictory < 400), 204/205, error-less non-2xx, malformed
+ * envelopes, non-plain/non-Error error objects, write-only accessors, own
+ * __proto__ properties, throwing getters, and missing/invalid mutation IDs.
  */
 export function validatePostgrestRpcEnvelope(
   raw: unknown,
@@ -1104,7 +1146,8 @@ export function validatePostgrestRpcEnvelope(
   const hasError = rawError !== null && rawError !== undefined;
 
   if (isGatewayOrServerOutageStatus(status)) {
-    const safeError = hasError ? inspectRpcErrorObject(rawError).error : null;
+    const inspected = hasError ? inspectRpcErrorObject(rawError) : null;
+    const safeError = inspected && inspected.readable ? inspected.error : null;
     return {
       ok: false,
       kind: 'outage',
@@ -1117,6 +1160,26 @@ export function validatePostgrestRpcEnvelope(
 
   if (hasError) {
     const inspected = inspectRpcErrorObject(rawError);
+    if (!inspected.readable) {
+      return {
+        ok: false,
+        kind: 'malformed',
+        status,
+        error: inspected.error,
+        allowRejectionMapping: false,
+        allowMissingRpcMapping: false,
+      };
+    }
+    if (isNestedErrorOutageStatus(inspected.errorStatus)) {
+      return {
+        ok: false,
+        kind: 'outage',
+        status: status ?? inspected.errorStatus,
+        error: inspected.error,
+        allowRejectionMapping: false,
+        allowMissingRpcMapping: false,
+      };
+    }
     if (status !== null && status >= 200 && status < 300) {
       return {
         ok: false,
@@ -1132,29 +1195,6 @@ export function validatePostgrestRpcEnvelope(
         ok: false,
         kind: 'malformed',
         status,
-        error: inspected.error,
-        allowRejectionMapping: false,
-        allowMissingRpcMapping: false,
-      };
-    }
-    if (!inspected.readable) {
-      return {
-        ok: false,
-        kind: 'malformed',
-        status,
-        error: inspected.error,
-        allowRejectionMapping: false,
-        allowMissingRpcMapping: false,
-      };
-    }
-    if (
-      status === null &&
-      isGatewayOrServerOutageStatus(inspected.errorStatus)
-    ) {
-      return {
-        ok: false,
-        kind: 'outage',
-        status: inspected.errorStatus,
         error: inspected.error,
         allowRejectionMapping: false,
         allowMissingRpcMapping: false,
@@ -1193,7 +1233,10 @@ export function validatePostgrestRpcEnvelope(
     };
   }
 
-  if (status !== null && (status === 204 || status < 200 || status >= 300)) {
+  if (
+    status !== null &&
+    (status === 204 || status === 205 || status < 200 || status >= 300)
+  ) {
     return {
       ok: false,
       kind: 'malformed',
@@ -1263,8 +1306,8 @@ export async function executePostgrestRpcEnvelope(
 
 /**
  * Validates a PostgREST single-record query response (`maybeSingle()` / `single()`),
- * failing closed on any error, non-2xx/204/invalid status, malformed envelope,
- * or non-plain-record `data`.
+ * failing closed on any error, non-2xx/204/205/invalid status, malformed envelope,
+ * write-only accessors, own __proto__ properties, or non-plain-record `data`.
  */
 export function validatePostgrestRecordEnvelope(
   raw: unknown
@@ -1278,8 +1321,9 @@ export function validatePostgrestRecordEnvelope(
 
 /**
  * Validates a PostgREST count query response (`{ count: 'exact', head: true }`),
- * failing closed on any error, non-2xx/204/invalid status, malformed envelope,
- * throwing getters, or invalid non-integer/negative/`-0` count.
+ * failing closed on any error, status other than undefined/200/206, malformed
+ * envelope, write-only accessors, own __proto__ properties, throwing getters,
+ * or invalid non-integer/negative/`-0` count.
  */
 export function validatePostgrestCountEnvelope(
   raw: unknown
@@ -1304,10 +1348,7 @@ export function validatePostgrestCountEnvelope(
     return { ok: false };
   }
   const status = parsedStatus.status;
-  if (
-    status !== null &&
-    (status === 0 || status === 204 || status < 200 || status >= 300)
-  ) {
+  if (status !== null && status !== 200 && status !== 206) {
     return { ok: false };
   }
   const rawError = errorProp.value;
