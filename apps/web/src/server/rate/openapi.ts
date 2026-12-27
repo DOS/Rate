@@ -1259,12 +1259,17 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': publicNoStoreErrorResponse('Invalid product slug.'),
+            '400': publicNoStoreErrorResponse(
+              'Invalid product slug, or invalid/oversized/malformed request query URL (over 8,192 characters, over 64 query parameters, protocol-relative, or containing control characters or lone surrogates; `code: "INVALID_QUERY"`).'
+            ),
             '404': publicNoStoreErrorResponse(
               'Master product not found (`code: "NOT_FOUND"`).'
             ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while loading master product details.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Product detail is temporarily unavailable because primary product or offer lookups failed or the Supabase client is unavailable (`code: "SERVICE_UNAVAILABLE"`).'
             ),
           },
         },
@@ -6361,8 +6366,14 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
+            '400': publicNoStoreErrorResponse(
+              'Invalid request URL (malformed, protocol-relative, containing control characters, oversized over 8,192 characters, or exceeding 64 query parameters; `code: "INVALID_QUERY"`).'
+            ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while loading leaderboard rankings.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Leaderboard data is temporarily unavailable because primary catalog or offer queries failed or the Supabase client is unavailable (`code: "SERVICE_UNAVAILABLE"`).'
             ),
           },
         },
