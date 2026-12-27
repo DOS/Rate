@@ -32,6 +32,21 @@ export interface OriginCatalogMatchCardProps {
   readonly onQuickSearchSubmit: (e: React.FormEvent) => void;
 }
 
+const AUTHORITATIVE_ORIGIN_PROVENANCES: ReadonlySet<ProductOriginProvenance> =
+  new Set(['brand_official', 'regulatory_registry']);
+
+function originCatalogCountryLabelKey(
+  provenance: ProductOriginProvenance
+): string {
+  if (AUTHORITATIVE_ORIGIN_PROVENANCES.has(provenance)) {
+    return 'originCatalogOriginCountryLabel';
+  }
+  if (provenance === 'open_catalog') {
+    return 'originCatalogOriginCountrySellerStatedLabel';
+  }
+  return 'originCatalogOriginCountryGeneralLabel';
+}
+
 function provenanceBadgeVariant(
   provenance: ProductOriginProvenance
 ): BadgeProps['variant'] {
@@ -273,10 +288,13 @@ export default function OriginCatalogMatchCard({
                   className="m-[0px] grid grid-cols-1 gap-[6px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[12px] leading-[1.45] sm:grid-cols-2"
                   data-testid="origin-catalog-origin-meta"
                 >
-                  {resolvedCountryOfOrigin && (
+                  {resolvedCountryOfOrigin && displayOrigin && (
                     <div className="flex min-w-0 flex-wrap items-center gap-x-[6px] gap-y-[4px]">
                       <dt className="text-fg-secondary">
-                        {t('originCatalogOriginCountryLabel')}:
+                        {t(
+                          originCatalogCountryLabelKey(displayOrigin.provenance)
+                        )}
+                        :
                       </dt>
                       <dd
                         className="m-[0px] break-words font-semibold text-fg-primary"

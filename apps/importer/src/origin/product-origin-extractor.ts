@@ -18,6 +18,12 @@
  *   and never claims `authority_matched` or `brand_attested`.
  */
 
+import {
+  brandsConflict,
+  isUnknownBrand,
+  resolveOfferBrandForMatch,
+} from '../shopee/brand-mismatch.js';
+
 export const EXTRACTED_IDENTIFIER_TYPES = [
   'gtin14',
   'ean13',
@@ -94,7 +100,11 @@ export type IdentifierRejectionReason =
   | 'invalid_checksum';
 
 export type OriginRejectionReason =
-  IdentifierRejectionReason | 'ambiguous_origin' | 'sentinel_origin' | 'invalid_mpn';
+  | IdentifierRejectionReason
+  | 'ambiguous_origin'
+  | 'sentinel_origin'
+  | 'brand_mismatch_origin'
+  | 'invalid_mpn';
 
 export interface ExtractedProductIdentifier {
   readonly identifier_type: ExtractedIdentifierType;
@@ -157,6 +167,7 @@ export interface ProductOriginAttributeInput {
 export interface ProductOriginExtractionInput {
   readonly title?: string | null;
   readonly description?: string | null;
+  readonly expectedBrand?: string | null;
   readonly sku?: string | null;
   readonly gtin?: string | null;
   readonly barcode?: string | null;
@@ -1647,6 +1658,124 @@ const ORIGIN_ATTR_NAMES: ReadonlySet<string> = new Set([
   'custom_fields.origin_country',
 ]);
 
+const LISTING_BRAND_ATTR_NAMES: ReadonlySet<string> = new Set([
+  'brand',
+  'brand name',
+  'brand_name',
+  'thuong hieu',
+  'ten thuong hieu',
+  'nhan hieu',
+  'nhan hang',
+  'hang',
+]);
+
+const BRAND_STOP_TOKENS: ReadonlySet<string> = new Set([
+  'inc',
+  'corp',
+  'corporation',
+  'co',
+  'ltd',
+  'llc',
+  'limited',
+  'gmbh',
+  'ag',
+  'sa',
+  'group',
+  'company',
+  'international',
+  'global',
+  'electronics',
+  'electronic',
+  'technology',
+  'technologies',
+  'official',
+  'store',
+  'shop',
+  'vn',
+  'vietnam',
+  'vina',
+  'chinh',
+  'hang',
+]);
+
+interface NormalizedBrandIdentity {
+  readonly tokens: readonly string[];
+  readonly compact: string;
+}
+
+function normalizeBrandForComparison(raw: unknown): NormalizedBrandIdentity | null {
+  const cleaned = sanitizeText(raw, MAX_ATTR_VALUE_LENGTH);
+  if (!cleaned) return null;
+  const folded = foldDiacritics(cleaned);
+  const rawTokens = folded.split(/[^a-z0-9]+/).filter(Boolean);
+  if (rawTokens.length === 0) return null;
+  const coreTokens = rawTokens.filter(token => !BRAND_STOP_TOKENS.has(token));
+  const tokens = coreTokens.length > 0 ? coreTokens : rawTokens;
+  const compact = tokens.join('');
+  if (!compact) return null;
+  return { tokens, compact };
+}
+
+function areBrandsCompatible(
+  expected: NormalizedBrandIdentity,
+  listing: NormalizedBrandIdentity
+): boolean {
+  if (expected.compact === listing.compact) return true;
+  if (
+    expected.compact.length >= 2 &&
+    expected.tokens.every(token => listing.tokens.includes(token))
+  ) {
+    return true;
+  }
+  if (
+    listing.compact.length >= 2 &&
+    listing.tokens.every(token => expected.tokens.includes(token))
+  ) {
+    return true;
+  }
+  if (expected.compact.length >= 4 && listing.compact.startsWith(expected.compact)) {
+    return true;
+  }
+  if (listing.compact.length >= 4 && expected.compact.startsWith(listing.compact)) {
+    return true;
+  }
+  return false;
+}
+
+function detectListingBrandMismatch(
+  expectedBrandRaw: string | null | undefined,
+  attrs: readonly NormalizedAttributeEntry[]
+): boolean {
+  if (typeof expectedBrandRaw !== 'string' || isUnknownBrand(expectedBrandRaw)) {
+    return false;
+  }
+  const expectedBrandTokens = normalizeBrandForComparison(expectedBrandRaw);
+
+  let sawConcreteListingBrand = false;
+  for (const attr of attrs) {
+    if (!LISTING_BRAND_ATTR_NAMES.has(attr.foldedName)) continue;
+    // Skip unknown placeholders ("Others", "ODM", "No Brand", "Không xác định")
+    // and non-brand marketplace/storefront phrases ("Hàng chính hãng", "Tiki Trading").
+    const concreteListingBrand = resolveOfferBrandForMatch(undefined, attr.rawValue);
+    if (!concreteListingBrand) continue;
+    sawConcreteListingBrand = true;
+    // Reuse the canonical entity-matcher brand alias & family guard first
+    // (e.g. Redmi/POCO -> Xiaomi, Hewlett-Packard -> HP, ROG -> ASUS, Alienware -> Dell).
+    if (!brandsConflict(concreteListingBrand, expectedBrandRaw)) {
+      return false;
+    }
+    const listingBrandTokens = normalizeBrandForComparison(concreteListingBrand);
+    if (
+      expectedBrandTokens &&
+      listingBrandTokens &&
+      areBrandsCompatible(expectedBrandTokens, listingBrandTokens)
+    ) {
+      return false;
+    }
+  }
+  return sawConcreteListingBrand;
+}
+
 function isBrandOriginAttr(foldedName: string): boolean {
   return /(?:thuong\s{0,2}hieu|brand)/i.test(foldedName);
 }
@@ -2048,6 +2177,7 @@ export function extractProductOrigin(
 
   // 2. Structured attributes and specifications
   const attrOriginCountries = new Set<string>();
+  const hasListingBrandMismatch = detectListingBrandMismatch(input.expectedBrand, attrs);
   let sawSentinelOriginAttr = false;
 
   for (const attr of attrs) {
@@ -2096,6 +2226,15 @@ export function extractProductOrigin(
     }
 
     if (ORIGIN_ATTR_NAMES.has(attr.foldedName) && !isBrandOriginAttr(attr.foldedName)) {
+      if (hasListingBrandMismatch) {
+        rejected.push({
+          kind: 'origin_country',
+          reason: 'brand_mismatch_origin',
+          field: `attribute:${attr.rawName}`,
+          redacted_hint: 'origin:brand_mismatch',
+        });
+        continue;
+      }
       if (ORIGIN_SENTINEL_RE.test(attr.rawValue)) {
         sawSentinelOriginAttr = true;
         rejected.push({
@@ -2203,7 +2342,16 @@ export function extractProductOrigin(
       }
       const iso2 = normalizeOriginCountryIso2(captured);
       if (iso2) {
-        textOriginCountries.add(iso2);
+        if (hasListingBrandMismatch) {
+          rejected.push({
+            kind: 'origin_country',
+            reason: 'brand_mismatch_origin',
+            field: 'description',
+            redacted_hint: 'origin:brand_mismatch',
+          });
+        } else {
+          textOriginCountries.add(iso2);
+        }
       }
     }
 
@@ -2222,7 +2370,18 @@ export function extractProductOrigin(
       const titleOriginMatch = LABELED_ORIGIN_IN_TEXT_RE.exec(title);
       if (titleOriginMatch?.[1] && !BRAND_ORIGIN_PREFIX_GUARD_RE.test(titleOriginMatch[0])) {
         const iso2 = normalizeOriginCountryIso2(titleOriginMatch[1]);
-        if (iso2) textOriginCountries.add(iso2);
+        if (iso2) {
+          if (hasListingBrandMismatch) {
+            rejected.push({
+              kind: 'origin_country',
+              reason: 'brand_mismatch_origin',
+              field: 'title',
+              redacted_hint: 'origin:brand_mismatch',
+            });
+          } else {
+            textOriginCountries.add(iso2);
+          }
+        }
       }
     }
   }
