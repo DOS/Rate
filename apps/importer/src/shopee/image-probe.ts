@@ -48,10 +48,88 @@ export interface ProbeImageOptions {
 
 const PROBE_USER_AGENT = 'Mozilla/5.0 (compatible; RateImageProbe/1.0; +https://rate.vn)';
 
+const MAX_IP_LITERAL_CHARS = 64;
+const MAX_PROBE_URL_LENGTH = 4096;
+const MAX_LOOKUP_ADDRESSES = 64;
+const SYSTEM_LOOKUP_TIMEOUT_MS = 5000;
+const DEFAULT_PROBE_TIMEOUT_MS = 8000;
+const MIN_PROBE_TIMEOUT_MS = 100;
+const MAX_PROBE_TIMEOUT_MS = 60_000;
+const MAX_RESPONSE_HEADERS = 512;
+const MAX_RESPONSE_HEADER_VALUES = 64;
+const MAX_CONTENT_TYPE_SCAN_CHARS = 256;
+const MAX_REASON_CONTENT_TYPE_CHARS = 64;
+
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,256}$/;
+const IMAGE_MIME_RE = /^image\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/;
+const SAFE_REASON_CONTENT_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+const DOM_EXCEPTION_NAME_GETTER =
+  typeof DOMException === 'function'
+    ? Object.getOwnPropertyDescriptor(DOMException.prototype, 'name')?.get
+    : undefined;
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readOwnOption(options: Record<string, unknown> | null, key: string): unknown {
+  if (!options) return undefined;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(options, key)) return undefined;
+    return options[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeTimeoutMs(raw: unknown, fallback: number = DEFAULT_PROBE_TIMEOUT_MS): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return fallback;
+  return Math.max(MIN_PROBE_TIMEOUT_MS, Math.min(MAX_PROBE_TIMEOUT_MS, Math.trunc(raw)));
+}
+
+function parseValidIpLiteral(ip: unknown): { address: string; family: 4 | 6 } | null {
+  if (typeof ip !== 'string' || ip.length === 0 || ip.length > MAX_IP_LITERAL_CHARS) return null;
+  if (CONTROL_CHAR_RE.test(ip) || hasLoneSurrogate(ip)) return null;
+  const startsBracket = ip.startsWith('[');
+  const endsBracket = ip.endsWith(']');
+  if (startsBracket !== endsBracket) return null;
+  const bare = startsBracket ? ip.slice(1, -1) : ip;
+  if (bare.length === 0 || bare.includes('%')) return null;
+  const kind = isIP(bare);
+  if (startsBracket && kind !== 6) return null;
+  if (kind === 4) return { address: bare, family: 4 };
+  if (kind === 6) return { address: bare, family: 6 };
+  return null;
+}
+
 function ipv4Parts(ip: string): number[] | null {
   const parts = ip.split('.');
   if (parts.length !== 4) return null;
-  const nums = parts.map(p => (/^\d{1,3}$/.test(p) ? Number(p) : NaN));
+  const nums = parts.map(p => {
+    if (!/^\d{1,3}$/.test(p)) return NaN;
+    if (p.length > 1 && p.startsWith('0')) return NaN;
+    return Number(p);
+  });
   return nums.every(n => n >= 0 && n <= 255) ? nums : null;
 }
 
@@ -64,6 +142,7 @@ function isPublicIpv4(ip: string): boolean {
   if (a === 169 && b === 254) return false; // link-local, cloud metadata 169.254.169.254
   if (a === 172 && b >= 16 && b <= 31) return false;
   if (a === 192 && b === 0 && (c === 0 || c === 2)) return false;
+  if (a === 192 && b === 88 && c === 99) return false; // 6to4 relay anycast (RFC 3068 / RFC 7526)
   if (a === 192 && b === 168) return false;
   if (a === 198 && (b === 18 || b === 19)) return false;
   if (a === 198 && b === 51 && c === 100) return false;
@@ -73,7 +152,8 @@ function isPublicIpv4(ip: string): boolean {
 
 /** Expands an IPv6 literal into its eight 16-bit groups, or null when it is not one. */
 function ipv6Groups(ip: string): number[] | null {
-  let text = ip.split('%')[0]!.toLowerCase();
+  if (ip.includes('%')) return null;
+  let text = ip.toLowerCase();
   const tail = text.match(/(\d+\.\d+\.\d+\.\d+)$/);
   if (tail) {
     const v4 = ipv4Parts(tail[1]!);
@@ -108,30 +188,86 @@ function isPublicIpv6(ip: string): boolean {
   if (g.slice(0, 5).every(x => x === 0) && (g[5] === 0xffff || g[5] === 0)) {
     return isPublicIpv4(embeddedV4(g[6]!, g[7]!));
   }
-  // NAT64 64:ff9b::/96 embeds an IPv4 address
+  // IPv4-translated ::ffff:0:0:0/96 (RFC 2765 SIIT)
+  if (g.slice(0, 4).every(x => x === 0) && g[4] === 0xffff && g[5] === 0) return false;
+  // Discard-only prefix 0100::/64 (RFC 6666)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return false;
+  // Local-use NAT64 64:ff9b:1::/48 (RFC 8215)
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return false;
+  // Well-known NAT64 64:ff9b::/96 embeds an IPv4 address
   if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every(x => x === 0)) {
     return isPublicIpv4(embeddedV4(g[6]!, g[7]!));
   }
+  // IETF protocol assignments 2001::/23 (incl. Teredo 2001:0000::/32, Benchmarking 2001:2::/48,
+  // ORCHID 2001:10::/28, ORCHIDv2 2001:20::/28)
+  if (g[0] === 0x2001 && (g[1]! & 0xfe00) === 0) return false;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return false; // documentation
   if (g[0] === 0x2002) return isPublicIpv4(embeddedV4(g[1]!, g[2]!)); // 6to4
+  if (g[0] === 0x3fff && (g[1]! & 0xf000) === 0) return false; // documentation 3fff::/20 (RFC 9637)
+  if (g[0] === 0x5f00) return false; // SRv6 SIDs 5f00::/16 (RFC 9602)
   if ((g[0]! & 0xfe00) === 0xfc00) return false; // unique local, incl. fd00:ec2::254 metadata
   if ((g[0]! & 0xffc0) === 0xfe80) return false; // link-local
   if ((g[0]! & 0xffc0) === 0xfec0) return false; // site-local
   if ((g[0]! & 0xff00) === 0xff00) return false; // multicast
-  if (g[0] === 0x2001 && g[1] === 0x0db8) return false; // documentation
   return true;
+}
+
+function normalizePublicAddress(ip: unknown): string | null {
+  const parsed = parseValidIpLiteral(ip);
+  if (!parsed) return null;
+  if (parsed.family === 4) return isPublicIpv4(parsed.address) ? parsed.address : null;
+  return isPublicIpv6(parsed.address) ? parsed.address : null;
 }
 
 /** True only for a globally routable address; loopback, private, link-local and metadata are not. */
 export function isPublicAddress(ip: string): boolean {
-  const bare = ip.replace(/^\[|\]$/g, '');
-  const kind = isIP(bare);
-  if (kind === 4) return isPublicIpv4(bare);
-  if (kind === 6) return isPublicIpv6(bare);
-  return false;
+  return normalizePublicAddress(ip) !== null;
 }
 
-const systemLookup: HostLookup = async hostname =>
-  (await dnsLookup(hostname, { all: true, verbatim: true })).map(r => r.address);
+/**
+ * Wraps a host lookup with a wall-clock timeout using an unref'd timer so a hanging DNS query
+ * cannot stall the probe or keep the Node event loop alive.
+ */
+export function createTimedHostLookup(
+  baseLookup: HostLookup,
+  timeoutMs: number = SYSTEM_LOOKUP_TIMEOUT_MS
+): HostLookup {
+  const boundedTimeoutMs = normalizeTimeoutMs(timeoutMs, SYSTEM_LOOKUP_TIMEOUT_MS);
+  return hostname =>
+    new Promise<string[]>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const err = new Error('DNS lookup timed out') as NodeJS.ErrnoException;
+        err.name = 'TimeoutError';
+        err.code = 'ETIMEDOUT';
+        reject(err);
+      }, boundedTimeoutMs);
+      timer.unref?.();
+      Promise.resolve()
+        .then(() => baseLookup(hostname))
+        .then(
+          addresses => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(addresses);
+          },
+          error => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(error);
+          }
+        );
+    });
+}
+
+const systemLookup: HostLookup = createTimedHostLookup(async hostname => {
+  const records = await dnsLookup(hostname, { all: true, verbatim: true });
+  return Array.isArray(records) ? records.map(r => r.address) : [];
+}, SYSTEM_LOOKUP_TIMEOUT_MS);
 
 export type ProbeTarget = 'public' | 'blocked' | 'unresolved';
 export type ResolvedProbeTarget =
@@ -147,6 +283,15 @@ export async function resolveProbeTarget(
   rawUrl: string,
   lookup: HostLookup = systemLookup
 ): Promise<ResolvedProbeTarget> {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0) {
+    return { kind: 'blocked' };
+  }
+  if (rawUrl.length > MAX_PROBE_URL_LENGTH) {
+    return { kind: 'unresolved' };
+  }
+  if (CONTROL_CHAR_RE.test(rawUrl) || hasLoneSurrogate(rawUrl)) {
+    return { kind: 'blocked' };
+  }
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -155,20 +300,36 @@ export async function resolveProbeTarget(
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { kind: 'blocked' };
   if (parsed.username || parsed.password) return { kind: 'blocked' };
-  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  const host =
+    parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
+      ? parsed.hostname.slice(1, -1)
+      : parsed.hostname;
+  if (!host) return { kind: 'blocked' };
   if (isIP(host)) {
-    return isPublicAddress(host) ? { kind: 'public', addresses: [host] } : { kind: 'blocked' };
+    const publicIp = normalizePublicAddress(host);
+    return publicIp ? { kind: 'public', addresses: [publicIp] } : { kind: 'blocked' };
   }
-  let addresses: string[];
+  if (typeof lookup !== 'function') return { kind: 'unresolved' };
+  let addresses: unknown;
   try {
     addresses = await lookup(host);
   } catch {
     return { kind: 'unresolved' };
   }
-  if (addresses.length === 0) return { kind: 'unresolved' };
-  return addresses.every(isPublicAddress)
-    ? { kind: 'public', addresses: [...new Set(addresses)] }
-    : { kind: 'blocked' };
+  if (!Array.isArray(addresses) || addresses.length === 0) return { kind: 'unresolved' };
+  if (addresses.length > MAX_LOOKUP_ADDRESSES) return { kind: 'unresolved' };
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < addresses.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(addresses, i)) return { kind: 'blocked' };
+    const normalized = normalizePublicAddress(addresses[i]);
+    if (!normalized) return { kind: 'blocked' };
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      unique.push(normalized);
+    }
+  }
+  return unique.length > 0 ? { kind: 'public', addresses: unique } : { kind: 'unresolved' };
 }
 
 export async function classifyProbeTarget(
@@ -184,19 +345,58 @@ type PinnedLookupCallback = (
   family?: number
 ) => void;
 
+export interface PinnedLookupFunction {
+  (hostname: string, callback: PinnedLookupCallback): void;
+  (
+    hostname: string,
+    options: { all?: boolean; family?: number } | number | undefined,
+    callback: PinnedLookupCallback
+  ): void;
+}
+
 /**
  * A `lookup` for `http.request` that answers only with the addresses already checked, whatever the
  * host name. The socket therefore connects to a validated IP: a resolver that answers differently
  * the second time (DNS rebinding) is never asked.
  */
-export function createPinnedLookup(addresses: readonly string[]) {
-  const entries = addresses.map(address => ({ address, family: isIP(address) === 6 ? 6 : 4 }));
-  return (
+export function createPinnedLookup(addresses: readonly string[]): PinnedLookupFunction {
+  if (
+    !Array.isArray(addresses) ||
+    addresses.length === 0 ||
+    addresses.length > MAX_LOOKUP_ADDRESSES
+  ) {
+    throw new RangeError('createPinnedLookup requires a non-empty bounded array of IP addresses');
+  }
+  const entries: Array<{ address: string; family: 4 | 6 }> = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < addresses.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(addresses, i)) {
+      throw new TypeError('createPinnedLookup received a sparse addresses array');
+    }
+    const parsed = parseValidIpLiteral(addresses[i]);
+    if (!parsed) {
+      throw new TypeError('createPinnedLookup received an invalid IP address');
+    }
+    if (!seen.has(parsed.address)) {
+      seen.add(parsed.address);
+      entries.push(parsed);
+    }
+  }
+  if (entries.length === 0) {
+    throw new RangeError('createPinnedLookup requires at least one valid IP address');
+  }
+  const pinnedLookup = (
     _hostname: string,
-    options: { all?: boolean } | undefined,
-    callback: PinnedLookupCallback
-  ) => {
-    if (options?.all) {
+    optionsOrCallback?: { all?: boolean; family?: number } | number | PinnedLookupCallback,
+    maybeCallback?: PinnedLookupCallback
+  ): void => {
+    const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback;
+    if (typeof callback !== 'function') return;
+    const opts =
+      typeof optionsOrCallback === 'object' && optionsOrCallback !== null
+        ? optionsOrCallback
+        : undefined;
+    if (opts && Object.prototype.hasOwnProperty.call(opts, 'all') && opts.all === true) {
       callback(
         null,
         entries.map(e => ({ ...e }))
@@ -206,6 +406,59 @@ export function createPinnedLookup(addresses: readonly string[]) {
     const first = entries[0]!;
     callback(null, first.address, first.family);
   };
+  return pinnedLookup as PinnedLookupFunction;
+}
+
+function hasUnsafeHeaderValue(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if ((code <= 0x1f && code !== 0x09) || code === 0x7f || code > 0xff) return true;
+  }
+  return false;
+}
+
+function buildSafeResponseHeaders(rawHeaders: unknown): Headers {
+  const responseHeaders = new Headers();
+  if (!rawHeaders || typeof rawHeaders !== 'object') return responseHeaders;
+  const keys = Object.keys(rawHeaders);
+  const keyLimit = Math.min(keys.length, MAX_RESPONSE_HEADERS);
+  const record = rawHeaders as Record<string, unknown>;
+  for (let i = 0; i < keyLimit; i += 1) {
+    const key = keys[i]!;
+    if (!HTTP_HEADER_NAME_RE.test(key)) continue;
+    let value: unknown;
+    try {
+      value = record[key];
+    } catch {
+      continue;
+    }
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      const valueLimit = Math.min(value.length, MAX_RESPONSE_HEADER_VALUES);
+      for (let j = 0; j < valueLimit; j += 1) {
+        if (!Object.prototype.hasOwnProperty.call(value, j)) continue;
+        const item = value[j];
+        if (typeof item !== 'string') continue;
+        if (hasUnsafeHeaderValue(item)) continue;
+        try {
+          responseHeaders.append(key, item);
+        } catch {
+          // Skip malformed response header name or value.
+        }
+      }
+      continue;
+    }
+    if (typeof value === 'string' || typeof value === 'number') {
+      const text = String(value);
+      if (hasUnsafeHeaderValue(text)) continue;
+      try {
+        responseHeaders.set(key, text);
+      } catch {
+        // Skip malformed response header name or value.
+      }
+    }
+  }
+  return responseHeaders;
 }
 
 /**
@@ -217,6 +470,9 @@ export function createPinnedFetch(
   addresses: readonly string[],
   requestImpl: typeof http.request = http.request
 ): typeof fetch {
+  if (typeof requestImpl !== 'function') {
+    throw new TypeError('createPinnedFetch requires a request implementation function');
+  }
   const lookup = createPinnedLookup(addresses);
   return ((input: string | URL, init?: RequestInit) =>
     new Promise<Response>((resolve, reject) => {
@@ -226,13 +482,27 @@ export function createPinnedFetch(
         settled = true;
         fn();
       };
-      const target = new URL(String(input));
+      const target = input instanceof URL ? input : new URL(String(input));
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+        settle(() => reject(new TypeError(`unsupported protocol ${target.protocol}`)));
+        return;
+      }
       const request =
         target.protocol === 'https:' && requestImpl === http.request ? https.request : requestImpl;
       const headers: Record<string, string> = {};
       new Headers(init?.headers).forEach((value, key) => {
         headers[key] = value;
       });
+      const reqRef: { current: http.ClientRequest | undefined } = { current: undefined };
+      const destroyRequest = (): void => {
+        try {
+          if (reqRef.current && typeof reqRef.current.destroy === 'function') {
+            reqRef.current.destroy();
+          }
+        } catch {
+          // Ignore teardown errors on request stream.
+        }
+      };
       const req = request(
         target,
         {
@@ -243,9 +513,13 @@ export function createPinnedFetch(
         },
         res => {
           // Attach an error listener before tearing down so post-destroy errors never crash.
-          if (typeof res.on === 'function') res.on('error', () => {});
           try {
-            const status = res.statusCode;
+            if (res && typeof res.on === 'function') res.on('error', () => {});
+          } catch {
+            // Ignore listener setup errors on malformed response mocks.
+          }
+          try {
+            const status = res?.statusCode;
             if (
               typeof status !== 'number' ||
               !Number.isInteger(status) ||
@@ -255,23 +529,48 @@ export function createPinnedFetch(
               settle(() => reject(new RangeError(`invalid HTTP status code ${String(status)}`)));
               return;
             }
-            const responseHeaders = new Headers();
-            for (const [key, value] of Object.entries(res.headers)) {
-              if (value !== undefined) responseHeaders.set(key, String(value));
-            }
+            const responseHeaders = buildSafeResponseHeaders(res.headers);
             const response = new Response(null, { status, headers: responseHeaders });
             settle(() => resolve(response));
           } catch (error) {
             settle(() => reject(error));
           } finally {
-            // Only the status and headers matter; drop the body and the socket.
-            res.destroy();
-            if (typeof req.destroy === 'function') req.destroy();
+            // Only the status and headers matter; drop the body and the socket individually.
+            try {
+              if (res && typeof res.destroy === 'function') res.destroy();
+            } catch {
+              // Ignore teardown errors on response stream.
+            }
+            destroyRequest();
           }
         }
       );
-      req.on('error', err => settle(() => reject(err)));
-      req.end();
+      reqRef.current = req;
+      if (settled) {
+        destroyRequest();
+        return;
+      }
+      if (!req || typeof req !== 'object') {
+        settle(() => reject(new TypeError('request implementation returned an invalid request')));
+        return;
+      }
+      if (typeof req.on === 'function') {
+        req.on('error', err => settle(() => reject(err)));
+        req.on('close', () => {
+          settle(() => {
+            const abortReason = init?.signal?.aborted ? init.signal.reason : undefined;
+            reject(
+              abortReason !== undefined ? abortReason : new Error('request closed before response')
+            );
+          });
+        });
+      }
+      if (typeof req.end === 'function') {
+        req.end();
+      } else {
+        destroyRequest();
+        settle(() => reject(new TypeError('request object missing end()')));
+      }
     })) as typeof fetch;
 }
 
@@ -283,6 +582,36 @@ function cancelResponseBody(res: Response): void {
   } catch {
     // Stream cancel failures must never poison a valid HTTP verdict.
   }
+}
+
+function extractRawMediaType(headerValue: string | null): string {
+  if (!headerValue) return '';
+  const bounded =
+    headerValue.length > MAX_CONTENT_TYPE_SCAN_CHARS
+      ? headerValue.slice(0, MAX_CONTENT_TYPE_SCAN_CHARS)
+      : headerValue;
+  const semi = bounded.indexOf(';');
+  const slice = semi === -1 ? bounded : bounded.slice(0, semi);
+  return slice.trim().toLowerCase();
+}
+
+function sanitizeContentTypeForReason(rawType: string): string {
+  if (rawType.length === 0) return 'missing';
+  const firstLine = rawType.split(/[\r\n]/, 1)[0]!;
+  const bounded = firstLine.slice(0, MAX_REASON_CONTENT_TYPE_CHARS);
+  if (
+    !CONTROL_CHAR_RE.test(bounded) &&
+    !hasLoneSurrogate(bounded) &&
+    SAFE_REASON_CONTENT_TYPE_RE.test(bounded)
+  ) {
+    return bounded;
+  }
+  const stripped = firstLine
+    .slice(0, MAX_REASON_CONTENT_TYPE_CHARS * 2)
+    .replace(ANSI_ESCAPE_RE, '')
+    .replace(/[^a-z0-9/+._-]/g, '')
+    .slice(0, MAX_REASON_CONTENT_TYPE_CHARS);
+  return stripped.length > 0 ? stripped : 'invalid';
 }
 
 /** Content types a CDN uses for a real picture it does not label as one: not proof of a dead file. */
@@ -299,13 +628,37 @@ export async function probeImageUrlDetailed(
   url: string,
   options: ProbeImageOptions = {}
 ): Promise<ImageProbeDetail> {
-  const timeoutMs = options.timeoutMs ?? 8000;
+  const safeOptions = isPlainObject(options) ? options : null;
+  const timeoutMs = normalizeTimeoutMs(readOwnOption(safeOptions, 'timeoutMs'));
+  const rawLookup = readOwnOption(safeOptions, 'lookup');
+  if (rawLookup !== undefined && typeof rawLookup !== 'function') {
+    return { verdict: 'unknown', reason: 'host did not resolve' };
+  }
   // A URL aimed at an internal host is never fetched and is not a usable picture.
-  const target = await resolveProbeTarget(url, options.lookup);
+  const target = await resolveProbeTarget(url, rawLookup as HostLookup | undefined);
   if (target.kind === 'blocked') return { verdict: 'dead', reason: 'blocked address or scheme' };
   if (target.kind === 'unresolved') return { verdict: 'unknown', reason: 'host did not resolve' };
-  // The connection goes to the addresses checked above, not to a second DNS answer.
-  const fetchImpl = options.fetchImpl ?? createPinnedFetch(target.addresses, options.requestImpl);
+
+  const rawFetchImpl = readOwnOption(safeOptions, 'fetchImpl');
+  const rawRequestImpl = readOwnOption(safeOptions, 'requestImpl');
+  let fetchImpl: typeof fetch;
+  if (rawFetchImpl !== undefined) {
+    if (typeof rawFetchImpl !== 'function') {
+      return { verdict: 'unknown', reason: 'request failed' };
+    }
+    fetchImpl = rawFetchImpl as typeof fetch;
+  } else {
+    if (rawRequestImpl !== undefined && typeof rawRequestImpl !== 'function') {
+      return { verdict: 'unknown', reason: 'request failed' };
+    }
+    // The connection goes to the addresses checked above, not to a second DNS answer.
+    fetchImpl = createPinnedFetch(
+      target.addresses,
+      rawRequestImpl as typeof http.request | undefined
+    );
+  }
+  const treat403AsDead = readOwnOption(safeOptions, 'treat403AsDead') === true;
+
   try {
     // redirect: 'error': a redirecting image stays unknown, so no hop can leave the address check.
     const res = await fetchImpl(url, {
@@ -314,26 +667,52 @@ export async function probeImageUrlDetailed(
       headers: { 'user-agent': PROBE_USER_AGENT, range: 'bytes=0-0' },
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (!res || typeof res !== 'object') {
+      return { verdict: 'unknown', reason: 'request failed' };
+    }
     // The body is one byte at most; drop it so the socket is released.
     cancelResponseBody(res);
-    const treat403AsDead =
-      Object.prototype.hasOwnProperty.call(options, 'treat403AsDead') &&
-      options.treat403AsDead === true;
-    if (res.status === 404 || res.status === 410 || (treat403AsDead && res.status === 403)) {
-      return { verdict: 'dead', reason: `http ${res.status}` };
+    const status = (res as { status?: unknown }).status;
+    const headers = (res as { headers?: unknown }).headers;
+    if (
+      typeof status !== 'number' ||
+      !Number.isInteger(status) ||
+      status < 100 ||
+      status > 599 ||
+      !headers ||
+      typeof headers !== 'object' ||
+      typeof (headers as { get?: unknown }).get !== 'function'
+    ) {
+      return { verdict: 'unknown', reason: 'request failed' };
     }
-    if (res.status >= 200 && res.status < 300) {
-      const type = (res.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-      if (type.startsWith('image/')) return { verdict: 'ok' };
-      if (GENERIC_BINARY_TYPES.has(type)) {
+    if (status === 404 || status === 410 || (treat403AsDead && status === 403)) {
+      return { verdict: 'dead', reason: `http ${status}` };
+    }
+    if (status >= 200 && status < 300) {
+      const rawHeader = (headers as { get: (name: string) => unknown }).get('content-type');
+      if (rawHeader !== null && rawHeader !== undefined && typeof rawHeader !== 'string') {
+        return { verdict: 'unknown', reason: 'request failed' };
+      }
+      const rawType = extractRawMediaType(rawHeader ?? null);
+      if (IMAGE_MIME_RE.test(rawType)) return { verdict: 'ok' };
+      if (rawType.startsWith('image/')) {
         return {
           verdict: 'unknown',
-          reason: `http ${res.status} content-type ${type || 'missing'}`,
+          reason: `http ${status} content-type ${sanitizeContentTypeForReason(rawType)}`,
         };
       }
-      return { verdict: 'dead', reason: `http ${res.status} content-type ${type}` };
+      if (GENERIC_BINARY_TYPES.has(rawType)) {
+        return {
+          verdict: 'unknown',
+          reason: `http ${status} content-type ${rawType || 'missing'}`,
+        };
+      }
+      return {
+        verdict: 'dead',
+        reason: `http ${status} content-type ${sanitizeContentTypeForReason(rawType)}`,
+      };
     }
-    return { verdict: 'unknown', reason: `http ${res.status}` };
+    return { verdict: 'unknown', reason: `http ${status}` };
   } catch (error) {
     return { verdict: 'unknown', reason: failureReason(error) };
   }
@@ -342,10 +721,28 @@ export async function probeImageUrlDetailed(
 /** A system error code such as ECONNRESET or CERT_HAS_EXPIRED; anything else is not echoed. */
 const ERROR_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{1,39}$/;
 
-function errorField(error: unknown, field: 'name' | 'code'): string | undefined {
+function ownErrorField(error: unknown, field: 'name' | 'code'): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
   try {
-    const value = (error as Record<string, unknown> | null)?.[field];
-    return typeof value === 'string' ? value : undefined;
+    if (Object.prototype.hasOwnProperty.call(error, field)) {
+      const value = (error as Record<string, unknown>)[field];
+      return typeof value === 'string' ? value : undefined;
+    }
+    if (field === 'name' && DOM_EXCEPTION_NAME_GETTER && error instanceof DOMException) {
+      const value = DOM_EXCEPTION_NAME_GETTER.call(error);
+      return typeof value === 'string' ? value : undefined;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ownErrorCause(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null) return undefined;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(error, 'cause')) return undefined;
+    return (error as { cause?: unknown }).cause;
   } catch {
     return undefined;
   }
@@ -357,20 +754,19 @@ function errorField(error: unknown, field: 'name' | 'code'): string | undefined 
  * message. The verdict stays `unknown`; only the text is more specific (DOS/Rate#3599).
  */
 export function failureReason(error: unknown): string {
-  let cause: unknown;
-  try {
-    cause = (error as { cause?: unknown } | null)?.cause;
-  } catch {
-    cause = undefined;
-  }
+  const cause = ownErrorCause(error);
   for (const e of [error, cause]) {
-    const name = errorField(e, 'name');
-    if (name === 'TimeoutError' || name === 'AbortError' || errorField(e, 'code') === 'ABORT_ERR') {
+    const name = ownErrorField(e, 'name');
+    if (
+      name === 'TimeoutError' ||
+      name === 'AbortError' ||
+      ownErrorField(e, 'code') === 'ABORT_ERR'
+    ) {
       return 'timeout';
     }
   }
   for (const e of [error, cause]) {
-    const code = errorField(e, 'code');
+    const code = ownErrorField(e, 'code');
     if (code !== undefined && ERROR_CODE_RE.test(code)) return `request failed (${code})`;
   }
   return 'request failed';
@@ -388,6 +784,76 @@ const PROBE_CONCURRENCY = 6;
 const MAX_PROBED_IMAGES = 100;
 /** The most pictures a master takes from other listings (EntityMatcher's MAX_ENTITY_IMAGES). */
 const MAX_MASTER_IMAGES = 50;
+const MAX_INPUT_URL_SLOTS = 2000;
+const MAX_COLLECTED_URLS = 1000;
+const MAX_LISTING_BUCKETS = 500;
+const MAX_URLS_PER_LISTING_BUCKET = 200;
+
+function collectDenseStringUrls(raw: unknown, maxSlots: number = MAX_INPUT_URL_SLOTS): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const limit = Math.min(raw.length, maxSlots);
+  for (let i = 0; i < limit && out.length < MAX_COLLECTED_URLS; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) continue;
+    const item = raw[i];
+    if (typeof item === 'string' && item.length > 0) out.push(item);
+  }
+  return out;
+}
+
+function deduplicateUrls(urls: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < urls.length && out.length < MAX_COLLECTED_URLS; i += 1) {
+    const url = urls[i]!;
+    if (!seen.has(url)) {
+      seen.add(url);
+      out.push(url);
+    }
+  }
+  return out;
+}
+
+function collectListingCandidateUrls(
+  listingImages: unknown,
+  exclude: ReadonlySet<string>
+): string[] {
+  if (!Array.isArray(listingImages)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const bucketLimit = Math.min(listingImages.length, MAX_LISTING_BUCKETS);
+  for (let i = 0; i < bucketLimit && out.length < MAX_COLLECTED_URLS; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(listingImages, i)) continue;
+    const bucket = listingImages[i];
+    if (!Array.isArray(bucket)) continue;
+    const itemLimit = Math.min(bucket.length, MAX_URLS_PER_LISTING_BUCKET);
+    for (let j = 0; j < itemLimit && out.length < MAX_COLLECTED_URLS; j += 1) {
+      if (!Object.prototype.hasOwnProperty.call(bucket, j)) continue;
+      const item = bucket[j];
+      if (typeof item !== 'string' || item.length === 0) continue;
+      if (exclude.has(item) || seen.has(item)) continue;
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function normalizeProbeAnswer(answer: unknown): ImageProbeDetail {
+  if (answer === 'ok' || answer === 'dead' || answer === 'unknown') {
+    return { verdict: answer };
+  }
+  if (!isPlainObject(answer)) return { verdict: 'unknown' };
+  const verdict = readOwnOption(answer, 'verdict');
+  if (verdict !== 'ok' && verdict !== 'dead' && verdict !== 'unknown') {
+    return { verdict: 'unknown' };
+  }
+  const reason = readOwnOption(answer, 'reason');
+  if (typeof reason === 'string' && reason.length > 0) {
+    return { verdict, reason };
+  }
+  return { verdict };
+}
 
 export interface DeadImage {
   url: string;
@@ -412,15 +878,23 @@ export async function selectWorkingImages(
   urls: readonly string[],
   probe: ImageProbe
 ): Promise<WorkingImages> {
-  const all = [...new Set(urls)];
+  const all = deduplicateUrls(collectDenseStringUrls(urls));
   const probed = all.slice(0, MAX_PROBED_IMAGES);
   const verdicts = new Map<string, ImageProbeDetail>();
   let next = 0;
   const worker = async (): Promise<void> => {
     while (next < probed.length) {
       const url = probed[next++]!;
-      const answer = await probe(url);
-      verdicts.set(url, typeof answer === 'string' ? { verdict: answer } : answer);
+      let detail: ImageProbeDetail = { verdict: 'unknown' };
+      if (typeof probe === 'function') {
+        try {
+          const answer = await probe(url);
+          detail = normalizeProbeAnswer(answer);
+        } catch {
+          detail = { verdict: 'unknown' };
+        }
+      }
+      verdicts.set(url, detail);
     }
   };
   await Promise.all(
@@ -465,13 +939,18 @@ export async function planMasterImages(
   listingImages: readonly (readonly string[])[],
   probe: ImageProbe
 ): Promise<MasterImagePlan> {
-  const own = [...(master.thumbnail ? [master.thumbnail] : []), ...master.images];
+  const safeMaster = isPlainObject(master) ? master : null;
+  const rawThumb = readOwnOption(safeMaster, 'thumbnail');
+  const safeThumbnail = typeof rawThumb === 'string' && rawThumb.length > 0 ? rawThumb : null;
+  const safeImages = collectDenseStringUrls(readOwnOption(safeMaster, 'images'));
+
+  const own = [...(safeThumbnail ? [safeThumbnail] : []), ...safeImages];
   const ownResult = await selectWorkingImages(own, probe);
   if (ownResult.dead.length === 0 && ownResult.images.length > 0) {
     return {
       action: 'keep',
-      images: [...master.images],
-      thumbnail: master.thumbnail,
+      images: [...safeImages],
+      thumbnail: safeThumbnail,
       dead: [],
       deadDetails: [],
       kept: ownResult.images.length,
@@ -495,7 +974,7 @@ export async function planMasterImages(
   }
   const deadOwn = new Set(ownResult.dead);
   const fromListings = await selectWorkingImages(
-    listingImages.flat().filter(u => !deadOwn.has(u)),
+    collectListingCandidateUrls(listingImages, deadOwn),
     probe
   );
   const dead = [...ownResult.dead, ...fromListings.dead];
