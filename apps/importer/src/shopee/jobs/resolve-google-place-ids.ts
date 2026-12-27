@@ -581,12 +581,10 @@ function isAuthorityBoundaryChar(ch: string): boolean {
     ch === '?' ||
     ch === '#' ||
     ch === '"' ||
-    ch === "'" ||
     ch === '`' ||
-    ch === ',' ||
-    ch === ';' ||
-    ch === ')' ||
-    ch === '}' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === '\\' ||
     /\s/.test(ch)
   );
 }

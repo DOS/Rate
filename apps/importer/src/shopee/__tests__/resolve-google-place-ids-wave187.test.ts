@@ -1093,6 +1093,26 @@ describe('resolve-google-place-ids Wave 187 hardening (DOS/Rate#5887)', () => {
       }
       assert.equal(redactSecrets('123://a@b'), '123://a@b');
 
+      // RFC 3986 sub-delim punctuation inside URL credentials (comma, semicolon, apostrophe,
+      // parentheses) is redacted without prematurely terminating authority scanning.
+      for (const [rawUrl, expected] of [
+        [
+          "https://user:p,a;s's)@db.example.com/path",
+          'https://[REDACTED]:[REDACTED]@db.example.com/path',
+        ],
+        ["https://tok,en;1'2)@db.example.com/path", 'https://[REDACTED]@db.example.com/path'],
+        [
+          'https://user:(pa,ss;1)@db.example.com?ok=1',
+          'https://[REDACTED]:[REDACTED]@db.example.com?ok=1',
+        ],
+        [
+          '{"url":"https://db.example.com","email":"a@b.com"}',
+          '{"url":"https://db.example.com","email":"a@b.com"}',
+        ],
+      ] as const) {
+        assert.equal(redactSecrets(rawUrl), expected);
+      }
+
       // Shrinkage of an earlier long Bearer token does not pull a truncated lookahead tail secret
       // prefix into the redacted output.
       const shrunkTail = `Bearer ${'x'.repeat(20_456)} ${secret}`;
