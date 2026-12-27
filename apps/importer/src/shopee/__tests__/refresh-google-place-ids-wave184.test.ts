@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
@@ -40,6 +41,7 @@ import {
   redactSecrets,
   refreshGooglePlaceIds,
   runRefresh,
+  writeAuditLinesToStderr,
   type CheckFn,
   type PlaceIdRefreshStore,
   type RefreshArgs,
@@ -1053,6 +1055,71 @@ describe('refresh-google-place-ids Wave 184 hardening (DOS/Rate#5849)', () => {
           'place:hcm:cafe-12  ChIJoldPlaceId0000000012 -> ChIJnewPlaceId0000000012'
         )
       );
+    });
+
+    it('writeAuditLinesToStderr handles backpressure and flushes 4,000 audit lines before resolving, and survives EPIPE', async () => {
+      const total = 4000;
+      const auditLines = Array.from({ length: total }, (_, i) => {
+        const idx = String(i + 1).padStart(4, '0');
+        return `place:hcm:cafe-${idx}  ChIJoldPlaceId000000${idx} -> ChIJnewPlaceId000000${idx}`;
+      });
+
+      const chunks: string[] = [];
+      let backpressureCount = 0;
+      const slowStream = new Writable({
+        highWaterMark: 128,
+        decodeStrings: false,
+        write(chunk: string | Buffer, _encoding, callback) {
+          chunks.push(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+          setImmediate(callback);
+        },
+      });
+      const origWrite = slowStream.write.bind(slowStream);
+      slowStream.write = ((chunk: string, cb?: (err?: Error | null) => void) => {
+        const ok = origWrite(chunk, cb);
+        if (!ok) backpressureCount += 1;
+        return ok;
+      }) as typeof slowStream.write;
+
+      await writeAuditLinesToStderr(auditLines, slowStream);
+
+      assert.ok(backpressureCount > 0, 'expected backpressure (write returning false)');
+      const output = chunks.join('');
+      const outputLines = output.trimEnd().split('\n');
+      assert.equal(outputLines.length, total + 1);
+      assert.equal(outputLines[0], 'written so far:');
+      assert.equal(outputLines[1], `  ${auditLines[0]}`);
+      assert.equal(outputLines[total], `  ${auditLines[total - 1]}`);
+
+      // EPIPE on closed pipe (sync and async) does not throw or emit unhandled error.
+      const brokenPipeSync = new Writable({
+        write(_chunk, _encoding, callback) {
+          const err = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+          callback(err);
+        },
+      });
+      await assert.doesNotReject(() => writeAuditLinesToStderr(['a  old -> new'], brokenPipeSync));
+
+      const brokenPipeAsync = new Writable({
+        write(_chunk, _encoding, callback) {
+          setImmediate(() => {
+            const err = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+            callback(err);
+          });
+        },
+      });
+      await assert.doesNotReject(() => writeAuditLinesToStderr(['a  old -> new'], brokenPipeAsync));
+
+      // Empty array is a no-op.
+      let emptyWrites = 0;
+      await writeAuditLinesToStderr([], {
+        write: () => {
+          emptyWrites += 1;
+          return true;
+        },
+        once: () => undefined,
+      });
+      assert.equal(emptyWrites, 0);
     });
 
     it('loadDotenv catches configFn errors without throwing', () => {

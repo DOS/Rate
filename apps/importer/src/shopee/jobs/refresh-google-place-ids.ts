@@ -2021,6 +2021,181 @@ export function loadDotenv(
   }
 }
 
+export interface AuditWritableStream {
+  write(chunk: string, cb?: (err?: Error | null) => void): boolean;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  once(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+export async function writeAuditLinesToStderr(
+  lines: readonly string[],
+  stream: AuditWritableStream = process.stderr
+): Promise<void> {
+  if (!isPlainArray(lines) || lines.length === 0) return;
+
+  const validLines: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = readOwnArrayElementStrict(lines, i);
+    if (typeof line === 'string' && line.length > 0) {
+      validLines.push(`  ${line}\n`);
+    }
+  }
+  if (validLines.length === 0) return;
+
+  const detach = (event: string, listener: (...args: unknown[]) => void) => {
+    try {
+      if (typeof stream.off === 'function') {
+        stream.off(event, listener);
+      } else if (typeof stream.removeListener === 'function') {
+        stream.removeListener(event, listener);
+      }
+    } catch {
+      // Best-effort listener cleanup.
+    }
+  };
+
+  let streamError: Error | null = null;
+  let streamClosed = false;
+  const onStreamError = (err: unknown) => {
+    streamError = err instanceof Error ? err : new Error(String(err));
+  };
+  const onStreamClose = () => {
+    streamClosed = true;
+  };
+  if (typeof stream.on === 'function') {
+    stream.on('error', onStreamError);
+  } else {
+    stream.once('error', onStreamError);
+  }
+  stream.once('close', onStreamClose);
+
+  const waitForDrain = (): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (streamError) {
+        reject(streamError);
+        return;
+      }
+      if (streamClosed) {
+        resolve();
+        return;
+      }
+      const cleanup = () => {
+        detach('drain', onDrain);
+        detach('error', onErr);
+        detach('close', onClose);
+      };
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = (err: unknown) => {
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+      const onClose = () => {
+        cleanup();
+        resolve();
+      };
+      stream.once('drain', onDrain);
+      stream.once('error', onErr);
+      stream.once('close', onClose);
+    });
+
+  const flushChunk = (chunk: string): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (streamError) {
+        reject(streamError);
+        return;
+      }
+      if (streamClosed) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      let writeReturned = false;
+      let waitingDrain = false;
+      let writeCallbackDone = false;
+
+      const finish = (err?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        detach('drain', onDrain);
+        detach('error', onErr);
+        detach('close', onClose);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const maybeResolve = () => {
+        if (writeReturned && writeCallbackDone && !waitingDrain) {
+          finish();
+        }
+      };
+
+      const onDrain = () => {
+        waitingDrain = false;
+        maybeResolve();
+      };
+      const onErr = (err: unknown) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      };
+      const onClose = () => {
+        finish();
+      };
+
+      stream.once('error', onErr);
+      stream.once('close', onClose);
+
+      try {
+        const ok = stream.write(chunk, (err?: Error | null) => {
+          if (err) {
+            finish(err);
+            return;
+          }
+          writeCallbackDone = true;
+          maybeResolve();
+        });
+        if (!ok) {
+          waitingDrain = true;
+          stream.once('drain', onDrain);
+        }
+        writeReturned = true;
+        maybeResolve();
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+
+  try {
+    const chunks = ['written so far:\n', ...validLines];
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (streamError || streamClosed) break;
+      const chunk = chunks[i]!;
+      const isLast = i === chunks.length - 1;
+      if (isLast) {
+        // Wait for the final write callback (and drain if backpressured) so all buffered
+        // bytes are guaranteed flushed to the OS pipe/fd before returning.
+        await flushChunk(chunk);
+      } else {
+        const ok = stream.write(chunk);
+        if (!ok) {
+          await waitForDrain();
+        }
+      }
+    }
+  } catch {
+    // Best-effort flush (ignore EPIPE or stream errors if downstream closed stderr).
+  } finally {
+    // Yield a turn before removing the outer error listener so deferred stream 'error'
+    // events from EPIPE / write failures cannot become uncaught exceptions.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    detach('error', onStreamError);
+    detach('close', onStreamClose);
+  }
+}
+
 if (isDirectExecution()) {
   void (async () => {
     loadDotenv();
@@ -2044,17 +2219,14 @@ if (isDirectExecution()) {
         `applied: ${result.written} id(s) changed${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
       );
     }
-  })().catch((err: unknown) => {
+  })().catch(async (err: unknown) => {
     try {
       const env = typeof process !== 'undefined' ? process.env : undefined;
       const partialAudit = extractPartialApplyAudit(err, env);
       if (partialAudit !== null && partialAudit.writtenSoFar.length > 0) {
-        // Emit every completed old -> new id record to stderr without hitting logger's
-        // message truncation limit so partial applies remain fully recoverable.
-        process.stderr.write('written so far:\n');
-        for (const line of partialAudit.writtenSoFar) {
-          process.stderr.write(`  ${line}\n`);
-        }
+        // Flush every completed old -> new id record to stderr with backpressure
+        // handling so piped log collectors never lose recovery records on exit.
+        await writeAuditLinesToStderr(partialAudit.writtenSoFar);
         logger.error('refresh-google-place-ids.fatal', `Run failed: ${partialAudit.summary}`);
       } else {
         logger.error(
@@ -2065,6 +2237,6 @@ if (isDirectExecution()) {
     } catch {
       // Never allow fatal error logging failure to trigger an unhandled rejection.
     }
-    process.exit(1);
+    process.exitCode = 1;
   });
 }
