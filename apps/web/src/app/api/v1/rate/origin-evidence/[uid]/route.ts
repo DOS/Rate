@@ -40,11 +40,42 @@ const MAX_PROTO_DEPTH = 32;
 const MAX_RAW_UID_LENGTH = 128;
 const MAX_STATUS_STRING_LENGTH = 16;
 const MAX_HEX32_STRING_LENGTH = 80;
+const MAX_ERROR_CAUSE_DEPTH = 4;
+const MAX_ERROR_CODE_LENGTH = 64;
+const MAX_ERROR_NAME_LENGTH = 64;
+const MAX_ERROR_MESSAGE_LENGTH = 1_024;
 
 const INSPECT_ORIGIN_EVIDENCE_MAX_REQUESTS = 30;
 const INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS = 60;
 
 const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
+
+const TRANSIENT_GATEWAY_HTTP_STATUSES = new Set<number>([502, 503, 504]);
+
+const TRANSIENT_OUTAGE_ERROR_CODES = new Set<string>([
+  'PGRST002',
+  '57P01',
+  '57P02',
+  '57P03',
+  '53300',
+  '57014',
+  '08001',
+  '08006',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'ABORT_ERR',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const TRANSIENT_ERROR_NAMES = new Set<string>(['AbortError', 'TimeoutError']);
+
+const TRANSIENT_NETWORK_MESSAGE_RE =
+  /\b(?:AbortError|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|fetch failed)\b/i;
 
 const EVIDENCE_CORS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
@@ -84,11 +115,13 @@ function isUnsafeKey(key: string): boolean {
   return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
-function safeIsRateDataUnavailableError(error: unknown): boolean {
+function tryCheckRateDataUnavailableError(
+  error: unknown
+): { readonly ok: true; readonly matched: boolean } | { readonly ok: false } {
   try {
-    return isRateDataUnavailableError(error) === true;
+    return { ok: true, matched: isRateDataUnavailableError(error) === true };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
@@ -348,14 +381,16 @@ function copyBoundedSearchParams(
       if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
         return { kind: 'invalid_url' };
       }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
       if (
+        HAS_CONTROL_CHAR_RE.test(rawKey) ||
+        HAS_CONTROL_CHAR_RE.test(rawVal) ||
         HAS_LONE_SURROGATE_RE.test(rawKey) ||
         HAS_LONE_SURROGATE_RE.test(rawVal)
       ) {
-        return { kind: 'invalid_url' };
-      }
-      totalChars += rawKey.length + rawVal.length + 2;
-      if (totalChars > MAX_REQUEST_URL_LENGTH) {
         return { kind: 'invalid_url' };
       }
       if (!rawKey || isUnsafeKey(rawKey)) continue;
@@ -616,17 +651,21 @@ type ParsedEvidenceHttpStatus =
   | { readonly ok: true; readonly status: number | undefined }
   | { readonly ok: false };
 
-function parseEvidenceQueryHttpStatus(raw: unknown): ParsedEvidenceHttpStatus {
+function parseEvidenceQueryHttpStatus(
+  raw: unknown,
+  hasExplicitError = false
+): ParsedEvidenceHttpStatus {
   if (raw === undefined) {
     return { ok: true, status: undefined };
   }
   if (typeof raw === 'number') {
-    if (
-      Object.is(raw, -0) ||
-      !Number.isInteger(raw) ||
-      raw < 100 ||
-      raw >= 600
-    ) {
+    if (Object.is(raw, -0)) {
+      return { ok: false };
+    }
+    if (raw === 0) {
+      return hasExplicitError ? { ok: true, status: 0 } : { ok: false };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
       return { ok: false };
     }
     return { ok: true, status: raw };
@@ -640,12 +679,277 @@ function parseEvidenceQueryHttpStatus(raw: unknown): ParsedEvidenceHttpStatus {
     ) {
       return { ok: false };
     }
+    if (hasExplicitError && /^ *0 *$/.test(raw)) {
+      return { ok: true, status: 0 };
+    }
     if (/^ *[1-5]\d{2} *$/.test(raw)) {
       return { ok: true, status: Number(raw.trim()) };
     }
     return { ok: false };
   }
   return { ok: false };
+}
+
+function tryReadEvidenceErrorProp(
+  obj: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  const own = tryReadEvidenceOwnProp(obj, key);
+  if (!own.ok) {
+    return { ok: false };
+  }
+  if (own.present) {
+    return own;
+  }
+  try {
+    const target = obj as object;
+    if (!hasNonObjectProtoProp(target, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return {
+      ok: true,
+      present: true,
+      value: (target as Record<string, unknown>)[key],
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isUnconfiguredSupabaseMessage(boundedLower: string): boolean {
+  return (
+    boundedLower.includes('supabase') && boundedLower.includes('not configured')
+  );
+}
+
+function isReadableEvidenceErrorObject(value: object): boolean {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  try {
+    if (value instanceof Error) {
+      return true;
+    }
+    if (typeof DOMException === 'function' && value instanceof DOMException) {
+      return true;
+    }
+    const tag = Object.prototype.toString.call(value);
+    return tag === '[object Error]' || tag === '[object DOMException]';
+  } catch {
+    return false;
+  }
+}
+
+function inspectEvidenceErrorObject(root: object):
+  | {
+      readonly ok: true;
+      readonly isTransientOutage: boolean;
+      readonly hasNonTransientCode: boolean;
+      readonly hasReadableSignal: boolean;
+    }
+  | { readonly ok: false } {
+  const visited = new Set<object>();
+  let cur: object | null = root;
+  let depth = 0;
+  let isTransientOutage = false;
+  let hasNonTransientCode = false;
+  let hasReadableSignal = false;
+
+  while (cur !== null && depth < MAX_ERROR_CAUSE_DEPTH) {
+    if (visited.has(cur)) {
+      break;
+    }
+    visited.add(cur);
+
+    const guardCheck = tryCheckRateDataUnavailableError(cur);
+    if (!guardCheck.ok) {
+      return { ok: false };
+    }
+    if (!isReadableEvidenceErrorObject(cur)) {
+      return { ok: false };
+    }
+    try {
+      if (Object.hasOwn(cur, '__proto__')) {
+        return { ok: false };
+      }
+    } catch {
+      return { ok: false };
+    }
+
+    const nameProp = tryReadEvidenceErrorProp(cur, 'name');
+    const codeProp = tryReadEvidenceErrorProp(cur, 'code');
+    const messageProp = tryReadEvidenceErrorProp(cur, 'message');
+    const detailsProp = tryReadEvidenceErrorProp(cur, 'details');
+    const causeProp = tryReadEvidenceErrorProp(cur, 'cause');
+    if (
+      !nameProp.ok ||
+      !codeProp.ok ||
+      !messageProp.ok ||
+      !detailsProp.ok ||
+      !causeProp.ok
+    ) {
+      return { ok: false };
+    }
+
+    let normalizedCode = '';
+    let hasOversizedCode = false;
+    if (typeof codeProp.value === 'string') {
+      if (codeProp.value.length <= MAX_ERROR_CODE_LENGTH) {
+        normalizedCode = codeProp.value.trim().toUpperCase();
+      } else {
+        hasOversizedCode = true;
+      }
+    }
+
+    const nodeHasNonTransientCode =
+      hasOversizedCode ||
+      (normalizedCode.length > 0 &&
+        !TRANSIENT_OUTAGE_ERROR_CODES.has(normalizedCode));
+
+    if (depth === 0) {
+      hasNonTransientCode = nodeHasNonTransientCode;
+    }
+
+    const normalizedName =
+      typeof nameProp.value === 'string' &&
+      nameProp.value.length <= MAX_ERROR_NAME_LENGTH
+        ? nameProp.value.trim()
+        : '';
+    const boundedMessage =
+      typeof messageProp.value === 'string'
+        ? messageProp.value.slice(0, MAX_ERROR_MESSAGE_LENGTH)
+        : '';
+    const boundedDetails =
+      typeof detailsProp.value === 'string'
+        ? detailsProp.value.slice(0, MAX_ERROR_MESSAGE_LENGTH)
+        : '';
+
+    if (
+      depth === 0 &&
+      (normalizedName.length > 0 ||
+        boundedMessage.trim().length > 0 ||
+        boundedDetails.trim().length > 0)
+    ) {
+      hasReadableSignal = true;
+    }
+
+    if (
+      guardCheck.matched ||
+      (normalizedName.length > 0 &&
+        TRANSIENT_ERROR_NAMES.has(normalizedName)) ||
+      (normalizedCode.length > 0 &&
+        TRANSIENT_OUTAGE_ERROR_CODES.has(normalizedCode)) ||
+      (!nodeHasNonTransientCode &&
+        ((boundedMessage.length > 0 &&
+          (TRANSIENT_NETWORK_MESSAGE_RE.test(boundedMessage) ||
+            isUnconfiguredSupabaseMessage(boundedMessage.toLowerCase()))) ||
+          (boundedDetails.length > 0 &&
+            TRANSIENT_NETWORK_MESSAGE_RE.test(boundedDetails))))
+    ) {
+      isTransientOutage = true;
+    }
+
+    // Always continue validating cause objects up to MAX_ERROR_CAUSE_DEPTH
+    // so a hostile cause (revoked Proxy, throwing getter, own __proto__)
+    // cannot hide behind a root match.
+    if (causeProp.present && causeProp.value !== undefined) {
+      if (causeProp.value === null) {
+        break;
+      }
+      if (typeof causeProp.value === 'function') {
+        return { ok: false };
+      }
+      if (typeof causeProp.value === 'object') {
+        if (safeIsArray(causeProp.value)) {
+          return { ok: false };
+        }
+        cur = causeProp.value;
+        depth += 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  return {
+    ok: true,
+    isTransientOutage,
+    hasNonTransientCode,
+    hasReadableSignal,
+  };
+}
+
+function isPostgrestOrNetworkUnavailable(
+  error: unknown,
+  status?: number
+): boolean {
+  // Only omitted status, network-failure status 0, or HTTP 5xx envelopes may
+  // classify as 503 SERVICE_UNAVAILABLE; contradictory 1xx/2xx/3xx/4xx
+  // envelopes always fail closed to 500 (or 404 for genuine missing schema).
+  if (status !== undefined && status !== 0 && status < 500) {
+    return false;
+  }
+
+  const hasExplicitError = error !== null && error !== undefined;
+  if (!hasExplicitError) {
+    return status !== undefined && TRANSIENT_GATEWAY_HTTP_STATUSES.has(status);
+  }
+
+  let inspected:
+    | {
+        readonly ok: true;
+        readonly isTransientOutage: boolean;
+        readonly hasNonTransientCode: boolean;
+        readonly hasReadableSignal: boolean;
+      }
+    | { readonly ok: false }
+    | null = null;
+
+  if (typeof error === 'object') {
+    if (safeIsArray(error)) {
+      return false;
+    }
+    inspected = inspectEvidenceErrorObject(error);
+    if (!inspected.ok) {
+      return false;
+    }
+  } else if (typeof error === 'string') {
+    const guardCheck = tryCheckRateDataUnavailableError(error);
+    if (!guardCheck.ok) {
+      return false;
+    }
+    if (error.trim().length === 0) {
+      return false;
+    }
+  } else {
+    // Reject functions (including revoked function Proxies), booleans,
+    // numbers, bigints, and symbols fail-closed as 500.
+    return false;
+  }
+
+  if (status !== undefined && TRANSIENT_GATEWAY_HTTP_STATUSES.has(status)) {
+    return true;
+  }
+
+  if (status === 0) {
+    return (
+      inspected !== null &&
+      (inspected.isTransientOutage ||
+        (!inspected.hasNonTransientCode && inspected.hasReadableSignal))
+    );
+  }
+
+  return inspected !== null && inspected.isTransientOutage;
+}
+
+function safeLogError(message: string, meta: Record<string, unknown>): void {
+  try {
+    log.error(message, meta);
+  } catch {
+    // Never let logging or error serialization failures mask an HTTP response.
+  }
 }
 
 function isEvidenceErrorlessFailureStatus(status: number | undefined): boolean {
@@ -781,6 +1085,7 @@ export async function GET(
   context: OriginEvidenceRouteContext
 ) {
   let rateLimitCheck: RateLimitCheckResult | null = null;
+  let reachedUpstream = false;
   try {
     const headers = safeRequestHeaders(request);
     const searchParamsResult = safeGetSearchParams(request);
@@ -821,6 +1126,7 @@ export async function GET(
       );
     }
 
+    reachedUpstream = true;
     const client = getRateClient();
     const rawRes: unknown = await client
       .from('product_attestations')
@@ -828,6 +1134,7 @@ export async function GET(
       .eq('chain_id', chainId)
       .eq('attestation_uid', normalizedUid)
       .maybeSingle();
+    reachedUpstream = false;
 
     if (!isSafeEvidencePlainRecord(rawRes)) {
       log.error('origin-evidence query returned malformed response envelope', {
@@ -857,15 +1164,23 @@ export async function GET(
     const error = errorProp.present ? errorProp.value : undefined;
     const hasExplicitError = error !== null && error !== undefined;
     const rawStatus = statusProp.present ? statusProp.value : undefined;
-    const parsedStatus = parseEvidenceQueryHttpStatus(rawStatus);
+    const parsedStatus = parseEvidenceQueryHttpStatus(
+      rawStatus,
+      hasExplicitError
+    );
 
     if (
       !parsedStatus.ok ||
       (parsedStatus.status !== undefined && parsedStatus.status >= 500)
     ) {
       const loggedStatus = formatLoggedStatus(rawStatus, parsedStatus);
-      log.error(
-        'origin-evidence query failed with invalid or HTTP 5xx status',
+      const isOutage =
+        parsedStatus.ok &&
+        isPostgrestOrNetworkUnavailable(error, parsedStatus.status);
+      safeLogError(
+        isOutage
+          ? 'origin-evidence query unavailable'
+          : 'origin-evidence query failed with invalid or HTTP 5xx status',
         {
           chainId,
           attestationUid: normalizedUid,
@@ -873,11 +1188,7 @@ export async function GET(
           ...(hasExplicitError ? { error: serializeError(error) } : {}),
         }
       );
-      if (
-        parsedStatus.ok &&
-        hasExplicitError &&
-        safeIsRateDataUnavailableError(error)
-      ) {
+      if (isOutage) {
         return buildServiceUnavailableResponse(rateLimitCheck);
       }
       return buildInternalErrorResponse(rateLimitCheck);
@@ -886,8 +1197,8 @@ export async function GET(
     const status = parsedStatus.status;
 
     if (hasExplicitError) {
-      if (status === undefined && safeIsRateDataUnavailableError(error)) {
-        log.error('origin-evidence query unavailable', {
+      if (isPostgrestOrNetworkUnavailable(error, status)) {
+        safeLogError('origin-evidence query unavailable', {
           chainId,
           attestationUid: normalizedUid,
           status,
@@ -895,10 +1206,10 @@ export async function GET(
         });
         return buildServiceUnavailableResponse(rateLimitCheck);
       }
-      if (isOriginSchemaMissingError(error, status)) {
+      if (status !== 0 && isOriginSchemaMissingError(error, status)) {
         return buildNotFoundResponse(rateLimitCheck.limit);
       }
-      log.error('origin-evidence query failed', {
+      safeLogError('origin-evidence query failed', {
         chainId,
         attestationUid: normalizedUid,
         status,
@@ -1017,7 +1328,7 @@ export async function GET(
       })
     );
   } catch (error) {
-    const isOutage = safeIsRateDataUnavailableError(error);
+    const isOutage = reachedUpstream && isPostgrestOrNetworkUnavailable(error);
     try {
       log.error(
         isOutage

@@ -950,7 +950,11 @@ describe('refresh-google-place-ids Wave 184 hardening (DOS/Rate#5849)', () => {
 
       assert.ok(caught instanceof PartialRefreshApplyError);
       assert.ok(caught instanceof Error);
-      assert.equal(caught.writtenSoFar.length, 12);
+      assert.equal(caught.writtenSoFar.length, 13);
+      assert.equal(
+        caught.writtenSoFar[12],
+        'UNCONFIRMED (write threw; verify DB): place:hcm:cafe-13  ChIJoldPlaceId0000000013 -> ChIJnewPlaceId0000000013'
+      );
 
       const formatted = formatErrorMessage(caught, env);
       assert.ok(
@@ -960,11 +964,15 @@ describe('refresh-google-place-ids Wave 184 hardening (DOS/Rate#5849)', () => {
       assert.equal(formatted.includes(customSecret), false);
       assert.equal(formatted.includes(FAKE_GOOGLE_REDACT), false);
       assert.equal(formatted.includes(FAKE_JWT), false);
-      assert.match(formatted, /after 12 id\(s\) written; stopped at place:hcm:cafe-13/);
+      assert.match(formatted, /^after 12 id\(s\) written; stopped at place:hcm:cafe-13:/);
 
       const extracted = extractPartialApplyAudit(caught, env);
       assert.ok(extracted !== null);
-      assert.equal(extracted.writtenSoFar.length, 12);
+      assert.equal(extracted.writtenSoFar.length, 13);
+      assert.equal(
+        extracted.writtenSoFar[12],
+        'UNCONFIRMED (write threw; verify DB): place:hcm:cafe-13  ChIJoldPlaceId0000000013 -> ChIJnewPlaceId0000000013'
+      );
       assert.ok(extracted.summary.length <= 500);
       assert.equal(extracted.summary.includes(customSecret), false);
       assert.equal(extracted.summary.includes(FAKE_GOOGLE_REDACT), false);
@@ -1047,7 +1055,12 @@ describe('refresh-google-place-ids Wave 184 hardening (DOS/Rate#5849)', () => {
       }
 
       assert.ok(jobCaught instanceof PartialRefreshApplyError);
-      assert.equal(jobCaught.writtenSoFar.length, 12);
+      assert.equal(jobCaught.writtenSoFar.length, 13);
+      assert.equal(
+        jobCaught.writtenSoFar[12],
+        'UNCONFIRMED (write threw; verify DB): place:hcm:cafe-13  ChIJoldPlaceId0000000013 -> ChIJnewPlaceId0000000013'
+      );
+      assert.equal('cause' in jobCaught, false);
       assert.equal(jobCaught.message.includes(customSecret), false);
       assert.equal(jobCaught.message.includes(FAKE_GOOGLE_REDACT), false);
       assert.ok(
