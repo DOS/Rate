@@ -1077,17 +1077,22 @@ describe('resolve-google-place-ids PostgREST envelope, paging, CAS write, and Go
         err => {
           assert.ok(err instanceof Error);
           assert.match(err.message, expected);
-          assert.match(err.message, /after 1 of 2 place\(s\) written; stopped at b/);
-          assert.match(err.message, new RegExp(`written so far:\\n  a  ${ID_A}`));
+          assert.match(err.message, /after 1 of 2 place\(s\) written; stopped at b:/);
+          assert.match(
+            err.message,
+            new RegExp(
+              `written so far:\\n  a  ${ID_A}\\n  UNCONFIRMED \\(write threw; verify DB\\): b  ${ID_B}`
+            )
+          );
           assert.doesNotMatch(err.message, /SECRET_/);
-          assert.ok(err.cause instanceof Error);
+          assert.equal('cause' in err, false);
           return true;
         },
         `runResolve must abort with partial-write context on setPlaceId ${label}`
       );
     }
 
-    // Failure on the first write (written === 0) reports 0 written and omits empty written-so-far block.
+    // Failure on the first write (written === 0) reports 0 written and emits an UNCONFIRMED recovery line.
     const { client: firstFailClient } = makeClient(call => {
       if (call.kind === 'select') {
         return {
@@ -1110,8 +1115,12 @@ describe('resolve-google-place-ids PostgREST envelope, paging, CAS write, and Go
       err => {
         assert.ok(err instanceof Error);
         assert.match(err.message, /HTTP status 503/);
-        assert.match(err.message, /after 0 of 2 place\(s\) written; stopped at a/);
-        assert.doesNotMatch(err.message, /written so far:/);
+        assert.match(err.message, /^after 0 of 2 place\(s\) written; stopped at a:/);
+        assert.match(
+          err.message,
+          new RegExp(`written so far:\\n  UNCONFIRMED \\(write threw; verify DB\\): a  ${ID_A}`)
+        );
+        assert.equal('cause' in err, false);
         return true;
       }
     );
