@@ -576,7 +576,8 @@ describe('fetchPlaceGooglePhotosGallery envelope, body cleanup, and abort races 
     assert.equal(seenInit?.credentials, 'same-origin');
     assert.equal(seenInit?.cache, 'no-store');
     assert.equal(seenInit?.redirect, 'error');
-    assert.equal(seenInit?.signal, controller.signal);
+    assert.ok(seenInit?.signal instanceof AbortSignal);
+    assert.notEqual(seenInit?.signal, controller.signal);
 
     assert.deepEqual(result, {
       status: 'ok',
