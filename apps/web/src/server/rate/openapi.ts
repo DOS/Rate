@@ -1148,7 +1148,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Invalid category, price range, or location/sector/bankType filter, a spec/location/bankType filter the category or group=item does not support, or offset above 2000 for category=all with spec filters.'
+              'Invalid category, price range, or location/sector/bankType filter, a spec/location/bankType filter the category or group=item does not support, offset above 2000 for category=all with spec filters, or an invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, protocol-relative, or malformed; `code: "INVALID_QUERY"`).'
             ),
             '429': publicRateLimitedResponse(
               'More than 120 product catalog requests per minute from this client IP (counted on each server instance).',
@@ -1937,7 +1937,7 @@ function buildBaseRateOpenApiSpec(
                   'public, s-maxage=300, stale-while-revalidate=600',
                   {
                     degradedReason:
-                      'auxiliary filtered review count or item-slug lookups degrade',
+                      'auxiliary filtered review count, item-slug, or variant-fallback Item versus plan lookups degrade',
                   }
                 ),
               },
@@ -2123,13 +2123,16 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Missing or invalid 1v1 pair parameters.'
+              'Missing, invalid, or insufficient 1v1 comparison slugs (`pair` or `slugA`/`slugB`), or an invalid, oversized, or malformed request query URL (over 8,192 characters, over 64 query parameters, protocol-relative, or containing control characters; `code: "INVALID_QUERY"`).'
             ),
             '404': publicNoStoreErrorResponse(
               'Products not found or violated Same-Category Comparison Lock. The body adds `requested_pair` (the two slugs asked for).'
             ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while computing 1v1 versus comparison.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Versus comparison is temporarily unavailable because primary Item-model, product, or offer lookups failed or the Supabase client is unavailable (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Rate-Data-Freshness: unknown`).'
             ),
           },
         },

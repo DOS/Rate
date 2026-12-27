@@ -3005,7 +3005,7 @@ async function main() {
       '/api/v1/rate/versus': {
         healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
         degraded200NoStore: true,
-        expectedStatuses: ['200', '400', '404', '500'],
+        expectedStatuses: ['200', '400', '404', '500', '503'],
       },
       '/api/v1/rate/watchlist': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
