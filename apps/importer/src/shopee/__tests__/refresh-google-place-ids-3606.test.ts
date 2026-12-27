@@ -295,14 +295,17 @@ describe('refresh google place ids (DOS/Rate#3606)', () => {
     assert.ok(seen[0]!.url.endsWith(`/v1/places/${ID_A}`));
   });
 
-  it('an id with path or query characters is encoded, never sent raw', async () => {
-    let url = '';
-    const fetchImpl = (async (u: string) => {
-      url = String(u);
+  it('rejects an id with path or query characters before calling fetch', async () => {
+    let called = false;
+    const fetchImpl = (async () => {
+      called = true;
       return new Response(null, { status: 404 });
     }) as unknown as typeof fetch;
-    await createGoogleIdCheck('k', fetchImpl)('../x?key=1').catch(() => undefined);
-    assert.ok(url.endsWith('/v1/places/..%2Fx%3Fkey%3D1'));
+    await assert.rejects(
+      createGoogleIdCheck('k', fetchImpl)('../x?key=1'),
+      /requires a valid googlePlaceId/
+    );
+    assert.equal(called, false);
   });
 
   it('a gone id whose search fails is listed as failed and is not cleared', async () => {
