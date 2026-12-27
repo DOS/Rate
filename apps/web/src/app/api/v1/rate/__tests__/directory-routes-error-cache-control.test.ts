@@ -378,16 +378,27 @@ async function testBehavioralErrorCacheControl() {
     'public, s-maxage=60, stale-while-revalidate=300'
   );
 
-  // 6. leaderboard/route.ts: OPTIONS, 500, 200
+  // 6. leaderboard/route.ts: OPTIONS, 400, 500, 200
   assertOptionsCorsUnchanged(
     await leaderboardRoute.OPTIONS(),
     'leaderboard OPTIONS'
   );
 
-  const leaderboard500 = await leaderboardRoute.GET({
+  const leaderboard400 = await leaderboardRoute.GET({
     url: 'not-a-valid-url',
     headers: new Headers(),
   } as unknown as NextRequest);
+  assertNoStoreErrorResponse(
+    leaderboard400,
+    400,
+    'leaderboard 400 invalid URL'
+  );
+
+  const leaderboard500 = await leaderboardRoute.GET(
+    makeThrowingNextUrlRequest(
+      'https://rate.vn/api/v1/rate/leaderboard?category=smartphones'
+    )
+  );
   assertNoStoreErrorResponse(leaderboard500, 500, 'leaderboard 500');
 
   const leaderboard200 = await leaderboardRoute.GET(
@@ -546,9 +557,20 @@ function testStaticErrorHeaderCoverage() {
         1,
         `${target.label} should have exactly one OPTIONS new NextResponse`
       );
+      const usesNosniffCorsHeaders = nextResponses[0]!.includes(
+        'headers: PUBLIC_API_NOSNIFF_HEADERS'
+      );
+      if (usesNosniffCorsHeaders) {
+        assert.match(
+          src,
+          /const\s+PUBLIC_API_NOSNIFF_HEADERS\b[\s\S]*?\.\.\.PUBLIC_API_CORS_HEADERS[\s\S]*?'X-Content-Type-Options':\s*'nosniff'/,
+          `${target.label} PUBLIC_API_NOSNIFF_HEADERS must merge PUBLIC_API_CORS_HEADERS and nosniff`
+        );
+      }
       assert.ok(
         nextResponses[0]!.includes('status: 204') &&
-          nextResponses[0]!.includes('headers: PUBLIC_API_CORS_HEADERS'),
+          (nextResponses[0]!.includes('headers: PUBLIC_API_CORS_HEADERS') ||
+            usesNosniffCorsHeaders),
         `${target.label} OPTIONS must preserve 204 + PUBLIC_API_CORS_HEADERS`
       );
     } else {
