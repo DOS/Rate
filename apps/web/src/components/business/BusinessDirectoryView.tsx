@@ -17,8 +17,12 @@ import {
   normalizeZero,
   safeIsArray,
   sanitizeInlineText,
+  UNSAFE_OBJECT_KEYS,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -56,10 +60,61 @@ export interface BusinessDirectoryViewProps {
   readonly initialDegraded?: boolean;
 }
 
+export const MAX_BUSINESS_DIRECTORY_RESPONSE_BYTES = 256 * 1024;
+export const BUSINESS_DIRECTORY_FETCH_TIMEOUT_MS = 10_000;
+
+const MAX_BUSINESS_DIRECTORY_FETCH_TIMEOUT_MS = 60_000;
+const DEFAULT_BUSINESS_DIRECTORY_LIMIT = 36;
+const MAX_CONTENT_TYPE_LENGTH = 512;
+const MAX_CONTENT_LENGTH_HEADER_LENGTH = 64;
+const MAX_BUSINESS_DIRECTORY_RESULTS = 500;
+const MAX_BUSINESS_ROLES = 16;
+const MAX_ADDITIONAL_DOMAINS = 32;
+const MAX_INSPECTED_RECORD_KEYS = 256;
+const MAX_SYNTHETIC_JSON_DEPTH = 32;
+const JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const INVALID_JSON_READ = Symbol('invalid_json_read');
+const FETCH_ABORTED_OR_TIMED_OUT = Symbol(
+  'business_directory_aborted_or_timed_out'
+);
+const TIMEOUT_ABORT_REASON = Symbol('business_directory_timeout_abort');
+
+function noop(): void {}
+
+function sanitizeBusinessDirectoryLimit(rawLimit: number | undefined): number {
+  if (
+    typeof rawLimit === 'number' &&
+    Number.isFinite(rawLimit) &&
+    rawLimit >= 1
+  ) {
+    return Math.min(Math.floor(rawLimit), MAX_BUSINESS_DIRECTORY_RESULTS);
+  }
+  return DEFAULT_BUSINESS_DIRECTORY_LIMIT;
+}
+
+function resolveBusinessDirectoryTimeoutMs(
+  rawTimeoutMs: number | undefined
+): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(
+      Math.floor(rawTimeoutMs),
+      MAX_BUSINESS_DIRECTORY_FETCH_TIMEOUT_MS
+    );
+  }
+  return BUSINESS_DIRECTORY_FETCH_TIMEOUT_MS;
+}
+
 export function buildBusinessDirectoryApiUrl(
   query: string,
   group: RoleFilterGroupKey,
-  limit = 36
+  limit = DEFAULT_BUSINESS_DIRECTORY_LIMIT
 ): string {
   const params = new URLSearchParams();
   const trimmed = sanitizeBusinessDirectoryQuery(query);
@@ -68,20 +123,44 @@ export function buildBusinessDirectoryApiUrl(
   for (const role of roles) {
     params.append('role', role);
   }
-  params.set('limit', String(limit));
+  params.set('limit', String(sanitizeBusinessDirectoryLimit(limit)));
   return `/api/v1/rate/businesses?${params.toString()}`;
 }
 
-const MAX_CONTENT_TYPE_LENGTH = 512;
-const MAX_BUSINESS_DIRECTORY_RESULTS = 500;
-const MAX_BUSINESS_ROLES = 16;
-const MAX_ADDITIONAL_DOMAINS = 32;
-const JSON_MEDIA_TYPE_RE =
-  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
-const ABORTED_JSON_READ = Symbol('aborted_json_read');
-const INVALID_JSON_READ = Symbol('invalid_json_read');
+function isWriteOnlyDescriptor(descriptor: PropertyDescriptor): boolean {
+  const hasOwnValue = Object.hasOwn(descriptor, 'value');
+  const hasOwnGetter =
+    Object.hasOwn(descriptor, 'get') && typeof descriptor.get === 'function';
+  return !hasOwnValue && !hasOwnGetter;
+}
 
-function noop(): void {}
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    if (Object.hasOwn(value, '__proto__')) {
+      return false;
+    }
+    const keys = Reflect.ownKeys(value);
+    if (keys.length > MAX_INSPECTED_RECORD_KEYS) {
+      return false;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (key === undefined || key === '__proto__') {
+        return false;
+      }
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc || isWriteOnlyDescriptor(desc)) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 type StrictOwnPropResult =
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
@@ -91,34 +170,147 @@ function readStrictOwnProp(
   obj: Record<string, unknown>,
   key: string
 ): StrictOwnPropResult {
-  if (!isPlainRecord(obj)) {
+  if (
+    !isPlainRecord(obj) ||
+    typeof key !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+  ) {
     return { ok: false };
   }
   try {
-    if (!Object.hasOwn(obj, key)) {
+    if (Object.hasOwn(obj, '__proto__')) {
+      return { ok: false };
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(obj, key);
+    if (descriptor === undefined) {
       return { ok: true, present: false, value: undefined };
     }
-    return { ok: true, present: true, value: obj[key] };
+    if (isWriteOnlyDescriptor(descriptor)) {
+      return { ok: false };
+    }
+    const value = Object.hasOwn(descriptor, 'value')
+      ? descriptor.value
+      : descriptor.get!.call(obj);
+    return { ok: true, present: true, value };
   } catch {
     return { ok: false };
   }
 }
 
-function isSignalAborted(signal: AbortSignal | undefined): boolean {
+function readStrictPlainDenseArray(
+  value: unknown,
+  maxResultLen: number,
+  options?: { readonly rejectOverMax?: boolean }
+): readonly unknown[] | null {
+  let isArr = false;
+  try {
+    isArr = Array.isArray(value);
+  } catch {
+    return null;
+  }
+  if (!isArr) {
+    return null;
+  }
+  const arr = value as readonly unknown[];
+  try {
+    if (Object.getPrototypeOf(arr) !== Array.prototype) {
+      return null;
+    }
+    if (Object.hasOwn(arr, '__proto__')) {
+      return null;
+    }
+    const rawLen = arr.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > MAX_BUSINESS_DIRECTORY_RESULTS
+    ) {
+      return null;
+    }
+    if (options?.rejectOverMax && rawLen > maxResultLen) {
+      return null;
+    }
+    const keys = Reflect.ownKeys(arr);
+    if (
+      keys.length < rawLen + 1 ||
+      keys.length > rawLen + MAX_INSPECTED_RECORD_KEYS
+    ) {
+      return null;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (key === undefined || key === '__proto__') {
+        return null;
+      }
+      const desc = Object.getOwnPropertyDescriptor(arr, key);
+      if (!desc || isWriteOnlyDescriptor(desc)) {
+        return null;
+      }
+    }
+    const outLen = Math.min(rawLen, maxResultLen);
+    const out: unknown[] = [];
+    for (let i = 0; i < rawLen; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(arr, String(i));
+      if (!desc || isWriteOnlyDescriptor(desc)) {
+        return null;
+      }
+      if (i < outLen) {
+        const entry = Object.hasOwn(desc, 'value')
+          ? desc.value
+          : desc.get!.call(arr);
+        appendItem(out, entry);
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function isSignalAborted(signal: AbortSignal | null | undefined): boolean {
   if (!signal) return false;
   try {
-    return Boolean(signal.aborted);
+    return signal.aborted === true;
   } catch {
     return true;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
   }
 }
 
 export function isBusinessDirectoryJsonContentType(
   response: Pick<Response, 'headers'> | null | undefined
 ): boolean {
-  let raw: string | null | undefined;
+  if (
+    response === null ||
+    response === undefined ||
+    typeof response !== 'object'
+  ) {
+    return false;
+  }
+  let raw: unknown;
   try {
-    raw = response?.headers?.get?.('content-type');
+    const headers = response.headers;
+    if (!headers || typeof headers.get !== 'function') {
+      return false;
+    }
+    raw = headers.get('content-type');
   } catch {
     return false;
   }
@@ -134,6 +326,341 @@ export function isBusinessDirectoryJsonContentType(
   }
   const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   return JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function isBoundedContentLengthAllowed(
+  response: Response,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = response.headers;
+    if (headers === null || headers === undefined) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (
+    raw.length > MAX_CONTENT_LENGTH_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+function countJsonStringUtf8BytesBounded(
+  value: string,
+  budget: number
+): number {
+  if (budget < 0 || value.length > budget) {
+    return -1;
+  }
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      if (
+        code === 0x22 ||
+        code === 0x5c ||
+        code === 0x08 ||
+        code === 0x0c ||
+        code === 0x0a ||
+        code === 0x0d ||
+        code === 0x09
+      ) {
+        bytes += 2;
+      } else if (code < 0x20) {
+        bytes += 6;
+      } else {
+        bytes += 1;
+      }
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += code >= 0xd800 && code <= 0xdfff ? 6 : 3;
+    }
+    if (bytes > budget) {
+      return -1;
+    }
+  }
+  return bytes;
+}
+
+function isJsonValueWithinByteLimit(root: unknown, maxBytes: number): boolean {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    return false;
+  }
+  let used = 0;
+  const active = new WeakSet<object>();
+  const add = (n: number): boolean => {
+    used += n;
+    return used <= maxBytes;
+  };
+
+  const walk = (value: unknown, depth: number): boolean => {
+    if (depth > MAX_SYNTHETIC_JSON_DEPTH) {
+      return false;
+    }
+    if (value === null || value === undefined) {
+      return add(4);
+    }
+    if (typeof value === 'boolean') {
+      return add(value ? 4 : 5);
+    }
+    if (typeof value === 'number') {
+      return add(Number.isFinite(value) ? String(value).length : 4);
+    }
+    if (typeof value === 'string') {
+      if (!add(2)) return false;
+      const strBytes = countJsonStringUtf8BytesBounded(value, maxBytes - used);
+      if (strBytes < 0) return false;
+      return add(strBytes);
+    }
+    if (typeof value !== 'object') {
+      return false;
+    }
+    if (safeIsArray(value)) {
+      if (active.has(value)) return false;
+      active.add(value);
+      try {
+        if (
+          Object.getPrototypeOf(value) !== Array.prototype ||
+          Object.hasOwn(value, '__proto__')
+        ) {
+          return false;
+        }
+        const len = value.length;
+        if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+          return false;
+        }
+        if (!add(2)) return false;
+        if (len > 0 && used + len * 2 - 1 > maxBytes) {
+          return false;
+        }
+        const ownKeys = Reflect.ownKeys(value);
+        if (
+          ownKeys.length < len + 1 ||
+          ownKeys.length > len + MAX_INSPECTED_RECORD_KEYS
+        ) {
+          return false;
+        }
+        for (let k = 0; k < ownKeys.length; k += 1) {
+          const ownKey = ownKeys[k];
+          if (ownKey === undefined || ownKey === '__proto__') {
+            return false;
+          }
+          const keyDesc = Object.getOwnPropertyDescriptor(value, ownKey);
+          if (!keyDesc || isWriteOnlyDescriptor(keyDesc)) {
+            return false;
+          }
+        }
+        for (let i = 0; i < len; i += 1) {
+          if (i > 0 && !add(1)) return false;
+          const desc = Object.getOwnPropertyDescriptor(value, String(i));
+          if (!desc || isWriteOnlyDescriptor(desc)) {
+            return false;
+          }
+          const elem = Object.hasOwn(desc, 'value')
+            ? desc.value
+            : desc.get!.call(value);
+          if (!walk(elem, depth + 1)) {
+            return false;
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        active.delete(value);
+      }
+    }
+    if (!isStrictPlainRecord(value)) {
+      return false;
+    }
+    if (active.has(value)) return false;
+    active.add(value);
+    try {
+      if (!add(2)) return false;
+      const names = Object.getOwnPropertyNames(value);
+      let emitted = 0;
+      for (let i = 0; i < names.length; i += 1) {
+        const key = names[i]!;
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (!desc || isWriteOnlyDescriptor(desc)) {
+          return false;
+        }
+        if (desc.enumerable !== true) continue;
+        const propVal = Object.hasOwn(desc, 'value')
+          ? desc.value
+          : desc.get!.call(value);
+        if (propVal === undefined) continue;
+        if (emitted > 0 && !add(1)) return false;
+        if (!add(3)) return false;
+        const keyBytes = countJsonStringUtf8BytesBounded(key, maxBytes - used);
+        if (keyBytes < 0 || !add(keyBytes)) return false;
+        if (!walk(propVal, depth + 1)) return false;
+        emitted += 1;
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      active.delete(value);
+    }
+  };
+
+  return walk(root, 0);
+}
+
+interface SafeBridgedAbortSignal {
+  readonly signal: AbortSignal | undefined;
+  readonly alreadyAborted: boolean;
+  readonly cleanup: () => void;
+}
+
+function createSafeBridgedAbortSignal(
+  externalSignal: AbortSignal | undefined
+): SafeBridgedAbortSignal {
+  if (!externalSignal) {
+    return { signal: undefined, alreadyAborted: false, cleanup: noop };
+  }
+  if (isSignalAborted(externalSignal)) {
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const bridgeController = new AbortController();
+  let attached = false;
+  let cleanedUp = false;
+  const onAbort = (): void => {
+    abortControllerBestEffort(bridgeController);
+  };
+  try {
+    externalSignal.addEventListener('abort', onAbort, { once: true });
+    attached = true;
+  } catch {
+    abortControllerBestEffort(bridgeController);
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  if (isSignalAborted(externalSignal)) {
+    abortControllerBestEffort(bridgeController);
+    try {
+      externalSignal.removeEventListener('abort', onAbort);
+    } catch {
+      // Ignore cleanup errors on custom AbortSignal implementations.
+    }
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (attached) {
+      attached = false;
+      try {
+        externalSignal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  };
+  return {
+    signal: bridgeController.signal,
+    alreadyAborted: false,
+    cleanup,
+  };
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbortCleanup: () => void
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isSignalAborted(signal)) {
+    onAbortCleanup();
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  let abortPromise: Promise<typeof ABORTED_JSON_READ> | null = null;
+  if (signal) {
+    let listenerError = false;
+    abortPromise = new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+      if (isSignalAborted(signal)) {
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+        return;
+      }
+      onAbort = () => {
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+      };
+      try {
+        signal.addEventListener('abort', onAbort, { once: true });
+      } catch {
+        listenerError = true;
+        onAbort = null;
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+      }
+    });
+    if (listenerError || isSignalAborted(signal)) {
+      if (onAbort) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore cleanup errors on custom AbortSignal implementations.
+        }
+        onAbort = null;
+      }
+      onAbortCleanup();
+      return { aborted: true };
+    }
+  }
+
+  try {
+    const workPromise = Promise.resolve(work());
+    if (abortPromise) {
+      workPromise.then(noop, noop);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_JSON_READ || isSignalAborted(signal)) {
+        onAbortCleanup();
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (isSignalAborted(signal)) {
+      onAbortCleanup();
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  }
 }
 
 function readRequiredNonEmptyOwnString(
@@ -194,35 +721,25 @@ function readOptionalOwnBusinessRoles(
   if (!prop.ok) {
     return { ok: false };
   }
-  if (!prop.present || !safeIsArray(prop.value)) {
+  if (!prop.present || prop.value === null || prop.value === undefined) {
     return { ok: true, value: [] };
   }
-  const rawRoles = prop.value;
-  let len: number;
+  let isArr = false;
   try {
-    const rawLen = rawRoles.length;
-    if (
-      typeof rawLen !== 'number' ||
-      !Number.isSafeInteger(rawLen) ||
-      rawLen < 0
-    ) {
-      return { ok: false };
-    }
-    len = Math.min(rawLen, MAX_BUSINESS_ROLES);
+    isArr = Array.isArray(prop.value);
   } catch {
     return { ok: false };
   }
+  if (!isArr) {
+    return { ok: true, value: [] };
+  }
+  const entries = readStrictPlainDenseArray(prop.value, MAX_BUSINESS_ROLES);
+  if (!entries) {
+    return { ok: false };
+  }
   const roles: BusinessType[] = [];
-  for (let i = 0; i < len; i += 1) {
-    let entry: unknown;
-    try {
-      if (!Object.hasOwn(rawRoles, String(i))) {
-        continue;
-      }
-      entry = rawRoles[i];
-    } catch {
-      return { ok: false };
-    }
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
     if (isBusinessType(entry)) {
       appendItem(roles, entry);
     }
@@ -239,35 +756,25 @@ function readOptionalOwnAdditionalDomains(
   if (!prop.ok) {
     return { ok: false };
   }
-  if (!prop.present || !safeIsArray(prop.value)) {
+  if (!prop.present || prop.value === null || prop.value === undefined) {
     return { ok: true, value: [] };
   }
-  const rawDomains = prop.value;
-  let len: number;
+  let isArr = false;
   try {
-    const rawLen = rawDomains.length;
-    if (
-      typeof rawLen !== 'number' ||
-      !Number.isSafeInteger(rawLen) ||
-      rawLen < 0
-    ) {
-      return { ok: false };
-    }
-    len = Math.min(rawLen, MAX_ADDITIONAL_DOMAINS);
+    isArr = Array.isArray(prop.value);
   } catch {
     return { ok: false };
   }
+  if (!isArr) {
+    return { ok: true, value: [] };
+  }
+  const entries = readStrictPlainDenseArray(prop.value, MAX_ADDITIONAL_DOMAINS);
+  if (!entries) {
+    return { ok: false };
+  }
   const domains: string[] = [];
-  for (let i = 0; i < len; i += 1) {
-    let entry: unknown;
-    try {
-      if (!Object.hasOwn(rawDomains, String(i))) {
-        continue;
-      }
-      entry = rawDomains[i];
-    } catch {
-      return { ok: false };
-    }
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
     if (typeof entry === 'string') {
       appendItem(domains, entry);
     }
@@ -293,7 +800,7 @@ function readRequiredBusinessName(obj: Record<string, unknown>): string | null {
 function parsePublicBusinessProfileEntry(
   raw: unknown
 ): PublicBusinessProfile | null {
-  if (!isPlainRecord(raw)) {
+  if (!isStrictPlainRecord(raw)) {
     return null;
   }
 
@@ -396,7 +903,7 @@ export interface ParsedBusinessDirectoryEnvelope {
 export function parseBusinessDirectoryEnvelope(
   raw: unknown
 ): ParsedBusinessDirectoryEnvelope | null {
-  if (!isPlainRecord(raw)) {
+  if (!isStrictPlainRecord(raw)) {
     return null;
   }
 
@@ -406,49 +913,31 @@ export function parseBusinessDirectoryEnvelope(
   }
 
   const dataProp = readStrictOwnProp(raw, 'data');
-  if (!dataProp.ok || !dataProp.present || !isPlainRecord(dataProp.value)) {
+  if (
+    !dataProp.ok ||
+    !dataProp.present ||
+    !isStrictPlainRecord(dataProp.value)
+  ) {
     return null;
   }
   const data = dataProp.value;
 
   const businessesProp = readStrictOwnProp(data, 'businesses');
-  if (
-    !businessesProp.ok ||
-    !businessesProp.present ||
-    !safeIsArray(businessesProp.value)
-  ) {
+  if (!businessesProp.ok || !businessesProp.present) {
     return null;
   }
-  const rawBusinesses = businessesProp.value;
-
-  let length: number;
-  try {
-    const rawLen = rawBusinesses.length;
-    if (
-      typeof rawLen !== 'number' ||
-      !Number.isSafeInteger(rawLen) ||
-      rawLen < 0 ||
-      rawLen > MAX_BUSINESS_DIRECTORY_RESULTS
-    ) {
-      return null;
-    }
-    length = rawLen;
-  } catch {
+  const rawBusinesses = readStrictPlainDenseArray(
+    businessesProp.value,
+    MAX_BUSINESS_DIRECTORY_RESULTS,
+    { rejectOverMax: true }
+  );
+  if (!rawBusinesses) {
     return null;
   }
 
   const businesses: PublicBusinessProfile[] = [];
-  for (let i = 0; i < length; i += 1) {
-    let entry: unknown;
-    try {
-      if (!Object.hasOwn(rawBusinesses, String(i))) {
-        return null;
-      }
-      entry = rawBusinesses[i];
-    } catch {
-      return null;
-    }
-    const parsedEntry = parsePublicBusinessProfileEntry(entry);
+  for (let i = 0; i < rawBusinesses.length; i += 1) {
+    const parsedEntry = parsePublicBusinessProfileEntry(rawBusinesses[i]);
     if (!parsedEntry) {
       return null;
     }
@@ -494,7 +983,8 @@ export function parseBusinessDirectoryEnvelope(
 
 async function readJsonPayloadOrCancel(
   response: Response,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  shouldAbort: () => boolean
 ): Promise<unknown> {
   let bodyCancelled = false;
   const cancelOnce = (): void => {
@@ -503,66 +993,177 @@ async function readJsonPayloadOrCancel(
     cancelUnreadResponseBody(response);
   };
 
-  if (isSignalAborted(signal)) {
+  if (shouldAbort() || isSignalAborted(signal)) {
     cancelOnce();
     return ABORTED_JSON_READ;
   }
 
-  let jsonFn: unknown;
-  try {
-    jsonFn = response.json;
-  } catch {
+  if (
+    !isBoundedContentLengthAllowed(
+      response,
+      MAX_BUSINESS_DIRECTORY_RESPONSE_BYTES
+    )
+  ) {
     cancelOnce();
     return INVALID_JSON_READ;
+  }
+
+  try {
+    if ((response as { readonly bodyUsed?: unknown }).bodyUsed === true) {
+      cancelOnce();
+      return INVALID_JSON_READ;
+    }
+  } catch {
+    cancelOnce();
+    return shouldAbort() || isSignalAborted(signal)
+      ? ABORTED_JSON_READ
+      : INVALID_JSON_READ;
+  }
+
+  let bodyIsNullish = false;
+  let hasStreamBody = false;
+  try {
+    const body = response.body;
+    bodyIsNullish = body === null || body === undefined;
+    if (!bodyIsNullish) {
+      if (typeof body !== 'object') {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      if ((body as { readonly locked?: unknown }).locked === true) {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      const rawGetReader = (body as { readonly getReader?: unknown }).getReader;
+      if (rawGetReader !== undefined && typeof rawGetReader !== 'function') {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      hasStreamBody = typeof rawGetReader === 'function';
+    }
+  } catch {
+    cancelOnce();
+    return shouldAbort() || isSignalAborted(signal)
+      ? ABORTED_JSON_READ
+      : INVALID_JSON_READ;
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = (response as { readonly text?: unknown }).text;
+  } catch {
+    cancelOnce();
+    return shouldAbort() || isSignalAborted(signal)
+      ? ABORTED_JSON_READ
+      : INVALID_JSON_READ;
+  }
+  const hasTextMethod = typeof textFn === 'function';
+
+  if (hasStreamBody || (bodyIsNullish && hasTextMethod)) {
+    const bridged = createSafeBridgedAbortSignal(signal);
+    if (bridged.alreadyAborted || shouldAbort()) {
+      bridged.cleanup();
+      cancelOnce();
+      return ABORTED_JSON_READ;
+    }
+    let bounded: Awaited<ReturnType<typeof readBoundedJsonResponse>>;
+    try {
+      bounded = await readBoundedJsonResponse(
+        response,
+        MAX_BUSINESS_DIRECTORY_RESPONSE_BYTES,
+        bridged.signal
+      );
+    } catch {
+      cancelOnce();
+      return shouldAbort() || isSignalAborted(signal)
+        ? ABORTED_JSON_READ
+        : INVALID_JSON_READ;
+    } finally {
+      bridged.cleanup();
+    }
+    if (!bounded.ok) {
+      return bounded.aborted || shouldAbort() || isSignalAborted(signal)
+        ? ABORTED_JSON_READ
+        : INVALID_JSON_READ;
+    }
+    if (shouldAbort() || isSignalAborted(signal)) {
+      return ABORTED_JSON_READ;
+    }
+    return bounded.value;
+  }
+
+  if (hasTextMethod) {
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (textFn as (this: Response) => Promise<unknown>).call(response),
+        signal,
+        cancelOnce
+      );
+      if (raced.aborted || shouldAbort() || isSignalAborted(signal)) {
+        cancelOnce();
+        return ABORTED_JSON_READ;
+      }
+      if (typeof raced.value !== 'string') {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      const rawText = raced.value;
+      if (
+        rawText.length > MAX_BUSINESS_DIRECTORY_RESPONSE_BYTES ||
+        new TextEncoder().encode(rawText).byteLength >
+          MAX_BUSINESS_DIRECTORY_RESPONSE_BYTES
+      ) {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      return JSON.parse(rawText) as unknown;
+    } catch {
+      cancelOnce();
+      return shouldAbort() || isSignalAborted(signal)
+        ? ABORTED_JSON_READ
+        : INVALID_JSON_READ;
+    }
+  }
+
+  let jsonFn: unknown;
+  try {
+    jsonFn = (response as { readonly json?: unknown }).json;
+  } catch {
+    cancelOnce();
+    return shouldAbort() || isSignalAborted(signal)
+      ? ABORTED_JSON_READ
+      : INVALID_JSON_READ;
   }
   if (typeof jsonFn !== 'function') {
     cancelOnce();
     return INVALID_JSON_READ;
   }
 
-  let onAbort: (() => void) | null = null;
-  let listenerAttached = false;
-  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
-    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
-        if (isSignalAborted(signal)) {
-          cancelOnce();
-          resolve(ABORTED_JSON_READ);
-          return;
-        }
-        onAbort = () => {
-          cancelOnce();
-          resolve(ABORTED_JSON_READ);
-        };
-        try {
-          signal.addEventListener('abort', onAbort, { once: true });
-          listenerAttached = true;
-        } catch {
-          cancelOnce();
-          resolve(ABORTED_JSON_READ);
-        }
-      })
-    : null;
-
   try {
-    const jsonPromise = Promise.resolve().then(() =>
-      (jsonFn as (this: Response) => Promise<unknown>).call(response)
+    const raced = await raceWithAbortSignal(
+      () => (jsonFn as (this: Response) => Promise<unknown>).call(response),
+      signal,
+      cancelOnce
     );
-    if (abortPromise) {
-      jsonPromise.then(noop, noop);
-      return await Promise.race([jsonPromise, abortPromise]);
+    if (raced.aborted || shouldAbort() || isSignalAborted(signal)) {
+      cancelOnce();
+      return ABORTED_JSON_READ;
     }
-    return await jsonPromise;
+    if (
+      !isJsonValueWithinByteLimit(
+        raced.value,
+        MAX_BUSINESS_DIRECTORY_RESPONSE_BYTES
+      )
+    ) {
+      cancelOnce();
+      return INVALID_JSON_READ;
+    }
+    return raced.value;
   } catch {
     cancelOnce();
-    return isSignalAborted(signal) ? ABORTED_JSON_READ : INVALID_JSON_READ;
-  } finally {
-    if (signal && onAbort && listenerAttached) {
-      try {
-        signal.removeEventListener('abort', onAbort);
-      } catch {
-        // Ignore cleanup errors on custom AbortSignal implementations.
-      }
-    }
+    return shouldAbort() || isSignalAborted(signal)
+      ? ABORTED_JSON_READ
+      : INVALID_JSON_READ;
   }
 }
 
@@ -577,99 +1178,245 @@ export type BusinessDirectoryFetchResult =
 export async function requestBusinessDirectory(
   query: string,
   group: RoleFilterGroupKey,
-  limit = 36,
+  limit = DEFAULT_BUSINESS_DIRECTORY_LIMIT,
   signal?: AbortSignal,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  timeoutMs?: number
 ): Promise<BusinessDirectoryFetchResult> {
   if (isSignalAborted(signal)) {
     return { ok: false, aborted: true };
   }
 
-  const url = buildBusinessDirectoryApiUrl(query, group, limit);
-  const activeFetch = fetchImpl ?? fetch;
-
-  let response: Response;
+  let activeFetch: unknown;
   try {
-    response = await activeFetch(url, {
-      method: 'GET',
-      cache: 'no-store',
-      redirect: 'error',
-      ...(signal ? { signal } : {}),
-    });
+    activeFetch =
+      fetchImpl !== undefined
+        ? fetchImpl
+        : typeof fetch === 'function'
+          ? fetch
+          : undefined;
   } catch {
+    return { ok: false };
+  }
+  if (typeof activeFetch !== 'function') {
+    return { ok: false };
+  }
+
+  const url = buildBusinessDirectoryApiUrl(query, group, limit);
+  const resolvedTimeoutMs = resolveBusinessDirectoryTimeoutMs(timeoutMs);
+  const requestController = new AbortController();
+  let timedOut = false;
+  let cleanedUp = false;
+  let fetchRaceEnded = false;
+  let responseClaimed = false;
+  let responseCancelled = false;
+  let capturedRes: Response | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let onCallerAbort: (() => void) | null = null;
+
+  let resolveRace!: (value: typeof FETCH_ABORTED_OR_TIMED_OUT) => void;
+  const racePromise = new Promise<typeof FETCH_ABORTED_OR_TIMED_OUT>(
+    (resolve) => {
+      resolveRace = resolve;
+    }
+  );
+
+  const cancelResponseOnce = (res: Response | null | undefined): void => {
+    if (responseCancelled || !res) return;
+    responseCancelled = true;
+    cancelUnreadResponseBody(res);
+  };
+
+  const clearTimer = (): void => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimer();
+    if (signal && onCallerAbort) {
+      const listener = onCallerAbort;
+      onCallerAbort = null;
+      try {
+        signal.removeEventListener('abort', listener);
+      } catch {
+        // Ignore teardown failures on custom AbortSignal implementations.
+      }
+    }
+  };
+
+  if (signal) {
+    onCallerAbort = () => {
+      clearTimer();
+      abortControllerBestEffort(requestController);
+      resolveRace(FETCH_ABORTED_OR_TIMED_OUT);
+    };
+    try {
+      signal.addEventListener('abort', onCallerAbort, { once: true });
+    } catch {
+      onCallerAbort = null;
+      abortControllerBestEffort(requestController);
+      cleanup();
+      return { ok: false, aborted: true };
+    }
+    if (isSignalAborted(signal)) {
+      abortControllerBestEffort(requestController);
+      cleanup();
+      return { ok: false, aborted: true };
+    }
+  }
+
+  timerId = setTimeout(() => {
+    timerId = null;
+    if (cleanedUp) {
+      return;
+    }
+    if (!isSignalAborted(signal)) {
+      timedOut = true;
+      abortControllerBestEffort(requestController, TIMEOUT_ABORT_REASON);
+    } else {
+      abortControllerBestEffort(requestController);
+    }
+    resolveRace(FETCH_ABORTED_OR_TIMED_OUT);
+  }, resolvedTimeoutMs);
+
+  try {
+    let response: Response;
+    try {
+      const fetchPromise = Promise.resolve(
+        (activeFetch as typeof fetch)(url, {
+          method: 'GET',
+          cache: 'no-store',
+          redirect: 'error',
+          signal: requestController.signal,
+        })
+      );
+      fetchPromise.then((resolvedRes) => {
+        capturedRes = resolvedRes;
+        if (
+          !responseClaimed &&
+          (fetchRaceEnded || timedOut || isSignalAborted(signal))
+        ) {
+          cancelResponseOnce(resolvedRes);
+        }
+      }, noop);
+
+      const raced = await Promise.race([fetchPromise, racePromise]);
+      if (raced === FETCH_ABORTED_OR_TIMED_OUT) {
+        fetchRaceEnded = true;
+        cancelResponseOnce(capturedRes);
+        return isSignalAborted(signal)
+          ? { ok: false, aborted: true }
+          : { ok: false };
+      }
+      response = raced;
+      responseClaimed = true;
+    } catch {
+      cancelResponseOnce(capturedRes);
+      return isSignalAborted(signal)
+        ? { ok: false, aborted: true }
+        : { ok: false };
+    }
+
+    if (isSignalAborted(signal)) {
+      cancelResponseOnce(response);
+      return { ok: false, aborted: true };
+    }
+    if (timedOut) {
+      cancelResponseOnce(response);
+      return { ok: false };
+    }
+
+    if (
+      response === null ||
+      response === undefined ||
+      typeof response !== 'object'
+    ) {
+      return { ok: false };
+    }
+
+    let isOk = false;
+    let rawStatus: unknown = 0;
+    let rawType: unknown;
+    try {
+      Object.getPrototypeOf(response);
+      isOk = response.ok === true;
+      rawStatus = response.status;
+      rawType = (response as { readonly type?: unknown }).type;
+    } catch {
+      cancelResponseOnce(response);
+      return isSignalAborted(signal)
+        ? { ok: false, aborted: true }
+        : { ok: false };
+    }
+
+    if (
+      rawType !== undefined &&
+      (typeof rawType !== 'string' ||
+        (rawType !== 'basic' && rawType !== 'cors' && rawType !== 'default'))
+    ) {
+      cancelResponseOnce(response);
+      return { ok: false };
+    }
+
+    if (
+      !isOk ||
+      typeof rawStatus !== 'number' ||
+      Object.is(rawStatus, -0) ||
+      !Number.isInteger(rawStatus) ||
+      rawStatus < 200 ||
+      rawStatus >= 300 ||
+      rawStatus === 204 ||
+      rawStatus === 205 ||
+      !isBusinessDirectoryJsonContentType(response)
+    ) {
+      cancelResponseOnce(response);
+      return { ok: false };
+    }
+
+    const rawJson = await readJsonPayloadOrCancel(
+      response,
+      requestController.signal,
+      () => isSignalAborted(signal) || timedOut
+    );
     if (isSignalAborted(signal)) {
       return { ok: false, aborted: true };
     }
-    return { ok: false };
-  }
+    if (
+      timedOut ||
+      rawJson === ABORTED_JSON_READ ||
+      rawJson === INVALID_JSON_READ
+    ) {
+      return { ok: false };
+    }
 
-  if (isSignalAborted(signal)) {
-    cancelUnreadResponseBody(response);
-    return { ok: false, aborted: true };
-  }
+    const parsed = parseBusinessDirectoryEnvelope(rawJson);
+    if (isSignalAborted(signal)) {
+      return { ok: false, aborted: true };
+    }
+    if (timedOut || !parsed) {
+      return { ok: false };
+    }
+    if (
+      Object.hasOwn(parsed, 'degraded') &&
+      parsed.degraded === true &&
+      parsed.businesses.length === 0
+    ) {
+      return { ok: false };
+    }
 
-  if (
-    !response ||
-    (typeof response !== 'object' && typeof response !== 'function')
-  ) {
-    return { ok: false };
+    return {
+      ok: true,
+      businesses: parsed.businesses,
+      total: parsed.total,
+    };
+  } finally {
+    cleanup();
   }
-
-  let isOk = false;
-  let statusCode = 0;
-  try {
-    isOk = Boolean(response.ok);
-    statusCode = typeof response.status === 'number' ? response.status : 0;
-  } catch {
-    cancelUnreadResponseBody(response);
-    return { ok: false };
-  }
-
-  if (
-    !isOk ||
-    !Number.isInteger(statusCode) ||
-    statusCode < 200 ||
-    statusCode >= 300 ||
-    statusCode === 204 ||
-    statusCode === 205 ||
-    !isBusinessDirectoryJsonContentType(response)
-  ) {
-    cancelUnreadResponseBody(response);
-    return { ok: false };
-  }
-
-  const rawJson = await readJsonPayloadOrCancel(response, signal);
-  if (rawJson === ABORTED_JSON_READ) {
-    return { ok: false, aborted: true };
-  }
-  if (isSignalAborted(signal)) {
-    cancelUnreadResponseBody(response);
-    return { ok: false, aborted: true };
-  }
-  if (rawJson === INVALID_JSON_READ) {
-    return { ok: false };
-  }
-
-  const parsed = parseBusinessDirectoryEnvelope(rawJson);
-  if (isSignalAborted(signal)) {
-    return { ok: false, aborted: true };
-  }
-  if (!parsed) {
-    return { ok: false };
-  }
-  if (
-    Object.hasOwn(parsed, 'degraded') &&
-    parsed.degraded === true &&
-    parsed.businesses.length === 0
-  ) {
-    return { ok: false };
-  }
-
-  return {
-    ok: true,
-    businesses: parsed.businesses,
-    total: parsed.total,
-  };
 }
 
 export interface BusinessDirectoryFetchControllerState {
@@ -692,6 +1439,7 @@ export interface RunBusinessDirectoryFetchParams {
   readonly setTotal: (total: number) => void;
   readonly requestImpl?: typeof requestBusinessDirectory;
   readonly fetchImpl?: typeof fetch;
+  readonly timeoutMs?: number;
 }
 
 export async function runBusinessDirectoryFetch(
@@ -700,7 +1448,7 @@ export async function runBusinessDirectoryFetch(
   const {
     query,
     group,
-    limit = 36,
+    limit = DEFAULT_BUSINESS_DIRECTORY_LIMIT,
     errorLabel,
     state,
     setLoading,
@@ -709,10 +1457,11 @@ export async function runBusinessDirectoryFetch(
     setTotal,
     requestImpl = requestBusinessDirectory,
     fetchImpl,
+    timeoutMs,
   } = params;
 
   const requestSeq = ++state.requestSeq;
-  state.abortController?.abort();
+  abortControllerBestEffort(state.abortController);
   const controller =
     typeof AbortController !== 'undefined' ? new AbortController() : null;
   state.abortController = controller;
@@ -720,23 +1469,24 @@ export async function runBusinessDirectoryFetch(
   setLoading(true);
   setErrorMessage(null);
   try {
-    const result = await requestImpl(
-      query,
-      group,
-      limit,
-      controller?.signal,
-      fetchImpl
-    );
+    const result =
+      timeoutMs !== undefined
+        ? await requestImpl(
+            query,
+            group,
+            limit,
+            controller?.signal,
+            fetchImpl,
+            timeoutMs
+          )
+        : await requestImpl(query, group, limit, controller?.signal, fetchImpl);
     if (
       requestSeq !== state.requestSeq ||
       isSignalAborted(controller?.signal)
     ) {
       return;
     }
-    if (!result.ok) {
-      if (result.aborted) {
-        return;
-      }
+    if (!result || typeof result !== 'object' || result.ok !== true) {
       state.pendingLiveSync = false;
       setErrorMessage(errorLabel);
       return;

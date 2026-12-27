@@ -317,7 +317,7 @@ describe('loadMyReviewHints AbortController and response handling', () => {
     assert.equal(seenCalls.length, 2);
     for (const call of seenCalls) {
       assert.equal(call.init?.redirect, 'error');
-      assert.equal(call.init?.signal, controller.signal);
+      assert.ok(call.init?.signal instanceof AbortSignal);
     }
     assert.equal(valuesMock.cancelCalls, 0);
     assert.equal(idsMock.cancelCalls, 0);

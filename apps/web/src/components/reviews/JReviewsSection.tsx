@@ -23,8 +23,19 @@ import { Select } from '@/components/ui/select';
 import { trimOuterChars } from '@/lib/string-trim';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { contentLang } from '@/lib/content-lang';
-import { isPlainRecord, readSafeOwnProp } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  normalizeZero,
+  safeIsArray,
+  setSafeOwnProperty,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
 import {
   computeAuthenticSummaryState,
@@ -603,12 +614,22 @@ const JREVIEWS_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
 export { cancelUnreadResponseBody };
 
+export const MAX_JREVIEWS_RESPONSE_BYTES = 256 * 1024;
+export const JREVIEWS_FETCH_TIMEOUT_MS = 10_000;
+
 export interface ReviewFetchResponseLike {
   readonly ok: boolean;
   readonly status: number;
+  readonly type?: string;
+  readonly bodyUsed?: boolean;
   readonly headers?: { get?: (name: string) => string | null } | null;
-  readonly body?: { cancel?: () => unknown } | null;
-  json: () => Promise<unknown>;
+  readonly body?: {
+    readonly locked?: boolean;
+    cancel?: () => unknown;
+    getReader?: () => ReadableStreamDefaultReader<Uint8Array>;
+  } | null;
+  text?: () => Promise<string>;
+  json?: () => Promise<unknown>;
 }
 
 export interface ReviewVoteSuccessPayload {
@@ -647,35 +668,749 @@ export type ReviewVoteFetchResult =
   | { readonly kind: 'aborted' }
   | { readonly kind: 'error'; readonly noticeKey: ReviewVoteNoticeKey };
 
+const MAX_JREVIEWS_FETCH_TIMEOUT_MS = 60_000;
 const MAX_JSON_CONTENT_TYPE_LENGTH = 512;
+const MAX_JREVIEWS_CONTENT_LENGTH_HEADER_LENGTH = 64;
+const MAX_JREVIEWS_SYNTHETIC_JSON_DEPTH = 32;
+const MAX_JREVIEWS_ERROR_CODE_LENGTH = 128;
 const JSON_SUFFIX_MIME_RE =
   /^[a-z0-9][a-z0-9!#$&^_.-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
 const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const JREVIEWS_ABORTED_OR_TIMED_OUT = Symbol('jreviews_aborted_or_timed_out');
+const JREVIEWS_TIMEOUT_ABORT_REASON = Symbol('jreviews_timeout_abort');
 
 function noop(): void {}
 
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof DOMException && err.name === 'AbortError') ||
-    (err instanceof Error && err.name === 'AbortError')
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return signal.aborted === true;
+  } catch {
+    return true;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveJReviewsTimeoutMs(rawTimeoutMs: number | undefined): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_JREVIEWS_FETCH_TIMEOUT_MS);
+  }
+  return JREVIEWS_FETCH_TIMEOUT_MS;
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isStrictPlainArray(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) return false;
+  try {
+    if (Object.getPrototypeOf(value) !== Array.prototype) return false;
+    if (Object.hasOwn(value, '__proto__')) return false;
+    const len = value.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0;
+  } catch {
+    return false;
+  }
+}
+
+function isWriteOnlyDescriptor(descriptor: PropertyDescriptor): boolean {
+  const hasOwnValue = Object.hasOwn(descriptor, 'value');
+  const hasOwnGetter =
+    Object.hasOwn(descriptor, 'get') && typeof descriptor.get === 'function';
+  return !hasOwnValue && !hasOwnGetter;
+}
+
+function hasOwnWriteOnlyAccessor(obj: object): boolean {
+  try {
+    const names = Object.getOwnPropertyNames(obj);
+    for (let i = 0; i < names.length; i += 1) {
+      const key = names[i]!;
+      if (key === '__proto__') return true;
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (desc && isWriteOnlyDescriptor(desc)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+type StrictOwnPropResult =
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false };
+
+function readStrictOwnProp(
+  obj: Record<string, unknown>,
+  key: string
+): StrictOwnPropResult {
+  if (
+    !isStrictPlainRecord(obj) ||
+    typeof key !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+  ) {
+    return { ok: false };
+  }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(obj, key);
+    if (descriptor === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    if (isWriteOnlyDescriptor(descriptor)) {
+      return { ok: false };
+    }
+    const value = Object.hasOwn(descriptor, 'value')
+      ? descriptor.value
+      : descriptor.get!.call(obj);
+    return { ok: true, present: true, value };
+  } catch {
+    return { ok: false };
+  }
+}
+
+type StrictArrayElementResult =
+  { readonly ok: true; readonly value: unknown } | { readonly ok: false };
+
+function readStrictArrayElement(
+  arr: readonly unknown[],
+  index: number
+): StrictArrayElementResult {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(arr, String(index));
+    if (desc === undefined || isWriteOnlyDescriptor(desc)) {
+      return { ok: false };
+    }
+    const value = Object.hasOwn(desc, 'value')
+      ? desc.value
+      : desc.get!.call(arr);
+    return { ok: true, value };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function readOptionalSafeCode(payload: Record<string, unknown>): string | null {
+  const prop = readStrictOwnProp(payload, 'code');
+  if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+    return null;
+  }
+  if (
+    HAS_CONTROL_CHAR_RE.test(prop.value) ||
+    HAS_LONE_SURROGATE_RE.test(prop.value)
+  ) {
+    return null;
+  }
+  const trimmed = prop.value.trim();
+  return trimmed.length > 0 && trimmed.length <= MAX_JREVIEWS_ERROR_CODE_LENGTH
+    ? trimmed
+    : null;
+}
+
+type SafeResponseMetaResult =
+  | {
+      readonly valid: true;
+      readonly ok: boolean;
+      readonly status: number;
+    }
+  | { readonly valid: false };
+
+function readSafeResponseMeta(
+  res: ReviewFetchResponseLike | null | undefined
+): SafeResponseMetaResult {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return { valid: false };
+  }
+  try {
+    const type = (res as { readonly type?: unknown }).type;
+    if (
+      type !== undefined &&
+      (typeof type !== 'string' ||
+        (type !== 'basic' && type !== 'cors' && type !== 'default'))
+    ) {
+      return { valid: false };
+    }
+    const status = res.status;
+    if (
+      typeof status !== 'number' ||
+      !Number.isInteger(status) ||
+      status < 200 ||
+      status > 599
+    ) {
+      return { valid: false };
+    }
+    if (status >= 300 && status <= 399) {
+      return { valid: false };
+    }
+    const rawOk = (res as { readonly ok?: unknown }).ok;
+    if (typeof rawOk !== 'boolean') {
+      return { valid: false };
+    }
+    const expectedOk = status >= 200 && status <= 299;
+    if (rawOk !== expectedOk) {
+      return { valid: false };
+    }
+    return { valid: true, ok: rawOk, status };
+  } catch {
+    return { valid: false };
+  }
+}
+
+function isBoundedContentLengthAllowed(
+  res: ReviewFetchResponseLike,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = res.headers;
+    if (headers === null || headers === undefined) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (
+    raw.length > MAX_JREVIEWS_CONTENT_LENGTH_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+function countJsonStringUtf8BytesBounded(
+  value: string,
+  budget: number
+): number {
+  if (budget < 0 || value.length > budget) {
+    return -1;
+  }
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      if (
+        code === 0x22 ||
+        code === 0x5c ||
+        code === 0x08 ||
+        code === 0x0c ||
+        code === 0x0a ||
+        code === 0x0d ||
+        code === 0x09
+      ) {
+        bytes += 2;
+      } else if (code < 0x20) {
+        bytes += 6;
+      } else {
+        bytes += 1;
+      }
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += code >= 0xd800 && code <= 0xdfff ? 6 : 3;
+    }
+    if (bytes > budget) {
+      return -1;
+    }
+  }
+  return bytes;
+}
+
+function hasOwnProtoOrWriteOnly(
+  root: unknown,
+  maxDepth = MAX_JREVIEWS_SYNTHETIC_JSON_DEPTH
+): boolean {
+  const active = new WeakSet<object>();
+  const walk = (value: unknown, depth: number): boolean => {
+    if (value === null || typeof value !== 'object') {
+      return false;
+    }
+    if (depth > maxDepth) {
+      return true;
+    }
+    if (active.has(value)) {
+      return true;
+    }
+    active.add(value);
+    try {
+      if (safeIsArray(value)) {
+        if (!isStrictPlainArray(value) || hasOwnWriteOnlyAccessor(value)) {
+          return true;
+        }
+        const len = value.length;
+        for (let i = 0; i < len; i += 1) {
+          const elem = readStrictArrayElement(value, i);
+          if (!elem.ok) return true;
+          if (walk(elem.value, depth + 1)) return true;
+        }
+        return false;
+      }
+      if (!isStrictPlainRecord(value)) {
+        return true;
+      }
+      const names = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < names.length; i += 1) {
+        const key = names[i]!;
+        if (key === '__proto__') return true;
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (!desc) continue;
+        if (isWriteOnlyDescriptor(desc)) return true;
+        if (desc.enumerable !== true) continue;
+        const propVal = Object.hasOwn(desc, 'value')
+          ? desc.value
+          : desc.get!.call(value);
+        if (walk(propVal, depth + 1)) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    } finally {
+      active.delete(value);
+    }
+  };
+  return walk(root, 0);
+}
+
+function isValidBoundedSyntheticJson(root: unknown, maxBytes: number): boolean {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    return false;
+  }
+  let used = 0;
+  const active = new WeakSet<object>();
+  const add = (n: number): boolean => {
+    used += n;
+    return used <= maxBytes;
+  };
+
+  const walk = (value: unknown, depth: number): boolean => {
+    if (depth > MAX_JREVIEWS_SYNTHETIC_JSON_DEPTH) {
+      return false;
+    }
+    if (value === null || value === undefined) {
+      return add(4);
+    }
+    if (typeof value === 'boolean') {
+      return add(value ? 4 : 5);
+    }
+    if (typeof value === 'number') {
+      return add(Number.isFinite(value) ? String(value).length : 4);
+    }
+    if (typeof value === 'string') {
+      if (!add(2)) return false;
+      const strBytes = countJsonStringUtf8BytesBounded(value, maxBytes - used);
+      if (strBytes < 0) return false;
+      return add(strBytes);
+    }
+    if (typeof value !== 'object') {
+      return false;
+    }
+    if (safeIsArray(value)) {
+      if (!isStrictPlainArray(value)) return false;
+      if (active.has(value)) return false;
+      active.add(value);
+      try {
+        const len = value.length;
+        if (!add(2)) return false;
+        if (len > 0 && used + len * 2 - 1 > maxBytes) {
+          return false;
+        }
+        if (hasOwnWriteOnlyAccessor(value)) {
+          return false;
+        }
+        for (let i = 0; i < len; i += 1) {
+          if (i > 0 && !add(1)) return false;
+          const elem = readStrictArrayElement(value, i);
+          if (!elem.ok) {
+            return false;
+          }
+          if (!walk(elem.value, depth + 1)) {
+            return false;
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        active.delete(value);
+      }
+    }
+    if (!isStrictPlainRecord(value)) {
+      return false;
+    }
+    if (active.has(value)) return false;
+    active.add(value);
+    try {
+      if (!add(2)) return false;
+      const names = Object.getOwnPropertyNames(value);
+      let emitted = 0;
+      for (let i = 0; i < names.length; i += 1) {
+        const key = names[i]!;
+        if (key === '__proto__') return false;
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (!desc) continue;
+        if (isWriteOnlyDescriptor(desc)) {
+          return false;
+        }
+        if (desc.enumerable !== true) continue;
+        const propVal = Object.hasOwn(desc, 'value')
+          ? desc.value
+          : desc.get!.call(value);
+        if (propVal === undefined) continue;
+        if (emitted > 0 && !add(1)) return false;
+        if (!add(3)) return false;
+        const keyBytes = countJsonStringUtf8BytesBounded(key, maxBytes - used);
+        if (keyBytes < 0 || !add(keyBytes)) return false;
+        if (!walk(propVal, depth + 1)) return false;
+        emitted += 1;
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      active.delete(value);
+    }
+  };
+
+  return walk(root, 0);
+}
+
+interface SafeBridgedAbortSignal {
+  readonly signal: AbortSignal | undefined;
+  readonly alreadyAborted: boolean;
+  readonly cleanup: () => void;
+}
+
+function createSafeBridgedAbortSignal(
+  externalSignal: AbortSignal | undefined
+): SafeBridgedAbortSignal {
+  if (!externalSignal) {
+    return { signal: undefined, alreadyAborted: false, cleanup: noop };
+  }
+  if (isSignalAbortedSafe(externalSignal)) {
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const bridgeController = new AbortController();
+  let attached = false;
+  let cleanedUp = false;
+  const onAbort = (): void => {
+    abortControllerBestEffort(bridgeController);
+  };
+  try {
+    externalSignal.addEventListener('abort', onAbort, { once: true });
+    attached = true;
+  } catch {
+    abortControllerBestEffort(bridgeController);
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  if (isSignalAbortedSafe(externalSignal)) {
+    abortControllerBestEffort(bridgeController);
+    try {
+      externalSignal.removeEventListener('abort', onAbort);
+    } catch {
+      // Ignore cleanup errors on custom AbortSignal implementations.
+    }
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (attached) {
+      attached = false;
+      try {
+        externalSignal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  };
+  return {
+    signal: bridgeController.signal,
+    alreadyAborted: false,
+    cleanup,
+  };
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbortCleanup: () => void
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    onAbortCleanup();
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  let abortPromise: Promise<typeof ABORTED_JSON_READ> | null = null;
+  if (signal) {
+    let listenerError = false;
+    abortPromise = new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+      if (isSignalAbortedSafe(signal)) {
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+        return;
+      }
+      onAbort = () => {
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+      };
+      try {
+        signal.addEventListener('abort', onAbort, { once: true });
+      } catch {
+        listenerError = true;
+        onAbort = null;
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+      }
+    });
+    if (listenerError || isSignalAbortedSafe(signal)) {
+      if (onAbort) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore cleanup errors on custom AbortSignal implementations.
+        }
+        onAbort = null;
+      }
+      onAbortCleanup();
+      return { aborted: true };
+    }
+  }
+
+  try {
+    const workPromise = Promise.resolve().then(work);
+    if (abortPromise) {
+      workPromise.then(noop, noop);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
+        onAbortCleanup();
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (isSignalAbortedSafe(signal)) {
+      onAbortCleanup();
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  }
+}
+
+async function raceResponsePromiseWithSignal(
+  responsePromise: Promise<Response>,
+  signal: AbortSignal
+): Promise<
+  | { readonly aborted: true }
+  | { readonly aborted: false; readonly value: Response }
+> {
+  const safePromise = Promise.resolve(responsePromise);
+  safePromise.then(noop, noop);
+  const raced = await raceWithAbortSignal(() => safePromise, signal, noop);
+  if (raced.aborted) {
+    safePromise.then((lateRes) => {
+      cancelUnreadResponseBody(lateRes);
+    }, noop);
+  }
+  return raced;
+}
+
+interface LinkedJReviewsTimeoutGuard {
+  readonly signal: AbortSignal;
+  readonly racePromise: Promise<typeof JREVIEWS_ABORTED_OR_TIMED_OUT>;
+  readonly didTimeout: () => boolean;
+  readonly cleanup: () => void;
+}
+
+function createLinkedJReviewsTimeoutGuard(options: {
+  readonly externalSignal?: AbortSignal;
+  readonly timeoutMs?: number;
+}): LinkedJReviewsTimeoutGuard {
+  const resolvedTimeoutMs = resolveJReviewsTimeoutMs(options.timeoutMs);
+  const linkedController = new AbortController();
+  let timedOut = false;
+  let cleanedUp = false;
+  let attached = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let resolveRace!: (value: typeof JREVIEWS_ABORTED_OR_TIMED_OUT) => void;
+  const racePromise = new Promise<typeof JREVIEWS_ABORTED_OR_TIMED_OUT>(
+    (resolve) => {
+      resolveRace = resolve;
+    }
   );
+
+  const clearTimer = (): void => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const onExternalAbort = (): void => {
+    clearTimer();
+    abortControllerBestEffort(linkedController);
+    resolveRace(JREVIEWS_ABORTED_OR_TIMED_OUT);
+  };
+
+  let failedClosed = false;
+  if (options.externalSignal) {
+    if (isSignalAbortedSafe(options.externalSignal)) {
+      failedClosed = true;
+      abortControllerBestEffort(linkedController);
+      resolveRace(JREVIEWS_ABORTED_OR_TIMED_OUT);
+    } else {
+      try {
+        options.externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+        attached = true;
+      } catch {
+        failedClosed = true;
+        abortControllerBestEffort(linkedController);
+        resolveRace(JREVIEWS_ABORTED_OR_TIMED_OUT);
+      }
+      if (!failedClosed && isSignalAbortedSafe(options.externalSignal)) {
+        failedClosed = true;
+        abortControllerBestEffort(linkedController);
+        resolveRace(JREVIEWS_ABORTED_OR_TIMED_OUT);
+      }
+    }
+  }
+
+  if (!failedClosed) {
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (cleanedUp || isSignalAbortedSafe(options.externalSignal)) {
+        return;
+      }
+      timedOut = true;
+      abortControllerBestEffort(
+        linkedController,
+        JREVIEWS_TIMEOUT_ABORT_REASON
+      );
+      resolveRace(JREVIEWS_ABORTED_OR_TIMED_OUT);
+    }, resolvedTimeoutMs);
+  }
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimer();
+    if (attached && options.externalSignal) {
+      attached = false;
+      try {
+        options.externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  };
+
+  return {
+    signal: linkedController.signal,
+    racePromise,
+    didTimeout: () => timedOut,
+    cleanup,
+  };
+}
+
+async function raceGuardedResponse(
+  responsePromise: Promise<Response>,
+  guard: LinkedJReviewsTimeoutGuard
+): Promise<Response | typeof JREVIEWS_ABORTED_OR_TIMED_OUT> {
+  const safePromise = Promise.resolve(responsePromise);
+  safePromise.then(noop, noop);
+  const raced = await Promise.race([safePromise, guard.racePromise]);
+  if (raced === JREVIEWS_ABORTED_OR_TIMED_OUT) {
+    safePromise.then((lateRes) => {
+      cancelUnreadResponseBody(lateRes);
+    }, noop);
+  }
+  return raced;
 }
 
 /**
- * Returns true when `res` declares a JSON `content-type` (`application/json`
- * or a valid `<type>/<subtype>+json` media type, case-insensitive, ignoring
- * parameters). Fails closed on missing or throwing `headers`.
+ * Returns true when `res` declares a single JSON `content-type`
+ * (`application/json` or a valid `<type>/<subtype>+json` media type,
+ * case-insensitive, ignoring parameters). Fails closed on missing, comma-joined,
+ * control-char, lone-surrogate, overlong, or throwing `headers`.
  */
 export function isJsonResponseContentType(
   res: Pick<ReviewFetchResponseLike, 'headers'> | null | undefined
 ): boolean {
-  let raw: string | null | undefined;
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return false;
+  }
+  let raw: unknown;
   try {
-    raw = res?.headers?.get?.('content-type');
+    const headers = res.headers;
+    if (!headers || typeof headers.get !== 'function') {
+      return false;
+    }
+    raw = headers.get('content-type');
   } catch {
     return false;
   }
-  if (typeof raw !== 'string' || raw.length > MAX_JSON_CONTENT_TYPE_LENGTH) {
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_JSON_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
     return false;
   }
   const mime = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
@@ -684,82 +1419,265 @@ export function isJsonResponseContentType(
 
 async function readJsonPayloadOrCancel(
   res: ReviewFetchResponseLike,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxBytes: number = MAX_JREVIEWS_RESPONSE_BYTES
 ): Promise<unknown | typeof ABORTED_JSON_READ | null> {
-  if (signal?.aborted) {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return null;
+  }
+
+  let cancelled = false;
+  const cancelOnce = (): void => {
+    if (cancelled) return;
+    cancelled = true;
     cancelUnreadResponseBody(res);
+  };
+
+  if (isSignalAbortedSafe(signal)) {
+    cancelOnce();
     return ABORTED_JSON_READ;
   }
-  if (typeof res?.json !== 'function') {
-    cancelUnreadResponseBody(res);
+
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
+    cancelOnce();
     return null;
   }
 
-  let onAbort: (() => void) | null = null;
-  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
-    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
-        if (signal.aborted) {
-          resolve(ABORTED_JSON_READ);
-          return;
-        }
-        onAbort = () => {
-          cancelUnreadResponseBody(res);
-          resolve(ABORTED_JSON_READ);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      })
-    : null;
+  if (!isBoundedContentLengthAllowed(res, maxBytes)) {
+    cancelOnce();
+    return null;
+  }
 
   try {
-    const jsonPromise = Promise.resolve().then(() => res.json());
-    if (abortPromise) {
-      jsonPromise.then(noop, noop);
-      return await Promise.race([jsonPromise, abortPromise]);
+    if (res.bodyUsed === true) {
+      cancelOnce();
+      return null;
     }
-    return await jsonPromise;
   } catch {
-    cancelUnreadResponseBody(res);
+    cancelOnce();
     return null;
-  } finally {
-    if (signal && onAbort) {
-      signal.removeEventListener('abort', onAbort);
+  }
+
+  let bodyIsNullish = false;
+  let hasStreamBody = false;
+  try {
+    const body = res.body;
+    if (body == null) {
+      bodyIsNullish = true;
+    } else {
+      if (typeof body !== 'object') {
+        cancelOnce();
+        return null;
+      }
+      if (body.locked === true) {
+        cancelOnce();
+        return null;
+      }
+      const rawGetReader = body.getReader;
+      if (rawGetReader !== undefined && typeof rawGetReader !== 'function') {
+        cancelOnce();
+        return null;
+      }
+      hasStreamBody = typeof rawGetReader === 'function';
     }
+  } catch {
+    cancelOnce();
+    return null;
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = res.text;
+  } catch {
+    cancelOnce();
+    return null;
+  }
+  const hasTextMethod = typeof textFn === 'function';
+
+  if (hasStreamBody || (bodyIsNullish && hasTextMethod)) {
+    const bridged = createSafeBridgedAbortSignal(signal);
+    if (bridged.alreadyAborted) {
+      bridged.cleanup();
+      cancelOnce();
+      return ABORTED_JSON_READ;
+    }
+    let bounded: Awaited<ReturnType<typeof readBoundedJsonResponse>>;
+    try {
+      bounded = await readBoundedJsonResponse(
+        res as unknown as Response,
+        maxBytes,
+        bridged.signal
+      );
+    } catch {
+      cancelOnce();
+      return isSignalAbortedSafe(signal) ? ABORTED_JSON_READ : null;
+    } finally {
+      bridged.cleanup();
+    }
+    if (!bounded.ok) {
+      cancelOnce();
+      return bounded.aborted || isSignalAbortedSafe(signal)
+        ? ABORTED_JSON_READ
+        : null;
+    }
+    if (isSignalAbortedSafe(signal)) {
+      cancelOnce();
+      return ABORTED_JSON_READ;
+    }
+    if (hasOwnProtoOrWriteOnly(bounded.value)) {
+      return null;
+    }
+    return bounded.value;
+  }
+
+  if (hasTextMethod) {
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (textFn as (this: unknown) => Promise<unknown>).call(res),
+        signal,
+        cancelOnce
+      );
+      if (raced.aborted) {
+        cancelOnce();
+        return ABORTED_JSON_READ;
+      }
+      if (typeof raced.value !== 'string') {
+        cancelOnce();
+        return null;
+      }
+      const rawText = raced.value;
+      if (
+        rawText.length > maxBytes ||
+        new TextEncoder().encode(rawText).byteLength > maxBytes
+      ) {
+        cancelOnce();
+        return null;
+      }
+      const parsed = JSON.parse(rawText) as unknown;
+      if (hasOwnProtoOrWriteOnly(parsed)) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      cancelOnce();
+      return isSignalAbortedSafe(signal) ? ABORTED_JSON_READ : null;
+    }
+  }
+
+  let jsonFn: unknown;
+  try {
+    jsonFn = res.json;
+  } catch {
+    cancelOnce();
+    return null;
+  }
+  if (typeof jsonFn !== 'function') {
+    cancelOnce();
+    return null;
+  }
+
+  try {
+    const raced = await raceWithAbortSignal(
+      () => (jsonFn as (this: unknown) => Promise<unknown>).call(res),
+      signal,
+      cancelOnce
+    );
+    if (raced.aborted) {
+      cancelOnce();
+      return ABORTED_JSON_READ;
+    }
+    if (!isValidBoundedSyntheticJson(raced.value, maxBytes)) {
+      cancelOnce();
+      return null;
+    }
+    return raced.value;
+  } catch {
+    cancelOnce();
+    return isSignalAbortedSafe(signal) ? ABORTED_JSON_READ : null;
   }
 }
 
 function isValidReviewEnvelopeRecord(raw: unknown): raw is ReviewItem {
-  if (!isPlainRecord(raw)) return false;
-  const id = readSafeOwnProp(raw, 'id');
+  if (!isStrictPlainRecord(raw) || hasOwnWriteOnlyAccessor(raw)) return false;
+  const idProp = readStrictOwnProp(raw, 'id');
+  if (!idProp.ok || !idProp.present) return false;
+  const id = idProp.value;
   if (
     typeof id !== 'string' ||
     id.trim().length === 0 ||
+    HAS_CONTROL_CHAR_RE.test(id) ||
+    HAS_LONE_SURROGATE_RE.test(id) ||
     !isSafeRecordKey(id)
   ) {
     return false;
   }
-  const ratingStar = readSafeOwnProp(raw, 'rating_star');
+  const ratingStarProp = readStrictOwnProp(raw, 'rating_star');
+  if (!ratingStarProp.ok) return false;
   if (
-    ratingStar !== undefined &&
-    (typeof ratingStar !== 'number' ||
-      !Number.isFinite(ratingStar) ||
-      ratingStar < 0 ||
-      ratingStar > 5)
+    ratingStarProp.present &&
+    ratingStarProp.value !== undefined &&
+    (typeof ratingStarProp.value !== 'number' ||
+      !Number.isFinite(ratingStarProp.value) ||
+      ratingStarProp.value < 0 ||
+      ratingStarProp.value > 5)
   ) {
     return false;
   }
-  const weight = readSafeOwnProp(raw, 'helpfulness_weight');
+  const weightProp = readStrictOwnProp(raw, 'helpfulness_weight');
+  if (!weightProp.ok) return false;
   if (
-    weight !== undefined &&
-    (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0)
+    weightProp.present &&
+    weightProp.value !== undefined &&
+    (typeof weightProp.value !== 'number' ||
+      !Number.isFinite(weightProp.value) ||
+      weightProp.value < 0)
   ) {
     return false;
   }
-  const comment = readSafeOwnProp(raw, 'comment');
-  if (comment !== undefined && typeof comment !== 'string') {
+  const commentProp = readStrictOwnProp(raw, 'comment');
+  if (!commentProp.ok) return false;
+  if (
+    commentProp.present &&
+    commentProp.value !== undefined &&
+    typeof commentProp.value !== 'string'
+  ) {
     return false;
   }
-  const authorName = readSafeOwnProp(raw, 'author_name');
-  if (authorName !== undefined && typeof authorName !== 'string') {
+  const authorNameProp = readStrictOwnProp(raw, 'author_name');
+  if (!authorNameProp.ok) return false;
+  if (
+    authorNameProp.present &&
+    authorNameProp.value !== undefined &&
+    typeof authorNameProp.value !== 'string'
+  ) {
+    return false;
+  }
+  for (const countKey of ['upvotes', 'downvotes', 'report_count'] as const) {
+    const countProp = readStrictOwnProp(raw, countKey);
+    if (!countProp.ok) return false;
+    if (
+      countProp.present &&
+      countProp.value !== undefined &&
+      (typeof countProp.value !== 'number' ||
+        !Number.isFinite(countProp.value) ||
+        countProp.value < 0)
+    ) {
+      return false;
+    }
+  }
+  const criteriaProp = readStrictOwnProp(raw, 'criteria_ratings');
+  if (!criteriaProp.ok) return false;
+  if (
+    criteriaProp.present &&
+    criteriaProp.value !== undefined &&
+    criteriaProp.value !== null &&
+    (!isStrictPlainRecord(criteriaProp.value) ||
+      hasOwnWriteOnlyAccessor(criteriaProp.value))
+  ) {
     return false;
   }
   return true;
@@ -768,16 +1686,37 @@ function isValidReviewEnvelopeRecord(raw: unknown): raw is ReviewItem {
 export function isValidReviewVoteSuccessPayload(
   payload: unknown
 ): payload is ReviewVoteSuccessPayload {
-  if (!isPlainRecord(payload) || readSafeOwnProp(payload, 'ok') !== true) {
+  if (!isStrictPlainRecord(payload) || hasOwnWriteOnlyAccessor(payload)) {
     return false;
   }
-  const helpfulnessWeight = readSafeOwnProp(payload, 'helpfulnessWeight');
-  const upvotes = readSafeOwnProp(payload, 'upvotes');
-  const downvotes = readSafeOwnProp(payload, 'downvotes');
-  const reports = readSafeOwnProp(payload, 'reports');
+  const okProp = readStrictOwnProp(payload, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
+    return false;
+  }
+  const helpfulnessWeightProp = readStrictOwnProp(payload, 'helpfulnessWeight');
+  const upvotesProp = readStrictOwnProp(payload, 'upvotes');
+  const downvotesProp = readStrictOwnProp(payload, 'downvotes');
+  const reportsProp = readStrictOwnProp(payload, 'reports');
+  if (
+    !helpfulnessWeightProp.ok ||
+    !helpfulnessWeightProp.present ||
+    !upvotesProp.ok ||
+    !upvotesProp.present ||
+    !downvotesProp.ok ||
+    !downvotesProp.present ||
+    !reportsProp.ok ||
+    !reportsProp.present
+  ) {
+    return false;
+  }
+  const helpfulnessWeight = helpfulnessWeightProp.value;
+  const upvotes = upvotesProp.value;
+  const downvotes = downvotesProp.value;
+  const reports = reportsProp.value;
   return (
     typeof helpfulnessWeight === 'number' &&
     Number.isFinite(helpfulnessWeight) &&
+    helpfulnessWeight >= 0 &&
     typeof upvotes === 'number' &&
     Number.isFinite(upvotes) &&
     upvotes >= 0 &&
@@ -979,6 +1918,7 @@ function getBrowserLocalStorage(): ReviewStorageLike | null {
 
 export async function settleReviewVoteResponse({
   res,
+  signal,
   reviewId,
   nextAction,
   optimisticChoice,
@@ -991,6 +1931,7 @@ export async function settleReviewVoteResponse({
   onRollback,
 }: {
   readonly res: ReviewFetchResponseLike;
+  readonly signal?: AbortSignal;
   readonly reviewId: string;
   readonly nextAction: VoteChoice | 'clear';
   readonly optimisticChoice: VoteChoice | null;
@@ -1002,7 +1943,7 @@ export async function settleReviewVoteResponse({
   readonly onAuth: () => void;
   readonly onRollback: (noticeKey: ReviewVoteNoticeKey) => void;
 }): Promise<ReviewVoteFetchResult> {
-  const parsed = await parseReviewVoteFetchResponse(res);
+  const parsed = await parseReviewVoteFetchResponse(res, signal);
   if (parsed.kind === 'ok') {
     guestSimulatedIds.delete(reviewId);
     persistReconciledReviewVote(storage, reviewId, optimisticChoice);
@@ -1031,6 +1972,7 @@ export async function settleReviewVoteResponse({
 
 export async function settleReviewMutationResponse({
   res,
+  signal,
   mode,
   reviewId,
   cacheKey,
@@ -1041,6 +1983,7 @@ export async function settleReviewMutationResponse({
   onSuccess,
 }: {
   readonly res: ReviewFetchResponseLike;
+  readonly signal?: AbortSignal;
   readonly mode: ReviewMutationKind;
   readonly reviewId?: string;
   readonly cacheKey: string;
@@ -1050,7 +1993,7 @@ export async function settleReviewMutationResponse({
   readonly onError: (code: string | null) => void;
   readonly onSuccess: (review: ReviewItem | null) => void;
 }): Promise<ReviewMutationFetchResult> {
-  const parsed = await parseReviewMutationFetchResponse(res, { mode });
+  const parsed = await parseReviewMutationFetchResponse(res, { mode, signal });
   if (parsed.kind === 'auth') {
     if (isMounted()) {
       onAuth();
@@ -1089,22 +2032,26 @@ export async function readJsonOrCancelBody<T = Record<string, unknown>>(
   res: ReviewFetchResponseLike,
   signal?: AbortSignal
 ): Promise<T | null> {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return null;
+  }
+  const meta = readSafeResponseMeta(res);
   if (
-    signal?.aborted ||
-    !res ||
-    !res.ok ||
-    res.status === 204 ||
-    res.status === 205 ||
+    !meta.valid ||
+    !meta.ok ||
+    meta.status === 204 ||
+    meta.status === 205 ||
     !isJsonResponseContentType(res)
   ) {
     cancelUnreadResponseBody(res);
     return null;
   }
   const payload = await readJsonPayloadOrCancel(res, signal);
-  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+  if (payload === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
     return null;
   }
-  if (!isPlainRecord(payload)) {
+  if (!isStrictPlainRecord(payload) || hasOwnWriteOnlyAccessor(payload)) {
     return null;
   }
   return payload as T;
@@ -1120,54 +2067,79 @@ export async function parseReviewListFetchResponse(
   res: ReviewFetchResponseLike,
   signal?: AbortSignal
 ): Promise<ReviewListFetchResult> {
-  if (signal?.aborted) {
+  if (isSignalAbortedSafe(signal)) {
     cancelUnreadResponseBody(res);
     return { kind: 'aborted' };
   }
-  if (res.status === 429) {
+  const meta = readSafeResponseMeta(res);
+  if (!meta.valid) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error' };
+  }
+  if (meta.status === 429) {
     cancelUnreadResponseBody(res);
     return { kind: 'rate_limit' };
   }
   if (
-    !res.ok ||
-    res.status === 204 ||
-    res.status === 205 ||
+    !meta.ok ||
+    meta.status === 204 ||
+    meta.status === 205 ||
     !isJsonResponseContentType(res)
   ) {
     cancelUnreadResponseBody(res);
     return { kind: 'error' };
   }
   const payload = await readJsonPayloadOrCancel(res, signal);
-  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+  if (payload === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
     return { kind: 'aborted' };
   }
-  if (!isPlainRecord(payload) || readSafeOwnProp(payload, 'ok') !== true) {
+  if (!isStrictPlainRecord(payload) || hasOwnWriteOnlyAccessor(payload)) {
     return { kind: 'error' };
   }
-  const rawData = readSafeOwnProp(payload, 'data');
-  if (!Array.isArray(rawData)) {
+  const okProp = readStrictOwnProp(payload, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
     return { kind: 'error' };
   }
+  const dataProp = readStrictOwnProp(payload, 'data');
+  if (
+    !dataProp.ok ||
+    !dataProp.present ||
+    !isStrictPlainArray(dataProp.value) ||
+    hasOwnWriteOnlyAccessor(dataProp.value)
+  ) {
+    return { kind: 'error' };
+  }
+  const rawData = dataProp.value;
   const reviews: ReviewItem[] = [];
   for (let i = 0; i < rawData.length; i += 1) {
-    if (!Object.hasOwn(rawData, i)) {
+    const elem = readStrictArrayElement(rawData, i);
+    if (!elem.ok || !isValidReviewEnvelopeRecord(elem.value)) {
       return { kind: 'error' };
     }
-    const item = rawData[i];
-    if (!isValidReviewEnvelopeRecord(item)) {
-      return { kind: 'error' };
-    }
-    reviews.push(item);
+    reviews.push(elem.value);
   }
-  const rawNextCursor = readSafeOwnProp(payload, 'nextCursor');
+  const nextCursorProp = readStrictOwnProp(payload, 'nextCursor');
+  if (!nextCursorProp.ok) {
+    return { kind: 'error' };
+  }
+  const rawNextCursor = nextCursorProp.value;
   const nextCursor =
-    typeof rawNextCursor === 'string' && rawNextCursor ? rawNextCursor : null;
-  const rawTotalCount = readSafeOwnProp(payload, 'totalCount');
+    typeof rawNextCursor === 'string' &&
+    rawNextCursor.length > 0 &&
+    !HAS_CONTROL_CHAR_RE.test(rawNextCursor) &&
+    !HAS_LONE_SURROGATE_RE.test(rawNextCursor)
+      ? rawNextCursor
+      : null;
+  const totalCountProp = readStrictOwnProp(payload, 'totalCount');
+  if (!totalCountProp.ok) {
+    return { kind: 'error' };
+  }
+  const rawTotalCount = totalCountProp.value;
   const totalCount =
     typeof rawTotalCount === 'number' &&
     Number.isFinite(rawTotalCount) &&
     rawTotalCount >= 0
-      ? rawTotalCount
+      ? normalizeZero(rawTotalCount)
       : null;
   return {
     kind: 'ok',
@@ -1191,35 +2163,38 @@ export async function parseReviewMutationFetchResponse(
     readonly signal?: AbortSignal;
   }
 ): Promise<ReviewMutationFetchResult> {
-  const signal = options.signal;
-  if (signal?.aborted) {
+  const signal = options?.signal;
+  if (isSignalAbortedSafe(signal)) {
     cancelUnreadResponseBody(res);
     return { kind: 'aborted' };
   }
-  if (res.status === 401) {
-    cancelUnreadResponseBody(res);
-    return { kind: 'auth' };
-  }
-  if (res.status === 204 || res.status === 205) {
+  const meta = readSafeResponseMeta(res);
+  if (!meta.valid) {
     cancelUnreadResponseBody(res);
     return { kind: 'error', code: null };
   }
-  if (!res.ok) {
-    const fallbackCode = res.status === 429 ? 'RATE_LIMIT_EXCEEDED' : null;
+  if (meta.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth' };
+  }
+  if (meta.status === 204 || meta.status === 205) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', code: null };
+  }
+  if (!meta.ok) {
+    const fallbackCode = meta.status === 429 ? 'RATE_LIMIT_EXCEEDED' : null;
     if (!isJsonResponseContentType(res)) {
       cancelUnreadResponseBody(res);
       return { kind: 'error', code: fallbackCode };
     }
     const payload = await readJsonPayloadOrCancel(res, signal);
-    if (payload === ABORTED_JSON_READ || signal?.aborted) {
+    if (payload === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
       return { kind: 'aborted' };
     }
-    if (!isPlainRecord(payload)) {
+    if (!isStrictPlainRecord(payload) || hasOwnWriteOnlyAccessor(payload)) {
       return { kind: 'error', code: fallbackCode };
     }
-    const rawCode = readSafeOwnProp(payload, 'code');
-    const code =
-      typeof rawCode === 'string' && rawCode.trim() ? rawCode.trim() : null;
+    const code = readOptionalSafeCode(payload);
     return { kind: 'error', code: code ?? fallbackCode };
   }
   if (!isJsonResponseContentType(res)) {
@@ -1227,26 +2202,29 @@ export async function parseReviewMutationFetchResponse(
     return { kind: 'error', code: null };
   }
   const payload = await readJsonPayloadOrCancel(res, signal);
-  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+  if (payload === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
     return { kind: 'aborted' };
   }
-  if (!isPlainRecord(payload)) {
+  if (!isStrictPlainRecord(payload) || hasOwnWriteOnlyAccessor(payload)) {
     return { kind: 'error', code: null };
   }
-  const rawCode = readSafeOwnProp(payload, 'code');
-  const code =
-    typeof rawCode === 'string' && rawCode.trim() ? rawCode.trim() : null;
-  if (readSafeOwnProp(payload, 'ok') !== true) {
+  const code = readOptionalSafeCode(payload);
+  const okProp = readStrictOwnProp(payload, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
     return { kind: 'error', code };
   }
   if (options.mode === 'delete') {
     return { kind: 'ok', review: null };
   }
-  const rawReview = readSafeOwnProp(payload, 'review');
-  if (!isValidReviewEnvelopeRecord(rawReview)) {
+  const reviewProp = readStrictOwnProp(payload, 'review');
+  if (
+    !reviewProp.ok ||
+    !reviewProp.present ||
+    !isValidReviewEnvelopeRecord(reviewProp.value)
+  ) {
     return { kind: 'error', code };
   }
-  return { kind: 'ok', review: rawReview };
+  return { kind: 'ok', review: reviewProp.value };
 }
 
 /**
@@ -1258,25 +2236,30 @@ export async function parseReviewVoteFetchResponse(
   res: ReviewFetchResponseLike,
   signal?: AbortSignal
 ): Promise<ReviewVoteFetchResult> {
-  if (signal?.aborted) {
+  if (isSignalAbortedSafe(signal)) {
     cancelUnreadResponseBody(res);
     return { kind: 'aborted' };
   }
-  if (res.status === 401) {
-    cancelUnreadResponseBody(res);
-    return { kind: 'auth' };
-  }
-  if (res.status === 204 || res.status === 205) {
+  const meta = readSafeResponseMeta(res);
+  if (!meta.valid) {
     cancelUnreadResponseBody(res);
     return { kind: 'error', noticeKey: 'voteFailedNotice' };
   }
-  if (res.ok) {
+  if (meta.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth' };
+  }
+  if (meta.status === 204 || meta.status === 205) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', noticeKey: 'voteFailedNotice' };
+  }
+  if (meta.ok) {
     if (!isJsonResponseContentType(res)) {
       cancelUnreadResponseBody(res);
       return { kind: 'error', noticeKey: 'voteFailedNotice' };
     }
     const payload = await readJsonPayloadOrCancel(res, signal);
-    if (payload === ABORTED_JSON_READ || signal?.aborted) {
+    if (payload === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
       return { kind: 'aborted' };
     }
     if (!isValidReviewVoteSuccessPayload(payload)) {
@@ -1289,21 +2272,21 @@ export async function parseReviewVoteFetchResponse(
     return {
       kind: 'error',
       noticeKey:
-        res.status === 429 ? 'voteRateLimitNotice' : 'voteFailedNotice',
+        meta.status === 429 ? 'voteRateLimitNotice' : 'voteFailedNotice',
     };
   }
   const payload = await readJsonPayloadOrCancel(res, signal);
-  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+  if (payload === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
     return { kind: 'aborted' };
   }
-  const rawCode = isPlainRecord(payload)
-    ? readSafeOwnProp(payload, 'code')
-    : undefined;
-  const code = typeof rawCode === 'string' ? rawCode.trim() : '';
+  const code =
+    isStrictPlainRecord(payload) && !hasOwnWriteOnlyAccessor(payload)
+      ? (readOptionalSafeCode(payload) ?? '')
+      : '';
   if (code === 'VOTER_NOT_ELIGIBLE') {
     return { kind: 'error', noticeKey: 'voteNotEligibleNotice' };
   }
-  if (code === 'RATE_LIMIT_EXCEEDED' || res.status === 429) {
+  if (code === 'RATE_LIMIT_EXCEEDED' || meta.status === 429) {
     return { kind: 'error', noticeKey: 'voteRateLimitNotice' };
   }
   return { kind: 'error', noticeKey: 'voteFailedNotice' };
@@ -1369,6 +2352,7 @@ export async function loadMyReviewHints({
   hasSession,
   getToken,
   onApply,
+  timeoutMs,
 }: {
   reviewIdsKey: string;
   signal: AbortSignal;
@@ -1378,93 +2362,195 @@ export async function loadMyReviewHints({
     values: Record<string, MyReviewValue>,
     ownedIds: Set<string> | null
   ) => void;
+  timeoutMs?: number;
 }): Promise<void> {
+  if (isSignalAbortedSafe(signal)) {
+    return;
+  }
   // Without a session, or on any failure, no number stays on screen.
   let nextValues: Record<string, MyReviewValue> = {};
   let nextOwnedIds: Set<string> | null = null;
   try {
     const token = reviewIdsKey && hasSession() ? await getToken() : null;
-    if (token && !signal.aborted) {
+    if (token && !isSignalAbortedSafe(signal)) {
       const ids = reviewIdsKey.split(',');
       const valueIds = ids.slice(0, MY_REVIEW_VALUES_MAX_IDS);
       const headers = {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       };
-      const [valuesResult, myIdsResult] = await Promise.allSettled([
-        fetch('/api/v1/rate/reviews/my-values', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ ids: valueIds }),
-          signal,
-          redirect: 'error',
-        }),
-        fetch('/api/v1/rate/reviews/my-ids', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ ids }),
-          signal,
-          redirect: 'error',
-        }),
-      ]);
-      if (
-        signal.aborted ||
-        valuesResult.status !== 'fulfilled' ||
-        myIdsResult.status !== 'fulfilled'
-      ) {
-        if (valuesResult.status === 'fulfilled') {
-          cancelUnreadResponseBody(valuesResult.value);
-        }
-        if (myIdsResult.status === 'fulfilled') {
-          cancelUnreadResponseBody(myIdsResult.value);
-        }
-        if (signal.aborted) {
-          return;
-        }
-        nextValues = {};
-        nextOwnedIds = null;
-      } else {
-        const [valuesPayload, myIdsPayload] = await Promise.all([
-          readJsonOrCancelBody<Record<string, unknown>>(
-            valuesResult.value,
-            signal
+      const valuesTimeout = createLinkedJReviewsTimeoutGuard({
+        externalSignal: signal,
+        timeoutMs,
+      });
+      const myIdsTimeout = createLinkedJReviewsTimeoutGuard({
+        externalSignal: signal,
+        timeoutMs,
+      });
+      try {
+        const [valuesResult, myIdsResult] = await Promise.allSettled([
+          raceGuardedResponse(
+            fetch('/api/v1/rate/reviews/my-values', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ ids: valueIds }),
+              signal: valuesTimeout.signal,
+              redirect: 'error',
+            }),
+            valuesTimeout
           ),
-          readJsonOrCancelBody<Record<string, unknown>>(
-            myIdsResult.value,
-            signal
+          raceGuardedResponse(
+            fetch('/api/v1/rate/reviews/my-ids', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ ids }),
+              signal: myIdsTimeout.signal,
+              redirect: 'error',
+            }),
+            myIdsTimeout
           ),
         ]);
-        if (signal.aborted) {
-          return;
-        }
-        const rawValues = readSafeOwnProp(valuesPayload, 'values');
-        for (const row of Array.isArray(rawValues) ? rawValues : []) {
-          if (!isPlainRecord(row)) continue;
-          const rowId = readSafeOwnProp(row, 'id');
-          const value = parseMyReviewValue(readSafeOwnProp(row, 'score'), {
-            gaps: readSafeOwnProp(row, 'gaps'),
-          });
-          if (isReviewId(rowId) && value) {
-            nextValues[rowId.toLowerCase()] = value;
+        const valuesRes =
+          valuesResult.status === 'fulfilled' &&
+          valuesResult.value !== JREVIEWS_ABORTED_OR_TIMED_OUT
+            ? valuesResult.value
+            : null;
+        const myIdsRes =
+          myIdsResult.status === 'fulfilled' &&
+          myIdsResult.value !== JREVIEWS_ABORTED_OR_TIMED_OUT
+            ? myIdsResult.value
+            : null;
+        if (
+          isSignalAbortedSafe(signal) ||
+          valuesTimeout.didTimeout() ||
+          myIdsTimeout.didTimeout() ||
+          !valuesRes ||
+          !myIdsRes
+        ) {
+          if (valuesRes) {
+            cancelUnreadResponseBody(valuesRes);
+          }
+          if (myIdsRes) {
+            cancelUnreadResponseBody(myIdsRes);
+          }
+          if (isSignalAbortedSafe(signal)) {
+            return;
+          }
+          nextValues = {};
+          nextOwnedIds = null;
+        } else {
+          const [valuesPayload, myIdsPayload] = await Promise.all([
+            readJsonOrCancelBody<Record<string, unknown>>(
+              valuesRes,
+              valuesTimeout.signal
+            ),
+            readJsonOrCancelBody<Record<string, unknown>>(
+              myIdsRes,
+              myIdsTimeout.signal
+            ),
+          ]);
+          if (isSignalAbortedSafe(signal)) {
+            return;
+          }
+          if (valuesTimeout.didTimeout() || myIdsTimeout.didTimeout()) {
+            nextValues = {};
+            nextOwnedIds = null;
+          } else {
+            const valuesProp =
+              valuesPayload && isStrictPlainRecord(valuesPayload)
+                ? readStrictOwnProp(valuesPayload, 'values')
+                : null;
+            if (
+              valuesProp?.ok &&
+              valuesProp.present &&
+              isStrictPlainArray(valuesProp.value) &&
+              !hasOwnWriteOnlyAccessor(valuesProp.value)
+            ) {
+              const rawValues = valuesProp.value;
+              const valueLimit = Math.min(
+                rawValues.length,
+                MY_REVIEW_VALUES_MAX_IDS
+              );
+              const parsedValues: Record<string, MyReviewValue> = {};
+              let valuesValid = true;
+              for (let i = 0; i < valueLimit; i += 1) {
+                const elem = readStrictArrayElement(rawValues, i);
+                if (!elem.ok) {
+                  valuesValid = false;
+                  break;
+                }
+                const row = elem.value;
+                if (!isStrictPlainRecord(row) || hasOwnWriteOnlyAccessor(row)) {
+                  continue;
+                }
+                const rowIdProp = readStrictOwnProp(row, 'id');
+                const scoreProp = readStrictOwnProp(row, 'score');
+                const gapsProp = readStrictOwnProp(row, 'gaps');
+                if (!rowIdProp.ok || !scoreProp.ok || !gapsProp.ok) {
+                  continue;
+                }
+                const rowId = rowIdProp.value;
+                const value = parseMyReviewValue(scoreProp.value, {
+                  gaps: gapsProp.value,
+                });
+                if (isReviewId(rowId) && value) {
+                  setSafeOwnProperty(parsedValues, rowId.toLowerCase(), value);
+                }
+              }
+              if (valuesValid) {
+                nextValues = parsedValues;
+              }
+            }
+            const myIdsOkProp =
+              myIdsPayload && isStrictPlainRecord(myIdsPayload)
+                ? readStrictOwnProp(myIdsPayload, 'ok')
+                : null;
+            const myIdsListProp =
+              myIdsPayload && isStrictPlainRecord(myIdsPayload)
+                ? readStrictOwnProp(myIdsPayload, 'ids')
+                : null;
+            if (
+              myIdsOkProp?.ok &&
+              myIdsOkProp.value === true &&
+              myIdsListProp?.ok &&
+              myIdsListProp.present &&
+              isStrictPlainArray(myIdsListProp.value) &&
+              !hasOwnWriteOnlyAccessor(myIdsListProp.value)
+            ) {
+              const rawIds = myIdsListProp.value;
+              const idLimit = Math.min(rawIds.length, MY_REVIEW_IDS_MAX_IDS);
+              const collectedIds = new Set<string>();
+              let idsValid = true;
+              for (let i = 0; i < idLimit; i += 1) {
+                const elem = readStrictArrayElement(rawIds, i);
+                if (!elem.ok) {
+                  idsValid = false;
+                  break;
+                }
+                if (isReviewId(elem.value)) {
+                  collectedIds.add(elem.value.toLowerCase());
+                }
+              }
+              if (idsValid) {
+                nextOwnedIds = collectedIds;
+              }
+            }
           }
         }
-        const myIdsOk = readSafeOwnProp(myIdsPayload, 'ok');
-        const myIdsList = readSafeOwnProp(myIdsPayload, 'ids');
-        if (myIdsOk === true && Array.isArray(myIdsList)) {
-          nextOwnedIds = new Set(
-            myIdsList.filter(isReviewId).map((id) => id.toLowerCase())
-          );
-        }
+      } finally {
+        valuesTimeout.cleanup();
+        myIdsTimeout.cleanup();
       }
     }
-  } catch (err) {
-    if (signal.aborted || isAbortError(err)) {
+  } catch {
+    if (isSignalAbortedSafe(signal)) {
       return;
     }
     // The hint is optional; the page works without it.
     nextValues = {};
+    nextOwnedIds = null;
   }
-  if (!signal.aborted) {
+  if (!isSignalAbortedSafe(signal)) {
     onApply(nextValues, nextOwnedIds);
   }
 }
@@ -2557,11 +3643,13 @@ export default function JReviewsSection({
 
   async function fetchStarSlice(star: ReviewStarTier) {
     if (!mountedRef.current || (!masterProductId && !productSlug)) return;
-    starFetchControllerRef.current?.abort();
+    abortControllerBestEffort(starFetchControllerRef.current);
     const controller = new AbortController();
     starFetchControllerRef.current = controller;
     setStarFilterLoading(true);
     setStarFilterError(null);
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     try {
       const params = new URLSearchParams();
       if (masterProductId) {
@@ -2572,19 +3660,68 @@ export default function JReviewsSection({
       params.set('star', String(star));
       params.set('hideFake', 'true');
       params.set('limit', '50');
-      const res = await fetch(`/api/v1/rate/reviews?${params.toString()}`, {
-        signal: controller.signal,
-        redirect: 'error',
-      });
-      if (!mountedRef.current || controller.signal.aborted) {
+      timeoutId = setTimeout(() => {
+        timeoutId = null;
+        if (
+          !mountedRef.current ||
+          starFetchControllerRef.current !== controller ||
+          isSignalAbortedSafe(controller.signal)
+        ) {
+          return;
+        }
+        timedOut = true;
+        abortControllerBestEffort(controller, JREVIEWS_TIMEOUT_ABORT_REASON);
+      }, JREVIEWS_FETCH_TIMEOUT_MS);
+      const racedRes = await raceResponsePromiseWithSignal(
+        fetch(`/api/v1/rate/reviews?${params.toString()}`, {
+          signal: controller.signal,
+          redirect: 'error',
+        }),
+        controller.signal
+      );
+      if (racedRes.aborted) {
+        if (
+          timedOut &&
+          mountedRef.current &&
+          starFetchControllerRef.current === controller
+        ) {
+          setStarFilterError(t('starFilterLoadError'));
+        }
+        return;
+      }
+      const res = racedRes.value;
+      if (timedOut) {
+        cancelUnreadResponseBody(res);
+        if (
+          mountedRef.current &&
+          starFetchControllerRef.current === controller
+        ) {
+          setStarFilterError(t('starFilterLoadError'));
+        }
+        return;
+      }
+      if (!mountedRef.current || isSignalAbortedSafe(controller.signal)) {
         cancelUnreadResponseBody(res);
         return;
       }
       const parsed = await parseReviewListFetchResponse(res, controller.signal);
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (timedOut) {
+        if (
+          mountedRef.current &&
+          starFetchControllerRef.current === controller
+        ) {
+          setStarFilterError(t('starFilterLoadError'));
+        }
+        return;
+      }
       if (
         parsed.kind === 'aborted' ||
         !mountedRef.current ||
-        controller.signal.aborted
+        isSignalAbortedSafe(controller.signal)
       ) {
         return;
       }
@@ -2610,6 +3747,7 @@ export default function JReviewsSection({
       }));
     } catch {
       if (
+        !timedOut &&
         shouldSuppressReviewFetchError(
           mountedRef.current,
           controller.signal.aborted
@@ -2617,8 +3755,14 @@ export default function JReviewsSection({
       ) {
         return;
       }
-      setStarFilterError(t('starFilterLoadError'));
+      if (mountedRef.current && starFetchControllerRef.current === controller) {
+        setStarFilterError(t('starFilterLoadError'));
+      }
     } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
       if (starFetchControllerRef.current === controller) {
         starFetchControllerRef.current = null;
         if (mountedRef.current) {
@@ -2759,6 +3903,9 @@ export default function JReviewsSection({
       dispatchOptimisticUserVote({ reviewId, choice: optimisticChoice });
     });
 
+    const voteController = new AbortController();
+    let voteTimedOut = false;
+    let voteTimeoutId: ReturnType<typeof setTimeout> | null = null;
     try {
       const bearerToken = await getBrowserAccessToken();
       if (!mountedRef.current) {
@@ -2778,19 +3925,37 @@ export default function JReviewsSection({
         headers.Authorization = `Bearer ${bearerToken}`;
       }
 
-      const res = await fetch(`/api/reviews/${reviewId}/vote`, {
-        method: 'POST',
-        headers,
-        redirect: 'error',
-        body: JSON.stringify(
-          buildReviewVoteRequestBody(
-            nextAction,
-            nextAction === 'report' ? reportReason : undefined
-          )
-        ),
-      });
-      await settleReviewVoteResponse({
+      voteTimeoutId = setTimeout(() => {
+        voteTimeoutId = null;
+        voteTimedOut = true;
+        abortControllerBestEffort(
+          voteController,
+          JREVIEWS_TIMEOUT_ABORT_REASON
+        );
+      }, JREVIEWS_FETCH_TIMEOUT_MS);
+
+      const racedRes = await raceResponsePromiseWithSignal(
+        fetch(`/api/reviews/${reviewId}/vote`, {
+          method: 'POST',
+          headers,
+          signal: voteController.signal,
+          redirect: 'error',
+          body: JSON.stringify(
+            buildReviewVoteRequestBody(
+              nextAction,
+              nextAction === 'report' ? reportReason : undefined
+            )
+          ),
+        }),
+        voteController.signal
+      );
+      if (racedRes.aborted || voteTimedOut) {
+        throw new Error('Review vote request timed out');
+      }
+      const res = racedRes.value;
+      const voteOutcome = await settleReviewVoteResponse({
         res,
+        signal: voteController.signal,
         reviewId,
         nextAction,
         optimisticChoice,
@@ -2815,6 +3980,19 @@ export default function JReviewsSection({
           rollBackMountedUi(t(noticeKey));
         },
       });
+      if (voteTimeoutId !== null) {
+        clearTimeout(voteTimeoutId);
+        voteTimeoutId = null;
+      }
+      if (voteOutcome.kind === 'aborted') {
+        guestSimulatedVotesRef.current.delete(reviewId);
+        persistReconciledReviewVote(
+          getBrowserLocalStorage(),
+          reviewId,
+          accountPrevVote
+        );
+        rollBackMountedUi(t('voteFailedNotice'));
+      }
     } catch (err) {
       guestSimulatedVotesRef.current.delete(reviewId);
       persistReconciledReviewVote(
@@ -2825,6 +4003,10 @@ export default function JReviewsSection({
       console.error('Failed to sync review vote:', err);
       rollBackMountedUi(t('voteFailedNotice'));
     } finally {
+      if (voteTimeoutId !== null) {
+        clearTimeout(voteTimeoutId);
+        voteTimeoutId = null;
+      }
       inFlightVoteIdsRef.current.delete(reviewId);
       if (mountedRef.current) {
         setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
@@ -2844,11 +4026,13 @@ export default function JReviewsSection({
     ) {
       return;
     }
-    loadMoreControllerRef.current?.abort();
+    abortControllerBestEffort(loadMoreControllerRef.current);
     const controller = new AbortController();
     loadMoreControllerRef.current = controller;
     setLoadingMore(true);
     setLoadMoreError(null);
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     try {
       const params = new URLSearchParams();
       if (masterProductId) {
@@ -2862,19 +4046,68 @@ export default function JReviewsSection({
       }
       params.set('limit', '50');
       params.set('cursor', cursorToFetch);
-      const res = await fetch(`/api/v1/rate/reviews?${params.toString()}`, {
-        signal: controller.signal,
-        redirect: 'error',
-      });
-      if (!mountedRef.current || controller.signal.aborted) {
+      timeoutId = setTimeout(() => {
+        timeoutId = null;
+        if (
+          !mountedRef.current ||
+          loadMoreControllerRef.current !== controller ||
+          isSignalAbortedSafe(controller.signal)
+        ) {
+          return;
+        }
+        timedOut = true;
+        abortControllerBestEffort(controller, JREVIEWS_TIMEOUT_ABORT_REASON);
+      }, JREVIEWS_FETCH_TIMEOUT_MS);
+      const racedRes = await raceResponsePromiseWithSignal(
+        fetch(`/api/v1/rate/reviews?${params.toString()}`, {
+          signal: controller.signal,
+          redirect: 'error',
+        }),
+        controller.signal
+      );
+      if (racedRes.aborted) {
+        if (
+          timedOut &&
+          mountedRef.current &&
+          loadMoreControllerRef.current === controller
+        ) {
+          setLoadMoreError(t('loadMoreReviewsError'));
+        }
+        return;
+      }
+      const res = racedRes.value;
+      if (timedOut) {
+        cancelUnreadResponseBody(res);
+        if (
+          mountedRef.current &&
+          loadMoreControllerRef.current === controller
+        ) {
+          setLoadMoreError(t('loadMoreReviewsError'));
+        }
+        return;
+      }
+      if (!mountedRef.current || isSignalAbortedSafe(controller.signal)) {
         cancelUnreadResponseBody(res);
         return;
       }
       const parsed = await parseReviewListFetchResponse(res, controller.signal);
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (timedOut) {
+        if (
+          mountedRef.current &&
+          loadMoreControllerRef.current === controller
+        ) {
+          setLoadMoreError(t('loadMoreReviewsError'));
+        }
+        return;
+      }
       if (
         parsed.kind === 'aborted' ||
         !mountedRef.current ||
-        controller.signal.aborted
+        isSignalAbortedSafe(controller.signal)
       ) {
         return;
       }
@@ -2919,6 +4152,7 @@ export default function JReviewsSection({
       }
     } catch {
       if (
+        !timedOut &&
         shouldSuppressReviewFetchError(
           mountedRef.current,
           controller.signal.aborted
@@ -2926,8 +4160,14 @@ export default function JReviewsSection({
       ) {
         return;
       }
-      setLoadMoreError(t('loadMoreReviewsError'));
+      if (mountedRef.current && loadMoreControllerRef.current === controller) {
+        setLoadMoreError(t('loadMoreReviewsError'));
+      }
     } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
       if (loadMoreControllerRef.current === controller) {
         loadMoreControllerRef.current = null;
         if (mountedRef.current) {
@@ -2957,6 +4197,18 @@ export default function JReviewsSection({
     submittingReviewRef.current = true;
     setSubmittingReview(true);
     const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
+    const submitController = new AbortController();
+    let submitTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const armSubmitTimeout = (): AbortSignal => {
+      submitTimeoutId = setTimeout(() => {
+        submitTimeoutId = null;
+        abortControllerBestEffort(
+          submitController,
+          JREVIEWS_TIMEOUT_ABORT_REASON
+        );
+      }, JREVIEWS_FETCH_TIMEOUT_MS);
+      return submitController.signal;
+    };
     try {
       const avgStar = Math.round(
         Object.values(criteriaScores).reduce((a, b) => a + b, 0) /
@@ -2967,6 +4219,7 @@ export default function JReviewsSection({
       const res = await fetch('/api/v1/rate/reviews', {
         method: 'POST',
         headers,
+        signal: armSubmitTimeout(),
         redirect: 'error',
         body: JSON.stringify({
           masterProductId,
@@ -2979,6 +4232,7 @@ export default function JReviewsSection({
       });
       await settleReviewMutationResponse({
         res,
+        signal: submitController.signal,
         mode: 'create',
         cacheKey,
         storage: getBrowserLocalStorage(),
@@ -3003,6 +4257,10 @@ export default function JReviewsSection({
         setSubmitError(t('errNetworkFailed'));
       }
     } finally {
+      if (submitTimeoutId !== null) {
+        clearTimeout(submitTimeoutId);
+        submitTimeoutId = null;
+      }
       submittingReviewRef.current = false;
       if (mountedRef.current) {
         setSubmittingReview(false);
@@ -3148,6 +4406,18 @@ export default function JReviewsSection({
     savingV1EditRef.current = true;
     setSavingV1Edit(true);
     const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
+    const editController = new AbortController();
+    let editTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const armEditTimeout = (): AbortSignal => {
+      editTimeoutId = setTimeout(() => {
+        editTimeoutId = null;
+        abortControllerBestEffort(
+          editController,
+          JREVIEWS_TIMEOUT_ABORT_REASON
+        );
+      }, JREVIEWS_FETCH_TIMEOUT_MS);
+      return editController.signal;
+    };
     try {
       const trimmedVariation = editV1Variation.trim();
       const preservedCriteria: Record<string, number> = {};
@@ -3171,6 +4441,7 @@ export default function JReviewsSection({
       const res = await fetch(`/api/v1/rate/reviews/${rev.id}`, {
         method: 'PATCH',
         headers,
+        signal: armEditTimeout(),
         redirect: 'error',
         body: JSON.stringify({
           ...(masterProductId ? { masterProductId } : {}),
@@ -3188,6 +4459,7 @@ export default function JReviewsSection({
       });
       await settleReviewMutationResponse({
         res,
+        signal: editController.signal,
         mode: 'edit',
         cacheKey,
         storage: getBrowserLocalStorage(),
@@ -3211,6 +4483,10 @@ export default function JReviewsSection({
         applyScopedEditV1Error(t('errNetworkFailed'));
       }
     } finally {
+      if (editTimeoutId !== null) {
+        clearTimeout(editTimeoutId);
+        editTimeoutId = null;
+      }
       savingV1EditRef.current = false;
       if (mountedRef.current) {
         setSavingV1Edit(false);
@@ -3231,16 +4507,30 @@ export default function JReviewsSection({
     setDeletingIds((prev) => ({ ...prev, [reviewId]: true }));
     setMutationError(null);
     const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
+    const deleteController = new AbortController();
+    let deleteTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const armDeleteTimeout = (): AbortSignal => {
+      deleteTimeoutId = setTimeout(() => {
+        deleteTimeoutId = null;
+        abortControllerBestEffort(
+          deleteController,
+          JREVIEWS_TIMEOUT_ABORT_REASON
+        );
+      }, JREVIEWS_FETCH_TIMEOUT_MS);
+      return deleteController.signal;
+    };
     try {
       const headers = await jsonWriteHeaders();
       if (!mountedRef.current) return;
       const res = await fetch(`/api/v1/rate/reviews/${reviewId}`, {
         method: 'DELETE',
         headers,
+        signal: armDeleteTimeout(),
         redirect: 'error',
       });
       await settleReviewMutationResponse({
         res,
+        signal: deleteController.signal,
         mode: 'delete',
         reviewId,
         cacheKey,
@@ -3289,6 +4579,10 @@ export default function JReviewsSection({
         setMutationError(t('errNetworkFailed'));
       }
     } finally {
+      if (deleteTimeoutId !== null) {
+        clearTimeout(deleteTimeoutId);
+        deleteTimeoutId = null;
+      }
       inFlightDeleteIdsRef.current.delete(reviewId);
       if (mountedRef.current) {
         setDeletingIds((prev) => deleteOwnRecordKey(prev, reviewId));
