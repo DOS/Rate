@@ -2965,7 +2965,7 @@ async function main() {
       '/api/v1/rate/products': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '429', '500'],
+        expectedStatuses: ['200', '400', '429', '500', '503'],
       },
       '/api/v1/rate/products/{slug}': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
