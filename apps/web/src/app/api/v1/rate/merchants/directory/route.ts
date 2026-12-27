@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { getCachedMerchantsList } from '@/server/rate';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -12,6 +13,8 @@ import {
 } from '@/lib/merchant-directory';
 import type { MerchantSummary } from '@/lib/rate-domain';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -30,15 +33,28 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
 const MAX_DIRECTORY_MERCHANTS = 50_000;
 const MAX_SANITIZE_DEPTH = 6;
 const MAX_SANITIZE_KEYS = 128;
 const MAX_SANITIZE_ARRAY_ITEMS = 50_000;
 
+const PUBLIC_API_NOSNIFF_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'X-Content-Type-Options': 'nosniff',
+};
+
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
+
+type ExtractedSearchParams =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'error'; readonly error: unknown };
 
 function safeGetOwn(obj: unknown, key: string): unknown {
   if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
@@ -152,9 +168,11 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i];
       if (!key) continue;
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
       const sanitized = sanitizeJsonValue(safeGetOwn(value, key), depth + 1);
       if (sanitized !== undefined) {
-        setOwnProperty(out, sanitizeLoneSurrogates(key), sanitized);
+        setOwnProperty(out, cleanKey, sanitized);
       }
     }
     return out;
@@ -162,32 +180,234 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
   return undefined;
 }
 
-function extractSearchParams(request: unknown): URLSearchParams {
-  if (request !== null && typeof request === 'object') {
-    if ('nextUrl' in request) {
-      const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
-      if (nextUrl !== null && typeof nextUrl === 'object') {
-        const sp = (nextUrl as { searchParams?: unknown }).searchParams;
-        if (sp instanceof URLSearchParams) {
-          return sp;
-        }
-      }
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  while (cur !== null && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
     }
-    const rawUrl = (request as { url?: unknown }).url;
-    if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+    cur = Object.getPrototypeOf(cur);
+  }
+  return false;
+}
+
+function parseValidatedHttpOrRelativeUrl(rawUrl: string): URL | null {
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return null;
+  }
+  const trimmedUrl = rawUrl.trim();
+  if (
+    trimmedUrl.length === 0 ||
+    trimmedUrl.startsWith('//') ||
+    trimmedUrl.startsWith('/\\') ||
+    trimmedUrl.startsWith('\\')
+  ) {
+    return null;
+  }
+  try {
+    const isRelative = trimmedUrl.startsWith('/');
+    const parsed = isRelative
+      ? new URL(trimmedUrl, 'https://rate.vn')
+      : new URL(trimmedUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (isRelative && parsed.origin !== 'https://rate.vn') {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let hasEntries = false;
+  try {
+    hasEntries = hasNonObjectProtoProp(rawParams, 'entries');
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (!hasEntries) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        !safeIsArray(entry) ||
+        entry.length < 2 ||
+        !Object.hasOwn(entry, 0) ||
+        !Object.hasOwn(entry, 1)
+      ) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { kind: 'unreadable' };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      const key = sanitizeLoneSurrogates(rawKey);
+      if (!key || UNSAFE_KEYS.has(key)) continue;
+      URLSearchParams.prototype.append.call(
+        clean,
+        key,
+        sanitizeLoneSurrogates(rawVal)
+      );
+    }
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  return { kind: 'ok', params: clean };
+}
+
+function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    return { kind: 'error', error: new TypeError('Invalid request object') };
+  }
+
+  let hasNextUrl = false;
+  try {
+    hasNextUrl = hasNonObjectProtoProp(request, 'nextUrl');
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+
+  if (hasNextUrl) {
+    let nextUrl: unknown;
+    try {
+      nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    } catch (error) {
+      return { kind: 'error', error };
+    }
+
+    if (
+      nextUrl !== null &&
+      typeof nextUrl === 'object' &&
+      !safeIsArray(nextUrl)
+    ) {
       try {
-        return new URL(rawUrl).searchParams;
+        if (hasNonObjectProtoProp(nextUrl, 'href')) {
+          const href = (nextUrl as { href?: unknown }).href;
+          if (
+            href !== undefined &&
+            (typeof href !== 'string' ||
+              parseValidatedHttpOrRelativeUrl(href) === null)
+          ) {
+            return { kind: 'invalid_url' };
+          }
+        }
       } catch {
-        return new URLSearchParams();
+        // Fall back to searchParams or request.url if nextUrl.href throws.
+      }
+
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const sp = (nextUrl as { searchParams?: unknown }).searchParams;
+          const copied = copyBoundedSearchParams(sp);
+          if (copied.kind === 'ok' || copied.kind === 'invalid_url') {
+            return copied;
+          }
+        }
+      } catch {
+        // Fall back to request.url when nextUrl.searchParams throws.
       }
     }
   }
-  return new URLSearchParams();
+
+  let hasUrl = false;
+  try {
+    hasUrl = hasNonObjectProtoProp(request, 'url');
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+
+  if (hasUrl) {
+    let rawUrl: unknown;
+    try {
+      rawUrl = (request as { url?: unknown }).url;
+    } catch (error) {
+      return { kind: 'error', error };
+    }
+    if (rawUrl !== undefined) {
+      if (typeof rawUrl !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      const parsed = parseValidatedHttpOrRelativeUrl(rawUrl);
+      if (!parsed) {
+        return { kind: 'invalid_url' };
+      }
+      const copied = copyBoundedSearchParams(parsed.searchParams);
+      if (copied.kind === 'ok') {
+        return copied;
+      }
+      return { kind: 'invalid_url' };
+    }
+  }
+
+  return { kind: 'ok', params: new URLSearchParams() };
 }
 
 function safeSearchParam(sp: URLSearchParams, key: string): string | null {
+  if (UNSAFE_KEYS.has(key)) return null;
   try {
-    const raw = sp.get(key);
+    const raw = URLSearchParams.prototype.get.call(sp, key);
     return typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : null;
   } catch {
     return null;
@@ -211,7 +431,7 @@ function safeNonNegativeInt(value: unknown, fallback: number): number {
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: PUBLIC_API_NOSNIFF_HEADERS,
   });
 }
 
@@ -223,7 +443,29 @@ export async function OPTIONS() {
  */
 export async function GET(request: NextRequest) {
   try {
-    const sp = extractSearchParams(request);
+    const extracted = extractBoundedSearchParams(request);
+    if (extracted.kind === 'error') {
+      return jsonApiError(
+        500,
+        'Failed to fetch merchant directory',
+        safeIsError(extracted.error) ? extracted.error : undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+    if (extracted.kind === 'invalid_url') {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Invalid request URL',
+          code: 'INVALID_QUERY',
+        },
+        {
+          status: 400,
+          headers: PUBLIC_API_ERROR_HEADERS,
+        }
+      );
+    }
+    const sp = extracted.params;
     const filters = parseMerchantDirectoryFilters((key) =>
       safeSearchParam(sp, key)
     );
@@ -296,11 +538,24 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(payload, {
       status: 200,
       headers: {
-        ...PUBLIC_API_CORS_HEADERS,
+        ...PUBLIC_API_NOSNIFF_HEADERS,
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
       },
     });
   } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Merchant directory is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        {
+          status: 503,
+          headers: PUBLIC_API_ERROR_HEADERS,
+        }
+      );
+    }
     return jsonApiError(
       500,
       'Failed to fetch merchant directory',
