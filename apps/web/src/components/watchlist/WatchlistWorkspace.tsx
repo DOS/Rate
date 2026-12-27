@@ -14,7 +14,10 @@ import ContentText from '@/components/elementary/ContentText';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -458,12 +461,14 @@ export function resolveWatchlistUnsubscribeResponseStatus(
 ): WatchlistUnsubscribeBannerStatus {
   if (
     typeof httpStatus !== 'number' ||
-    !Number.isFinite(httpStatus) ||
+    !Number.isInteger(httpStatus) ||
+    httpStatus < 100 ||
+    httpStatus > 599 ||
     isWatchlistNoContentStatus(httpStatus)
   ) {
     return 'error';
   }
-  const rec = isPlainRecord(body) ? body : null;
+  const rec = isStrictWatchlistPlainRecord(body) ? body : null;
   if (
     httpStatus >= 200 &&
     httpStatus < 300 &&
@@ -1981,23 +1986,632 @@ export function formatWatchlistPortfolioAverageRating(
 
 export { cancelUnreadResponseBody };
 
+export const MAX_WATCHLIST_GET_RESPONSE_BYTES = 512 * 1024;
+export const MAX_WATCHLIST_PRODUCT_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const MAX_WATCHLIST_POST_RESPONSE_BYTES = 64 * 1024;
+export const WATCHLIST_GET_TIMEOUT_MS = 10_000;
+export const WATCHLIST_POST_TIMEOUT_MS = 15_000;
+
+const MAX_WATCHLIST_FETCH_TIMEOUT_MS = 60_000;
 const MAX_WATCHLIST_CONTENT_TYPE_LENGTH = 512;
+const MAX_WATCHLIST_CONTENT_LENGTH_HEADER_LENGTH = 64;
+const MAX_WATCHLIST_SYNTHETIC_JSON_DEPTH = 32;
 const WATCHLIST_JSON_MEDIA_TYPE_RE =
   /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_WATCHLIST_CONTENT_LENGTH_RE = /^\d+$/;
 const ABORTED_WATCHLIST_JSON_READ = Symbol('aborted_watchlist_json_read');
+const WATCHLIST_ABORTED_OR_TIMED_OUT = Symbol('watchlist_aborted_or_timed_out');
+const WATCHLIST_TIMEOUT_ABORT_REASON = Symbol('watchlist_timeout_abort');
 
 function noopWatchlist(): void {}
 
 export type WatchlistFetchResponseLike = {
   readonly ok?: boolean;
   readonly status?: number;
+  readonly type?: string;
+  readonly bodyUsed?: boolean;
   readonly headers?: { readonly get?: (name: string) => string | null } | null;
-  readonly body?: { readonly cancel?: () => unknown } | null;
+  readonly body?: {
+    readonly locked?: boolean;
+    readonly cancel?: () => unknown;
+    readonly getReader?: () => ReadableStreamDefaultReader<Uint8Array>;
+  } | null;
+  readonly text?: () => Promise<string>;
   readonly json?: () => Promise<unknown>;
 };
 
 export function isWatchlistNoContentStatus(status: unknown): boolean {
   return status === 204 || status === 205;
+}
+
+function isWatchlistSignalAborted(
+  signal: AbortSignal | null | undefined
+): boolean {
+  if (!signal) return false;
+  try {
+    return signal.aborted === true;
+  } catch {
+    return true;
+  }
+}
+
+function abortWatchlistControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveWatchlistTimeoutMs(
+  rawTimeoutMs: number | undefined,
+  fallbackMs: number
+): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_WATCHLIST_FETCH_TIMEOUT_MS);
+  }
+  return fallbackMs;
+}
+
+function isStrictWatchlistPlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isWriteOnlyWatchlistDescriptor(
+  descriptor: PropertyDescriptor
+): boolean {
+  const hasOwnValue = Object.hasOwn(descriptor, 'value');
+  const hasOwnGetter =
+    Object.hasOwn(descriptor, 'get') && typeof descriptor.get === 'function';
+  return !hasOwnValue && !hasOwnGetter;
+}
+
+function hasWatchlistOwnProtoKey(
+  root: unknown,
+  maxDepth = MAX_WATCHLIST_SYNTHETIC_JSON_DEPTH
+): boolean {
+  const active = new WeakSet<object>();
+  const walk = (value: unknown, depth: number): boolean => {
+    if (value === null || typeof value !== 'object') {
+      return false;
+    }
+    if (depth > maxDepth) {
+      return true;
+    }
+    if (active.has(value)) {
+      return true;
+    }
+    active.add(value);
+    try {
+      if (safeIsWatchlistArray(value)) {
+        const len = value.length;
+        if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+          return true;
+        }
+        for (let i = 0; i < len; i += 1) {
+          if (walk(value[i], depth + 1)) return true;
+        }
+        return false;
+      }
+      if (!isStrictWatchlistPlainRecord(value)) {
+        return true;
+      }
+      const names = Object.getOwnPropertyNames(value);
+      for (let i = 0; i < names.length; i += 1) {
+        const key = names[i]!;
+        if (key === '__proto__') return true;
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (!desc) continue;
+        if (isWriteOnlyWatchlistDescriptor(desc)) return true;
+        if (desc.enumerable !== true) continue;
+        const propVal = Object.hasOwn(desc, 'value')
+          ? desc.value
+          : desc.get!.call(value);
+        if (walk(propVal, depth + 1)) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    } finally {
+      active.delete(value);
+    }
+  };
+  return walk(root, 0);
+}
+
+export function readSafeWatchlistStatus(
+  res: WatchlistFetchResponseLike | null | undefined
+): number | null {
+  if (!res || typeof res !== 'object') return null;
+  try {
+    const type = res.type;
+    if (
+      type !== undefined &&
+      (typeof type !== 'string' ||
+        (type !== 'basic' && type !== 'cors' && type !== 'default'))
+    ) {
+      return null;
+    }
+    const status = res.status;
+    if (
+      typeof status !== 'number' ||
+      !Number.isInteger(status) ||
+      status < 100 ||
+      status > 599
+    ) {
+      return null;
+    }
+    return status;
+  } catch {
+    return null;
+  }
+}
+
+type SafeWatchlistOkResult =
+  { readonly ok: true; readonly value: boolean } | { readonly ok: false };
+
+function readSafeWatchlistOk(
+  res: WatchlistFetchResponseLike | null | undefined
+): SafeWatchlistOkResult {
+  if (!res || typeof res !== 'object') return { ok: false };
+  try {
+    return { ok: true, value: res.ok === true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isBoundedWatchlistContentLengthAllowed(
+  res: WatchlistFetchResponseLike,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = res.headers;
+    if (headers === null || headers === undefined) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (
+    raw.length > MAX_WATCHLIST_CONTENT_LENGTH_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_WATCHLIST_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+function countWatchlistJsonStringUtf8BytesBounded(
+  value: string,
+  budget: number
+): number {
+  if (budget < 0 || value.length > budget) {
+    return -1;
+  }
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      if (
+        code === 0x22 ||
+        code === 0x5c ||
+        code === 0x08 ||
+        code === 0x0c ||
+        code === 0x0a ||
+        code === 0x0d ||
+        code === 0x09
+      ) {
+        bytes += 2;
+      } else if (code < 0x20) {
+        bytes += 6;
+      } else {
+        bytes += 1;
+      }
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += code >= 0xd800 && code <= 0xdfff ? 6 : 3;
+    }
+    if (bytes > budget) {
+      return -1;
+    }
+  }
+  return bytes;
+}
+
+function isWatchlistJsonValueWithinByteLimit(
+  root: unknown,
+  maxBytes: number
+): boolean {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    return false;
+  }
+  let used = 0;
+  const active = new WeakSet<object>();
+  const add = (n: number): boolean => {
+    used += n;
+    return used <= maxBytes;
+  };
+
+  const walk = (value: unknown, depth: number): boolean => {
+    if (depth > MAX_WATCHLIST_SYNTHETIC_JSON_DEPTH) {
+      return false;
+    }
+    if (value === null || value === undefined) {
+      return add(4);
+    }
+    if (typeof value === 'boolean') {
+      return add(value ? 4 : 5);
+    }
+    if (typeof value === 'number') {
+      return add(Number.isFinite(value) ? String(value).length : 4);
+    }
+    if (typeof value === 'string') {
+      if (!add(2)) return false;
+      const strBytes = countWatchlistJsonStringUtf8BytesBounded(
+        value,
+        maxBytes - used
+      );
+      if (strBytes < 0) return false;
+      return add(strBytes);
+    }
+    if (typeof value !== 'object') {
+      return false;
+    }
+    if (safeIsWatchlistArray(value)) {
+      if (active.has(value)) return false;
+      active.add(value);
+      try {
+        const len = value.length;
+        if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+          return false;
+        }
+        if (!add(2)) return false;
+        if (len > 0 && used + len * 2 - 1 > maxBytes) {
+          return false;
+        }
+        for (let i = 0; i < len; i += 1) {
+          if (i > 0 && !add(1)) return false;
+          const desc = Object.getOwnPropertyDescriptor(value, String(i));
+          if (desc === undefined) {
+            if (!add(4)) return false;
+            continue;
+          }
+          if (isWriteOnlyWatchlistDescriptor(desc)) {
+            return false;
+          }
+          const elem = Object.hasOwn(desc, 'value')
+            ? desc.value
+            : desc.get!.call(value);
+          if (!walk(elem, depth + 1)) {
+            return false;
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        active.delete(value);
+      }
+    }
+    if (!isStrictWatchlistPlainRecord(value)) {
+      return false;
+    }
+    if (active.has(value)) return false;
+    active.add(value);
+    try {
+      if (!add(2)) return false;
+      const names = Object.getOwnPropertyNames(value);
+      let emitted = 0;
+      for (let i = 0; i < names.length; i += 1) {
+        const key = names[i]!;
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (!desc) continue;
+        if (isWriteOnlyWatchlistDescriptor(desc)) {
+          return false;
+        }
+        if (desc.enumerable !== true) continue;
+        const propVal = Object.hasOwn(desc, 'value')
+          ? desc.value
+          : desc.get!.call(value);
+        if (propVal === undefined) continue;
+        if (emitted > 0 && !add(1)) return false;
+        if (!add(3)) return false;
+        const keyBytes = countWatchlistJsonStringUtf8BytesBounded(
+          key,
+          maxBytes - used
+        );
+        if (keyBytes < 0 || !add(keyBytes)) return false;
+        if (!walk(propVal, depth + 1)) return false;
+        emitted += 1;
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      active.delete(value);
+    }
+  };
+
+  return walk(root, 0);
+}
+
+interface SafeWatchlistBridgedSignal {
+  readonly signal: AbortSignal | undefined;
+  readonly alreadyAborted: boolean;
+  readonly cleanup: () => void;
+}
+
+function createSafeWatchlistBridgedSignal(
+  externalSignal: AbortSignal | undefined
+): SafeWatchlistBridgedSignal {
+  if (!externalSignal) {
+    return { signal: undefined, alreadyAborted: false, cleanup: noopWatchlist };
+  }
+  if (isWatchlistSignalAborted(externalSignal)) {
+    return { signal: undefined, alreadyAborted: true, cleanup: noopWatchlist };
+  }
+  const bridgeController = new AbortController();
+  let attached = false;
+  let cleanedUp = false;
+  const onAbort = (): void => {
+    abortWatchlistControllerBestEffort(bridgeController);
+  };
+  try {
+    externalSignal.addEventListener('abort', onAbort, { once: true });
+    attached = true;
+  } catch {
+    abortWatchlistControllerBestEffort(bridgeController);
+    return { signal: undefined, alreadyAborted: true, cleanup: noopWatchlist };
+  }
+  if (isWatchlistSignalAborted(externalSignal)) {
+    abortWatchlistControllerBestEffort(bridgeController);
+    try {
+      externalSignal.removeEventListener('abort', onAbort);
+    } catch {
+      // Ignore cleanup errors on custom AbortSignal implementations.
+    }
+    return { signal: undefined, alreadyAborted: true, cleanup: noopWatchlist };
+  }
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (attached) {
+      attached = false;
+      try {
+        externalSignal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  };
+  return {
+    signal: bridgeController.signal,
+    alreadyAborted: false,
+    cleanup,
+  };
+}
+
+async function raceWatchlistWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbortCleanup: () => void
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isWatchlistSignalAborted(signal)) {
+    onAbortCleanup();
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  let abortPromise: Promise<typeof ABORTED_WATCHLIST_JSON_READ> | null = null;
+  if (signal) {
+    let listenerError = false;
+    abortPromise = new Promise<typeof ABORTED_WATCHLIST_JSON_READ>(
+      (resolve) => {
+        if (isWatchlistSignalAborted(signal)) {
+          onAbortCleanup();
+          resolve(ABORTED_WATCHLIST_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          onAbortCleanup();
+          resolve(ABORTED_WATCHLIST_JSON_READ);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+        } catch {
+          listenerError = true;
+          onAbort = null;
+          onAbortCleanup();
+          resolve(ABORTED_WATCHLIST_JSON_READ);
+        }
+      }
+    );
+    if (listenerError || isWatchlistSignalAborted(signal)) {
+      if (onAbort) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore cleanup errors on custom AbortSignal implementations.
+        }
+        onAbort = null;
+      }
+      onAbortCleanup();
+      return { aborted: true };
+    }
+  }
+
+  try {
+    const workPromise = Promise.resolve().then(work);
+    if (abortPromise) {
+      workPromise.then(noopWatchlist, noopWatchlist);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (
+        raced === ABORTED_WATCHLIST_JSON_READ ||
+        isWatchlistSignalAborted(signal)
+      ) {
+        onAbortCleanup();
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (isWatchlistSignalAborted(signal)) {
+      onAbortCleanup();
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  }
+}
+
+interface LinkedWatchlistTimeoutGuard {
+  readonly signal: AbortSignal;
+  readonly racePromise: Promise<typeof WATCHLIST_ABORTED_OR_TIMED_OUT>;
+  readonly didTimeout: () => boolean;
+  readonly cleanup: () => void;
+}
+
+function createLinkedWatchlistTimeoutGuard(options: {
+  readonly externalSignal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly fallbackTimeoutMs: number;
+}): LinkedWatchlistTimeoutGuard {
+  const resolvedTimeoutMs = resolveWatchlistTimeoutMs(
+    options.timeoutMs,
+    options.fallbackTimeoutMs
+  );
+  const linkedController = new AbortController();
+  let timedOut = false;
+  let cleanedUp = false;
+  let attached = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let resolveRace!: (value: typeof WATCHLIST_ABORTED_OR_TIMED_OUT) => void;
+  const racePromise = new Promise<typeof WATCHLIST_ABORTED_OR_TIMED_OUT>(
+    (resolve) => {
+      resolveRace = resolve;
+    }
+  );
+
+  const clearTimer = (): void => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const onExternalAbort = (): void => {
+    clearTimer();
+    abortWatchlistControllerBestEffort(linkedController);
+    resolveRace(WATCHLIST_ABORTED_OR_TIMED_OUT);
+  };
+
+  let failedClosed = false;
+  if (options.externalSignal) {
+    if (isWatchlistSignalAborted(options.externalSignal)) {
+      failedClosed = true;
+      abortWatchlistControllerBestEffort(linkedController);
+      resolveRace(WATCHLIST_ABORTED_OR_TIMED_OUT);
+    } else {
+      try {
+        options.externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+        attached = true;
+      } catch {
+        failedClosed = true;
+        abortWatchlistControllerBestEffort(linkedController);
+        resolveRace(WATCHLIST_ABORTED_OR_TIMED_OUT);
+      }
+      if (!failedClosed && isWatchlistSignalAborted(options.externalSignal)) {
+        failedClosed = true;
+        abortWatchlistControllerBestEffort(linkedController);
+        resolveRace(WATCHLIST_ABORTED_OR_TIMED_OUT);
+      }
+    }
+  }
+
+  if (!failedClosed) {
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (cleanedUp || isWatchlistSignalAborted(options.externalSignal)) {
+        return;
+      }
+      timedOut = true;
+      abortWatchlistControllerBestEffort(
+        linkedController,
+        WATCHLIST_TIMEOUT_ABORT_REASON
+      );
+      resolveRace(WATCHLIST_ABORTED_OR_TIMED_OUT);
+    }, resolvedTimeoutMs);
+  }
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimer();
+    if (attached && options.externalSignal) {
+      attached = false;
+      try {
+        options.externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  };
+
+  return {
+    signal: linkedController.signal,
+    racePromise,
+    didTimeout: () => timedOut,
+    cleanup,
+  };
 }
 
 export function isWatchlistJsonContentType(
@@ -2027,80 +2641,194 @@ export function isWatchlistJsonContentType(
 
 export async function readWatchlistJsonRecord(
   res: WatchlistFetchResponseLike | null | undefined,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxBytes: number = MAX_WATCHLIST_GET_RESPONSE_BYTES
 ): Promise<Record<string, unknown> | null> {
-  if (!res) return null;
-  if (signal?.aborted) {
+  if (!res || typeof res !== 'object') return null;
+
+  let cancelled = false;
+  const cancelOnce = (): void => {
+    if (cancelled) return;
+    cancelled = true;
     cancelUnreadResponseBody(res);
+  };
+
+  if (isWatchlistSignalAborted(signal)) {
+    cancelOnce();
     return null;
   }
-  let status: unknown;
-  try {
-    status = res.status;
-  } catch {
-    cancelUnreadResponseBody(res);
+
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
+    cancelOnce();
     return null;
   }
-  if (isWatchlistNoContentStatus(status)) {
-    cancelUnreadResponseBody(res);
+
+  const status = readSafeWatchlistStatus(res);
+  if (status === null || isWatchlistNoContentStatus(status)) {
+    cancelOnce();
     return null;
   }
+
   if (!isWatchlistJsonContentType(res)) {
-    cancelUnreadResponseBody(res);
+    cancelOnce();
     return null;
   }
+
+  if (!isBoundedWatchlistContentLengthAllowed(res, maxBytes)) {
+    cancelOnce();
+    return null;
+  }
+
+  try {
+    if (res.bodyUsed === true) {
+      cancelOnce();
+      return null;
+    }
+  } catch {
+    cancelOnce();
+    return null;
+  }
+
+  let bodyIsNullish = false;
+  let hasStreamBody = false;
+  try {
+    const body = res.body;
+    if (body == null) {
+      bodyIsNullish = true;
+    } else {
+      if (typeof body !== 'object') {
+        cancelOnce();
+        return null;
+      }
+      if (body.locked === true) {
+        cancelOnce();
+        return null;
+      }
+      const rawGetReader = body.getReader;
+      if (rawGetReader !== undefined && typeof rawGetReader !== 'function') {
+        cancelOnce();
+        return null;
+      }
+      hasStreamBody = typeof rawGetReader === 'function';
+    }
+  } catch {
+    cancelOnce();
+    return null;
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = res.text;
+  } catch {
+    cancelOnce();
+    return null;
+  }
+  const hasTextMethod = typeof textFn === 'function';
+
+  if (hasStreamBody || (bodyIsNullish && hasTextMethod)) {
+    const bridged = createSafeWatchlistBridgedSignal(signal);
+    if (bridged.alreadyAborted) {
+      bridged.cleanup();
+      cancelOnce();
+      return null;
+    }
+    let bounded: Awaited<ReturnType<typeof readBoundedJsonResponse>>;
+    try {
+      bounded = await readBoundedJsonResponse(
+        res as unknown as Response,
+        maxBytes,
+        bridged.signal
+      );
+    } catch {
+      cancelOnce();
+      return null;
+    } finally {
+      bridged.cleanup();
+    }
+    if (!bounded.ok || isWatchlistSignalAborted(signal)) {
+      cancelOnce();
+      return null;
+    }
+    if (
+      !isStrictWatchlistPlainRecord(bounded.value) ||
+      hasWatchlistOwnProtoKey(bounded.value)
+    ) {
+      return null;
+    }
+    return bounded.value;
+  }
+
+  if (hasTextMethod) {
+    try {
+      const raced = await raceWatchlistWithAbortSignal(
+        () => (textFn as (this: unknown) => Promise<unknown>).call(res),
+        signal,
+        cancelOnce
+      );
+      if (raced.aborted || typeof raced.value !== 'string') {
+        cancelOnce();
+        return null;
+      }
+      const rawText = raced.value;
+      if (
+        rawText.length > maxBytes ||
+        new TextEncoder().encode(rawText).byteLength > maxBytes
+      ) {
+        cancelOnce();
+        return null;
+      }
+      const parsed = JSON.parse(rawText) as unknown;
+      if (
+        !isStrictWatchlistPlainRecord(parsed) ||
+        hasWatchlistOwnProtoKey(parsed)
+      ) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      cancelOnce();
+      return null;
+    }
+  }
+
   let jsonFn: unknown;
   try {
     jsonFn = res.json;
   } catch {
-    cancelUnreadResponseBody(res);
+    cancelOnce();
     return null;
   }
   if (typeof jsonFn !== 'function') {
-    cancelUnreadResponseBody(res);
+    cancelOnce();
     return null;
   }
 
-  let onAbort: (() => void) | null = null;
-  const abortPromise: Promise<typeof ABORTED_WATCHLIST_JSON_READ> | null =
-    signal
-      ? new Promise<typeof ABORTED_WATCHLIST_JSON_READ>((resolve) => {
-          if (signal.aborted) {
-            resolve(ABORTED_WATCHLIST_JSON_READ);
-            return;
-          }
-          onAbort = () => {
-            cancelUnreadResponseBody(res);
-            resolve(ABORTED_WATCHLIST_JSON_READ);
-          };
-          signal.addEventListener('abort', onAbort, { once: true });
-        })
-      : null;
-
-  let parsed: unknown;
   try {
-    const jsonPromise = Promise.resolve().then(() =>
-      (jsonFn as (this: unknown) => Promise<unknown>).call(res)
+    const raced = await raceWatchlistWithAbortSignal(
+      () => (jsonFn as (this: unknown) => Promise<unknown>).call(res),
+      signal,
+      cancelOnce
     );
-    if (abortPromise) {
-      jsonPromise.then(noopWatchlist, noopWatchlist);
-      parsed = await Promise.race([jsonPromise, abortPromise]);
-    } else {
-      parsed = await jsonPromise;
+    if (raced.aborted) {
+      cancelOnce();
+      return null;
     }
+    if (
+      !isStrictWatchlistPlainRecord(raced.value) ||
+      !isWatchlistJsonValueWithinByteLimit(raced.value, maxBytes)
+    ) {
+      cancelOnce();
+      return null;
+    }
+    return raced.value;
   } catch {
-    cancelUnreadResponseBody(res);
-    return null;
-  } finally {
-    if (signal && onAbort) {
-      signal.removeEventListener('abort', onAbort);
-    }
-  }
-
-  if (parsed === ABORTED_WATCHLIST_JSON_READ || signal?.aborted) {
+    cancelOnce();
     return null;
   }
-  return isPlainRecord(parsed) ? parsed : null;
 }
 
 export interface WatchlistCloudSyncItemResult {
@@ -2114,19 +2842,11 @@ export interface WatchlistCloudSyncItemResult {
 export async function parseWatchlistCloudSyncResponse(
   slug: string,
   res: WatchlistFetchResponseLike,
-  sizeRequiredMessage: string
+  sizeRequiredMessage: string,
+  signal?: AbortSignal
 ): Promise<WatchlistCloudSyncItemResult> {
-  if (res.status === 401) {
-    cancelUnreadResponseBody(res);
-    return {
-      slug,
-      sizeRequired: false,
-      unauthorized: true,
-      saved: false,
-      error: null,
-    };
-  }
-  if (isWatchlistNoContentStatus(res.status)) {
+  const status = readSafeWatchlistStatus(res);
+  if (status === null) {
     cancelUnreadResponseBody(res);
     return {
       slug,
@@ -2136,17 +2856,63 @@ export async function parseWatchlistCloudSyncResponse(
       error: null,
     };
   }
-  const payload = await readWatchlistJsonRecord(res);
-  const sizeRequired =
-    typeof res.status === 'number' && isSizeRequiredAnswer(res.status, payload);
+  if (status === 401) {
+    cancelUnreadResponseBody(res);
+    return {
+      slug,
+      sizeRequired: false,
+      unauthorized: true,
+      saved: false,
+      error: null,
+    };
+  }
+  if (isWatchlistNoContentStatus(status)) {
+    cancelUnreadResponseBody(res);
+    return {
+      slug,
+      sizeRequired: false,
+      unauthorized: false,
+      saved: false,
+      error: null,
+    };
+  }
+  const okResult = readSafeWatchlistOk(res);
+  if (!okResult.ok) {
+    cancelUnreadResponseBody(res);
+    return {
+      slug,
+      sizeRequired: false,
+      unauthorized: false,
+      saved: false,
+      error: null,
+    };
+  }
+  const payload = await readWatchlistJsonRecord(
+    res,
+    signal,
+    MAX_WATCHLIST_POST_RESPONSE_BYTES
+  );
+  if (isWatchlistSignalAborted(signal)) {
+    cancelUnreadResponseBody(res);
+    return {
+      slug,
+      sizeRequired: false,
+      unauthorized: false,
+      saved: false,
+      error: null,
+    };
+  }
+  const sizeRequired = isSizeRequiredAnswer(status, payload);
   const rawError = readSafeOwnProp(payload, 'error');
   return {
     slug,
     sizeRequired,
     unauthorized: false,
     saved:
-      res.ok === true &&
-      !isWatchlistNoContentStatus(res.status) &&
+      okResult.value &&
+      status >= 200 &&
+      status < 300 &&
+      !isWatchlistNoContentStatus(status) &&
       readSafeOwnProp(payload, 'ok') === true &&
       readSafeOwnProp(payload, 'persistedInCloud') === true,
     error: sizeRequired
@@ -2158,64 +2924,128 @@ export async function parseWatchlistCloudSyncResponse(
 }
 
 export function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof Error && err.name === 'AbortError') ||
-    (typeof err === 'object' &&
+  try {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return true;
+    }
+    if (
+      typeof err === 'object' &&
       err !== null &&
       'name' in err &&
-      (err as { name?: unknown }).name === 'AbortError')
-  );
+      (err as { name?: unknown }).name === 'AbortError'
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 export function startWatchlistLiveDealsRefresh({
   slugs,
   locale,
   onDeals,
+  timeoutMs,
 }: {
   slugs: string;
   locale: string;
   onDeals: (deals: Record<string, LiveWatchlistDeal>) => void;
+  timeoutMs?: number;
 }): () => void {
-  const controller = new AbortController();
+  const callerController = new AbortController();
+  const timeoutGuard = createLinkedWatchlistTimeoutGuard({
+    externalSignal: callerController.signal,
+    timeoutMs,
+    fallbackTimeoutMs: WATCHLIST_GET_TIMEOUT_MS,
+  });
   let cancelled = false;
+  const isCallerCancelled = () =>
+    cancelled || isWatchlistSignalAborted(callerController.signal);
 
-  void fetch(
-    `/api/v1/rate/watchlist?slugs=${encodeURIComponent(slugs)}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
-    {
-      signal: controller.signal,
-      redirect: 'error',
-    }
-  )
-    .then((res) => {
+  void (async () => {
+    try {
+      const fetchPromise = Promise.resolve(
+        fetch(
+          `/api/v1/rate/watchlist?slugs=${encodeURIComponent(slugs)}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
+          {
+            signal: timeoutGuard.signal,
+            redirect: 'error',
+          }
+        )
+      );
+      fetchPromise.then((lateRes) => {
+        if (isCallerCancelled() || timeoutGuard.didTimeout()) {
+          cancelUnreadResponseBody(lateRes);
+        }
+      }, noopWatchlist);
+
+      const racedFetch = await Promise.race([
+        fetchPromise,
+        timeoutGuard.racePromise,
+      ]);
+      if (racedFetch === WATCHLIST_ABORTED_OR_TIMED_OUT) {
+        return;
+      }
+      const res = racedFetch;
       if (
-        cancelled ||
-        controller.signal.aborted ||
-        !res.ok ||
-        isWatchlistNoContentStatus(res.status)
+        isCallerCancelled() ||
+        timeoutGuard.didTimeout() ||
+        isWatchlistSignalAborted(timeoutGuard.signal)
       ) {
         cancelUnreadResponseBody(res);
-        return null;
+        return;
       }
-      return readWatchlistJsonRecord(res, controller.signal);
-    })
-    .then((json) => {
-      if (cancelled || controller.signal.aborted || !json) return;
+      const status = readSafeWatchlistStatus(res);
+      const okResult = readSafeWatchlistOk(res);
+      if (
+        status === null ||
+        !okResult.ok ||
+        !okResult.value ||
+        status < 200 ||
+        status >= 300 ||
+        isWatchlistNoContentStatus(status)
+      ) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
+      const json = await readWatchlistJsonRecord(
+        res,
+        timeoutGuard.signal,
+        MAX_WATCHLIST_GET_RESPONSE_BYTES
+      );
+      if (
+        isCallerCancelled() ||
+        timeoutGuard.didTimeout() ||
+        isWatchlistSignalAborted(timeoutGuard.signal) ||
+        !json
+      ) {
+        return;
+      }
       if (readSafeOwnProp(json, 'ok') !== true) return;
       const items = readSafeOwnProp(json, 'items');
-      if (isPlainRecord(items)) {
+      if (isStrictWatchlistPlainRecord(items)) {
+        timeoutGuard.cleanup();
         onDeals(items as Record<string, LiveWatchlistDeal>);
       }
-    })
-    .catch((err: unknown) => {
-      if (cancelled || controller.signal.aborted || isAbortError(err)) {
+    } catch (err: unknown) {
+      if (
+        isCallerCancelled() ||
+        timeoutGuard.didTimeout() ||
+        isAbortError(err)
+      ) {
         return;
       }
       // Fallback to SSR catalogProducts snapshot
-    });
+    } finally {
+      timeoutGuard.cleanup();
+    }
+  })();
 
   return () => {
     cancelled = true;
-    controller.abort();
+    abortWatchlistControllerBestEffort(callerController);
+    timeoutGuard.cleanup();
   };
 }
 
@@ -2226,6 +3056,7 @@ export function startSizePickerLoad({
   formatStorage,
   onChoices,
   onFail,
+  timeoutMs,
 }: {
   slug: string;
   locale: string;
@@ -2233,50 +3064,128 @@ export function startSizePickerLoad({
   formatStorage: (gb: number) => string;
   onChoices: (choices: WatchlistSizeChoice[]) => void;
   onFail: () => void;
+  timeoutMs?: number;
 }): Promise<void> {
-  abortRef.current?.abort();
-  const controller = new AbortController();
-  abortRef.current = controller;
+  abortWatchlistControllerBestEffort(abortRef.current);
+  const callerController = new AbortController();
+  abortRef.current = callerController;
 
   const isCurrent = () =>
-    !controller.signal.aborted && abortRef.current === controller;
+    !isWatchlistSignalAborted(callerController.signal) &&
+    abortRef.current === callerController;
 
-  return fetch(
-    `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(locale))}`,
-    {
-      signal: controller.signal,
-      redirect: 'error',
-    }
-  )
-    .then((res) => {
-      if (!isCurrent() || !res.ok || isWatchlistNoContentStatus(res.status)) {
-        cancelUnreadResponseBody(res);
-        return null;
+  const timeoutGuard = createLinkedWatchlistTimeoutGuard({
+    externalSignal: callerController.signal,
+    timeoutMs,
+    fallbackTimeoutMs: WATCHLIST_GET_TIMEOUT_MS,
+  });
+
+  return (async () => {
+    let deliveredChoices: WatchlistSizeChoice[] | null = null;
+    let shouldFail = false;
+
+    const load = async (): Promise<void> => {
+      const fetchPromise = Promise.resolve(
+        fetch(
+          `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(locale))}`,
+          {
+            signal: timeoutGuard.signal,
+            redirect: 'error',
+          }
+        )
+      );
+      fetchPromise.then((lateRes) => {
+        if (!isCurrent() || timeoutGuard.didTimeout()) {
+          cancelUnreadResponseBody(lateRes);
+        }
+      }, noopWatchlist);
+
+      const racedFetch = await Promise.race([
+        fetchPromise,
+        timeoutGuard.racePromise,
+      ]);
+      if (racedFetch === WATCHLIST_ABORTED_OR_TIMED_OUT) {
+        if (isCurrent() && timeoutGuard.didTimeout()) {
+          shouldFail = true;
+        }
+        return;
       }
-      return readWatchlistJsonRecord(res, controller.signal);
-    })
-    .then((json) => {
-      if (!isCurrent()) return;
+      const res = racedFetch;
+      if (!isCurrent()) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
+      if (
+        timeoutGuard.didTimeout() ||
+        isWatchlistSignalAborted(timeoutGuard.signal)
+      ) {
+        cancelUnreadResponseBody(res);
+        shouldFail = true;
+        return;
+      }
+      const status = readSafeWatchlistStatus(res);
+      const okResult = readSafeWatchlistOk(res);
+      if (
+        status === null ||
+        !okResult.ok ||
+        !okResult.value ||
+        status < 200 ||
+        status >= 300 ||
+        isWatchlistNoContentStatus(status)
+      ) {
+        cancelUnreadResponseBody(res);
+        shouldFail = true;
+        return;
+      }
+      const json = await readWatchlistJsonRecord(
+        res,
+        timeoutGuard.signal,
+        MAX_WATCHLIST_PRODUCT_RESPONSE_BYTES
+      );
+      if (!isCurrent()) {
+        return;
+      }
+      if (
+        timeoutGuard.didTimeout() ||
+        isWatchlistSignalAborted(timeoutGuard.signal)
+      ) {
+        shouldFail = true;
+        return;
+      }
       const data =
         json && readSafeOwnProp(json, 'ok') === true
           ? readSafeOwnProp(json, 'data')
           : null;
-      const variants = isPlainRecord(data)
+      const variants = isStrictWatchlistPlainRecord(data)
         ? readSafeOwnProp(data, 'variants')
         : null;
       const choices = watchlistSizeChoices(variants, formatStorage);
-      if (choices.length > 0) onChoices(choices);
-      else onFail();
-    })
-    .catch((err: unknown) => {
-      if (!isCurrent() || isAbortError(err)) return;
-      onFail();
-    })
-    .finally(() => {
-      if (abortRef.current === controller) {
+      if (choices.length > 0) {
+        deliveredChoices = choices;
+      } else {
+        shouldFail = true;
+      }
+    };
+
+    try {
+      await load();
+    } catch {
+      if (isCurrent()) {
+        shouldFail = true;
+      }
+    } finally {
+      timeoutGuard.cleanup();
+      if (abortRef.current === callerController) {
         abortRef.current = null;
       }
-    });
+    }
+
+    if (deliveredChoices !== null) {
+      onChoices(deliveredChoices);
+    } else if (shouldFail) {
+      onFail();
+    }
+  })();
 }
 
 export async function runWatchlistUnsubscribeSubmit({
@@ -2285,28 +3194,86 @@ export async function runWatchlistUnsubscribeSubmit({
   isMountedRef,
   setBanner,
   clearQueryParam,
+  timeoutMs,
 }: {
   banner: WatchlistUnsubscribeBannerState | null;
   submittingRef: { current: boolean };
   isMountedRef: { current: boolean };
   setBanner: (next: WatchlistUnsubscribeBannerState) => void;
   clearQueryParam: () => void;
+  timeoutMs?: number;
 }): Promise<void> {
   if (!isMountedRef.current || submittingRef.current) return;
   if (!banner?.token || banner.status === 'submitting') return;
   const token = banner.token;
   submittingRef.current = true;
   setBanner({ token, status: 'submitting' });
+  const timeoutGuard = createLinkedWatchlistTimeoutGuard({
+    timeoutMs,
+    fallbackTimeoutMs: WATCHLIST_POST_TIMEOUT_MS,
+  });
   try {
-    const res = await fetch('/api/v1/rate/watchlist/unsubscribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-      redirect: 'error',
-    });
-    const payload = await readWatchlistJsonRecord(res);
+    const fetchPromise = Promise.resolve(
+      fetch('/api/v1/rate/watchlist/unsubscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+        redirect: 'error',
+        signal: timeoutGuard.signal,
+      })
+    );
+    fetchPromise.then((lateRes) => {
+      if (timeoutGuard.didTimeout()) {
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noopWatchlist);
+
+    const racedFetch = await Promise.race([
+      fetchPromise,
+      timeoutGuard.racePromise,
+    ]);
+    if (racedFetch === WATCHLIST_ABORTED_OR_TIMED_OUT) {
+      if (isMountedRef.current) {
+        setBanner({ token, status: 'error' });
+      }
+      return;
+    }
+    const res = racedFetch;
+    if (
+      timeoutGuard.didTimeout() ||
+      isWatchlistSignalAborted(timeoutGuard.signal)
+    ) {
+      cancelUnreadResponseBody(res);
+      if (isMountedRef.current) {
+        setBanner({ token, status: 'error' });
+      }
+      return;
+    }
+    const status = readSafeWatchlistStatus(res);
+    if (status === null) {
+      cancelUnreadResponseBody(res);
+      if (isMountedRef.current) {
+        setBanner({ token, status: 'error' });
+      }
+      return;
+    }
+    const payload = await readWatchlistJsonRecord(
+      res,
+      timeoutGuard.signal,
+      MAX_WATCHLIST_POST_RESPONSE_BYTES
+    );
+    if (
+      timeoutGuard.didTimeout() ||
+      isWatchlistSignalAborted(timeoutGuard.signal)
+    ) {
+      cancelUnreadResponseBody(res);
+      if (isMountedRef.current) {
+        setBanner({ token, status: 'error' });
+      }
+      return;
+    }
     const nextStatus = resolveWatchlistUnsubscribeResponseStatus(
-      res.status,
+      status,
       payload
     );
     if (!isMountedRef.current) return;
@@ -2319,6 +3286,7 @@ export async function runWatchlistUnsubscribeSubmit({
       setBanner({ token, status: 'error' });
     }
   } finally {
+    timeoutGuard.cleanup();
     submittingRef.current = false;
   }
 }
@@ -2328,26 +3296,50 @@ export async function runWatchlistChooseSizeCloudSync({
   targetPrice,
   locale,
   getHeaders,
+  timeoutMs,
 }: {
   slug: string;
   targetPrice: number;
   locale: string;
   getHeaders: () => Promise<Record<string, string> | null>;
+  timeoutMs?: number;
 }): Promise<void> {
   try {
     const headers = await getHeaders();
     if (!headers) return;
-    const res = await fetch('/api/v1/rate/watchlist', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        slug,
-        targetPrice,
-        locale: locale || 'vi',
-      }),
-      redirect: 'error',
+    const timeoutGuard = createLinkedWatchlistTimeoutGuard({
+      timeoutMs,
+      fallbackTimeoutMs: WATCHLIST_POST_TIMEOUT_MS,
     });
-    cancelUnreadResponseBody(res);
+    try {
+      const fetchPromise = Promise.resolve(
+        fetch('/api/v1/rate/watchlist', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            slug,
+            targetPrice,
+            locale: locale || 'vi',
+          }),
+          redirect: 'error',
+          signal: timeoutGuard.signal,
+        })
+      );
+      fetchPromise.then((lateRes) => {
+        if (timeoutGuard.didTimeout()) {
+          cancelUnreadResponseBody(lateRes);
+        }
+      }, noopWatchlist);
+      const racedFetch = await Promise.race([
+        fetchPromise,
+        timeoutGuard.racePromise,
+      ]);
+      if (racedFetch !== WATCHLIST_ABORTED_OR_TIMED_OUT) {
+        cancelUnreadResponseBody(racedFetch);
+      }
+    } finally {
+      timeoutGuard.cleanup();
+    }
   } catch {
     // Local watchlist already updated
   }
@@ -2360,6 +3352,7 @@ export async function runWatchlistTargetUpdateCloudSync({
   isMountedRef,
   getHeaders,
   openSizePicker,
+  timeoutMs,
 }: {
   slug: string;
   targetPrice: number;
@@ -2367,27 +3360,69 @@ export async function runWatchlistTargetUpdateCloudSync({
   isMountedRef: { current: boolean };
   getHeaders: () => Promise<Record<string, string> | null>;
   openSizePicker: (slug: string) => void;
+  timeoutMs?: number;
 }): Promise<void> {
   try {
     const headers = await getHeaders();
     if (!headers) return;
-    const res = await fetch('/api/v1/rate/watchlist', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        slug,
-        targetPrice,
-        locale: locale || 'vi',
-      }),
-      redirect: 'error',
+    const timeoutGuard = createLinkedWatchlistTimeoutGuard({
+      timeoutMs,
+      fallbackTimeoutMs: WATCHLIST_POST_TIMEOUT_MS,
     });
-    if (res.status === 422) {
-      const payload = await readWatchlistJsonRecord(res);
-      if (isMountedRef.current && isSizeRequiredAnswer(res.status, payload)) {
-        openSizePicker(slug);
+    try {
+      const fetchPromise = Promise.resolve(
+        fetch('/api/v1/rate/watchlist', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            slug,
+            targetPrice,
+            locale: locale || 'vi',
+          }),
+          redirect: 'error',
+          signal: timeoutGuard.signal,
+        })
+      );
+      fetchPromise.then((lateRes) => {
+        if (timeoutGuard.didTimeout()) {
+          cancelUnreadResponseBody(lateRes);
+        }
+      }, noopWatchlist);
+      const racedFetch = await Promise.race([
+        fetchPromise,
+        timeoutGuard.racePromise,
+      ]);
+      if (racedFetch === WATCHLIST_ABORTED_OR_TIMED_OUT) {
+        return;
       }
-    } else {
-      cancelUnreadResponseBody(res);
+      const res = racedFetch;
+      if (
+        timeoutGuard.didTimeout() ||
+        isWatchlistSignalAborted(timeoutGuard.signal)
+      ) {
+        cancelUnreadResponseBody(res);
+        return;
+      }
+      const status = readSafeWatchlistStatus(res);
+      if (status === 422) {
+        const payload = await readWatchlistJsonRecord(
+          res,
+          timeoutGuard.signal,
+          MAX_WATCHLIST_POST_RESPONSE_BYTES
+        );
+        if (
+          !timeoutGuard.didTimeout() &&
+          !isWatchlistSignalAborted(timeoutGuard.signal) &&
+          isMountedRef.current &&
+          isSizeRequiredAnswer(status, payload)
+        ) {
+          openSizePicker(slug);
+        }
+      } else {
+        cancelUnreadResponseBody(res);
+      }
+    } finally {
+      timeoutGuard.cleanup();
     }
   } catch {
     // Local watchlist already updated
@@ -2405,6 +3440,7 @@ export async function runWatchlistCloudAlertsSync({
   setIsSyncingCloud,
   openSizePicker,
   messages,
+  timeoutMs,
 }: {
   items: readonly WatchlistItem[];
   productBySlug: ReadonlyMap<string, MasterProduct>;
@@ -2426,6 +3462,7 @@ export async function runWatchlistCloudAlertsSync({
     ) => string;
     readonly cloudSaveError: string;
   };
+  timeoutMs?: number;
 }): Promise<void> {
   if (!isMountedRef.current || syncingRef.current || items.length === 0) {
     return;
@@ -2434,36 +3471,134 @@ export async function runWatchlistCloudAlertsSync({
   setCloudSyncStatus(null);
   setIsSyncingCloud(true);
   try {
-    const headers = await getHeaders();
+    const headerTimeoutGuard = createLinkedWatchlistTimeoutGuard({
+      timeoutMs,
+      fallbackTimeoutMs: WATCHLIST_POST_TIMEOUT_MS,
+    });
+    let headers: Record<string, string>;
+    try {
+      const headersPromise = Promise.resolve(getHeaders());
+      headersPromise.then(noopWatchlist, noopWatchlist);
+      const racedHeaders = await Promise.race([
+        headersPromise,
+        headerTimeoutGuard.racePromise,
+      ]);
+      if (racedHeaders === WATCHLIST_ABORTED_OR_TIMED_OUT) {
+        if (isMountedRef.current) {
+          setCloudSyncStatus({
+            ok: false,
+            message: messages.cloudSaveError,
+          });
+        }
+        return;
+      }
+      headers = racedHeaders;
+    } finally {
+      headerTimeoutGuard.cleanup();
+    }
     if (!isMountedRef.current) return;
     const results = await Promise.all(
-      items.map(async (item) => {
-        const itemCurrency = resolveWatchlistItemCurrency(
-          item,
-          productBySlug.get(item.slug)
-        );
-        const res = await fetch('/api/v1/rate/watchlist', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            slug: item.slug,
-            targetPrice: resolveBoundedWatchlistTargetInput(
-              item.targetPrice,
-              item.priceWhenAdded,
-              itemCurrency
-            ),
-            locale: locale || 'vi',
-          }),
-          redirect: 'error',
-        });
-        return parseWatchlistCloudSyncResponse(
-          item.slug,
-          res,
-          messages.sizeRequiredTitle
-        );
-      })
+      items.map(
+        async (
+          item
+        ): Promise<
+          WatchlistCloudSyncItemResult & { readonly networkFailed: boolean }
+        > => {
+          const itemCurrency = resolveWatchlistItemCurrency(
+            item,
+            productBySlug.get(item.slug)
+          );
+          const timeoutGuard = createLinkedWatchlistTimeoutGuard({
+            timeoutMs,
+            fallbackTimeoutMs: WATCHLIST_POST_TIMEOUT_MS,
+          });
+          try {
+            const fetchPromise = Promise.resolve(
+              fetch('/api/v1/rate/watchlist', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  slug: item.slug,
+                  targetPrice: resolveBoundedWatchlistTargetInput(
+                    item.targetPrice,
+                    item.priceWhenAdded,
+                    itemCurrency
+                  ),
+                  locale: locale || 'vi',
+                }),
+                redirect: 'error',
+                signal: timeoutGuard.signal,
+              })
+            );
+            fetchPromise.then((lateRes) => {
+              if (timeoutGuard.didTimeout()) {
+                cancelUnreadResponseBody(lateRes);
+              }
+            }, noopWatchlist);
+            const racedFetch = await Promise.race([
+              fetchPromise,
+              timeoutGuard.racePromise,
+            ]);
+            if (racedFetch === WATCHLIST_ABORTED_OR_TIMED_OUT) {
+              return {
+                slug: item.slug,
+                sizeRequired: false,
+                unauthorized: false,
+                saved: false,
+                error: null,
+                networkFailed: true,
+              };
+            }
+            const res = racedFetch;
+            if (
+              timeoutGuard.didTimeout() ||
+              isWatchlistSignalAborted(timeoutGuard.signal)
+            ) {
+              cancelUnreadResponseBody(res);
+              return {
+                slug: item.slug,
+                sizeRequired: false,
+                unauthorized: false,
+                saved: false,
+                error: null,
+                networkFailed: true,
+              };
+            }
+            const parsed = await parseWatchlistCloudSyncResponse(
+              item.slug,
+              res,
+              messages.sizeRequiredTitle,
+              timeoutGuard.signal
+            );
+            return {
+              ...parsed,
+              networkFailed:
+                timeoutGuard.didTimeout() ||
+                isWatchlistSignalAborted(timeoutGuard.signal),
+            };
+          } catch {
+            return {
+              slug: item.slug,
+              sizeRequired: false,
+              unauthorized: false,
+              saved: false,
+              error: null,
+              networkFailed: true,
+            };
+          } finally {
+            timeoutGuard.cleanup();
+          }
+        }
+      )
     );
     if (!isMountedRef.current) return;
+    if (results.every((r) => r.networkFailed)) {
+      setCloudSyncStatus({
+        ok: false,
+        message: messages.cloudSaveError,
+      });
+      return;
+    }
     if (results.every((r) => r.unauthorized)) {
       setCloudSyncStatus({
         ok: false,
@@ -2808,39 +3943,81 @@ export default function WatchlistWorkspace({
       return;
     }
     let cancelled = false;
-    const controller = new AbortController();
-    fetch(
-      `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(initialLocaleRef.current))}`,
-      {
-        signal: controller.signal,
-        redirect: 'error',
-      }
-    )
-      .then((res) => {
+    const callerController = new AbortController();
+    const timeoutGuard = createLinkedWatchlistTimeoutGuard({
+      externalSignal: callerController.signal,
+      fallbackTimeoutMs: WATCHLIST_GET_TIMEOUT_MS,
+    });
+    const isCallerCancelled = () =>
+      cancelled ||
+      isWatchlistSignalAborted(callerController.signal) ||
+      !isMountedRef.current;
+
+    void (async () => {
+      try {
+        const fetchPromise = Promise.resolve(
+          fetch(
+            `/api/v1/rate/products/${encodeURIComponent(slug)}?locale=${encodeURIComponent(toFormatLocale(initialLocaleRef.current))}`,
+            {
+              signal: timeoutGuard.signal,
+              redirect: 'error',
+            }
+          )
+        );
+        fetchPromise.then((lateRes) => {
+          if (isCallerCancelled() || timeoutGuard.didTimeout()) {
+            cancelUnreadResponseBody(lateRes);
+          }
+        }, noopWatchlist);
+        const racedFetch = await Promise.race([
+          fetchPromise,
+          timeoutGuard.racePromise,
+        ]);
+        if (racedFetch === WATCHLIST_ABORTED_OR_TIMED_OUT) {
+          return;
+        }
+        const res = racedFetch;
         if (
-          cancelled ||
-          controller.signal.aborted ||
-          !isMountedRef.current ||
-          !res.ok ||
-          isWatchlistNoContentStatus(res.status)
+          isCallerCancelled() ||
+          timeoutGuard.didTimeout() ||
+          isWatchlistSignalAborted(timeoutGuard.signal)
         ) {
           cancelUnreadResponseBody(res);
-          return null;
+          return;
         }
-        return readWatchlistJsonRecord(res, controller.signal);
-      })
-      .then((json) => {
-        if (cancelled || controller.signal.aborted || !isMountedRef.current) {
+        const status = readSafeWatchlistStatus(res);
+        const okResult = readSafeWatchlistOk(res);
+        if (
+          status === null ||
+          !okResult.ok ||
+          !okResult.value ||
+          status < 200 ||
+          status >= 300 ||
+          isWatchlistNoContentStatus(status)
+        ) {
+          cancelUnreadResponseBody(res);
+          return;
+        }
+        const json = await readWatchlistJsonRecord(
+          res,
+          timeoutGuard.signal,
+          MAX_WATCHLIST_PRODUCT_RESPONSE_BYTES
+        );
+        if (
+          isCallerCancelled() ||
+          timeoutGuard.didTimeout() ||
+          isWatchlistSignalAborted(timeoutGuard.signal)
+        ) {
           return;
         }
         const data =
           json && readSafeOwnProp(json, 'ok') === true
             ? readSafeOwnProp(json, 'data')
             : null;
-        const rawProduct = isPlainRecord(data)
+        const rawProduct = isStrictWatchlistPlainRecord(data)
           ? readSafeOwnProp(data, 'product')
           : null;
-        const product = isPlainRecord(rawProduct)
+        const product = isStrictWatchlistPlainRecord(rawProduct)
           ? (rawProduct as unknown as MasterProduct & { display_name?: string })
           : null;
         if (
@@ -2874,18 +4051,19 @@ export default function WatchlistWorkspace({
             setEditTarget(customTarget);
           }
         }
-      })
-      .catch(() => {
-        // An unknown, unreachable, or aborted product read adds nothing.
-      })
-      .finally(() => {
-        if (!cancelled && !controller.signal.aborted && isMountedRef.current) {
+      } catch {
+        // An unknown, unreachable, timed-out, or aborted product read adds nothing.
+      } finally {
+        timeoutGuard.cleanup();
+        if (!isCallerCancelled()) {
           dropParams();
         }
-      });
+      }
+    })();
     return () => {
       cancelled = true;
-      controller.abort();
+      abortWatchlistControllerBestEffort(callerController);
+      timeoutGuard.cleanup();
     };
     // Runs once per page load.
   }, []);

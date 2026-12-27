@@ -438,12 +438,45 @@ describe('Wave 134: rewards-hub PostgREST status, row, and auth envelope hardeni
         assert.equal(summary.quests.length, DEFAULT_QUEST_CATALOG.length);
       }
 
-      // Partial validity: skips malformed/throwing element and maps valid row
-      const mixedReader = makeMockReader((table) => {
+      // Non-plain element mixed into row array fails closed under strict dense plain-array validation (#5464)
+      const nonPlainMixedReader = makeMockReader((table) => {
         if (table === 'quest_definitions') {
           return {
             data: [
               null,
+              makeThrowingPropRecord('title_en', { code: 'bad' }),
+              {
+                code: 'weekly_verified_review',
+                cadence: 'weekly',
+                title_en: 'Valid quest',
+                target_count: 2,
+                xp_reward: 150,
+              },
+            ],
+            error: null,
+            status: 200,
+          };
+        }
+        return { data: [], error: null, status: 200 };
+      });
+      const nonPlainMixedSummary = await getRewardsHubSummary({
+        publicClient: nonPlainMixedReader,
+        userId: null,
+      });
+      assert.equal(nonPlainMixedSummary.ok, true);
+      assert.equal(nonPlainMixedSummary.degraded, true);
+      assert.equal(nonPlainMixedSummary.epochDegraded, false);
+      assert.equal(nonPlainMixedSummary.questsDegraded, true);
+      assert.equal(
+        nonPlainMixedSummary.quests.length,
+        DEFAULT_QUEST_CATALOG.length
+      );
+
+      // Throwing column getter on a plain row is skipped while mapping remaining valid plain rows
+      const mixedReader = makeMockReader((table) => {
+        if (table === 'quest_definitions') {
+          return {
+            data: [
               makeThrowingPropRecord('title_en', { code: 'bad' }),
               {
                 code: 'weekly_verified_review',

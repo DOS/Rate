@@ -810,7 +810,8 @@ describe('PlaceModerationConsole Wave 137 business, listing, photo, and claim PA
         assert.equal(init?.method, 'PATCH');
         assert.equal(init?.cache, 'no-store');
         assert.equal(init?.redirect, 'error');
-        assert.equal(init?.signal, undefined);
+        assert.ok(init?.signal instanceof AbortSignal);
+        assert.equal(init.signal.aborted, false);
         return biz409.response as unknown as Response;
       }) as unknown as typeof fetch,
     });
@@ -868,7 +869,8 @@ describe('PlaceModerationConsole Wave 137 business, listing, photo, and claim PA
         assert.equal(init?.method, 'PATCH');
         assert.equal(init?.cache, 'no-store');
         assert.equal(init?.redirect, 'error');
-        assert.equal(init?.signal, undefined);
+        assert.ok(init?.signal instanceof AbortSignal);
+        assert.equal(init.signal.aborted, false);
         const parsed = JSON.parse(String(init?.body)) as Record<
           string,
           unknown
@@ -928,6 +930,7 @@ describe('PlaceModerationConsole Wave 137 business, listing, photo, and claim PA
       jsonValue: { ok: true },
     });
 
+    let photoSignal: AbortSignal | undefined;
     const photoPromise = executeAdminPhotoModerationPatch({
       secret: 'sec-1',
       photo: SAMPLE_PHOTO,
@@ -936,7 +939,9 @@ describe('PlaceModerationConsole Wave 137 business, listing, photo, and claim PA
       messages: MESSAGES,
       refs,
       fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
-        assert.equal(init?.signal, undefined);
+        assert.ok(init?.signal instanceof AbortSignal);
+        assert.equal(init.signal.aborted, false);
+        photoSignal = init.signal;
         return await new Promise<Response>((r) => {
           resolvePhoto = r;
         });
@@ -945,6 +950,7 @@ describe('PlaceModerationConsole Wave 137 business, listing, photo, and claim PA
 
     // Simulate unmount while PATCH is in flight
     refs.mountedRef.current = false;
+    assert.equal(photoSignal?.aborted, false);
     resolvePhoto(photoMock.response as unknown as Response);
     const photoOutcome = await photoPromise;
     assert.equal(photoOutcome.ok, false);
@@ -961,6 +967,7 @@ describe('PlaceModerationConsole Wave 137 business, listing, photo, and claim PA
       jsonValue: { ok: false },
     });
 
+    let claimSignal: AbortSignal | undefined;
     const claimPromise = executeAdminClaimModerationPatch({
       secret: 'sec-old',
       claim: SAMPLE_CLAIM,
@@ -969,7 +976,9 @@ describe('PlaceModerationConsole Wave 137 business, listing, photo, and claim PA
       messages: MESSAGES,
       refs,
       fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
-        assert.equal(init?.signal, undefined);
+        assert.ok(init?.signal instanceof AbortSignal);
+        assert.equal(init.signal.aborted, false);
+        claimSignal = init.signal;
         return await new Promise<Response>((r) => {
           resolveClaim = r;
         });
@@ -977,6 +986,7 @@ describe('PlaceModerationConsole Wave 137 business, listing, photo, and claim PA
     });
 
     refs.sessionGenerationRef.current += 1;
+    assert.equal(claimSignal?.aborted, false);
     resolveClaim(claimMock.response as unknown as Response);
     const claimOutcome = await claimPromise;
     assert.equal(claimOutcome.ok, false);

@@ -119,7 +119,7 @@ async function runTests() {
   );
   assert.match(
     workspaceSource,
-    /if \(res\.status === 422\)\s*\{[\s\S]*?(?:res\.json\(\)|readWatchlistJsonRecord\(res\))[\s\S]*?\}\s*else\s*\{\s*cancelUnreadResponseBody\(res\);\s*\}/
+    /const status = readSafeWatchlistStatus\(res\);\s*if \(status === 422\)\s*\{[\s\S]*?readWatchlistJsonRecord\(\s*res,\s*timeoutGuard\.signal,\s*MAX_WATCHLIST_POST_RESPONSE_BYTES\s*\)[\s\S]*?\}\s*else\s*\{\s*cancelUnreadResponseBody\(res\);\s*\}/
   );
 
   // 2. cancelUnreadResponseBody handles streams, rejections, sync throws, and missing bodies.

@@ -1044,7 +1044,7 @@ describe('Wave 125 admin businesses 503 outage propagation & OpenAPI sync (DOS/R
         'fetchBusinessListingsQueue must use parseAdminBusinessesQueueResponse'
       );
       const guardMatches = consoleSrc.match(
-        /isModerationNotConfiguredResponse\(res\.status,\s*rawCode\)/g
+        /isModerationNotConfiguredResponse\(meta\.status,\s*rawCode\)/g
       );
       assert.ok(
         guardMatches && guardMatches.length >= 2,
@@ -1064,17 +1064,24 @@ describe('Wave 125 admin businesses 503 outage propagation & OpenAPI sync (DOS/R
       };
       assert.ok(
         extractSection(
+          'async function settleAdminModerationPatchFetch(',
+          'export async function executeAdminBusinessModerationPatch('
+        ).includes('parseAdminModerationMutationResponse('),
+        'settleAdminModerationPatchFetch must delegate through parseAdminModerationMutationResponse'
+      );
+      assert.ok(
+        extractSection(
           'export async function executeAdminBusinessModerationPatch(',
           'export async function executeAdminBusinessListingModerationPatch('
-        ).includes('return parseAdminModerationMutationResponse('),
-        'executeAdminBusinessModerationPatch must delegate through parseAdminModerationMutationResponse'
+        ).includes('return settleAdminModerationPatchFetch('),
+        'executeAdminBusinessModerationPatch must delegate through settleAdminModerationPatchFetch'
       );
       assert.ok(
         extractSection(
           'export async function executeAdminBusinessListingModerationPatch(',
           'export async function executeAdminPhotoModerationPatch('
-        ).includes('return parseAdminModerationMutationResponse('),
-        'executeAdminBusinessListingModerationPatch must delegate through parseAdminModerationMutationResponse'
+        ).includes('return settleAdminModerationPatchFetch('),
+        'executeAdminBusinessListingModerationPatch must delegate through settleAdminModerationPatchFetch'
       );
       assert.ok(
         extractSection(
