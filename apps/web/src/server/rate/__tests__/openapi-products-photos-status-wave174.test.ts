@@ -149,10 +149,10 @@ describe('Wave 174 OpenAPI products 503 and place photos 500/502/503 parity (DOS
       /invalid category|price range|filter/i,
       'GET /api/v1/rate/products 400 must describe invalid query parameter filters'
     );
-    assert.doesNotMatch(
+    assert.match(
       resp400.description ?? '',
-      /\bcode:\s*"/i,
-      'GET /api/v1/rate/products 400 must not fabricate an unemitted error code'
+      /"INVALID_QUERY"/,
+      'GET /api/v1/rate/products 400 must document code: "INVALID_QUERY" for malformed/oversized URLs'
     );
 
     const resp429 = assertPublicNoStoreApiError(
