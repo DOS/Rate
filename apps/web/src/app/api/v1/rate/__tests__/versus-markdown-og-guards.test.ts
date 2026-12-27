@@ -480,8 +480,6 @@ async function run() {
         'path=/deals&cat=__proto__&platform=constructor&locale=en',
         'path=/deals&cat=invalid-category&platform=unknown-mall&locale=en',
         'path=/deals&cat=laptops\uD800&platform=shopee\uDC00&locale=en',
-        'path=/deals&cat=laptops%0d%0a&platform=shopee%00&locale=en',
-        'path=/deals&cat=lap%00tops&platform=sho%00pee&locale=en',
         `path=/deals&cat=${'a'.repeat(65)}&platform=${'b'.repeat(65)}&locale=en`,
       ]) {
         const advReq = new NextRequest(
@@ -499,6 +497,28 @@ async function run() {
           advMd.includes('- Platform Filter: all'),
           `adversarial deals query (${adversarialDealsQuery}) must fall back to Platform Filter: all`
         );
+      }
+
+      for (const controlCharDealsQuery of [
+        'path=/deals&cat=laptops%0d%0a&platform=shopee%00&locale=en',
+        'path=/deals&cat=lap%00tops&platform=sho%00pee&locale=en',
+      ]) {
+        const ctrlReq = new NextRequest(
+          `https://rate.vn/api/v1/rate/markdown?${controlCharDealsQuery}`
+        );
+        const ctrlRes = await markdownMod.GET(ctrlReq);
+        assert.equal(
+          ctrlRes.status,
+          400,
+          `control-char deals query (${controlCharDealsQuery}) must fail fast with 400 INVALID_QUERY`
+        );
+        assert.equal(ctrlRes.headers.get('cache-control'), 'no-store');
+        assert.equal(ctrlRes.headers.get('x-content-type-options'), 'nosniff');
+        assert.deepEqual(await ctrlRes.json(), {
+          ok: false,
+          code: 'INVALID_QUERY',
+          error: 'Invalid request query',
+        });
       }
 
       // Repeated cat params use first value; non-retail canonical slugs short-circuit safely to 0 deals.
