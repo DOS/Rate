@@ -56,7 +56,7 @@ const PAGE_SIZE = 1000;
 /** Hard upper bound on offset pages per query chunk to prevent runaway overlapping pagination. */
 export const MAX_RESOLVE_PAGES = 100;
 const DB_IN_CHUNK_SIZE = 100;
-const MAX_CLI_ARG_LENGTH = 4096;
+export const MAX_CLI_ARG_LENGTH = 65_536;
 export const MAX_CLI_ARGS = 256;
 export const MAX_ONLY_KEYS = 500;
 const MAX_PATH_ARG_LENGTH = 1024;
@@ -64,6 +64,8 @@ const MAX_MODULE_URL_LENGTH = 4096;
 const MAX_ENV_CREDENTIAL_LENGTH = 4096;
 const MAX_WORKER_EMAIL_LENGTH = 320;
 const MAX_REDACT_INPUT_LENGTH = 16_384;
+const MAX_AUDIT_LINE_LENGTH = 1024;
+export const MAX_AUDIT_ENTRIES = 10_000;
 const MAX_ROLE_ERROR_LENGTH = 64;
 const MAX_ID_LENGTH = 128;
 const MAX_MODEL_KEY_LENGTH = 256;
@@ -544,10 +546,88 @@ export function redactSecrets(
   return sliceUtf16WellFormed(redacted, 500).trimEnd() || 'unknown error';
 }
 
+function snapshotAuditLines(raw: unknown): string[] {
+  if (!isPlainArray(raw)) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < keys.length && out.length < MAX_AUDIT_ENTRIES; i += 1) {
+    const key = keys[i]!;
+    if (!/^(?:0|[1-9]\d*)$/.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffff_ffff) continue;
+    const entry = readOwnArrayElementStrict(raw, index);
+    if (typeof entry === 'string' && entry.length > 0) {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+export class PartialResolveApplyError extends Error {
+  readonly summary: string;
+  readonly writtenSoFar: readonly string[];
+
+  constructor(summary: string, writtenSoFar: readonly string[], options?: ErrorOptions) {
+    const entries = snapshotAuditLines(writtenSoFar);
+    super(
+      entries.length > 0 ? `${summary}\nwritten so far:\n  ${entries.join('\n  ')}` : summary,
+      options
+    );
+    this.name = 'PartialResolveApplyError';
+    this.summary = summary;
+    this.writtenSoFar = Object.freeze(entries);
+  }
+}
+
+function redactAuditLine(line: string, extraSecrets?: readonly (string | undefined)[]): string {
+  const redacted = redactSecretPatterns(line, extraSecrets);
+  return sliceUtf16WellFormed(redacted, MAX_AUDIT_LINE_LENGTH).trimEnd();
+}
+
+export function extractPartialApplyAudit(
+  err: unknown,
+  env: unknown = typeof process !== 'undefined' ? process.env : undefined
+): { readonly summary: string; readonly writtenSoFar: readonly string[] } | null {
+  let isPartialApply = false;
+  try {
+    isPartialApply = err instanceof PartialResolveApplyError;
+  } catch {
+    isPartialApply = false;
+  }
+  if (!isPartialApply) return null;
+  const secrets = collectEnvSecrets(env);
+  const partial = err as PartialResolveApplyError;
+  const rawSummary = readOwnPropStrict(partial, 'summary');
+  const summary = redactSecrets(
+    typeof rawSummary === 'string' && rawSummary.length > 0 ? rawSummary : partial,
+    secrets
+  );
+  const rawWritten = readOwnPropStrict(partial, 'writtenSoFar');
+  const writtenSoFar: string[] = [];
+  for (const entry of snapshotAuditLines(rawWritten)) {
+    const cleaned = redactAuditLine(entry, secrets);
+    if (cleaned.length > 0) {
+      writtenSoFar.push(cleaned);
+    }
+  }
+  return { summary, writtenSoFar };
+}
+
 export function formatErrorMessage(
   err: unknown,
   env: unknown = typeof process !== 'undefined' ? process.env : undefined
 ): string {
+  const partialAudit = extractPartialApplyAudit(err, env);
+  if (partialAudit !== null) {
+    return partialAudit.writtenSoFar.length > 0
+      ? `${partialAudit.summary}\nwritten so far:\n  ${partialAudit.writtenSoFar.join('\n  ')}`
+      : partialAudit.summary;
+  }
   return redactSecrets(err, collectEnvSecrets(env));
 }
 
@@ -1783,12 +1863,12 @@ export async function runResolve(
         skipped.push(`${w.place.modelKey} (changed since the plan)`);
       }
     } catch (err) {
-      const base = safeThrownErrorMessage(err);
-      throw new Error(
-        `${base} (after ${written} of ${plan.writes.length} place(s) written; stopped at ${w.place.modelKey})` +
-          (done.length > 0 ? `\nwritten so far:\n  ${done.join('\n  ')}` : ''),
-        { cause: err }
-      );
+      const suffix = ` (after ${written} of ${plan.writes.length} place(s) written; stopped at ${w.place.modelKey})`;
+      const baseBudget = Math.max(80, 500 - suffix.length);
+      const base =
+        sliceUtf16WellFormed(safeThrownErrorMessage(err), baseBudget).trimEnd() || 'unknown error';
+      const summary = `${base}${suffix}`;
+      throw new PartialResolveApplyError(summary, done, { cause: err });
     }
   }
   // Every write refused (for example row-level security stopping the role) must not end as a green
@@ -1806,6 +1886,34 @@ export function assertSomeSearchSucceeded(plan: ResolvePlan): void {
   if (plan.searched > 0 && plan.failed.length === plan.searched) {
     throw new Error(`all ${plan.searched} search(es) failed: see the failed lines above`);
   }
+}
+
+function batchOnlyPinKeys(
+  keys: readonly string[],
+  maxKeys = MAX_ONLY_KEYS,
+  maxLength = MAX_CLI_ARG_LENGTH
+): string[][] {
+  const batches: string[][] = [];
+  const seen = new Set<string>();
+  let current: string[] = [];
+  let currentLen = 0;
+  for (const key of keys) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const nextLen = current.length === 0 ? key.length : currentLen + 1 + key.length;
+    if (current.length > 0 && (current.length >= maxKeys || nextLen > maxLength)) {
+      batches.push(current);
+      current = [key];
+      currentLen = key.length;
+    } else {
+      current.push(key);
+      currentLen = nextLen;
+    }
+  }
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
 }
 
 export function formatResolvePlan(plan: ResolvePlan): string {
@@ -1826,7 +1934,16 @@ export function formatResolvePlan(plan: ResolvePlan): string {
     lines.push(`  ! failed: ${f.place.modelKey}  ${f.reason}`);
   }
   if (plan.writes.length > 0) {
-    lines.push(`pin these with --only: ${plan.writes.map(w => w.place.modelKey).join(',')}`);
+    const batches = batchOnlyPinKeys(plan.writes.map(w => w.place.modelKey));
+    if (batches.length === 1) {
+      lines.push(`pin these with --only: ${batches[0]!.join(',')}`);
+    } else {
+      for (let i = 0; i < batches.length; i += 1) {
+        lines.push(
+          `pin these with --only (batch ${i + 1}/${batches.length}): ${batches[i]!.join(',')}`
+        );
+      }
+    }
   }
   return lines.join('\n');
 }
@@ -2309,10 +2426,34 @@ if (isDirectExecution()) {
   })().catch((err: unknown) => {
     try {
       const env = typeof process !== 'undefined' ? process.env : undefined;
-      logger.error('resolve-google-place-ids.fatal', `Run failed: ${formatErrorMessage(err, env)}`);
+      const partialAudit = extractPartialApplyAudit(err, env);
+      if (partialAudit !== null && partialAudit.writtenSoFar.length > 0) {
+        // Emit every completed write record to stderr without hitting logger's
+        // message truncation limit so partial applies remain fully recoverable.
+        process.stderr.write('written so far:\n');
+        for (const line of partialAudit.writtenSoFar) {
+          process.stderr.write(`  ${line}\n`);
+        }
+        logger.error('resolve-google-place-ids.fatal', `Run failed: ${partialAudit.summary}`);
+      } else {
+        logger.error(
+          'resolve-google-place-ids.fatal',
+          `Run failed: ${formatErrorMessage(err, env)}`
+        );
+      }
     } catch {
       // Never allow fatal error logging failure to trigger an unhandled rejection.
     }
-    process.exit(1);
+    process.exitCode = 1;
+    try {
+      const timer = setTimeout(() => process.exit(1), 5000);
+      timer.unref();
+      process.stderr.write('', () => {
+        clearTimeout(timer);
+        process.exit(1);
+      });
+    } catch {
+      process.exit(1);
+    }
   });
 }
