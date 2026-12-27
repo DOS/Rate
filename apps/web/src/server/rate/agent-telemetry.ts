@@ -40,6 +40,7 @@ export const PUBLIC_API_ENDPOINTS = [
   '/api/v1/rate/products',
   '/api/v1/rate/deals',
   '/api/v1/rate/compare',
+  '/api/v1/rate/versus',
   '/api/v1/rate/inspect',
   '/api/v1/rate/merchants',
 ] as const;
