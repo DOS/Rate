@@ -1192,16 +1192,36 @@ async function testSpecMatchesBodies() {
     );
   }
 
-  // Every documented 4xx references ApiError.
+  // Every documented 4xx references ApiError, except GET /api/v1/rate/places/{id}/google-photos
+  // 404 which returns `{ error: "Not found" }` without `ok` or `code` (DOS/Rate#5871).
   for (const [route, ops] of Object.entries(paths)) {
     for (const [method, op] of Object.entries(ops)) {
       for (const [status, res] of Object.entries(op.responses as Json)) {
         if (!status.startsWith('4')) continue;
-        const ref = (
+        const jsonSchema = (
           res as {
-            content?: { 'application/json'?: { schema?: { $ref?: string } } };
+            content?: { 'application/json'?: { schema?: Json } };
           }
-        ).content?.['application/json']?.schema?.$ref;
+        ).content?.['application/json']?.schema;
+        if (
+          route === '/api/v1/rate/places/{id}/google-photos' &&
+          method === 'get' &&
+          status === '404'
+        ) {
+          assert.deepEqual(
+            jsonSchema,
+            {
+              type: 'object',
+              required: ['error'],
+              properties: {
+                error: { type: 'string', example: 'Not found' },
+              },
+            },
+            'GET /api/v1/rate/places/{id}/google-photos 404 matches live { error: "Not found" } shape'
+          );
+          continue;
+        }
+        const ref = (jsonSchema as { $ref?: string } | undefined)?.$ref;
         assert.equal(
           ref,
           '#/components/schemas/ApiError',
