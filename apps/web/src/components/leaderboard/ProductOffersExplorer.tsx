@@ -1,7 +1,7 @@
 'use client';
 
 import '@/app/style/responsive-table.css';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   hasReviewRiskEvidence,
@@ -70,6 +70,19 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
+import {
+  CONTROL_CHARS_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  forEachOwnArrayEntry,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
 import { cn } from '@/lib/utils';
 import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 import styles from './ProductOffersExplorer.module.css';
@@ -79,10 +92,52 @@ const OBSERVED_ON_FORMAT: Intl.DateTimeFormatOptions = {
   timeZone: 'Asia/Ho_Chi_Minh',
 };
 
+export const OFFERS_CLIPBOARD_WRITE_TIMEOUT_MS = 5_000;
+export const OFFERS_COPIED_MD_RESET_DELAY_MS = 2_500;
+export const OFFERS_OBJECT_URL_REVOKE_DELAY_MS = 1_000;
+
+const MAX_EXPLORER_OFFERS = 10_000;
+const UNSET = Symbol('unset');
+
 export interface OfferStoreBrandTile {
   readonly key: string;
   readonly monogram: string;
   readonly badgeClass: string;
+}
+
+export interface OffersClipboardWriteLike {
+  readonly writeText?: (text: string) => Promise<void> | void;
+}
+
+export interface GuardedOffersCopyController {
+  readonly mountedRef: { readonly current: boolean };
+  readonly seqRef: { current: number };
+  readonly timerRef: { current: ReturnType<typeof setTimeout> | null };
+  readonly setCopied: (copied: boolean) => void;
+  readonly clearTimer: () => void;
+  readonly resetDelayMs: number;
+}
+
+export interface OffersDownloadAnchorLike {
+  href: string;
+  download: string;
+  rel: string;
+  click: () => void;
+  remove?: () => void;
+}
+
+export interface OffersDownloadDocumentLike {
+  readonly createElement: (tag: 'a') => OffersDownloadAnchorLike;
+  readonly body?: {
+    readonly appendChild?: (node: OffersDownloadAnchorLike) => unknown;
+    readonly removeChild?: (node: OffersDownloadAnchorLike) => unknown;
+  } | null;
+}
+
+export interface OffersDeferredObjectUrlRevoker {
+  readonly schedule: (objectUrl: string) => void;
+  readonly flushAll: () => void;
+  readonly pendingCount: () => number;
 }
 
 interface ProductOffersExplorerProps {
@@ -96,26 +151,597 @@ interface ProductOffersExplorerProps {
   readonly initialOfficialVnaOnly?: boolean;
 }
 
+type TimeoutRaceResult<T> =
+  | { readonly status: 'resolved'; readonly value: T }
+  | { readonly status: 'rejected' }
+  | { readonly status: 'timed_out' };
+
+function normalizeClipboardTimeoutMs(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return OFFERS_CLIPBOARD_WRITE_TIMEOUT_MS;
+  }
+  return Math.min(30_000, Math.max(10, Math.floor(raw)));
+}
+
+function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<TimeoutRaceResult<T>> {
+  promise.catch(() => {
+    // Absorb late rejection if timeout wins the race
+  });
+  if (timeoutMs <= 0) {
+    return Promise.resolve({ status: 'timed_out' });
+  }
+  return new Promise<TimeoutRaceResult<T>>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (result: TimeoutRaceResult<T>) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        try {
+          clearTimeout(timer);
+        } catch {
+          // Ignore timer cleanup errors
+        }
+        timer = null;
+      }
+      resolve(result);
+    };
+
+    try {
+      timer = setTimeout(() => {
+        timer = null;
+        finish({ status: 'timed_out' });
+      }, timeoutMs);
+    } catch {
+      finish({ status: 'timed_out' });
+      return;
+    }
+
+    promise.then(
+      (value) => finish({ status: 'resolved', value }),
+      () => finish({ status: 'rejected' })
+    );
+  });
+}
+
+export function readSafeOffersClipboard(
+  navOverride: unknown = UNSET
+): OffersClipboardWriteLike | null {
+  try {
+    const nav =
+      navOverride === UNSET
+        ? typeof navigator !== 'undefined'
+          ? navigator
+          : undefined
+        : navOverride;
+    if (!nav || typeof nav !== 'object') return null;
+    const clipboard = (nav as { clipboard?: unknown }).clipboard;
+    if (!clipboard || typeof clipboard !== 'object') return null;
+    const writeText = (clipboard as { writeText?: unknown }).writeText;
+    if (typeof writeText !== 'function') return null;
+    return clipboard as OffersClipboardWriteLike;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeOffersTextToClipboardWithTimeout(
+  clipboard: unknown,
+  text: string,
+  timeoutMs = OFFERS_CLIPBOARD_WRITE_TIMEOUT_MS
+): Promise<boolean> {
+  if (typeof text !== 'string' || !text) return false;
+  if (!clipboard || typeof clipboard !== 'object') return false;
+  let writeTextFn: OffersClipboardWriteLike['writeText'];
+  try {
+    const candidate = (clipboard as OffersClipboardWriteLike).writeText;
+    if (typeof candidate === 'function') {
+      writeTextFn = candidate;
+    }
+  } catch {
+    return false;
+  }
+  if (typeof writeTextFn !== 'function') return false;
+
+  const safeTimeoutMs = normalizeClipboardTimeoutMs(timeoutMs);
+  let writePromise: Promise<unknown>;
+  try {
+    writePromise = Promise.resolve(writeTextFn.call(clipboard, text));
+  } catch {
+    return false;
+  }
+  const result = await raceWithTimeout(writePromise, safeTimeoutMs);
+  return result.status === 'resolved';
+}
+
+export async function runGuardedOffersCopy(
+  performCopy: () => Promise<boolean>,
+  controller: GuardedOffersCopyController
+): Promise<boolean> {
+  const seq = controller.seqRef.current + 1;
+  controller.seqRef.current = seq;
+  controller.clearTimer();
+
+  let copied = false;
+  try {
+    copied = (await performCopy()) === true;
+  } catch {
+    copied = false;
+  }
+
+  if (!controller.mountedRef.current || controller.seqRef.current !== seq) {
+    return false;
+  }
+
+  if (!copied) {
+    controller.clearTimer();
+    controller.setCopied(false);
+    return false;
+  }
+
+  controller.setCopied(true);
+  controller.clearTimer();
+  const safeDelay =
+    typeof controller.resetDelayMs === 'number' &&
+    Number.isFinite(controller.resetDelayMs) &&
+    controller.resetDelayMs >= 0
+      ? Math.min(60_000, Math.floor(controller.resetDelayMs))
+      : OFFERS_COPIED_MD_RESET_DELAY_MS;
+  try {
+    controller.timerRef.current = setTimeout(() => {
+      controller.timerRef.current = null;
+      if (controller.mountedRef.current && controller.seqRef.current === seq) {
+        controller.setCopied(false);
+      }
+    }, safeDelay);
+  } catch {
+    controller.timerRef.current = null;
+  }
+  return true;
+}
+
+export function createOffersDeferredObjectUrlRevoker(options?: {
+  readonly delayMs?: number;
+  readonly revokeObjectURL?: (objectUrl: string) => void;
+}): OffersDeferredObjectUrlRevoker {
+  const pending = new Map<ReturnType<typeof setTimeout>, string>();
+  const delayMs =
+    typeof options?.delayMs === 'number' &&
+    Number.isFinite(options.delayMs) &&
+    options.delayMs >= 0
+      ? Math.min(60_000, Math.floor(options.delayMs))
+      : OFFERS_OBJECT_URL_REVOKE_DELAY_MS;
+
+  const revokeNow = (objectUrl: string) => {
+    try {
+      if (typeof options?.revokeObjectURL === 'function') {
+        options.revokeObjectURL(objectUrl);
+      } else if (
+        typeof URL !== 'undefined' &&
+        typeof URL.revokeObjectURL === 'function'
+      ) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch {
+      // Ignore revoke errors
+    }
+  };
+
+  const schedule = (objectUrl: string) => {
+    if (typeof objectUrl !== 'string' || !objectUrl) return;
+    try {
+      let fired = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      timer = setTimeout(() => {
+        fired = true;
+        if (timer !== null) pending.delete(timer);
+        revokeNow(objectUrl);
+      }, delayMs);
+      if (!fired) {
+        pending.set(timer, objectUrl);
+      }
+    } catch {
+      revokeNow(objectUrl);
+    }
+  };
+
+  const flushAll = () => {
+    const entries = Array.from(pending.entries());
+    pending.clear();
+    for (const [timer, objectUrl] of entries) {
+      try {
+        clearTimeout(timer);
+      } catch {
+        // Ignore timer cleanup errors
+      }
+      revokeNow(objectUrl);
+    }
+  };
+
+  const pendingCount = () => pending.size;
+
+  return { schedule, flushAll, pendingCount };
+}
+
+export function triggerOffersBlobDownload(
+  content: string,
+  mimeType: string,
+  filename: string,
+  options?: {
+    readonly document?: OffersDownloadDocumentLike;
+    readonly BlobCtor?: typeof Blob;
+    readonly createObjectURL?: (blob: Blob) => string;
+    readonly revokeObjectURL?: (objectUrl: string) => void;
+    readonly revoker?: OffersDeferredObjectUrlRevoker;
+  }
+): boolean {
+  if (
+    typeof content !== 'string' ||
+    typeof mimeType !== 'string' ||
+    !mimeType.trim() ||
+    typeof filename !== 'string' ||
+    !filename.trim()
+  ) {
+    return false;
+  }
+
+  let BlobCtor: typeof Blob | undefined;
+  try {
+    BlobCtor =
+      options && Object.hasOwn(options, 'BlobCtor')
+        ? options.BlobCtor
+        : typeof Blob === 'function'
+          ? Blob
+          : undefined;
+  } catch {
+    return false;
+  }
+  if (typeof BlobCtor !== 'function') return false;
+
+  let doc: OffersDownloadDocumentLike | undefined;
+  let createElementFn: OffersDownloadDocumentLike['createElement'] | undefined;
+  try {
+    doc =
+      options && Object.hasOwn(options, 'document')
+        ? options.document
+        : typeof document !== 'undefined'
+          ? (document as unknown as OffersDownloadDocumentLike)
+          : undefined;
+    if (doc && typeof doc.createElement === 'function') {
+      createElementFn = doc.createElement;
+    }
+  } catch {
+    return false;
+  }
+  if (!doc || typeof createElementFn !== 'function') {
+    return false;
+  }
+
+  let body: OffersDownloadDocumentLike['body'] = null;
+  let appendChildFn: ((node: OffersDownloadAnchorLike) => unknown) | undefined;
+  try {
+    body = doc.body ?? null;
+    if (body && typeof body.appendChild === 'function') {
+      appendChildFn = body.appendChild;
+    }
+  } catch {
+    return false;
+  }
+  if (!body || typeof appendChildFn !== 'function') {
+    return false;
+  }
+
+  let createUrl: ((blob: Blob) => string) | null = null;
+  try {
+    if (options && Object.hasOwn(options, 'createObjectURL')) {
+      createUrl =
+        typeof options.createObjectURL === 'function'
+          ? options.createObjectURL
+          : null;
+    } else {
+      createUrl =
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? (blob: Blob) => URL.createObjectURL(blob)
+          : null;
+    }
+  } catch {
+    return false;
+  }
+  if (!createUrl) return false;
+
+  let objectUrl: string | null = null;
+  let anchor: OffersDownloadAnchorLike | null = null;
+  let appended = false;
+  let scheduledDeferredRevoke = false;
+  try {
+    const blob = new BlobCtor([content], { type: mimeType });
+    objectUrl = createUrl(blob);
+    if (typeof objectUrl !== 'string' || !objectUrl) return false;
+    anchor = createElementFn.call(doc, 'a');
+    if (!anchor || typeof anchor.click !== 'function') return false;
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    appendChildFn.call(body, anchor);
+    appended = true;
+    anchor.click();
+    if (options?.revoker && typeof options.revoker.schedule === 'function') {
+      options.revoker.schedule(objectUrl);
+      scheduledDeferredRevoke = true;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (anchor && appended) {
+      try {
+        if (typeof anchor.remove === 'function') {
+          anchor.remove();
+        } else if (typeof body.removeChild === 'function') {
+          body.removeChild(anchor);
+        }
+      } catch {
+        // Ignore DOM cleanup errors
+      }
+    }
+    if (objectUrl && !scheduledDeferredRevoke) {
+      try {
+        if (typeof options?.revokeObjectURL === 'function') {
+          options.revokeObjectURL(objectUrl);
+        } else if (
+          typeof URL !== 'undefined' &&
+          typeof URL.revokeObjectURL === 'function'
+        ) {
+          URL.revokeObjectURL(objectUrl);
+        }
+      } catch {
+        // Ignore revoke errors
+      }
+    }
+  }
+}
+
+export function safeInvokeExplorerCallback(cb: unknown): void {
+  if (typeof cb !== 'function') return;
+  try {
+    (cb as () => unknown)();
+  } catch {
+    // Ignore callback errors
+  }
+}
+
+function normalizeExplorerLocale(rawLocale: unknown): string {
+  if (typeof rawLocale !== 'string') return 'vi';
+  const cleaned = stripLoneSurrogates(rawLocale)
+    .replace(CONTROL_CHARS_RE, '')
+    .trim();
+  return cleaned || 'vi';
+}
+
+function readSafeStringProp(obj: unknown, key: string): string {
+  const raw = readSafeOwnProp(obj, key);
+  return typeof raw === 'string' ? raw : '';
+}
+
+function readSafeMerchant(offer: unknown): Record<string, unknown> | null {
+  const raw = readSafeOwnProp(offer, 'merchant');
+  return isPlainRecord(raw) ? raw : null;
+}
+
+function safeIsOfferCurrent(offer: MerchantOffer): boolean {
+  try {
+    return isOfferCurrent(offer);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsOfferNonNew(offer: MerchantOffer): boolean {
+  try {
+    return isOfferNonNew(offer);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsOfferUnavailable(
+  offer: Pick<MerchantOffer, 'price_current' | 'availability'>
+): boolean {
+  try {
+    return isOfferUnavailable(offer);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsOfferStale(offer: MerchantOffer): boolean {
+  try {
+    return isOfferStale(offer);
+  } catch {
+    return false;
+  }
+}
+
+function safeImplausiblyLowOfferIds(
+  inStockOffers: readonly Pick<MerchantOffer, 'id' | 'price_current'>[]
+): ReadonlySet<string> {
+  try {
+    return implausiblyLowOfferIds(inStockOffers);
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function safeDetectProductOrigin(title: unknown): ProductOrigin {
+  if (typeof title !== 'string') return 'unknown';
+  try {
+    return detectProductOrigin(title);
+  } catch {
+    return 'unknown';
+  }
+}
+
+function safeClassifySellerChannel(params: {
+  platform: string;
+  isOfficial: boolean;
+  merchantName: string;
+  title: string;
+}): SellerChannel {
+  try {
+    return classifySellerChannel(params);
+  } catch {
+    return 'independent_shop';
+  }
+}
+
+function safeHasReviewRiskEvidence(breakdown: unknown): boolean {
+  try {
+    return hasReviewRiskEvidence(
+      breakdown as MerchantOffer['merchant']['review_risk_breakdown']
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeRadarCsvCells(radar: RadarSignal | null | undefined): string[] {
+  try {
+    return radarCsvCells(radar);
+  } catch {
+    return radarCsvCells(null);
+  }
+}
+
+function safeRadarExportFields(radar: RadarSignal | null | undefined) {
+  try {
+    return radarExportFields(radar);
+  } catch {
+    return radarExportFields(null);
+  }
+}
+
+function safeRadarMarkdownCell(
+  radar: RadarSignal | null | undefined,
+  locale: string
+): string {
+  try {
+    return radarMarkdownCell(radar, locale);
+  } catch {
+    return '-';
+  }
+}
+
+function safeDiscountVerdictCopy(
+  tVerdict: VerdictTranslator,
+  analysis: MasterProductPriceHistorySummary['byOffer'][string],
+  locale: string
+): { readonly label: string; readonly explanation: string } {
+  try {
+    return discountVerdictCopy(tVerdict, analysis, locale);
+  } catch {
+    return { label: '-', explanation: '' };
+  }
+}
+
+export function collectSafeExplorerOffers(offers: unknown): MerchantOffer[] {
+  const out: MerchantOffer[] = [];
+  forEachOwnArrayEntry(offers, MAX_EXPLORER_OFFERS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const rawPlatform = readSafeOwnProp(entry, 'platform');
+    if (typeof rawPlatform !== 'string' || !rawPlatform.trim()) return;
+    const rawMerchant = readSafeOwnProp(entry, 'merchant');
+    if (!isPlainRecord(rawMerchant)) return;
+    out.push(entry as unknown as MerchantOffer);
+  });
+  return out;
+}
+
+export function resolveExplorerStoreBrandTile(
+  storeBrandByPlatform: unknown,
+  platform: unknown
+): OfferStoreBrandTile | null {
+  if (
+    !isPlainRecord(storeBrandByPlatform) ||
+    typeof platform !== 'string' ||
+    !platform ||
+    UNSAFE_OBJECT_KEYS.has(platform.toLowerCase())
+  ) {
+    return null;
+  }
+  const candidate = readSafeOwnProp(storeBrandByPlatform, platform);
+  if (!isPlainRecord(candidate)) return null;
+  const key = readSafeOwnProp(candidate, 'key');
+  const monogram = readSafeOwnProp(candidate, 'monogram');
+  const badgeClass = readSafeOwnProp(candidate, 'badgeClass');
+  if (
+    typeof key !== 'string' ||
+    typeof monogram !== 'string' ||
+    typeof badgeClass !== 'string'
+  ) {
+    return null;
+  }
+  return { key, monogram, badgeClass };
+}
+
 /**
  * A marketplace listing title as shown. A bank-savings listing
  * (`BIDV VND Savings (12 tháng)`) reads its Vietnamese tenor and channel words
  * in the page language, like the name above it (DOS/Rate#2635); every other
  * title stays as the seller wrote it.
  */
-function listingTitle(title: string, locale: string): string {
-  return /savings|tiết\s+kiệm/iu.test(title)
-    ? localizeBankSavingsText(title, locale)
-    : title;
+function listingTitle(title: unknown, locale: string): string {
+  if (typeof title !== 'string') return '';
+  if (!/savings|tiết\s+kiệm/iu.test(title)) return title;
+  try {
+    return localizeBankSavingsText(title, locale);
+  } catch {
+    return title;
+  }
 }
 
 export type OfferSortKey = 'price_asc' | 'trust_desc' | 'discount_desc';
 
+export function parseStrictOfferNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && !Object.is(value, -0) ? value : null;
+  }
+  if (typeof value !== 'string') return null;
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed === null) return null;
+  if (parsed === 0 && value.trim().startsWith('-')) return null;
+  return normalizeZero(parsed);
+}
+
+function parseValidOriginalOfferPrice(
+  priceOriginal: unknown,
+  parsedCurrentPrice: number | null
+): number | null {
+  if (
+    parsedCurrentPrice === null ||
+    parsedCurrentPrice <= 0 ||
+    parsedCurrentPrice > MAX_VALID_VND_PRICE
+  ) {
+    return null;
+  }
+  const orig = parseStrictOfferNumber(priceOriginal);
+  if (
+    orig === null ||
+    orig <= parsedCurrentPrice ||
+    orig > MAX_VALID_VND_PRICE
+  ) {
+    return null;
+  }
+  return orig;
+}
+
 export function computeMerchantTrustScore(riskScore: unknown): number {
-  const num = Number(riskScore);
-  const clampedRisk = Number.isFinite(num)
-    ? Math.max(0, Math.min(100, Math.round(num)))
-    : 0;
-  return 100 - clampedRisk;
+  const num = parseStrictOfferNumber(riskScore);
+  const clampedRisk =
+    num !== null ? Math.max(0, Math.min(100, Math.round(num))) : 0;
+  return normalizeZero(100 - clampedRisk);
 }
 
 /**
@@ -123,15 +749,8 @@ export function computeMerchantTrustScore(riskScore: unknown): number {
  * DOSafe score and no stored review score (DOS/Rate#1484). Never 100 from no data.
  */
 export function offerTrustScore(riskScore: unknown): number | null {
-  if (
-    typeof riskScore === 'string'
-      ? !riskScore.trim()
-      : typeof riskScore !== 'number'
-  ) {
-    return null;
-  }
-  const num = typeof riskScore === 'number' ? riskScore : Number(riskScore);
-  if (!Number.isFinite(num)) return null;
+  const num = parseStrictOfferNumber(riskScore);
+  if (num === null) return null;
   return computeMerchantTrustScore(num);
 }
 
@@ -151,36 +770,40 @@ export function offerTrustBadgeVariant(
   return 'danger';
 }
 
-function hasPositiveOfferPrice(price: unknown): boolean {
-  const num = typeof price === 'number' ? price : Number(price);
-  return Number.isFinite(num) && num > 0 && num <= MAX_VALID_VND_PRICE;
+export function hasPositiveOfferPrice(price: unknown): boolean {
+  const num = parseStrictOfferNumber(price);
+  return num !== null && num > 0 && num <= MAX_VALID_VND_PRICE;
 }
 
 export function buildExplorerInspectHref(
   safeOfferUrl: string,
   priceCurrent: unknown
 ): string {
-  const base = `/inspect?q=${encodeURIComponent(safeOfferUrl)}`;
-  if (!hasPositiveOfferPrice(priceCurrent)) {
+  const safeUrl =
+    typeof safeOfferUrl === 'string' ? stripLoneSurrogates(safeOfferUrl) : '';
+  const base = `/inspect?q=${encodeURIComponent(safeUrl)}`;
+  const parsedPrice = parseStrictOfferNumber(priceCurrent);
+  if (
+    parsedPrice === null ||
+    parsedPrice <= 0 ||
+    parsedPrice > MAX_VALID_VND_PRICE
+  ) {
     return base;
   }
-  return `${base}&price=${Math.round(Number(priceCurrent))}`;
+  return `${base}&price=${Math.round(parsedPrice)}`;
 }
 
 export function sanitizeOfferRiskScore100(value: unknown): number {
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
+  const num = parseStrictOfferNumber(value);
+  if (num === null || num <= 0) return 0;
   return Math.min(100, Math.round(num));
 }
 
 // Defensive: a score that is not a usable number renders as "-" rather than
 // "0", so malformed data never reads as "no risk".
 export function formatOfferRiskScore100(value: unknown): string {
-  if (typeof value === 'string' ? !value.trim() : typeof value !== 'number') {
-    return '-';
-  }
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(num)) return '-';
+  const num = parseStrictOfferNumber(value);
+  if (num === null) return '-';
   return String(sanitizeOfferRiskScore100(num));
 }
 
@@ -192,8 +815,9 @@ export function offerRiskScoreCsvCell(value: unknown): string {
 
 export function isSafeExternalOfferUrl(url: unknown): boolean {
   if (typeof url !== 'string') return false;
+  if (HAS_LONE_SURROGATE_RE.test(url)) return false;
   const trimmed = url.trim();
-  if (/\p{Cc}/u.test(trimmed)) return false;
+  if (HAS_CONTROL_CHAR_RE.test(trimmed)) return false;
   if (!trimmed || trimmed.length > 2048 || !/^https?:\/\//i.test(trimmed)) {
     return false;
   }
@@ -214,18 +838,21 @@ export function sanitizeOffersMarkdownCell(
   locale?: string | null
 ): string {
   if (typeof value !== 'string') return '-';
-  const cleaned = collapseWhitespace(
-    value.replace(/\p{Cc}+/gu, ' ').replace(/\|/g, '-'),
-    locale
-  )
-    .trim()
-    .slice(0, 180);
+  const noSurrogates = stripLoneSurrogates(value);
+  const cleaned = sliceUtf16Safe(
+    collapseWhitespace(
+      noSurrogates.replace(CONTROL_CHARS_RE, ' ').replace(/\|/g, '-'),
+      locale
+    ).trim(),
+    180
+  ).trim();
   return cleaned || '-';
 }
 
 export function sanitizeOffersFileToken(value: unknown): string {
   if (typeof value !== 'string') return 'audit';
-  const collapsed = value
+  const noSurrogates = stripLoneSurrogates(value);
+  const collapsed = noSurrogates
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
@@ -242,11 +869,35 @@ export function isExplorerOfferImplausiblyLow(
   inStockOffers: readonly Pick<MerchantOffer, 'id' | 'price_current'>[],
   implausibleOfferIds: ReadonlySet<string>
 ): boolean {
-  return isOfferImplausiblyLowAgainstInStock(
-    offer,
-    inStockOffers,
-    implausibleOfferIds
-  );
+  if (!isPlainRecord(offer)) return false;
+  const safeInStock = Array.isArray(inStockOffers) ? inStockOffers : [];
+  const safeIds =
+    implausibleOfferIds && typeof implausibleOfferIds.has === 'function'
+      ? implausibleOfferIds
+      : new Set<string>();
+  try {
+    return isOfferImplausiblyLowAgainstInStock(offer, safeInStock, safeIds);
+  } catch {
+    return false;
+  }
+}
+
+function lookupSafeByOfferAnalysis(
+  byOffer: unknown,
+  key: unknown
+): MasterProductPriceHistorySummary['byOffer'][string] | null {
+  if (
+    !isPlainRecord(byOffer) ||
+    typeof key !== 'string' ||
+    !key ||
+    UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+  ) {
+    return null;
+  }
+  const candidate = readSafeOwnProp(byOffer, key);
+  return isPlainRecord(candidate)
+    ? (candidate as unknown as MasterProductPriceHistorySummary['byOffer'][string])
+    : null;
 }
 
 export function resolveExplorerOfferDiscountAnalysis(
@@ -255,7 +906,8 @@ export function resolveExplorerOfferDiscountAnalysis(
   inStockOffers: readonly Pick<MerchantOffer, 'id' | 'price_current'>[],
   implausibleOfferIds: ReadonlySet<string>
 ): MasterProductPriceHistorySummary['byOffer'][string] | null {
-  if (!hasPositiveOfferPrice(offer.price_current)) {
+  if (!isPlainRecord(offer)) return null;
+  if (!hasPositiveOfferPrice(readSafeOwnProp(offer, 'price_current'))) {
     return null;
   }
   if (
@@ -263,20 +915,26 @@ export function resolveExplorerOfferDiscountAnalysis(
   ) {
     return null;
   }
-  const canonicalId = normalizeOfferId(offer.id);
+  const rawOfferId = readSafeOwnProp(offer, 'id');
+  if (typeof rawOfferId !== 'string' || !rawOfferId) return null;
+
+  let canonicalId = '';
+  try {
+    const normalized = normalizeOfferId(rawOfferId);
+    canonicalId = typeof normalized === 'string' ? normalized : '';
+  } catch {
+    canonicalId = '';
+  }
+
   const raw =
-    byOffer && typeof byOffer === 'object'
-      ? Object.hasOwn(byOffer, offer.id)
-        ? (byOffer[offer.id] ?? null)
-        : canonicalId && Object.hasOwn(byOffer, canonicalId)
-          ? (byOffer[canonicalId] ?? null)
-          : null
-      : null;
+    lookupSafeByOfferAnalysis(byOffer, rawOfferId) ??
+    (canonicalId ? lookupSafeByOfferAnalysis(byOffer, canonicalId) : null);
   if (!raw) return null;
+  const verdict = readSafeOwnProp(raw, 'verdict');
   if (
-    isOfferUnavailable(offer) &&
-    raw.verdict !== 'fake_discount' &&
-    raw.verdict !== 'suspicious_discount'
+    safeIsOfferUnavailable(offer) &&
+    verdict !== 'fake_discount' &&
+    verdict !== 'suspicious_discount'
   ) {
     return null;
   }
@@ -298,13 +956,14 @@ export function resolveExplorerMarkdownVerdictCell(params: {
 }): string {
   const { offer, isBait, analysis, t, tVerdict, locale } = params;
   if (isBait) return t('offersImplausiblyLowBadge');
-  if (analysis) return discountVerdictCopy(tVerdict, analysis, locale).label;
-  if (isOfferUnavailable(offer)) {
-    return offer.availability === 'discontinued'
+  if (analysis)
+    return safeDiscountVerdictCopy(tVerdict, analysis, locale).label;
+  if (safeIsOfferUnavailable(offer)) {
+    return readSafeOwnProp(offer, 'availability') === 'discontinued'
       ? t('offersDiscontinuedBadge')
       : t('offersUnavailableBadge');
   }
-  return hasPositiveOfferPrice(offer.price_current)
+  return hasPositiveOfferPrice(readSafeOwnProp(offer, 'price_current'))
     ? tVerdict('labelNormal')
     : '-';
 }
@@ -315,13 +974,16 @@ export function resolveExplorerExportVerdictCode(
   analysis: MasterProductPriceHistorySummary['byOffer'][string] | null
 ): string {
   if (isBait) return 'implausibly_low';
-  if (analysis) return analysis.verdict;
-  if (isOfferUnavailable(offer)) {
-    return offer.availability === 'discontinued'
+  if (analysis) {
+    const verdict = readSafeOwnProp(analysis, 'verdict');
+    if (typeof verdict === 'string' && verdict) return verdict;
+  }
+  if (safeIsOfferUnavailable(offer)) {
+    return readSafeOwnProp(offer, 'availability') === 'discontinued'
       ? 'discontinued'
       : 'out_of_stock';
   }
-  return hasPositiveOfferPrice(offer.price_current)
+  return hasPositiveOfferPrice(readSafeOwnProp(offer, 'price_current'))
     ? 'normal'
     : 'insufficient_data';
 }
@@ -330,42 +992,46 @@ export function computeOffersPriceSpreadAudit(
   offers: readonly MerchantOffer[],
   implausibleOfferIds?: ReadonlySet<string>
 ) {
-  if (!Array.isArray(offers)) return null;
-  const inStockOffers = offers.filter(
-    (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+  const safeOffers = collectSafeExplorerOffers(offers);
+  if (safeOffers.length < 2) return null;
+  const inStockOffers = safeOffers.filter(
+    (o) => safeIsOfferCurrent(o) && !safeIsOfferNonNew(o)
   );
   const effectiveBaitIds =
-    implausibleOfferIds ?? implausiblyLowOfferIds(inStockOffers);
+    implausibleOfferIds ?? safeImplausiblyLowOfferIds(inStockOffers);
   const valid = inStockOffers.filter((o) => {
-    const p = Number(o?.price_current);
+    const p = parseStrictOfferNumber(readSafeOwnProp(o, 'price_current'));
     return (
-      Number.isFinite(p) &&
+      p !== null &&
       p > 0 &&
       p <= MAX_VALID_VND_PRICE &&
-      !isOfferImplausiblyLowAgainstInStock(o, inStockOffers, effectiveBaitIds)
+      !isExplorerOfferImplausiblyLow(o, inStockOffers, effectiveBaitIds)
     );
   });
   if (valid.length < 2) return null;
-  const sorted = [...valid].sort((a, b) => a.price_current - b.price_current);
+  const sorted = [...valid].sort((a, b) => {
+    const pa = parseStrictOfferNumber(readSafeOwnProp(a, 'price_current')) ?? 0;
+    const pb = parseStrictOfferNumber(readSafeOwnProp(b, 'price_current')) ?? 0;
+    return pa - pb;
+  });
   const cheapest = sorted[0]!;
   const priciest = sorted[sorted.length - 1]!;
-  const spreadVnd = Math.max(
-    0,
-    priciest.price_current - cheapest.price_current
-  );
-  if (spreadVnd <= 0) return null;
-  const spreadPct = Number(
-    ((spreadVnd / cheapest.price_current) * 100).toFixed(1)
-  );
+  const cheapestPrice =
+    parseStrictOfferNumber(readSafeOwnProp(cheapest, 'price_current')) ?? 0;
+  const priciestPrice =
+    parseStrictOfferNumber(readSafeOwnProp(priciest, 'price_current')) ?? 0;
+  const spreadVnd = Math.max(0, priciestPrice - cheapestPrice);
+  if (spreadVnd <= 0 || cheapestPrice <= 0) return null;
+  const spreadPct = Number(((spreadVnd / cheapestPrice) * 100).toFixed(1));
   return {
     cheapest,
     priciest,
     spreadVnd,
     spreadPct,
     platformCount: new Set(
-      valid.map((o) =>
-        typeof o.platform === 'string' ? o.platform.toLowerCase() : ''
-      )
+      valid
+        .map((o) => readSafeStringProp(o, 'platform').toLowerCase())
+        .filter(Boolean)
     ).size,
   };
 }
@@ -396,19 +1062,16 @@ export function buildOffersMarkdown(params: {
   ) => string;
   readonly tVerdict: VerdictTranslator;
 }): string {
-  const locale =
-    typeof params.locale === 'string' && params.locale.trim()
-      ? params.locale
-      : 'vi';
-  const safeOffers = Array.isArray(params.offers) ? params.offers : [];
+  const locale = normalizeExplorerLocale(params.locale);
+  const safeOffers = collectSafeExplorerOffers(params.offers);
   const resolvedInStock =
     params.inStockOffers ??
     (() => {
-      const s = safeOffers.filter((o) => isOfferCurrent(o));
+      const s = safeOffers.filter((o) => safeIsOfferCurrent(o));
       return s.length > 0 ? s : safeOffers;
     })();
   const resolvedImplausibleIds =
-    params.implausibleOfferIds ?? implausiblyLowOfferIds(resolvedInStock);
+    params.implausibleOfferIds ?? safeImplausiblyLowOfferIds(resolvedInStock);
   const resolvedSpreadAudit =
     params.priceSpreadAudit === undefined
       ? computeOffersPriceSpreadAudit(safeOffers, resolvedImplausibleIds)
@@ -425,7 +1088,8 @@ export function buildOffersMarkdown(params: {
   ];
   const sep = headers.map(() => '---');
   const rows = safeOffers.map((o) => {
-    const trust = offerTrustScore(o.merchant.risk_score);
+    const merchant = readSafeMerchant(o);
+    const trust = offerTrustScore(readSafeOwnProp(merchant, 'risk_score'));
     const isBait = isExplorerOfferImplausiblyLow(
       o,
       resolvedInStock,
@@ -437,13 +1101,18 @@ export function buildOffersMarkdown(params: {
       resolvedInStock,
       resolvedImplausibleIds
     );
-    const hasValidCurrentPrice = hasPositiveOfferPrice(o.price_current);
-    const hasValidOrig =
-      hasValidCurrentPrice &&
-      o.price_original != null &&
-      Number.isFinite(Number(o.price_original)) &&
-      Number(o.price_original) > Number(o.price_current) &&
-      Number(o.price_original) <= MAX_VALID_VND_PRICE;
+    const parsedCurrentPrice = parseStrictOfferNumber(
+      readSafeOwnProp(o, 'price_current')
+    );
+    const hasValidCurrentPrice =
+      parsedCurrentPrice !== null &&
+      parsedCurrentPrice > 0 &&
+      parsedCurrentPrice <= MAX_VALID_VND_PRICE;
+    const parsedOrigPrice = parseValidOriginalOfferPrice(
+      readSafeOwnProp(o, 'price_original'),
+      hasValidCurrentPrice ? parsedCurrentPrice : null
+    );
+    const currency = readSafeOwnProp(o, 'currency');
     const verdictCell = resolveExplorerMarkdownVerdictCell({
       offer: o,
       isBait,
@@ -453,29 +1122,32 @@ export function buildOffersMarkdown(params: {
       locale,
     });
     return [
-      sanitizeOffersMarkdownCell(o.platform.toUpperCase(), locale),
-      sanitizeOffersMarkdownCell(o.merchant.name, locale),
-      o.merchant.is_official ? 'Yes' : 'No',
+      sanitizeOffersMarkdownCell(
+        readSafeStringProp(o, 'platform').toUpperCase(),
+        locale
+      ),
+      sanitizeOffersMarkdownCell(readSafeStringProp(merchant, 'name'), locale),
+      readSafeOwnProp(merchant, 'is_official') ? 'Yes' : 'No',
       trust == null
         ? params.t('offersTrustBadgeNoData')
         : formatPercent(trust, locale),
       hasValidCurrentPrice
-        ? o.currency === 'PCT'
+        ? currency === 'PCT'
           ? formatListingPrice(
-              sanitizeCurrencyPriceValue(Number(o.price_current), o.currency),
-              o.currency,
+              sanitizeCurrencyPriceValue(parsedCurrentPrice, currency),
+              currency,
               locale
             )
-          : formatPriceVnd(Math.round(Number(o.price_current)), locale)
+          : formatPriceVnd(Math.round(parsedCurrentPrice), locale)
         : '-',
-      hasValidOrig
-        ? o.currency === 'PCT'
+      parsedOrigPrice !== null
+        ? currency === 'PCT'
           ? formatListingPrice(
-              sanitizeCurrencyPriceValue(Number(o.price_original), o.currency),
-              o.currency,
+              sanitizeCurrencyPriceValue(parsedOrigPrice, currency),
+              currency,
               locale
             )
-          : formatPriceVnd(Math.round(Number(o.price_original)), locale)
+          : formatPriceVnd(Math.round(parsedOrigPrice), locale)
         : '-',
       sanitizeOffersMarkdownCell(verdictCell, locale),
     ];
@@ -483,7 +1155,7 @@ export function buildOffersMarkdown(params: {
 
   const radarLine = params.radarSignal
     ? params.t('offersMdRadarPrefix', {
-        signal: radarMarkdownCell(params.radarSignal, locale),
+        signal: safeRadarMarkdownCell(params.radarSignal, locale),
       })
     : '';
   const spreadLine = resolvedSpreadAudit
@@ -492,15 +1164,24 @@ export function buildOffersMarkdown(params: {
         spreadVnd: formatNumber(resolvedSpreadAudit.spreadVnd, locale),
         spreadPct: formatPlainPercent(resolvedSpreadAudit.spreadPct, locale),
         cheapestPlatform: sanitizeOffersMarkdownCell(
-          resolvedSpreadAudit.cheapest.platform.toUpperCase(),
+          readSafeStringProp(
+            resolvedSpreadAudit.cheapest,
+            'platform'
+          ).toUpperCase(),
           locale
         ),
         cheapestMerchant: sanitizeOffersMarkdownCell(
-          resolvedSpreadAudit.cheapest.merchant.name,
+          readSafeStringProp(
+            readSafeMerchant(resolvedSpreadAudit.cheapest),
+            'name'
+          ),
           locale
         ),
         priciestPlatform: sanitizeOffersMarkdownCell(
-          resolvedSpreadAudit.priciest.platform.toUpperCase(),
+          readSafeStringProp(
+            resolvedSpreadAudit.priciest,
+            'platform'
+          ).toUpperCase(),
           locale
         ),
       })
@@ -513,6 +1194,220 @@ export function buildOffersMarkdown(params: {
     `| ${sep.join(' | ')} |`,
     ...rows.map((r) => `| ${r.join(' | ')} |`),
   ].join('\n');
+}
+
+export function buildOffersCsvContent(params: {
+  readonly offers: readonly MerchantOffer[];
+  readonly inStockOffers?: readonly Pick<
+    MerchantOffer,
+    'id' | 'price_current'
+  >[];
+  readonly implausibleOfferIds?: ReadonlySet<string>;
+  readonly byOffer?: MasterProductPriceHistorySummary['byOffer'] | null;
+  readonly radarSignal?: RadarSignal | null;
+}): string {
+  const safeOffers = collectSafeExplorerOffers(params.offers);
+  const resolvedInStock =
+    params.inStockOffers ??
+    (() => {
+      const s = safeOffers.filter((o) => safeIsOfferCurrent(o));
+      return s.length > 0 ? s : safeOffers;
+    })();
+  const resolvedImplausibleIds =
+    params.implausibleOfferIds ?? safeImplausiblyLowOfferIds(resolvedInStock);
+  const escapeCsv = escapeCsvCell;
+  const headers = [
+    'OfferID',
+    'Platform',
+    'MerchantName',
+    'IsOfficialMall',
+    'TrustScorePercent',
+    'DosafeRiskScore',
+    'CombinedRiskScore',
+    'ReviewRiskScore',
+    'PriceCurrentVND',
+    'PriceOriginalVND',
+    'PriceVerdict',
+    'OfferURL',
+    ...(params.radarSignal ? RADAR_CSV_HEADERS : []),
+  ];
+  const rows = safeOffers.map((o) => {
+    const merchant = readSafeMerchant(o);
+    const trust = offerTrustScore(readSafeOwnProp(merchant, 'risk_score'));
+    const isBait = isExplorerOfferImplausiblyLow(
+      o,
+      resolvedInStock,
+      resolvedImplausibleIds
+    );
+    const analysis = resolveExplorerOfferDiscountAnalysis(
+      o,
+      params.byOffer,
+      resolvedInStock,
+      resolvedImplausibleIds
+    );
+    const parsedCurrentPrice = parseStrictOfferNumber(
+      readSafeOwnProp(o, 'price_current')
+    );
+    const hasValidCurrentPrice =
+      parsedCurrentPrice !== null &&
+      parsedCurrentPrice > 0 &&
+      parsedCurrentPrice <= MAX_VALID_VND_PRICE;
+    const parsedOrigPrice = parseValidOriginalOfferPrice(
+      readSafeOwnProp(o, 'price_original'),
+      hasValidCurrentPrice ? parsedCurrentPrice : null
+    );
+    const rawUrl = readSafeOwnProp(o, 'url');
+    return [
+      readSafeStringProp(o, 'id'),
+      readSafeStringProp(o, 'platform'),
+      readSafeStringProp(merchant, 'name'),
+      readSafeOwnProp(merchant, 'is_official') ? 'true' : 'false',
+      trust == null ? '' : String(trust),
+      offerRiskScoreCsvCell(readSafeOwnProp(merchant, 'dosafe_risk_score')),
+      offerRiskScoreCsvCell(readSafeOwnProp(merchant, 'risk_score')),
+      safeHasReviewRiskEvidence(
+        readSafeOwnProp(merchant, 'review_risk_breakdown')
+      )
+        ? offerRiskScoreCsvCell(readSafeOwnProp(merchant, 'review_risk_score'))
+        : '',
+      hasValidCurrentPrice ? String(Math.round(parsedCurrentPrice)) : '',
+      parsedOrigPrice !== null ? String(Math.round(parsedOrigPrice)) : '',
+      resolveExplorerExportVerdictCode(o, isBait, analysis),
+      isSafeExternalOfferUrl(rawUrl) && typeof rawUrl === 'string'
+        ? rawUrl.trim()
+        : '',
+      ...(params.radarSignal ? safeRadarCsvCells(params.radarSignal) : []),
+    ];
+  });
+
+  return (
+    '\uFEFF' +
+    [
+      headers.map(escapeCsv).join(','),
+      ...rows.map((r) => r.map(escapeCsv).join(',')),
+    ].join('\r\n')
+  );
+}
+
+export function buildOffersJsonPayload(params: {
+  readonly productSlug: string;
+  readonly productName: string;
+  readonly offers: readonly MerchantOffer[];
+  readonly inStockOffers?: readonly Pick<
+    MerchantOffer,
+    'id' | 'price_current'
+  >[];
+  readonly implausibleOfferIds?: ReadonlySet<string>;
+  readonly byOffer?: MasterProductPriceHistorySummary['byOffer'] | null;
+  readonly radarSignal?: RadarSignal | null;
+  readonly priceSpreadAudit?: ReturnType<typeof computeOffersPriceSpreadAudit>;
+  readonly exportedAt?: string;
+}) {
+  const safeOffers = collectSafeExplorerOffers(params.offers);
+  const resolvedInStock =
+    params.inStockOffers ??
+    (() => {
+      const s = safeOffers.filter((o) => safeIsOfferCurrent(o));
+      return s.length > 0 ? s : safeOffers;
+    })();
+  const resolvedImplausibleIds =
+    params.implausibleOfferIds ?? safeImplausiblyLowOfferIds(resolvedInStock);
+  const resolvedSpreadAudit =
+    params.priceSpreadAudit === undefined
+      ? computeOffersPriceSpreadAudit(safeOffers, resolvedImplausibleIds)
+      : params.priceSpreadAudit;
+
+  return {
+    source: 'Rate Cross-Platform Offers Explorer',
+    productSlug:
+      typeof params.productSlug === 'string' ? params.productSlug : '',
+    productName:
+      typeof params.productName === 'string' ? params.productName : '',
+    exportedAt:
+      typeof params.exportedAt === 'string'
+        ? params.exportedAt
+        : new Date().toISOString(),
+    offerCount: safeOffers.length,
+    dealRadar: params.radarSignal
+      ? safeRadarExportFields(params.radarSignal)
+      : null,
+    priceSpreadAudit: resolvedSpreadAudit
+      ? {
+          spreadVnd: resolvedSpreadAudit.spreadVnd,
+          spreadPct: resolvedSpreadAudit.spreadPct,
+          cheapestPlatform: readSafeStringProp(
+            resolvedSpreadAudit.cheapest,
+            'platform'
+          ),
+          cheapestMerchantName: readSafeStringProp(
+            readSafeMerchant(resolvedSpreadAudit.cheapest),
+            'name'
+          ),
+          minPriceVnd:
+            parseStrictOfferNumber(
+              readSafeOwnProp(resolvedSpreadAudit.cheapest, 'price_current')
+            ) ?? 0,
+          priciestPlatform: readSafeStringProp(
+            resolvedSpreadAudit.priciest,
+            'platform'
+          ),
+          priciestMerchantName: readSafeStringProp(
+            readSafeMerchant(resolvedSpreadAudit.priciest),
+            'name'
+          ),
+          maxPriceVnd:
+            parseStrictOfferNumber(
+              readSafeOwnProp(resolvedSpreadAudit.priciest, 'price_current')
+            ) ?? 0,
+        }
+      : null,
+    offers: safeOffers.map((o) => {
+      const merchant = readSafeMerchant(o);
+      const isBait = isExplorerOfferImplausiblyLow(
+        o,
+        resolvedInStock,
+        resolvedImplausibleIds
+      );
+      const analysis = resolveExplorerOfferDiscountAnalysis(
+        o,
+        params.byOffer,
+        resolvedInStock,
+        resolvedImplausibleIds
+      );
+      const parsedCurrentPrice = parseStrictOfferNumber(
+        readSafeOwnProp(o, 'price_current')
+      );
+      const hasValidCurrentPrice =
+        parsedCurrentPrice !== null &&
+        parsedCurrentPrice > 0 &&
+        parsedCurrentPrice <= MAX_VALID_VND_PRICE;
+      const parsedOrigPrice = parseValidOriginalOfferPrice(
+        readSafeOwnProp(o, 'price_original'),
+        hasValidCurrentPrice ? parsedCurrentPrice : null
+      );
+      const rawUrl = readSafeOwnProp(o, 'url');
+      return {
+        id: readSafeStringProp(o, 'id'),
+        platform: readSafeStringProp(o, 'platform'),
+        merchantName: readSafeStringProp(merchant, 'name'),
+        isOfficialMall: Boolean(readSafeOwnProp(merchant, 'is_official')),
+        trustScorePercent: offerTrustScore(
+          readSafeOwnProp(merchant, 'risk_score')
+        ),
+        priceCurrentVnd: hasValidCurrentPrice
+          ? Math.round(parsedCurrentPrice)
+          : null,
+        priceOriginalVnd:
+          parsedOrigPrice !== null ? Math.round(parsedOrigPrice) : null,
+        verdict: resolveExplorerExportVerdictCode(o, isBait, analysis),
+        implausiblyLow: isBait,
+        url:
+          isSafeExternalOfferUrl(rawUrl) && typeof rawUrl === 'string'
+            ? rawUrl.trim()
+            : '',
+      };
+    }),
+  };
 }
 
 function resolveOfferOriginBadgeVariant(
@@ -553,15 +1448,47 @@ export default function ProductOffersExplorer({
   const [sortBy, setSortBy] = useState<OfferSortKey>('price_asc');
   const [copiedOffersMd, setCopiedOffersMd] = useState(false);
 
-  const safeOffers = useMemo(
-    () => (Array.isArray(offers) ? offers : []),
-    [offers]
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copySeqRef = useRef(0);
+  const objectUrlRevokerRef = useRef<OffersDeferredObjectUrlRevoker | null>(
+    null
   );
+
+  const clearCopyTimer = () => {
+    if (copyTimerRef.current !== null) {
+      try {
+        clearTimeout(copyTimerRef.current);
+      } catch {
+        // Ignore timer cleanup errors
+      }
+      copyTimerRef.current = null;
+    }
+  };
+
+  const getObjectUrlRevoker = (): OffersDeferredObjectUrlRevoker => {
+    if (!objectUrlRevokerRef.current) {
+      objectUrlRevokerRef.current = createOffersDeferredObjectUrlRevoker();
+    }
+    return objectUrlRevokerRef.current;
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      copySeqRef.current += 1;
+      clearCopyTimer();
+      objectUrlRevokerRef.current?.flushAll();
+    };
+  }, []);
+
+  const safeOffers = useMemo(() => collectSafeExplorerOffers(offers), [offers]);
 
   const platforms = useMemo(() => {
     const counts = new Map<string, number>();
     for (const o of safeOffers) {
-      const p = typeof o.platform === 'string' ? o.platform.toLowerCase() : '';
+      const p = readSafeStringProp(o, 'platform').toLowerCase();
       if (!p) continue;
       counts.set(p, (counts.get(p) ?? 0) + 1);
     }
@@ -573,14 +1500,14 @@ export default function ProductOffersExplorer({
   // among the in-stock listings, as the stored min_price is (DOS/Rate#1141).
   const inStockOffers = useMemo(() => {
     const inStock = safeOffers.filter(
-      (o) => isOfferCurrent(o) && !isOfferNonNew(o)
+      (o) => safeIsOfferCurrent(o) && !safeIsOfferNonNew(o)
     );
     if (inStock.length > 0) return inStock;
-    const currentAny = safeOffers.filter((o) => isOfferCurrent(o));
+    const currentAny = safeOffers.filter((o) => safeIsOfferCurrent(o));
     return currentAny.length > 0 ? currentAny : safeOffers;
   }, [safeOffers]);
   const implausibleOfferIds = useMemo(
-    () => implausiblyLowOfferIds(inStockOffers),
+    () => safeImplausiblyLowOfferIds(inStockOffers),
     [inStockOffers]
   );
 
@@ -591,18 +1518,24 @@ export default function ProductOffersExplorer({
 
   const filteredOffers = useMemo(() => {
     const base = safeOffers.filter((o) => {
-      const plat =
-        typeof o.platform === 'string' ? o.platform.toLowerCase() : '';
+      const merchant = readSafeMerchant(o);
+      const plat = readSafeStringProp(o, 'platform').toLowerCase();
       if (selectedPlatform !== 'all' && plat !== selectedPlatform) {
         return false;
       }
-      if (officialOnly && !o.merchant.is_official) {
+      if (officialOnly && !readSafeOwnProp(merchant, 'is_official')) {
         return false;
       }
-      if (officialVnaOnly && detectProductOrigin(o.title) !== 'official_vna') {
+      if (
+        officialVnaOnly &&
+        safeDetectProductOrigin(readSafeOwnProp(o, 'title')) !== 'official_vna'
+      ) {
         return false;
       }
-      if (highTrustOnly && offerRiskTone(o.merchant.risk_score) !== 'good') {
+      if (
+        highTrustOnly &&
+        offerRiskTone(readSafeOwnProp(merchant, 'risk_score')) !== 'good'
+      ) {
         return false;
       }
       return true;
@@ -612,11 +1545,11 @@ export default function ProductOffersExplorer({
       // Sold-out and stale listings keep their last price: listed last
       // (DOS/Rate#1141, #2531). Non-new/already-activated titles are also
       // pushed below current new listings (DOS/Rate#4818).
-      const unavailableA = isOfferCurrent(a) ? 0 : 1;
-      const unavailableB = isOfferCurrent(b) ? 0 : 1;
+      const unavailableA = safeIsOfferCurrent(a) ? 0 : 1;
+      const unavailableB = safeIsOfferCurrent(b) ? 0 : 1;
       if (unavailableA !== unavailableB) return unavailableA - unavailableB;
-      const nonNewA = isOfferNonNew(a) ? 1 : 0;
-      const nonNewB = isOfferNonNew(b) ? 1 : 0;
+      const nonNewA = safeIsOfferNonNew(a) ? 1 : 0;
+      const nonNewB = safeIsOfferNonNew(b) ? 1 : 0;
       if (nonNewA !== nonNewB) return nonNewA - nonNewB;
       const implausibleA = isExplorerOfferImplausiblyLow(
         a,
@@ -633,28 +1566,45 @@ export default function ProductOffersExplorer({
         ? 1
         : 0;
       if (implausibleA !== implausibleB) return implausibleA - implausibleB;
-      const hasPriceA = hasPositiveOfferPrice(a.price_current);
-      const hasPriceB = hasPositiveOfferPrice(b.price_current);
+      const parsedPriceA = parseStrictOfferNumber(
+        readSafeOwnProp(a, 'price_current')
+      );
+      const parsedPriceB = parseStrictOfferNumber(
+        readSafeOwnProp(b, 'price_current')
+      );
+      const hasPriceA =
+        parsedPriceA !== null &&
+        parsedPriceA > 0 &&
+        parsedPriceA <= MAX_VALID_VND_PRICE;
+      const hasPriceB =
+        parsedPriceB !== null &&
+        parsedPriceB > 0 &&
+        parsedPriceB <= MAX_VALID_VND_PRICE;
       if (hasPriceA !== hasPriceB) return hasPriceA ? -1 : 1;
-      const priceDiff = hasPriceA
-        ? Number(a.price_current) - Number(b.price_current)
-        : 0;
+      const priceDiff =
+        hasPriceA && hasPriceB ? parsedPriceA - parsedPriceB : 0;
       // A seller with no score sorts after every scored one (DOS/Rate#1484).
-      const trustA = offerTrustScore(a.merchant.risk_score) ?? -1;
-      const trustB = offerTrustScore(b.merchant.risk_score) ?? -1;
+      const trustA =
+        offerTrustScore(readSafeOwnProp(readSafeMerchant(a), 'risk_score')) ??
+        -1;
+      const trustB =
+        offerTrustScore(readSafeOwnProp(readSafeMerchant(b), 'risk_score')) ??
+        -1;
+      const parsedOrigA = parseValidOriginalOfferPrice(
+        readSafeOwnProp(a, 'price_original'),
+        hasPriceA ? parsedPriceA : null
+      );
+      const parsedOrigB = parseValidOriginalOfferPrice(
+        readSafeOwnProp(b, 'price_original'),
+        hasPriceB ? parsedPriceB : null
+      );
       const discA =
-        hasPriceA &&
-        a.price_original &&
-        a.price_original <= MAX_VALID_VND_PRICE &&
-        a.price_original > a.price_current
-          ? (a.price_original - a.price_current) / a.price_original
+        hasPriceA && parsedOrigA !== null
+          ? (parsedOrigA - parsedPriceA) / parsedOrigA
           : 0;
       const discB =
-        hasPriceB &&
-        b.price_original &&
-        b.price_original <= MAX_VALID_VND_PRICE &&
-        b.price_original > b.price_current
-          ? (b.price_original - b.price_current) / b.price_original
+        hasPriceB && parsedOrigB !== null
+          ? (parsedOrigB - parsedPriceB) / parsedOrigB
           : 0;
 
       if (sortBy === 'trust_desc') {
@@ -679,171 +1629,86 @@ export default function ProductOffersExplorer({
   const safeSlugFileToken = sanitizeOffersFileToken(productSlug);
 
   const handleCopyOffersMarkdown = async () => {
-    if (typeof navigator === 'undefined' || filteredOffers.length === 0) return;
-    const md = buildOffersMarkdown({
-      productName,
-      offers: filteredOffers,
-      inStockOffers,
-      implausibleOfferIds,
-      byOffer,
-      radarSignal,
-      priceSpreadAudit,
-      locale,
-      t,
-      tVerdict,
-    });
-
-    try {
-      await navigator.clipboard.writeText(md);
-      setCopiedOffersMd(true);
-      setTimeout(() => setCopiedOffersMd(false), 2500);
-    } catch {
-      // Ignore clipboard failure
-    }
+    if (filteredOffers.length === 0) return;
+    await runGuardedOffersCopy(
+      async () => {
+        const clipboard = readSafeOffersClipboard();
+        if (!clipboard) return false;
+        const md = buildOffersMarkdown({
+          productName,
+          offers: filteredOffers,
+          inStockOffers,
+          implausibleOfferIds,
+          byOffer,
+          radarSignal,
+          priceSpreadAudit,
+          locale,
+          t,
+          tVerdict,
+        });
+        return writeOffersTextToClipboardWithTimeout(
+          clipboard,
+          md,
+          OFFERS_CLIPBOARD_WRITE_TIMEOUT_MS
+        );
+      },
+      {
+        mountedRef,
+        seqRef: copySeqRef,
+        timerRef: copyTimerRef,
+        setCopied: setCopiedOffersMd,
+        clearTimer: clearCopyTimer,
+        resetDelayMs: OFFERS_COPIED_MD_RESET_DELAY_MS,
+      }
+    );
   };
 
   const handleDownloadOffersCsv = () => {
-    if (typeof document === 'undefined' || filteredOffers.length === 0) return;
-    const escapeCsv = escapeCsvCell;
-    const headers = [
-      'OfferID',
-      'Platform',
-      'MerchantName',
-      'IsOfficialMall',
-      'TrustScorePercent',
-      'DosafeRiskScore',
-      'CombinedRiskScore',
-      'ReviewRiskScore',
-      'PriceCurrentVND',
-      'PriceOriginalVND',
-      'PriceVerdict',
-      'OfferURL',
-      ...(radarSignal ? RADAR_CSV_HEADERS : []),
-    ];
-    const rows = filteredOffers.map((o) => {
-      const trust = offerTrustScore(o.merchant.risk_score);
-      const isBait = isExplorerOfferImplausiblyLow(
-        o,
+    if (filteredOffers.length === 0) return;
+    try {
+      const csvContent = buildOffersCsvContent({
+        offers: filteredOffers,
         inStockOffers,
-        implausibleOfferIds
-      );
-      const analysis = resolveExplorerOfferDiscountAnalysis(
-        o,
+        implausibleOfferIds,
         byOffer,
-        inStockOffers,
-        implausibleOfferIds
+        radarSignal,
+      });
+
+      triggerOffersBlobDownload(
+        csvContent,
+        'text/csv;charset=utf-8;',
+        `rate-offers-${safeSlugFileToken}.csv`,
+        { revoker: getObjectUrlRevoker() }
       );
-      const hasValidCurrentPrice = hasPositiveOfferPrice(o.price_current);
-      const hasValidOrig =
-        hasValidCurrentPrice &&
-        o.price_original != null &&
-        Number.isFinite(Number(o.price_original)) &&
-        Number(o.price_original) > Number(o.price_current) &&
-        Number(o.price_original) <= MAX_VALID_VND_PRICE;
-      return [
-        o.id,
-        o.platform,
-        o.merchant.name,
-        o.merchant.is_official ? 'true' : 'false',
-        trust == null ? '' : String(trust),
-        offerRiskScoreCsvCell(o.merchant.dosafe_risk_score),
-        offerRiskScoreCsvCell(o.merchant.risk_score),
-        hasReviewRiskEvidence(o.merchant.review_risk_breakdown)
-          ? offerRiskScoreCsvCell(o.merchant.review_risk_score)
-          : '',
-        hasValidCurrentPrice ? String(Math.round(Number(o.price_current))) : '',
-        hasValidOrig ? String(Math.round(Number(o.price_original))) : '',
-        resolveExplorerExportVerdictCode(o, isBait, analysis),
-        isSafeExternalOfferUrl(o.url) ? o.url.trim() : '',
-        ...(radarSignal ? radarCsvCells(radarSignal) : []),
-      ];
-    });
-
-    const csvContent =
-      '\uFEFF' +
-      [
-        headers.map(escapeCsv).join(','),
-        ...rows.map((r) => r.map(escapeCsv).join(',')),
-      ].join('\r\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-offers-${safeSlugFileToken}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    } catch {
+      // Ignore browser download / Blob API errors
+    }
   };
 
   const handleDownloadOffersJson = () => {
-    if (typeof document === 'undefined' || filteredOffers.length === 0) return;
-    const payload = {
-      source: 'Rate Cross-Platform Offers Explorer',
-      productSlug,
-      productName,
-      exportedAt: new Date().toISOString(),
-      offerCount: filteredOffers.length,
-      dealRadar: radarSignal ? radarExportFields(radarSignal) : null,
-      priceSpreadAudit: priceSpreadAudit
-        ? {
-            spreadVnd: priceSpreadAudit.spreadVnd,
-            spreadPct: priceSpreadAudit.spreadPct,
-            cheapestPlatform: priceSpreadAudit.cheapest.platform,
-            cheapestMerchantName: priceSpreadAudit.cheapest.merchant.name,
-            minPriceVnd: priceSpreadAudit.cheapest.price_current,
-            priciestPlatform: priceSpreadAudit.priciest.platform,
-            priciestMerchantName: priceSpreadAudit.priciest.merchant.name,
-            maxPriceVnd: priceSpreadAudit.priciest.price_current,
-          }
-        : null,
-      offers: filteredOffers.map((o) => {
-        const isBait = isExplorerOfferImplausiblyLow(
-          o,
-          inStockOffers,
-          implausibleOfferIds
-        );
-        const analysis = resolveExplorerOfferDiscountAnalysis(
-          o,
-          byOffer,
-          inStockOffers,
-          implausibleOfferIds
-        );
-        const hasValidCurrentPrice = hasPositiveOfferPrice(o.price_current);
-        const hasValidOrig =
-          hasValidCurrentPrice &&
-          o.price_original != null &&
-          Number.isFinite(Number(o.price_original)) &&
-          Number(o.price_original) > Number(o.price_current) &&
-          Number(o.price_original) <= MAX_VALID_VND_PRICE;
-        return {
-          id: o.id,
-          platform: o.platform,
-          merchantName: o.merchant.name,
-          isOfficialMall: o.merchant.is_official,
-          trustScorePercent: offerTrustScore(o.merchant.risk_score),
-          priceCurrentVnd: hasValidCurrentPrice
-            ? Math.round(Number(o.price_current))
-            : null,
-          priceOriginalVnd: hasValidOrig
-            ? Math.round(Number(o.price_original))
-            : null,
-          verdict: resolveExplorerExportVerdictCode(o, isBait, analysis),
-          implausiblyLow: isBait,
-          url: isSafeExternalOfferUrl(o.url) ? o.url.trim() : '',
-        };
-      }),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-offers-${safeSlugFileToken}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (filteredOffers.length === 0) return;
+    try {
+      const payload = buildOffersJsonPayload({
+        productSlug,
+        productName,
+        offers: filteredOffers,
+        inStockOffers,
+        implausibleOfferIds,
+        byOffer,
+        radarSignal,
+        priceSpreadAudit,
+      });
+      const serialized = JSON.stringify(payload, null, 2);
+      if (typeof serialized !== 'string') return;
+      triggerOffersBlobDownload(
+        serialized,
+        'application/json;charset=utf-8;',
+        `rate-offers-${safeSlugFileToken}.json`,
+        { revoker: getObjectUrlRevoker() }
+      );
+    } catch {
+      // Ignore browser download / Blob API / JSON serialization errors
+    }
   };
 
   return (
@@ -855,7 +1720,30 @@ export default function ProductOffersExplorer({
           className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px] p-[12px]"
         >
           {(() => {
-            const spreadCurrency = priceSpreadAudit.cheapest.currency;
+            const spreadCurrency = readSafeOwnProp(
+              priceSpreadAudit.cheapest,
+              'currency'
+            );
+            const cheapestPrice =
+              parseStrictOfferNumber(
+                readSafeOwnProp(priceSpreadAudit.cheapest, 'price_current')
+              ) ?? 0;
+            const priciestPrice =
+              parseStrictOfferNumber(
+                readSafeOwnProp(priceSpreadAudit.priciest, 'price_current')
+              ) ?? 0;
+            const cheapestPlatform = readSafeStringProp(
+              priceSpreadAudit.cheapest,
+              'platform'
+            );
+            const cheapestMerchantName = readSafeStringProp(
+              readSafeMerchant(priceSpreadAudit.cheapest),
+              'name'
+            );
+            const priciestPlatform = readSafeStringProp(
+              priceSpreadAudit.priciest,
+              'platform'
+            );
             const fmtSpreadVal = (val: number) =>
               spreadCurrency === 'PCT'
                 ? formatListingPrice(
@@ -879,28 +1767,22 @@ export default function ProductOffersExplorer({
                       {formatPercent(priceSpreadAudit.spreadPct, locale)})
                     </span>{' '}
                     {t('offersSpreadBuyAt')}{' '}
-                    <span className="uppercase">
-                      {priceSpreadAudit.cheapest.platform}
-                    </span>{' '}
-                    (
+                    <span className="uppercase">{cheapestPlatform}</span> (
                     <ContentText
-                      text={priceSpreadAudit.cheapest.merchant.name}
+                      text={cheapestMerchantName}
                       locale={locale}
-                    />
-                    ) {t('offersSpreadInsteadOf')}{' '}
-                    <span className="uppercase">
-                      {priceSpreadAudit.priciest.platform}
-                    </span>
+                    />) {t('offersSpreadInsteadOf')}{' '}
+                    <span className="uppercase">{priciestPlatform}</span>
                   </strong>
                 </div>
                 <div className="rate-tabular text-[13px] text-fg-secondary">
                   {t('offersSpreadLowLabel')}{' '}
                   <strong className="text-ink-success">
-                    {fmtSpreadVal(priceSpreadAudit.cheapest.price_current)}
+                    {fmtSpreadVal(cheapestPrice)}
                   </strong>{' '}
                   • {t('offersSpreadHighLabel')}{' '}
                   <strong className="text-ink-danger">
-                    {fmtSpreadVal(priceSpreadAudit.priciest.price_current)}
+                    {fmtSpreadVal(priciestPrice)}
                   </strong>
                 </div>
               </>
@@ -948,7 +1830,7 @@ export default function ProductOffersExplorer({
                 <>
                   <button
                     type="button"
-                    onClick={handleCopyOffersMarkdown}
+                    onClick={() => void handleCopyOffersMarkdown()}
                     data-testid="copy-offers-md-btn"
                   >
                     {copiedOffersMd ? t('offersCopiedMd') : t('offersCopyMd')}
@@ -956,8 +1838,11 @@ export default function ProductOffersExplorer({
                   <button
                     type="button"
                     onClick={() => {
-                      handleDownloadOffersCsv();
-                      close();
+                      try {
+                        handleDownloadOffersCsv();
+                      } finally {
+                        safeInvokeExplorerCallback(close);
+                      }
                     }}
                     data-testid="download-offers-csv-btn"
                   >
@@ -966,8 +1851,11 @@ export default function ProductOffersExplorer({
                   <button
                     type="button"
                     onClick={() => {
-                      handleDownloadOffersJson();
-                      close();
+                      try {
+                        handleDownloadOffersJson();
+                      } finally {
+                        safeInvokeExplorerCallback(close);
+                      }
                     }}
                     data-testid="download-offers-json-btn"
                   >
@@ -1097,63 +1985,91 @@ export default function ProductOffersExplorer({
               </tr>
             </thead>
             <tbody>
-              {filteredOffers.map((offer) => {
-                const hasValidCurrentPrice = hasPositiveOfferPrice(
-                  offer.price_current
+              {filteredOffers.map((offer, offerIdx) => {
+                const merchant = readSafeMerchant(offer);
+                const offerId = readSafeStringProp(offer, 'id');
+                const offerPlatform = readSafeStringProp(offer, 'platform');
+                const offerTitle = readSafeStringProp(offer, 'title');
+                const offerCurrency = readSafeOwnProp(offer, 'currency');
+                const rawPriceCurrent = readSafeOwnProp(offer, 'price_current');
+                const parsedCurrentPrice =
+                  parseStrictOfferNumber(rawPriceCurrent);
+                const hasValidCurrentPrice =
+                  parsedCurrentPrice !== null &&
+                  parsedCurrentPrice > 0 &&
+                  parsedCurrentPrice <= MAX_VALID_VND_PRICE;
+                const parsedOrigPrice = parseValidOriginalOfferPrice(
+                  readSafeOwnProp(offer, 'price_original'),
+                  hasValidCurrentPrice ? parsedCurrentPrice : null
                 );
                 const price = hasValidCurrentPrice
-                  ? offer.currency === 'PCT'
+                  ? offerCurrency === 'PCT'
                     ? formatListingPrice(
                         sanitizeCurrencyPriceValue(
-                          Number(offer.price_current),
-                          offer.currency
+                          parsedCurrentPrice,
+                          offerCurrency
                         ),
-                        offer.currency,
+                        offerCurrency,
                         locale
                       )
-                    : formatPriceVnd(
-                        Math.round(Number(offer.price_current)),
-                        locale
-                      )
+                    : formatPriceVnd(Math.round(parsedCurrentPrice), locale)
                   : '-';
                 const origPrice =
-                  hasValidCurrentPrice &&
-                  offer.price_original != null &&
-                  Number.isFinite(Number(offer.price_original)) &&
-                  Number(offer.price_original) > Number(offer.price_current) &&
-                  Number(offer.price_original) <= MAX_VALID_VND_PRICE
-                    ? offer.currency === 'PCT'
+                  parsedOrigPrice !== null
+                    ? offerCurrency === 'PCT'
                       ? formatListingPrice(
                           sanitizeCurrencyPriceValue(
-                            Number(offer.price_original),
-                            offer.currency
+                            parsedOrigPrice,
+                            offerCurrency
                           ),
-                          offer.currency,
+                          offerCurrency,
                           locale
                         )
-                      : formatPriceVnd(
-                          Math.round(Number(offer.price_original)),
-                          locale
-                        )
+                      : formatPriceVnd(Math.round(parsedOrigPrice), locale)
                     : null;
-                const trustScore = offerTrustScore(offer.merchant.risk_score);
-                const safeOfferUrl = isSafeExternalOfferUrl(offer.url)
-                  ? offer.url.trim()
-                  : null;
-                const trustBadgeVariant = offerTrustBadgeVariant(
-                  offer.merchant.risk_score
+                const merchantRiskScore = readSafeOwnProp(
+                  merchant,
+                  'risk_score'
                 );
+                const merchantDosafeRiskScore = readSafeOwnProp(
+                  merchant,
+                  'dosafe_risk_score'
+                );
+                const merchantReviewRiskScore = readSafeOwnProp(
+                  merchant,
+                  'review_risk_score'
+                );
+                const merchantReviewRiskBreakdown = readSafeOwnProp(
+                  merchant,
+                  'review_risk_breakdown'
+                );
+                const merchantId = readSafeStringProp(merchant, 'id');
+                const merchantName = readSafeStringProp(merchant, 'name');
+                const merchantIsOfficial = Boolean(
+                  readSafeOwnProp(merchant, 'is_official')
+                );
+                const merchantBaitWarning =
+                  readSafeOwnProp(merchant, 'bait_price_warning') === true;
+                const rawOfferUrl = readSafeOwnProp(offer, 'url');
+                const trustScore = offerTrustScore(merchantRiskScore);
+                const safeOfferUrl =
+                  isSafeExternalOfferUrl(rawOfferUrl) &&
+                  typeof rawOfferUrl === 'string'
+                    ? rawOfferUrl.trim()
+                    : null;
+                const trustBadgeVariant =
+                  offerTrustBadgeVariant(merchantRiskScore);
                 const trustBadgeText =
                   trustScore == null
                     ? t('offersTrustBadgeNoData')
                     : t('offersTrustBadge', { score: trustScore });
 
-                const origin = detectProductOrigin(offer.title);
-                const sellerChannel = classifySellerChannel({
-                  platform: offer.platform,
-                  isOfficial: offer.merchant.is_official,
-                  merchantName: offer.merchant.name,
-                  title: offer.title,
+                const origin = safeDetectProductOrigin(offerTitle);
+                const sellerChannel = safeClassifySellerChannel({
+                  platform: offerPlatform,
+                  isOfficial: merchantIsOfficial,
+                  merchantName,
+                  title: offerTitle,
                 });
                 const originBadgeLabel =
                   origin === 'official_vna'
@@ -1179,32 +2095,42 @@ export default function ProductOffersExplorer({
                   inStockOffers,
                   implausibleOfferIds
                 );
+                const discountVerdict = discountAnalysis
+                  ? readSafeOwnProp(discountAnalysis, 'verdict')
+                  : null;
                 const discountBadgeVariant: NonNullable<BadgeProps['variant']> =
-                  discountAnalysis?.verdict === 'fake_discount'
+                  discountVerdict === 'fake_discount'
                     ? 'danger'
-                    : discountAnalysis?.verdict === 'suspicious_discount'
+                    : discountVerdict === 'suspicious_discount'
                       ? 'warning'
-                      : discountAnalysis?.verdict === 'genuine_deal'
+                      : discountVerdict === 'genuine_deal'
                         ? 'success'
                         : 'secondary';
                 const discountIconName: ProductUiIconName =
-                  discountAnalysis?.verdict === 'fake_discount'
+                  discountVerdict === 'fake_discount'
                     ? 'exclamationOctagon'
-                    : discountAnalysis?.verdict === 'suspicious_discount'
+                    : discountVerdict === 'suspicious_discount'
                       ? 'exclamationTriangle'
-                      : discountAnalysis?.verdict === 'genuine_deal'
+                      : discountVerdict === 'genuine_deal'
                         ? 'checkCircle'
                         : 'barChart';
 
-                const brandTile =
-                  storeBrandByPlatform &&
-                  offer.platform &&
-                  Object.hasOwn(storeBrandByPlatform, offer.platform)
-                    ? storeBrandByPlatform[offer.platform]
-                    : null;
+                const brandTile = resolveExplorerStoreBrandTile(
+                  storeBrandByPlatform,
+                  offerPlatform
+                );
+                const rawObservedAt = readSafeStringProp(offer, 'observed_at');
+                const offerUnavailable = safeIsOfferUnavailable(offer);
+                const offerAvailability = readSafeOwnProp(
+                  offer,
+                  'availability'
+                );
+                const offerStale =
+                  safeIsOfferStale(offer) && rawObservedAt.length > 0;
+                const displayTitle = listingTitle(offerTitle, locale);
 
                 return (
-                  <tr key={offer.id}>
+                  <tr key={offerId || `offer-${offerIdx}`}>
                     <td
                       data-label={t('offersColPlatformMerchant')}
                       className="overflow-hidden lg:overflow-visible"
@@ -1221,9 +2147,9 @@ export default function ProductOffersExplorer({
                         )}
                         <div>
                           <div className="font-semibold">
-                            {offer.merchant.id ? (
+                            {merchantId ? (
                               <IntentLink
-                                href={`/merchants/${offer.merchant.id}`}
+                                href={`/merchants/${merchantId}`}
                                 data-slot="link"
                                 className={
                                   styles.lnk
@@ -1232,13 +2158,13 @@ export default function ProductOffersExplorer({
                                 }
                               >
                                 <ContentText
-                                  text={offer.merchant.name}
+                                  text={merchantName}
                                   locale={locale}
                                 />
                               </IntentLink>
                             ) : (
                               <ContentText
-                                text={offer.merchant.name}
+                                text={merchantName}
                                 locale={locale}
                               />
                             )}
@@ -1269,24 +2195,24 @@ export default function ProductOffersExplorer({
                                 {t('offersImplausiblyLowBadge')}
                               </Badge>
                             )}
-                            {isOfferUnavailable(offer) && (
+                            {offerUnavailable && (
                               <Badge
                                 variant="secondary"
                                 data-testid="offer-unavailable"
                                 title={t('offersUnavailableTitle')}
                               >
-                                {offer.availability === 'discontinued'
+                                {offerAvailability === 'discontinued'
                                   ? t('offersDiscontinuedBadge')
                                   : t('offersUnavailableBadge')}
                               </Badge>
                             )}
-                            {isOfferStale(offer) && (
+                            {offerStale && (
                               <Badge
                                 variant="secondary"
                                 data-testid="offer-stale"
                                 title={t('offersStaleTitle', {
                                   date: formatDate(
-                                    offer.observed_at!,
+                                    rawObservedAt,
                                     locale,
                                     OBSERVED_ON_FORMAT
                                   ),
@@ -1296,15 +2222,15 @@ export default function ProductOffersExplorer({
                               </Badge>
                             )}
                           </div>
-                          {isOfferStale(offer) && (
+                          {offerStale && (
                             <div
                               className="mt-1.5 text-xs text-fg-secondary"
                               data-testid="offer-observed-on"
                             >
-                              <time dateTime={offer.observed_at!}>
+                              <time dateTime={rawObservedAt}>
                                 {t('offersStaleObservedOn', {
                                   date: formatDate(
-                                    offer.observed_at!,
+                                    rawObservedAt,
                                     locale,
                                     OBSERVED_ON_FORMAT
                                   ),
@@ -1318,12 +2244,9 @@ export default function ProductOffersExplorer({
                     <td
                       data-label={t('offersColListingTitle')}
                       className="overflow-hidden break-words text-fg-secondary lg:max-w-[280px] lg:overflow-visible"
-                      lang={contentLang(
-                        listingTitle(offer.title, locale),
-                        locale
-                      )}
+                      lang={contentLang(displayTitle, locale)}
                     >
-                      {listingTitle(offer.title, locale)}
+                      {displayTitle}
                     </td>
                     <td
                       data-label={t('offersColTrustScore')}
@@ -1339,10 +2262,10 @@ export default function ProductOffersExplorer({
                               testId="offer-seller-star"
                             />
                           )}
-                          {offer.merchant.id ? (
+                          {merchantId ? (
                             <Badge variant={trustBadgeVariant} asChild>
                               <IntentLink
-                                href={`/merchants/${offer.merchant.id}`}
+                                href={`/merchants/${merchantId}`}
                                 title={t('offersMerchantTrustTitle')}
                               >
                                 {trustBadgeText} ↗
@@ -1353,7 +2276,7 @@ export default function ProductOffersExplorer({
                               {trustBadgeText}
                             </Badge>
                           )}
-                          {offer.merchant.bait_price_warning === true && (
+                          {merchantBaitWarning && (
                             <Badge
                               variant="warning"
                               data-testid="offer-bait-price-warning"
@@ -1361,10 +2284,10 @@ export default function ProductOffersExplorer({
                               {t('offersBaitWarningTag')}
                             </Badge>
                           )}
-                          {offer.merchant.id && (
+                          {merchantId && (
                             <Badge variant="secondary" asChild>
                               <IntentLink
-                                href={`/merchants/${encodeURIComponent(offer.merchant.id)}?report_bait=1&product=${encodeURIComponent(offer.id)}${hasPositiveOfferPrice(offer.price_current) ? `&price=${Math.round(Number(offer.price_current))}` : ''}#mer-reviews`}
+                                href={`/merchants/${encodeURIComponent(stripLoneSurrogates(merchantId))}?report_bait=1&product=${encodeURIComponent(stripLoneSurrogates(offerId))}${hasValidCurrentPrice ? `&price=${Math.round(parsedCurrentPrice)}` : ''}#mer-reviews`}
                                 data-testid="offer-report-bait-btn"
                               >
                                 {t('offersReportBaitBtn')}
@@ -1375,15 +2298,24 @@ export default function ProductOffersExplorer({
                         <div className="text-fg-secondary">
                           {/* Every label from the catalogue (DOS/Rate#1269, #4817). */}
                           {t('offersScamRiskLabel')}:{' '}
-                          {offer.merchant.dosafe_risk_score != null
+                          {merchantDosafeRiskScore != null
                             ? `${formatOfferRiskScore100(
-                                offer.merchant.dosafe_risk_score
+                                merchantDosafeRiskScore
                               )}/100`
                             : t('offersDosafeNoData')}
                           {(() => {
-                            const pricingRisk = resolveMerchantPricingRisk(
-                              offer.merchant
-                            );
+                            let pricingRisk: ReturnType<
+                              typeof resolveMerchantPricingRisk
+                            > = null;
+                            try {
+                              pricingRisk = merchant
+                                ? resolveMerchantPricingRisk(
+                                    merchant as unknown as MerchantOffer['merchant']
+                                  )
+                                : null;
+                            } catch {
+                              pricingRisk = null;
+                            }
                             if (pricingRisk == null) return null;
                             const pricingReason =
                               formatMerchantPricingRiskSummaryText(
@@ -1402,17 +2334,17 @@ export default function ProductOffersExplorer({
                           })()}
                           {' | '}
                           {t('offersCombinedRiskLabel')}:{' '}
-                          {offer.merchant.risk_score != null
-                            ? `${formatOfferRiskScore100(offer.merchant.risk_score)}/100`
+                          {merchantRiskScore != null
+                            ? `${formatOfferRiskScore100(merchantRiskScore)}/100`
                             : t('offersDosafeNoData')}
                           {' | '}
                           {t('offersReviewRiskLabel')}:{' '}
                           {/* No analysed reviews: no number (#1258). */}
-                          {hasReviewRiskEvidence(
-                            offer.merchant.review_risk_breakdown
+                          {safeHasReviewRiskEvidence(
+                            merchantReviewRiskBreakdown
                           )
                             ? `${formatOfferRiskScore100(
-                                offer.merchant.review_risk_score
+                                merchantReviewRiskScore
                               )}/100`
                             : t('offersReviewRiskNoData')}
                         </div>
@@ -1440,7 +2372,7 @@ export default function ProductOffersExplorer({
                             <a
                               href="#price-history-section"
                               title={
-                                discountVerdictCopy(
+                                safeDiscountVerdictCopy(
                                   tVerdict,
                                   discountAnalysis,
                                   locale
@@ -1452,7 +2384,7 @@ export default function ProductOffersExplorer({
                                 aria-hidden="true"
                               />
                               {
-                                discountVerdictCopy(
+                                safeDiscountVerdictCopy(
                                   tVerdict,
                                   discountAnalysis,
                                   locale
@@ -1473,7 +2405,7 @@ export default function ProductOffersExplorer({
                             <IntentLink
                               href={buildExplorerInspectHref(
                                 safeOfferUrl,
-                                offer.price_current
+                                rawPriceCurrent
                               )}
                               title={t('offersInspectBtnTitle')}
                             >
