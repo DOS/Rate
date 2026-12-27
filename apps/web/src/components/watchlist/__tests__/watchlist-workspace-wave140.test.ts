@@ -524,7 +524,8 @@ describe('WatchlistWorkspace Wave 140 unsubscribe submit locks, envelopes & unmo
     await p2;
     assert.equal(fetchCount, 1);
     assert.equal(seenInit?.redirect, 'error');
-    assert.equal(seenInit?.signal, undefined);
+    assert.ok(seenInit?.signal instanceof AbortSignal);
+    assert.equal(seenInit?.signal.aborted, false);
 
     resolveFetch(
       makeMockResponse({
@@ -655,12 +656,14 @@ describe('WatchlistWorkspace Wave 140 unsubscribe submit locks, envelopes & unmo
       },
     });
 
-    assert.equal(seenSignal, undefined);
+    assert.ok(seenSignal instanceof AbortSignal);
+    assert.equal(seenSignal.aborted, false);
     assert.equal(banners.length, 1);
     assert.equal(banners[0]?.status, 'submitting');
 
     // Simulate component unmount while POST is in flight.
     isMountedRef.current = false;
+    assert.equal(seenSignal.aborted, false);
 
     resolveFetch(
       makeMockResponse({
@@ -959,10 +962,12 @@ describe('WatchlistWorkspace Wave 140 cloud sync locks, envelopes & unmount', ()
     });
 
     await new Promise((r) => setTimeout(r, 0));
-    assert.equal(seenSignal, undefined);
+    assert.ok(seenSignal instanceof AbortSignal);
+    assert.equal(seenSignal.aborted, false);
 
     // Unmount while POST is in flight.
     isMountedRef.current = false;
+    assert.equal(seenSignal.aborted, false);
     resolveFetch(
       makeMockResponse({
         status: 422,
@@ -1042,7 +1047,8 @@ describe('WatchlistWorkspace Wave 140 local-first cloud follow-up POSTs (chooseS
 
     assert.equal(fetchCalls, 1);
     assert.equal(seenInit?.redirect, 'error');
-    assert.equal(seenInit?.signal, undefined);
+    assert.ok(seenInit?.signal instanceof AbortSignal);
+    assert.equal(seenInit?.signal.aborted, false);
     assert.equal(mock204.cancelCalls, 1);
     assert.equal(mock204.jsonCalls, 0);
   });
@@ -1087,7 +1093,8 @@ describe('WatchlistWorkspace Wave 140 local-first cloud follow-up POSTs (chooseS
 
     assert.equal(fetchCalls, 1);
     assert.equal(seenInit?.redirect, 'error');
-    assert.equal(seenInit?.signal, undefined);
+    assert.ok(seenInit?.signal instanceof AbortSignal);
+    assert.equal(seenInit?.signal.aborted, false);
     assert.equal(openedPickers.length, 0);
 
     // When mounted, valid JSON 422 SIZE_REQUIRED opens size picker, while non-JSON 422 cancels unread body.
