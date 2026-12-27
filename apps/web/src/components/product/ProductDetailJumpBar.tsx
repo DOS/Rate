@@ -12,17 +12,246 @@ import { cn } from '@/lib/utils';
 import {
   UNSAFE_OBJECT_KEYS,
   forEachOwnArrayEntry,
+  normalizeZero,
   readSafeOwnProp,
+  safeIsArray,
   sanitizeInlineText,
 } from '@/lib/client-guards';
 import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 
 const SAFE_DOM_ID_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,95}$/;
 const MAX_JUMP_ITEMS = 12;
+const MAX_JUMP_ITEM_SCAN = 64;
+const MAX_ORDERED_IDS_SCAN = 256;
+const MAX_SECTION_STATES_SCAN = 512;
+const MAX_OBSERVER_ENTRIES = 256;
+const DEFAULT_STICKY_THRESHOLD_PX = 140;
+const DEFAULT_JUMP_NAV_HEIGHT_PX = 44;
 const DEFAULT_DESKTOP_NAV_CLEARANCE_PX = 74;
 const DEFAULT_MOBILE_NAV_CLEARANCE_PX = 64;
 const EXTRA_SCROLL_BREATHING_PX = 16;
 export const JUMP_BAR_CLEARANCE_CSS_VAR = '--rate-pdv-jump-clearance';
+
+export interface JumpBarStyleLike {
+  setProperty(name: string, value: string): void;
+  removeProperty(name: string): string | void;
+}
+
+export interface JumpBarRectLike {
+  readonly top?: number;
+  readonly height?: number;
+}
+
+export interface JumpBarElementLike {
+  readonly id?: string;
+  readonly isConnected?: boolean;
+  readonly parentElement?: JumpBarElementLike | null;
+  readonly offsetLeft?: number;
+  readonly offsetWidth?: number;
+  readonly scrollLeft?: number;
+  readonly clientWidth?: number;
+  readonly style?: JumpBarStyleLike | null;
+  getBoundingClientRect?: () => JumpBarRectLike;
+  scrollTo?: (options: ScrollToOptions) => void;
+}
+
+export interface JumpBarIntersectionEntryLike {
+  readonly target?: JumpBarElementLike | null;
+  readonly isIntersecting?: boolean;
+  readonly intersectionRatio?: number;
+  readonly boundingClientRect?: JumpBarRectLike | null;
+}
+
+export interface JumpBarIntersectionObserverLike {
+  observe(target: unknown): void;
+  unobserve?(target: unknown): void;
+  disconnect(): void;
+}
+
+export type JumpBarIntersectionObserverConstructor = new (
+  callback: (entries: Iterable<JumpBarIntersectionEntryLike>) => void,
+  options?: IntersectionObserverInit
+) => JumpBarIntersectionObserverLike;
+
+export interface JumpBarResizeObserverLike {
+  observe(target: unknown): void;
+  disconnect(): void;
+}
+
+export type JumpBarResizeObserverConstructor = new (
+  callback: () => void
+) => JumpBarResizeObserverLike;
+
+export interface JumpBarMutationObserverLike {
+  observe(target: unknown, options?: MutationObserverInit): void;
+  disconnect(): void;
+}
+
+export type JumpBarMutationObserverConstructor = new (
+  callback: () => void
+) => JumpBarMutationObserverLike;
+
+export interface JumpBarCssLike {
+  supports?: (property: string, value: string) => boolean;
+}
+
+export interface JumpBarWindowLike {
+  readonly innerWidth?: number;
+  readonly scrollY?: number;
+  readonly location?: { hash: string } | null;
+  readonly history?: {
+    replaceState?: (
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) => void;
+  } | null;
+  matchMedia?: (query: string) => { readonly matches: boolean };
+  addEventListener?: (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions
+  ) => void;
+  removeEventListener?: (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions
+  ) => void;
+  scrollTo?: (options: ScrollToOptions) => void;
+  dispatchEvent?: (event: Event) => boolean;
+}
+
+export interface JumpBarDocumentLike {
+  readonly documentElement?: JumpBarElementLike | null;
+  querySelector?: (selector: string) => JumpBarElementLike | null;
+  getElementById?: (id: string) => (HTMLElement & JumpBarElementLike) | null;
+}
+
+export interface JumpBarClickEventLike {
+  readonly defaultPrevented?: boolean;
+  readonly metaKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly shiftKey?: boolean;
+  readonly altKey?: boolean;
+  readonly button?: number;
+  preventDefault?: () => void;
+}
+
+function safeDisconnect(
+  observer: { disconnect?: () => void } | null | undefined
+): void {
+  if (!observer) return;
+  try {
+    if (typeof observer.disconnect === 'function') {
+      observer.disconnect();
+    }
+  } catch {
+    // Ignore disconnect errors during teardown or recovery.
+  }
+}
+
+function safeGetElementById(
+  doc: JumpBarDocumentLike | null | undefined,
+  id: string
+): (HTMLElement & JumpBarElementLike) | null {
+  if (!doc || !id) return null;
+  try {
+    if (typeof doc.getElementById !== 'function') return null;
+    return doc.getElementById(id) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function safeIsConnected(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  try {
+    return Boolean((node as { isConnected?: unknown }).isConnected);
+  } catch {
+    return false;
+  }
+}
+
+function forEachObserverEntry(
+  entries: unknown,
+  visitor: (entry: unknown) => boolean | void
+): boolean {
+  if (
+    entries === null ||
+    entries === undefined ||
+    typeof entries !== 'object'
+  ) {
+    return false;
+  }
+
+  let iterFn: unknown;
+  try {
+    iterFn = (entries as Record<symbol, unknown>)[Symbol.iterator];
+  } catch {
+    return false;
+  }
+  if (typeof iterFn !== 'function') {
+    return false;
+  }
+
+  let iterator: Iterator<unknown>;
+  try {
+    const rawIterator: unknown = Reflect.apply(iterFn, entries, []);
+    if (
+      rawIterator === null ||
+      typeof rawIterator !== 'object' ||
+      typeof (rawIterator as Iterator<unknown>).next !== 'function'
+    ) {
+      return false;
+    }
+    iterator = rawIterator as Iterator<unknown>;
+  } catch {
+    return false;
+  }
+
+  for (let i = 0; i < MAX_OBSERVER_ENTRIES; i += 1) {
+    let step: IteratorResult<unknown>;
+    try {
+      step = iterator.next();
+    } catch {
+      break;
+    }
+    if (step === null || typeof step !== 'object') {
+      break;
+    }
+    let done: boolean;
+    let value: unknown;
+    try {
+      done = Boolean(step.done);
+      if (done) break;
+      value = step.value;
+    } catch {
+      break;
+    }
+    try {
+      if (visitor(value) === false) break;
+    } catch {
+      // Isolate per-entry getter/callback errors so remaining entries run.
+    }
+  }
+  return true;
+}
+
+export function supportsScrollStateContainerQuery(
+  cssObj: JumpBarCssLike | null | undefined = typeof CSS !== 'undefined'
+    ? CSS
+    : undefined
+): boolean {
+  if (!cssObj) return false;
+  try {
+    return (
+      typeof cssObj.supports === 'function' &&
+      Boolean(cssObj.supports('container-type', 'scroll-state'))
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Moves keyboard focus to a jumped-to section without triggering a duplicate
@@ -31,10 +260,18 @@ export const JUMP_BAR_CLEARANCE_CSS_VAR = '--rate-pdv-jump-clearance';
 export function focusJumpTarget(
   target: HTMLElement | null | undefined
 ): boolean {
-  if (!target || typeof target.focus !== 'function') return false;
+  if (!target) return false;
   try {
-    const existingTabIndex = target.getAttribute('tabindex');
-    if (existingTabIndex === null && target.tabIndex < 0) {
+    if (typeof target.focus !== 'function') return false;
+    const existingTabIndex =
+      typeof target.getAttribute === 'function'
+        ? target.getAttribute('tabindex')
+        : null;
+    if (
+      existingTabIndex === null &&
+      target.tabIndex < 0 &&
+      typeof target.setAttribute === 'function'
+    ) {
       target.setAttribute('tabindex', '-1');
     }
     target.focus({ preventScroll: true });
@@ -59,7 +296,8 @@ export interface ProductDetailJumpBarProps {
 export function sanitizeJumpBarItems(raw: unknown): ProductDetailJumpItem[] {
   const seen = new Set<string>();
   const out: ProductDetailJumpItem[] = [];
-  forEachOwnArrayEntry(raw, MAX_JUMP_ITEMS, (entry) => {
+  forEachOwnArrayEntry(raw, MAX_JUMP_ITEM_SCAN, (entry) => {
+    if (out.length >= MAX_JUMP_ITEMS) return false;
     const rawId = readSafeOwnProp(entry, 'id');
     const rawLabel = readSafeOwnProp(entry, 'label');
     const id = sanitizeInlineText(rawId, 96, false).replace(/^#+/, '');
@@ -96,26 +334,48 @@ export function resolveActiveJumpSection(
   states: readonly JumpSectionIntersectionState[],
   orderedIds: readonly string[],
   currentActiveId: string | null,
-  stickyThresholdPx = 140
+  stickyThresholdPx = DEFAULT_STICKY_THRESHOLD_PX
 ): string | null {
-  if (orderedIds.length === 0) return null;
-  const allowed = new Set(orderedIds);
-  const byId = new Map<string, JumpSectionIntersectionState>();
-  for (const state of states) {
-    if (allowed.has(state.id)) {
-      byId.set(state.id, state);
+  const allowed = new Set<string>();
+  const cleanOrderedIds: string[] = [];
+  forEachOwnArrayEntry(orderedIds, MAX_ORDERED_IDS_SCAN, (rawId) => {
+    if (typeof rawId !== 'string' || rawId.length === 0 || allowed.has(rawId)) {
+      return;
     }
-  }
+    allowed.add(rawId);
+    cleanOrderedIds.push(rawId);
+  });
+  if (cleanOrderedIds.length === 0) return null;
+
+  const safeThreshold =
+    typeof stickyThresholdPx === 'number' && Number.isFinite(stickyThresholdPx)
+      ? normalizeZero(stickyThresholdPx)
+      : DEFAULT_STICKY_THRESHOLD_PX;
+
+  const byId = new Map<string, JumpSectionIntersectionState>();
+  forEachOwnArrayEntry(states, MAX_SECTION_STATES_SCAN, (rawState) => {
+    const id = readSafeOwnProp(rawState, 'id');
+    if (typeof id !== 'string' || !allowed.has(id)) return;
+    const isIntersecting = readSafeOwnProp(rawState, 'isIntersecting');
+    if (typeof isIntersecting !== 'boolean') return;
+    const top = readSafeOwnProp(rawState, 'top');
+    if (typeof top !== 'number' || !Number.isFinite(top)) return;
+    byId.set(id, {
+      id,
+      isIntersecting,
+      top: normalizeZero(top),
+    });
+  });
 
   // 1. Among intersecting sections, pick the one closest to the top sticky line
   //    (with a slight preference for sections at or just below the threshold).
   let bestIntersecting: JumpSectionIntersectionState | null = null;
   let bestDistance = Number.POSITIVE_INFINITY;
-  for (const id of orderedIds) {
+  for (const id of cleanOrderedIds) {
     const entry = byId.get(id);
     if (!entry || !entry.isIntersecting) continue;
-    const distance = Math.abs(entry.top - stickyThresholdPx);
-    if (distance < bestDistance) {
+    const distance = Math.abs(entry.top - safeThreshold);
+    if (Number.isFinite(distance) && distance < bestDistance) {
       bestDistance = distance;
       bestIntersecting = entry;
     }
@@ -127,9 +387,9 @@ export function resolveActiveJumpSection(
   // 2. No section currently intersects the observer band: pick the last section
   //    in document order whose top edge has scrolled past the sticky threshold.
   let passedId: string | null = null;
-  for (const id of orderedIds) {
+  for (const id of cleanOrderedIds) {
     const entry = byId.get(id);
-    if (entry && Number.isFinite(entry.top) && entry.top <= stickyThresholdPx) {
+    if (entry && Number.isFinite(entry.top) && entry.top <= safeThreshold) {
       passedId = id;
     }
   }
@@ -137,10 +397,10 @@ export function resolveActiveJumpSection(
     return passedId;
   }
 
-  if (currentActiveId && allowed.has(currentActiveId)) {
+  if (typeof currentActiveId === 'string' && allowed.has(currentActiveId)) {
     return currentActiveId;
   }
-  return orderedIds[0] ?? null;
+  return cleanOrderedIds[0] ?? null;
 }
 
 export function computeJumpScrollTop(
@@ -152,13 +412,15 @@ export function computeJumpScrollTop(
   const safeScrollY = Number.isFinite(currentScrollY) ? currentScrollY : 0;
   const safeClearance =
     Number.isFinite(clearancePx) && clearancePx >= 0 ? clearancePx : 0;
-  return Math.max(0, Math.round(safeRectTop + safeScrollY - safeClearance));
+  const raw = Math.round(safeRectTop + safeScrollY - safeClearance);
+  if (!Number.isFinite(raw)) return 0;
+  return normalizeZero(Math.max(0, raw));
 }
 
 export function resolveJumpScrollBehavior(
   prefersReducedMotion: boolean
 ): ScrollBehavior {
-  return prefersReducedMotion ? 'auto' : 'smooth';
+  return prefersReducedMotion === true ? 'auto' : 'smooth';
 }
 
 export function computeJumpTabHorizontalScroll(
@@ -171,53 +433,715 @@ export function computeJumpTabHorizontalScroll(
   if (
     !Number.isFinite(tabOffsetLeft) ||
     !Number.isFinite(tabWidth) ||
+    tabWidth < 0 ||
     !Number.isFinite(navScrollLeft) ||
     !Number.isFinite(navClientWidth) ||
-    navClientWidth <= 0
+    navClientWidth <= 0 ||
+    !Number.isFinite(padPx) ||
+    padPx < 0
   ) {
     return null;
   }
   const visibleStart = navScrollLeft + padPx;
   const visibleEnd = navScrollLeft + navClientWidth - padPx;
   const tabEnd = tabOffsetLeft + tabWidth;
+  if (
+    !Number.isFinite(visibleStart) ||
+    !Number.isFinite(visibleEnd) ||
+    !Number.isFinite(tabEnd)
+  ) {
+    return null;
+  }
   if (tabOffsetLeft >= visibleStart && tabEnd <= visibleEnd) {
     return null;
   }
-  return Math.max(
-    0,
-    Math.round(tabOffsetLeft - (navClientWidth - tabWidth) / 2)
-  );
+  const raw = Math.round(tabOffsetLeft - (navClientWidth - tabWidth) / 2);
+  if (!Number.isFinite(raw)) {
+    return null;
+  }
+  return normalizeZero(Math.max(0, raw));
 }
 
-function readReducedMotionPreference(): boolean {
-  if (typeof window === 'undefined') return false;
+function readReducedMotionPreference(
+  win: JumpBarWindowLike | null | undefined = typeof window !== 'undefined'
+    ? window
+    : undefined
+): boolean {
+  if (!win) return false;
   try {
     return Boolean(
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      win.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     );
   } catch {
     return false;
   }
 }
 
-function readStickyNavbarHeight(): number {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
+function readStickyNavbarHeight(
+  win: JumpBarWindowLike | null | undefined = typeof window !== 'undefined'
+    ? window
+    : undefined,
+  doc: JumpBarDocumentLike | null | undefined = typeof document !== 'undefined'
+    ? document
+    : undefined
+): number {
+  if (!win || !doc) {
     return DEFAULT_DESKTOP_NAV_CLEARANCE_PX;
   }
   try {
-    const header = document.querySelector<HTMLElement>('.header');
-    if (header) {
-      const h = Math.round(header.getBoundingClientRect().height);
+    const header =
+      typeof doc.querySelector === 'function'
+        ? doc.querySelector('.header')
+        : null;
+    if (header && typeof header.getBoundingClientRect === 'function') {
+      const rawHeight = header.getBoundingClientRect().height;
+      const h =
+        typeof rawHeight === 'number' ? Math.round(rawHeight) : Number.NaN;
       if (Number.isFinite(h) && h >= 44 && h <= 120) {
         return h;
       }
     }
-    return window.innerWidth >= 992
-      ? DEFAULT_DESKTOP_NAV_CLEARANCE_PX
-      : DEFAULT_MOBILE_NAV_CLEARANCE_PX;
+    const innerWidth = win.innerWidth;
+    if (typeof innerWidth === 'number' && Number.isFinite(innerWidth)) {
+      return innerWidth >= 992
+        ? DEFAULT_DESKTOP_NAV_CLEARANCE_PX
+        : DEFAULT_MOBILE_NAV_CLEARANCE_PX;
+    }
+    return DEFAULT_DESKTOP_NAV_CLEARANCE_PX;
   } catch {
     return DEFAULT_DESKTOP_NAV_CLEARANCE_PX;
   }
+}
+
+function readJumpNavHeight(nav: JumpBarElementLike | null | undefined): number {
+  if (!nav) return DEFAULT_JUMP_NAV_HEIGHT_PX;
+  try {
+    if (typeof nav.getBoundingClientRect !== 'function') {
+      return DEFAULT_JUMP_NAV_HEIGHT_PX;
+    }
+    const rawHeight = nav.getBoundingClientRect().height;
+    if (typeof rawHeight === 'number' && Number.isFinite(rawHeight)) {
+      const rounded = Math.round(rawHeight);
+      if (rounded >= 0) return normalizeZero(rounded);
+    }
+    return DEFAULT_JUMP_NAV_HEIGHT_PX;
+  } catch {
+    return DEFAULT_JUMP_NAV_HEIGHT_PX;
+  }
+}
+
+export function setupStickyTopSync(
+  shell: JumpBarElementLike | null | undefined,
+  win: JumpBarWindowLike | null | undefined = typeof window !== 'undefined'
+    ? window
+    : undefined,
+  doc: JumpBarDocumentLike | null | undefined = typeof document !== 'undefined'
+    ? document
+    : undefined
+): () => void {
+  if (!shell || !win) return () => {};
+  let disposed = false;
+  const syncTop = () => {
+    if (disposed) return;
+    const navH = readStickyNavbarHeight(win, doc);
+    try {
+      shell.style?.setProperty('--rate-pdv-jump-top', `${navH}px`);
+    } catch {
+      // Ignore style errors in restricted DOM environments.
+    }
+  };
+  syncTop();
+  let attached = false;
+  try {
+    if (typeof win.addEventListener === 'function') {
+      win.addEventListener('resize', syncTop, { passive: true });
+      attached = true;
+    }
+  } catch {
+    attached = false;
+  }
+  return () => {
+    disposed = true;
+    if (!attached) return;
+    try {
+      if (typeof win.removeEventListener === 'function') {
+        win.removeEventListener('resize', syncTop);
+      }
+    } catch {
+      // Ignore listener removal errors.
+    }
+  };
+}
+
+export function setupStuckStateObserver(options: {
+  shell: JumpBarElementLike | null | undefined;
+  setStuck: (stuck: boolean) => void;
+  win?: JumpBarWindowLike | null;
+  doc?: JumpBarDocumentLike | null;
+  cssObj?: JumpBarCssLike | null;
+  IntersectionObserverCtor?: JumpBarIntersectionObserverConstructor | null;
+}): () => void {
+  const {
+    shell,
+    setStuck,
+    win = typeof window !== 'undefined' ? window : undefined,
+    doc = typeof document !== 'undefined' ? document : undefined,
+    cssObj = typeof CSS !== 'undefined' ? CSS : undefined,
+    IntersectionObserverCtor = typeof IntersectionObserver !== 'undefined'
+      ? (IntersectionObserver as unknown as JumpBarIntersectionObserverConstructor)
+      : undefined,
+  } = options;
+
+  if (!shell || typeof IntersectionObserverCtor !== 'function') {
+    return () => {};
+  }
+  if (supportsScrollStateContainerQuery(cssObj)) {
+    return () => {};
+  }
+
+  const topOffset = readStickyNavbarHeight(win, doc);
+  let disposed = false;
+  let observer: JumpBarIntersectionObserverLike | null = null;
+  try {
+    observer = new IntersectionObserverCtor(
+      (entries) => {
+        if (disposed) return;
+        let latestStuck: boolean | null = null;
+        forEachObserverEntry(entries, (rawEntry) => {
+          if (disposed) return false;
+          if (!rawEntry || typeof rawEntry !== 'object') return;
+          const entry = rawEntry as JumpBarIntersectionEntryLike;
+          const ratio = entry.intersectionRatio;
+          if (typeof ratio !== 'number' || !Number.isFinite(ratio)) return;
+          const rect = entry.boundingClientRect;
+          if (!rect || typeof rect !== 'object') return;
+          const rectTop = rect.top;
+          if (typeof rectTop !== 'number' || !Number.isFinite(rectTop)) return;
+          latestStuck = ratio < 1 && rectTop <= topOffset + 2;
+        });
+        if (!disposed && latestStuck !== null) {
+          setStuck(latestStuck);
+        }
+      },
+      {
+        rootMargin: `-${topOffset + 1}px 0px 0px 0px`,
+        threshold: [1],
+      }
+    );
+    observer.observe(shell);
+  } catch {
+    disposed = true;
+    safeDisconnect(observer);
+    return () => {};
+  }
+  return () => {
+    disposed = true;
+    safeDisconnect(observer);
+  };
+}
+
+export function setupJumpBarClearanceSync(options: {
+  orderedCount: number;
+  getNav: () => JumpBarElementLike | null | undefined;
+  doc?: JumpBarDocumentLike | null;
+  ResizeObserverCtor?: JumpBarResizeObserverConstructor | null;
+}): () => void {
+  const {
+    orderedCount,
+    getNav,
+    doc = typeof document !== 'undefined' ? document : undefined,
+    ResizeObserverCtor = typeof ResizeObserver !== 'undefined'
+      ? (ResizeObserver as unknown as JumpBarResizeObserverConstructor)
+      : undefined,
+  } = options;
+
+  if (!doc || !Number.isFinite(orderedCount) || orderedCount <= 0) {
+    return () => {};
+  }
+
+  let root: JumpBarElementLike | null = null;
+  try {
+    root = doc.documentElement ?? null;
+  } catch {
+    return () => {};
+  }
+  if (!root) return () => {};
+
+  let disposed = false;
+  const syncClearance = () => {
+    if (disposed) return;
+    let node: JumpBarElementLike | null | undefined;
+    try {
+      node = getNav();
+    } catch {
+      return;
+    }
+    if (!node) return;
+    try {
+      if (typeof node.getBoundingClientRect !== 'function') return;
+      const rawHeight = node.getBoundingClientRect().height;
+      const height =
+        typeof rawHeight === 'number' ? Math.ceil(rawHeight) : Number.NaN;
+      if (Number.isFinite(height) && height > 0) {
+        root.style?.setProperty(
+          JUMP_BAR_CLEARANCE_CSS_VAR,
+          `${height + EXTRA_SCROLL_BREATHING_PX}px`
+        );
+      }
+    } catch {
+      // Ignore measurement/style errors in restricted environments.
+    }
+  };
+  syncClearance();
+
+  let ro: JumpBarResizeObserverLike | null = null;
+  let initialNav: JumpBarElementLike | null | undefined = null;
+  try {
+    initialNav = getNav();
+  } catch {
+    initialNav = null;
+  }
+  if (typeof ResizeObserverCtor === 'function' && initialNav) {
+    try {
+      ro = new ResizeObserverCtor(syncClearance);
+      ro.observe(initialNav);
+    } catch {
+      safeDisconnect(ro);
+      ro = null;
+    }
+  }
+
+  return () => {
+    disposed = true;
+    safeDisconnect(ro);
+    try {
+      root.style?.removeProperty(JUMP_BAR_CLEARANCE_CSS_VAR);
+    } catch {
+      // Ignore cleanup errors.
+    }
+  };
+}
+
+export function setupActiveSectionTracking(options: {
+  orderedIds: readonly string[];
+  states: Map<string, JumpSectionIntersectionState>;
+  setActiveId: (
+    next: string | null | ((prev: string | null) => string | null)
+  ) => void;
+  doc?: JumpBarDocumentLike | null;
+  win?: JumpBarWindowLike | null;
+  IntersectionObserverCtor?: JumpBarIntersectionObserverConstructor | null;
+  MutationObserverCtor?: JumpBarMutationObserverConstructor | null;
+}): () => void {
+  const {
+    orderedIds,
+    states,
+    setActiveId,
+    doc = typeof document !== 'undefined' ? document : undefined,
+    win = typeof window !== 'undefined' ? window : undefined,
+    IntersectionObserverCtor = typeof IntersectionObserver !== 'undefined'
+      ? (IntersectionObserver as unknown as JumpBarIntersectionObserverConstructor)
+      : undefined,
+    MutationObserverCtor = typeof MutationObserver !== 'undefined'
+      ? (MutationObserver as unknown as JumpBarMutationObserverConstructor)
+      : undefined,
+  } = options;
+
+  if (!doc || !safeIsArray(orderedIds) || orderedIds.length === 0) {
+    return () => {};
+  }
+
+  const allowedIds = new Set<string>();
+  const cleanIds: string[] = [];
+  forEachOwnArrayEntry(orderedIds, MAX_ORDERED_IDS_SCAN, (rawId) => {
+    if (
+      typeof rawId !== 'string' ||
+      rawId.length === 0 ||
+      allowedIds.has(rawId)
+    ) {
+      return;
+    }
+    allowedIds.add(rawId);
+    cleanIds.push(rawId);
+  });
+  if (cleanIds.length === 0) return () => {};
+
+  // Seed initial active state from URL hash if it matches a rendered section.
+  try {
+    const rawHash = win?.location?.hash;
+    if (typeof rawHash === 'string') {
+      const hashId = rawHash.replace(/^#/, '');
+      if (hashId && allowedIds.has(hashId)) {
+        setActiveId(hashId);
+      }
+    }
+  } catch {
+    // Ignore location read errors.
+  }
+
+  if (typeof IntersectionObserverCtor !== 'function') {
+    return () => {};
+  }
+
+  try {
+    states.clear();
+  } catch {
+    // Ignore state reset errors.
+  }
+
+  const topThreshold = readStickyNavbarHeight(win, doc) + 64;
+  const observedById = new Map<string, JumpBarElementLike>();
+  const watchedParents = new Set<JumpBarElementLike>();
+
+  let disposed = false;
+  let observer: JumpBarIntersectionObserverLike | null = null;
+  let parentObserver: JumpBarMutationObserverLike | null = null;
+  let scrollAttached = false;
+
+  const reconcileTargets = () => {
+    if (disposed || !observer) return;
+    for (const id of cleanIds) {
+      const current = observedById.get(id);
+      const live = safeGetElementById(doc, id);
+      if (current && current === live && safeIsConnected(current)) {
+        continue;
+      }
+      if (current) {
+        try {
+          observer.unobserve?.(current);
+        } catch {
+          // Ignore unobserve errors on detached nodes.
+        }
+        observedById.delete(id);
+      }
+      if (live && safeIsConnected(live)) {
+        let observed = false;
+        try {
+          observer.observe(live);
+          observed = true;
+        } catch {
+          // Ignore observe errors.
+        }
+        if (observed) {
+          observedById.set(id, live);
+        }
+        let parent: JumpBarElementLike | null = null;
+        try {
+          parent = live.parentElement ?? null;
+        } catch {
+          parent = null;
+        }
+        if (parent && parentObserver && !watchedParents.has(parent)) {
+          try {
+            parentObserver.observe(parent, { childList: true });
+            watchedParents.add(parent);
+          } catch {
+            // Ignore MutationObserver errors.
+          }
+        }
+      }
+    }
+  };
+
+  try {
+    observer = new IntersectionObserverCtor(
+      (entries) => {
+        if (disposed) return;
+        let needsReconcile = false;
+        const iterable = forEachObserverEntry(entries, (rawEntry) => {
+          if (disposed) return false;
+          if (!rawEntry || typeof rawEntry !== 'object') return;
+          const entry = rawEntry as JumpBarIntersectionEntryLike;
+          const target = entry.target;
+          if (!target || typeof target !== 'object') return;
+          if (!target.isConnected) {
+            needsReconcile = true;
+            return;
+          }
+          const id = target.id;
+          if (typeof id !== 'string' || !id || !allowedIds.has(id)) return;
+          const isIntersecting = entry.isIntersecting;
+          if (typeof isIntersecting !== 'boolean') return;
+          const rect = entry.boundingClientRect;
+          if (!rect || typeof rect !== 'object') return;
+          const top = rect.top;
+          if (typeof top !== 'number' || !Number.isFinite(top)) return;
+          states.set(id, {
+            id,
+            isIntersecting,
+            top: normalizeZero(top),
+          });
+        });
+        if (!iterable || disposed) return;
+        if (needsReconcile) {
+          reconcileTargets();
+        }
+        if (disposed) return;
+        setActiveId((prev) =>
+          resolveActiveJumpSection(
+            Array.from(states.values()),
+            cleanIds,
+            prev,
+            topThreshold
+          )
+        );
+      },
+      {
+        rootMargin: `-${topThreshold}px 0px -55% 0px`,
+        threshold: [0, 0.1],
+      }
+    );
+  } catch {
+    disposed = true;
+    safeDisconnect(observer);
+    return () => {};
+  }
+
+  if (typeof MutationObserverCtor === 'function') {
+    try {
+      parentObserver = new MutationObserverCtor(() => {
+        if (!disposed) {
+          reconcileTargets();
+        }
+      });
+    } catch {
+      safeDisconnect(parentObserver);
+      parentObserver = null;
+    }
+  }
+
+  try {
+    reconcileTargets();
+  } catch {
+    disposed = true;
+    safeDisconnect(parentObserver);
+    safeDisconnect(observer);
+    observedById.clear();
+    watchedParents.clear();
+    try {
+      states.clear();
+    } catch {
+      // Ignore state cleanup errors.
+    }
+    return () => {};
+  }
+
+  const handleScrollReconcile = () => {
+    if (disposed) return;
+    for (const id of cleanIds) {
+      const el = observedById.get(id);
+      if (!el || !safeIsConnected(el)) {
+        reconcileTargets();
+        break;
+      }
+    }
+  };
+  try {
+    if (win && typeof win.addEventListener === 'function') {
+      win.addEventListener('scroll', handleScrollReconcile, { passive: true });
+      scrollAttached = true;
+    }
+  } catch {
+    scrollAttached = false;
+  }
+
+  return () => {
+    disposed = true;
+    if (scrollAttached && win) {
+      try {
+        if (typeof win.removeEventListener === 'function') {
+          win.removeEventListener('scroll', handleScrollReconcile);
+        }
+      } catch {
+        // Ignore listener removal errors.
+      }
+    }
+    safeDisconnect(parentObserver);
+    safeDisconnect(observer);
+    observedById.clear();
+    watchedParents.clear();
+    try {
+      states.clear();
+    } catch {
+      // Ignore state cleanup errors.
+    }
+  };
+}
+
+export function scrollActiveJumpTabIntoView(
+  nav: JumpBarElementLike | null | undefined,
+  link: JumpBarElementLike | null | undefined,
+  win: JumpBarWindowLike | null | undefined = typeof window !== 'undefined'
+    ? window
+    : undefined
+): number | null {
+  if (!nav || !link) return null;
+  let rawOffsetLeft: unknown;
+  let rawOffsetWidth: unknown;
+  let rawScrollLeft: unknown;
+  let rawClientWidth: unknown;
+  try {
+    rawOffsetLeft = link.offsetLeft;
+    rawOffsetWidth = link.offsetWidth;
+    rawScrollLeft = nav.scrollLeft;
+    rawClientWidth = nav.clientWidth;
+  } catch {
+    return null;
+  }
+  if (
+    typeof rawOffsetLeft !== 'number' ||
+    typeof rawOffsetWidth !== 'number' ||
+    typeof rawScrollLeft !== 'number' ||
+    typeof rawClientWidth !== 'number'
+  ) {
+    return null;
+  }
+  const nextLeft = computeJumpTabHorizontalScroll(
+    rawOffsetLeft,
+    rawOffsetWidth,
+    rawScrollLeft,
+    rawClientWidth
+  );
+  if (nextLeft === null) return null;
+  try {
+    if (typeof nav.scrollTo === 'function') {
+      nav.scrollTo({
+        left: nextLeft,
+        behavior: resolveJumpScrollBehavior(readReducedMotionPreference(win)),
+      });
+    }
+  } catch {
+    // Ignore horizontal scroll errors in restricted environments.
+  }
+  return nextLeft;
+}
+
+export function executeJumpClick(options: {
+  event: JumpBarClickEventLike;
+  id: string;
+  nav: JumpBarElementLike | null | undefined;
+  setActiveId: (id: string) => void;
+  doc?: JumpBarDocumentLike | null;
+  win?: JumpBarWindowLike | null;
+}): boolean {
+  const {
+    event,
+    id,
+    nav,
+    setActiveId,
+    doc = typeof document !== 'undefined' ? document : undefined,
+    win = typeof window !== 'undefined' ? window : undefined,
+  } = options;
+
+  try {
+    if (
+      event.defaultPrevented ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  if (!doc || !win || typeof id !== 'string' || !id) {
+    return false;
+  }
+
+  const target = safeGetElementById(doc, id);
+  if (!target) return false;
+
+  try {
+    event.preventDefault?.();
+  } catch {
+    // Ignore preventDefault restrictions.
+  }
+  setActiveId(id);
+
+  const navHeight = readJumpNavHeight(nav);
+  const clearance =
+    readStickyNavbarHeight(win, doc) + navHeight + EXTRA_SCROLL_BREATHING_PX;
+
+  let scrolled = false;
+  try {
+    if (
+      typeof target.getBoundingClientRect === 'function' &&
+      typeof win.scrollTo === 'function'
+    ) {
+      const targetRectTop = target.getBoundingClientRect().top;
+      const currentScrollY = win.scrollY;
+      if (
+        typeof targetRectTop === 'number' &&
+        Number.isFinite(targetRectTop) &&
+        typeof currentScrollY === 'number' &&
+        Number.isFinite(currentScrollY)
+      ) {
+        const top = computeJumpScrollTop(
+          targetRectTop,
+          currentScrollY,
+          clearance
+        );
+        const behavior = resolveJumpScrollBehavior(
+          readReducedMotionPreference(win)
+        );
+        win.scrollTo({ top, behavior });
+        scrolled = true;
+      }
+    }
+  } catch {
+    scrolled = false;
+  }
+
+  if (!scrolled) {
+    try {
+      if (win.location) {
+        win.location.hash = id;
+      }
+    } catch {
+      // Ignore fallback hash assignment restrictions.
+    }
+  }
+
+  focusJumpTarget(target);
+
+  try {
+    if (
+      win.location &&
+      win.location.hash !== `#${id}` &&
+      typeof win.history?.replaceState === 'function'
+    ) {
+      win.history.replaceState(null, '', `#${id}`);
+    }
+  } catch {
+    // Ignore history restrictions so hashchange still dispatches.
+  }
+
+  try {
+    if (typeof win.dispatchEvent === 'function') {
+      let hashEvent: Event | null = null;
+      if (typeof HashChangeEvent === 'function') {
+        try {
+          hashEvent = new HashChangeEvent('hashchange');
+        } catch {
+          hashEvent = null;
+        }
+      }
+      if (!hashEvent && typeof Event === 'function') {
+        hashEvent = new Event('hashchange');
+      }
+      if (hashEvent) {
+        win.dispatchEvent(hashEvent);
+      }
+    }
+  } catch {
+    // Ignore event dispatch restrictions.
+  }
+
+  return true;
 }
 
 export default function ProductDetailJumpBar({
@@ -247,308 +1171,53 @@ export default function ProductDetailJumpBar({
   // Sync sticky top offset with actual rendered navbar height (no CLS: sticky
   // `top` only shifts stuck alignment once scrolled past the hero card).
   useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell || typeof window === 'undefined') return;
-    const syncTop = () => {
-      const navH = readStickyNavbarHeight();
-      try {
-        shell.style.setProperty('--rate-pdv-jump-top', `${navH}px`);
-      } catch {
-        // Ignore style errors in restricted DOM environments.
-      }
-    };
-    syncTop();
-    window.addEventListener('resize', syncTop, { passive: true });
-    return () => {
-      window.removeEventListener('resize', syncTop);
-    };
+    return setupStickyTopSync(shellRef.current);
   }, []);
 
   // Stuck-state fallback for browsers without CSS scroll-state container queries.
   useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell || typeof IntersectionObserver === 'undefined') return;
-    const supportsScrollState =
-      typeof CSS !== 'undefined' &&
-      typeof CSS.supports === 'function' &&
-      CSS.supports('container-type', 'scroll-state');
-    if (supportsScrollState) return;
-
-    const topOffset = readStickyNavbarHeight();
-    let observer: IntersectionObserver | null = null;
-    try {
-      observer = new IntersectionObserver(
-        (entries) => {
-          const entry = entries[0];
-          if (!entry) return;
-          setStuck(
-            entry.intersectionRatio < 1 &&
-              entry.boundingClientRect.top <= topOffset + 2
-          );
-        },
-        {
-          rootMargin: `-${topOffset + 1}px 0px 0px 0px`,
-          threshold: [1],
-        }
-      );
-      observer.observe(shell);
-    } catch {
-      return;
-    }
-    return () => {
-      observer?.disconnect();
-    };
+    return setupStuckStateObserver({
+      shell: shellRef.current,
+      setStuck,
+    });
   }, []);
 
   // Sync --rate-pdv-jump-clearance on <html> to the measured sticky bar height
   // so direct fragment URLs, sidebar review links, price-strip audit links, and
   // lazy scrollIntoView() always clear both navbar and jump bar.
   useEffect(() => {
-    if (typeof document === 'undefined' || orderedIds.length === 0) return;
-    const root = document.documentElement;
-    const syncClearance = () => {
-      const node = navRef.current;
-      if (!node) return;
-      try {
-        const height = Math.ceil(node.getBoundingClientRect().height);
-        if (Number.isFinite(height) && height > 0) {
-          root.style.setProperty(
-            JUMP_BAR_CLEARANCE_CSS_VAR,
-            `${height + EXTRA_SCROLL_BREATHING_PX}px`
-          );
-        }
-      } catch {
-        // Ignore measurement/style errors in restricted environments.
-      }
-    };
-    syncClearance();
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && navRef.current) {
-      try {
-        ro = new ResizeObserver(syncClearance);
-        ro.observe(navRef.current);
-      } catch {
-        ro = null;
-      }
-    }
-    return () => {
-      ro?.disconnect();
-      try {
-        root.style.removeProperty(JUMP_BAR_CLEARANCE_CSS_VAR);
-      } catch {
-        // Ignore cleanup errors.
-      }
-    };
+    return setupJumpBarClearanceSync({
+      orderedCount: orderedIds.length,
+      getNav: () => navRef.current,
+    });
   }, [orderedIds.length]);
 
   // Track active section with IntersectionObserver across real rendered DOM IDs,
   // reconnecting automatically when lazy sections (such as LazyJReviewsSection)
   // replace their SSR facade element with the hydrated client section.
   useEffect(() => {
-    if (orderedIds.length === 0 || typeof document === 'undefined') return;
-
-    // Seed initial active state from URL hash if it matches a rendered section.
-    try {
-      const hashId = window.location.hash.replace(/^#/, '');
-      if (hashId && orderedIds.includes(hashId)) {
-        setActiveId(hashId);
-      }
-    } catch {
-      // Ignore location read errors.
-    }
-
-    if (typeof IntersectionObserver === 'undefined') return;
-
-    const states = sectionStatesRef.current;
-    states.clear();
-    const topThreshold = readStickyNavbarHeight() + 64;
-    const observedById = new Map<string, Element>();
-    const watchedParents = new Set<Element>();
-
-    let observer: IntersectionObserver | null = null;
-    let parentObserver: MutationObserver | null = null;
-
-    const reconcileTargets = () => {
-      if (!observer) return;
-      for (const id of orderedIds) {
-        const current = observedById.get(id);
-        const live = document.getElementById(id);
-        if (current && current === live && current.isConnected) {
-          continue;
-        }
-        if (current) {
-          try {
-            observer.unobserve(current);
-          } catch {
-            // Ignore unobserve errors on detached nodes.
-          }
-          observedById.delete(id);
-        }
-        if (live && live.isConnected) {
-          observedById.set(id, live);
-          try {
-            observer.observe(live);
-          } catch {
-            // Ignore observe errors.
-          }
-          const parent = live.parentElement;
-          if (parent && parentObserver && !watchedParents.has(parent)) {
-            watchedParents.add(parent);
-            try {
-              parentObserver.observe(parent, { childList: true });
-            } catch {
-              // Ignore MutationObserver errors.
-            }
-          }
-        }
-      }
-    };
-
-    try {
-      observer = new IntersectionObserver(
-        (entries) => {
-          let needsReconcile = false;
-          for (const entry of entries) {
-            if (!entry.target.isConnected) {
-              needsReconcile = true;
-              continue;
-            }
-            const id = entry.target.id;
-            if (!id) continue;
-            states.set(id, {
-              id,
-              isIntersecting: entry.isIntersecting,
-              top: entry.boundingClientRect.top,
-            });
-          }
-          if (needsReconcile) {
-            reconcileTargets();
-          }
-          setActiveId((prev) =>
-            resolveActiveJumpSection(
-              Array.from(states.values()),
-              orderedIds,
-              prev,
-              topThreshold
-            )
-          );
-        },
-        {
-          rootMargin: `-${topThreshold}px 0px -55% 0px`,
-          threshold: [0, 0.1],
-        }
-      );
-
-      if (typeof MutationObserver !== 'undefined') {
-        parentObserver = new MutationObserver(() => {
-          reconcileTargets();
-        });
-      }
-
-      reconcileTargets();
-    } catch {
-      return;
-    }
-
-    const handleScrollReconcile = () => {
-      for (const id of orderedIds) {
-        const el = observedById.get(id);
-        if (!el || !el.isConnected) {
-          reconcileTargets();
-          break;
-        }
-      }
-    };
-    window.addEventListener('scroll', handleScrollReconcile, { passive: true });
-
-    return () => {
-      window.removeEventListener('scroll', handleScrollReconcile);
-      parentObserver?.disconnect();
-      observer?.disconnect();
-      observedById.clear();
-      watchedParents.clear();
-      states.clear();
-    };
+    return setupActiveSectionTracking({
+      orderedIds,
+      states: sectionStatesRef.current,
+      setActiveId,
+    });
   }, [orderedIds]);
 
   // Keep the active tab scrolled horizontally into view inside the jump bar
   // without ever altering vertical page scroll.
   useEffect(() => {
     if (!activeId) return;
-    const nav = navRef.current;
-    const link = linkRefs.current.get(activeId);
-    if (!nav || !link) return;
-    const nextLeft = computeJumpTabHorizontalScroll(
-      link.offsetLeft,
-      link.offsetWidth,
-      nav.scrollLeft,
-      nav.clientWidth
-    );
-    if (nextLeft === null) return;
-    try {
-      nav.scrollTo({
-        left: nextLeft,
-        behavior: resolveJumpScrollBehavior(readReducedMotionPreference()),
-      });
-    } catch {
-      // Ignore horizontal scroll errors in restricted environments.
-    }
+    scrollActiveJumpTabIntoView(navRef.current, linkRefs.current.get(activeId));
   }, [activeId]);
 
   const handleJumpClick = useCallback(
     (event: ReactMouseEvent<HTMLAnchorElement>, id: string) => {
-      if (
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey ||
-        event.button !== 0
-      ) {
-        return;
-      }
-      if (typeof document === 'undefined' || typeof window === 'undefined') {
-        return;
-      }
-      const target = document.getElementById(id);
-      if (!target) return;
-
-      event.preventDefault();
-      setActiveId(id);
-
-      const navHeight = navRef.current
-        ? Math.round(navRef.current.getBoundingClientRect().height)
-        : 44;
-      const clearance =
-        readStickyNavbarHeight() + navHeight + EXTRA_SCROLL_BREATHING_PX;
-      const top = computeJumpScrollTop(
-        target.getBoundingClientRect().top,
-        window.scrollY,
-        clearance
-      );
-      const behavior = resolveJumpScrollBehavior(readReducedMotionPreference());
-
-      try {
-        window.scrollTo({ top, behavior });
-      } catch {
-        window.location.hash = id;
-      }
-
-      focusJumpTarget(target);
-
-      try {
-        if (window.location.hash !== `#${id}`) {
-          window.history.replaceState(null, '', `#${id}`);
-        }
-        // Notify listeners such as PhoneCollapsible(openOnHash="#specs-section").
-        const hashEvent =
-          typeof HashChangeEvent === 'function'
-            ? new HashChangeEvent('hashchange')
-            : new Event('hashchange');
-        window.dispatchEvent(hashEvent);
-      } catch {
-        // Ignore history/event restrictions.
-      }
+      executeJumpClick({
+        event,
+        id,
+        nav: navRef.current,
+        setActiveId,
+      });
     },
     []
   );
