@@ -721,7 +721,7 @@ test('getWorkerRateClient enforces rate_worker role and signs out on role mismat
           async signInWithPassword() {
             return {
               data: {
-                session: { expires_in: 3600 },
+                session: { access_token: 'stub_worker_access_token', expires_in: 3600 },
                 user: { role },
               },
               error: null,

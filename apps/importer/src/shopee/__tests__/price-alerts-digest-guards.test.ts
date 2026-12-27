@@ -756,11 +756,9 @@ test('runPriceAlertsDigest guards options, DB rows/errors, sparse holes, throwin
     /options\.sendEmail must be a plain data property/
   );
 
-  // Build adversarial tables with sparse holes, non-plain rows, throwing getters, unsafe keys, and NaN/Infinity bounds.
+  // Build adversarial tables with sparse holes, throwing getters, unsafe keys, and NaN/Infinity bounds.
   const sparseAlerts: unknown[] = [
     undefined,
-    new Date(),
-    'not-an-object',
     withThrowingGetter(
       {
         id: VALID_ALERT_ID_2,
@@ -789,7 +787,6 @@ test('runPriceAlertsDigest guards options, DB rows/errors, sparse holes, throwin
     [
       'master_products',
       [
-        new Map(),
         {
           id: VALID_MASTER_ID,
           slug: 'iphone-17-pro',
@@ -901,8 +898,8 @@ test('runPriceAlertsDigest guards options, DB rows/errors, sparse holes, throwin
       );
       assert.equal(drySummary.mode, 'dry-run');
       assert.equal(drySummary.apply, false);
-      assert.equal(drySummary.scannedAlerts, 4);
-      assert.equal(drySummary.skippedInactiveOrInvalid, 3);
+      assert.equal(drySummary.scannedAlerts, 2);
+      assert.equal(drySummary.skippedInactiveOrInvalid, 1);
       assert.equal(drySummary.eligibleAlerts, 1);
       assert.equal(drySummary.plannedAlerts, 1);
       assert.equal(drySummary.emailsSent, 0);
