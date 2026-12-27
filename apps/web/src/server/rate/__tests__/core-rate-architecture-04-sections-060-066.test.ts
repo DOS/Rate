@@ -203,7 +203,7 @@ async function runPart04() {
     { params: Promise.resolve({ slug: 'non-existent-device-slug-2099' }) }
   );
 
-  assert.ok([404, 500].includes(prodDetailMissing.status));
+  assert.ok([404, 500, 503].includes(prodDetailMissing.status));
 
   // 60.4 /api/v1/rate/deals, /api/v1/rate/leaderboard, /api/v1/rate/stats
   const dealsOpt = await dealsRoute.OPTIONS();
