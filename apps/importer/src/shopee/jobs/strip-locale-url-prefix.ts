@@ -43,7 +43,8 @@
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -59,6 +60,10 @@ import {
 
 const logger = createImporterLogger('StripLocaleUrlPrefixJob');
 const MAX_CLI_ARG_LENGTH = 65_536;
+const MAX_CLI_ARGV_LENGTH = 1024;
+const MAX_PATH_ARG_LENGTH = 1024;
+const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
+export const MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024;
 const PAGE_SIZE = 500;
 /** Rows read per table; more than this and the job stops instead of planning on a partial read. */
 const MAX_ROWS_PER_TABLE = 20_000;
@@ -66,6 +71,355 @@ const MAX_ROWS_PER_TABLE = 20_000;
 export const MAX_STRIP_PAGES = Math.ceil(MAX_ROWS_PER_TABLE / PAGE_SIZE) + 1;
 const MAX_SNAPSHOT_ROWS = 5_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const OWN_PROP_THREW = Symbol('strip-locale-own-prop-threw');
+const UNSAFE_OWN_KEYS = ['__proto__', 'constructor', 'prototype'] as const;
+
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return err.message;
+    }
+  } catch {
+    return 'unknown error';
+  }
+  try {
+    return String(err);
+  } catch {
+    return 'unknown error';
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return false;
+    }
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
+  try {
+    return Object.hasOwn(record, key);
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnPropStrict(record: object, key: string): unknown {
+  try {
+    if (!Object.hasOwn(record, key)) return undefined;
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (!desc) return OWN_PROP_THREW;
+    if (
+      (Object.hasOwn(desc, 'get') || Object.hasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return OWN_PROP_THREW;
+    }
+    return (record as Record<string, unknown>)[key];
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function hasUnsafeOwnKey(record: object): boolean | typeof OWN_PROP_THREW {
+  for (const key of UNSAFE_OWN_KEYS) {
+    const has = hasOwnStrict(record, key);
+    if (has === OWN_PROP_THREW) return OWN_PROP_THREW;
+    if (has) return true;
+  }
+  return false;
+}
+
+function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
+  let keys: string[];
+  try {
+    keys = Object.getOwnPropertyNames(row);
+  } catch {
+    return null;
+  }
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    const value = readOwnPropStrict(row, key);
+    if (value === OWN_PROP_THREW) {
+      return null;
+    }
+    copy[key] = value;
+  }
+  return copy;
+}
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return typeof err === 'object' && err !== null && readOwnPropStrict(err, 'code') === code;
+}
+
+async function isAllowedSystemRootSymlink(
+  cur: string,
+  segmentIndex: number,
+  realpathFn: typeof realpath
+): Promise<boolean> {
+  if (
+    process.platform !== 'darwin' ||
+    segmentIndex !== 0 ||
+    (cur !== '/var' && cur !== '/tmp' && cur !== '/etc')
+  ) {
+    return false;
+  }
+  try {
+    return (await realpathFn(cur)) === `/private${cur}`;
+  } catch {
+    return false;
+  }
+}
+
+async function assertNoSymlinkPath(
+  resolvedPath: string,
+  lstatFn: typeof lstat,
+  realpathFn: typeof realpath,
+  label: string
+): Promise<void> {
+  const { root } = path.parse(resolvedPath);
+  const rest = resolvedPath.slice(root.length);
+  const segments = rest.split(path.sep).filter(seg => seg.length > 0);
+  let cur = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = path.join(cur, segments[i]!);
+    let st: Awaited<ReturnType<typeof lstat>>;
+    try {
+      st = await lstatFn(cur);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return;
+      }
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (await isAllowedSystemRootSymlink(cur, i, realpathFn)) {
+        continue;
+      }
+      throw new Error(`${label} must not traverse a symbolic link: ${cur}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`${label} is not a directory: ${cur}`);
+    }
+  }
+}
+
+async function readRegularFileUtf8NoFollow(
+  resolvedPath: string,
+  maxBytes: number,
+  label: string
+): Promise<string> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(resolvedPath, flags);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new Error(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new Error(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (!Number.isSafeInteger(st.size) || st.size > maxBytes) {
+      throw new Error(
+        `${label} exceeds maximum allowed size (${st.size} bytes > ${maxBytes} bytes)`
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 65_536;
+    while (true) {
+      const remaining = maxBytes - total + 1;
+      const toRead = Math.min(chunkSize, remaining);
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum allowed size (max ${maxBytes} bytes)`);
+      }
+      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+export function validateSafePathArg(value: unknown, flagName: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`${flagName} must be a non-empty path`);
+  }
+  if (
+    value.trim() === '' ||
+    value.length > MAX_PATH_ARG_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(
+      `${flagName} must be a non-empty path without control characters or lone surrogates (max ${MAX_PATH_ARG_LENGTH} chars)`
+    );
+  }
+  if (value === '..' || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(value)) {
+    throw new Error(`${flagName} must not contain path traversal segments (..)`);
+  }
+  return value;
+}
+
+function validateSnapshotCreatedAt(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new Error('createdAt must be a non-empty ISO timestamp string');
+  }
+  if (
+    value.trim() === '' ||
+    value.length > MAX_SNAPSHOT_CREATED_AT_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(
+      'createdAt must be a non-empty timestamp without control characters or lone surrogates'
+    );
+  }
+  if (/[\\/]/.test(value) || value.includes('..') || !ISO_TIMESTAMP_PATTERN.test(value)) {
+    throw new Error(`createdAt must be a valid ISO timestamp, got ${JSON.stringify(value)}`);
+  }
+  if (Number.isNaN(Date.parse(value))) {
+    throw new Error(`createdAt is not a parseable timestamp: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+function readDenseStrings(raw: unknown, label: string, maxLength: number): string[] {
+  if (!safeIsArray(raw)) {
+    throw new Error(`${label} must be an array of strings`);
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = raw.length;
+  } catch {
+    throw new Error(`${label} length could not be read`);
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    rawLength > maxLength
+  ) {
+    throw new Error(`${label} length is invalid or exceeds bounds`);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(raw, indexKey);
+    if (present === OWN_PROP_THREW) {
+      throw new Error(`${label}[${i}] could not be read`);
+    }
+    if (!present) {
+      throw new Error(`${label} must not contain sparse holes (index ${i})`);
+    }
+    const item = readOwnPropStrict(raw, indexKey);
+    if (item === OWN_PROP_THREW) {
+      throw new Error(`${label}[${i}] could not be read`);
+    }
+    if (typeof item !== 'string') {
+      throw new Error(`${label}[${i}] must be a string`);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function resolveStoreMethod(store: object, methodName: string): boolean {
+  try {
+    let cur: object | null = store;
+    while (cur && cur !== Object.prototype) {
+      if (Object.hasOwn(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (!desc) return false;
+        if (
+          (Object.hasOwn(desc, 'get') || Object.hasOwn(desc, 'set')) &&
+          typeof desc.get !== 'function'
+        ) {
+          return false;
+        }
+        return typeof (store as Record<string, unknown>)[methodName] === 'function';
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function validateStripStore(
+  store: unknown,
+  requiredMethods: readonly (keyof StripStore)[],
+  caller: string
+): StripStore {
+  if (typeof store !== 'object' || store === null || safeIsArray(store)) {
+    throw new Error(`${caller}: store must be an object`);
+  }
+  try {
+    Object.getPrototypeOf(store);
+  } catch {
+    throw new Error(`${caller}: store is unreadable`);
+  }
+  for (const method of requiredMethods) {
+    if (!resolveStoreMethod(store, method)) {
+      throw new Error(`${caller}: store.${method} must be a function`);
+    }
+  }
+  return store as StripStore;
+}
+
+function safeIsValidDate(value: unknown): value is Date {
+  try {
+    return value instanceof Date && Number.isFinite(value.getTime());
+  } catch {
+    return false;
+  }
+}
 
 /** The columns the job may read and write: an allow list, never taken from input. */
 export const URL_TARGETS = [
@@ -88,6 +442,9 @@ const LOCALES: ReadonlySet<string> = new Set(['vi', 'en', 'cs']);
  * follow the host) and the locale must be exactly `vi`, `en` or `cs`.
  */
 export function stripLocalePrefix(url: string): string | null {
+  if (typeof url !== 'string' || /\p{Cc}/u.test(url) || hasLoneSurrogate(url)) {
+    return null;
+  }
   const match = OWN_URL.exec(url);
   if (!match || !LOCALES.has(match[2]!)) return null;
   const rest = match[3]!;
@@ -112,19 +469,22 @@ export interface StripArgs {
 }
 
 export function parseStripArgs(argv: readonly string[]): StripArgs {
+  const args = readDenseStrings(argv, 'argv', MAX_CLI_ARGV_LENGTH);
   let apply = false;
   const values = new Map<string, string>();
   const valued = new Set(['--expect', '--plan-hash', '--snapshot-dir', '--revert', '--only']);
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
     if (arg === '--apply') {
       if (apply) throw new Error('--apply is repeated');
       apply = true;
     } else if (valued.has(arg)) {
-      const value = argv[i + 1];
+      const value = args[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
-      if (value.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(value)) {
-        throw new Error(`${arg} has a value that is too long or holds a control character`);
+      if (value.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
+        throw new Error(
+          `${arg} has a value that is too long or holds a control character or lone surrogate`
+        );
       }
       if (values.has(arg)) throw new Error(`${arg} is repeated`);
       values.set(arg, value);
@@ -136,18 +496,23 @@ export function parseStripArgs(argv: readonly string[]): StripArgs {
   const expectRaw = values.get('--expect');
   let expect: number | undefined;
   if (expectRaw !== undefined) {
-    if (!/^\d+$/.test(expectRaw.trim()) || !Number.isSafeInteger(Number(expectRaw))) {
+    if (!/^\d+$/.test(expectRaw) || !Number.isSafeInteger(Number(expectRaw))) {
       throw new Error(`--expect needs a whole number, got ${JSON.stringify(expectRaw)}`);
     }
     expect = Number(expectRaw);
   }
   const planHashRaw = values.get('--plan-hash');
   const planHash = planHashRaw === undefined ? undefined : parsePlanHash(planHashRaw);
+  const snapshotDirRaw = values.get('--snapshot-dir');
+  const snapshotDir =
+    snapshotDirRaw === undefined
+      ? undefined
+      : validateSafePathArg(snapshotDirRaw, '--snapshot-dir');
+  const revertRaw = values.get('--revert');
+  const revert = revertRaw === undefined ? undefined : validateSafePathArg(revertRaw, '--revert');
   if (apply && expect === undefined) throw new Error('--apply needs --expect <rows>');
   if (!apply && expect !== undefined) throw new Error('--expect only goes with --apply');
   if (!apply && planHash !== undefined) throw new Error('--plan-hash only goes with --apply');
-  const snapshotDir = values.get('--snapshot-dir');
-  const revert = values.get('--revert');
   const onlyRaw = values.get('--only');
   if (onlyRaw !== undefined && revert !== undefined) {
     throw new Error('--only and --revert cannot be used together');
@@ -166,6 +531,180 @@ export function parseStripArgs(argv: readonly string[]): StripArgs {
     ...(snapshotDir !== undefined ? { snapshotDir } : {}),
     ...(revert !== undefined ? { revert } : {}),
   };
+}
+
+function validateOnlyEntries(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const dense = readDenseStrings(raw, 'only', MAX_ROWS_PER_TABLE);
+  for (let i = 0; i < dense.length; i += 1) {
+    if (hasLoneSurrogate(dense[i]!)) {
+      throw new Error('--only needs a comma-separated list of row keys (<table>:<id>)');
+    }
+  }
+  return normalizeOnlyList(dense, 'row keys (<table>:<id>)');
+}
+
+function validateStripArgs(args: unknown, caller: string): StripArgs {
+  if (!isPlainRecord(args)) {
+    throw new Error(`${caller}: args must be a plain object`);
+  }
+  const rawApply = readOwnPropStrict(args, 'apply');
+  if (rawApply === OWN_PROP_THREW || typeof rawApply !== 'boolean') {
+    throw new Error(`${caller}: args.apply must be a boolean`);
+  }
+  const rawExpect = readOwnPropStrict(args, 'expect');
+  if (rawExpect === OWN_PROP_THREW) {
+    throw new Error(`${caller}: args.expect could not be read`);
+  }
+  let expect: number | undefined;
+  if (rawExpect !== undefined) {
+    if (
+      typeof rawExpect !== 'number' ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0 ||
+      Object.is(rawExpect, -0)
+    ) {
+      throw new Error(`${caller}: args.expect must be a non-negative safe integer`);
+    }
+    expect = rawExpect;
+  }
+  const rawPlanHash = readOwnPropStrict(args, 'planHash');
+  if (rawPlanHash === OWN_PROP_THREW) {
+    throw new Error(`${caller}: args.planHash could not be read`);
+  }
+  const planHash = rawPlanHash === undefined ? undefined : parsePlanHash(rawPlanHash);
+  const rawOnly = readOwnPropStrict(args, 'only');
+  if (rawOnly === OWN_PROP_THREW) {
+    throw new Error(`${caller}: args.only could not be read`);
+  }
+  const only = validateOnlyEntries(rawOnly);
+  const rawSnapshotDir = readOwnPropStrict(args, 'snapshotDir');
+  if (rawSnapshotDir === OWN_PROP_THREW) {
+    throw new Error(`${caller}: args.snapshotDir could not be read`);
+  }
+  const snapshotDir =
+    rawSnapshotDir === undefined
+      ? undefined
+      : validateSafePathArg(rawSnapshotDir, 'args.snapshotDir');
+  const rawRevert = readOwnPropStrict(args, 'revert');
+  if (rawRevert === OWN_PROP_THREW) {
+    throw new Error(`${caller}: args.revert could not be read`);
+  }
+  const revert =
+    rawRevert === undefined ? undefined : validateSafePathArg(rawRevert, 'args.revert');
+  return {
+    apply: rawApply,
+    ...(only !== undefined ? { only } : {}),
+    ...(expect !== undefined ? { expect } : {}),
+    ...(planHash !== undefined ? { planHash } : {}),
+    ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+    ...(revert !== undefined ? { revert } : {}),
+  };
+}
+
+function validateStripDeps(deps: unknown, caller: string): StripDeps {
+  if (deps === undefined) return {};
+  if (!isPlainRecord(deps)) {
+    throw new Error(`${caller}: deps must be a plain object`);
+  }
+  const rawWriteSnapshot = readOwnPropStrict(deps, 'writeSnapshot');
+  if (rawWriteSnapshot === OWN_PROP_THREW) {
+    throw new Error(`${caller}: deps.writeSnapshot could not be read`);
+  }
+  if (rawWriteSnapshot !== undefined && typeof rawWriteSnapshot !== 'function') {
+    throw new Error(`${caller}: deps.writeSnapshot must be a function`);
+  }
+  const rawAnnounce = readOwnPropStrict(deps, 'announce');
+  if (rawAnnounce === OWN_PROP_THREW) {
+    throw new Error(`${caller}: deps.announce could not be read`);
+  }
+  if (rawAnnounce !== undefined && typeof rawAnnounce !== 'function') {
+    throw new Error(`${caller}: deps.announce must be a function`);
+  }
+  return {
+    ...(rawWriteSnapshot !== undefined
+      ? { writeSnapshot: rawWriteSnapshot as StripSnapshotWriter }
+      : {}),
+    ...(rawAnnounce !== undefined ? { announce: rawAnnounce as (line: string) => void } : {}),
+  };
+}
+
+function validateCandidateRows(raw: unknown, target: UrlTarget): UrlRow[] {
+  if (!safeIsArray(raw)) {
+    throw new Error(`planStrip: store.listCandidateRows(${target.table}) returned non-array data`);
+  }
+  let len: unknown;
+  try {
+    len = raw.length;
+  } catch {
+    throw new Error(
+      `planStrip: store.listCandidateRows(${target.table}) returned unreadable array data`
+    );
+  }
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+    throw new Error(
+      `planStrip: store.listCandidateRows(${target.table}) returned unreadable array data`
+    );
+  }
+  if (len > MAX_ROWS_PER_TABLE) {
+    throw new Error(
+      `${target.table} has more than ${MAX_ROWS_PER_TABLE} rows mentioning rate.vn: refusing to plan on a partial read`
+    );
+  }
+  const out: UrlRow[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(raw, indexKey);
+    if (present === OWN_PROP_THREW) {
+      throw new Error(
+        `planStrip: store.listCandidateRows(${target.table}) returned an unreadable row at index ${i}`
+      );
+    }
+    if (!present) {
+      throw new Error(
+        `planStrip: store.listCandidateRows(${target.table}) returned a sparse hole at index ${i}`
+      );
+    }
+    const row = readOwnPropStrict(raw, indexKey);
+    if (row === OWN_PROP_THREW || !isPlainRecord(row)) {
+      throw new Error(
+        `planStrip: store.listCandidateRows(${target.table}) returned a malformed row at index ${i}`
+      );
+    }
+    const rowTable = readOwnPropStrict(row, 'table');
+    if (rowTable === OWN_PROP_THREW || (rowTable !== undefined && rowTable !== target.table)) {
+      throw new Error(
+        `planStrip: store.listCandidateRows(${target.table}) returned mismatched table at index ${i}`
+      );
+    }
+    const id = readOwnPropStrict(row, 'id');
+    if (
+      id === OWN_PROP_THREW ||
+      typeof id !== 'string' ||
+      id.trim() === '' ||
+      /\p{Cc}/u.test(id) ||
+      hasLoneSurrogate(id)
+    ) {
+      throw new Error(
+        `planStrip: store.listCandidateRows(${target.table}) returned an invalid id at index ${i}`
+      );
+    }
+    const url = readOwnPropStrict(row, 'url');
+    if (url === OWN_PROP_THREW || typeof url !== 'string') {
+      throw new Error(
+        `planStrip: store.listCandidateRows(${target.table}) returned a non-string url at index ${i}`
+      );
+    }
+    if (seenIds.has(id)) {
+      throw new Error(
+        `planStrip: store.listCandidateRows(${target.table}) returned duplicate row id ${id}`
+      );
+    }
+    seenIds.add(id);
+    out.push({ table: target.table, id, url });
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -214,11 +753,13 @@ export interface StripPlan {
 export const rowKey = (table: string, id: string): string => `${table}:${id}`;
 
 export async function planStrip(store: StripStore, only?: readonly string[]): Promise<StripPlan> {
+  const validStore = validateStripStore(store, ['listCandidateRows', 'findIdByUrl'], 'planStrip');
+  const normalizedOnly = validateOnlyEntries(only);
   const rows: StripRowPlan[] = [];
-  const onlySet = only === undefined ? undefined : new Set(only);
+  const onlySet = normalizedOnly === undefined ? undefined : new Set(normalizedOnly);
   const seen = new Set<string>();
   for (const target of URL_TARGETS) {
-    const candidates = await store.listCandidateRows(target);
+    const candidates = validateCandidateRows(await validStore.listCandidateRows(target), target);
     for (const row of candidates) seen.add(rowKey(target.table, row.id));
     const mine: StripRowPlan[] = [];
     for (const row of candidates) {
@@ -244,7 +785,18 @@ export async function planStrip(store: StripStore, only?: readonly string[]): Pr
         if ((producedBy.get(row.newUrl) ?? 0) > 1) {
           blocked = `another planned row of ${target.table} produces the same new URL`;
         } else {
-          const holder = await store.findIdByUrl(target, row.newUrl);
+          const holder = await validStore.findIdByUrl(target, row.newUrl);
+          if (
+            holder !== null &&
+            (typeof holder !== 'string' ||
+              holder.trim() === '' ||
+              /\p{Cc}/u.test(holder) ||
+              hasLoneSurrogate(holder))
+          ) {
+            throw new Error(
+              `planStrip: store.findIdByUrl(${target.table}) returned an invalid row id`
+            );
+          }
           if (holder !== null && holder !== row.id) {
             blocked = `${target.table}.${target.column} is unique and row ${holder} already holds the new URL`;
           }
@@ -253,7 +805,9 @@ export async function planStrip(store: StripStore, only?: readonly string[]): Pr
       rows.push(blocked ? { ...row, blocked } : row);
     }
   }
-  if (only !== undefined) assertOnlyKnown(only, seen, 'row of expert_citations or item_relations');
+  if (normalizedOnly !== undefined) {
+    assertOnlyKnown(normalizedOnly, seen, 'row of expert_citations or item_relations');
+  }
   return {
     rows,
     changes: rows.filter(r => !r.blocked),
@@ -312,34 +866,169 @@ export interface StripSnapshot {
 }
 
 export function buildStripSnapshot(plan: StripPlan, now: Date = new Date()): StripSnapshot {
-  return {
-    kind: 'strip-locale-url-prefix',
-    createdAt: now.toISOString(),
-    rows: plan.changes.map(r => ({
+  if (!safeIsValidDate(now)) {
+    throw new Error('snapshot timestamp must be a valid Date');
+  }
+  if (!isPlainRecord(plan)) {
+    throw new Error('buildStripSnapshot requires a valid plan');
+  }
+  const rawChanges = readOwnPropStrict(plan, 'changes');
+  if (rawChanges === OWN_PROP_THREW || !safeIsArray(rawChanges)) {
+    throw new Error('buildStripSnapshot requires a valid plan');
+  }
+  const rows: StripSnapshotRow[] = [];
+  for (let i = 0; i < rawChanges.length; i += 1) {
+    const r = rawChanges[i] as StripRowPlan;
+    rows.push({
       table: r.table,
       column: r.column,
       id: r.id,
       old_url: r.oldUrl,
       new_url: r.newUrl,
-    })),
+    });
+  }
+  return {
+    kind: 'strip-locale-url-prefix',
+    createdAt: now.toISOString(),
+    rows,
   };
 }
 
 export type StripSnapshotWriter = (snapshot: StripSnapshot) => Promise<string>;
 
-export function createStripSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): StripSnapshotWriter {
+export interface StripSnapshotWriterDeps {
+  readonly mkdirFn?: typeof mkdir;
+  readonly writeFileFn?: typeof writeFile;
+  readonly readFileFn?: typeof readFile;
+  readonly lstatFn?: typeof lstat;
+  readonly realpathFn?: typeof realpath;
+}
+
+function readOptionalFn<T extends (...args: never[]) => unknown>(
+  deps: Record<string, unknown>,
+  key: string
+): T | undefined {
+  const val = readOwnPropStrict(deps, key);
+  if (val === OWN_PROP_THREW) {
+    throw new Error(`createStripSnapshotWriter deps.${key} could not be read`);
+  }
+  if (val === undefined) return undefined;
+  if (typeof val !== 'function') {
+    throw new Error(`createStripSnapshotWriter deps.${key} must be a function`);
+  }
+  return val as T;
+}
+
+export function createStripSnapshotWriter(
+  dir: string = DEFAULT_SNAPSHOT_DIR,
+  deps?: StripSnapshotWriterDeps
+): StripSnapshotWriter {
+  const safeDir = validateSafePathArg(dir, 'snapshotDir');
+  const resolvedDir = path.resolve(safeDir);
+  let mkdirFn = mkdir;
+  let writeFileFn = writeFile;
+  let readFileFn: typeof readFile | undefined;
+  let lstatFn = lstat;
+  let realpathFn = realpath;
+  if (deps !== undefined) {
+    if (!isPlainRecord(deps)) {
+      throw new Error('createStripSnapshotWriter deps must be a plain object');
+    }
+    mkdirFn = readOptionalFn<typeof mkdir>(deps, 'mkdirFn') ?? mkdir;
+    writeFileFn = readOptionalFn<typeof writeFile>(deps, 'writeFileFn') ?? writeFile;
+    readFileFn = readOptionalFn<typeof readFile>(deps, 'readFileFn');
+    lstatFn = readOptionalFn<typeof lstat>(deps, 'lstatFn') ?? lstat;
+    realpathFn = readOptionalFn<typeof realpath>(deps, 'realpathFn') ?? realpath;
+  }
+
   return async snapshot => {
-    const file = path.resolve(
-      dir,
-      `strip-locale-url-prefix-${snapshot.createdAt.replace(/[:.]/g, '-')}.json`
-    );
+    if (!isPlainRecord(snapshot)) {
+      throw new Error('snapshot must be a plain object');
+    }
+    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
+    if (rawCreatedAt === OWN_PROP_THREW) {
+      throw new Error('snapshot createdAt getter threw');
+    }
+    const createdAt = validateSnapshotCreatedAt(rawCreatedAt);
+    const filename = `strip-locale-url-prefix-${createdAt.replace(/[:.]/g, '-')}.json`;
+    if (path.basename(filename) !== filename || filename.includes('..') || /[\\/]/.test(filename)) {
+      throw new Error(
+        `snapshot createdAt produces an unsafe filename: ${JSON.stringify(createdAt)}`
+      );
+    }
+    const file = path.resolve(resolvedDir, filename);
+    const rel = path.relative(resolvedDir, file);
+    if (
+      !rel ||
+      rel === '.' ||
+      rel === '..' ||
+      rel !== filename ||
+      rel.startsWith(`..${path.sep}`) ||
+      rel.includes(path.sep) ||
+      rel.includes('/') ||
+      rel.includes('\\') ||
+      path.isAbsolute(rel)
+    ) {
+      throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
+    }
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
     const text = `${JSON.stringify(snapshot, null, 2)}\n`;
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
-    const back = await readFile(file, 'utf8');
+    await mkdirFn(resolvedDir, { recursive: true });
+    const dirStat = await lstatFn(resolvedDir);
+    const allowedRootSymlink =
+      dirStat.isSymbolicLink() && (await isAllowedSystemRootSymlink(resolvedDir, 0, realpathFn));
+    if (!allowedRootSymlink && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+      throw new Error('snapshot directory must be a real directory, not a symbolic link');
+    }
+    await writeFileFn(file, text, { flag: 'wx', encoding: 'utf8' });
+    const fileStat = await lstatFn(file);
+    if (fileStat.isSymbolicLink()) {
+      throw new Error(`snapshot ${file} must not be a symbolic link`);
+    }
+    if (!fileStat.isFile()) {
+      throw new Error(`snapshot ${file} is not a regular file`);
+    }
+    const back = readFileFn
+      ? await readFileFn(file, 'utf8')
+      : await readRegularFileUtf8NoFollow(
+          file,
+          Math.max(MAX_SNAPSHOT_FILE_BYTES, Buffer.byteLength(text, 'utf8')),
+          'snapshot'
+        );
     if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
     return file;
   };
+}
+
+/** Reads and validates a snapshot file from disk, rejecting unsafe paths, symlinks, non-regular files, and oversized files. */
+export async function loadStripSnapshotFile(filePath: string): Promise<StripSnapshot> {
+  const safePath = validateSafePathArg(filePath, '--revert');
+  const resolvedPath = path.resolve(safePath);
+  await assertNoSymlinkPath(path.dirname(resolvedPath), lstat, realpath, 'snapshot directory');
+  const st = await lstat(resolvedPath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`snapshot file must not be a symbolic link: ${safePath}`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`snapshot file is not a regular file: ${safePath}`);
+  }
+  if (!Number.isSafeInteger(st.size) || st.size > MAX_SNAPSHOT_FILE_BYTES) {
+    throw new Error(
+      `snapshot file exceeds maximum allowed size (${st.size} bytes > ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
+    );
+  }
+  const text = await readRegularFileUtf8NoFollow(
+    resolvedPath,
+    MAX_SNAPSHOT_FILE_BYTES,
+    'snapshot file'
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`snapshot file is not valid JSON: ${safeErrorMessage(err)}`);
+  }
+  return parseStripSnapshot(parsed);
 }
 
 /** Validates a snapshot read from disk; throws on anything that is not exactly what the job wrote. */
@@ -347,45 +1036,97 @@ export function parseStripSnapshot(raw: unknown): StripSnapshot {
   const fail = (why: string): never => {
     throw new Error(`not a strip-locale-url-prefix snapshot: ${why}`);
   };
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return fail('not an object');
-  const rec = raw as Record<string, unknown>;
-  if (rec.kind !== 'strip-locale-url-prefix') return fail('wrong kind');
-  if (typeof rec.createdAt !== 'string' || Number.isNaN(Date.parse(rec.createdAt))) {
-    return fail('bad createdAt');
+  if (!isPlainRecord(raw)) return fail('not an object');
+  const unsafeRootKey = hasUnsafeOwnKey(raw);
+  if (unsafeRootKey === OWN_PROP_THREW || unsafeRootKey) {
+    return fail('contains unsafe property key');
   }
-  if (!Array.isArray(rec.rows)) return fail('rows is not a list');
-  if (rec.rows.length > MAX_SNAPSHOT_ROWS) return fail('too many rows');
+  const rawKind = readOwnPropStrict(raw, 'kind');
+  if (rawKind === OWN_PROP_THREW || rawKind !== 'strip-locale-url-prefix') {
+    return fail('wrong kind');
+  }
+  const rawCreatedAt = readOwnPropStrict(raw, 'createdAt');
+  if (rawCreatedAt === OWN_PROP_THREW) return fail('bad createdAt');
+  let createdAt: string;
+  try {
+    createdAt = validateSnapshotCreatedAt(rawCreatedAt);
+  } catch (err) {
+    return fail(`bad createdAt: ${safeErrorMessage(err)}`);
+  }
+  const rawRows = readOwnPropStrict(raw, 'rows');
+  if (rawRows === OWN_PROP_THREW || !safeIsArray(rawRows)) return fail('rows is not a list');
+  let rowCount: unknown;
+  try {
+    rowCount = rawRows.length;
+  } catch {
+    return fail('rows length is unreadable');
+  }
+  if (typeof rowCount !== 'number' || !Number.isSafeInteger(rowCount) || rowCount < 0) {
+    return fail('rows length is invalid');
+  }
+  if (rowCount > MAX_SNAPSHOT_ROWS) return fail('too many rows');
   const seen = new Set<string>();
-  const rows: StripSnapshotRow[] = rec.rows.map((item: unknown, i: number) => {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      return fail(`row ${i} is not an object`);
+  const rows: StripSnapshotRow[] = [];
+  for (let i = 0; i < rowCount; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(rawRows, indexKey);
+    if (present === OWN_PROP_THREW) return fail(`row ${i} is unreadable`);
+    if (!present) return fail(`row ${i} is missing`);
+    const item = readOwnPropStrict(rawRows, indexKey);
+    if (item === OWN_PROP_THREW) return fail(`row ${i} is unreadable`);
+    if (!isPlainRecord(item)) return fail(`row ${i} is not an object`);
+    const unsafeRowKey = hasUnsafeOwnKey(item);
+    if (unsafeRowKey === OWN_PROP_THREW || unsafeRowKey) {
+      return fail(`row ${i} contains unsafe property key`);
     }
-    const r = item as Record<string, unknown>;
-    const target = typeof r.table === 'string' ? TARGET_BY_TABLE.get(r.table) : undefined;
+    const rawTable = readOwnPropStrict(item, 'table');
+    if (rawTable === OWN_PROP_THREW) return fail(`row ${i} table is unreadable`);
+    const target = typeof rawTable === 'string' ? TARGET_BY_TABLE.get(rawTable) : undefined;
     if (!target) return fail(`row ${i} names a table the job does not write`);
-    if (r.column !== target.column) return fail(`row ${i} names a column the job does not write`);
-    if (typeof r.id !== 'string' || !UUID_PATTERN.test(r.id)) return fail(`row ${i} has a bad id`);
-    if (typeof r.old_url !== 'string' || typeof r.new_url !== 'string') {
+    const rawColumn = readOwnPropStrict(item, 'column');
+    if (rawColumn === OWN_PROP_THREW || rawColumn !== target.column) {
+      return fail(`row ${i} names a column the job does not write`);
+    }
+    const rawId = readOwnPropStrict(item, 'id');
+    if (rawId === OWN_PROP_THREW || typeof rawId !== 'string' || !UUID_PATTERN.test(rawId)) {
+      return fail(`row ${i} has a bad id`);
+    }
+    const rawOldUrl = readOwnPropStrict(item, 'old_url');
+    const rawNewUrl = readOwnPropStrict(item, 'new_url');
+    if (
+      rawOldUrl === OWN_PROP_THREW ||
+      rawNewUrl === OWN_PROP_THREW ||
+      typeof rawOldUrl !== 'string' ||
+      typeof rawNewUrl !== 'string'
+    ) {
       return fail(`row ${i} has a non-text URL`);
+    }
+    if (
+      /\p{Cc}/u.test(rawOldUrl) ||
+      hasLoneSurrogate(rawOldUrl) ||
+      /\p{Cc}/u.test(rawNewUrl) ||
+      hasLoneSurrogate(rawNewUrl)
+    ) {
+      return fail(`row ${i} has an invalid URL`);
     }
     // The new URL must be exactly the old one without its locale segment: an edited snapshot
     // cannot make a revert (or anything) write another URL.
-    if (stripLocalePrefix(r.old_url) !== r.new_url) {
+    if (stripLocalePrefix(rawOldUrl) !== rawNewUrl) {
       return fail(`row ${i} new_url is not old_url without its locale prefix`);
     }
-    const id = r.id.toLowerCase();
+    const id = rawId.toLowerCase();
     const key = `${target.table}:${id}`;
     if (seen.has(key)) return fail(`row ${i} repeats ${key}`);
     seen.add(key);
-    return {
+    rows.push({
       table: target.table,
       column: target.column,
       id,
-      old_url: r.old_url,
-      new_url: r.new_url,
-    };
-  });
-  return { kind: 'strip-locale-url-prefix', createdAt: rec.createdAt, rows };
+      old_url: rawOldUrl,
+      new_url: rawNewUrl,
+    });
+  }
+  return { kind: 'strip-locale-url-prefix', createdAt, rows };
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -410,19 +1151,27 @@ export async function runStrip(
   args: StripArgs,
   deps: StripDeps = {}
 ): Promise<StripResult> {
-  if (args.planHash !== undefined) parsePlanHash(args.planHash);
-  const plan = await planStrip(store, normalizeOnlyList(args.only, 'row keys (<table>:<id>)'));
-  if (!args.apply) return { dryRun: true, plan, written: 0 };
-  if (args.expect === undefined) {
+  const validArgs = validateStripArgs(args, 'runStrip');
+  const validDeps = validateStripDeps(deps, 'runStrip');
+  const validStore = validateStripStore(
+    store,
+    validArgs.apply
+      ? ['listCandidateRows', 'findIdByUrl', 'updateUrl']
+      : ['listCandidateRows', 'findIdByUrl'],
+    'runStrip'
+  );
+  const plan = await planStrip(validStore, validArgs.only);
+  if (!validArgs.apply) return { dryRun: true, plan, written: 0 };
+  if (validArgs.expect === undefined) {
     throw new Error('apply needs expect (the number of rows the plan changes): nothing written');
   }
-  deps.announce?.(formatStripPlan(plan));
-  if (args.expect !== plan.changes.length) {
+  validDeps.announce?.(formatStripPlan(plan));
+  if (validArgs.expect !== plan.changes.length) {
     throw new Error(
-      `--expect ${args.expect} does not match the plan (${plan.changes.length} row(s)): nothing written`
+      `--expect ${validArgs.expect} does not match the plan (${plan.changes.length} row(s)): nothing written`
     );
   }
-  assertPlanHashMatch(args.planHash, stripPlanHash(plan));
+  assertPlanHashMatch(validArgs.planHash, stripPlanHash(plan));
   if (plan.blocked.length > 0) {
     throw new Error(
       `${plan.blocked.length} row(s) blocked, nothing written: ${plan.blocked
@@ -437,35 +1186,37 @@ export async function runStrip(
   }
   let snapshotPath: string | undefined;
   if (plan.changes.length > 0) {
-    if (!deps.writeSnapshot) throw new Error('apply needs a snapshot writer: nothing written');
+    if (!validDeps.writeSnapshot) throw new Error('apply needs a snapshot writer: nothing written');
     try {
-      snapshotPath = await deps.writeSnapshot(buildStripSnapshot(plan));
+      snapshotPath = await validDeps.writeSnapshot(buildStripSnapshot(plan));
     } catch (err) {
-      throw new Error(
-        `snapshot could not be written, nothing changed: ${err instanceof Error ? err.message : String(err)}`
-      );
+      throw new Error(`snapshot could not be written, nothing changed: ${safeErrorMessage(err)}`);
     }
     logger.info('strip.snapshot', `snapshot written: ${snapshotPath}`);
-    deps.announce?.(`snapshot: ${snapshotPath}`);
+    validDeps.announce?.(`snapshot: ${snapshotPath}`);
   }
   let written = 0;
   const changedSince: string[] = [];
-  let failure: Error | undefined;
+  let failureMessage: string | undefined;
   for (const row of plan.changes) {
     const target = TARGET_BY_TABLE.get(row.table)!;
     try {
-      if (await store.updateUrl(target, row.id, row.oldUrl, row.newUrl)) {
+      const updated = await validStore.updateUrl(target, row.id, row.oldUrl, row.newUrl);
+      if (typeof updated !== 'boolean') {
+        throw new Error(`store.updateUrl(${target.table}) returned a non-boolean result`);
+      }
+      if (updated) {
         written += 1;
       } else {
         changedSince.push(`${row.table} ${row.id}`);
       }
     } catch (err) {
-      failure = err instanceof Error ? err : new Error(String(err));
+      failureMessage = safeErrorMessage(err);
       break;
     }
   }
   const problems = [
-    ...(failure ? [`${failure.message}`] : []),
+    ...(failureMessage !== undefined ? [failureMessage] : []),
     ...(changedSince.length > 0
       ? [
           `${changedSince.length} row(s) changed after the plan and were skipped: ${changedSince.join(', ')}`,
@@ -500,10 +1251,15 @@ export interface RevertPlan {
 
 /** What a revert would do now: a row goes back only while it still holds the new URL. */
 export async function planRevert(store: StripStore, snapshot: StripSnapshot): Promise<RevertPlan> {
+  const validStore = validateStripStore(store, ['readUrl', 'findIdByUrl'], 'planRevert');
+  const validSnapshot = parseStripSnapshot(snapshot);
   const rows: RevertRowPlan[] = [];
-  for (const row of snapshot.rows) {
+  for (const row of validSnapshot.rows) {
     const target = TARGET_BY_TABLE.get(row.table)!;
-    const current = await store.readUrl(target, row.id);
+    const current = await validStore.readUrl(target, row.id);
+    if (current !== null && typeof current !== 'string') {
+      throw new Error(`planRevert: store.readUrl(${target.table}) returned a non-string url`);
+    }
     if (current === null) {
       rows.push({ row, verdict: 'skipped', reason: 'the row no longer exists' });
     } else if (current === row.old_url) {
@@ -511,7 +1267,18 @@ export async function planRevert(store: StripStore, snapshot: StripSnapshot): Pr
     } else if (current !== row.new_url) {
       rows.push({ row, verdict: 'skipped', reason: 'the URL changed since the strip' });
     } else if (target.uniqueUrl) {
-      const holder = await store.findIdByUrl(target, row.old_url);
+      const holder = await validStore.findIdByUrl(target, row.old_url);
+      if (
+        holder !== null &&
+        (typeof holder !== 'string' ||
+          holder.trim() === '' ||
+          /\p{Cc}/u.test(holder) ||
+          hasLoneSurrogate(holder))
+      ) {
+        throw new Error(
+          `planRevert: store.findIdByUrl(${target.table}) returned an invalid row id`
+        );
+      }
       rows.push(
         holder !== null && holder !== row.id
           ? {
@@ -557,19 +1324,26 @@ export async function runRevert(
   args: StripArgs,
   deps: Pick<StripDeps, 'announce'> = {}
 ): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
-  if (args.planHash !== undefined) parsePlanHash(args.planHash);
-  const plan = await planRevert(store, snapshot);
-  if (!args.apply) return { dryRun: true, plan, written: 0 };
-  if (args.expect === undefined) {
+  const validArgs = validateStripArgs(args, 'runRevert');
+  const validDeps = validateStripDeps(deps, 'runRevert');
+  const validStore = validateStripStore(
+    store,
+    validArgs.apply ? ['readUrl', 'findIdByUrl', 'updateUrl'] : ['readUrl', 'findIdByUrl'],
+    'runRevert'
+  );
+  const validSnapshot = parseStripSnapshot(snapshot);
+  const plan = await planRevert(validStore, validSnapshot);
+  if (!validArgs.apply) return { dryRun: true, plan, written: 0 };
+  if (validArgs.expect === undefined) {
     throw new Error('revert apply needs expect (the number of rows to restore): nothing written');
   }
-  deps.announce?.(formatRevertPlan(plan));
-  if (args.expect !== plan.reverts.length) {
+  validDeps.announce?.(formatRevertPlan(plan));
+  if (validArgs.expect !== plan.reverts.length) {
     throw new Error(
-      `--expect ${args.expect} does not match the revert plan (${plan.reverts.length} row(s)): nothing written`
+      `--expect ${validArgs.expect} does not match the revert plan (${plan.reverts.length} row(s)): nothing written`
     );
   }
-  assertPlanHashMatch(args.planHash, stripRevertPlanHash(plan));
+  assertPlanHashMatch(validArgs.planHash, stripRevertPlanHash(plan));
   const blocked = plan.rows.filter(r => r.verdict === 'blocked');
   if (blocked.length > 0) {
     throw new Error(
@@ -580,22 +1354,26 @@ export async function runRevert(
   }
   let written = 0;
   const changedSince: string[] = [];
-  let failure: Error | undefined;
+  let failureMessage: string | undefined;
   for (const { row } of plan.reverts) {
     const target = TARGET_BY_TABLE.get(row.table)!;
     try {
-      if (await store.updateUrl(target, row.id, row.new_url, row.old_url)) {
+      const updated = await validStore.updateUrl(target, row.id, row.new_url, row.old_url);
+      if (typeof updated !== 'boolean') {
+        throw new Error(`store.updateUrl(${target.table}) returned a non-boolean result`);
+      }
+      if (updated) {
         written += 1;
       } else {
         changedSince.push(`${row.table} ${row.id}`);
       }
     } catch (err) {
-      failure = err instanceof Error ? err : new Error(String(err));
+      failureMessage = safeErrorMessage(err);
       break;
     }
   }
   const problems = [
-    ...(failure ? [failure.message] : []),
+    ...(failureMessage !== undefined ? [failureMessage] : []),
     ...(changedSince.length > 0
       ? [
           `${changedSince.length} row(s) changed after the plan and were skipped: ${changedSince.join(', ')}`,
@@ -612,66 +1390,6 @@ export async function runRevert(
 /* ------------------------------------------------------------------------------------------ */
 /* Supabase store                                                                             */
 /* ------------------------------------------------------------------------------------------ */
-
-const OWN_PROP_THREW = Symbol('strip-locale-own-prop-threw');
-
-function safeIsArray(value: unknown): value is unknown[] {
-  try {
-    return Array.isArray(value);
-  } catch {
-    return false;
-  }
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
-    return false;
-  }
-  try {
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) {
-      return false;
-    }
-    return !Object.hasOwn(value, '__proto__');
-  } catch {
-    return false;
-  }
-}
-
-function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_THREW {
-  try {
-    return Object.hasOwn(record, key);
-  } catch {
-    return OWN_PROP_THREW;
-  }
-}
-
-function readOwnPropStrict(record: object, key: string): unknown {
-  try {
-    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
-  } catch {
-    return OWN_PROP_THREW;
-  }
-}
-
-function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
-  let keys: string[];
-  try {
-    keys = Object.getOwnPropertyNames(row);
-  } catch {
-    return null;
-  }
-  const copy = Object.create(null) as Record<string, unknown>;
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
-    const value = readOwnPropStrict(row, key);
-    if (value === OWN_PROP_THREW) {
-      return null;
-    }
-    copy[key] = value;
-  }
-  return copy;
-}
 
 function formatStripDbError(rawError: unknown): string {
   if (rawError === OWN_PROP_THREW) {
@@ -962,9 +1680,11 @@ export function createSupabaseStripStore(supabase: RateSupabaseClient): StripSto
 
 /** The job against the database the environment names. */
 export async function stripLocaleUrlPrefix(args: StripArgs): Promise<StripResult> {
+  const validArgs = validateStripArgs(args, 'stripLocaleUrlPrefix');
+  const writeSnapshot = createStripSnapshotWriter(validArgs.snapshotDir ?? DEFAULT_SNAPSHOT_DIR);
   const store = createSupabaseStripStore(await createRateSupabaseClientFromEnv());
-  return runStrip(store, args, {
-    writeSnapshot: createStripSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
+  return runStrip(store, validArgs, {
+    writeSnapshot,
     announce: line => process.stdout.write(`${line}\n`),
   });
 }
@@ -981,7 +1701,7 @@ if (isDirectExecution) {
     dotenv.config({ path: '../../.env', quiet: true });
     const args = parseStripArgs(process.argv.slice(2));
     if (args.revert) {
-      const snapshot = parseStripSnapshot(JSON.parse(await readFile(args.revert, 'utf8')));
+      const snapshot = await loadStripSnapshotFile(args.revert);
       const store = createSupabaseStripStore(await createRateSupabaseClientFromEnv());
       const result = await runRevert(store, snapshot, args, {
         announce: line => process.stdout.write(`${line}\n`),
@@ -1009,10 +1729,7 @@ if (isDirectExecution) {
       process.stdout.write(`applied: ${result.written} row(s) stripped\n`);
     }
   })().catch((err: unknown) => {
-    logger.error(
-      'strip.fatal',
-      `Strip run failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    logger.error('strip.fatal', `Strip run failed: ${safeErrorMessage(err)}`);
     process.exit(1);
   });
 }
