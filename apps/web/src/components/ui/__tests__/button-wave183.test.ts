@@ -131,7 +131,7 @@ describe('Button Wave 183 hardening (DOS/Rate#5835)', () => {
       );
     });
 
-    it('spreads sanitized props before all controlled attributes in both Slot and native button branches', () => {
+    it('sanitizes and destructures all controlled props before spreading safeProps while preserving SSR attribute order', () => {
       const buttonSrc = readFileSync(BUTTON_PATH, 'utf8');
       const fnStart = buttonSrc.indexOf('function Button(');
       assert.ok(fnStart !== -1, 'button.tsx must define function Button(');
@@ -142,6 +142,21 @@ describe('Button Wave 183 hardening (DOS/Rate#5835)', () => {
         /omitControlledButtonProps\(/,
         'Button must sanitize incoming props via omitControlledButtonProps'
       );
+      for (const destructured of [
+        'className,',
+        'variant,',
+        'size,',
+        'wrap,',
+        'asChild,',
+        'type,',
+        'ref: callerRef,',
+        '...safeProps',
+      ]) {
+        assert.ok(
+          body.includes(destructured),
+          `Button must destructure ${destructured} from sanitized props`
+        );
+      }
 
       const slotStart = body.indexOf('<Slot');
       const slotEnd = body.indexOf('/>', slotStart);
@@ -160,8 +175,8 @@ describe('Button Wave 183 hardening (DOS/Rate#5835)', () => {
       ]) {
         const idx = slotJsx.indexOf(token);
         assert.ok(
-          idx > slotSpreadIdx,
-          `<Slot> must place ${token} after {...safeProps}`
+          idx !== -1 && idx < slotSpreadIdx,
+          `<Slot> must emit ${token} before {...safeProps} to preserve byte-identical SSR attribute order`
         );
       }
 
@@ -182,8 +197,8 @@ describe('Button Wave 183 hardening (DOS/Rate#5835)', () => {
       ]) {
         const idx = nativeJsx.indexOf(token);
         assert.ok(
-          idx > nativeSpreadIdx,
-          `<button> must place ${token} after {...safeProps}`
+          idx !== -1 && idx < nativeSpreadIdx,
+          `<button> must emit ${token} before {...safeProps} to preserve byte-identical SSR attribute order`
         );
       }
     });
@@ -876,6 +891,22 @@ describe('Button Wave 183 hardening (DOS/Rate#5835)', () => {
       assert.equal(
         defaultBtnHtml,
         '<button data-slot="button" type="button" class="rounded-[var(--rate-radius-btn)] bg-brand text-brand-fg hover:bg-brand-hover hover:text-brand-fg px-[16px] text-[14px] leading-tight h-10">Buy now</button>'
+      );
+
+      const withAttrsBtnHtml = renderToStaticMarkup(
+        React.createElement(
+          Button,
+          {
+            type: 'submit',
+            disabled: true,
+            ...({ 'data-testid': 'cta-submit' } as Record<string, string>),
+          },
+          'Submit'
+        )
+      );
+      assert.equal(
+        withAttrsBtnHtml,
+        '<button data-slot="button" type="submit" class="rounded-[var(--rate-radius-btn)] bg-brand text-brand-fg hover:bg-brand-hover hover:text-brand-fg px-[16px] text-[14px] leading-tight h-10" disabled="" data-testid="cta-submit">Submit</button>'
       );
 
       const outlineSmAnchorHtml = renderToStaticMarkup(

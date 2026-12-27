@@ -307,13 +307,17 @@ function Button(rawProps: ButtonProps) {
 
   if (isAsChild) {
     const slotType = resolveButtonType(type, true);
+    // Controlled props (ref, data-slot, type, className) are placed ahead of
+    // {...safeProps} to preserve byte-identical SSR attribute ordering with
+    // existing consumers and lazy SSR facades; omitControlledButtonProps and
+    // the destructuring above guarantee safeProps never carries any of them.
     return (
       <Slot
-        {...safeProps}
         ref={ref as React.Ref<HTMLElement> | undefined}
         data-slot="button"
         {...(slotType !== undefined ? { type: slotType } : {})}
         className={resolvedClassName}
+        {...safeProps}
       />
     );
   }
@@ -321,11 +325,11 @@ function Button(rawProps: ButtonProps) {
   const buttonType = resolveButtonType(type, false);
   return (
     <button
-      {...safeProps}
       ref={ref}
       data-slot="button"
       type={buttonType}
       className={resolvedClassName}
+      {...safeProps}
     />
   );
 }
