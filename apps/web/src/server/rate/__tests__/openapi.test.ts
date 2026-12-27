@@ -764,7 +764,9 @@ async function main() {
     ...ALL_CANONICAL_CATEGORY_SLUGS,
     'all',
   ]);
+  assert.ok(dealsGet.responses['400']);
   assert.ok(dealsGet.responses['500']);
+  assert.ok(dealsGet.responses['503']);
 
   // 6. /api/v1/rate/extension/lookup & /api/v1/rate/inspect currency/category
   const extLookupGet = spec.paths['/api/v1/rate/extension/lookup']?.get;
@@ -3074,7 +3076,7 @@ async function main() {
       '/api/v1/rate/deals': {
         healthyCacheControl: 'public, s-maxage=120, stale-while-revalidate=300',
         degraded200NoStore: true,
-        expectedStatuses: ['200', '500'],
+        expectedStatuses: ['200', '400', '500', '503'],
       },
       '/api/v1/rate/requests': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=60',
