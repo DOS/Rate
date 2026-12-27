@@ -28,9 +28,10 @@
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { lstat, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
@@ -41,14 +42,22 @@ const MAX_SLUGS = 100;
 const IN_CHUNK = 50;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
 const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_PATH_LENGTH = 1024;
+const MAX_SUPABASE_URL_LENGTH = 4096;
+const MAX_SUPABASE_KEY_LENGTH = 4096;
+const MAX_REDACT_INPUT_LENGTH = 16_384;
 const DEFAULT_SNAPSHOT_DIR = 'purge-backup';
+const MISSING_ENV_ERROR = 'Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.';
+const MALFORMED_URL_ENV_ERROR = 'Missing or malformed SUPABASE_URL in environment.';
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const OWN_PROP_WRITE_ONLY = Symbol('OWN_PROP_WRITE_ONLY');
 const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 const objectHasOwn = Object.hasOwn;
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]{0,199}$/;
 const STATUS_PATTERN = /^[a-z_]{3,20}$/;
 const PROVINCE_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
+const SNAPSHOT_FILE_PATTERN = /^set-master-status-[0-9T+-]+Z\.json$/;
 const TARGET_STATUSES = ['draft', 'archived'] as const;
 export type TargetStatus = (typeof TARGET_STATUSES)[number];
 
@@ -65,22 +74,72 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
-const toWellFormedUtf16 = (value: string): string =>
-  typeof (value as string & { toWellFormed?: () => string }).toWellFormed === 'function'
-    ? (value as string & { toWellFormed(): string }).toWellFormed()
-    : value;
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeUtf16(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
 
 function sliceUtf16WellFormed(value: string, maxUnits: number): string {
-  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  const safe = sanitizeUtf16(value);
+  if (maxUnits <= 0 || safe.length === 0) return '';
+  if (safe.length <= maxUnits) return safe;
   let end = maxUnits;
   if (end > 0) {
-    const prev = value.charCodeAt(end - 1);
-    const next = value.charCodeAt(end);
+    const prev = safe.charCodeAt(end - 1);
+    const next = safe.charCodeAt(end);
     if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
       end -= 1;
     }
   }
-  return toWellFormedUtf16(value.slice(0, end));
+  return safe.slice(0, end);
+}
+
+function defineOwnDataProp(
+  target: object,
+  key: string | number,
+  value: unknown,
+  enumerable = true
+): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = enumerable;
+  desc.writable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  defineOwnDataProp(arr, arr.length, value, true);
 }
 
 function safeIsArray(value: unknown): value is unknown[] {
@@ -94,6 +153,14 @@ function safeIsArray(value: unknown): value is unknown[] {
 function safeInstanceOfPromise(value: unknown): value is Promise<unknown> {
   try {
     return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsValidDate(value: unknown): value is Date {
+  try {
+    return value instanceof Date && Number.isFinite(value.getTime());
   } catch {
     return false;
   }
@@ -117,10 +184,23 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   try {
     const proto = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) return false;
+    Reflect.ownKeys(value);
     return !objectHasOwn(value, '__proto__');
   } catch {
     return false;
   }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (typeof process !== 'undefined' && value === process.env) {
+    try {
+      Reflect.ownKeys(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return isPlainRecord(value);
 }
 
 function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
@@ -132,27 +212,68 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
     return undefined;
   }
   try {
-    return objectHasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+    if (!objectHasOwn(obj, key)) {
+      return undefined;
+    }
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) {
+      return OWN_PROP_THREW;
+    }
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return OWN_PROP_WRITE_ONLY;
+    }
+    return (obj as Record<string, unknown>)[key];
   } catch {
     return OWN_PROP_THREW;
   }
 }
 
+function isUnreadableProp(value: unknown): boolean {
+  return value === OWN_PROP_THREW || value === OWN_PROP_WRITE_ONLY;
+}
+
 function ownProp(obj: unknown, key: string): unknown {
   const value = readOwnPropStrict(obj, key);
-  return value === OWN_PROP_THREW ? undefined : value;
+  return isUnreadableProp(value) ? undefined : value;
 }
 
 function readOwnString(obj: unknown, key: string): string | null {
   const value = ownProp(obj, key);
-  if (typeof value !== 'string' || /\p{Cc}/u.test(value)) return null;
+  if (typeof value !== 'string' || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) return null;
   return value;
 }
 
-function readEnvString(env: unknown, key: string): string {
-  if (typeof env !== 'object' || env === null) return '';
-  const value = ownProp(env, key);
-  return typeof value === 'string' ? value : '';
+function readOptionalOwnFunction<T extends (...args: never[]) => unknown>(
+  obj: Record<string, unknown>,
+  key: string,
+  label: string
+): T | undefined {
+  const hasOwn = hasOwnStrict(obj, key);
+  if (hasOwn === OWN_PROP_THREW) {
+    throw new Error(`${label} could not be inspected.`);
+  }
+  if (!hasOwn) {
+    return undefined;
+  }
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(obj, key);
+  } catch {
+    throw new Error(`${label} could not be read.`);
+  }
+  if (!desc || !objectHasOwn(desc, 'value')) {
+    throw new Error(`${label} must be a plain data property.`);
+  }
+  if (desc.value === undefined) {
+    return undefined;
+  }
+  if (typeof desc.value !== 'function') {
+    throw new Error(`${label} must be a function.`);
+  }
+  return desc.value as unknown as T;
 }
 
 function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
@@ -248,14 +369,152 @@ async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown
   return { raw: resolved };
 }
 
+function redactSecretPatterns(
+  text: string,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  let out = sliceUtf16WellFormed(text, MAX_REDACT_INPUT_LENGTH)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+
+  if (safeIsArray(extraSecrets)) {
+    let secretsLen = 0;
+    try {
+      secretsLen = Math.min(extraSecrets.length, 64);
+    } catch {
+      secretsLen = 0;
+    }
+    for (let i = 0; i < secretsLen; i += 1) {
+      let secret: unknown;
+      try {
+        secret = objectHasOwn(extraSecrets, i) ? extraSecrets[i] : undefined;
+      } catch {
+        secret = undefined;
+      }
+      if (typeof secret === 'string') {
+        const trimmed = secret.trim();
+        if (trimmed.length >= 6) {
+          out = out.split(trimmed).join('[REDACTED]');
+        }
+      }
+    }
+  }
+
+  return out
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi, '$1[REDACTED]@')
+    .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\b/g, '[REDACTED]')
+    .replace(
+      /\b(?:sb_secret|sb_publishable|sbp|dos_sk|sk_live|sk_test|pk_live|pk_test)_[A-Za-z0-9_-]+/gi,
+      '[REDACTED]'
+    )
+    .replace(
+      /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    );
+}
+
+function collectEnvSecrets(env?: unknown): Array<string | undefined> {
+  const extraSecrets: Array<string | undefined> = [];
+  if (isEnvRecord(env)) {
+    for (const key of ['SUPABASE_SECRET_KEY', 'SUPABASE_KEY', 'SUPABASE_SERVICE_ROLE_KEY']) {
+      const value = ownProp(env, key);
+      if (typeof value === 'string') {
+        appendArrayElement(extraSecrets, value);
+      }
+    }
+  }
+  return extraSecrets;
+}
+
+export function redactSecrets(
+  raw: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (typeof raw === 'symbol') {
+    try {
+      text = Symbol.prototype.toString.call(raw);
+    } catch {
+      text = 'unknown error';
+    }
+  } else {
+    let isErr = false;
+    try {
+      isErr = raw instanceof Error;
+    } catch {
+      isErr = false;
+    }
+    if (isErr) {
+      let msg: unknown;
+      try {
+        const desc = Object.getOwnPropertyDescriptor(raw as object, 'message');
+        if (
+          desc &&
+          (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+          typeof desc.get !== 'function'
+        ) {
+          msg = undefined;
+        } else {
+          msg = (raw as Error).message;
+        }
+      } catch {
+        msg = undefined;
+      }
+      text = typeof msg === 'string' && msg.length > 0 ? msg : 'unknown error';
+    } else if (typeof raw === 'object' && raw !== null) {
+      const ownMsg = ownProp(raw, 'message');
+      if (typeof ownMsg === 'string' && ownMsg.length > 0) {
+        text = ownMsg;
+      } else {
+        try {
+          text = String(raw);
+        } catch {
+          text = 'unknown error';
+        }
+      }
+    } else {
+      try {
+        text = String(raw);
+      } catch {
+        text = 'unknown error';
+      }
+    }
+  }
+
+  const redacted = redactSecretPatterns(text, extraSecrets);
+  return sliceUtf16WellFormed(redacted, 500).trimEnd() || 'unknown error';
+}
+
+export function formatErrorMessage(
+  err: unknown,
+  env: unknown = typeof process !== 'undefined' ? process.env : undefined
+): string {
+  return redactSecrets(err, collectEnvSecrets(env));
+}
+
 function sanitizeErrorText(value: unknown, maxUnits = 500): string {
   if (typeof value !== 'string') return '';
-  return sliceUtf16WellFormed(value.replace(/\p{Cc}+/gu, ' ').trim(), maxUnits).trimEnd();
+  const env = typeof process !== 'undefined' ? process.env : undefined;
+  const redacted = redactSecretPatterns(value, collectEnvSecrets(env));
+  return sliceUtf16WellFormed(redacted, maxUnits).trimEnd();
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (rawError === undefined || rawError === null) return null;
   if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
+  if (rawError === OWN_PROP_WRITE_ONLY) return 'PostgREST response error is a write-only accessor';
   if (typeof rawError === 'string') {
     return sanitizeErrorText(rawError) || 'unknown error';
   }
@@ -273,12 +532,11 @@ function readSupabaseErrorMessage(rawError: unknown): string | null {
   const details = sanitizeErrorText(ownProp(rawError, 'details'));
   const hint = sanitizeErrorText(ownProp(rawError, 'hint'));
 
-  const parts = [
-    message,
-    code ? `code ${code}` : '',
-    details ? `details: ${details}` : '',
-    hint ? `hint: ${hint}` : '',
-  ].filter(Boolean);
+  const parts: string[] = [];
+  if (message) appendArrayElement(parts, message);
+  if (code) appendArrayElement(parts, `code ${code}`);
+  if (details) appendArrayElement(parts, `details: ${details}`);
+  if (hint) appendArrayElement(parts, `hint: ${hint}`);
   if (parts.length > 0) {
     return sliceUtf16WellFormed(parts.join('; '), 500).trimEnd() || 'unknown error';
   }
@@ -303,6 +561,9 @@ function validatePostgrestStatus(envelope: Record<string, unknown>): PostgrestSt
   }
   if (rawStatus === OWN_PROP_THREW) {
     return { ok: false, problem: 'PostgREST response status getter threw' };
+  }
+  if (rawStatus === OWN_PROP_WRITE_ONLY) {
+    return { ok: false, problem: 'PostgREST response status is a write-only accessor' };
   }
   if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
     const described = Object.is(rawStatus, -0)
@@ -362,6 +623,12 @@ function readSupabaseResponse(raw: unknown): SupabaseArrayResponse {
     return {
       rows: null,
       errorMessage: 'PostgREST response data getter threw',
+    };
+  }
+  if (rawData === OWN_PROP_WRITE_ONLY) {
+    return {
+      rows: null,
+      errorMessage: 'PostgREST response data is a write-only accessor',
     };
   }
 
@@ -451,7 +718,7 @@ function readSupabaseResponse(raw: unknown): SupabaseArrayResponse {
         errorMessage: `PostgREST returned an unreadable row at index ${i}`,
       };
     }
-    rows.push(safeRow);
+    appendArrayElement(rows, safeRow);
   }
 
   return { rows, errorMessage: null };
@@ -472,6 +739,200 @@ export interface SetStatusArgs {
   readonly snapshotDir?: string;
 }
 
+function validateSnapshotDir(rawDir: unknown, label = '--snapshot-dir'): string {
+  if (typeof rawDir !== 'string') {
+    throw new Error(`${label} must be a non-empty path`);
+  }
+  if (rawDir.trim() === '') {
+    throw new Error(`${label} is empty`);
+  }
+  if (rawDir.length > MAX_PATH_LENGTH || /\p{Cc}/u.test(rawDir) || hasLoneSurrogate(rawDir)) {
+    throw new Error(`${label} contains invalid characters or exceeds length bounds`);
+  }
+  if (rawDir === '..' || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(rawDir)) {
+    throw new Error(`${label} must not contain path traversal segments (..)`);
+  }
+  return rawDir;
+}
+
+function readDenseStringArrayStrict(raw: unknown, label: string, maxItems: number): string[] {
+  if (!safeIsArray(raw)) {
+    throw new Error(`${label} must be an array`);
+  }
+  let rawLength: unknown;
+  try {
+    rawLength = raw.length;
+  } catch {
+    throw new Error(`${label} length could not be read`);
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    Object.is(rawLength, -0) ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    rawLength > maxItems
+  ) {
+    throw new Error(`${label} exceeds allowed length bounds`);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    const indexKey = String(i);
+    const hasIndex = hasOwnStrict(raw, indexKey);
+    if (hasIndex === OWN_PROP_THREW) {
+      throw new Error(`${label}[${i}] could not be read`);
+    }
+    if (!hasIndex) {
+      throw new Error(`${label} must not contain sparse holes`);
+    }
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(raw, indexKey);
+    } catch {
+      throw new Error(`${label}[${i}] could not be read`);
+    }
+    if (
+      !desc ||
+      ((objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) && typeof desc.get !== 'function')
+    ) {
+      throw new Error(`${label}[${i}] could not be read`);
+    }
+    let item: unknown;
+    try {
+      item = raw[i];
+    } catch {
+      throw new Error(`${label}[${i}] could not be read`);
+    }
+    if (typeof item !== 'string') {
+      throw new Error(`${label}[${i}] must be a string`);
+    }
+    appendArrayElement(out, item);
+  }
+  return out;
+}
+
+function validateSetStatusArgs(rawArgs: unknown, callerName: string): SetStatusArgs {
+  if (!isPlainRecord(rawArgs)) {
+    throw new Error(`${callerName} requires a plain args object`);
+  }
+
+  const rawApply = readOwnPropStrict(rawArgs, 'apply');
+  if (isUnreadableProp(rawApply) || typeof rawApply !== 'boolean') {
+    throw new Error(`${callerName} requires args.apply`);
+  }
+  const apply = rawApply;
+
+  const rawSlugs = readOwnPropStrict(rawArgs, 'slugs');
+  if (isUnreadableProp(rawSlugs)) {
+    throw new Error(`${callerName} requires args.slugs`);
+  }
+  const slugItems = readDenseStringArrayStrict(rawSlugs, `${callerName} args.slugs`, MAX_SLUGS);
+  if (slugItems.length === 0) {
+    throw new Error(`${callerName} args.slugs takes 1 to ${MAX_SLUGS} slugs`);
+  }
+  const seenSlugs = new Set<string>();
+  const slugs: string[] = [];
+  for (let i = 0; i < slugItems.length; i += 1) {
+    const slug = slugItems[i]!;
+    if (/\p{Cc}/u.test(slug) || hasLoneSurrogate(slug) || !SLUG_PATTERN.test(slug)) {
+      throw new Error(`${callerName} args.slugs has an invalid slug ${JSON.stringify(slug)}`);
+    }
+    if (seenSlugs.has(slug)) {
+      throw new Error(`${callerName} args.slugs has a repeated slug`);
+    }
+    seenSlugs.add(slug);
+    appendArrayElement(slugs, slug);
+  }
+
+  const rawStatus = readOwnPropStrict(rawArgs, 'status');
+  if (
+    isUnreadableProp(rawStatus) ||
+    typeof rawStatus !== 'string' ||
+    !(TARGET_STATUSES as readonly string[]).includes(rawStatus)
+  ) {
+    throw new Error(`${callerName} args.status must be one of ${TARGET_STATUSES.join(', ')}`);
+  }
+  const status = rawStatus as TargetStatus;
+
+  const rawExpectStatus = readOwnPropStrict(rawArgs, 'expectStatus');
+  if (
+    isUnreadableProp(rawExpectStatus) ||
+    typeof rawExpectStatus !== 'string' ||
+    /\p{Cc}/u.test(rawExpectStatus) ||
+    hasLoneSurrogate(rawExpectStatus) ||
+    !STATUS_PATTERN.test(rawExpectStatus)
+  ) {
+    throw new Error(`${callerName} args.expectStatus is not a valid status`);
+  }
+  if (rawExpectStatus === status) {
+    throw new Error(`${callerName} args.expectStatus equals args.status: nothing to change`);
+  }
+  const expectStatus = rawExpectStatus;
+
+  const rawProvince = readOwnPropStrict(rawArgs, 'province');
+  if (isUnreadableProp(rawProvince)) {
+    throw new Error(`${callerName} args.province could not be read`);
+  }
+  let province: string | undefined;
+  if (rawProvince !== undefined) {
+    if (
+      typeof rawProvince !== 'string' ||
+      /\p{Cc}/u.test(rawProvince) ||
+      hasLoneSurrogate(rawProvince) ||
+      !PROVINCE_PATTERN.test(rawProvince)
+    ) {
+      throw new Error(`${callerName} args.province is not a valid province code`);
+    }
+    if (rawProvince === 'vn') {
+      throw new Error(
+        `${callerName} args.province vn is the unresolved placeholder, not a province to set`
+      );
+    }
+    province = rawProvince;
+  }
+
+  const rawExpect = readOwnPropStrict(rawArgs, 'expect');
+  if (isUnreadableProp(rawExpect)) {
+    throw new Error(`${callerName} args.expect could not be read`);
+  }
+  let expect: number | undefined;
+  if (rawExpect !== undefined) {
+    if (
+      typeof rawExpect !== 'number' ||
+      Object.is(rawExpect, -0) ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0
+    ) {
+      throw new Error(`${callerName} args.expect must be a non-negative safe integer`);
+    }
+    expect = rawExpect;
+  }
+  if (apply && expect === undefined) {
+    throw new Error(`${callerName} requires args.expect when args.apply is true`);
+  }
+
+  const rawSnapshotDir = readOwnPropStrict(rawArgs, 'snapshotDir');
+  if (isUnreadableProp(rawSnapshotDir)) {
+    throw new Error(`${callerName} args.snapshotDir could not be read`);
+  }
+  let snapshotDir: string | undefined;
+  if (rawSnapshotDir !== undefined) {
+    if (!apply) {
+      throw new Error(`${callerName} args.snapshotDir only goes with args.apply`);
+    }
+    snapshotDir = validateSnapshotDir(rawSnapshotDir, 'args.snapshotDir');
+  }
+
+  return {
+    slugs,
+    status,
+    ...(province !== undefined ? { province } : {}),
+    expectStatus,
+    apply,
+    ...(expect !== undefined ? { expect } : {}),
+    ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+  };
+}
+
 export function parseSetStatusArgs(argv: readonly string[]): SetStatusArgs {
   if (!safeIsArray(argv)) throw new Error('CLI arguments must be an array.');
   let rawLength = 0;
@@ -480,13 +941,36 @@ export function parseSetStatusArgs(argv: readonly string[]): SetStatusArgs {
   } catch {
     throw new Error('CLI arguments length could not be read.');
   }
-  if (!Number.isInteger(rawLength) || rawLength < 0 || rawLength > 64) {
+  if (
+    typeof rawLength !== 'number' ||
+    Object.is(rawLength, -0) ||
+    !Number.isInteger(rawLength) ||
+    rawLength < 0 ||
+    rawLength > 64
+  ) {
     throw new Error('CLI arguments exceed allowed length bounds.');
   }
   const args: string[] = [];
   for (let i = 0; i < rawLength; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
+    const indexKey = String(i);
+    const hasIndex = hasOwnStrict(argv, indexKey);
+    if (hasIndex === OWN_PROP_THREW) {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (!hasIndex) {
       throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(argv, indexKey);
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (
+      !desc ||
+      ((objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) && typeof desc.get !== 'function')
+    ) {
+      throw new Error('CLI argument could not be read.');
     }
     let item: unknown;
     try {
@@ -495,10 +979,10 @@ export function parseSetStatusArgs(argv: readonly string[]): SetStatusArgs {
       throw new Error('CLI argument could not be read.');
     }
     if (typeof item !== 'string') throw new Error('CLI argument must be a string.');
-    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item)) {
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
       throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
     }
-    args.push(item);
+    appendArrayElement(args, item);
   }
 
   let apply = false;
@@ -548,15 +1032,23 @@ export function parseSetStatusArgs(argv: readonly string[]): SetStatusArgs {
   }
 
   if (slugsRaw === undefined) throw new Error('--slugs is required');
-  const slugs = slugsRaw.split(',').map(s => s.trim());
-  if (slugs.length === 0 || slugs.length > MAX_SLUGS) {
+  const rawSlugParts = slugsRaw.split(',');
+  if (rawSlugParts.length === 0 || rawSlugParts.length > MAX_SLUGS) {
     throw new Error(`--slugs takes 1 to ${MAX_SLUGS} slugs`);
   }
-  for (const slug of slugs) {
-    if (!SLUG_PATTERN.test(slug))
+  const slugs: string[] = [];
+  const seenSlugs = new Set<string>();
+  for (let i = 0; i < rawSlugParts.length; i += 1) {
+    const slug = rawSlugParts[i]!.trim();
+    if (!SLUG_PATTERN.test(slug)) {
       throw new Error(`--slugs has an invalid slug ${JSON.stringify(slug)}`);
+    }
+    if (seenSlugs.has(slug)) {
+      throw new Error('--slugs has a repeated slug');
+    }
+    seenSlugs.add(slug);
+    appendArrayElement(slugs, slug);
   }
-  if (new Set(slugs).size !== slugs.length) throw new Error('--slugs has a repeated slug');
 
   if (statusRaw === undefined) throw new Error('--status is required');
   if (!(TARGET_STATUSES as readonly string[]).includes(statusRaw)) {
@@ -593,8 +1085,9 @@ export function parseSetStatusArgs(argv: readonly string[]): SetStatusArgs {
   }
   if (apply && expect === undefined) throw new Error('--apply needs --expect');
   if (snapshotDir !== undefined && !apply) throw new Error('--snapshot-dir only goes with --apply');
-  if (snapshotDir !== undefined && snapshotDir.trim() === '')
-    throw new Error('--snapshot-dir is empty');
+  if (snapshotDir !== undefined) {
+    snapshotDir = validateSnapshotDir(snapshotDir, '--snapshot-dir');
+  }
 
   return {
     slugs,
@@ -647,15 +1140,19 @@ async function readChunked(
 ): Promise<Record<string, unknown>[]> {
   const out: Record<string, unknown>[] = [];
   for (let i = 0; i < values.length; i += IN_CHUNK) {
-    const chunk = values.slice(i, i + IN_CHUNK);
+    const chunk: string[] = [];
+    const end = Math.min(i + IN_CHUNK, values.length);
+    for (let j = i; j < end; j += 1) {
+      appendArrayElement(chunk, values[j]!);
+    }
     const q1 = callClientMethod(supabase, 'from', table);
     const q2 = callClientMethod(q1, 'select', select);
     const q3 = callClientMethod(q2, 'in', column, chunk);
     const { raw } = await awaitQueryResult(q3);
     const { rows, errorMessage } = readSupabaseResponse(raw);
     if (errorMessage !== null) throw new Error(`Failed to read ${label}: ${errorMessage}`);
-    for (const row of rows) {
-      out.push(row);
+    for (let j = 0; j < rows.length; j += 1) {
+      appendArrayElement(out, rows[j]!);
     }
   }
   return out;
@@ -666,20 +1163,22 @@ export async function planStatusChanges(
   supabase: RateSupabaseClient,
   args: SetStatusArgs
 ): Promise<StatusPlan> {
+  const validArgs = validateSetStatusArgs(args, 'planStatusChanges');
+
   // A typo would be written to every place in the run: only a code some place already uses is
   // accepted, and the plan lists the current province of each place next to it.
-  if (args.province !== undefined) {
+  if (validArgs.province !== undefined) {
     const known = await readChunked(
       supabase,
       'place_details (province check)',
       'place_details',
       'master_id, province_code',
       'province_code',
-      [args.province]
+      [validArgs.province]
     );
     if (known.length === 0) {
       throw new Error(
-        `--province ${args.province} is not used by any place_details row: check the code (nothing written)`
+        `--province ${validArgs.province} is not used by any place_details row: check the code (nothing written)`
       );
     }
   }
@@ -690,27 +1189,39 @@ export async function planStatusChanges(
     'master_products',
     'id, slug, status, item_id',
     'slug',
-    args.slugs
+    validArgs.slugs
   );
   const bySlug = new Map<string, Record<string, unknown>[]>();
-  for (const m of masters) {
+  const seenItemIds = new Set<string>();
+  const itemIds: string[] = [];
+  const masterIds: string[] = [];
+  for (let i = 0; i < masters.length; i += 1) {
+    const m = masters[i]!;
     const slug = readOwnString(m, 'slug');
-    if (slug === null) continue;
-    const list = bySlug.get(slug) ?? [];
-    list.push(m);
-    bySlug.set(slug, list);
+    if (slug !== null) {
+      let list = bySlug.get(slug);
+      if (!list) {
+        list = [];
+        bySlug.set(slug, list);
+      }
+      appendArrayElement(list, m);
+    }
+    const itemId = readOwnString(m, 'item_id');
+    if (itemId !== null && itemId !== '' && !seenItemIds.has(itemId)) {
+      seenItemIds.add(itemId);
+      appendArrayElement(itemIds, itemId);
+    }
+    const masterId = readOwnString(m, 'id');
+    if (masterId !== null && masterId !== '') {
+      appendArrayElement(masterIds, masterId);
+    }
   }
 
-  const itemIds = [
-    ...new Set(
-      masters
-        .map(m => readOwnString(m, 'item_id'))
-        .filter((id): id is string => id !== null && id !== '')
-    ),
-  ];
   const itemStatus = new Map<string, string>();
   if (itemIds.length > 0) {
-    for (const it of await readChunked(supabase, 'items', 'items', 'id, status', 'id', itemIds)) {
+    const items = await readChunked(supabase, 'items', 'items', 'id, status', 'id', itemIds);
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i]!;
       const id = readOwnString(it, 'id');
       const status = readOwnString(it, 'status');
       if (id !== null && status !== null) itemStatus.set(id, status);
@@ -720,36 +1231,42 @@ export async function planStatusChanges(
   // Published masters per Item: the Item follows all of them (DB trigger).
   const publishedByItem = new Map<string, string[]>();
   if (itemIds.length > 0) {
-    for (const sib of await readChunked(
+    const siblings = await readChunked(
       supabase,
       'master_products (items shared)',
       'master_products',
       'id, item_id, status',
       'item_id',
       itemIds
-    )) {
+    );
+    for (let i = 0; i < siblings.length; i += 1) {
+      const sib = siblings[i]!;
       const id = readOwnString(sib, 'id');
       const itemId = readOwnString(sib, 'item_id');
       if (id === null || itemId === null) continue;
       if (readOwnString(sib, 'status') === 'published') {
-        publishedByItem.set(itemId, [...(publishedByItem.get(itemId) ?? []), id]);
+        let pubList = publishedByItem.get(itemId);
+        if (!pubList) {
+          pubList = [];
+          publishedByItem.set(itemId, pubList);
+        }
+        appendArrayElement(pubList, id);
       }
     }
   }
 
   const province = new Map<string, string>();
-  const masterIds = masters
-    .map(m => readOwnString(m, 'id'))
-    .filter((id): id is string => id !== null && id !== '');
   if (masterIds.length > 0) {
-    for (const d of await readChunked(
+    const details = await readChunked(
       supabase,
       'place_details',
       'place_details',
       'master_id, province_code',
       'master_id',
       masterIds
-    )) {
+    );
+    for (let i = 0; i < details.length; i += 1) {
+      const d = details[i]!;
       const id = readOwnString(d, 'master_id');
       const code = readOwnString(d, 'province_code');
       if (id !== null && code !== null) province.set(id, code);
@@ -758,34 +1275,36 @@ export async function planStatusChanges(
 
   const rows: StatusPlanRow[] = [];
   const skipped: StatusSkip[] = [];
-  for (const slug of args.slugs) {
+  const changing = new Set<string>();
+  for (let i = 0; i < validArgs.slugs.length; i += 1) {
+    const slug = validArgs.slugs[i]!;
     const found = bySlug.get(slug) ?? [];
     if (found.length === 0) {
-      skipped.push({ slug, reason: 'no master with this slug' });
+      appendArrayElement(skipped, { slug, reason: 'no master with this slug' });
       continue;
     }
     if (found.length > 1) {
-      skipped.push({ slug, reason: `${found.length} masters share this slug` });
+      appendArrayElement(skipped, { slug, reason: `${found.length} masters share this slug` });
       continue;
     }
     const m = found[0]!;
     const masterId = readOwnString(m, 'id');
     const masterStatus = readOwnString(m, 'status');
     if (masterId === null || masterId === '' || masterStatus === null) {
-      skipped.push({ slug, reason: 'the master row is unreadable' });
+      appendArrayElement(skipped, { slug, reason: 'the master row is unreadable' });
       continue;
     }
-    if (masterStatus !== args.expectStatus) {
-      skipped.push({
+    if (masterStatus !== validArgs.expectStatus) {
+      appendArrayElement(skipped, {
         slug,
-        reason: `status is ${masterStatus}, expected ${args.expectStatus}`,
+        reason: `status is ${masterStatus}, expected ${validArgs.expectStatus}`,
       });
       continue;
     }
     const rawItemId = readOwnString(m, 'item_id');
     if (rawItemId === null || rawItemId === '') {
       // The status trigger would insert a new Item for a master without one.
-      skipped.push({
+      appendArrayElement(skipped, {
         slug,
         reason: 'no Item (item_id is null): the status trigger would create one',
       });
@@ -793,36 +1312,49 @@ export async function planStatusChanges(
     }
     const provinceCode = province.get(masterId) ?? null;
     let newProvince: string | null = null;
-    if (args.province !== undefined) {
+    if (validArgs.province !== undefined) {
       if (provinceCode === null) {
-        skipped.push({ slug, reason: 'no place_details row, so no province to set' });
+        appendArrayElement(skipped, {
+          slug,
+          reason: 'no place_details row, so no province to set',
+        });
         continue;
       }
-      newProvince = provinceCode === args.province ? null : args.province;
+      newProvince = provinceCode === validArgs.province ? null : validArgs.province;
     }
-    const itemId = readOwnString(m, 'item_id');
-    rows.push({
+    changing.add(masterId);
+    appendArrayElement(rows, {
       slug,
       masterId,
-      itemId: itemId !== null && itemId !== '' ? itemId : null,
+      itemId: rawItemId,
       masterStatus,
-      itemStatus: itemId !== null && itemId !== '' ? (itemStatus.get(itemId) ?? null) : null,
+      itemStatus: itemStatus.get(rawItemId) ?? null,
       itemOtherPublished: 0,
       provinceCode,
-      newStatus: args.status,
+      newStatus: validArgs.status,
       newProvince,
     });
   }
   // Published masters on the same Item that this run does not change keep the Item published.
-  const changing = new Set(rows.map(r => r.masterId));
-  return {
-    rows: rows.map(r => ({
+  const finalRows: StatusPlanRow[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i]!;
+    let otherPublished = 0;
+    if (r.itemId !== null) {
+      const pubIds = publishedByItem.get(r.itemId) ?? [];
+      for (let j = 0; j < pubIds.length; j += 1) {
+        if (!changing.has(pubIds[j]!)) {
+          otherPublished += 1;
+        }
+      }
+    }
+    appendArrayElement(finalRows, {
       ...r,
-      itemOtherPublished:
-        r.itemId === null
-          ? 0
-          : (publishedByItem.get(r.itemId) ?? []).filter(id => !changing.has(id)).length,
-    })),
+      itemOtherPublished: otherPublished,
+    });
+  }
+  return {
+    rows: finalRows,
     skipped,
   };
 }
@@ -862,13 +1394,17 @@ export function buildStatusSnapshot(
   args: SetStatusArgs,
   now: Date = new Date()
 ): StatusSnapshot {
-  return {
-    job: 'set-master-status',
-    createdAt: now.toISOString(),
-    newStatus: args.status,
-    newProvince: args.province ?? null,
-    expectStatus: args.expectStatus,
-    rows: plan.rows.map(r => ({
+  if (!safeIsValidDate(now)) {
+    throw new Error('Snapshot timestamp must be a valid Date');
+  }
+  const validArgs = validateSetStatusArgs(args, 'buildStatusSnapshot');
+  if (!isPlainRecord(plan) || !safeIsArray(readOwnPropStrict(plan, 'rows'))) {
+    throw new Error('buildStatusSnapshot requires a valid status plan');
+  }
+  const rows: StatusSnapshotRow[] = [];
+  for (let i = 0; i < plan.rows.length; i += 1) {
+    const r = plan.rows[i]!;
+    appendArrayElement(rows, {
       slug: r.slug,
       masterId: r.masterId,
       itemId: r.itemId,
@@ -879,26 +1415,218 @@ export function buildStatusSnapshot(
         masterStatus: r.masterStatus,
         provinceCode: r.provinceCode,
       },
-    })),
+    });
+  }
+  return {
+    job: 'set-master-status',
+    createdAt: now.toISOString(),
+    newStatus: validArgs.status,
+    newProvince: validArgs.province ?? null,
+    expectStatus: validArgs.expectStatus,
+    rows,
   };
 }
 
 export function snapshotFileName(now: Date): string {
-  return `set-master-status-${now.toISOString().replace(/[:.]/g, '-')}.json`;
+  if (!safeIsValidDate(now)) {
+    throw new Error('Snapshot timestamp must be a valid Date');
+  }
+  const fileName = `set-master-status-${now.toISOString().replace(/[:.]/g, '-')}.json`;
+  if (
+    !SNAPSHOT_FILE_PATTERN.test(fileName) ||
+    path.basename(fileName) !== fileName ||
+    /[\\/]/.test(fileName) ||
+    fileName.includes('..') ||
+    /\p{Cc}/u.test(fileName) ||
+    hasLoneSurrogate(fileName)
+  ) {
+    throw new Error('Snapshot timestamp produces an invalid filename');
+  }
+  return fileName;
+}
+
+export interface FileSnapshotWriterDeps {
+  readonly mkdirFn?: typeof mkdir;
+  readonly writeFileFn?: typeof writeFile;
+  readonly readFileFn?: typeof readFile;
+  readonly unlinkFn?: typeof unlink;
+  readonly lstatFn?: typeof lstat;
+  readonly realpathFn?: typeof realpath;
+}
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return typeof err === 'object' && err !== null && ownProp(err, 'code') === code;
+}
+
+async function isAllowedSystemRootSymlink(
+  cur: string,
+  segmentIndex: number,
+  realpathFn: typeof realpath
+): Promise<boolean> {
+  if (
+    process.platform !== 'darwin' ||
+    segmentIndex !== 0 ||
+    (cur !== '/var' && cur !== '/tmp' && cur !== '/etc')
+  ) {
+    return false;
+  }
+  try {
+    return (await realpathFn(cur)) === `/private${cur}`;
+  } catch {
+    return false;
+  }
+}
+
+async function assertNoSymlinkPath(
+  resolvedPath: string,
+  lstatFn: typeof lstat,
+  realpathFn: typeof realpath
+): Promise<void> {
+  const { root } = path.parse(resolvedPath);
+  const rest = resolvedPath.slice(root.length);
+  const rawSegments = rest.split(path.sep);
+  const segments: string[] = [];
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const seg = rawSegments[i]!;
+    if (seg.length > 0) appendArrayElement(segments, seg);
+  }
+  let cur = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = path.join(cur, segments[i]!);
+    let st: Awaited<ReturnType<typeof lstat>>;
+    try {
+      st = await lstatFn(cur);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return;
+      }
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (await isAllowedSystemRootSymlink(cur, i, realpathFn)) {
+        continue;
+      }
+      throw new Error(`Snapshot directory path must not traverse a symbolic link: ${cur}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`Snapshot directory path is not a directory: ${cur}`);
+    }
+  }
+}
+
+function isPathContained(baseDir: string, candidatePath: string): boolean {
+  const rel = path.relative(baseDir, candidatePath);
+  if (rel === '') return true;
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 /**
- * Writes `<dir>/set-master-status-<timestamp>.json` (never overwrites), then reads it back and
- * compares: a snapshot that is not on disk and intact is the same as no snapshot.
+ * Writes `<dir>/set-master-status-<timestamp>.json` (never overwrites, mode 0o600), then reads it
+ * back and compares: a snapshot that is not on disk and intact is cleaned up and treated as no
+ * snapshot.
  */
-export function createFileSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): SnapshotWriter {
+export function createFileSnapshotWriter(
+  dir: string = DEFAULT_SNAPSHOT_DIR,
+  deps?: FileSnapshotWriterDeps
+): SnapshotWriter {
+  const safeDir = validateSnapshotDir(dir, '--snapshot-dir');
+  const isRelativeDir = !path.isAbsolute(safeDir);
+  let mkdirFn = mkdir;
+  let writeFileFn = writeFile;
+  let readFileFn = readFile;
+  let unlinkFn = unlink;
+  let lstatFn = lstat;
+  let realpathFn = realpath;
+  if (deps !== undefined) {
+    if (!isPlainRecord(deps)) {
+      throw new Error('createFileSnapshotWriter deps must be a plain object');
+    }
+    mkdirFn = readOptionalOwnFunction<typeof mkdir>(deps, 'mkdirFn', 'deps.mkdirFn') ?? mkdir;
+    writeFileFn =
+      readOptionalOwnFunction<typeof writeFile>(deps, 'writeFileFn', 'deps.writeFileFn') ??
+      writeFile;
+    readFileFn =
+      readOptionalOwnFunction<typeof readFile>(deps, 'readFileFn', 'deps.readFileFn') ?? readFile;
+    unlinkFn = readOptionalOwnFunction<typeof unlink>(deps, 'unlinkFn', 'deps.unlinkFn') ?? unlink;
+    lstatFn = readOptionalOwnFunction<typeof lstat>(deps, 'lstatFn', 'deps.lstatFn') ?? lstat;
+    realpathFn =
+      readOptionalOwnFunction<typeof realpath>(deps, 'realpathFn', 'deps.realpathFn') ?? realpath;
+  }
+  const resolvedDir = path.resolve(safeDir);
+
   return async snapshot => {
-    const file = path.resolve(dir, snapshotFileName(new Date(snapshot.createdAt)));
+    if (!isPlainRecord(snapshot)) {
+      throw new Error('Snapshot must be a plain object');
+    }
+    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
+    if (
+      isUnreadableProp(rawCreatedAt) ||
+      typeof rawCreatedAt !== 'string' ||
+      rawCreatedAt.trim() === '' ||
+      /\p{Cc}/u.test(rawCreatedAt) ||
+      hasLoneSurrogate(rawCreatedAt)
+    ) {
+      throw new Error('Snapshot createdAt must be a valid timestamp string');
+    }
+    const fileName = snapshotFileName(new Date(rawCreatedAt));
+
+    if (isRelativeDir && !isPathContained(path.resolve(process.cwd()), resolvedDir)) {
+      throw new Error('Snapshot directory escapes the current working directory');
+    }
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn);
+    await mkdirFn(resolvedDir, { recursive: true, mode: 0o700 });
+
+    const dirStat = await lstatFn(resolvedDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error('Snapshot directory must be a real directory, not a symbolic link');
+    }
+    const realDir = await realpathFn(resolvedDir);
+    if (isRelativeDir) {
+      const realCwd = await realpathFn(process.cwd());
+      if (!isPathContained(realCwd, realDir)) {
+        throw new Error('Snapshot directory escapes the current working directory');
+      }
+    }
+
+    const file = path.resolve(realDir, fileName);
+    const rel = path.relative(realDir, file);
+    if (
+      !rel ||
+      rel === '.' ||
+      rel === '..' ||
+      rel !== fileName ||
+      rel.includes('/') ||
+      rel.includes('\\') ||
+      path.isAbsolute(rel) ||
+      path.dirname(file) !== realDir
+    ) {
+      throw new Error('Snapshot path escapes the snapshot directory');
+    }
+
     const text = `${JSON.stringify(snapshot, null, 2)}\n`;
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
-    const back = await readFile(file, 'utf8');
-    if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
+    await writeFileFn(file, text, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+
+    try {
+      const fileStat = await lstatFn(file);
+      if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+        throw new Error(`snapshot ${file} is not a regular file`);
+      }
+      const back = await readFileFn(file, 'utf8');
+      if (back !== text) {
+        throw new Error(`snapshot ${file} does not read back as written`);
+      }
+    } catch (verifyErr) {
+      try {
+        await unlinkFn(file);
+      } catch (cleanupErr) {
+        logger.warn(
+          'status.snapshot_cleanup',
+          `Failed to clean up corrupted snapshot ${file}: ${formatErrorMessage(cleanupErr)}`
+        );
+      }
+      throw verifyErr;
+    }
+
     return file;
   };
 }
@@ -932,17 +1660,20 @@ async function updateRows(
 export async function setMasterStatusWith(
   supabase: RateSupabaseClient,
   args: SetStatusArgs,
-  writeSnapshot: SnapshotWriter = createFileSnapshotWriter(args.snapshotDir)
+  writeSnapshot?: SnapshotWriter
 ): Promise<SetStatusResult> {
-  if (!isPlainRecord(args)) throw new Error('setMasterStatusWith requires a plain args object');
-  if (typeof args.apply !== 'boolean') throw new Error('setMasterStatusWith requires args.apply');
-  if (typeof writeSnapshot !== 'function')
+  const validArgs = validateSetStatusArgs(args, 'setMasterStatusWith');
+  if (writeSnapshot !== undefined && typeof writeSnapshot !== 'function') {
     throw new Error('setMasterStatusWith requires a snapshot writer');
+  }
+  const snapshotWriter =
+    writeSnapshot ?? (validArgs.apply ? createFileSnapshotWriter(validArgs.snapshotDir) : null);
 
-  const plan = await planStatusChanges(supabase, args);
-  for (const r of plan.rows) {
+  const plan = await planStatusChanges(supabase, validArgs);
+  for (let i = 0; i < plan.rows.length; i += 1) {
+    const r = plan.rows[i]!;
     const province = `, province ${r.provinceCode ?? 'none'}${
-      args.province === undefined ? '' : ` -> ${r.newProvince ?? 'unchanged'}`
+      validArgs.province === undefined ? '' : ` -> ${r.newProvince ?? 'unchanged'}`
     }`;
     const shared =
       r.itemOtherPublished > 0
@@ -954,27 +1685,63 @@ export async function setMasterStatusWith(
       { masterId: r.masterId }
     );
   }
-  for (const s of plan.skipped) {
+  for (let i = 0; i < plan.skipped.length; i += 1) {
+    const s = plan.skipped[i]!;
     logger.error('status.skip', `${s.slug}: skipped, ${s.reason}`, { slug: s.slug });
   }
-  const matches = args.expect === undefined ? undefined : plan.rows.length === args.expect;
+  const matches =
+    validArgs.expect === undefined ? undefined : plan.rows.length === validArgs.expect;
   logger.info(
     'status.summary',
-    `Plan [mode=${args.apply ? 'APPLY' : 'DRY-RUN'}]: ${plan.rows.length} of ${args.slugs.length} master(s) change to ${args.status}, ${plan.skipped.length} skipped${args.expect === undefined ? '' : `, expected ${args.expect}${matches ? '' : ' (MISMATCH)'}`}`,
-    { rows: plan.rows.length, skipped: plan.skipped.length, expect: args.expect }
+    `Plan [mode=${validArgs.apply ? 'APPLY' : 'DRY-RUN'}]: ${plan.rows.length} of ${validArgs.slugs.length} master(s) change to ${validArgs.status}, ${plan.skipped.length} skipped${validArgs.expect === undefined ? '' : `, expected ${validArgs.expect}${matches ? '' : ' (MISMATCH)'}`}`,
+    { rows: plan.rows.length, skipped: plan.skipped.length, expect: validArgs.expect }
   );
   if (matches === false) {
     throw new Error(
-      `--expect ${String(args.expect)} does not match the plan (${plan.rows.length} master(s)): nothing written`
+      `--expect ${String(validArgs.expect)} does not match the plan (${plan.rows.length} master(s)): nothing written`
     );
   }
-  if (!args.apply || plan.rows.length === 0) return { plan, written: 0, snapshotPath: null };
+  if (!validArgs.apply || plan.rows.length === 0) return { plan, written: 0, snapshotPath: null };
+  if (snapshotWriter === null) {
+    throw new Error('setMasterStatusWith requires a snapshot writer');
+  }
 
-  const snapshotPath = await writeSnapshot(buildStatusSnapshot(plan, args));
+  const snapshotPath = await snapshotWriter(buildStatusSnapshot(plan, validArgs));
   logger.info('status.snapshot', `Snapshot written: ${snapshotPath}`);
 
+  const rollbackMasterStatus = async (r: StatusPlanRow): Promise<string> => {
+    try {
+      const rolledBackRows = await updateRows(
+        supabase,
+        'master_products',
+        { status: r.masterStatus },
+        [
+          ['id', r.masterId],
+          ['status', r.newStatus],
+        ],
+        'id'
+      );
+      if (rolledBackRows === 1) {
+        logger.warn(
+          'status.rollback',
+          `${r.slug}: rolled back master status ${r.newStatus} -> ${r.masterStatus} after province update failure`,
+          { masterId: r.masterId }
+        );
+        return `master status rolled back to ${r.masterStatus}`;
+      }
+      const detail = `master status rollback skipped (${rolledBackRows} row(s) updated, expected 1)`;
+      logger.error('status.rollback_failed', `${r.slug}: ${detail}`, { masterId: r.masterId });
+      return detail;
+    } catch (rollbackErr) {
+      const detail = `master status rollback failed: ${formatErrorMessage(rollbackErr)}`;
+      logger.error('status.rollback_failed', `${r.slug}: ${detail}`, { masterId: r.masterId });
+      return detail;
+    }
+  };
+
   let written = 0;
-  for (const r of plan.rows) {
+  for (let i = 0; i < plan.rows.length; i += 1) {
+    const r = plan.rows[i]!;
     const before = `${written} written before it`;
     let masterRows: number;
     try {
@@ -984,19 +1751,43 @@ export async function setMasterStatusWith(
         { status: r.newStatus },
         [
           ['id', r.masterId],
-          ['status', args.expectStatus],
+          ['status', validArgs.expectStatus],
         ],
         'id'
       );
     } catch (err) {
-      throw new Error(
-        `Updating master ${r.slug} failed: ${err instanceof Error ? err.message : String(err)} (${before})`
-      );
+      throw new Error(`Updating master ${r.slug} failed: ${formatErrorMessage(err)} (${before})`);
     }
     if (masterRows !== 1) {
       throw new Error(
         `Master ${r.slug} changed since the read (${masterRows} row(s) updated, expected 1): stopped (${before})`
       );
+    }
+    if (r.newProvince !== null && r.provinceCode !== null) {
+      let placeRows: number;
+      try {
+        placeRows = await updateRows(
+          supabase,
+          'place_details',
+          { province_code: r.newProvince },
+          [
+            ['master_id', r.masterId],
+            ['province_code', r.provinceCode],
+          ],
+          'master_id'
+        );
+      } catch (err) {
+        const rollbackStatus = await rollbackMasterStatus(r);
+        throw new Error(
+          `Updating province of ${r.slug} failed: ${formatErrorMessage(err)} (master written, ${before}); ${rollbackStatus}`
+        );
+      }
+      if (placeRows !== 1) {
+        const rollbackStatus = await rollbackMasterStatus(r);
+        throw new Error(
+          `Province of ${r.slug} changed since the read (${placeRows} row(s) updated, expected 1): stopped (master written, ${before}); ${rollbackStatus}`
+        );
+      }
     }
     // The Item is not written here: the database trigger derives it from every master that
     // shares it. Read it back so the log says what it became (never fails the run).
@@ -1013,32 +1804,8 @@ export async function setMasterStatusWith(
       } catch (err) {
         logger.warn(
           'status.item',
-          `${r.slug}: item status could not be read back: ${err instanceof Error ? err.message : String(err)}`,
+          `${r.slug}: item status could not be read back: ${formatErrorMessage(err)}`,
           { itemId: r.itemId }
-        );
-      }
-    }
-    if (r.newProvince !== null && r.provinceCode !== null) {
-      let placeRows: number;
-      try {
-        placeRows = await updateRows(
-          supabase,
-          'place_details',
-          { province_code: r.newProvince },
-          [
-            ['master_id', r.masterId],
-            ['province_code', r.provinceCode],
-          ],
-          'master_id'
-        );
-      } catch (err) {
-        throw new Error(
-          `Updating province of ${r.slug} failed: ${err instanceof Error ? err.message : String(err)} (master written, ${before})`
-        );
-      }
-      if (placeRows !== 1) {
-        throw new Error(
-          `Province of ${r.slug} changed since the read (${placeRows} row(s) updated, expected 1): stopped (master written, ${before})`
         );
       }
     }
@@ -1048,43 +1815,192 @@ export async function setMasterStatusWith(
   return { plan, written, snapshotPath };
 }
 
-async function createRateSupabaseClientFromEnv(
-  env: Record<string, string | undefined> = process.env
-): Promise<RateSupabaseClient> {
-  const rawUrl =
-    readEnvString(env, 'SUPABASE_URL') || readEnvString(env, 'NEXT_PUBLIC_SUPABASE_URL');
-  const key = (
-    readEnvString(env, 'SUPABASE_SECRET_KEY') || readEnvString(env, 'SUPABASE_KEY')
-  ).trim();
-  if (!rawUrl.trim() || !key || /\p{Cc}/u.test(key)) {
-    throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
+function readEnvVarStrict(
+  env: Record<string, string | undefined>,
+  key: string,
+  invalidErrorMessage: string,
+  maxLength: number
+): string {
+  const value = readOwnPropStrict(env, key);
+  if (value === OWN_PROP_THREW) {
+    throw new Error(`Environment variable "${key}" could not be read.`);
   }
-  const { url } = resolveBackfillSupabaseTarget(rawUrl);
-  const { createClient } = await import('@supabase/supabase-js');
-  return scopeSupabaseToRate(createClient(url, key, { auth: { persistSession: false } }));
+  if (value === OWN_PROP_WRITE_ONLY) {
+    throw new Error(`Environment variable "${key}" is a write-only accessor.`);
+  }
+  if (value === undefined) {
+    return '';
+  }
+  if (typeof value !== 'string') {
+    throw new Error(invalidErrorMessage);
+  }
+  if (value.length > maxLength || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
+    throw new Error(invalidErrorMessage);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > 0 && /\s/u.test(trimmed)) {
+    throw new Error(invalidErrorMessage);
+  }
+  return trimmed;
 }
 
-const entryArg =
-  typeof process !== 'undefined' && safeIsArray(process.argv) && objectHasOwn(process.argv, 1)
-    ? process.argv[1]
-    : undefined;
-const isDirectExecution =
-  typeof entryArg === 'string' &&
-  entryArg.length > 0 &&
-  import.meta.url === pathToFileURL(entryArg).href;
+export interface CreateRateSupabaseClientOptions {
+  readonly createClientFn?: typeof import('@supabase/supabase-js').createClient;
+  readonly resolveTargetFn?: typeof resolveBackfillSupabaseTarget;
+}
 
-if (isDirectExecution) {
-  dotenv.config({ quiet: true });
-  dotenv.config({ path: '../../.env', quiet: true });
+export async function createRateSupabaseClientFromEnv(
+  env: Record<string, string | undefined> = process.env,
+  options?: CreateRateSupabaseClientOptions
+): Promise<RateSupabaseClient> {
+  if (!isEnvRecord(env)) {
+    throw new Error('CLI env must be a plain object.');
+  }
+  let createClientFn: typeof import('@supabase/supabase-js').createClient | undefined;
+  let resolveTargetFn: typeof resolveBackfillSupabaseTarget | undefined;
+  if (options !== undefined) {
+    if (!isPlainRecord(options)) {
+      throw new Error('createRateSupabaseClientFromEnv options must be a plain object.');
+    }
+    createClientFn = readOptionalOwnFunction<
+      NonNullable<CreateRateSupabaseClientOptions['createClientFn']>
+    >(options as Record<string, unknown>, 'createClientFn', 'options.createClientFn');
+    resolveTargetFn = readOptionalOwnFunction<
+      NonNullable<CreateRateSupabaseClientOptions['resolveTargetFn']>
+    >(options as Record<string, unknown>, 'resolveTargetFn', 'options.resolveTargetFn');
+  }
+
+  const rawUrl =
+    readEnvVarStrict(env, 'SUPABASE_URL', MALFORMED_URL_ENV_ERROR, MAX_SUPABASE_URL_LENGTH) ||
+    readEnvVarStrict(
+      env,
+      'NEXT_PUBLIC_SUPABASE_URL',
+      MALFORMED_URL_ENV_ERROR,
+      MAX_SUPABASE_URL_LENGTH
+    );
+  const key =
+    readEnvVarStrict(env, 'SUPABASE_SECRET_KEY', MISSING_ENV_ERROR, MAX_SUPABASE_KEY_LENGTH) ||
+    readEnvVarStrict(env, 'SUPABASE_KEY', MISSING_ENV_ERROR, MAX_SUPABASE_KEY_LENGTH);
+  if (!rawUrl || !key) {
+    throw new Error(MISSING_ENV_ERROR);
+  }
+
+  const resolveTarget = resolveTargetFn ?? resolveBackfillSupabaseTarget;
+  let target: { url: string; host: string };
+  try {
+    target = resolveTarget(rawUrl);
+  } catch (err) {
+    throw new Error(redactSecrets(err, [rawUrl, key]));
+  }
+  const safeUrl = isPlainRecord(target) ? readOwnString(target, 'url') : null;
+  if (!safeUrl || safeUrl.trim() === '') {
+    throw new Error(MALFORMED_URL_ENV_ERROR);
+  }
+
+  const clientFactory = createClientFn ?? (await import('@supabase/supabase-js')).createClient;
+  let rawClient: unknown;
+  try {
+    rawClient = clientFactory(safeUrl, key, { auth: { persistSession: false } });
+  } catch (err) {
+    throw new Error(`Failed to initialize Supabase client: ${redactSecrets(err, [key])}`);
+  }
+  if (!resolveObjectMethod(rawClient, 'schema')) {
+    throw new Error('Supabase client method "schema" is not available');
+  }
+  let scopedClient: RateSupabaseClient;
+  try {
+    scopedClient = scopeSupabaseToRate(rawClient as Parameters<typeof scopeSupabaseToRate>[0]);
+  } catch (err) {
+    throw new Error(`Failed to scope Supabase client: ${redactSecrets(err, [key])}`);
+  }
+  if (!resolveObjectMethod(scopedClient, 'from')) {
+    throw new Error('Supabase client method "from" is not available');
+  }
+  return scopedClient;
+}
+
+function readEntryArgv1(argv: unknown): string | null {
+  if (!safeIsArray(argv)) return null;
+  try {
+    if (!objectHasOwn(argv, 1)) return null;
+    const desc = Object.getOwnPropertyDescriptor(argv, 1);
+    if (!desc) return null;
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return null;
+    }
+    const value = (argv as unknown[])[1];
+    if (
+      typeof value !== 'string' ||
+      value.length === 0 ||
+      value.length > MAX_PATH_LENGTH ||
+      /\p{Cc}/u.test(value) ||
+      hasLoneSurrogate(value)
+    ) {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+export function isDirectExecution(...args: [argv?: unknown, moduleUrl?: unknown]): boolean {
+  const argv =
+    args.length >= 1 ? args[0] : typeof process !== 'undefined' ? process.argv : undefined;
+  const moduleUrl = args.length >= 2 ? args[1] : import.meta.url;
+  const entryArg = readEntryArgv1(argv);
+  if (entryArg === null) return false;
+  if (
+    typeof moduleUrl !== 'string' ||
+    !moduleUrl.startsWith('file://') ||
+    moduleUrl.length > MAX_PATH_LENGTH ||
+    /\p{Cc}/u.test(moduleUrl) ||
+    hasLoneSurrogate(moduleUrl)
+  ) {
+    return false;
+  }
+  try {
+    const resolved = path.resolve(entryArg);
+    if (pathToFileURL(resolved).href === moduleUrl) {
+      return true;
+    }
+    const realEntry = realpathSync(resolved);
+    const realModule = realpathSync(fileURLToPath(moduleUrl));
+    return realEntry === realModule;
+  } catch {
+    return false;
+  }
+}
+
+export function loadDotenv(
+  configFn: (options?: { path?: string; quiet?: boolean }) => unknown = dotenv.config
+): void {
+  if (typeof configFn !== 'function') return;
+  for (const options of [{ quiet: true }, { path: '../../.env', quiet: true }]) {
+    try {
+      configFn(options);
+    } catch {
+      // Ignore dotenv errors so already-populated process.env values can still be used.
+    }
+  }
+}
+
+if (isDirectExecution()) {
   void (async () => {
+    loadDotenv();
     const rawArgv = typeof process !== 'undefined' && safeIsArray(process.argv) ? process.argv : [];
     const args = parseSetStatusArgs(rawArgv.slice(2));
     await setMasterStatusWith(await createRateSupabaseClientFromEnv(process.env), args);
   })().catch((err: unknown) => {
-    logger.error(
-      'status.fatal',
-      `Set master status failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    try {
+      const env = typeof process !== 'undefined' ? process.env : undefined;
+      logger.error('status.fatal', `Set master status failed: ${formatErrorMessage(err, env)}`);
+    } catch {
+      // Never allow fatal error logging failure to trigger an unhandled rejection.
+    }
     process.exit(1);
   });
 }
