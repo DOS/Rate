@@ -485,9 +485,252 @@ function normalizeForRedaction(
   return { text: out.trimEnd(), truncated };
 }
 
+function buildKmpTable(pattern: string): Int32Array {
+  const lps = new Int32Array(pattern.length);
+  let len = 0;
+  for (let i = 1; i < pattern.length;) {
+    if (pattern.charCodeAt(i) === pattern.charCodeAt(len)) {
+      len += 1;
+      lps[i] = len;
+      i += 1;
+    } else if (len > 0) {
+      len = lps[len - 1]!;
+    } else {
+      lps[i] = 0;
+      i += 1;
+    }
+  }
+  return lps;
+}
+
+function appendCandidateSpans(input: string, secret: string, spans: Array<[number, number]>): void {
+  const m = secret.length;
+  if (m === 0 || m > input.length) return;
+  const firstIdx = input.indexOf(secret);
+  if (firstIdx === -1) return;
+
+  let curStart = firstIdx;
+  let curEnd = firstIdx + m;
+
+  if (curEnd < input.length) {
+    const lps = buildKmpTable(secret);
+    if (lps[m - 1]! === 0) {
+      let pos = curEnd;
+      while (pos <= input.length - m) {
+        const idx = input.indexOf(secret, pos);
+        if (idx === -1) break;
+        if (idx <= curEnd) {
+          curEnd = idx + m;
+        } else {
+          appendArrayElement(spans, [curStart, curEnd]);
+          curStart = idx;
+          curEnd = idx + m;
+        }
+        pos = idx + m;
+      }
+    } else {
+      let j = lps[m - 1]!;
+      for (let i = curEnd; i < input.length; i += 1) {
+        const code = input.charCodeAt(i);
+        while (j > 0 && code !== secret.charCodeAt(j)) {
+          j = lps[j - 1]!;
+        }
+        if (code === secret.charCodeAt(j)) {
+          j += 1;
+          if (j === m) {
+            const matchStart = i - m + 1;
+            const matchEnd = i + 1;
+            if (matchStart <= curEnd) {
+              if (matchEnd > curEnd) curEnd = matchEnd;
+            } else {
+              appendArrayElement(spans, [curStart, curEnd]);
+              curStart = matchStart;
+              curEnd = matchEnd;
+            }
+            j = lps[m - 1]!;
+          }
+        }
+      }
+    }
+  }
+
+  appendArrayElement(spans, [curStart, curEnd]);
+}
+
+function isKeyValueUnquotedStop(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return (
+    code <= 0x20 ||
+    code === 0x2c ||
+    code === 0x3b ||
+    code === 0x7d ||
+    code === 0x22 ||
+    code === 0x27 ||
+    code === 0x7f ||
+    code === 0xa0 ||
+    (code > 0x7f && /\s/u.test(text[index]!))
+  );
+}
+
+function isBearerUnquotedStop(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return (
+    code <= 0x20 ||
+    code === 0x22 ||
+    code === 0x27 ||
+    code === 0x60 ||
+    code === 0x2c ||
+    code === 0x3b ||
+    code === 0x29 ||
+    code === 0x7d ||
+    code === 0x7f ||
+    code === 0xa0 ||
+    (code > 0x7f && /\s/u.test(text[index]!))
+  );
+}
+
 /**
- * Finds all occurrences of every candidate secret and merges overlapping/adjacent spans before
- * replacing so overlapping secrets never leave an unredacted tail behind.
+ * Scans a secret value starting at `start` in strictly O(n) linear time without backtracking.
+ * Handles double/single quoted values (including trailing unmatched `\` at EOF), escaped-quote
+ * JSON-in-JSON values (`\"...\"` / `\'...\'` with arbitrary consecutive backslash runs and
+ * outer-quote termination), and unquoted values.
+ */
+function scanSecretValueEnd(
+  text: string,
+  start: number,
+  isUnquotedStop: (input: string, index: number) => boolean
+): number {
+  const len = text.length;
+  if (start >= len) return start;
+  const first = text.charCodeAt(start);
+
+  // Normal quoted value: "..." or '...'
+  if (first === 0x22 || first === 0x27) {
+    let i = start + 1;
+    while (i < len) {
+      const code = text.charCodeAt(i);
+      if (code === 0x5c) {
+        i += 2;
+        continue;
+      }
+      if (code === first) {
+        return i + 1;
+      }
+      i += 1;
+    }
+    return len;
+  }
+
+  // Escaped-quote value: \"...\" or \'...\' (e.g. JSON-encoded string inside JSON)
+  if (first === 0x5c && start + 1 < len) {
+    const quote = text.charCodeAt(start + 1);
+    if (quote === 0x22 || quote === 0x27) {
+      let i = start + 2;
+      while (i < len) {
+        const code = text.charCodeAt(i);
+        if (code === quote) {
+          // Bare outer quote terminates the embedded escaped-quote value cleanly.
+          return i;
+        }
+        if (code === 0x5c) {
+          let bsCount = 0;
+          while (i + bsCount < len && text.charCodeAt(i + bsCount) === 0x5c) {
+            bsCount += 1;
+          }
+          const afterBs = i + bsCount;
+          if (afterBs >= len) {
+            return len;
+          }
+          if (text.charCodeAt(afterBs) === quote) {
+            if (bsCount % 2 === 0) {
+              // Even backslashes before bare outer quote: consume backslashes, stop before quote.
+              return afterBs;
+            }
+            if (bsCount % 4 === 1) {
+              // Closing escaped quote (1, 5, 9... backslashes + quote).
+              return afterBs + 1;
+            }
+            // Inner escaped quote (3, 7, 11... backslashes + quote): continue scanning.
+            i = afterBs + 1;
+            continue;
+          }
+          // Arbitrary backslash run followed by non-quote char (e.g. \\\n): consume all and continue.
+          i = afterBs + 1;
+          continue;
+        }
+        i += 1;
+      }
+      return len;
+    }
+  }
+
+  // Unquoted value
+  let i = start;
+  while (i < len && !isUnquotedStop(text, i)) {
+    i += 1;
+  }
+  return i;
+}
+
+const KEY_VALUE_SECRET_PREFIX_RE =
+  /\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,32}key|supabase_[a-z_]{0,32}key|password|access_token|refresh_token|api_secret|client_secret|secret|token)(?:\\?["'])?\s*[:=]\s*(?:(?:bearer|basic)\s+(?=\S))?/gi;
+
+const STANDALONE_AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+/gi;
+
+function redactKeyValueSecretsLinear(input: string): string {
+  KEY_VALUE_SECRET_PREFIX_RE.lastIndex = 0;
+  let out = '';
+  let copyFrom = 0;
+  let match: RegExpExecArray | null;
+  while ((match = KEY_VALUE_SECRET_PREFIX_RE.exec(input)) !== null) {
+    const matchStart = match.index;
+    const valueStart = matchStart + match[0].length;
+    if (valueStart >= input.length) break;
+    const valueEnd = scanSecretValueEnd(input, valueStart, isKeyValueUnquotedStop);
+    if (valueEnd <= valueStart) {
+      KEY_VALUE_SECRET_PREFIX_RE.lastIndex = valueStart;
+      continue;
+    }
+    const sepPrefix = match[0].replace(/(?:bearer|basic)\s+$/i, '');
+    out += input.slice(copyFrom, matchStart);
+    out += sepPrefix;
+    out += '[REDACTED]';
+    copyFrom = valueEnd;
+    KEY_VALUE_SECRET_PREFIX_RE.lastIndex = valueEnd;
+  }
+  if (copyFrom === 0) return input;
+  out += input.slice(copyFrom);
+  return out;
+}
+
+function redactStandaloneAuthSchemesLinear(input: string): string {
+  STANDALONE_AUTH_SCHEME_RE.lastIndex = 0;
+  let out = '';
+  let copyFrom = 0;
+  let match: RegExpExecArray | null;
+  while ((match = STANDALONE_AUTH_SCHEME_RE.exec(input)) !== null) {
+    const matchStart = match.index;
+    const valueStart = matchStart + match[0].length;
+    if (valueStart >= input.length) break;
+    const valueEnd = scanSecretValueEnd(input, valueStart, isBearerUnquotedStop);
+    if (valueEnd <= valueStart) {
+      STANDALONE_AUTH_SCHEME_RE.lastIndex = valueStart;
+      continue;
+    }
+    out += input.slice(copyFrom, matchStart);
+    out += `${match[1]!} [REDACTED]`;
+    copyFrom = valueEnd;
+    STANDALONE_AUTH_SCHEME_RE.lastIndex = valueEnd;
+  }
+  if (copyFrom === 0) return input;
+  out += input.slice(copyFrom);
+  return out;
+}
+
+/**
+ * Finds all occurrences of every candidate secret in O(N + M) KMP time and merges
+ * overlapping/adjacent spans before replacing so overlapping secrets never leave an unredacted
+ * tail behind.
  */
 function redactOverlappingCandidatesWithLimit(
   input: string,
@@ -502,28 +745,7 @@ function redactOverlappingCandidatesWithLimit(
   for (let c = 0; c < candidates.length; c += 1) {
     const secret = candidates[c]!;
     if (!secret) continue;
-    let pos = 0;
-    let curStart = -1;
-    let curEnd = -1;
-    while (pos < input.length) {
-      const idx = input.indexOf(secret, pos);
-      if (idx === -1) break;
-      const matchEnd = idx + secret.length;
-      if (curStart === -1) {
-        curStart = idx;
-        curEnd = matchEnd;
-      } else if (idx <= curEnd) {
-        if (matchEnd > curEnd) curEnd = matchEnd;
-      } else {
-        appendArrayElement(allSpans, [curStart, curEnd]);
-        curStart = idx;
-        curEnd = matchEnd;
-      }
-      pos = idx + 1;
-    }
-    if (curStart !== -1) {
-      appendArrayElement(allSpans, [curStart, curEnd]);
-    }
+    appendCandidateSpans(input, secret, allSpans);
   }
   if (allSpans.length === 0) {
     return { text: input, limit };
@@ -637,19 +859,9 @@ function redactSecretPatterns(
     out = redactOverlappingCandidatesWithLimit(normalized.text, candidates, null).text;
   }
 
-  const redacted = redactUrlUserinfoLinear(out)
-    .replace(
-      /(\bauthorization(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?(?:\\"(?:[^\\"]|\\(?:[^"\\]|\\(?:\\(?:"|\\)|[^"\\]|(?="))))*(?:\\"|(?=")|$)|\\'(?:[^\\']|\\(?:[^'\\]|\\(?:\\(?:'|\\)|[^'\\]|(?='))))*(?:\\'|(?=')|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,32}key|supabase_[a-z_]{0,32}key|password|access_token|refresh_token|api_secret|client_secret|secret|token)(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:[^\\"]|\\(?:[^"\\]|\\(?:\\(?:"|\\)|[^"\\]|(?="))))*(?:\\"|(?=")|$)|\\'(?:[^\\']|\\(?:[^'\\]|\\(?:\\(?:'|\\)|[^'\\]|(?='))))*(?:\\'|(?=')|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /\b(Bearer|Basic)\s+(?:\\"(?:[^\\"]|\\(?:[^"\\]|\\(?:\\(?:"|\\)|[^"\\]|(?="))))*(?:\\"|(?=")|$)|\\'(?:[^\\']|\\(?:[^'\\]|\\(?:\\(?:'|\\)|[^'\\]|(?='))))*(?:\\'|(?=')|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|[^\s"'`,;)}]+)/gi,
-      '$1 [REDACTED]'
-    )
+  const redacted = redactStandaloneAuthSchemesLinear(
+    redactKeyValueSecretsLinear(redactUrlUserinfoLinear(out))
+  )
     .replace(
       /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
       '[REDACTED]'
@@ -744,6 +956,19 @@ export function redactSecrets(
 ): string {
   const text = extractErrorText(raw);
   const redacted = redactSecretPatterns(text, extraSecrets);
+  if (redacted.length > 500) {
+    const writtenSuffix = / \(\d+ written before it\)$/.exec(redacted);
+    if (writtenSuffix) {
+      const suffix = writtenSuffix[0];
+      const headRaw = redacted.slice(0, redacted.length - suffix.length);
+      const headBudget = Math.max(0, 500 - suffix.length);
+      const head =
+        headBudget >= 4
+          ? `${truncateUtf16Safe(headRaw, headBudget - 3).trimEnd()}...`
+          : truncateUtf16Safe(headRaw, headBudget).trimEnd();
+      return `${head}${suffix}`.trimEnd() || 'unknown error';
+    }
+  }
   return truncateUtf16Safe(redacted, 500).trimEnd() || 'unknown error';
 }
 
@@ -1538,6 +1763,24 @@ export const DEFAULT_IMAGE_PROBE: ImageProbe = url => probeImageUrlDetailed(url)
 export const INCLUDE_403_IMAGE_PROBE: ImageProbe = url =>
   probeImageUrlDetailed(url, { treat403AsDead: true });
 
+function formatUpdateFailureMessage(slug: string, detail: string, written: number): string {
+  const suffix = ` (${written} written before it)`;
+  const fullPrefix = `Updating ${slug} failed: `;
+  if (fullPrefix.length + detail.length + suffix.length <= 500) {
+    return `${fullPrefix}${detail}${suffix}`;
+  }
+  const boundedSlug = slug.length > 120 ? `${truncateUtf16Safe(slug, 117).trimEnd()}...` : slug;
+  const prefix = `Updating ${boundedSlug} failed: `;
+  const detailBudget = Math.max(0, 500 - prefix.length - suffix.length);
+  const boundedDetail =
+    detail.length <= detailBudget
+      ? detail
+      : detailBudget >= 4
+        ? `${truncateUtf16Safe(detail, detailBudget - 3).trimEnd()}...`
+        : truncateUtf16Safe(detail, detailBudget).trimEnd();
+  return `${prefix}${boundedDetail}${suffix}`;
+}
+
 export async function repairDeadImagesWith(
   supabase: RateSupabaseClient,
   args: DeadImageRepairArgs,
@@ -1660,11 +1903,11 @@ export async function repairDeadImagesWith(
     const { raw: rawRes } = await awaitQueryResult(mpEqStatus);
     const { data, hasData, errorMessage } = readSupabaseResponse(rawRes, 'write');
     if (errorMessage !== null) {
-      throw new Error(`Updating ${r.slug} failed: ${errorMessage} (${written} written before it)`);
+      throw new Error(formatUpdateFailureMessage(r.slug, errorMessage, written));
     }
     const writeErr = validateWriteResponseData(data, hasData, r.id);
     if (writeErr !== null) {
-      throw new Error(`Updating ${r.slug} failed: ${writeErr} (${written} written before it)`);
+      throw new Error(formatUpdateFailureMessage(r.slug, writeErr, written));
     }
     written++;
     logger.info('images.written', `${r.slug}: pictures replaced`, { masterId: r.id });

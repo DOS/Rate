@@ -228,6 +228,34 @@ describe('Wave 188: linear-time secret redaction, overlapping spans, escaped quo
     assert.equal(adjacent, 'pair [REDACTED] ok');
   });
 
+  it('scans 16 periodic 4 KiB candidate secrets over 256 KiB in < 200 ms using KMP (#5927)', () => {
+    const haystack = 'a'.repeat(256 * 1024);
+    const periodicCandidates = Array.from({ length: 16 }, (_, idx) => 'a'.repeat(4096 - idx));
+    const start = performance.now();
+    const redacted = redactSecrets(haystack, periodicCandidates);
+    const elapsed = performance.now() - start;
+    assert.ok(
+      elapsed < 200,
+      `expected KMP candidate scan < 200 ms on 16x4KiB periodic candidates over 256 KiB, took ${elapsed.toFixed(2)} ms`
+    );
+    assert.equal(redacted, '[REDACTED]');
+  });
+
+  it('redacts key=scheme credential pairs without leaving token behind (#5927)', () => {
+    for (const sample of [
+      'api_key=Basic fakeToken123',
+      'apikey=Bearer fakeToken123',
+      'authorization=Bearer fakeToken123',
+      'authorization: Basic fakeToken123',
+      'token=Bearer fakeToken123',
+      'secret=Basic "fakeToken123\\',
+    ]) {
+      const redacted = redactSecrets(sample);
+      assert.ok(!redacted.includes('fakeToken123'), `leaked token in: ${redacted}`);
+      assert.ok(redacted.includes('[REDACTED]'), `missing [REDACTED] in: ${redacted}`);
+    }
+  });
+
   it('redacts escaped-quote secrets (double, single, JSON-in-JSON, escaped trailing backslash, authorization, Bearer)', () => {
     const dq = redactSecrets('err apikey="my\\"secret\\"tail" ok=1');
     assert.equal(dq, 'err apikey=[REDACTED] ok=1');
@@ -267,12 +295,21 @@ describe('Wave 188: linear-time secret redaction, overlapping spans, escaped quo
       '{"err":"Bearer \\"tok_secret_123"}',
       '{"err":"authorization=\\"raw_auth_secret_123"}',
       "{'err':'apikey=\\'my_secret_123'}",
+      'password="top_secret_123\\',
+      "password='top_secret_123\\",
+      'Bearer "top_secret_123\\',
+      'Bearer \\"top_secret_123\\\\',
+      '{\\"password\\":\\"secret\\\\\\nvalue\\"}',
+      '{\\"password\\":\\"top_secret_123\\\\',
     ]) {
       const redacted = redactSecrets(wrapped);
       assert.ok(!redacted.includes('super_secret_123'), `leaked in: ${redacted}`);
       assert.ok(!redacted.includes('tok_secret_123'), `leaked in: ${redacted}`);
       assert.ok(!redacted.includes('raw_auth_secret_123'), `leaked in: ${redacted}`);
       assert.ok(!redacted.includes('my_secret_123'), `leaked in: ${redacted}`);
+      assert.ok(!redacted.includes('top_secret_123'), `leaked in: ${redacted}`);
+      assert.ok(!redacted.includes('secret'), `leaked in: ${redacted}`);
+      assert.ok(!redacted.includes('value'), `leaked in: ${redacted}`);
       assert.ok(!redacted.includes('foo'), `leaked in: ${redacted}`);
       assert.ok(redacted.includes('[REDACTED]'), `missing [REDACTED] in: ${redacted}`);
     }
@@ -301,6 +338,57 @@ describe('Wave 188: linear-time secret redaction, overlapping spans, escaped quo
       SUPABASE_SECRET_KEY: 'my-custom-env-secret-999',
     });
     assert.equal(formatted, 'boom with [REDACTED]');
+
+    // Preserves `(N written before it)` recovery suffix even when error detail exceeds 500 chars (#5927).
+    const longPartialErr = new Error(
+      `Updating long-slug failed: ${'e'.repeat(900)} (42 written before it)`
+    );
+    const formattedPartial = formatErrorMessage(longPartialErr, {});
+    assert.ok(formattedPartial.length <= 500);
+    assert.ok(formattedPartial.endsWith('(42 written before it)'));
+  });
+
+  it('preserves partial-write recovery count under 500 chars when a later master update fails with a long slug and DB error (#5927)', async () => {
+    const deadUrl = 'https://dead.example/x.png';
+    const liveUrl = 'https://live.example/y.png';
+    let updateCalls = 0;
+    const longSlug = 's'.repeat(500);
+    const longDbErr = `db detail ${'x'.repeat(600)}`;
+    const client = makeClient(op => {
+      if (op.op === 'update') {
+        updateCalls += 1;
+        if (updateCalls === 1) {
+          return { data: [{ id: 'm1' }], error: null, status: 200 };
+        }
+        return { data: null, error: { message: longDbErr }, status: 500 };
+      }
+      if (op.table === 'master_products') {
+        return {
+          data: [
+            { id: 'm1', slug: 'first-master', images: [deadUrl, liveUrl], thumbnail: deadUrl },
+            { id: 'm2', slug: longSlug, images: [deadUrl, liveUrl], thumbnail: deadUrl },
+          ],
+          error: null,
+        };
+      }
+      return { data: [], error: null };
+    });
+
+    await assert.rejects(
+      () =>
+        repairDeadImagesWith(client, { apply: true, expect: 2 }, async url =>
+          url === deadUrl ? 'dead' : 'ok'
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.ok(err.message.length <= 500, `expected <= 500 chars, got ${err.message.length}`);
+        assert.ok(err.message.endsWith('(1 written before it)'));
+        const fatalFormatted = formatErrorMessage(err, {});
+        assert.ok(fatalFormatted.length <= 500);
+        assert.ok(fatalFormatted.endsWith('(1 written before it)'));
+        return true;
+      }
+    );
   });
 
   it('redacts secrets in PostgREST error messages across reads and writes', async () => {
