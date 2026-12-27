@@ -100,7 +100,8 @@ describe('Select Wave 176 hardening (DOS/Rate#5736)', () => {
     it('places sanitized spread props before managed attributes and uses Object.hasOwn allowlist', () => {
       const selectSrc = readFileSync(SELECT_PATH, 'utf8');
       assert.match(selectSrc, /Object\.hasOwn\(SELECT_SIZE_ALLOWLIST,/);
-      assert.match(selectSrc, /Object\.defineProperty\(next,\s*key,/);
+      assert.match(selectSrc, /FORBIDDEN_SELECT_PROP_KEYS/);
+      assert.doesNotMatch(selectSrc, /Object\.defineProperty\(next,\s*key,/);
 
       const selectFnStart = selectSrc.indexOf('function Select(');
       assert.ok(selectFnStart !== -1, 'select.tsx must define function Select');
@@ -364,14 +365,18 @@ describe('Select Wave 176 hardening (DOS/Rate#5736)', () => {
       assert.deepEqual(omitControlledSelectProps(revoked), {});
 
       const parsedWithProto = JSON.parse(
-        '{"__proto__":{"polluted":true},"data-slot":"spoof","data-size":"sm","id":"safe"}'
+        '{"__proto__":{"polluted":true},"constructor":"x","prototype":"y","data-slot":"spoof","data-size":"sm","id":"safe"}'
       ) as Record<string, unknown>;
       const sanitized = omitControlledSelectProps(parsedWithProto);
       assert.equal(Object.getPrototypeOf(sanitized), Object.prototype);
       assert.equal((sanitized as { polluted?: unknown }).polluted, undefined);
-      assert.equal(Object.hasOwn(sanitized, '__proto__'), true);
-      assert.deepEqual(sanitized['__proto__'], { polluted: true });
-      assert.equal(sanitized.id, 'safe');
+      assert.equal(Object.hasOwn(sanitized, '__proto__'), false);
+      assert.equal(Object.hasOwn(sanitized, 'constructor'), false);
+      assert.equal(Object.hasOwn(sanitized, 'prototype'), false);
+      assert.deepEqual(sanitized, { id: 'safe' });
+      assert.equal(Object.hasOwn(parsedWithProto, '__proto__'), true);
+      assert.equal(parsedWithProto.constructor, 'x');
+      assert.equal(parsedWithProto.prototype, 'y');
     });
   });
 
