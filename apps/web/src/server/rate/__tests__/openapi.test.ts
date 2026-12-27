@@ -3025,7 +3025,7 @@ async function main() {
       '/api/v1/rate/origin-evidence/{uid}': {
         healthyCacheControl: 'public, max-age=31536000, immutable',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '404', '429', '500'],
+        expectedStatuses: ['200', '400', '404', '429', '500', '503'],
         notFoundCacheControl: 'public, s-maxage=60, stale-while-revalidate=120',
       },
       '/api/v1/rate/origin-lookup': {

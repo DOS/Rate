@@ -3427,7 +3427,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Fetch immutable RFC 8785 (JCS) canonical evidence bundle for a DOS Chain product origin attestation',
           description:
-            'Returns the exact stored RFC 8785 (JCS) canonical UTF-8 JSON evidence bundle for a DOS Chain EAS attestation UID (`0x` + 64 lowercase or uppercase hex characters, with optional `.json` suffix) verbatim without re-serialization. Supports optional `?chain=mainnet|testnet` (or `7979`/`3939`), defaulting to DOS Chain Mainnet (`7979`) and returning HTTP 400 (`INVALID_CHAIN_PARAM`) for unknown or duplicate chain values. Recomputes SHA-256 over the exact response bytes and fails closed with HTTP 500 if the stored bytes do not match `evidence_bundle_hash`. Returns HTTP 404 gracefully when the attestation does not exist or before `rate.product_attestations` rolls out. Public evidence bundles contain zero PII (no IMEIs, device serials, user IPs, or 12-digit personal CCCD tax IDs).',
+            'Returns the exact stored RFC 8785 (JCS) canonical UTF-8 JSON evidence bundle for a DOS Chain EAS attestation UID (`0x` + 64 lowercase or uppercase hex characters, with optional `.json` suffix; raw `uid` path parameter bounded to max 128 characters) verbatim without re-serialization. Fail-fast validates request URL bounds before charging the rate limiter (<= 8,192 characters, <= 64 query parameters, `http:`/`https:` scheme, no protocol-relative or backslash prefix, and no ASCII control characters or raw UTF-16 lone surrogates; returning HTTP 400 `INVALID_QUERY` with `Cache-Control: no-store`). Supports optional `?chain=mainnet|testnet` (or `7979`/`3939`), defaulting to DOS Chain Mainnet (`7979`) and returning HTTP 400 (`INVALID_CHAIN_PARAM`) for unknown or duplicate chain values. Limited to 30 requests per minute per client IP (shared with `/lookup`, `/inspect`, and `/origin-lookup`, counted on each server instance; advertises `RateLimit-Policy: 30;w=60` on 200, 400, 404, 500, and 503 responses, while 429 omits `RateLimit-Policy` and returns `Retry-After` with `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`). Recomputes SHA-256 over the exact response bytes and fails closed with HTTP 500 (`EVIDENCE_INTEGRITY_MISMATCH`) if the stored bytes do not match `evidence_bundle_hash`. Returns HTTP 503 (`SERVICE_UNAVAILABLE`) with `Cache-Control: no-store` when attestation storage or the Supabase client is temporarily unavailable, and returns HTTP 404 (`EVIDENCE_NOT_FOUND`) gracefully when the attestation does not exist or before `rate.product_attestations` rolls out. Every response includes `X-Content-Type-Options: nosniff`. Public evidence bundles contain zero PII (no IMEIs, device serials, user IPs, or 12-digit personal CCCD tax IDs).',
           tags: ['URL Inspector & Extension MV3'],
           parameters: [
             {
@@ -3435,10 +3435,10 @@ function buildBaseRateOpenApiSpec(
               in: 'path',
               required: true,
               description:
-                'DOS Chain EAS attestation UID (`0x` + 64 hex characters), optionally suffixed with `.json`.',
+                'DOS Chain EAS attestation UID (`0x` + 64 hex characters), optionally suffixed with `.json` (raw path parameter bounded to max 128 characters; over-length, unsafe-key, control-char, lone-surrogate, or malformed values return HTTP 400 `INVALID_ATTESTATION_UID`).',
               schema: {
                 type: 'string',
-                maxLength: 71,
+                maxLength: 128,
               },
             },
             {
@@ -3457,11 +3457,11 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Immutable RFC 8785 (JCS) canonical JSON evidence bundle returned verbatim with `Cache-Control: public, max-age=31536000, immutable` and `X-Content-SHA256: 0x<64-hex>`.',
+                'Immutable RFC 8785 (JCS) canonical JSON evidence bundle returned verbatim with `Cache-Control: public, max-age=31536000, immutable`, `X-Content-SHA256: 0x<64-hex>`, `X-Content-Type-Options: nosniff`, and `RateLimit-Policy: 30;w=60`.',
               headers: {
                 'Cache-Control': {
                   description:
-                    'Immutable edge and browser cache policy (`public, max-age=31536000, immutable`) for verified canonical evidence bundles. 400, 429, and 500 responses return `no-store`; 404 responses return `public, s-maxage=60, stale-while-revalidate=120`.',
+                    'Immutable edge and browser cache policy (`public, max-age=31536000, immutable`) for verified canonical evidence bundles. 400, 429, 500, and 503 responses return `no-store`; 404 responses return `public, s-maxage=60, stale-while-revalidate=120`.',
                   schema: {
                     type: 'string',
                     example: 'public, max-age=31536000, immutable',
@@ -3475,6 +3475,15 @@ function buildBaseRateOpenApiSpec(
                     example:
                       '0x0000000000000000000000000000000000000000000000000000000000000000',
                   },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the shared 30 requests per minute inspect quota (`30;w=60`).',
+                  schema: { type: 'string', example: '30;w=60' },
                 },
               },
               content: jsonBody({
@@ -3532,24 +3541,64 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Invalid attestation UID format (expected 0x followed by 64 hex characters, optional .json suffix) or invalid chain query parameter (expected mainnet, testnet, 7979, or 3939).'
+              'Invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, protocol-relative or backslash-prefixed, non-`http:`/`https:` scheme, containing ASCII control characters or raw UTF-16 lone surrogates; fail-fast `code: "INVALID_QUERY"` evaluated before charging the rate limit), invalid or over-length (> 128 raw characters) attestation UID format (expected `0x` followed by 64 hex characters with optional `.json` suffix; `code: "INVALID_ATTESTATION_UID"`), or invalid or duplicate `chain` query parameter (expected `mainnet`, `testnet`, `7979`, or `3939`; `code: "INVALID_CHAIN_PARAM"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `RateLimit-Policy: 30;w=60`.'
             ),
             '404': errorResponse(
-              'Origin evidence bundle not found or attestation storage not provisioned yet.',
+              'Origin evidence bundle not found or attestation storage not provisioned yet (`code: "EVIDENCE_NOT_FOUND"`). Always returned with `X-Content-Type-Options: nosniff` and `RateLimit-Policy: 30;w=60`.',
               {
                 'Cache-Control': {
                   description:
-                    'Short edge cache policy (`public, s-maxage=60, stale-while-revalidate=120`) for missing evidence bundles.',
+                    'Short edge cache policy (`public, s-maxage=60, stale-while-revalidate=120`) for missing evidence bundles (accompanied by `X-Content-Type-Options: nosniff` and `RateLimit-Policy: 30;w=60`).',
                   schema: {
                     type: 'string',
                     example: 'public, s-maxage=60, stale-while-revalidate=120',
                   },
                 },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the shared 30 requests per minute inspect quota (`30;w=60`).',
+                  schema: { type: 'string', example: '30;w=60' },
+                },
               }
             ),
-            '429': inspectRateLimitedResponse(),
+            '429': errorResponse(
+              'More than 30 requests per minute from this client IP (shared by `/lookup`, `/inspect`, `/origin-lookup`, and `/origin-evidence/{uid}`, counted on each server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` (`RateLimit-Policy` is omitted on 429).',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'Retry-After': {
+                  description: 'Seconds to wait before retrying.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active rate-limit window.',
+                  schema: { type: 'integer', example: 30 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window (0 on 429).',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+              }
+            ),
             '500': publicNoStoreErrorResponse(
-              'Evidence bundle integrity hash mismatch or unexpected read failure.'
+              'Evidence bundle integrity hash mismatch (`code: "EVIDENCE_INTEGRITY_MISMATCH"`) or unexpected read failure. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `RateLimit-Policy: 30;w=60`.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Attestation evidence is temporarily unavailable due to an upstream attestation storage outage or unavailable Supabase client (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `RateLimit-Policy: 30;w=60`).'
             ),
           },
         },

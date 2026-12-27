@@ -25,12 +25,14 @@ import {
   getPublicBusinessDetailResult,
   getPublicBusinessOrganizationRatingResult,
 } from '@/server/rate/businesses';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   extractClientRateLimitKey,
-  jsonApiError,
-  rateLimitExceededResponse,
+  type RateLimitCheckResult,
 } from '@/server/rate/api-handler';
 import {
   getCachedCatalogSlugResolution,
@@ -81,7 +83,10 @@ import {
   type VersusTruthCardData,
 } from '@/lib/og-truth-card';
 import {
+  ARRAY_INDEX_RE,
   HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -92,17 +97,499 @@ import {
 
 export const runtime = 'nodejs';
 
-const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const LEADING_SLASHES_RE = /^\/+/;
 const COMPARE_PREFIX_RE = /^\/compare\//;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
 
-const UNSAFE_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-]);
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const MAX_PROTO_DEPTH = 32;
+const OG_RATE_LIMIT_MAX_REQUESTS = 60;
+const OG_RATE_LIMIT_WINDOW_SECONDS = 60;
+
+type SearchParamsResult =
+  | {
+      readonly kind: 'ok';
+      readonly params: URLSearchParams;
+      readonly rawSearch: string;
+    }
+  | { readonly kind: 'invalid_url' };
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  let depth = 0;
+  while (cur !== null && cur !== Object.prototype && depth < MAX_PROTO_DEPTH) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+    depth += 1;
+  }
+  return false;
+}
+
+function buildNullProtoHeaders(
+  entries: Record<string, string>
+): Record<string, string> {
+  const out = Object.create(null) as Record<string, string>;
+  const keys = Object.keys(entries);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (!key) continue;
+    const val = entries[key];
+    if (typeof val === 'string') {
+      setOwnProperty(out, key, val);
+    }
+  }
+  return out;
+}
+
+const OG_PUBLIC_HEADERS: Record<string, string> = buildNullProtoHeaders({
+  ...PUBLIC_API_CORS_HEADERS,
+  ...buildPublicPolicyRateLimitHeaders(
+    OG_RATE_LIMIT_MAX_REQUESTS,
+    OG_RATE_LIMIT_WINDOW_SECONDS
+  ),
+  'X-Content-Type-Options': 'nosniff',
+});
+
+const OG_ERROR_HEADERS: Record<string, string> = buildNullProtoHeaders({
+  ...OG_PUBLIC_HEADERS,
+  'Cache-Control': 'no-store',
+  'X-Robots-Tag': 'noindex, nofollow',
+});
+
+function buildNullProtoErrorBody(
+  error: string,
+  code?: string
+): Record<string, unknown> {
+  const body = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(body, 'ok', false);
+  if (code !== undefined) {
+    setOwnProperty(body, 'code', sanitizeLoneSurrogates(code));
+  }
+  setOwnProperty(body, 'error', sanitizeLoneSurrogates(error));
+  return body;
+}
+
+function buildNullProtoResponseInit(
+  status: number,
+  headers: Record<string, string>
+): ResponseInit {
+  const init = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(init, 'status', status);
+  setOwnProperty(init, 'headers', headers);
+  return init as ResponseInit;
+}
+
+function buildOgErrorHeaders(
+  rateLimitCheck: RateLimitCheckResult | null
+): Record<string, string> {
+  return buildNullProtoHeaders({
+    ...OG_ERROR_HEADERS,
+    ...(rateLimitCheck
+      ? {
+          ...buildPublicPolicyRateLimitHeaders(
+            rateLimitCheck.limit,
+            OG_RATE_LIMIT_WINDOW_SECONDS
+          ),
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
+      : buildPublicPolicyRateLimitHeaders(
+          OG_RATE_LIMIT_MAX_REQUESTS,
+          OG_RATE_LIMIT_WINDOW_SECONDS
+        )),
+  });
+}
+
+function buildOgNotFoundHeaders(
+  rateLimitCheck: RateLimitCheckResult,
+  cardCacheControl?: string
+): Record<string, string> {
+  const isNoStore = cardCacheControl === 'no-store';
+  return buildNullProtoHeaders({
+    ...OG_PUBLIC_HEADERS,
+    ...buildPublicPolicyRateLimitHeaders(
+      rateLimitCheck.limit,
+      OG_RATE_LIMIT_WINDOW_SECONDS
+    ),
+    ...(isNoStore ? buildRateLimitHeaders(rateLimitCheck) : {}),
+    'Cache-Control': cardCacheControl ?? 'public, max-age=0, s-maxage=60',
+    'X-Robots-Tag': 'noindex, nofollow',
+  });
+}
+
+function buildOgJsonErrorResponse(
+  status: number,
+  message: string,
+  code: string | undefined,
+  rateLimitCheck: RateLimitCheckResult | null
+): NextResponse {
+  return NextResponse.json(
+    buildNullProtoErrorBody(message, code),
+    buildNullProtoResponseInit(status, buildOgErrorHeaders(rateLimitCheck))
+  );
+}
+
+function buildOgRateLimitResponse(
+  rateLimit?: RateLimitCheckResult
+): NextResponse {
+  const safeMessage =
+    'Rate limit exceeded. Maximum 60 OG card renders per minute.';
+  const effectiveResetSeconds =
+    typeof rateLimit?.resetSeconds === 'number' &&
+    Number.isFinite(rateLimit.resetSeconds) &&
+    rateLimit.resetSeconds >= 1
+      ? Math.min(86_400, Math.trunc(rateLimit.resetSeconds))
+      : OG_RATE_LIMIT_WINDOW_SECONDS;
+  const rlHeaders = buildRateLimitHeaders({
+    limit:
+      typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
+        ? rateLimit.limit
+        : OG_RATE_LIMIT_MAX_REQUESTS,
+    remaining: 0,
+    resetSeconds: effectiveResetSeconds,
+  });
+
+  const headers = Object.create(null) as Record<string, string>;
+  const baseKeys = Object.keys(OG_ERROR_HEADERS);
+  for (let i = 0; i < baseKeys.length; i += 1) {
+    const key = baseKeys[i];
+    if (!key) continue;
+    const lower = key.toLowerCase();
+    if (
+      lower === 'ratelimit-limit' ||
+      lower === 'ratelimit-remaining' ||
+      lower === 'ratelimit-reset' ||
+      lower === 'ratelimit-policy' ||
+      lower === 'retry-after' ||
+      lower === 'access-control-expose-headers'
+    ) {
+      continue;
+    }
+    const val = OG_ERROR_HEADERS[key];
+    if (typeof val === 'string') {
+      setOwnProperty(headers, key, val);
+    }
+  }
+  setOwnProperty(headers, 'RateLimit-Limit', rlHeaders['RateLimit-Limit']);
+  setOwnProperty(
+    headers,
+    'RateLimit-Remaining',
+    rlHeaders['RateLimit-Remaining']
+  );
+  setOwnProperty(headers, 'RateLimit-Reset', rlHeaders['RateLimit-Reset']);
+  setOwnProperty(headers, 'Retry-After', String(effectiveResetSeconds));
+  setOwnProperty(
+    headers,
+    'Access-Control-Expose-Headers',
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+  );
+  setOwnProperty(headers, 'Cache-Control', 'no-store');
+  setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
+  setOwnProperty(headers, 'X-Robots-Tag', 'noindex, nofollow');
+
+  return NextResponse.json(
+    buildNullProtoErrorBody(safeMessage, 'RATE_LIMIT_EXCEEDED'),
+    buildNullProtoResponseInit(429, headers)
+  );
+}
+
+function isMalformedRawUrl(rawUrl: string): boolean {
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return true;
+  }
+  const trimmed = rawUrl.trim();
+  return (
+    trimmed.length === 0 ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\') ||
+    rawUrl.startsWith('\\') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  );
+}
+
+function parseBoundedUrl(rawUrl: string): URL | null {
+  if (isMalformedRawUrl(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  const isRelative = trimmed.startsWith('/');
+  if (!isRelative && !HTTP_ORIGIN_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = isRelative
+      ? new URL(trimmed, 'https://rate.vn')
+      : new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    (isRelative && parsed.origin !== 'https://rate.vn')
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let hasEntries = false;
+  try {
+    hasEntries = hasNonObjectProtoProp(rawParams, 'entries');
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (!hasEntries) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        !safeIsArray(entry) ||
+        entry.length < 2 ||
+        !Object.hasOwn(entry, 0) ||
+        !Object.hasOwn(entry, 1)
+      ) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        HAS_CONTROL_CHAR_RE.test(rawKey) ||
+        HAS_CONTROL_CHAR_RE.test(rawVal) ||
+        HAS_LONE_SURROGATE_RE.test(rawKey) ||
+        HAS_LONE_SURROGATE_RE.test(rawVal)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      URLSearchParams.prototype.append.call(clean, rawKey, rawVal);
+    }
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  return { kind: 'ok', params: clean };
+}
+
+function safeGetSearchParams(request: unknown): SearchParamsResult {
+  if (
+    request === undefined ||
+    request === null ||
+    typeof request !== 'object' ||
+    safeIsArray(request)
+  ) {
+    return { kind: 'invalid_url' };
+  }
+
+  // Intentionally read outside a swallowing catch so revoked Proxy requests
+  // and throwing getters propagate to the outer 500 handler.
+  const hasNextUrl = hasNonObjectProtoProp(request, 'nextUrl');
+
+  let nextUrlParams: URLSearchParams | null = null;
+  let nextUrlExplicitSearchParams = false;
+  let parsedHrefParams: URLSearchParams | null = null;
+  let parsedHrefSearch = '';
+  let validatedHref: string | null = null;
+  if (hasNextUrl) {
+    const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    if (nextUrl !== undefined) {
+      if (
+        nextUrl === null ||
+        typeof nextUrl !== 'object' ||
+        safeIsArray(nextUrl)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'href')) {
+          const href = (nextUrl as { href?: unknown }).href;
+          if (href !== undefined) {
+            if (typeof href !== 'string') {
+              return { kind: 'invalid_url' };
+            }
+            const parsedHref = parseBoundedUrl(href);
+            if (parsedHref === null) {
+              return { kind: 'invalid_url' };
+            }
+            const copiedHref = copyBoundedSearchParams(parsedHref.searchParams);
+            if (copiedHref.kind !== 'ok') {
+              return { kind: 'invalid_url' };
+            }
+            validatedHref = href;
+            parsedHrefParams = copiedHref.params;
+            parsedHrefSearch = parsedHref.search;
+          }
+        }
+      } catch {
+        // Continue to searchParams or request.url fallback if nextUrl.href throws.
+      }
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const rawSp = (nextUrl as { searchParams?: unknown }).searchParams;
+          if (rawSp !== undefined) {
+            const copied = copyBoundedSearchParams(rawSp);
+            if (copied.kind === 'invalid_url') {
+              return copied;
+            }
+            if (copied.kind === 'ok') {
+              nextUrlParams = copied.params;
+              nextUrlExplicitSearchParams = true;
+            }
+          }
+        }
+      } catch {
+        // Fall back to parsedHrefParams or request.url below.
+      }
+      if (nextUrlParams === null && parsedHrefParams !== null) {
+        nextUrlParams = parsedHrefParams;
+      }
+    }
+  }
+
+  if (hasNonObjectProtoProp(request, 'url')) {
+    const rawUrl = (request as { url?: unknown }).url;
+    if (rawUrl !== undefined) {
+      if (typeof rawUrl !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (validatedHref !== null && rawUrl === validatedHref) {
+        const effectiveParams = nextUrlParams ?? new URLSearchParams();
+        const isOverridden =
+          nextUrlExplicitSearchParams &&
+          parsedHrefParams !== null &&
+          effectiveParams.toString() !== parsedHrefParams.toString();
+        return {
+          kind: 'ok',
+          params: effectiveParams,
+          rawSearch: isOverridden ? '' : parsedHrefSearch,
+        };
+      }
+      const parsed = parseBoundedUrl(rawUrl);
+      if (!parsed) {
+        return { kind: 'invalid_url' };
+      }
+      const copied = copyBoundedSearchParams(parsed.searchParams);
+      if (copied.kind !== 'ok') {
+        return { kind: 'invalid_url' };
+      }
+      if (nextUrlParams !== null) {
+        const isOverridden =
+          nextUrlExplicitSearchParams &&
+          nextUrlParams.toString() !== copied.params.toString();
+        return {
+          kind: 'ok',
+          params: nextUrlParams,
+          rawSearch: isOverridden ? '' : parsed.search,
+        };
+      }
+      return {
+        kind: 'ok',
+        params: copied.params,
+        rawSearch: parsed.search,
+      };
+    }
+  }
+
+  if (nextUrlParams !== null) {
+    const isOverridden =
+      nextUrlExplicitSearchParams &&
+      parsedHrefParams !== null &&
+      nextUrlParams.toString() !== parsedHrefParams.toString();
+    return {
+      kind: 'ok',
+      params: nextUrlParams,
+      rawSearch: isOverridden ? '' : parsedHrefSearch,
+    };
+  }
+
+  return { kind: 'invalid_url' };
+}
+
+function safeRequestHeaders(request: NextRequest | Request): Headers {
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    throw new TypeError('Invalid request object');
+  }
+  if (!hasNonObjectProtoProp(request, 'headers')) {
+    return new Headers();
+  }
+  const headers = (request as { headers?: unknown }).headers;
+  if (
+    headers !== null &&
+    typeof headers === 'object' &&
+    !safeIsArray(headers) &&
+    hasNonObjectProtoProp(headers, 'get') &&
+    typeof (headers as { get?: unknown }).get === 'function'
+  ) {
+    return headers as Headers;
+  }
+  return new Headers();
+}
 
 function safeIsMap(value: unknown): value is Map<unknown, unknown> {
   try {
@@ -196,7 +683,7 @@ function isSafeOgPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function tryReadOgOwnProp(record: unknown, key: string): OgOwnPropRead {
-  if (!isSafeOgPlainRecord(record) || UNSAFE_KEYS.has(key)) {
+  if (!isSafeOgPlainRecord(record) || isUnsafeKey(key)) {
     return { ok: false };
   }
   try {
@@ -219,7 +706,7 @@ function isMalformedOrTrueDegradedFlag(prop: OgOwnPropRead): boolean {
 }
 
 function readOwnProperty(record: unknown, key: string): unknown {
-  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainRecord(record) || isUnsafeKey(key)) return undefined;
   try {
     if (!Object.hasOwn(record, key)) return undefined;
     return record[key];
@@ -257,7 +744,7 @@ function sanitizePlainRecord(raw: unknown): Record<string, unknown> {
   }
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (isUnsafeKey(key)) continue;
     try {
       if (!Object.hasOwn(raw, key)) continue;
       setOwnProperty(out, key, raw[key]);
@@ -1721,61 +2208,80 @@ const DEFAULT_RESOLVERS: OgTruthCardResolvers = {
 };
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
-  });
+  const response = new NextResponse(
+    null,
+    buildNullProtoResponseInit(204, OG_PUBLIC_HEADERS)
+  );
+  try {
+    const existing = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existing !== 'string' ||
+      existing.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 export async function handleOgTruthCardRequest(
-  request: NextRequest,
+  request: NextRequest | Request,
   resolvers: OgTruthCardResolvers = DEFAULT_RESOLVERS
 ): Promise<Response> {
-  const safeResolvers: Record<string, unknown> = isSafeOgPlainRecord(resolvers)
-    ? resolvers
-    : (DEFAULT_RESOLVERS as unknown as Record<string, unknown>);
-  const customLimiterProp = tryReadOgOwnProp(safeResolvers, 'rateLimiter');
-  const limiter =
-    customLimiterProp.ok && safeIsRateLimiter(customLimiterProp.value)
-      ? customLimiterProp.value
-      : ogTruthCardRateLimiter;
-  const clientKey = sanitizeLoneSurrogates(
-    extractClientRateLimitKey(request.headers)
-  );
-  if (!limiter.allow(clientKey)) {
-    return rateLimitExceededResponse(
-      'Rate limit exceeded. Maximum 60 OG card renders per minute.',
-      {
-        ...PUBLIC_API_CORS_HEADERS,
-        'Cache-Control': 'no-store',
-        'X-Robots-Tag': 'noindex, nofollow',
-      },
-      60
-    );
-  }
-
-  let parsed: ParsedOgTruthCardQuery | null = null;
+  let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
-    const rawSearch = request.nextUrl.search;
-    if (!HAS_LONE_SURROGATE_RE.test(rawSearch)) {
-      parsed = parseOgTruthCardQuery(request.nextUrl.searchParams, rawSearch);
+    const safeResolvers: Record<string, unknown> = isSafeOgPlainRecord(
+      resolvers
+    )
+      ? resolvers
+      : (DEFAULT_RESOLVERS as unknown as Record<string, unknown>);
+    const customLimiterProp = tryReadOgOwnProp(safeResolvers, 'rateLimiter');
+    const limiter =
+      customLimiterProp.ok && safeIsRateLimiter(customLimiterProp.value)
+        ? customLimiterProp.value
+        : ogTruthCardRateLimiter;
+
+    const headers = safeRequestHeaders(request);
+    const searchParamsResult = safeGetSearchParams(request);
+    if (searchParamsResult.kind === 'invalid_url') {
+      return buildOgJsonErrorResponse(
+        400,
+        'Invalid request query',
+        'INVALID_QUERY',
+        null
+      );
     }
-  } catch {
-    parsed = null;
-  }
-  if (!parsed) {
-    return jsonApiError(
-      400,
-      'Invalid or unsupported OG truth card query parameters.',
-      undefined,
-      {
-        'Cache-Control': 'no-store',
-        'X-Robots-Tag': 'noindex, nofollow',
-      }
-    );
-  }
 
-  try {
+    const clientKey = sanitizeLoneSurrogates(
+      extractClientRateLimitKey(headers)
+    );
+    rateLimitCheck = limiter.check(clientKey);
+    if (!rateLimitCheck.allowed) {
+      return buildOgRateLimitResponse(rateLimitCheck);
+    }
+
+    let parsed: ParsedOgTruthCardQuery | null = null;
+    try {
+      if (!HAS_LONE_SURROGATE_RE.test(searchParamsResult.rawSearch)) {
+        parsed = parseOgTruthCardQuery(
+          searchParamsResult.params,
+          searchParamsResult.rawSearch
+        );
+      }
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) {
+      return buildOgJsonErrorResponse(
+        400,
+        'Invalid or unsupported OG truth card query parameters.',
+        'INVALID_QUERY',
+        rateLimitCheck
+      );
+    }
+
     let cardData: OgTruthCardData | null = null;
     let cardCacheControl: string | undefined;
     if (parsed.type === 'product') {
@@ -1785,14 +2291,11 @@ export async function handleOgTruthCardRequest(
         defaultResolveProductTruthCardWithStatus
       );
       if (!resolveProduct) {
-        return jsonApiError(
+        return buildOgJsonErrorResponse(
           500,
           'Failed to generate OG truth card.',
           undefined,
-          {
-            'Cache-Control': 'no-store',
-            'X-Robots-Tag': 'noindex, nofollow',
-          }
+          rateLimitCheck
         );
       }
       const resolvedProduct = unwrapTruthCardResolution<ProductTruthCardData>(
@@ -1810,14 +2313,11 @@ export async function handleOgTruthCardRequest(
         defaultResolveVersusTruthCardWithStatus
       );
       if (!resolveVersus) {
-        return jsonApiError(
+        return buildOgJsonErrorResponse(
           500,
           'Failed to generate OG truth card.',
           undefined,
-          {
-            'Cache-Control': 'no-store',
-            'X-Robots-Tag': 'noindex, nofollow',
-          }
+          rateLimitCheck
         );
       }
       const resolvedVersus = unwrapTruthCardResolution<VersusTruthCardData>(
@@ -1835,14 +2335,11 @@ export async function handleOgTruthCardRequest(
         defaultResolveComboTruthCardWithStatus
       );
       if (!resolveCombo) {
-        return jsonApiError(
+        return buildOgJsonErrorResponse(
           500,
           'Failed to generate OG truth card.',
           undefined,
-          {
-            'Cache-Control': 'no-store',
-            'X-Robots-Tag': 'noindex, nofollow',
-          }
+          rateLimitCheck
         );
       }
       const resolvedCombo = unwrapTruthCardResolution<ComboTruthCardData>(
@@ -1860,14 +2357,11 @@ export async function handleOgTruthCardRequest(
         defaultResolveBusinessTruthCard
       );
       if (!resolveBusiness) {
-        return jsonApiError(
+        return buildOgJsonErrorResponse(
           500,
           'Failed to generate OG truth card.',
           undefined,
-          {
-            'Cache-Control': 'no-store',
-            'X-Robots-Tag': 'noindex, nofollow',
-          }
+          rateLimitCheck
         );
       }
       const businessRes: unknown = await resolveBusiness(
@@ -1886,14 +2380,11 @@ export async function handleOgTruthCardRequest(
           cardCacheControl = 'no-store';
         } else if (statusProp.present && statusProp.value !== undefined) {
           if (statusProp.value === 'degraded') {
-            return jsonApiError(
+            return buildOgJsonErrorResponse(
               503,
               'Business directory is temporarily unavailable.',
-              undefined,
-              {
-                'Cache-Control': 'no-store',
-                'X-Robots-Tag': 'noindex, nofollow',
-              }
+              'SERVICE_UNAVAILABLE',
+              rateLimitCheck
             );
           }
           if (statusProp.value === 'not_found') {
@@ -1941,14 +2432,11 @@ export async function handleOgTruthCardRequest(
         defaultResolveDealsTruthCardWithStatus
       );
       if (!resolveDeals) {
-        return jsonApiError(
+        return buildOgJsonErrorResponse(
           500,
           'Failed to generate OG truth card.',
           undefined,
-          {
-            'Cache-Control': 'no-store',
-            'X-Robots-Tag': 'noindex, nofollow',
-          }
+          rateLimitCheck
         );
       }
       const resolvedDeals = unwrapTruthCardResolution<DealsTruthCardData>(
@@ -1962,32 +2450,52 @@ export async function handleOgTruthCardRequest(
     }
 
     if (!cardData) {
-      return jsonApiError(
-        404,
-        'Catalog entity not found for OG truth card.',
-        undefined,
-        {
-          'Cache-Control': cardCacheControl ?? 'public, max-age=0, s-maxage=60',
-          'X-Robots-Tag': 'noindex, nofollow',
-        }
+      return NextResponse.json(
+        buildNullProtoErrorBody('Catalog entity not found for OG truth card.'),
+        buildNullProtoResponseInit(
+          404,
+          buildOgNotFoundHeaders(rateLimitCheck, cardCacheControl)
+        )
       );
     }
+
+    const successExtraHeaders = buildNullProtoHeaders({
+      ...OG_PUBLIC_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        rateLimitCheck.limit,
+        OG_RATE_LIMIT_WINDOW_SECONDS
+      ),
+      ...(cardCacheControl === 'no-store'
+        ? buildRateLimitHeaders(rateLimitCheck)
+        : {}),
+      'X-Content-Type-Options': 'nosniff',
+    });
 
     return await renderOgTruthCardHttpResponse(cardData, {
       format: parsed.format,
       locale: parsed.locale,
       download: parsed.download,
       ...(cardCacheControl ? { cacheControl: cardCacheControl } : {}),
-      extraHeaders: PUBLIC_API_CORS_HEADERS,
+      extraHeaders: successExtraHeaders,
     });
-  } catch {
-    return jsonApiError(500, 'Failed to generate OG truth card.', undefined, {
-      'Cache-Control': 'no-store',
-      'X-Robots-Tag': 'noindex, nofollow',
-    });
+  } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      return buildOgJsonErrorResponse(
+        503,
+        'OG truth card data is temporarily unavailable.',
+        'SERVICE_UNAVAILABLE',
+        rateLimitCheck
+      );
+    }
+    return buildOgJsonErrorResponse(
+      500,
+      'Failed to generate OG truth card.',
+      undefined,
+      rateLimitCheck
+    );
   }
 }
 
-export async function GET(request: NextRequest): Promise<Response> {
+export async function GET(request: NextRequest | Request): Promise<Response> {
   return handleOgTruthCardRequest(request, DEFAULT_RESOLVERS);
 }
