@@ -1396,15 +1396,33 @@ test('#5912 redactSecretPatterns handles leading newlines, 20KiB Bearer tokens, 
   assert.doesNotMatch(redactedExtreme, /ultra-opaque/);
   assert.match(redactedExtreme, /\[truncated\]$/);
 
-  // 5. Linear-time URL userinfo scanner handles large alphanumeric prefix, '@' inside password,
-  // punctuation-prefixed schemes, and adjacent pathless URLs
-  const hugeAlnumUrl = `${'a'.repeat(100_000)} https://user:p@ssword@db.example.com/path`;
-  const redactedUrl = redactSecretPatterns(hugeAlnumUrl);
-  assert.doesNotMatch(redactedUrl, /p@ssword/);
+  // 5. Linear-time URL userinfo scanner handles large alphanumeric prefix, '@' and RFC 3986
+  // sub-delims (, ; ( )) inside password, punctuation-prefixed schemes, and adjacent pathless URLs
+  const largePrefixUrl = `${'a'.repeat(12_000)} https://user:p@ssword@db.example.com/path`;
+  const redactedLargePrefix = redactSecretPatterns(largePrefixUrl);
+  assert.doesNotMatch(redactedLargePrefix, /p@ssword/);
+  assert.match(redactedLargePrefix, /https:\/\/\[REDACTED\]:\[REDACTED\]@db\.example\.com\/path/);
+  assert.doesNotMatch(
+    redactSecretPatterns(`${'a'.repeat(100_000)} https://user:p@ssword@db.example.com/path`),
+    /p@ssword/
+  );
   assert.equal(
     redactSecretPatterns('https://user:p@ssword@db.example.com/path'),
     'https://[REDACTED]:[REDACTED]@db.example.com/path'
   );
+  assert.equal(
+    redactSecretPatterns("https://user:p,a;s(s)'q@db.example.com/path"),
+    'https://[REDACTED]:[REDACTED]@db.example.com/path'
+  );
+  assert.equal(
+    redactSecretPatterns("'https://a.com','https://user:secret'pass@b.com/path'"),
+    "'https://a.com','https://[REDACTED]:[REDACTED]@b.com/path'"
+  );
+  // Long >500-char credential with punctuation whose '@' falls past formatErrorMessage's 500-char cap
+  const longPunctCredUrl = `https://user:secret,part;(${'x'.repeat(520)})@db.example.com/path`;
+  const formattedLongPunct = formatErrorMessage(new Error(longPunctCredUrl), {});
+  assert.doesNotMatch(formattedLongPunct, /secret,part/);
+  assert.match(formattedLongPunct, /https:\/\/\[REDACTED\]:\[REDACTED\]@db\.example\.com\/path/);
   for (const edgeCase of [
     '...https://user:secretpass@db.example.com/path',
     '--https://user:secretpass@db.example.com/path',
@@ -1412,6 +1430,7 @@ test('#5912 redactSecretPatterns handles leading newlines, 20KiB Bearer tokens, 
     '1.https://user:secretpass@db.example.com/path',
     `${'1'.repeat(40)}https://user:secretpass@db.example.com/path`,
     'url=https://a.com&next=https://user:secretpass@b.com',
+    'https://a.com,https://user:secretpass@b.com',
     '<https://a.com><https://user:secretpass@db.example.com/path>',
     '[https://a.com][https://user:secretpass@db.example.com/path]',
     'https://a.com(https://user:secretpass@b.com)',

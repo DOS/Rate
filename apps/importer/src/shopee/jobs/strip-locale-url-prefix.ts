@@ -356,12 +356,7 @@ function redactUrlUserinfo(text: string): string {
         ch === '?' ||
         ch === '#' ||
         ch === '"' ||
-        ch === "'" ||
         ch === '`' ||
-        ch === ',' ||
-        ch === ';' ||
-        ch === '(' ||
-        ch === ')' ||
         ch === '[' ||
         ch === ']' ||
         ch === '<' ||
