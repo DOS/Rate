@@ -63,7 +63,11 @@ const MAX_CLI_ARG_LENGTH = 65_536;
 const MAX_CLI_ARGV_LENGTH = 1024;
 const MAX_PATH_ARG_LENGTH = 1024;
 const MAX_MODULE_URL_LENGTH = 4096;
+const MAX_ENV_CREDENTIAL_LENGTH = 4096;
 const MAX_REDACT_INPUT_LENGTH = 16_384;
+const MAX_REDACT_SCAN_LENGTH = 256 * 1024;
+const MAX_RECOVERY_ERROR_LENGTH = 480;
+const MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH = 96;
 const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
 export const MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024;
 const PAGE_SIZE = 500;
@@ -305,23 +309,201 @@ function validateEnvObject(env: unknown, caller: string): Record<string, string 
   return env;
 }
 
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isUrlSchemeChar(code: number): boolean {
+  return (
+    isAsciiAlpha(code) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b ||
+    code === 0x2d ||
+    code === 0x2e
+  );
+}
+
+function redactUrlUserinfo(text: string): string {
+  if (!text.includes('://')) return text;
+  let out = '';
+  let cursor = 0;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const sepIdx = text.indexOf('://', searchFrom);
+    if (sepIdx === -1) break;
+    const minSchemeStart = Math.max(cursor, sepIdx - 32);
+    let schemeStart = sepIdx;
+    while (schemeStart > minSchemeStart && isUrlSchemeChar(text.charCodeAt(schemeStart - 1))) {
+      schemeStart -= 1;
+    }
+    while (schemeStart < sepIdx && !isAsciiAlpha(text.charCodeAt(schemeStart))) {
+      schemeStart += 1;
+    }
+    const authorityStart = sepIdx + 3;
+    if (schemeStart === sepIdx) {
+      searchFrom = authorityStart;
+      continue;
+    }
+    let pos = authorityStart;
+    let lastAt = -1;
+    while (pos < text.length) {
+      if (text.startsWith('[REDACTED]', pos)) {
+        pos += '[REDACTED]'.length;
+        continue;
+      }
+      const ch = text[pos]!;
+      if (ch === ':' && text[pos + 1] === '/' && text[pos + 2] === '/') {
+        break;
+      }
+      if (
+        ch === '/' ||
+        ch === '?' ||
+        ch === '#' ||
+        ch === '"' ||
+        ch === '`' ||
+        ch === '[' ||
+        ch === ']' ||
+        ch === '<' ||
+        ch === '>' ||
+        ch === '{' ||
+        ch === '}' ||
+        ch === '|' ||
+        ch === '\\' ||
+        /\s/u.test(ch)
+      ) {
+        break;
+      }
+      if (ch === '@') {
+        lastAt = pos;
+      }
+      pos += 1;
+    }
+    if (lastAt > authorityStart) {
+      const userinfo = text.slice(authorityStart, lastAt);
+      const replacement = userinfo.includes(':') ? '[REDACTED]:[REDACTED]' : '[REDACTED]';
+      out += text.slice(cursor, authorityStart) + replacement;
+      cursor = lastAt;
+    }
+    searchFrom = Math.max(authorityStart, pos);
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function normalizeForRedaction(
+  text: string,
+  maxNormalizedUnits: number
+): { readonly text: string; readonly truncated: boolean } {
+  let out = '';
+  let prevWasControl = false;
+  let started = false;
+  let truncated = false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (out.length >= maxNormalizedUnits) {
+      truncated = true;
+      break;
+    }
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          if (out.length + 2 > maxNormalizedUnits) {
+            truncated = true;
+            break;
+          }
+          if (prevWasControl && started) {
+            out += ' ';
+            if (out.length + 2 > maxNormalizedUnits) {
+              truncated = true;
+              break;
+            }
+          }
+          prevWasControl = false;
+          started = true;
+          out += text[i]! + text[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      prevWasControl = true;
+      continue;
+    }
+    if (!started && /\s/u.test(text[i]!)) {
+      continue;
+    }
+    if (prevWasControl && started) {
+      out += ' ';
+      if (out.length >= maxNormalizedUnits) {
+        truncated = true;
+        break;
+      }
+    }
+    prevWasControl = false;
+    started = true;
+    out += text[i]!;
+  }
+  return { text: out.trimEnd(), truncated };
+}
+
+function redactCandidatesWithLimit(
+  input: string,
+  candidates: readonly string[],
+  safeLimit: number | null
+): { readonly text: string; readonly limit: number } {
+  let current = input;
+  let limit = safeLimit ?? current.length;
+  for (const secret of candidates) {
+    if (!secret) continue;
+    let pos = 0;
+    let next = '';
+    let nextLimit = limit;
+    let found = false;
+    while (pos < current.length) {
+      const idx = current.indexOf(secret, pos);
+      if (idx === -1) {
+        next += current.slice(pos);
+        break;
+      }
+      found = true;
+      next += `${current.slice(pos, idx)}[REDACTED]`;
+      const matchEnd = idx + secret.length;
+      if (safeLimit !== null) {
+        if (matchEnd <= limit) {
+          nextLimit += '[REDACTED]'.length - secret.length;
+        } else if (idx < limit) {
+          nextLimit = next.length;
+        }
+      }
+      pos = matchEnd;
+    }
+    if (found) {
+      current = next;
+      limit = safeLimit !== null ? Math.max(0, nextLimit) : current.length;
+    }
+  }
+  return { text: current, limit };
+}
+
 export function redactSecretPatterns(
   text: string,
   extraSecrets?: readonly (string | undefined)[]
 ): string {
   const input = typeof text === 'string' ? text : '';
-  let out = truncateUtf16Safe(stripLoneSurrogates(input), MAX_REDACT_INPUT_LENGTH)
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim();
-
+  const candidates: string[] = [];
+  let maxCandidateLength = 0;
   if (safeIsArray(extraSecrets)) {
     let secretsLen = 0;
     try {
-      secretsLen = Math.min(extraSecrets.length, 64);
+      secretsLen = Math.min(extraSecrets.length, 128);
     } catch {
       secretsLen = 0;
     }
-    const candidates: string[] = [];
     for (let i = 0; i < secretsLen; i += 1) {
       let secret: unknown;
       try {
@@ -335,23 +517,42 @@ export function redactSecretPatterns(
         if (trimmed.length >= 6) {
           if (sanitizedRaw !== trimmed) {
             appendArrayElement(candidates, sanitizedRaw);
+            if (sanitizedRaw.length > maxCandidateLength) {
+              maxCandidateLength = sanitizedRaw.length;
+            }
           }
           appendArrayElement(candidates, trimmed);
+          if (trimmed.length > maxCandidateLength) {
+            maxCandidateLength = trimmed.length;
+          }
         }
       }
     }
     candidates.sort((a, b) => b.length - a.length);
-    for (const secret of candidates) {
-      out = out.split(secret).join('[REDACTED]');
-    }
   }
 
-  return out
-    .replace(/\b([a-z][a-z0-9+.-]{0,31}:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
-    .replace(
-      /\b([a-z][a-z0-9+.-]{0,31}:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi,
-      '$1[REDACTED]@'
-    )
+  const dropMargin = Math.max(MAX_ENV_CREDENTIAL_LENGTH, maxCandidateLength, 64);
+  const scanLimit = MAX_REDACT_SCAN_LENGTH + dropMargin;
+  const normalized = normalizeForRedaction(input, scanLimit);
+
+  let out: string;
+  if (normalized.truncated) {
+    const safeLimit = Math.max(0, normalized.text.length - dropMargin);
+    const mapped = redactCandidatesWithLimit(normalized.text, candidates, safeLimit);
+    let cutAt = Math.min(mapped.limit, mapped.text.length);
+    if (cutAt > 0 && cutAt < mapped.text.length && !/\s/u.test(mapped.text[cutAt - 1]!)) {
+      let wsCut = cutAt;
+      while (wsCut > 0 && !/\s/u.test(mapped.text[wsCut - 1]!)) {
+        wsCut -= 1;
+      }
+      cutAt = wsCut;
+    }
+    out = truncateUtf16Safe(mapped.text, cutAt).trimEnd();
+  } else {
+    out = redactCandidatesWithLimit(normalized.text, candidates, null).text;
+  }
+
+  const redacted = redactUrlUserinfo(out)
     .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
     .replace(
       /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
@@ -367,13 +568,20 @@ export function redactSecretPatterns(
       '$1[REDACTED]'
     )
     .replace(
-      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)["']?\s*[:=]\s*)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}"']+)/gi,
       '$1[REDACTED]'
     )
     .replace(
-      /(\bauthorization["']?\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      /(\bauthorization["']?\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}"']+)/gi,
       '$1[REDACTED]'
     );
+
+  if (normalized.truncated) {
+    const suffix = ' [truncated]';
+    const trimmed = truncateUtf16Safe(redacted, MAX_REDACT_INPUT_LENGTH - suffix.length).trimEnd();
+    return trimmed ? `${trimmed}${suffix}` : '[truncated]';
+  }
+  return truncateUtf16Safe(redacted, MAX_REDACT_INPUT_LENGTH).trimEnd();
 }
 
 function appendEnvSecretVariants(
@@ -464,12 +672,93 @@ function extractRawErrorText(raw: unknown): string {
   }
 }
 
+function mergeWithProcessEnvSecrets(
+  extraSecrets?: readonly (string | undefined)[]
+): Array<string | undefined> {
+  const combined = collectEnvSecrets(typeof process !== 'undefined' ? process.env : undefined);
+  if (safeIsArray(extraSecrets)) {
+    let len = 0;
+    try {
+      len = Math.min(extraSecrets.length, 64);
+    } catch {
+      len = 0;
+    }
+    for (let i = 0; i < len; i += 1) {
+      try {
+        if (Object.hasOwn(extraSecrets, i)) {
+          appendArrayElement(combined, extraSecrets[i]);
+        }
+      } catch {
+        // Ignore unreadable extra secret entries.
+      }
+    }
+  }
+  return combined;
+}
+
+function formatBoundedSnapshotPath(snapshotPath: string | undefined): string {
+  if (!snapshotPath) return 'none';
+  const clean = stripLoneSurrogates(snapshotPath)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+  if (!clean) return 'none';
+  if (clean.length <= MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH) return clean;
+  const base = path.basename(clean);
+  if (base && base.length + 4 <= MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH) {
+    return `.../${base}`;
+  }
+  const tailBudget = MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH - 3;
+  return `...${truncateUtf16Safe(stripLoneSurrogates(clean.slice(-tailBudget)), tailBudget)}`;
+}
+
+function formatBoundedPartialFailure(problems: readonly string[], recoverySuffix: string): string {
+  const joined = problems.join(' | ');
+  const problemBudget = Math.max(80, MAX_RECOVERY_ERROR_LENGTH - recoverySuffix.length);
+  if (joined.length <= problemBudget) {
+    return `${joined}${recoverySuffix}`;
+  }
+  const boundedProblems = `${truncateUtf16Safe(joined, problemBudget - 3).trimEnd()}...`;
+  return `${boundedProblems}${recoverySuffix}`;
+}
+
 function redactErrorText(
   raw: unknown,
   extraSecrets?: readonly (string | undefined)[],
   maxUnits = 500
 ): string {
   const redacted = redactSecretPatterns(extractRawErrorText(raw), extraSecrets);
+  if (redacted.length <= maxUnits) {
+    return redacted.trimEnd() || 'unknown error';
+  }
+  const noteMarkers = [' (changed so far: ', ' (restored so far: '];
+  let noteStart = -1;
+  for (const marker of noteMarkers) {
+    const idx = redacted.lastIndexOf(marker);
+    if (idx !== -1 && idx > noteStart) {
+      noteStart = idx;
+    }
+  }
+  if (noteStart > 0) {
+    const head = redacted.slice(0, noteStart);
+    const note = redacted.slice(noteStart);
+    const minHeadBudget = Math.min(head.length, 48);
+    const maxNoteBudget = Math.max(
+      64,
+      Math.floor(maxUnits * 0.55),
+      Math.max(0, maxUnits - minHeadBudget)
+    );
+    const boundedNote =
+      note.length <= maxNoteBudget
+        ? note
+        : `${truncateUtf16Safe(note, maxNoteBudget - 1).trimEnd()})`;
+    const headBudget = Math.max(0, maxUnits - boundedNote.length);
+    if (headBudget <= 3) {
+      return truncateUtf16Safe(boundedNote.trimStart(), maxUnits).trimEnd() || 'unknown error';
+    }
+    const boundedHead =
+      head.length <= headBudget ? head : `${truncateUtf16Safe(head, headBudget - 3).trimEnd()}...`;
+    return `${boundedHead}${boundedNote}`.trimEnd() || 'unknown error';
+  }
   return truncateUtf16Safe(redacted, maxUnits).trimEnd() || 'unknown error';
 }
 
@@ -485,7 +774,10 @@ function safeErrorMessage(
   envOrSecrets: unknown = typeof process !== 'undefined' ? process.env : undefined
 ): string {
   if (safeIsArray(envOrSecrets)) {
-    return redactErrorText(err, envOrSecrets as readonly (string | undefined)[]);
+    return redactErrorText(
+      err,
+      mergeWithProcessEnvSecrets(envOrSecrets as readonly (string | undefined)[])
+    );
   }
   return formatErrorMessage(err, envOrSecrets);
 }
@@ -565,11 +857,37 @@ async function assertNoSymlinkPath(
   }
 }
 
+interface CreatedFileIdentity {
+  readonly dev: number | bigint;
+  readonly ino: number | bigint;
+}
+
+function readFileIdentity(st: unknown): CreatedFileIdentity | null {
+  if (typeof st !== 'object' || st === null) return null;
+  const dev = readOwnPropStrict(st, 'dev');
+  const ino = readOwnPropStrict(st, 'ino');
+  const validId = (v: unknown): v is number | bigint =>
+    (typeof v === 'bigint' && v >= 0n) ||
+    (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && !Object.is(v, -0));
+  if (!validId(dev) || !validId(ino)) return null;
+  if (ino === 0 || ino === 0n) return null;
+  return { dev, ino };
+}
+
+function sameFileIdentity(a: CreatedFileIdentity, b: CreatedFileIdentity): boolean {
+  try {
+    return BigInt(a.dev) === BigInt(b.dev) && BigInt(a.ino) === BigInt(b.ino);
+  } catch {
+    return false;
+  }
+}
+
 async function readRegularFileUtf8NoFollow(
   resolvedPath: string,
   maxBytes: number,
   label: string,
-  openFn: typeof open = open
+  openFn: typeof open = open,
+  expectedIdentity?: CreatedFileIdentity | null
 ): Promise<string> {
   const flags =
     fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
@@ -596,6 +914,14 @@ async function readRegularFileUtf8NoFollow(
     }
     if (!st.isFile()) {
       throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (expectedIdentity !== undefined && expectedIdentity !== null) {
+      const readIdentity = readFileIdentity(st);
+      if (readIdentity !== null && !sameFileIdentity(expectedIdentity, readIdentity)) {
+        throw new UnsafeFileError(
+          `${label} was replaced before read-back verification: ${resolvedPath}`
+        );
+      }
     }
     if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
       throw new Error(`${label} has invalid file size (${st.size} bytes)`);
@@ -670,16 +996,34 @@ async function cleanupRegularFileInDir(
   label: string,
   lstatFn: typeof lstat,
   realpathFn: typeof realpath,
-  unlinkFn: typeof unlink
+  unlinkFn: typeof unlink,
+  expectedIdentity: CreatedFileIdentity | null
 ): Promise<void> {
+  if (expectedIdentity === null) {
+    logger.warn(
+      'strip.file_cleanup',
+      `Skipped cleanup of ${label} ${filePath}: created file identity (dev/ino) could not be verified`
+    );
+    return;
+  }
   try {
     const realParent = await realpathFn(path.dirname(filePath));
-    if (realParent === expectedRealDir) {
-      const cleanupStat = await lstatFn(filePath);
-      if (!cleanupStat.isSymbolicLink() && cleanupStat.isFile()) {
-        await unlinkFn(filePath);
-      }
+    if (realParent !== expectedRealDir) {
+      return;
     }
+    const cleanupStat = await lstatFn(filePath);
+    if (cleanupStat.isSymbolicLink() || !cleanupStat.isFile()) {
+      return;
+    }
+    const currentIdentity = readFileIdentity(cleanupStat);
+    if (currentIdentity === null || !sameFileIdentity(expectedIdentity, currentIdentity)) {
+      logger.warn(
+        'strip.file_cleanup',
+        `Skipped cleanup of ${label} ${filePath}: file identity (dev/ino) no longer matches created file`
+      );
+      return;
+    }
+    await unlinkFn(filePath);
   } catch (cleanupErr) {
     if (!isErrnoCode(cleanupErr, 'ENOENT')) {
       logger.warn(
@@ -701,7 +1045,7 @@ async function writeRegularFileExclusiveNoFollow(
     readonly realpathFn: typeof realpath;
     readonly unlinkFn: typeof unlink;
   }
-): Promise<void> {
+): Promise<CreatedFileIdentity | null> {
   const flags =
     fsConstants.O_WRONLY |
     fsConstants.O_CREAT |
@@ -720,6 +1064,7 @@ async function writeRegularFileExclusiveNoFollow(
     }
     throw err;
   }
+  let createdIdentity: CreatedFileIdentity | null = null;
   let hasErr = false;
   let caughtErr: unknown;
   let hasPendingCloseErr = false;
@@ -732,6 +1077,7 @@ async function writeRegularFileExclusiveNoFollow(
     if (!st.isFile()) {
       throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
     }
+    createdIdentity = readFileIdentity(st);
     const buf = Buffer.from(text, 'utf8');
     let offset = 0;
     while (offset < buf.length) {
@@ -779,11 +1125,13 @@ async function writeRegularFileExclusiveNoFollow(
         label,
         cleanupContext.lstatFn,
         cleanupContext.realpathFn,
-        cleanupContext.unlinkFn
+        cleanupContext.unlinkFn,
+        createdIdentity
       );
     }
     throw finalErr;
   }
+  return createdIdentity;
 }
 
 export function validateSafePathArg(value: unknown, flagName: string): string {
@@ -1568,10 +1916,11 @@ export function createStripSnapshotWriter(
         throw new UnsafeFileError(`snapshot ${file} is not a regular file`);
       }
     }
+    let createdIdentity: CreatedFileIdentity | null = null;
     if (customWriteFileFn) {
       await customWriteFileFn(file, text, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
     } else {
-      await writeRegularFileExclusiveNoFollow(file, text, 'snapshot', openFn, {
+      createdIdentity = await writeRegularFileExclusiveNoFollow(file, text, 'snapshot', openFn, {
         expectedRealDir: realDir,
         lstatFn,
         realpathFn,
@@ -1587,6 +1936,12 @@ export function createStripSnapshotWriter(
         throw new UnsafeFileError(`snapshot ${file} is not a regular file`);
       }
       if (!customWriteFileFn) {
+        if (createdIdentity !== null) {
+          const verifiedIdentity = readFileIdentity(fileStat);
+          if (verifiedIdentity !== null && !sameFileIdentity(createdIdentity, verifiedIdentity)) {
+            throw new UnsafeFileError(`snapshot ${file} was replaced before verification`);
+          }
+        }
         const realFile = await realpathFn(file);
         if (path.dirname(realFile) !== realDir || path.basename(realFile) !== filename) {
           throw new UnsafeFileError(`snapshot path escapes snapshot directory: ${filename}`);
@@ -1594,11 +1949,25 @@ export function createStripSnapshotWriter(
       }
       const back = readFileFn
         ? await readFileFn(file, 'utf8')
-        : await readRegularFileUtf8NoFollow(file, MAX_SNAPSHOT_FILE_BYTES, 'snapshot', openFn);
+        : await readRegularFileUtf8NoFollow(
+            file,
+            MAX_SNAPSHOT_FILE_BYTES,
+            'snapshot',
+            openFn,
+            createdIdentity
+          );
       if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
     } catch (verifyErr) {
       if (!customWriteFileFn && !(verifyErr instanceof UnsafeFileError)) {
-        await cleanupRegularFileInDir(file, realDir, 'snapshot', lstatFn, realpathFn, unlinkFn);
+        await cleanupRegularFileInDir(
+          file,
+          realDir,
+          'snapshot',
+          lstatFn,
+          realpathFn,
+          unlinkFn,
+          createdIdentity
+        );
       }
       throw verifyErr;
     }
@@ -1859,9 +2228,8 @@ async function runStripWithSecrets(
       : []),
   ];
   if (problems.length > 0) {
-    throw new Error(
-      `${problems.join(' | ')} (changed so far: ${written}; snapshot ${snapshotPath ?? 'none'}; re-run to re-plan)`
-    );
+    const recoverySuffix = ` (changed so far: ${written}; snapshot ${formatBoundedSnapshotPath(snapshotPath)}; re-run to re-plan)`;
+    throw new Error(formatBoundedPartialFailure(problems, recoverySuffix));
   }
   logger.info('strip.applied', `${written} row(s) stripped`);
   return { dryRun: false, plan, written, ...(snapshotPath ? { snapshotPath } : {}) };
@@ -1961,11 +2329,12 @@ export function formatRevertPlan(plan: RevertPlan): string {
   return lines.join('\n');
 }
 
-export async function runRevert(
+async function runRevertWithSecrets(
   store: StripStore,
   snapshot: StripSnapshot,
   args: StripArgs,
-  deps: Pick<StripDeps, 'announce'> = {}
+  deps: Pick<StripDeps, 'announce'> = {},
+  extraSecrets?: readonly (string | undefined)[]
 ): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
   const validArgs = validateStripArgs(args, 'runRevert', 'revert');
   const validDeps = validateStripDeps(deps, 'runRevert');
@@ -2011,7 +2380,7 @@ export async function runRevert(
         changedSince.push(`${row.table} ${row.id}`);
       }
     } catch (err) {
-      failureMessage = safeErrorMessage(err);
+      failureMessage = safeErrorMessage(err, extraSecrets);
       break;
     }
   }
@@ -2024,10 +2393,20 @@ export async function runRevert(
       : []),
   ];
   if (problems.length > 0) {
-    throw new Error(`${problems.join(' | ')} (restored so far: ${written}; re-run to re-plan)`);
+    const recoverySuffix = ` (restored so far: ${written}; re-run to re-plan)`;
+    throw new Error(formatBoundedPartialFailure(problems, recoverySuffix));
   }
   logger.info('strip.reverted', `${written} row(s) restored`);
   return { dryRun: false, plan, written };
+}
+
+export async function runRevert(
+  store: StripStore,
+  snapshot: StripSnapshot,
+  args: StripArgs,
+  deps: Pick<StripDeps, 'announce'> = {}
+): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
+  return runRevertWithSecrets(store, snapshot, args, deps);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -2041,8 +2420,9 @@ function formatStripDbError(
   if (rawError === OWN_PROP_THREW) {
     return 'PostgREST response error getter threw';
   }
+  const combinedSecrets = mergeWithProcessEnvSecrets(extraSecrets);
   if (typeof rawError === 'string') {
-    const clean = truncateUtf16Safe(redactSecretPatterns(rawError, extraSecrets), 500).trimEnd();
+    const clean = truncateUtf16Safe(redactSecretPatterns(rawError, combinedSecrets), 500).trimEnd();
     return clean || 'no error detail returned by the API';
   }
   if (typeof rawError === 'object' && rawError !== null && !safeIsArray(rawError)) {
@@ -2050,14 +2430,14 @@ function formatStripDbError(
       const described = describeDbError(rawError as Parameters<typeof describeDbError>[0]);
       if (described !== 'no error detail returned by the API') {
         const clean = truncateUtf16Safe(
-          redactSecretPatterns(described, extraSecrets),
+          redactSecretPatterns(described, combinedSecrets),
           500
         ).trimEnd();
         return clean || 'no error detail returned by the API';
       }
       if (rawError instanceof Error && typeof rawError.message === 'string') {
         const clean = truncateUtf16Safe(
-          redactSecretPatterns(rawError.message, extraSecrets),
+          redactSecretPatterns(rawError.message, combinedSecrets),
           500
         ).trimEnd();
         if (clean) return clean;
@@ -2548,6 +2928,78 @@ export function loadDotenv(
   }
 }
 
+export interface RevertLocaleUrlPrefixDeps {
+  readonly createClientFn?: (
+    env?: Record<string, string | undefined>
+  ) => Promise<RateSupabaseClient> | RateSupabaseClient;
+  readonly loadSnapshotFn?: typeof loadStripSnapshotFile;
+  readonly announce?: (line: string) => void;
+}
+
+/** Reverts a previous strip snapshot against the database the environment names. */
+export async function revertLocaleUrlPrefix(
+  args: StripArgs,
+  env: Record<string, string | undefined> = process.env,
+  deps?: RevertLocaleUrlPrefixDeps
+): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
+  const validArgs = validateStripArgs(args, 'revertLocaleUrlPrefix', 'revert');
+  if (validArgs.revert === undefined) {
+    throw new Error('revertLocaleUrlPrefix requires args.revert (snapshot path): nothing written');
+  }
+  const safeEnv = validateEnvObject(env, 'revertLocaleUrlPrefix');
+  let createClientFn: RevertLocaleUrlPrefixDeps['createClientFn'];
+  let loadSnapshotFn: RevertLocaleUrlPrefixDeps['loadSnapshotFn'];
+  let announceFn: ((line: string) => void) | undefined;
+  if (deps !== undefined) {
+    if (!isPlainRecord(deps)) {
+      throw new Error('revertLocaleUrlPrefix: deps must be a plain object');
+    }
+    const unsafeDepsKey = hasUnsafeOwnKey(deps);
+    if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+      throw new Error('revertLocaleUrlPrefix: deps contains an unsafe property key');
+    }
+    createClientFn = readOptionalFn<NonNullable<RevertLocaleUrlPrefixDeps['createClientFn']>>(
+      deps,
+      'createClientFn',
+      'revertLocaleUrlPrefix'
+    );
+    loadSnapshotFn = readOptionalFn<NonNullable<RevertLocaleUrlPrefixDeps['loadSnapshotFn']>>(
+      deps,
+      'loadSnapshotFn',
+      'revertLocaleUrlPrefix'
+    );
+    announceFn = readOptionalFn<(line: string) => void>(deps, 'announce', 'revertLocaleUrlPrefix');
+  }
+  const { forwardedEnv, runSecrets } = snapshotStripEnv(safeEnv, 'revertLocaleUrlPrefix');
+  let snapshot: StripSnapshot;
+  try {
+    snapshot = await (loadSnapshotFn ?? loadStripSnapshotFile)(validArgs.revert);
+  } catch (err) {
+    throw new Error(redactErrorText(err, runSecrets));
+  }
+  const clientFactory = createClientFn ?? createRateSupabaseClientFromEnv;
+  let client: RateSupabaseClient;
+  try {
+    client = await clientFactory(forwardedEnv);
+  } catch (err) {
+    throw new Error(redactErrorText(err, runSecrets));
+  }
+  const store = createSupabaseStripStore(client, runSecrets);
+  try {
+    return await runRevertWithSecrets(
+      store,
+      snapshot,
+      validArgs,
+      {
+        announce: announceFn ?? (line => process.stdout.write(`${line}\n`)),
+      },
+      runSecrets
+    );
+  } catch (err) {
+    throw new Error(redactErrorText(err, runSecrets, MAX_REDACT_INPUT_LENGTH));
+  }
+}
+
 if (isDirectExecution()) {
   void (async () => {
     loadDotenv();
@@ -2555,12 +3007,7 @@ if (isDirectExecution()) {
       typeof process !== 'undefined' && isPlainArray(process.argv) ? process.argv : [];
     const args = parseStripArgs(rawArgv.slice(2));
     if (args.revert !== undefined) {
-      const snapshot = await loadStripSnapshotFile(args.revert);
-      const env = typeof process !== 'undefined' ? process.env : undefined;
-      const store = createSupabaseStripStore(await createRateSupabaseClientFromEnv(env));
-      const result = await runRevert(store, snapshot, args, {
-        announce: line => process.stdout.write(`${line}\n`),
-      });
+      const result = await revertLocaleUrlPrefix(args, process.env);
       if (result.dryRun) {
         process.stdout.write(
           `${formatRevertPlan(result.plan)}\ndry run: nothing written; to restore: --revert ${args.revert} --apply --expect ${result.plan.reverts.length} --plan-hash ${stripRevertPlanHash(result.plan)}\n`
