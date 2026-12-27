@@ -28,8 +28,10 @@ import {
   MAX_CLI_ARGS,
   MAX_ONLY_KEYS,
   ONLY_MODEL_KEY_PATTERN,
+  PartialRefreshApplyError,
   createGoogleIdCheck,
   createSupabaseRefreshStore,
+  extractPartialApplyAudit,
   formatErrorMessage,
   isDirectExecution,
   loadDotenv,
@@ -41,6 +43,7 @@ import {
   type CheckFn,
   type PlaceIdRefreshStore,
   type RefreshArgs,
+  type StoredPlace,
 } from '../jobs/refresh-google-place-ids.js';
 import type { SearchFn } from '../jobs/resolve-google-place-ids.js';
 import type { RateSupabaseClient } from '../types.js';
@@ -889,6 +892,167 @@ describe('refresh-google-place-ids Wave 184 hardening (DOS/Rate#5849)', () => {
       assert.equal(formatErrorMessage(writeOnlyErr, env), 'unknown error');
       assert.equal(formatErrorMessage(Symbol('sym'), env), 'Symbol(sym)');
       assert.equal(formatErrorMessage('bad\uD800line\nnext', env), 'badline next');
+    });
+
+    it('preserves the complete redacted audit trail for 12+ successful writes when a partial apply fails', async () => {
+      const customSecret = makeSyntheticToken('custom-', 'partial-', 'secret-', '1842');
+      const env: NodeJS.ProcessEnv = {
+        GOOGLE_PLACES_SERVER_KEY: FAKE_GOOGLE_REDACT,
+        SUPABASE_URL: 'https://partial-apply.supabase.co',
+        SUPABASE_SECRET_KEY: customSecret,
+      };
+
+      const total = 13;
+      const places: StoredPlace[] = Array.from({ length: total }, (_, i) => {
+        const idx = String(i + 1).padStart(2, '0');
+        return {
+          masterId: `id-place-${idx}`,
+          modelKey: `place:hcm:cafe-${idx}`,
+          name: `Cafe ${idx}`,
+          address: `${i + 1} Nguyen Hue`,
+          lat: 10.7769,
+          lng: 106.7009,
+          googlePlaceId: `ChIJoldPlaceId00000000${idx}`,
+        };
+      });
+
+      let writes = 0;
+      const store: PlaceIdRefreshStore = {
+        listResolved: async () => places,
+        swapPlaceId: async () => {
+          writes += 1;
+          if (writes === total) {
+            throw new Error(
+              `DB write failed with secret=${customSecret} key=${FAKE_GOOGLE_REDACT} Bearer ${FAKE_JWT}`
+            );
+          }
+          return true;
+        },
+      };
+
+      const check: CheckFn = async oldId => ({
+        kind: 'moved',
+        id: oldId.replace('ChIJold', 'ChIJnew'),
+      });
+
+      let caught: unknown;
+      try {
+        await runRefresh(store, check, async () => [], {
+          apply: true,
+          expect: total,
+          maxCalls: 50,
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      assert.ok(caught instanceof PartialRefreshApplyError);
+      assert.ok(caught instanceof Error);
+      assert.equal(caught.writtenSoFar.length, 12);
+
+      const formatted = formatErrorMessage(caught, env);
+      assert.ok(
+        formatted.length > 500,
+        `expected untruncated audit trail > 500 chars, got ${formatted.length}`
+      );
+      assert.equal(formatted.includes(customSecret), false);
+      assert.equal(formatted.includes(FAKE_GOOGLE_REDACT), false);
+      assert.equal(formatted.includes(FAKE_JWT), false);
+      assert.match(formatted, /after 12 id\(s\) written; stopped at place:hcm:cafe-13/);
+
+      const extracted = extractPartialApplyAudit(caught, env);
+      assert.ok(extracted !== null);
+      assert.equal(extracted.writtenSoFar.length, 12);
+      assert.ok(extracted.summary.length <= 500);
+      assert.equal(extracted.summary.includes(customSecret), false);
+      assert.equal(extracted.summary.includes(FAKE_GOOGLE_REDACT), false);
+      assert.equal(extracted.summary.includes(FAKE_JWT), false);
+
+      for (let i = 0; i < 12; i += 1) {
+        const idx = String(i + 1).padStart(2, '0');
+        const expectedLine = `place:hcm:cafe-${idx}  ChIJoldPlaceId00000000${idx} -> ChIJnewPlaceId00000000${idx}`;
+        assert.ok(
+          formatted.includes(expectedLine),
+          `formatted error must preserve ${expectedLine}`
+        );
+        assert.equal(extracted.writtenSoFar[i], expectedLine);
+      }
+
+      // Also verify refreshGooglePlaceIds redacts injected env secrets on PartialRefreshApplyError
+      // while preserving all 12 audit lines.
+      let dbWrites = 0;
+      const partialClient = {
+        from() {
+          let isUpdate = false;
+          let targetMasterId = '';
+          const builder: Record<string, unknown> = {
+            select: () => (isUpdate ? dispatchUpdate() : builder),
+            not: () => builder,
+            eq: (col: string, val: unknown) => {
+              if (col === 'master_id' && typeof val === 'string') targetMasterId = val;
+              return builder;
+            },
+            order: () => builder,
+            range: () => builder,
+            update: () => {
+              isUpdate = true;
+              return builder;
+            },
+            then: (resolve: (value: unknown) => unknown) =>
+              Promise.resolve({
+                data: places.map(p => ({
+                  master_id: p.masterId,
+                  address: p.address,
+                  geo_lat: p.lat,
+                  geo_lng: p.lng,
+                  google_place_id: p.googlePlaceId,
+                  master_products: {
+                    model_key: p.modelKey,
+                    name: p.name,
+                    status: 'published',
+                    entity_type: 'place',
+                  },
+                })),
+                error: null,
+                status: 200,
+              }).then(resolve),
+          };
+          const dispatchUpdate = () => ({
+            then: (resolve: (value: unknown) => unknown, reject?: (err: unknown) => unknown) => {
+              dbWrites += 1;
+              if (dbWrites === total) {
+                reject?.(
+                  new Error(`PostgREST failed secret=${customSecret} google=${FAKE_GOOGLE_REDACT}`)
+                );
+                return;
+              }
+              resolve({ data: [{ master_id: targetMasterId }], error: null, status: 200 });
+            },
+          });
+          return builder;
+        },
+      } as unknown as RateSupabaseClient;
+
+      let jobCaught: unknown;
+      try {
+        await refreshGooglePlaceIds({ apply: true, expect: total, maxCalls: 50 }, env, {
+          createClientFn: async () => partialClient,
+          createCheckFn: () => check,
+          createSearchFn: () => async () => [],
+        });
+      } catch (err) {
+        jobCaught = err;
+      }
+
+      assert.ok(jobCaught instanceof PartialRefreshApplyError);
+      assert.equal(jobCaught.writtenSoFar.length, 12);
+      assert.equal(jobCaught.message.includes(customSecret), false);
+      assert.equal(jobCaught.message.includes(FAKE_GOOGLE_REDACT), false);
+      assert.ok(
+        jobCaught.message.includes(
+          'place:hcm:cafe-12  ChIJoldPlaceId0000000012 -> ChIJnewPlaceId0000000012'
+        )
+      );
     });
 
     it('loadDotenv catches configFn errors without throwing', () => {

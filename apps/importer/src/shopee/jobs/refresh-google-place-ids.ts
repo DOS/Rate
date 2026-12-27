@@ -72,6 +72,7 @@ const MAX_PATH_ARG_LENGTH = 1024;
 const MAX_MODULE_URL_LENGTH = 4096;
 const MAX_ENV_CREDENTIAL_LENGTH = 4096;
 const MAX_REDACT_INPUT_LENGTH = 16_384;
+const MAX_AUDIT_LINE_LENGTH = 1024;
 const MAX_ID_LENGTH = 128;
 const MAX_MODEL_KEY_LENGTH = 256;
 const MAX_NAME_LENGTH = 1000;
@@ -532,10 +533,79 @@ export function redactSecrets(
   return sliceUtf16WellFormed(redacted, 500).trimEnd() || 'unknown error';
 }
 
+export class PartialRefreshApplyError extends Error {
+  readonly summary: string;
+  readonly writtenSoFar: readonly string[];
+
+  constructor(summary: string, writtenSoFar: readonly string[], options?: ErrorOptions) {
+    super(
+      writtenSoFar.length > 0
+        ? `${summary}\nwritten so far:\n  ${writtenSoFar.join('\n  ')}`
+        : summary,
+      options
+    );
+    this.name = 'PartialRefreshApplyError';
+    this.summary = summary;
+    this.writtenSoFar = Object.freeze([...writtenSoFar]);
+  }
+}
+
+function redactAuditLine(line: string, extraSecrets?: readonly (string | undefined)[]): string {
+  const redacted = redactSecretPatterns(line, extraSecrets);
+  return sliceUtf16WellFormed(redacted, MAX_AUDIT_LINE_LENGTH).trimEnd();
+}
+
+export function extractPartialApplyAudit(
+  err: unknown,
+  env: unknown = typeof process !== 'undefined' ? process.env : undefined
+): { readonly summary: string; readonly writtenSoFar: readonly string[] } | null {
+  let isPartialApply = false;
+  try {
+    isPartialApply = err instanceof PartialRefreshApplyError;
+  } catch {
+    isPartialApply = false;
+  }
+  if (!isPartialApply) return null;
+  const secrets = collectEnvSecrets(env);
+  const partial = err as PartialRefreshApplyError;
+  const rawSummary = readOwnPropStrict(partial, 'summary');
+  const summary = redactSecrets(
+    typeof rawSummary === 'string' && rawSummary.length > 0 ? rawSummary : partial,
+    secrets
+  );
+  const rawWritten = readOwnPropStrict(partial, 'writtenSoFar');
+  const writtenSoFar: string[] = [];
+  if (isPlainArray(rawWritten)) {
+    let len = 0;
+    try {
+      len =
+        Number.isSafeInteger(rawWritten.length) && rawWritten.length > 0 ? rawWritten.length : 0;
+    } catch {
+      len = 0;
+    }
+    for (let i = 0; i < len; i += 1) {
+      const entry = readOwnArrayElementStrict(rawWritten, i);
+      if (typeof entry === 'string' && entry.length > 0) {
+        const cleaned = redactAuditLine(entry, secrets);
+        if (cleaned.length > 0) {
+          writtenSoFar.push(cleaned);
+        }
+      }
+    }
+  }
+  return { summary, writtenSoFar };
+}
+
 export function formatErrorMessage(
   err: unknown,
   env: unknown = typeof process !== 'undefined' ? process.env : undefined
 ): string {
+  const partialAudit = extractPartialApplyAudit(err, env);
+  if (partialAudit !== null) {
+    return partialAudit.writtenSoFar.length > 0
+      ? `${partialAudit.summary}\nwritten so far:\n  ${partialAudit.writtenSoFar.join('\n  ')}`
+      : partialAudit.summary;
+  }
   return redactSecrets(err, collectEnvSecrets(env));
 }
 
@@ -1661,11 +1731,8 @@ export async function runRefresh(
     } catch (err) {
       // The old ids of the rows already written exist nowhere else: keep them in the error.
       const base = safeThrownErrorMessage(err);
-      throw new Error(
-        `${base} (after ${written} id(s) written; stopped at ${c.place.modelKey})` +
-          (done.length > 0 ? `\nwritten so far:\n  ${done.join('\n  ')}` : ''),
-        { cause: err }
-      );
+      const summary = `${base} (after ${written} id(s) written; stopped at ${c.place.modelKey})`;
+      throw new PartialRefreshApplyError(summary, done, { cause: err });
     }
   }
   return { dryRun: false, plan, written, skipped };
@@ -1868,7 +1935,24 @@ export async function refreshGooglePlaceIds(
   const store = createSupabaseRefreshStore(client);
   const check = (createCheckFn ?? createGoogleIdCheck)(key);
   const search = (createSearchFn ?? createGoogleSearch)(key);
-  return runRefresh(store, check, search, safeArgs);
+  try {
+    return await runRefresh(store, check, search, safeArgs);
+  } catch (err) {
+    let isPartialApply = false;
+    try {
+      isPartialApply = err instanceof PartialRefreshApplyError;
+    } catch {
+      isPartialApply = false;
+    }
+    if (isPartialApply) {
+      const partial = err as PartialRefreshApplyError;
+      const runSecrets: readonly string[] = [rawUrl, secretKey, key];
+      const redactedSummary = redactSecrets(partial.summary, runSecrets);
+      const redactedAudit = partial.writtenSoFar.map(line => redactAuditLine(line, runSecrets));
+      throw new PartialRefreshApplyError(redactedSummary, redactedAudit, { cause: err });
+    }
+    throw err;
+  }
 }
 
 function readEntryArgv1(argv: unknown): string | null {
@@ -1963,7 +2047,21 @@ if (isDirectExecution()) {
   })().catch((err: unknown) => {
     try {
       const env = typeof process !== 'undefined' ? process.env : undefined;
-      logger.error('refresh-google-place-ids.fatal', `Run failed: ${formatErrorMessage(err, env)}`);
+      const partialAudit = extractPartialApplyAudit(err, env);
+      if (partialAudit !== null && partialAudit.writtenSoFar.length > 0) {
+        // Emit every completed old -> new id record to stderr without hitting logger's
+        // message truncation limit so partial applies remain fully recoverable.
+        process.stderr.write('written so far:\n');
+        for (const line of partialAudit.writtenSoFar) {
+          process.stderr.write(`  ${line}\n`);
+        }
+        logger.error('refresh-google-place-ids.fatal', `Run failed: ${partialAudit.summary}`);
+      } else {
+        logger.error(
+          'refresh-google-place-ids.fatal',
+          `Run failed: ${formatErrorMessage(err, env)}`
+        );
+      }
     } catch {
       // Never allow fatal error logging failure to trigger an unhandled rejection.
     }
