@@ -309,16 +309,20 @@ describe('resolve-google-place-ids Wave 185 CLI cap, pin batching, and partial-a
 
       assert.ok(caught instanceof PartialResolveApplyError);
       assert.ok(caught instanceof Error);
-      assert.ok(caught.cause instanceof Error);
-      assert.equal(caught.writtenSoFar.length, total - 1);
+      assert.equal('cause' in caught, false);
+      assert.equal(caught.writtenSoFar.length, total);
+      assert.equal(
+        caught.writtenSoFar[total - 1],
+        `UNCONFIRMED (write threw; verify DB): ${keys[total - 1]!}  ${VALID_PLACE_ID}`
+      );
       assert.equal(Object.isFrozen(caught.writtenSoFar), true);
 
       const audit = extractPartialApplyAudit(caught, env);
       assert.ok(audit !== null);
-      assert.equal(audit.writtenSoFar.length, total - 1);
+      assert.equal(audit.writtenSoFar.length, total);
       assert.equal(audit.summary.includes(fakeSecret), false);
       assert.equal(audit.summary.includes(fakeGoogleKey), false);
-      assert.match(audit.summary, /after 25 of 26 place\(s\) written/);
+      assert.match(audit.summary, /^after 25 of 26 place\(s\) written; stopped at /);
 
       const formatted = formatErrorMessage(caught, env);
       assert.ok(formatted.length > 500, `expected full audit > 500 chars, got ${formatted.length}`);
@@ -439,7 +443,7 @@ describe('resolve-google-place-ids Wave 185 CLI cap, pin batching, and partial-a
       assert.match(toctouErr.message, /place:hcm:read-1/);
     });
 
-    it('preserves progress suffix when underlying DB error exceeds 500 chars', async () => {
+    it('preserves metadata-first progress prefix when underlying DB error exceeds 500 chars', async () => {
       const places = [makePlace('place:hcm:aaa-ok', 1), makePlace('place:hcm:bbb-fail', 2)];
       let writes = 0;
       const store: PlaceIdStore = {
@@ -464,16 +468,16 @@ describe('resolve-google-place-ids Wave 185 CLI cap, pin batching, and partial-a
       }
 
       assert.ok(caught instanceof PartialResolveApplyError);
+      assert.equal('cause' in caught, false);
       const formatted = formatErrorMessage(caught, {});
       const firstLine = formatted.split('\n')[0]!;
       assert.ok(firstLine.length <= 500, `summary exceeded 500 chars: ${firstLine.length}`);
-      assert.match(
-        firstLine,
-        /\(after 1 of 2 place\(s\) written; stopped at place:hcm:bbb-fail\)$/
-      );
+      assert.match(firstLine, /^after 1 of 2 place\(s\) written; stopped at place:hcm:bbb-fail: /);
       assert.match(
         formatted,
-        new RegExp(`written so far:\\n  place:hcm:aaa-ok  ${VALID_PLACE_ID}`)
+        new RegExp(
+          `written so far:\\n  place:hcm:aaa-ok  ${VALID_PLACE_ID}\\n  UNCONFIRMED \\(write threw; verify DB\\): place:hcm:bbb-fail  ${VALID_PLACE_ID}`
+        )
       );
     });
   });

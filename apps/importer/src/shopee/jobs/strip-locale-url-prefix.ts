@@ -43,10 +43,10 @@
  *
  * Unknown, repeated or `--flag=value` arguments fail.
  */
-import { constants as fsConstants } from 'node:fs';
-import { lstat, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, realpathSync } from 'node:fs';
+import { lstat, mkdir, open, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
 import { assertOnlyKnown, normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
@@ -62,6 +62,12 @@ const logger = createImporterLogger('StripLocaleUrlPrefixJob');
 const MAX_CLI_ARG_LENGTH = 65_536;
 const MAX_CLI_ARGV_LENGTH = 1024;
 const MAX_PATH_ARG_LENGTH = 1024;
+const MAX_MODULE_URL_LENGTH = 4096;
+const MAX_ENV_CREDENTIAL_LENGTH = 4096;
+const MAX_REDACT_INPUT_LENGTH = 16_384;
+const MAX_REDACT_SCAN_LENGTH = 256 * 1024;
+const MAX_RECOVERY_ERROR_LENGTH = 480;
+const MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH = 96;
 const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
 export const MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024;
 const PAGE_SIZE = 500;
@@ -75,6 +81,22 @@ const ISO_TIMESTAMP_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const OWN_PROP_THREW = Symbol('strip-locale-own-prop-threw');
 const UNSAFE_OWN_KEYS = ['__proto__', 'constructor', 'prototype'] as const;
+const ENV_SECRET_KEYS = [
+  'SUPABASE_SECRET_KEY',
+  'SUPABASE_KEY',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_PUBLISHABLE_KEY',
+  'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+  'SUPABASE_URL',
+  'NEXT_PUBLIC_SUPABASE_URL',
+] as const;
+
+class UnsafeFileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeFileError';
+  }
+}
 
 function safeIsArray(value: unknown): value is unknown[] {
   try {
@@ -82,6 +104,25 @@ function safeIsArray(value: unknown): value is unknown[] {
   } catch {
     return false;
   }
+}
+
+function isPlainArray(value: unknown): value is unknown[] {
+  if (!safeIsArray(value)) return false;
+  try {
+    if (Object.getPrototypeOf(value) !== Array.prototype) return false;
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(arr, arr.length, desc);
 }
 
 function hasLoneSurrogate(value: string): boolean {
@@ -101,19 +142,95 @@ function hasLoneSurrogate(value: string): boolean {
   return false;
 }
 
-function safeErrorMessage(err: unknown): string {
-  try {
-    if (err instanceof Error && typeof err.message === 'string') {
-      return err.message;
+function stripLoneSurrogates(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value[i]! + value[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      continue;
     }
-  } catch {
-    return 'unknown error';
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += value[i]!;
   }
-  try {
-    return String(err);
-  } catch {
-    return 'unknown error';
+  return out;
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
   }
+  return value.slice(0, end);
+}
+
+function isHexDigit(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+function parseJsonUnicodeEscape(value: string, backslashIndex: number): number {
+  if (backslashIndex + 5 >= value.length || value.charCodeAt(backslashIndex + 1) !== 0x75) {
+    return -1;
+  }
+  for (let j = backslashIndex + 2; j < backslashIndex + 6; j += 1) {
+    if (!isHexDigit(value.charCodeAt(j))) return -1;
+  }
+  return Number.parseInt(value.slice(backslashIndex + 2, backslashIndex + 6), 16);
+}
+
+function hasJsonEscapedLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length;) {
+    if (value.charCodeAt(i) !== 0x5c) {
+      i += 1;
+      continue;
+    }
+    if (i + 1 >= value.length) break;
+    const next = value.charCodeAt(i + 1);
+    if (next === 0x5c) {
+      i += 2;
+      continue;
+    }
+    if (next === 0x75) {
+      const code = parseJsonUnicodeEscape(value, i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const pairCode =
+          i + 6 < value.length && value.charCodeAt(i + 6) === 0x5c
+            ? parseJsonUnicodeEscape(value, i + 6)
+            : -1;
+        if (pairCode >= 0xdc00 && pairCode <= 0xdfff) {
+          i += 12;
+          continue;
+        }
+        return true;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        return true;
+      }
+      if (code >= 0) {
+        i += 6;
+        continue;
+      }
+    }
+    i += 2;
+  }
+  return false;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -163,6 +280,506 @@ function hasUnsafeOwnKey(record: object): boolean | typeof OWN_PROP_THREW {
     if (has) return true;
   }
   return false;
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (typeof process !== 'undefined' && value === process.env) {
+    try {
+      Reflect.ownKeys(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    Reflect.ownKeys(value);
+    return hasUnsafeOwnKey(value) === false;
+  } catch {
+    return false;
+  }
+}
+
+function validateEnvObject(env: unknown, caller: string): Record<string, string | undefined> {
+  if (!isEnvRecord(env)) {
+    throw new Error(`${caller}: env must be a plain object`);
+  }
+  return env;
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isUrlSchemeChar(code: number): boolean {
+  return (
+    isAsciiAlpha(code) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b ||
+    code === 0x2d ||
+    code === 0x2e
+  );
+}
+
+function redactUrlUserinfo(text: string): string {
+  if (!text.includes('://')) return text;
+  let out = '';
+  let cursor = 0;
+  let searchFrom = 0;
+  while (searchFrom < text.length) {
+    const sepIdx = text.indexOf('://', searchFrom);
+    if (sepIdx === -1) break;
+    const minSchemeStart = Math.max(cursor, sepIdx - 32);
+    let schemeStart = sepIdx;
+    while (schemeStart > minSchemeStart && isUrlSchemeChar(text.charCodeAt(schemeStart - 1))) {
+      schemeStart -= 1;
+    }
+    while (schemeStart < sepIdx && !isAsciiAlpha(text.charCodeAt(schemeStart))) {
+      schemeStart += 1;
+    }
+    const authorityStart = sepIdx + 3;
+    if (schemeStart === sepIdx) {
+      searchFrom = authorityStart;
+      continue;
+    }
+    let pos = authorityStart;
+    let lastAt = -1;
+    while (pos < text.length) {
+      if (text.startsWith('[REDACTED]', pos)) {
+        pos += '[REDACTED]'.length;
+        continue;
+      }
+      const ch = text[pos]!;
+      if (ch === ':' && text[pos + 1] === '/' && text[pos + 2] === '/') {
+        break;
+      }
+      if (
+        ch === '/' ||
+        ch === '?' ||
+        ch === '#' ||
+        ch === '"' ||
+        ch === '`' ||
+        ch === '[' ||
+        ch === ']' ||
+        ch === '<' ||
+        ch === '>' ||
+        ch === '{' ||
+        ch === '}' ||
+        ch === '|' ||
+        ch === '\\' ||
+        /\s/u.test(ch)
+      ) {
+        break;
+      }
+      if (ch === '@') {
+        lastAt = pos;
+      }
+      pos += 1;
+    }
+    if (lastAt > authorityStart) {
+      const userinfo = text.slice(authorityStart, lastAt);
+      const replacement = userinfo.includes(':') ? '[REDACTED]:[REDACTED]' : '[REDACTED]';
+      out += text.slice(cursor, authorityStart) + replacement;
+      cursor = lastAt;
+    }
+    searchFrom = Math.max(authorityStart, pos);
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function normalizeForRedaction(
+  text: string,
+  maxNormalizedUnits: number
+): { readonly text: string; readonly truncated: boolean } {
+  let out = '';
+  let prevWasControl = false;
+  let started = false;
+  let truncated = false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (out.length >= maxNormalizedUnits) {
+      truncated = true;
+      break;
+    }
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          if (out.length + 2 > maxNormalizedUnits) {
+            truncated = true;
+            break;
+          }
+          if (prevWasControl && started) {
+            out += ' ';
+            if (out.length + 2 > maxNormalizedUnits) {
+              truncated = true;
+              break;
+            }
+          }
+          prevWasControl = false;
+          started = true;
+          out += text[i]! + text[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      prevWasControl = true;
+      continue;
+    }
+    if (!started && /\s/u.test(text[i]!)) {
+      continue;
+    }
+    if (prevWasControl && started) {
+      out += ' ';
+      if (out.length >= maxNormalizedUnits) {
+        truncated = true;
+        break;
+      }
+    }
+    prevWasControl = false;
+    started = true;
+    out += text[i]!;
+  }
+  return { text: out.trimEnd(), truncated };
+}
+
+function redactCandidatesWithLimit(
+  input: string,
+  candidates: readonly string[],
+  safeLimit: number | null
+): { readonly text: string; readonly limit: number } {
+  let current = input;
+  let limit = safeLimit ?? current.length;
+  for (const secret of candidates) {
+    if (!secret) continue;
+    let pos = 0;
+    let next = '';
+    let nextLimit = limit;
+    let found = false;
+    while (pos < current.length) {
+      const idx = current.indexOf(secret, pos);
+      if (idx === -1) {
+        next += current.slice(pos);
+        break;
+      }
+      found = true;
+      next += `${current.slice(pos, idx)}[REDACTED]`;
+      const matchEnd = idx + secret.length;
+      if (safeLimit !== null) {
+        if (matchEnd <= limit) {
+          nextLimit += '[REDACTED]'.length - secret.length;
+        } else if (idx < limit) {
+          nextLimit = next.length;
+        }
+      }
+      pos = matchEnd;
+    }
+    if (found) {
+      current = next;
+      limit = safeLimit !== null ? Math.max(0, nextLimit) : current.length;
+    }
+  }
+  return { text: current, limit };
+}
+
+export function redactSecretPatterns(
+  text: string,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  const input = typeof text === 'string' ? text : '';
+  const candidates: string[] = [];
+  let maxCandidateLength = 0;
+  if (safeIsArray(extraSecrets)) {
+    let secretsLen = 0;
+    try {
+      secretsLen = Math.min(extraSecrets.length, 128);
+    } catch {
+      secretsLen = 0;
+    }
+    for (let i = 0; i < secretsLen; i += 1) {
+      let secret: unknown;
+      try {
+        secret = Object.hasOwn(extraSecrets, i) ? extraSecrets[i] : undefined;
+      } catch {
+        secret = undefined;
+      }
+      if (typeof secret === 'string') {
+        const sanitizedRaw = stripLoneSurrogates(secret).replace(/\p{Cc}+/gu, ' ');
+        const trimmed = sanitizedRaw.trim();
+        if (trimmed.length >= 6) {
+          if (sanitizedRaw !== trimmed) {
+            appendArrayElement(candidates, sanitizedRaw);
+            if (sanitizedRaw.length > maxCandidateLength) {
+              maxCandidateLength = sanitizedRaw.length;
+            }
+          }
+          appendArrayElement(candidates, trimmed);
+          if (trimmed.length > maxCandidateLength) {
+            maxCandidateLength = trimmed.length;
+          }
+        }
+      }
+    }
+    candidates.sort((a, b) => b.length - a.length);
+  }
+
+  const dropMargin = Math.max(MAX_ENV_CREDENTIAL_LENGTH, maxCandidateLength, 64);
+  const scanLimit = MAX_REDACT_SCAN_LENGTH + dropMargin;
+  const normalized = normalizeForRedaction(input, scanLimit);
+
+  let out: string;
+  if (normalized.truncated) {
+    const safeLimit = Math.max(0, normalized.text.length - dropMargin);
+    const mapped = redactCandidatesWithLimit(normalized.text, candidates, safeLimit);
+    let cutAt = Math.min(mapped.limit, mapped.text.length);
+    if (cutAt > 0 && cutAt < mapped.text.length && !/\s/u.test(mapped.text[cutAt - 1]!)) {
+      let wsCut = cutAt;
+      while (wsCut > 0 && !/\s/u.test(mapped.text[wsCut - 1]!)) {
+        wsCut -= 1;
+      }
+      cutAt = wsCut;
+    }
+    out = truncateUtf16Safe(mapped.text, cutAt).trimEnd();
+  } else {
+    out = redactCandidatesWithLimit(normalized.text, candidates, null).text;
+  }
+
+  const redacted = redactUrlUserinfo(out)
+    .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
+      '[REDACTED]'
+    )
+    .replace(/\bAIza[0-9A-Za-z_-]{10,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
+    .replace(
+      /\b(?:sb_secret|sb_publishable|sbp|dos_sk|sk_live|sk_test|pk_live|pk_test)_[A-Za-z0-9_-]+/gi,
+      '[REDACTED]'
+    )
+    .replace(
+      /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)["']?\s*[:=]\s*)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(\bauthorization["']?\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    );
+
+  if (normalized.truncated) {
+    const suffix = ' [truncated]';
+    const trimmed = truncateUtf16Safe(redacted, MAX_REDACT_INPUT_LENGTH - suffix.length).trimEnd();
+    return trimmed ? `${trimmed}${suffix}` : '[truncated]';
+  }
+  return truncateUtf16Safe(redacted, MAX_REDACT_INPUT_LENGTH).trimEnd();
+}
+
+function appendEnvSecretVariants(
+  target: Array<string | undefined>,
+  key: string,
+  value: string
+): void {
+  appendArrayElement(target, value);
+  if (key === 'SUPABASE_URL' || key === 'NEXT_PUBLIC_SUPABASE_URL') {
+    const trimmed = value.trim();
+    const withoutTrailingSlash = trimmed.replace(/\/+$/, '');
+    if (withoutTrailingSlash.length >= 6 && withoutTrailingSlash !== value) {
+      appendArrayElement(target, withoutTrailingSlash);
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.origin && parsed.origin !== 'null' && parsed.origin.length >= 6) {
+        appendArrayElement(target, parsed.origin);
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (host.length >= 6 && host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]') {
+        appendArrayElement(target, host);
+      }
+    } catch {
+      // Malformed URL strings are still covered by raw and trimmed entries above.
+    }
+  }
+}
+
+function collectEnvSecrets(env?: unknown): Array<string | undefined> {
+  const extraSecrets: Array<string | undefined> = [];
+  if (isEnvRecord(env)) {
+    for (const key of ENV_SECRET_KEYS) {
+      const value = readOwnPropStrict(env, key);
+      if (typeof value === 'string') {
+        appendEnvSecretVariants(extraSecrets, key, value);
+      }
+    }
+  }
+  return extraSecrets;
+}
+
+function extractRawErrorText(raw: unknown): string {
+  if (typeof raw === 'string') {
+    return raw;
+  }
+  if (typeof raw === 'symbol') {
+    try {
+      return Symbol.prototype.toString.call(raw);
+    } catch {
+      return 'unknown error';
+    }
+  }
+  let isErr = false;
+  try {
+    isErr = raw instanceof Error;
+  } catch {
+    isErr = false;
+  }
+  if (isErr) {
+    let msg: unknown;
+    try {
+      const desc = Object.getOwnPropertyDescriptor(raw as object, 'message');
+      if (
+        desc &&
+        (Object.hasOwn(desc, 'get') || Object.hasOwn(desc, 'set')) &&
+        typeof desc.get !== 'function'
+      ) {
+        msg = undefined;
+      } else {
+        msg = (raw as Error).message;
+      }
+    } catch {
+      msg = undefined;
+    }
+    return typeof msg === 'string' && msg.length > 0 ? msg : 'unknown error';
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const ownMsg = readOwnPropStrict(raw, 'message');
+    if (typeof ownMsg === 'string' && ownMsg.length > 0) {
+      return ownMsg;
+    }
+  }
+  try {
+    return String(raw);
+  } catch {
+    return 'unknown error';
+  }
+}
+
+function mergeWithProcessEnvSecrets(
+  extraSecrets?: readonly (string | undefined)[]
+): Array<string | undefined> {
+  const combined = collectEnvSecrets(typeof process !== 'undefined' ? process.env : undefined);
+  if (safeIsArray(extraSecrets)) {
+    let len = 0;
+    try {
+      len = Math.min(extraSecrets.length, 64);
+    } catch {
+      len = 0;
+    }
+    for (let i = 0; i < len; i += 1) {
+      try {
+        if (Object.hasOwn(extraSecrets, i)) {
+          appendArrayElement(combined, extraSecrets[i]);
+        }
+      } catch {
+        // Ignore unreadable extra secret entries.
+      }
+    }
+  }
+  return combined;
+}
+
+function formatBoundedSnapshotPath(snapshotPath: string | undefined): string {
+  if (!snapshotPath) return 'none';
+  const clean = stripLoneSurrogates(snapshotPath)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+  if (!clean) return 'none';
+  if (clean.length <= MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH) return clean;
+  const base = path.basename(clean);
+  if (base && base.length + 4 <= MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH) {
+    return `.../${base}`;
+  }
+  const tailBudget = MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH - 3;
+  return `...${truncateUtf16Safe(stripLoneSurrogates(clean.slice(-tailBudget)), tailBudget)}`;
+}
+
+function formatBoundedPartialFailure(problems: readonly string[], recoverySuffix: string): string {
+  const joined = problems.join(' | ');
+  const problemBudget = Math.max(80, MAX_RECOVERY_ERROR_LENGTH - recoverySuffix.length);
+  if (joined.length <= problemBudget) {
+    return `${joined}${recoverySuffix}`;
+  }
+  const boundedProblems = `${truncateUtf16Safe(joined, problemBudget - 3).trimEnd()}...`;
+  return `${boundedProblems}${recoverySuffix}`;
+}
+
+function redactErrorText(
+  raw: unknown,
+  extraSecrets?: readonly (string | undefined)[],
+  maxUnits = 500
+): string {
+  const redacted = redactSecretPatterns(extractRawErrorText(raw), extraSecrets);
+  if (redacted.length <= maxUnits) {
+    return redacted.trimEnd() || 'unknown error';
+  }
+  const noteMarkers = [' (changed so far: ', ' (restored so far: '];
+  let noteStart = -1;
+  for (const marker of noteMarkers) {
+    const idx = redacted.lastIndexOf(marker);
+    if (idx !== -1 && idx > noteStart) {
+      noteStart = idx;
+    }
+  }
+  if (noteStart > 0) {
+    const head = redacted.slice(0, noteStart);
+    const note = redacted.slice(noteStart);
+    const minHeadBudget = Math.min(head.length, 48);
+    const maxNoteBudget = Math.max(
+      64,
+      Math.floor(maxUnits * 0.55),
+      Math.max(0, maxUnits - minHeadBudget)
+    );
+    const boundedNote =
+      note.length <= maxNoteBudget
+        ? note
+        : `${truncateUtf16Safe(note, maxNoteBudget - 1).trimEnd()})`;
+    const headBudget = Math.max(0, maxUnits - boundedNote.length);
+    if (headBudget <= 3) {
+      return truncateUtf16Safe(boundedNote.trimStart(), maxUnits).trimEnd() || 'unknown error';
+    }
+    const boundedHead =
+      head.length <= headBudget ? head : `${truncateUtf16Safe(head, headBudget - 3).trimEnd()}...`;
+    return `${boundedHead}${boundedNote}`.trimEnd() || 'unknown error';
+  }
+  return truncateUtf16Safe(redacted, maxUnits).trimEnd() || 'unknown error';
+}
+
+export function formatErrorMessage(
+  err: unknown,
+  env: unknown = typeof process !== 'undefined' ? process.env : undefined
+): string {
+  return redactErrorText(err, collectEnvSecrets(env));
+}
+
+function safeErrorMessage(
+  err: unknown,
+  envOrSecrets: unknown = typeof process !== 'undefined' ? process.env : undefined
+): string {
+  if (safeIsArray(envOrSecrets)) {
+    return redactErrorText(
+      err,
+      mergeWithProcessEnvSecrets(envOrSecrets as readonly (string | undefined)[])
+    );
+  }
+  return formatErrorMessage(err, envOrSecrets);
 }
 
 function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
@@ -232,35 +849,84 @@ async function assertNoSymlinkPath(
       if (await isAllowedSystemRootSymlink(cur, i, realpathFn)) {
         continue;
       }
-      throw new Error(`${label} must not traverse a symbolic link: ${cur}`);
+      throw new UnsafeFileError(`${label} must not traverse a symbolic link: ${cur}`);
     }
     if (!st.isDirectory()) {
-      throw new Error(`${label} is not a directory: ${cur}`);
+      throw new UnsafeFileError(`${label} is not a directory: ${cur}`);
     }
+  }
+}
+
+interface CreatedFileIdentity {
+  readonly dev: number | bigint;
+  readonly ino: number | bigint;
+}
+
+function readFileIdentity(st: unknown): CreatedFileIdentity | null {
+  if (typeof st !== 'object' || st === null) return null;
+  const dev = readOwnPropStrict(st, 'dev');
+  const ino = readOwnPropStrict(st, 'ino');
+  const validId = (v: unknown): v is number | bigint =>
+    (typeof v === 'bigint' && v >= 0n) ||
+    (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && !Object.is(v, -0));
+  if (!validId(dev) || !validId(ino)) return null;
+  if (ino === 0 || ino === 0n) return null;
+  return { dev, ino };
+}
+
+function sameFileIdentity(a: CreatedFileIdentity, b: CreatedFileIdentity): boolean {
+  try {
+    return BigInt(a.dev) === BigInt(b.dev) && BigInt(a.ino) === BigInt(b.ino);
+  } catch {
+    return false;
   }
 }
 
 async function readRegularFileUtf8NoFollow(
   resolvedPath: string,
   maxBytes: number,
-  label: string
+  label: string,
+  openFn: typeof open = open,
+  expectedIdentity?: CreatedFileIdentity | null
 ): Promise<string> {
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   let handle: Awaited<ReturnType<typeof open>>;
   try {
-    handle = await open(resolvedPath, flags);
+    handle = await openFn(resolvedPath, flags);
   } catch (err) {
     if (isErrnoCode(err, 'ELOOP')) {
-      throw new Error(`${label} must not be a symbolic link: ${resolvedPath}`);
+      throw new UnsafeFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (isErrnoCode(err, 'EISDIR')) {
+      throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
     }
     throw err;
   }
+  let decoded = '';
+  let hasErr = false;
+  let hasPendingCloseErr = false;
+  let pendingCloseErr: unknown;
   try {
     const st = await handle.stat();
-    if (!st.isFile()) {
-      throw new Error(`${label} is not a regular file: ${resolvedPath}`);
+    if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+      throw new UnsafeFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
     }
-    if (!Number.isSafeInteger(st.size) || st.size > maxBytes) {
+    if (!st.isFile()) {
+      throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (expectedIdentity !== undefined && expectedIdentity !== null) {
+      const readIdentity = readFileIdentity(st);
+      if (readIdentity !== null && !sameFileIdentity(expectedIdentity, readIdentity)) {
+        throw new UnsafeFileError(
+          `${label} was replaced before read-back verification: ${resolvedPath}`
+        );
+      }
+    }
+    if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
+      throw new Error(`${label} has invalid file size (${st.size} bytes)`);
+    }
+    if (st.size > maxBytes) {
       throw new Error(
         `${label} exceeds maximum allowed size (${st.size} bytes > ${maxBytes} bytes)`
       );
@@ -272,18 +938,200 @@ async function readRegularFileUtf8NoFollow(
       const remaining = maxBytes - total + 1;
       const toRead = Math.min(chunkSize, remaining);
       const buf = Buffer.allocUnsafe(toRead);
-      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      const readResult = await handle.read(buf, 0, toRead, null);
+      const bytesRead =
+        typeof readResult === 'object' && readResult !== null
+          ? readOwnPropStrict(readResult, 'bytesRead')
+          : undefined;
+      if (
+        bytesRead === OWN_PROP_THREW ||
+        typeof bytesRead !== 'number' ||
+        Object.is(bytesRead, -0) ||
+        !Number.isSafeInteger(bytesRead) ||
+        bytesRead < 0 ||
+        bytesRead > toRead
+      ) {
+        throw new Error(`${label} read returned invalid byte count`);
+      }
       if (bytesRead === 0) break;
       total += bytesRead;
       if (total > maxBytes) {
         throw new Error(`${label} exceeds maximum allowed size (max ${maxBytes} bytes)`);
       }
-      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+      appendArrayElement(chunks, bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
     }
-    return Buffer.concat(chunks, total).toString('utf8');
+    const combined = Buffer.concat(chunks, total);
+    try {
+      decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(combined);
+    } catch {
+      throw new Error(`${label} contains invalid UTF-8 or lone UTF-16 surrogates`);
+    }
+  } catch (err) {
+    hasErr = true;
+    throw err;
   } finally {
-    await handle.close();
+    try {
+      await handle.close();
+    } catch (closeErr) {
+      if (hasErr) {
+        logger.warn(
+          'strip.file_close',
+          `Failed to close ${label} handle for ${resolvedPath}: ${formatErrorMessage(closeErr)}`
+        );
+      } else {
+        hasPendingCloseErr = true;
+        pendingCloseErr = closeErr;
+      }
+    }
   }
+  if (hasPendingCloseErr) {
+    throw pendingCloseErr;
+  }
+  return decoded;
+}
+
+async function cleanupRegularFileInDir(
+  filePath: string,
+  expectedRealDir: string,
+  label: string,
+  lstatFn: typeof lstat,
+  realpathFn: typeof realpath,
+  unlinkFn: typeof unlink,
+  expectedIdentity: CreatedFileIdentity | null
+): Promise<void> {
+  if (expectedIdentity === null) {
+    logger.warn(
+      'strip.file_cleanup',
+      `Skipped cleanup of ${label} ${filePath}: created file identity (dev/ino) could not be verified`
+    );
+    return;
+  }
+  try {
+    const realParent = await realpathFn(path.dirname(filePath));
+    if (realParent !== expectedRealDir) {
+      return;
+    }
+    const cleanupStat = await lstatFn(filePath);
+    if (cleanupStat.isSymbolicLink() || !cleanupStat.isFile()) {
+      return;
+    }
+    const currentIdentity = readFileIdentity(cleanupStat);
+    if (currentIdentity === null || !sameFileIdentity(expectedIdentity, currentIdentity)) {
+      logger.warn(
+        'strip.file_cleanup',
+        `Skipped cleanup of ${label} ${filePath}: file identity (dev/ino) no longer matches created file`
+      );
+      return;
+    }
+    await unlinkFn(filePath);
+  } catch (cleanupErr) {
+    if (!isErrnoCode(cleanupErr, 'ENOENT')) {
+      logger.warn(
+        'strip.file_cleanup',
+        `Failed to clean up partial ${label} ${filePath}: ${formatErrorMessage(cleanupErr)}`
+      );
+    }
+  }
+}
+
+async function writeRegularFileExclusiveNoFollow(
+  resolvedPath: string,
+  text: string,
+  label: string,
+  openFn: typeof open = open,
+  cleanupContext?: {
+    readonly expectedRealDir: string;
+    readonly lstatFn: typeof lstat;
+    readonly realpathFn: typeof realpath;
+    readonly unlinkFn: typeof unlink;
+  }
+): Promise<CreatedFileIdentity | null> {
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW ?? 0) |
+    (fsConstants.O_NONBLOCK ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await openFn(resolvedPath, flags, 0o600);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new UnsafeFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (isErrnoCode(err, 'EISDIR')) {
+      throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    throw err;
+  }
+  let createdIdentity: CreatedFileIdentity | null = null;
+  let hasErr = false;
+  let caughtErr: unknown;
+  let hasPendingCloseErr = false;
+  let pendingCloseErr: unknown;
+  try {
+    const st = await handle.stat();
+    if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+      throw new UnsafeFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (!st.isFile()) {
+      throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    createdIdentity = readFileIdentity(st);
+    const buf = Buffer.from(text, 'utf8');
+    let offset = 0;
+    while (offset < buf.length) {
+      const writeResult = await handle.write(buf, offset, buf.length - offset, null);
+      const bytesWritten =
+        typeof writeResult === 'object' && writeResult !== null
+          ? readOwnPropStrict(writeResult, 'bytesWritten')
+          : undefined;
+      if (
+        bytesWritten === OWN_PROP_THREW ||
+        typeof bytesWritten !== 'number' ||
+        Object.is(bytesWritten, -0) ||
+        !Number.isSafeInteger(bytesWritten) ||
+        bytesWritten <= 0 ||
+        bytesWritten > buf.length - offset
+      ) {
+        throw new Error(`${label} write returned invalid byte count`);
+      }
+      offset += bytesWritten;
+    }
+  } catch (err) {
+    hasErr = true;
+    caughtErr = err;
+  } finally {
+    try {
+      await handle.close();
+    } catch (closeErr) {
+      if (hasErr) {
+        logger.warn(
+          'strip.file_close',
+          `Failed to close ${label} handle for ${resolvedPath}: ${formatErrorMessage(closeErr)}`
+        );
+      } else {
+        hasPendingCloseErr = true;
+        pendingCloseErr = closeErr;
+      }
+    }
+  }
+  if (hasErr || hasPendingCloseErr) {
+    const finalErr = hasErr ? caughtErr : pendingCloseErr;
+    if (cleanupContext && !(finalErr instanceof UnsafeFileError)) {
+      await cleanupRegularFileInDir(
+        resolvedPath,
+        cleanupContext.expectedRealDir,
+        label,
+        cleanupContext.lstatFn,
+        cleanupContext.realpathFn,
+        cleanupContext.unlinkFn,
+        createdIdentity
+      );
+    }
+    throw finalErr;
+  }
+  return createdIdentity;
 }
 
 export function validateSafePathArg(value: unknown, flagName: string): string {
@@ -544,10 +1392,25 @@ function validateOnlyEntries(raw: unknown): string[] | undefined {
   return normalizeOnlyList(dense, 'row keys (<table>:<id>)');
 }
 
-function validateStripArgs(args: unknown, caller: string): StripArgs {
+function validateStripArgs(args: unknown, caller: string, mode: 'strip' | 'revert'): StripArgs {
   if (!isPlainRecord(args)) {
     throw new Error(`${caller}: args must be a plain object`);
   }
+  const unsafeArgsKey = hasUnsafeOwnKey(args);
+  if (unsafeArgsKey === OWN_PROP_THREW || unsafeArgsKey) {
+    throw new Error(`${caller}: args contains an unsafe property key`);
+  }
+  const rawRevert = readOwnPropStrict(args, 'revert');
+  if (rawRevert === OWN_PROP_THREW) {
+    throw new Error(`${caller}: args.revert could not be read`);
+  }
+  if (mode === 'strip' && rawRevert !== undefined) {
+    throw new Error(
+      `${caller} does not run --revert: load the snapshot with loadStripSnapshotFile and call runRevert instead (nothing written)`
+    );
+  }
+  const revert =
+    rawRevert === undefined ? undefined : validateSafePathArg(rawRevert, 'args.revert');
   const rawApply = readOwnPropStrict(args, 'apply');
   if (rawApply === OWN_PROP_THREW || typeof rawApply !== 'boolean') {
     throw new Error(`${caller}: args.apply must be a boolean`);
@@ -577,21 +1440,30 @@ function validateStripArgs(args: unknown, caller: string): StripArgs {
   if (rawOnly === OWN_PROP_THREW) {
     throw new Error(`${caller}: args.only could not be read`);
   }
+  if (mode === 'revert' && rawOnly !== undefined) {
+    throw new Error(`${caller}: args.only cannot be used with revert`);
+  }
   const only = validateOnlyEntries(rawOnly);
   const rawSnapshotDir = readOwnPropStrict(args, 'snapshotDir');
   if (rawSnapshotDir === OWN_PROP_THREW) {
     throw new Error(`${caller}: args.snapshotDir could not be read`);
   }
+  if (mode === 'revert' && rawSnapshotDir !== undefined) {
+    throw new Error(`${caller}: args.snapshotDir cannot be used with revert`);
+  }
   const snapshotDir =
     rawSnapshotDir === undefined
       ? undefined
       : validateSafePathArg(rawSnapshotDir, 'args.snapshotDir');
-  const rawRevert = readOwnPropStrict(args, 'revert');
-  if (rawRevert === OWN_PROP_THREW) {
-    throw new Error(`${caller}: args.revert could not be read`);
+  if (!rawApply && expect !== undefined) {
+    throw new Error(`${caller}: args.expect only goes with args.apply`);
   }
-  const revert =
-    rawRevert === undefined ? undefined : validateSafePathArg(rawRevert, 'args.revert');
+  if (!rawApply && planHash !== undefined) {
+    throw new Error(`${caller}: args.planHash only goes with args.apply`);
+  }
+  if (!rawApply && snapshotDir !== undefined) {
+    throw new Error(`${caller}: args.snapshotDir only goes with args.apply`);
+  }
   return {
     apply: rawApply,
     ...(only !== undefined ? { only } : {}),
@@ -606,6 +1478,10 @@ function validateStripDeps(deps: unknown, caller: string): StripDeps {
   if (deps === undefined) return {};
   if (!isPlainRecord(deps)) {
     throw new Error(`${caller}: deps must be a plain object`);
+  }
+  const unsafeDepsKey = hasUnsafeOwnKey(deps);
+  if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+    throw new Error(`${caller}: deps contains an unsafe property key`);
   }
   const rawWriteSnapshot = readOwnPropStrict(deps, 'writeSnapshot');
   if (rawWriteSnapshot === OWN_PROP_THREW) {
@@ -900,21 +1776,29 @@ export interface StripSnapshotWriterDeps {
   readonly mkdirFn?: typeof mkdir;
   readonly writeFileFn?: typeof writeFile;
   readonly readFileFn?: typeof readFile;
+  readonly openFn?: typeof open;
   readonly lstatFn?: typeof lstat;
   readonly realpathFn?: typeof realpath;
+  readonly unlinkFn?: typeof unlink;
 }
+
+export type StripSnapshotReadDeps = Pick<
+  StripSnapshotWriterDeps,
+  'openFn' | 'lstatFn' | 'realpathFn'
+>;
 
 function readOptionalFn<T extends (...args: never[]) => unknown>(
   deps: Record<string, unknown>,
-  key: string
+  key: string,
+  owner = 'createStripSnapshotWriter'
 ): T | undefined {
   const val = readOwnPropStrict(deps, key);
   if (val === OWN_PROP_THREW) {
-    throw new Error(`createStripSnapshotWriter deps.${key} could not be read`);
+    throw new Error(`${owner} deps.${key} could not be read`);
   }
   if (val === undefined) return undefined;
   if (typeof val !== 'function') {
-    throw new Error(`createStripSnapshotWriter deps.${key} must be a function`);
+    throw new Error(`${owner} deps.${key} must be a function`);
   }
   return val as T;
 }
@@ -926,19 +1810,27 @@ export function createStripSnapshotWriter(
   const safeDir = validateSafePathArg(dir, 'snapshotDir');
   const resolvedDir = path.resolve(safeDir);
   let mkdirFn = mkdir;
-  let writeFileFn = writeFile;
+  let customWriteFileFn: typeof writeFile | undefined;
   let readFileFn: typeof readFile | undefined;
+  let openFn = open;
   let lstatFn = lstat;
   let realpathFn = realpath;
+  let unlinkFn = unlink;
   if (deps !== undefined) {
     if (!isPlainRecord(deps)) {
       throw new Error('createStripSnapshotWriter deps must be a plain object');
     }
+    const unsafeDepsKey = hasUnsafeOwnKey(deps);
+    if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+      throw new Error('createStripSnapshotWriter deps contains an unsafe property key');
+    }
     mkdirFn = readOptionalFn<typeof mkdir>(deps, 'mkdirFn') ?? mkdir;
-    writeFileFn = readOptionalFn<typeof writeFile>(deps, 'writeFileFn') ?? writeFile;
+    customWriteFileFn = readOptionalFn<typeof writeFile>(deps, 'writeFileFn');
     readFileFn = readOptionalFn<typeof readFile>(deps, 'readFileFn');
+    openFn = readOptionalFn<typeof open>(deps, 'openFn') ?? open;
     lstatFn = readOptionalFn<typeof lstat>(deps, 'lstatFn') ?? lstat;
     realpathFn = readOptionalFn<typeof realpath>(deps, 'realpathFn') ?? realpath;
+    unlinkFn = readOptionalFn<typeof unlink>(deps, 'unlinkFn') ?? unlink;
   }
 
   return async snapshot => {
@@ -967,54 +1859,157 @@ export function createStripSnapshotWriter(
       rel.includes(path.sep) ||
       rel.includes('/') ||
       rel.includes('\\') ||
-      path.isAbsolute(rel)
+      path.isAbsolute(rel) ||
+      path.dirname(file) !== resolvedDir
     ) {
       throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
     }
-    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(snapshot, null, 2);
+    } catch (err) {
+      throw new Error(`snapshot could not be serialized: ${safeErrorMessage(err)}`);
+    }
+    if (typeof serialized !== 'string') {
+      throw new Error('snapshot could not be serialized');
+    }
+    const text = `${serialized}\n`;
     const byteLength = Buffer.byteLength(text, 'utf8');
     if (byteLength > MAX_SNAPSHOT_FILE_BYTES) {
       throw new Error(
         `snapshot exceeds maximum allowed size (${byteLength} bytes > ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
       );
     }
+    if (hasLoneSurrogate(text) || hasJsonEscapedLoneSurrogate(text)) {
+      throw new Error('snapshot contains lone UTF-16 surrogates');
+    }
     await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
-    await mkdirFn(resolvedDir, { recursive: true });
+    await mkdirFn(resolvedDir, { recursive: true, mode: 0o700 });
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
     const dirStat = await lstatFn(resolvedDir);
     const allowedRootSymlink =
       dirStat.isSymbolicLink() && (await isAllowedSystemRootSymlink(resolvedDir, 0, realpathFn));
     if (!allowedRootSymlink && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
-      throw new Error('snapshot directory must be a real directory, not a symbolic link');
+      throw new UnsafeFileError('snapshot directory must be a real directory, not a symbolic link');
     }
-    await writeFileFn(file, text, { flag: 'wx', encoding: 'utf8' });
-    const fileStat = await lstatFn(file);
-    if (fileStat.isSymbolicLink()) {
-      throw new Error(`snapshot ${file} must not be a symbolic link`);
+    const realDir = await realpathFn(resolvedDir);
+    const resolvedRealFile = path.resolve(realDir, filename);
+    if (
+      path.dirname(resolvedRealFile) !== realDir ||
+      path.basename(resolvedRealFile) !== filename
+    ) {
+      throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
     }
-    if (!fileStat.isFile()) {
-      throw new Error(`snapshot ${file} is not a regular file`);
+    let existingStat: Awaited<ReturnType<typeof lstat>> | null = null;
+    try {
+      existingStat = await lstatFn(file);
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw err;
+      }
     }
-    const back = readFileFn
-      ? await readFileFn(file, 'utf8')
-      : await readRegularFileUtf8NoFollow(file, MAX_SNAPSHOT_FILE_BYTES, 'snapshot');
-    if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
+    if (existingStat !== null) {
+      if (existingStat.isSymbolicLink()) {
+        throw new UnsafeFileError(`snapshot ${file} must not be a symbolic link`);
+      }
+      if (!existingStat.isFile()) {
+        throw new UnsafeFileError(`snapshot ${file} is not a regular file`);
+      }
+    }
+    let createdIdentity: CreatedFileIdentity | null = null;
+    if (customWriteFileFn) {
+      await customWriteFileFn(file, text, { flag: 'wx', encoding: 'utf8', mode: 0o600 });
+    } else {
+      createdIdentity = await writeRegularFileExclusiveNoFollow(file, text, 'snapshot', openFn, {
+        expectedRealDir: realDir,
+        lstatFn,
+        realpathFn,
+        unlinkFn,
+      });
+    }
+    try {
+      const fileStat = await lstatFn(file);
+      if (fileStat.isSymbolicLink()) {
+        throw new UnsafeFileError(`snapshot ${file} must not be a symbolic link`);
+      }
+      if (!fileStat.isFile()) {
+        throw new UnsafeFileError(`snapshot ${file} is not a regular file`);
+      }
+      if (!customWriteFileFn) {
+        if (createdIdentity !== null) {
+          const verifiedIdentity = readFileIdentity(fileStat);
+          if (verifiedIdentity !== null && !sameFileIdentity(createdIdentity, verifiedIdentity)) {
+            throw new UnsafeFileError(`snapshot ${file} was replaced before verification`);
+          }
+        }
+        const realFile = await realpathFn(file);
+        if (path.dirname(realFile) !== realDir || path.basename(realFile) !== filename) {
+          throw new UnsafeFileError(`snapshot path escapes snapshot directory: ${filename}`);
+        }
+      }
+      const back = readFileFn
+        ? await readFileFn(file, 'utf8')
+        : await readRegularFileUtf8NoFollow(
+            file,
+            MAX_SNAPSHOT_FILE_BYTES,
+            'snapshot',
+            openFn,
+            createdIdentity
+          );
+      if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
+    } catch (verifyErr) {
+      if (!customWriteFileFn && !(verifyErr instanceof UnsafeFileError)) {
+        await cleanupRegularFileInDir(
+          file,
+          realDir,
+          'snapshot',
+          lstatFn,
+          realpathFn,
+          unlinkFn,
+          createdIdentity
+        );
+      }
+      throw verifyErr;
+    }
     return file;
   };
 }
 
 /** Reads and validates a snapshot file from disk, rejecting unsafe paths, symlinks, non-regular files, and oversized files. */
-export async function loadStripSnapshotFile(filePath: string): Promise<StripSnapshot> {
+export async function loadStripSnapshotFile(
+  filePath: string,
+  deps?: StripSnapshotReadDeps
+): Promise<StripSnapshot> {
   const safePath = validateSafePathArg(filePath, '--revert');
+  let openFn = open;
+  let lstatFn = lstat;
+  let realpathFn = realpath;
+  if (deps !== undefined) {
+    if (!isPlainRecord(deps)) {
+      throw new Error('loadStripSnapshotFile deps must be a plain object');
+    }
+    const unsafeDepsKey = hasUnsafeOwnKey(deps);
+    if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+      throw new Error('loadStripSnapshotFile deps contains an unsafe property key');
+    }
+    openFn = readOptionalFn<typeof open>(deps, 'openFn', 'loadStripSnapshotFile') ?? open;
+    lstatFn = readOptionalFn<typeof lstat>(deps, 'lstatFn', 'loadStripSnapshotFile') ?? lstat;
+    realpathFn =
+      readOptionalFn<typeof realpath>(deps, 'realpathFn', 'loadStripSnapshotFile') ?? realpath;
+  }
   const resolvedPath = path.resolve(safePath);
-  await assertNoSymlinkPath(path.dirname(resolvedPath), lstat, realpath, 'snapshot directory');
-  const st = await lstat(resolvedPath);
+  await assertNoSymlinkPath(path.dirname(resolvedPath), lstatFn, realpathFn, 'snapshot directory');
+  const st = await lstatFn(resolvedPath);
   if (st.isSymbolicLink()) {
-    throw new Error(`snapshot file must not be a symbolic link: ${safePath}`);
+    throw new UnsafeFileError(`snapshot file must not be a symbolic link: ${safePath}`);
   }
   if (!st.isFile()) {
-    throw new Error(`snapshot file is not a regular file: ${safePath}`);
+    throw new UnsafeFileError(`snapshot file is not a regular file: ${safePath}`);
   }
-  if (!Number.isSafeInteger(st.size) || st.size > MAX_SNAPSHOT_FILE_BYTES) {
+  if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
+    throw new Error(`snapshot file has invalid file size (${st.size} bytes)`);
+  }
+  if (st.size > MAX_SNAPSHOT_FILE_BYTES) {
     throw new Error(
       `snapshot file exceeds maximum allowed size (${st.size} bytes > ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
     );
@@ -1022,8 +2017,12 @@ export async function loadStripSnapshotFile(filePath: string): Promise<StripSnap
   const text = await readRegularFileUtf8NoFollow(
     resolvedPath,
     MAX_SNAPSHOT_FILE_BYTES,
-    'snapshot file'
+    'snapshot file',
+    openFn
   );
+  if (hasLoneSurrogate(text) || hasJsonEscapedLoneSurrogate(text)) {
+    throw new Error('snapshot file contains lone UTF-16 surrogates');
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -1148,12 +2147,13 @@ export interface StripResult {
   readonly snapshotPath?: string;
 }
 
-export async function runStrip(
+async function runStripWithSecrets(
   store: StripStore,
   args: StripArgs,
-  deps: StripDeps = {}
+  deps: StripDeps = {},
+  extraSecrets?: readonly (string | undefined)[]
 ): Promise<StripResult> {
-  const validArgs = validateStripArgs(args, 'runStrip');
+  const validArgs = validateStripArgs(args, 'runStrip', 'strip');
   const validDeps = validateStripDeps(deps, 'runStrip');
   const validStore = validateStripStore(
     store,
@@ -1192,7 +2192,9 @@ export async function runStrip(
     try {
       snapshotPath = await validDeps.writeSnapshot(buildStripSnapshot(plan));
     } catch (err) {
-      throw new Error(`snapshot could not be written, nothing changed: ${safeErrorMessage(err)}`);
+      throw new Error(
+        `snapshot could not be written, nothing changed: ${safeErrorMessage(err, extraSecrets)}`
+      );
     }
     logger.info('strip.snapshot', `snapshot written: ${snapshotPath}`);
     validDeps.announce?.(`snapshot: ${snapshotPath}`);
@@ -1213,7 +2215,7 @@ export async function runStrip(
         changedSince.push(`${row.table} ${row.id}`);
       }
     } catch (err) {
-      failureMessage = safeErrorMessage(err);
+      failureMessage = safeErrorMessage(err, extraSecrets);
       break;
     }
   }
@@ -1226,12 +2228,19 @@ export async function runStrip(
       : []),
   ];
   if (problems.length > 0) {
-    throw new Error(
-      `${problems.join(' | ')} (changed so far: ${written}; snapshot ${snapshotPath ?? 'none'}; re-run to re-plan)`
-    );
+    const recoverySuffix = ` (changed so far: ${written}; snapshot ${formatBoundedSnapshotPath(snapshotPath)}; re-run to re-plan)`;
+    throw new Error(formatBoundedPartialFailure(problems, recoverySuffix));
   }
   logger.info('strip.applied', `${written} row(s) stripped`);
   return { dryRun: false, plan, written, ...(snapshotPath ? { snapshotPath } : {}) };
+}
+
+export async function runStrip(
+  store: StripStore,
+  args: StripArgs,
+  deps: StripDeps = {}
+): Promise<StripResult> {
+  return runStripWithSecrets(store, args, deps);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1320,13 +2329,14 @@ export function formatRevertPlan(plan: RevertPlan): string {
   return lines.join('\n');
 }
 
-export async function runRevert(
+async function runRevertWithSecrets(
   store: StripStore,
   snapshot: StripSnapshot,
   args: StripArgs,
-  deps: Pick<StripDeps, 'announce'> = {}
+  deps: Pick<StripDeps, 'announce'> = {},
+  extraSecrets?: readonly (string | undefined)[]
 ): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
-  const validArgs = validateStripArgs(args, 'runRevert');
+  const validArgs = validateStripArgs(args, 'runRevert', 'revert');
   const validDeps = validateStripDeps(deps, 'runRevert');
   const validStore = validateStripStore(
     store,
@@ -1370,7 +2380,7 @@ export async function runRevert(
         changedSince.push(`${row.table} ${row.id}`);
       }
     } catch (err) {
-      failureMessage = safeErrorMessage(err);
+      failureMessage = safeErrorMessage(err, extraSecrets);
       break;
     }
   }
@@ -1383,38 +2393,53 @@ export async function runRevert(
       : []),
   ];
   if (problems.length > 0) {
-    throw new Error(`${problems.join(' | ')} (restored so far: ${written}; re-run to re-plan)`);
+    const recoverySuffix = ` (restored so far: ${written}; re-run to re-plan)`;
+    throw new Error(formatBoundedPartialFailure(problems, recoverySuffix));
   }
   logger.info('strip.reverted', `${written} row(s) restored`);
   return { dryRun: false, plan, written };
+}
+
+export async function runRevert(
+  store: StripStore,
+  snapshot: StripSnapshot,
+  args: StripArgs,
+  deps: Pick<StripDeps, 'announce'> = {}
+): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
+  return runRevertWithSecrets(store, snapshot, args, deps);
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Supabase store                                                                             */
 /* ------------------------------------------------------------------------------------------ */
 
-function formatStripDbError(rawError: unknown): string {
+function formatStripDbError(
+  rawError: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
   if (rawError === OWN_PROP_THREW) {
     return 'PostgREST response error getter threw';
   }
+  const combinedSecrets = mergeWithProcessEnvSecrets(extraSecrets);
   if (typeof rawError === 'string') {
-    const clean = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const clean = truncateUtf16Safe(redactSecretPatterns(rawError, combinedSecrets), 500).trimEnd();
     return clean || 'no error detail returned by the API';
   }
   if (typeof rawError === 'object' && rawError !== null && !safeIsArray(rawError)) {
     try {
       const described = describeDbError(rawError as Parameters<typeof describeDbError>[0]);
       if (described !== 'no error detail returned by the API') {
-        return described;
+        const clean = truncateUtf16Safe(
+          redactSecretPatterns(described, combinedSecrets),
+          500
+        ).trimEnd();
+        return clean || 'no error detail returned by the API';
       }
       if (rawError instanceof Error && typeof rawError.message === 'string') {
-        const clean = rawError.message
-          .replace(/\p{Cc}+/gu, ' ')
-          .trim()
-          .slice(0, 500);
+        const clean = truncateUtf16Safe(
+          redactSecretPatterns(rawError.message, combinedSecrets),
+          500
+        ).trimEnd();
         if (clean) return clean;
       }
       return described;
@@ -1458,7 +2483,8 @@ function validateStripPostgrestStatus(
 
 function validateStripPostgrestEnvelope(
   raw: unknown,
-  action: string
+  action: string,
+  extraSecrets?: readonly (string | undefined)[]
 ): { readonly data: unknown; readonly status: number | undefined } {
   if (!isPlainRecord(raw)) {
     throw new Error(`${action}: PostgREST returned a malformed response envelope`);
@@ -1470,7 +2496,7 @@ function validateStripPostgrestEnvelope(
   }
   const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
   if (rawError !== null && rawError !== undefined) {
-    throw new Error(`${action}: ${formatStripDbError(rawError)}`);
+    throw new Error(`${action}: ${formatStripDbError(rawError, extraSecrets)}`);
   }
   const statusResult = validateStripPostgrestStatus(raw);
   if (!statusResult.ok) {
@@ -1495,8 +2521,12 @@ function validateStripPostgrestEnvelope(
  * errors, invalid/0/1xx/204/205/3xx/4xx/5xx HTTP statuses, non-array or sparse `data`, and
  * malformed/throwing rows.
  */
-function readStripPostgrestArray(raw: unknown, action: string): Record<string, unknown>[] {
-  const { data } = validateStripPostgrestEnvelope(raw, action);
+function readStripPostgrestArray(
+  raw: unknown,
+  action: string,
+  extraSecrets?: readonly (string | undefined)[]
+): Record<string, unknown>[] {
+  const { data } = validateStripPostgrestEnvelope(raw, action, extraSecrets);
   if (!safeIsArray(data)) {
     throw new Error(`${action}: PostgREST returned non-array data`);
   }
@@ -1550,7 +2580,10 @@ function readRequiredId(
   return value;
 }
 
-export function createSupabaseStripStore(supabase: RateSupabaseClient): StripStore {
+export function createSupabaseStripStore(
+  supabase: RateSupabaseClient,
+  extraSecrets?: readonly (string | undefined)[]
+): StripStore {
   return {
     async listCandidateRows(target) {
       const action = `read ${target.table}`;
@@ -1571,7 +2604,7 @@ export function createSupabaseStripStore(supabase: RateSupabaseClient): StripSto
           .limit(PAGE_SIZE);
         if (after !== null) query = query.gt('id', after);
         const raw = await query;
-        const page = readStripPostgrestArray(raw, action);
+        const page = readStripPostgrestArray(raw, action, extraSecrets);
         if (page.length > PAGE_SIZE) {
           throw new Error(
             `${action}: PostgREST returned oversized page (${page.length} rows, max ${PAGE_SIZE})`
@@ -1617,7 +2650,7 @@ export function createSupabaseStripStore(supabase: RateSupabaseClient): StripSto
     async findIdByUrl(target, url) {
       const action = `read ${target.table}`;
       const raw = await supabase.from(target.table).select('id').eq(target.column, url).limit(2);
-      const rows = readStripPostgrestArray(raw, action);
+      const rows = readStripPostgrestArray(raw, action, extraSecrets);
       if (rows.length > 1) {
         throw new Error(`${target.table} has more than one row with the URL ${printable(url)}`);
       }
@@ -1629,7 +2662,7 @@ export function createSupabaseStripStore(supabase: RateSupabaseClient): StripSto
     async readUrl(target, id) {
       const action = `read ${target.table}`;
       const raw = await supabase.from(target.table).select(target.column).eq('id', id).limit(1);
-      const rows = readStripPostgrestArray(raw, action);
+      const rows = readStripPostgrestArray(raw, action, extraSecrets);
       if (rows.length > 1) {
         throw new Error(`${action}: PostgREST returned ${rows.length} rows for single id ${id}`);
       }
@@ -1662,7 +2695,7 @@ export function createSupabaseStripStore(supabase: RateSupabaseClient): StripSto
         .eq('id', id)
         .eq(target.column, oldUrl)
         .select('id');
-      const rows = readStripPostgrestArray(raw, action);
+      const rows = readStripPostgrestArray(raw, action, extraSecrets);
       if (rows.length === 0) {
         return false;
       }
@@ -1680,34 +2713,301 @@ export function createSupabaseStripStore(supabase: RateSupabaseClient): StripSto
   };
 }
 
-/** The job against the database the environment names. */
-export async function stripLocaleUrlPrefix(args: StripArgs): Promise<StripResult> {
-  const validArgs = validateStripArgs(args, 'stripLocaleUrlPrefix');
-  const writeSnapshot = createStripSnapshotWriter(validArgs.snapshotDir ?? DEFAULT_SNAPSHOT_DIR);
-  const store = createSupabaseStripStore(await createRateSupabaseClientFromEnv());
-  return runStrip(store, validArgs, {
-    writeSnapshot,
-    announce: line => process.stdout.write(`${line}\n`),
-  });
+export interface StripLocaleUrlPrefixDeps {
+  readonly createClientFn?: (
+    env?: Record<string, string | undefined>
+  ) => Promise<RateSupabaseClient> | RateSupabaseClient;
+  readonly writeSnapshot?: StripSnapshotWriter;
+  readonly announce?: (line: string) => void;
 }
 
-const isDirectExecution =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]!).href;
+function snapshotStripEnv(
+  env: Record<string, string | undefined>,
+  caller: string
+): {
+  readonly forwardedEnv: Record<string, string | undefined>;
+  readonly runSecrets: readonly string[];
+} {
+  const forwardedEnv: Record<string, string | undefined> = {};
+  const runSecrets: string[] = [];
+  for (const key of ENV_SECRET_KEYS) {
+    const value = readOwnPropStrict(env, key);
+    if (value === OWN_PROP_THREW) {
+      throw new Error(`${caller}: environment variable "${key}" could not be read`);
+    }
+    if (value === undefined) continue;
+    if (typeof value !== 'string') {
+      throw new Error(`${caller}: environment variable "${key}" must be a string`);
+    }
+    forwardedEnv[key] = value;
+    appendEnvSecretVariants(runSecrets, key, value);
+  }
+  return { forwardedEnv, runSecrets };
+}
 
-if (isDirectExecution) {
-  (async () => {
-    dotenv.config({ quiet: true });
-    dotenv.config({ path: '../../.env', quiet: true });
-    const args = parseStripArgs(process.argv.slice(2));
-    if (args.revert) {
-      const snapshot = await loadStripSnapshotFile(args.revert);
-      const store = createSupabaseStripStore(await createRateSupabaseClientFromEnv());
-      const result = await runRevert(store, snapshot, args, {
-        announce: line => process.stdout.write(`${line}\n`),
-      });
+/** The job against the database the environment names. */
+export async function stripLocaleUrlPrefix(
+  args: StripArgs,
+  env: Record<string, string | undefined> = process.env,
+  deps?: StripLocaleUrlPrefixDeps
+): Promise<StripResult> {
+  const validArgs = validateStripArgs(args, 'stripLocaleUrlPrefix', 'strip');
+  const safeEnv = validateEnvObject(env, 'stripLocaleUrlPrefix');
+  let createClientFn: StripLocaleUrlPrefixDeps['createClientFn'];
+  let writeSnapshotFn: StripSnapshotWriter | undefined;
+  let announceFn: ((line: string) => void) | undefined;
+  if (deps !== undefined) {
+    if (!isPlainRecord(deps)) {
+      throw new Error('stripLocaleUrlPrefix: deps must be a plain object');
+    }
+    const unsafeDepsKey = hasUnsafeOwnKey(deps);
+    if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+      throw new Error('stripLocaleUrlPrefix: deps contains an unsafe property key');
+    }
+    createClientFn = readOptionalFn<NonNullable<StripLocaleUrlPrefixDeps['createClientFn']>>(
+      deps,
+      'createClientFn',
+      'stripLocaleUrlPrefix'
+    );
+    writeSnapshotFn = readOptionalFn<StripSnapshotWriter>(
+      deps,
+      'writeSnapshot',
+      'stripLocaleUrlPrefix'
+    );
+    announceFn = readOptionalFn<(line: string) => void>(deps, 'announce', 'stripLocaleUrlPrefix');
+  }
+  const { forwardedEnv, runSecrets } = snapshotStripEnv(safeEnv, 'stripLocaleUrlPrefix');
+  const writeSnapshot =
+    writeSnapshotFn ?? createStripSnapshotWriter(validArgs.snapshotDir ?? DEFAULT_SNAPSHOT_DIR);
+  const clientFactory = createClientFn ?? createRateSupabaseClientFromEnv;
+  let client: RateSupabaseClient;
+  try {
+    client = await clientFactory(forwardedEnv);
+  } catch (err) {
+    throw new Error(redactErrorText(err, runSecrets));
+  }
+  const store = createSupabaseStripStore(client, runSecrets);
+  try {
+    return await runStripWithSecrets(
+      store,
+      validArgs,
+      {
+        writeSnapshot,
+        announce: announceFn ?? (line => process.stdout.write(`${line}\n`)),
+      },
+      runSecrets
+    );
+  } catch (err) {
+    throw new Error(redactErrorText(err, runSecrets, MAX_REDACT_INPUT_LENGTH));
+  }
+}
+
+function readEntryArgv1(argvOrEntry: unknown): string | null {
+  if (typeof argvOrEntry === 'string') {
+    if (
+      argvOrEntry.length === 0 ||
+      argvOrEntry.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(argvOrEntry) ||
+      hasLoneSurrogate(argvOrEntry)
+    ) {
+      return null;
+    }
+    return argvOrEntry;
+  }
+  if (!isPlainArray(argvOrEntry)) return null;
+  if (hasUnsafeOwnKey(argvOrEntry) !== false) return null;
+  try {
+    if (!Object.hasOwn(argvOrEntry, 1)) return null;
+    const desc = Object.getOwnPropertyDescriptor(argvOrEntry, 1);
+    if (!desc) return null;
+    if (desc.enumerable !== true) return null;
+    if (
+      (Object.hasOwn(desc, 'get') || Object.hasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return null;
+    }
+    const value = (argvOrEntry as unknown[])[1];
+    if (
+      typeof value !== 'string' ||
+      value.length === 0 ||
+      value.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(value) ||
+      hasLoneSurrogate(value)
+    ) {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+export function isDirectExecution(...args: [argv1?: unknown, moduleUrl?: unknown]): boolean {
+  const argvOrEntry =
+    args.length >= 1 ? args[0] : typeof process !== 'undefined' ? process.argv : undefined;
+  const moduleUrl = args.length >= 2 ? args[1] : import.meta.url;
+  const entryArg = readEntryArgv1(argvOrEntry);
+  if (entryArg === null) return false;
+  if (
+    typeof moduleUrl !== 'string' ||
+    !moduleUrl.startsWith('file://') ||
+    moduleUrl.length > MAX_MODULE_URL_LENGTH ||
+    /\p{Cc}/u.test(moduleUrl) ||
+    hasLoneSurrogate(moduleUrl)
+  ) {
+    return false;
+  }
+  try {
+    const modulePath = fileURLToPath(moduleUrl);
+    if (
+      modulePath.length === 0 ||
+      modulePath.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(modulePath) ||
+      hasLoneSurrogate(modulePath)
+    ) {
+      return false;
+    }
+    const resolved = path.resolve(entryArg);
+    const realEntry = realpathSync(resolved);
+    const realModule = realpathSync(modulePath);
+    return realEntry === realModule;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDotenvPaths(moduleUrl: unknown = import.meta.url): readonly string[] {
+  if (
+    typeof moduleUrl !== 'string' ||
+    !moduleUrl.startsWith('file://') ||
+    moduleUrl.length > MAX_MODULE_URL_LENGTH ||
+    /\p{Cc}/u.test(moduleUrl) ||
+    hasLoneSurrogate(moduleUrl)
+  ) {
+    return [];
+  }
+  try {
+    let modulePath = fileURLToPath(moduleUrl);
+    if (
+      modulePath.length === 0 ||
+      modulePath.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(modulePath) ||
+      hasLoneSurrogate(modulePath)
+    ) {
+      return [];
+    }
+    try {
+      modulePath = realpathSync(modulePath);
+    } catch {
+      // Keep resolved fileURLToPath when testing with non-existent virtual paths.
+    }
+    if (/\p{Cc}/u.test(modulePath) || hasLoneSurrogate(modulePath)) {
+      return [];
+    }
+    const moduleDir = path.dirname(modulePath);
+    const packageEnv = path.resolve(moduleDir, '..', '..', '..', '.env');
+    const repoEnv = path.resolve(moduleDir, '..', '..', '..', '..', '..', '.env');
+    return packageEnv === repoEnv ? [packageEnv] : [packageEnv, repoEnv];
+  } catch {
+    return [];
+  }
+}
+
+export function loadDotenv(
+  configFn: (options?: { path?: string; quiet?: boolean }) => unknown = dotenv.config,
+  moduleUrl: unknown = import.meta.url
+): void {
+  if (typeof configFn !== 'function') return;
+  for (const envPath of resolveDotenvPaths(moduleUrl)) {
+    try {
+      configFn({ path: envPath, quiet: true });
+    } catch {
+      // Ignore dotenv errors so already-populated process.env values can still be used.
+    }
+  }
+}
+
+export interface RevertLocaleUrlPrefixDeps {
+  readonly createClientFn?: (
+    env?: Record<string, string | undefined>
+  ) => Promise<RateSupabaseClient> | RateSupabaseClient;
+  readonly loadSnapshotFn?: typeof loadStripSnapshotFile;
+  readonly announce?: (line: string) => void;
+}
+
+/** Reverts a previous strip snapshot against the database the environment names. */
+export async function revertLocaleUrlPrefix(
+  args: StripArgs,
+  env: Record<string, string | undefined> = process.env,
+  deps?: RevertLocaleUrlPrefixDeps
+): Promise<{ dryRun: boolean; plan: RevertPlan; written: number }> {
+  const validArgs = validateStripArgs(args, 'revertLocaleUrlPrefix', 'revert');
+  if (validArgs.revert === undefined) {
+    throw new Error('revertLocaleUrlPrefix requires args.revert (snapshot path): nothing written');
+  }
+  const safeEnv = validateEnvObject(env, 'revertLocaleUrlPrefix');
+  let createClientFn: RevertLocaleUrlPrefixDeps['createClientFn'];
+  let loadSnapshotFn: RevertLocaleUrlPrefixDeps['loadSnapshotFn'];
+  let announceFn: ((line: string) => void) | undefined;
+  if (deps !== undefined) {
+    if (!isPlainRecord(deps)) {
+      throw new Error('revertLocaleUrlPrefix: deps must be a plain object');
+    }
+    const unsafeDepsKey = hasUnsafeOwnKey(deps);
+    if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+      throw new Error('revertLocaleUrlPrefix: deps contains an unsafe property key');
+    }
+    createClientFn = readOptionalFn<NonNullable<RevertLocaleUrlPrefixDeps['createClientFn']>>(
+      deps,
+      'createClientFn',
+      'revertLocaleUrlPrefix'
+    );
+    loadSnapshotFn = readOptionalFn<NonNullable<RevertLocaleUrlPrefixDeps['loadSnapshotFn']>>(
+      deps,
+      'loadSnapshotFn',
+      'revertLocaleUrlPrefix'
+    );
+    announceFn = readOptionalFn<(line: string) => void>(deps, 'announce', 'revertLocaleUrlPrefix');
+  }
+  const { forwardedEnv, runSecrets } = snapshotStripEnv(safeEnv, 'revertLocaleUrlPrefix');
+  let snapshot: StripSnapshot;
+  try {
+    snapshot = await (loadSnapshotFn ?? loadStripSnapshotFile)(validArgs.revert);
+  } catch (err) {
+    throw new Error(redactErrorText(err, runSecrets));
+  }
+  const clientFactory = createClientFn ?? createRateSupabaseClientFromEnv;
+  let client: RateSupabaseClient;
+  try {
+    client = await clientFactory(forwardedEnv);
+  } catch (err) {
+    throw new Error(redactErrorText(err, runSecrets));
+  }
+  const store = createSupabaseStripStore(client, runSecrets);
+  try {
+    return await runRevertWithSecrets(
+      store,
+      snapshot,
+      validArgs,
+      {
+        announce: announceFn ?? (line => process.stdout.write(`${line}\n`)),
+      },
+      runSecrets
+    );
+  } catch (err) {
+    throw new Error(redactErrorText(err, runSecrets, MAX_REDACT_INPUT_LENGTH));
+  }
+}
+
+if (isDirectExecution()) {
+  void (async () => {
+    loadDotenv();
+    const rawArgv =
+      typeof process !== 'undefined' && isPlainArray(process.argv) ? process.argv : [];
+    const args = parseStripArgs(rawArgv.slice(2));
+    if (args.revert !== undefined) {
+      const result = await revertLocaleUrlPrefix(args, process.env);
       if (result.dryRun) {
         process.stdout.write(
           `${formatRevertPlan(result.plan)}\ndry run: nothing written; to restore: --revert ${args.revert} --apply --expect ${result.plan.reverts.length} --plan-hash ${stripRevertPlanHash(result.plan)}\n`
@@ -1731,7 +3031,12 @@ if (isDirectExecution) {
       process.stdout.write(`applied: ${result.written} row(s) stripped\n`);
     }
   })().catch((err: unknown) => {
-    logger.error('strip.fatal', `Strip run failed: ${safeErrorMessage(err)}`);
-    process.exit(1);
+    try {
+      const env = typeof process !== 'undefined' ? process.env : undefined;
+      logger.error('strip.fatal', `Strip run failed: ${formatErrorMessage(err, env)}`);
+    } catch {
+      // Never allow fatal error logging failure to trigger an unhandled rejection.
+    }
+    process.exitCode = 1;
   });
 }

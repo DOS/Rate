@@ -55,7 +55,10 @@ export const MAX_DISTANCE_M = 250;
 const PAGE_SIZE = 1000;
 /** Hard upper bound on offset pages per query chunk to prevent runaway overlapping pagination. */
 export const MAX_RESOLVE_PAGES = 100;
-const DB_IN_CHUNK_SIZE = 100;
+export const DB_IN_CHUNK_SIZE = 100;
+export const MAX_DB_IN_FILTER_ENCODED_CHARS = 4096;
+/** URL-encoded comma (`%2C`) delimiter overhead between items inside PostgREST `in.(...)`. */
+const POSTGREST_IN_DELIMITER_ENCODED_CHARS = 3;
 export const MAX_CLI_ARG_LENGTH = 65_536;
 export const MAX_CLI_ARGS = 256;
 export const MAX_ONLY_KEYS = 500;
@@ -89,6 +92,7 @@ const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 const OWN_PROP_WRITE_ONLY = Symbol('OWN_PROP_WRITE_ONLY');
 const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 const UNSAFE_OWN_KEYS = ['__proto__', 'constructor', 'prototype'] as const;
+const TRUSTED_AUDIT_LISTS = new WeakSet<object>();
 const objectHasOwn = Object.hasOwn;
 
 /* ------------------------------------------------------------------------------------------ */
@@ -397,14 +401,264 @@ async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown
   return { raw: resolved };
 }
 
+function isControlCharCode(code: number): boolean {
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+}
+
+function isLeadingTrimChar(value: string, index: number, code: number): boolean {
+  if (isControlCharCode(code) || code === 0x20 || code === 0xa0) return true;
+  if (code < 0x80) return false;
+  return /\s/.test(value[index]!);
+}
+
+/**
+ * Skips leading whitespace/control chars/lone surrogates in O(n) without copying, then collapses
+ * control-character runs into single spaces and drops lone surrogates up to `maxUnits` UTF-16
+ * code units (preserving valid surrogate pairs). Reports whether additional non-empty input
+ * existed past `maxUnits`.
+ */
+function normalizeRedactInput(
+  value: string,
+  maxUnits: number
+): { readonly text: string; readonly truncated: boolean } {
+  if (maxUnits <= 0 || value.length === 0) return { text: '', truncated: false };
+  let start = 0;
+  while (start < value.length) {
+    const code = value.charCodeAt(start);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = start + 1 < value.length ? value.charCodeAt(start + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        break;
+      }
+      start += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      start += 1;
+      continue;
+    }
+    if (isLeadingTrimChar(value, start, code)) {
+      start += 1;
+      continue;
+    }
+    break;
+  }
+  if (start >= value.length) return { text: '', truncated: false };
+
+  let out = '';
+  let inControlRun = false;
+  let i = start;
+  for (; i < value.length && out.length < maxUnits; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        if (out.length + 2 > maxUnits) break;
+        out += value.slice(i, i + 2);
+        i += 1;
+        inControlRun = false;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isControlCharCode(code)) {
+      if (!inControlRun) {
+        out += ' ';
+        inControlRun = true;
+      }
+      continue;
+    }
+    out += value[i]!;
+    inControlRun = false;
+  }
+  return { text: out.trimEnd(), truncated: i < value.length };
+}
+
+interface RedactWindowState {
+  text: string;
+  cutoff: number;
+  readonly truncated: boolean;
+}
+
+function replaceLiteralWithCutoff(
+  state: RedactWindowState,
+  needle: string,
+  replacement: string
+): void {
+  if (needle.length === 0 || !state.text.includes(needle)) return;
+  let out = '';
+  let cursor = 0;
+  let newCutoff = state.cutoff;
+  let cutoffLocked = false;
+  while (cursor < state.text.length) {
+    const idx = state.text.indexOf(needle, cursor);
+    if (idx === -1) {
+      out += state.text.slice(cursor);
+      break;
+    }
+    const matchEnd = idx + needle.length;
+    out += state.text.slice(cursor, idx);
+    const outMatchStart = out.length;
+    out += replacement;
+    if (state.truncated && !cutoffLocked) {
+      if (matchEnd <= state.cutoff) {
+        newCutoff += replacement.length - needle.length;
+      } else if (idx < state.cutoff) {
+        newCutoff = outMatchStart + replacement.length;
+        cutoffLocked = true;
+      }
+    }
+    cursor = matchEnd;
+  }
+  state.text = out;
+  if (state.truncated) {
+    state.cutoff = Math.max(0, newCutoff);
+  }
+}
+
+function replaceRegexWithCutoff(
+  state: RedactWindowState,
+  pattern: RegExp,
+  replacer: (match: RegExpExecArray) => string
+): void {
+  pattern.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let newCutoff = state.cutoff;
+  let cutoffLocked = false;
+  let matched = false;
+  let m: RegExpExecArray | null;
+  while ((m = pattern.exec(state.text)) !== null) {
+    matched = true;
+    const idx = m.index;
+    const matchLen = m[0].length;
+    const matchEnd = idx + matchLen;
+    const replacement = replacer(m);
+    out += state.text.slice(cursor, idx);
+    const outMatchStart = out.length;
+    out += replacement;
+    if (state.truncated && !cutoffLocked) {
+      if (matchEnd <= state.cutoff) {
+        newCutoff += replacement.length - matchLen;
+      } else if (idx < state.cutoff) {
+        newCutoff = outMatchStart + replacement.length;
+        cutoffLocked = true;
+      }
+    }
+    cursor = matchEnd;
+    if (matchLen === 0) {
+      pattern.lastIndex += 1;
+    }
+  }
+  if (!matched) return;
+  out += state.text.slice(cursor);
+  state.text = out;
+  if (state.truncated) {
+    state.cutoff = Math.max(0, newCutoff);
+  }
+}
+
+function isUrlSchemeChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x2b || // +
+    code === 0x2d || // -
+    code === 0x2e // .
+  );
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isAuthorityBoundaryChar(ch: string): boolean {
+  return (
+    ch === '/' ||
+    ch === '?' ||
+    ch === '#' ||
+    ch === '"' ||
+    ch === '`' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === '\\' ||
+    /\s/.test(ch)
+  );
+}
+
+/** Linear-time URL userinfo redactor (`scheme://user:pass@host` / `scheme://token@host`). */
+function redactUrlUserinfoWithCutoff(state: RedactWindowState): void {
+  const input = state.text;
+  if (!input.includes('://')) return;
+  let out = '';
+  let cursor = 0;
+  let newCutoff = state.cutoff;
+  let cutoffLocked = false;
+  while (cursor < input.length) {
+    const sep = input.indexOf('://', cursor);
+    if (sep === -1) {
+      out += input.slice(cursor);
+      break;
+    }
+    let schemeStart = sep;
+    while (schemeStart > cursor && isUrlSchemeChar(input.charCodeAt(schemeStart - 1))) {
+      schemeStart -= 1;
+    }
+    while (schemeStart < sep && !isAsciiLetter(input.charCodeAt(schemeStart))) {
+      schemeStart += 1;
+    }
+    const hasValidScheme = schemeStart < sep;
+    const authStart = sep + 3;
+    if (!hasValidScheme || authStart >= input.length) {
+      out += input.slice(cursor, authStart);
+      cursor = authStart;
+      continue;
+    }
+    let authEnd = authStart;
+    let lastAt = -1;
+    while (authEnd < input.length && !isAuthorityBoundaryChar(input[authEnd]!)) {
+      if (input[authEnd] === '@') {
+        lastAt = authEnd;
+      }
+      authEnd += 1;
+    }
+    if (lastAt > authStart) {
+      const userinfo = input.slice(authStart, lastAt);
+      const replacement = userinfo.includes(':') ? '[REDACTED]:[REDACTED]@' : '[REDACTED]@';
+      const matchEnd = lastAt + 1;
+      const matchLen = matchEnd - authStart;
+      out += input.slice(cursor, authStart);
+      const outMatchStart = out.length;
+      out += replacement;
+      if (state.truncated && !cutoffLocked) {
+        if (matchEnd <= state.cutoff) {
+          newCutoff += replacement.length - matchLen;
+        } else if (authStart < state.cutoff) {
+          newCutoff = outMatchStart + replacement.length;
+          cutoffLocked = true;
+        }
+      }
+      cursor = matchEnd;
+    } else {
+      out += input.slice(cursor, authStart);
+      cursor = authStart;
+    }
+  }
+  state.text = out;
+  if (state.truncated) {
+    state.cutoff = Math.max(0, newCutoff);
+  }
+}
+
 function redactSecretPatterns(
   text: string,
   extraSecrets?: readonly (string | undefined)[]
 ): string {
-  let out = sliceUtf16WellFormed(text, MAX_REDACT_INPUT_LENGTH)
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim();
-
+  const candidates: string[] = [];
+  let maxCandidateLen = 0;
   if (safeIsArray(extraSecrets)) {
     let secretsLen = 0;
     try {
@@ -412,7 +666,6 @@ function redactSecretPatterns(
     } catch {
       secretsLen = 0;
     }
-    const candidates: string[] = [];
     for (let i = 0; i < secretsLen; i += 1) {
       let secret: unknown;
       try {
@@ -425,64 +678,127 @@ function redactSecretPatterns(
         const trimmed = sanitizedRaw.trim();
         if (sanitizedRaw.length >= 6 && sanitizedRaw !== trimmed) {
           candidates.push(sanitizedRaw);
+          if (sanitizedRaw.length > maxCandidateLen) maxCandidateLen = sanitizedRaw.length;
         }
         if (trimmed.length >= 6) {
           candidates.push(trimmed);
+          if (trimmed.length > maxCandidateLen) maxCandidateLen = trimmed.length;
         }
       }
     }
     candidates.sort((a, b) => b.length - a.length);
-    for (const secret of candidates) {
-      out = out.split(secret).join('[REDACTED]');
-    }
   }
 
-  return out
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi, '$1[REDACTED]@')
-    .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
-    .replace(
-      /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
-      '[REDACTED]'
-    )
-    .replace(/\bAIza[0-9A-Za-z_-]{10,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
-    .replace(
-      /\b(?:sb_secret|sb_publishable|sbp|dos_sk|sk_live|sk_test|pk_live|pk_test)_[A-Za-z0-9_-]+/gi,
-      '[REDACTED]'
-    )
-    .replace(
-      /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /(\b(?:x-goog-api-key|google_places_server_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    );
+  // Normalize leading whitespace/control chars BEFORE bounding, and retain a lookahead tail margin
+  // so secrets starting within MAX_REDACT_INPUT_LENGTH are never sliced before redaction while
+  // any truncated lookahead tail is discarded even after shrinkage.
+  const tailMargin = Math.min(Math.max(MAX_ENV_CREDENTIAL_LENGTH, maxCandidateLen), 16_384);
+  const normalized = normalizeRedactInput(text, MAX_REDACT_INPUT_LENGTH + tailMargin);
+  const state: RedactWindowState = {
+    text: normalized.text,
+    cutoff: Math.min(normalized.text.length, MAX_REDACT_INPUT_LENGTH),
+    truncated: normalized.truncated,
+  };
+
+  for (const secret of candidates) {
+    replaceLiteralWithCutoff(state, secret, '[REDACTED]');
+  }
+
+  redactUrlUserinfoWithCutoff(state);
+  replaceRegexWithCutoff(state, /\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, m => `${m[1]!} [REDACTED]`);
+  replaceRegexWithCutoff(
+    state,
+    /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
+    () => '[REDACTED]'
+  );
+  replaceRegexWithCutoff(state, /\bAIza[0-9A-Za-z_-]{10,}(?![A-Za-z0-9_-])/g, () => '[REDACTED]');
+  replaceRegexWithCutoff(
+    state,
+    /\b(?:sb_secret|sb_publishable|sbp|dos_sk|sk_live|sk_test|pk_live|pk_test)_[A-Za-z0-9_-]+/gi,
+    () => '[REDACTED]'
+  );
+  replaceRegexWithCutoff(
+    state,
+    /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
+    m => `${m[1]!}[REDACTED]`
+  );
+  replaceRegexWithCutoff(
+    state,
+    /(\b(?:x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+    m => `${m[1]!}[REDACTED]`
+  );
+  replaceRegexWithCutoff(
+    state,
+    /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+    m => `${m[1]!}[REDACTED]`
+  );
+
+  const finalLimit = state.truncated
+    ? Math.min(state.cutoff, MAX_REDACT_INPUT_LENGTH)
+    : MAX_REDACT_INPUT_LENGTH;
+  return sliceUtf16WellFormed(state.text, finalLimit).trimEnd();
+}
+
+const RESOLVE_ENV_SECRET_KEYS = [
+  'GOOGLE_PLACES_SERVER_KEY',
+  'GOOGLE_PLACES_API_KEY',
+  'SUPABASE_URL',
+  'NEXT_PUBLIC_SUPABASE_URL',
+  'RATE_WORKER_PASSWORD',
+  'SUPABASE_SECRET_KEY',
+  'SUPABASE_KEY',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_PUBLISHABLE_KEY',
+  'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+] as const;
+
+const RESOLVE_ENV_SNAPSHOT_KEYS = [...RESOLVE_ENV_SECRET_KEYS, 'RATE_WORKER_EMAIL'] as const;
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) {
+    end -= 1;
+  }
+  return end < value.length ? value.slice(0, end) : value;
 }
 
 function collectEnvSecrets(env?: unknown): Array<string | undefined> {
   const extraSecrets: Array<string | undefined> = [];
   if (isEnvRecord(env)) {
-    for (const key of [
-      'GOOGLE_PLACES_SERVER_KEY',
-      'RATE_WORKER_PASSWORD',
-      'SUPABASE_SECRET_KEY',
-      'SUPABASE_KEY',
-      'SUPABASE_SERVICE_ROLE_KEY',
-      'SUPABASE_PUBLISHABLE_KEY',
-      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
-    ]) {
+    for (const key of RESOLVE_ENV_SECRET_KEYS) {
       const value = ownProp(env, key);
       if (typeof value === 'string') {
         extraSecrets.push(value);
+        if (key === 'SUPABASE_URL' || key === 'NEXT_PUBLIC_SUPABASE_URL') {
+          const trimmed = value.trim();
+          const withoutTrailingSlash = stripTrailingSlashes(trimmed);
+          if (withoutTrailingSlash.length >= 6 && withoutTrailingSlash !== trimmed) {
+            extraSecrets.push(withoutTrailingSlash);
+          }
+        }
       }
     }
   }
   return extraSecrets;
+}
+
+function snapshotResolveEnv(
+  env: Record<string, string | undefined>
+): Readonly<Record<string, string | undefined>> {
+  const snapshot = Object.create(null) as Record<string, string | undefined>;
+  for (const key of RESOLVE_ENV_SNAPSHOT_KEYS) {
+    const value = readOwnPropStrict(env, key);
+    if (value === OWN_PROP_THREW) {
+      throw new Error(`Environment variable "${key}" could not be read.`);
+    }
+    if (value === OWN_PROP_WRITE_ONLY) {
+      throw new Error(`Environment variable "${key}" is a write-only accessor.`);
+    }
+    if (value !== undefined) {
+      snapshot[key] = value as string;
+    }
+  }
+  return Object.freeze(snapshot);
 }
 
 export function redactSecrets(
@@ -546,7 +862,7 @@ export function redactSecrets(
   return sliceUtf16WellFormed(redacted, 500).trimEnd() || 'unknown error';
 }
 
-function snapshotAuditLines(raw: unknown): string[] {
+function snapshotAuditLines(raw: unknown, maxEntries = MAX_AUDIT_ENTRIES): string[] {
   if (!isPlainArray(raw)) return [];
   let keys: string[];
   try {
@@ -555,7 +871,7 @@ function snapshotAuditLines(raw: unknown): string[] {
     return [];
   }
   const out: string[] = [];
-  for (let i = 0; i < keys.length && out.length < MAX_AUDIT_ENTRIES; i += 1) {
+  for (let i = 0; i < keys.length && out.length < maxEntries; i += 1) {
     const key = keys[i]!;
     if (!/^(?:0|[1-9]\d*)$/.test(key)) continue;
     const index = Number(key);
@@ -568,20 +884,45 @@ function snapshotAuditLines(raw: unknown): string[] {
   return out;
 }
 
+function isTrustedAuditList(value: unknown): value is readonly string[] {
+  return isPlainArray(value) && TRUSTED_AUDIT_LISTS.has(value);
+}
+
 export class PartialResolveApplyError extends Error {
   readonly summary: string;
   readonly writtenSoFar: readonly string[];
 
   constructor(summary: string, writtenSoFar: readonly string[], options?: ErrorOptions) {
-    const entries = snapshotAuditLines(writtenSoFar);
-    super(
-      entries.length > 0 ? `${summary}\nwritten so far:\n  ${entries.join('\n  ')}` : summary,
-      options
-    );
+    const entries = isTrustedAuditList(writtenSoFar)
+      ? writtenSoFar
+      : Object.freeze(snapshotAuditLines(writtenSoFar, MAX_AUDIT_ENTRIES));
+    const message =
+      entries.length > 0 ? `${summary}\nwritten so far:\n  ${entries.join('\n  ')}` : summary;
+    if (options !== undefined) {
+      super(message, options);
+    } else {
+      super(message);
+    }
     this.name = 'PartialResolveApplyError';
     this.summary = summary;
-    this.writtenSoFar = Object.freeze(entries);
+    this.writtenSoFar = entries;
   }
+}
+
+function createInternalPartialResolveApplyError(
+  summary: string,
+  auditLines: readonly string[]
+): PartialResolveApplyError {
+  const cleanLines: string[] = [];
+  for (let i = 0; i < auditLines.length; i += 1) {
+    const line = auditLines[i];
+    if (typeof line === 'string' && line.length > 0) {
+      cleanLines.push(line);
+    }
+  }
+  const frozen = Object.freeze(cleanLines);
+  TRUSTED_AUDIT_LISTS.add(frozen);
+  return new PartialResolveApplyError(summary, frozen);
 }
 
 function redactAuditLine(line: string, extraSecrets?: readonly (string | undefined)[]): string {
@@ -608,8 +949,11 @@ export function extractPartialApplyAudit(
     secrets
   );
   const rawWritten = readOwnPropStrict(partial, 'writtenSoFar');
+  const entries = isTrustedAuditList(rawWritten)
+    ? rawWritten
+    : snapshotAuditLines(rawWritten, MAX_AUDIT_ENTRIES);
   const writtenSoFar: string[] = [];
-  for (const entry of snapshotAuditLines(rawWritten)) {
+  for (const entry of entries) {
     const cleaned = redactAuditLine(entry, secrets);
     if (cleaned.length > 0) {
       writtenSoFar.push(cleaned);
@@ -631,47 +975,54 @@ export function formatErrorMessage(
   return redactSecrets(err, collectEnvSecrets(env));
 }
 
-function sanitizeErrorText(value: unknown, maxUnits = 500): string {
+function sanitizeErrorText(
+  value: unknown,
+  maxUnits = 500,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
   if (typeof value !== 'string') return '';
   const env = typeof process !== 'undefined' ? process.env : undefined;
-  const redacted = redactSecretPatterns(value, collectEnvSecrets(env));
+  const secrets = extraSecrets
+    ? [...extraSecrets, ...collectEnvSecrets(env)]
+    : collectEnvSecrets(env);
+  const redacted = redactSecretPatterns(value, secrets);
   return sliceUtf16WellFormed(redacted, maxUnits).trimEnd();
 }
 
-function safeThrownErrorMessage(err: unknown): string {
-  try {
-    if (err instanceof Error) {
-      return sanitizeErrorText(err.message) || 'unknown error';
-    }
-    if (typeof err === 'string') {
-      return sanitizeErrorText(err) || 'unknown error';
-    }
-    return sanitizeErrorText(String(err)) || 'unknown error';
-  } catch {
-    return 'unknown error';
-  }
+function safeThrownErrorMessage(
+  err: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  const env = typeof process !== 'undefined' ? process.env : undefined;
+  const secrets = extraSecrets
+    ? [...extraSecrets, ...collectEnvSecrets(env)]
+    : collectEnvSecrets(env);
+  return redactSecrets(err, secrets);
 }
 
-function readSupabaseErrorMessage(rawError: unknown): string | null {
+function readSupabaseErrorMessage(
+  rawError: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string | null {
   if (rawError === undefined || rawError === null) return null;
   if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
   if (rawError === OWN_PROP_WRITE_ONLY) return 'PostgREST response error is a write-only accessor';
   if (typeof rawError === 'string') {
-    return sanitizeErrorText(rawError) || 'unknown error';
+    return sanitizeErrorText(rawError, 500, extraSecrets) || 'unknown error';
   }
   if (typeof rawError !== 'object' || safeIsArray(rawError)) {
     return 'unknown error';
   }
-  const message = sanitizeErrorText(ownProp(rawError, 'message'));
+  const message = sanitizeErrorText(ownProp(rawError, 'message'), 500, extraSecrets);
   const rawCode = ownProp(rawError, 'code');
   const code =
     typeof rawCode === 'string'
-      ? sanitizeErrorText(rawCode, 100)
+      ? sanitizeErrorText(rawCode, 100, extraSecrets)
       : typeof rawCode === 'number' && Number.isFinite(rawCode)
         ? String(Object.is(rawCode, -0) ? 0 : rawCode)
         : '';
-  const details = sanitizeErrorText(ownProp(rawError, 'details'));
-  const hint = sanitizeErrorText(ownProp(rawError, 'hint'));
+  const details = sanitizeErrorText(ownProp(rawError, 'details'), 500, extraSecrets);
+  const hint = sanitizeErrorText(ownProp(rawError, 'hint'), 500, extraSecrets);
 
   const parts = [
     message,
@@ -730,7 +1081,10 @@ type SupabaseParsedResponse =
 
 function readSupabaseResponse(
   raw: unknown,
-  options: { readonly maxRows: number }
+  options: {
+    readonly maxRows: number;
+    readonly extraSecrets?: readonly (string | undefined)[];
+  }
 ): SupabaseParsedResponse {
   if (!isPlainRecord(raw)) {
     return {
@@ -747,7 +1101,7 @@ function readSupabaseResponse(
     };
   }
   const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
-  const errorMessage = readSupabaseErrorMessage(rawError);
+  const errorMessage = readSupabaseErrorMessage(rawError, options.extraSecrets);
   if (errorMessage !== null) {
     const hasStatus = hasOwnStrict(raw, 'status');
     const rawStatus =
@@ -1623,19 +1977,99 @@ export interface PlaceIdStore {
   setPlaceId(masterId: string, googlePlaceId: string): Promise<boolean>;
 }
 
-export function createSupabasePlaceIdStore(client: RateSupabaseClient): PlaceIdStore {
+function replaceLoneSurrogatesWithReplacementChar(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      } else {
+        out += '\uFFFD';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
+
+function encodedFilterKeyLength(key: string): number {
+  const quoteOverhead = /[,()\s"]/.test(key) ? 6 : 0;
+  try {
+    return encodeURIComponent(key).length + quoteOverhead;
+  } catch {
+    try {
+      return (
+        encodeURIComponent(replaceLoneSurrogatesWithReplacementChar(key)).length + quoteOverhead
+      );
+    } catch {
+      return key.length * 6 + quoteOverhead;
+    }
+  }
+}
+
+/**
+ * Splits `model_key` lists for PostgREST `.in('master_products.model_key', ...)` queries by BOTH
+ * key count (`<= maxKeys`) and encoded filter length (`<= maxEncodedChars`, counting
+ * `encodeURIComponent(key)` plus `%2C` delimiter overhead). Always emits at least 1 key per chunk
+ * and deduplicates repeated keys while preserving first-seen order.
+ */
+export function chunkModelKeysForPostgrestIn(
+  keys: readonly string[],
+  maxKeys = DB_IN_CHUNK_SIZE,
+  maxEncodedChars = MAX_DB_IN_FILTER_ENCODED_CHARS
+): string[][] {
+  const safeMaxKeys = Number.isSafeInteger(maxKeys) && maxKeys >= 1 ? maxKeys : DB_IN_CHUNK_SIZE;
+  const safeMaxEncodedChars =
+    Number.isSafeInteger(maxEncodedChars) && maxEncodedChars >= 1
+      ? maxEncodedChars
+      : MAX_DB_IN_FILTER_ENCODED_CHARS;
+  const chunks: string[][] = [];
+  const seen = new Set<string>();
+  let current: string[] = [];
+  let currentEncodedLen = 0;
+
+  for (const key of keys) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const encodedLen = encodedFilterKeyLength(key);
+    const nextEncodedLen =
+      current.length === 0
+        ? encodedLen
+        : currentEncodedLen + POSTGREST_IN_DELIMITER_ENCODED_CHARS + encodedLen;
+    if (
+      current.length > 0 &&
+      (current.length >= safeMaxKeys || nextEncodedLen > safeMaxEncodedChars)
+    ) {
+      chunks.push(current);
+      current = [key];
+      currentEncodedLen = encodedLen;
+    } else {
+      current.push(key);
+      currentEncodedLen = nextEncodedLen;
+    }
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+function createSupabasePlaceIdStoreInternal(
+  client: RateSupabaseClient,
+  extraSecrets?: readonly (string | undefined)[]
+): PlaceIdStore {
   return {
     async listUnresolved(only) {
       if (only && only.length === 0) return [];
       const keyChunks: ReadonlyArray<readonly string[] | undefined> = only
-        ? (() => {
-            const uniqueKeys = [...new Set(only)];
-            const chunks: string[][] = [];
-            for (let i = 0; i < uniqueKeys.length; i += DB_IN_CHUNK_SIZE) {
-              chunks.push(uniqueKeys.slice(i, i + DB_IN_CHUNK_SIZE));
-            }
-            return chunks;
-          })()
+        ? chunkModelKeysForPostgrestIn(only)
         : [undefined];
       const byMasterId = new Map<string, PlaceRow>();
       for (const keyChunk of keyChunks) {
@@ -1663,7 +2097,7 @@ export function createSupabasePlaceIdStore(client: RateSupabaseClient): PlaceIdS
             query = callClientMethod(query, 'in', 'master_products.model_key', [...keyChunk]);
           }
           const { raw } = await awaitQueryResult(query);
-          const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE });
+          const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE, extraSecrets });
           if (parsed.errorMessage !== null) {
             if (parsed.isMissingPlaceIdColumn) {
               throw new Error(
@@ -1717,7 +2151,7 @@ export function createSupabasePlaceIdStore(client: RateSupabaseClient): PlaceIdS
       query = callClientMethod(query, 'is', 'google_place_id', null);
       query = callClientMethod(query, 'select', 'master_id');
       const { raw } = await awaitQueryResult(query);
-      const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE });
+      const parsed = readSupabaseResponse(raw, { maxRows: PAGE_SIZE, extraSecrets });
       if (parsed.errorMessage !== null) {
         throw new Error(`place id write failed: ${parsed.errorMessage}`);
       }
@@ -1741,6 +2175,10 @@ export function createSupabasePlaceIdStore(client: RateSupabaseClient): PlaceIdS
       return true;
     },
   };
+}
+
+export function createSupabasePlaceIdStore(client: RateSupabaseClient): PlaceIdStore {
+  return createSupabasePlaceIdStoreInternal(client);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1770,12 +2208,12 @@ export interface ResolveResult {
 
 const CONCURRENCY = 4;
 
-export async function planResolve(
+async function planResolveInternal(
   store: PlaceIdStore,
   search: SearchFn,
-  args: ResolveArgs
+  safeArgs: ResolveArgs,
+  extraSecrets?: readonly (string | undefined)[]
 ): Promise<ResolvePlan> {
-  const safeArgs = validateResolveArgs(args);
   const places = await store.listUnresolved(safeArgs.only);
   if (safeArgs.only) {
     const found = new Set(places.map(p => p.modelKey));
@@ -1814,10 +2252,10 @@ export async function planResolve(
         }
       } catch (err) {
         if (err instanceof GoogleStopError) {
-          stoppedEarly = err.message;
+          stoppedEarly = safeThrownErrorMessage(err, extraSecrets);
           return;
         }
-        failed.push({ place, reason: safeThrownErrorMessage(err) });
+        failed.push({ place, reason: safeThrownErrorMessage(err, extraSecrets) });
       }
     }
   };
@@ -1835,13 +2273,22 @@ export async function planResolve(
   };
 }
 
-export async function runResolve(
+export async function planResolve(
   store: PlaceIdStore,
   search: SearchFn,
   args: ResolveArgs
-): Promise<ResolveResult> {
+): Promise<ResolvePlan> {
   const safeArgs = validateResolveArgs(args);
-  const plan = await planResolve(store, search, safeArgs);
+  return planResolveInternal(store, search, safeArgs);
+}
+
+async function runResolveInternal(
+  store: PlaceIdStore,
+  search: SearchFn,
+  safeArgs: ResolveArgs,
+  extraSecrets?: readonly (string | undefined)[]
+): Promise<ResolveResult> {
+  const plan = await planResolveInternal(store, search, safeArgs, extraSecrets);
   if (!safeArgs.apply) return { dryRun: true, plan, written: 0, skipped: [] };
   if (plan.stoppedEarly) {
     throw new Error(`the run stopped early (${plan.stoppedEarly}): nothing written`);
@@ -1863,12 +2310,12 @@ export async function runResolve(
         skipped.push(`${w.place.modelKey} (changed since the plan)`);
       }
     } catch (err) {
-      const suffix = ` (after ${written} of ${plan.writes.length} place(s) written; stopped at ${w.place.modelKey})`;
-      const baseBudget = Math.max(80, 500 - suffix.length);
-      const base =
-        sliceUtf16WellFormed(safeThrownErrorMessage(err), baseBudget).trimEnd() || 'unknown error';
-      const summary = `${base}${suffix}`;
-      throw new PartialResolveApplyError(summary, done, { cause: err });
+      const base = safeThrownErrorMessage(err, extraSecrets);
+      const rawSummary = `after ${written} of ${plan.writes.length} place(s) written; stopped at ${w.place.modelKey}: ${base}`;
+      const summary = sliceUtf16WellFormed(rawSummary, 500).trimEnd();
+      const unconfirmedLine = `UNCONFIRMED (write threw; verify DB): ${w.place.modelKey}  ${w.googlePlaceId}`;
+      const auditLines = [...done, unconfirmedLine];
+      throw createInternalPartialResolveApplyError(summary, auditLines);
     }
   }
   // Every write refused (for example row-level security stopping the role) must not end as a green
@@ -1879,6 +2326,15 @@ export async function runResolve(
     );
   }
   return { dryRun: false, plan, written, skipped };
+}
+
+export async function runResolve(
+  store: PlaceIdStore,
+  search: SearchFn,
+  args: ResolveArgs
+): Promise<ResolveResult> {
+  const safeArgs = validateResolveArgs(args);
+  return runResolveInternal(store, search, safeArgs);
 }
 
 /** Every search of a run failed: no verdict on the places, so the run must not look green. */
@@ -2151,12 +2607,14 @@ export async function createResolveClient(
     >(options, 'resolveTargetFn', 'options.resolveTargetFn');
   }
 
+  const envSnapshot = snapshotResolveEnv(safeEnv);
   const secretKey =
-    readEnvVarStrict(safeEnv, 'SUPABASE_SECRET_KEY', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
-    readEnvVarStrict(safeEnv, 'SUPABASE_KEY', { maxLength: MAX_ENV_CREDENTIAL_LENGTH });
+    readEnvVarStrict(envSnapshot, 'SUPABASE_SECRET_KEY', {
+      maxLength: MAX_ENV_CREDENTIAL_LENGTH,
+    }) || readEnvVarStrict(envSnapshot, 'SUPABASE_KEY', { maxLength: MAX_ENV_CREDENTIAL_LENGTH });
   const rawUrl =
-    readEnvVarStrict(safeEnv, 'SUPABASE_URL', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
-    readEnvVarStrict(safeEnv, 'NEXT_PUBLIC_SUPABASE_URL', {
+    readEnvVarStrict(envSnapshot, 'SUPABASE_URL', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
+    readEnvVarStrict(envSnapshot, 'NEXT_PUBLIC_SUPABASE_URL', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     });
 
@@ -2173,7 +2631,7 @@ export async function createResolveClient(
     try {
       client = await secretFactory(secretEnv);
     } catch (err) {
-      throw new Error(redactSecrets(err, [rawUrl, secretKey]));
+      throw new Error(redactSecrets(err, [rawUrl, secretKey, ...collectEnvSecrets(envSnapshot)]));
     }
     if (!resolveMethod(client, 'from')) {
       throw new Error('Supabase client method "from" is not available');
@@ -2182,16 +2640,16 @@ export async function createResolveClient(
   }
 
   const key =
-    readEnvVarStrict(safeEnv, 'SUPABASE_PUBLISHABLE_KEY', {
+    readEnvVarStrict(envSnapshot, 'SUPABASE_PUBLISHABLE_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     }) ||
-    readEnvVarStrict(safeEnv, 'NEXT_PUBLIC_SUPABASE_ANON_KEY', {
+    readEnvVarStrict(envSnapshot, 'NEXT_PUBLIC_SUPABASE_ANON_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     });
-  const email = readEnvVarStrict(safeEnv, 'RATE_WORKER_EMAIL', {
+  const email = readEnvVarStrict(envSnapshot, 'RATE_WORKER_EMAIL', {
     maxLength: MAX_WORKER_EMAIL_LENGTH,
   });
-  const password = readEnvVarStrict(safeEnv, 'RATE_WORKER_PASSWORD', {
+  const password = readEnvVarStrict(envSnapshot, 'RATE_WORKER_PASSWORD', {
     maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     allowSpaces: true,
   });
@@ -2199,13 +2657,14 @@ export async function createResolveClient(
     throw new Error(MISSING_RESOLVE_ENV_ERROR);
   }
 
-  const secrets: readonly string[] = [rawUrl, key, password];
+  const secrets: Array<string | undefined> = [rawUrl, key, password];
+  const getErrorSecrets = () => [...secrets, ...collectEnvSecrets(envSnapshot)];
   const resolveTarget = resolveTargetFn ?? resolveBackfillSupabaseTarget;
   let target: unknown;
   try {
     target = resolveTarget(rawUrl);
   } catch (err) {
-    throw new Error(redactSecrets(err, secrets));
+    throw new Error(redactSecrets(err, getErrorSecrets()));
   }
   const url = isPlainRecord(target)
     ? readOwnSafeString(target, 'url', MAX_ENV_CREDENTIAL_LENGTH)
@@ -2213,13 +2672,18 @@ export async function createResolveClient(
   if (!url || hasLoneSurrogate(url)) {
     throw new Error('Missing or malformed SUPABASE_URL in environment.');
   }
+  if (!secrets.includes(url)) {
+    secrets.push(url);
+  }
 
   const clientFactory = createClientFn ?? (await import('@supabase/supabase-js')).createClient;
   let raw: unknown;
   try {
     raw = clientFactory(url, key, { auth: { persistSession: false } });
   } catch (err) {
-    throw new Error(`Failed to initialize Supabase client: ${redactSecrets(err, secrets)}`);
+    throw new Error(
+      `Failed to initialize Supabase client: ${redactSecrets(err, getErrorSecrets())}`
+    );
   }
   if (!resolveMethod(raw, 'schema')) {
     throw new Error('Supabase client method "schema" is not available');
@@ -2244,7 +2708,9 @@ export async function createResolveClient(
     const pending = signInWithPasswordFn({ email, password });
     rawAuthResponse = (await awaitQueryResult(pending)).raw;
   } catch (err) {
-    throw new Error(`Sign-in as the rate_worker user failed: ${redactSecrets(err, secrets)}`);
+    throw new Error(
+      `Sign-in as the rate_worker user failed: ${redactSecrets(err, getErrorSecrets())}`
+    );
   }
 
   if (!isPlainRecord(rawAuthResponse) || hasUnsafeOwnKey(rawAuthResponse) !== false) {
@@ -2256,7 +2722,7 @@ export async function createResolveClient(
     throw new Error('Sign-in as the rate_worker user failed: unreadable auth error');
   }
   if (rawError !== undefined && rawError !== null) {
-    const errorMsg = redactSecrets(rawError, secrets);
+    const errorMsg = redactSecrets(rawError, getErrorSecrets());
     throw new Error(`Sign-in as the rate_worker user failed: ${errorMsg}`);
   }
 
@@ -2303,7 +2769,7 @@ export async function createResolveClient(
     rawRole.trim() === 'rate_worker';
   if (!isWorkerRole) {
     await safeSignOut();
-    const safeRole = sanitizeRoleForError(rawRole, secrets);
+    const safeRole = sanitizeRoleForError(rawRole, getErrorSecrets());
     throw new Error(`The signed-in user has role '${safeRole}', not rate_worker; refusing to run.`);
   }
 
@@ -2312,7 +2778,7 @@ export async function createResolveClient(
     scopedClient = scopeSupabaseToRate(raw as Parameters<typeof scopeSupabaseToRate>[0]);
   } catch (err) {
     await safeSignOut();
-    throw new Error(`Failed to scope Supabase client: ${redactSecrets(err, secrets)}`);
+    throw new Error(`Failed to scope Supabase client: ${redactSecrets(err, getErrorSecrets())}`);
   }
   if (!resolveMethod(scopedClient, 'from')) {
     await safeSignOut();
@@ -2324,18 +2790,111 @@ export async function createResolveClient(
   };
 }
 
+export interface ResolveGooglePlaceIdsOptions {
+  readonly createResolveClientFn?: (
+    env: NodeJS.ProcessEnv
+  ) => Promise<{ client: RateSupabaseClient; signOut: () => Promise<void> }>;
+  readonly createSearchFn?: (key: string) => SearchFn;
+}
+
 export async function resolveGooglePlaceIds(
   args: ResolveArgs,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: ResolveGooglePlaceIdsOptions
 ): Promise<ResolveResult> {
   const safeArgs = validateResolveArgs(args);
-  const key = readGooglePlacesApiKey(env);
-  const search = createGoogleSearch(key);
-  const { client, signOut } = await createResolveClient(env);
+
+  let createResolveClientFn: ResolveGooglePlaceIdsOptions['createResolveClientFn'];
+  let createSearchFn: ResolveGooglePlaceIdsOptions['createSearchFn'];
+  if (options !== undefined) {
+    if (!isPlainRecord(options)) {
+      throw new Error('resolveGooglePlaceIds options must be a plain object.');
+    }
+    const unsafeOptKey = hasUnsafeOwnKey(options);
+    if (unsafeOptKey === OWN_PROP_THREW || unsafeOptKey) {
+      throw new Error('resolveGooglePlaceIds options contains an unsafe property key.');
+    }
+    createResolveClientFn = readOptionalOwnFunction<
+      NonNullable<ResolveGooglePlaceIdsOptions['createResolveClientFn']>
+    >(options, 'createResolveClientFn', 'options.createResolveClientFn');
+    createSearchFn = readOptionalOwnFunction<
+      NonNullable<ResolveGooglePlaceIdsOptions['createSearchFn']>
+    >(options, 'createSearchFn', 'options.createSearchFn');
+  }
+
+  const safeEnv = validateEnvObject(env);
+  const envSnapshot = snapshotResolveEnv(safeEnv);
+  const key = readGooglePlacesApiKey(envSnapshot);
+  const runSecrets = collectEnvSecrets(envSnapshot);
+  if (!runSecrets.includes(key)) {
+    runSecrets.push(key);
+  }
+
+  let client: RateSupabaseClient;
+  let signOut: () => Promise<void> = async () => undefined;
   try {
-    return await runResolve(createSupabasePlaceIdStore(client), search, safeArgs);
+    const resolved = await (createResolveClientFn ?? createResolveClient)(envSnapshot);
+    if (!isPlainRecord(resolved)) {
+      throw new Error('createResolveClient returned a malformed client result');
+    }
+    const rawSignOut = readOwnPropStrict(resolved, 'signOut');
+    if (typeof rawSignOut === 'function') {
+      signOut = rawSignOut as () => Promise<void>;
+    }
+    const rawClient = readOwnPropStrict(resolved, 'client');
+    if (!resolveMethod(rawClient, 'from')) {
+      throw new Error('Supabase client method "from" is not available');
+    }
+    client = rawClient as RateSupabaseClient;
+  } catch (err) {
+    try {
+      await signOut();
+    } catch {
+      // Best-effort cleanup.
+    }
+    throw new Error(redactSecrets(err, runSecrets));
+  }
+
+  const store = createSupabasePlaceIdStoreInternal(client, runSecrets);
+  try {
+    const search = (createSearchFn ?? createGoogleSearch)(key);
+    return await runResolveInternal(store, search, safeArgs, runSecrets);
+  } catch (err) {
+    let isPartialApply = false;
+    try {
+      isPartialApply = err instanceof PartialResolveApplyError;
+    } catch {
+      isPartialApply = false;
+    }
+    if (isPartialApply) {
+      const partial = err as PartialResolveApplyError;
+      const rawSummary = readOwnPropStrict(partial, 'summary');
+      const redactedSummary = redactSecrets(
+        typeof rawSummary === 'string' && rawSummary.length > 0 ? rawSummary : partial,
+        runSecrets
+      );
+      const rawWritten = readOwnPropStrict(partial, 'writtenSoFar');
+      const isTrusted = isTrustedAuditList(rawWritten);
+      const entries = isTrusted ? rawWritten : snapshotAuditLines(rawWritten, MAX_AUDIT_ENTRIES);
+      const redactedAudit: string[] = [];
+      for (const entry of entries) {
+        const cleaned = redactAuditLine(entry, runSecrets);
+        if (cleaned.length > 0) {
+          redactedAudit.push(cleaned);
+        }
+      }
+      if (isTrusted) {
+        throw createInternalPartialResolveApplyError(redactedSummary, redactedAudit);
+      }
+      throw new PartialResolveApplyError(redactedSummary, redactedAudit);
+    }
+    throw new Error(redactSecrets(err, runSecrets));
   } finally {
-    await signOut();
+    try {
+      await signOut();
+    } catch {
+      // Best-effort sign-out on cleanup.
+    }
   }
 }
 
@@ -2405,6 +2964,200 @@ export function loadDotenv(
   }
 }
 
+export interface AuditWritableStream {
+  write(chunk: string, cb?: (err?: Error | null) => void): boolean;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  once(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+export async function writeAuditLinesToStderr(
+  lines: readonly string[],
+  stream: AuditWritableStream = process.stderr
+): Promise<void> {
+  if (!isPlainArray(lines) || lines.length === 0) return;
+  if (
+    typeof stream !== 'object' ||
+    stream === null ||
+    typeof stream.write !== 'function' ||
+    typeof stream.once !== 'function'
+  ) {
+    return;
+  }
+
+  let keys: string[];
+  try {
+    keys = Object.keys(lines);
+  } catch {
+    return;
+  }
+  const validLines: string[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!/^(?:0|[1-9]\d*)$/.test(key)) continue;
+    const index = Number(key);
+    if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffff_ffff) continue;
+    const line = readOwnArrayElementStrict(lines, index);
+    if (typeof line === 'string' && line.length > 0) {
+      validLines.push(`  ${line}\n`);
+    }
+  }
+  if (validLines.length === 0) return;
+
+  const detach = (event: string, listener: (...args: unknown[]) => void) => {
+    try {
+      if (typeof stream.off === 'function') {
+        stream.off(event, listener);
+      } else if (typeof stream.removeListener === 'function') {
+        stream.removeListener(event, listener);
+      }
+    } catch {
+      // Best-effort listener cleanup.
+    }
+  };
+
+  let streamError: Error | null = null;
+  let streamClosed = false;
+  const onStreamError = (err: unknown) => {
+    streamError = err instanceof Error ? err : new Error(String(err));
+  };
+  const onStreamClose = () => {
+    streamClosed = true;
+  };
+
+  const waitForDrain = (): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (streamError) {
+        reject(streamError);
+        return;
+      }
+      if (streamClosed) {
+        resolve();
+        return;
+      }
+      const cleanup = () => {
+        detach('drain', onDrain);
+        detach('error', onErr);
+        detach('close', onClose);
+      };
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = (err: unknown) => {
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+      const onClose = () => {
+        cleanup();
+        resolve();
+      };
+      stream.once('drain', onDrain);
+      stream.once('error', onErr);
+      stream.once('close', onClose);
+    });
+
+  const flushChunk = (chunk: string): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (streamError) {
+        reject(streamError);
+        return;
+      }
+      if (streamClosed) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      let writeReturned = false;
+      let waitingDrain = false;
+      let writeCallbackDone = false;
+
+      const finish = (err?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        detach('drain', onDrain);
+        detach('error', onErr);
+        detach('close', onClose);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const maybeResolve = () => {
+        if (writeReturned && writeCallbackDone && !waitingDrain) {
+          finish();
+        }
+      };
+
+      const onDrain = () => {
+        waitingDrain = false;
+        maybeResolve();
+      };
+      const onErr = (err: unknown) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      };
+      const onClose = () => {
+        finish();
+      };
+
+      stream.once('error', onErr);
+      stream.once('close', onClose);
+
+      try {
+        const ok = stream.write(chunk, (err?: Error | null) => {
+          if (err) {
+            finish(err);
+            return;
+          }
+          writeCallbackDone = true;
+          maybeResolve();
+        });
+        if (!ok) {
+          waitingDrain = true;
+          stream.once('drain', onDrain);
+        }
+        writeReturned = true;
+        maybeResolve();
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+
+  try {
+    if (typeof stream.on === 'function') {
+      stream.on('error', onStreamError);
+    } else {
+      stream.once('error', onStreamError);
+    }
+    stream.once('close', onStreamClose);
+
+    const chunks = ['written so far:\n', ...validLines];
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (streamError || streamClosed) break;
+      const chunk = chunks[i]!;
+      const isLast = i === chunks.length - 1;
+      if (isLast) {
+        // Wait for the final write callback (and drain if backpressured) so all buffered
+        // bytes are guaranteed flushed to the OS pipe/fd before returning.
+        await flushChunk(chunk);
+      } else {
+        const ok = stream.write(chunk);
+        if (!ok) {
+          await waitForDrain();
+        }
+      }
+    }
+  } catch {
+    // Best-effort flush (ignore EPIPE or stream errors if downstream closed stderr).
+  } finally {
+    // Yield a turn before removing the outer error listener so deferred stream 'error'
+    // events from EPIPE / write failures cannot become uncaught exceptions.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    detach('error', onStreamError);
+    detach('close', onStreamClose);
+  }
+}
+
 if (isDirectExecution()) {
   void (async () => {
     loadDotenv();
@@ -2423,17 +3176,15 @@ if (isDirectExecution()) {
         `applied: ${result.written} place(s) changed${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
       );
     }
-  })().catch((err: unknown) => {
+  })().catch(async (err: unknown) => {
     try {
       const env = typeof process !== 'undefined' ? process.env : undefined;
       const partialAudit = extractPartialApplyAudit(err, env);
       if (partialAudit !== null && partialAudit.writtenSoFar.length > 0) {
-        // Emit every completed write record to stderr without hitting logger's
-        // message truncation limit so partial applies remain fully recoverable.
-        process.stderr.write('written so far:\n');
-        for (const line of partialAudit.writtenSoFar) {
-          process.stderr.write(`  ${line}\n`);
-        }
+        // Flush every completed write record (and the unconfirmed in-flight row,
+        // even when written === 0) to stderr with backpressure handling so piped
+        // log collectors never lose recovery records on exit.
+        await writeAuditLinesToStderr(partialAudit.writtenSoFar);
         logger.error('resolve-google-place-ids.fatal', `Run failed: ${partialAudit.summary}`);
       } else {
         logger.error(
@@ -2445,15 +3196,5 @@ if (isDirectExecution()) {
       // Never allow fatal error logging failure to trigger an unhandled rejection.
     }
     process.exitCode = 1;
-    try {
-      const timer = setTimeout(() => process.exit(1), 5000);
-      timer.unref();
-      process.stderr.write('', () => {
-        clearTimeout(timer);
-        process.exit(1);
-      });
-    } catch {
-      process.exit(1);
-    }
   });
 }
