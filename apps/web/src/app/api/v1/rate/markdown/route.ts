@@ -32,12 +32,13 @@ import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
   SUPPORTED_PLATFORM_SLUGS,
+  buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
   extractClientRateLimitKey,
-  jsonApiError,
   parseBoundedIntParam,
   splitComparePinToken,
 } from '@/server/rate/api-handler';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { resolveApiItemContext } from '@/server/rate/item-api';
 import {
   getPublicBusinessDetailResult,
@@ -178,18 +179,27 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const MAX_PROTO_DEPTH = 32;
+const MARKDOWN_DIRECT_MAX_REQUESTS = 120;
+const MARKDOWN_DIRECT_WINDOW_SECONDS = 60;
+const MARKDOWN_COMBO_MAX_REQUESTS = 60;
+const MARKDOWN_COMBO_WINDOW_SECONDS = 60;
+const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
+
 const UUID_ENTITY_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PLACE_DETAIL_MARKDOWN_SELECT =
   'master_id, place_key, branch_group_key, geo_lat, geo_lng, geohash7, address, province_code, district_code, price_min, price_max, price_tier, price_unit, opening_hours, phone, website, cuisine, star_rating, overture_confidence, created_at, updated_at';
 const MAX_PLACE_PRICE_VND = 10_000_000_000;
 const markdownDirectRateLimiter = new BoundedSlidingWindowRateLimiter({
-  windowMs: 60_000,
-  maxRequests: 120,
+  windowMs: MARKDOWN_DIRECT_WINDOW_SECONDS * 1000,
+  maxRequests: MARKDOWN_DIRECT_MAX_REQUESTS,
 });
 const markdownComboCartRateLimiter = new BoundedSlidingWindowRateLimiter({
-  windowMs: 60_000,
-  maxRequests: 60,
+  windowMs: MARKDOWN_COMBO_WINDOW_SECONDS * 1000,
+  maxRequests: MARKDOWN_COMBO_MAX_REQUESTS,
 });
 
 function sanitizeMarkdownUuid(value: unknown): string | null {
@@ -598,23 +608,396 @@ function withResolvedItemSlug<T extends { slug: string }>(
   return product;
 }
 
-function safeReadHeader(request: NextRequest, name: string): string | null {
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
   try {
-    const val = request.headers.get(name);
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
+  }
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  let depth = 0;
+  while (cur !== null && cur !== Object.prototype && depth < MAX_PROTO_DEPTH) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+    depth += 1;
+  }
+  return false;
+}
+
+function buildNullProtoErrorBody(
+  error: string,
+  code?: string
+): Record<string, unknown> {
+  const body = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(body, 'ok', false);
+  if (code !== undefined) {
+    setOwnProperty(body, 'code', sanitizeLoneSurrogates(code));
+  }
+  setOwnProperty(body, 'error', sanitizeLoneSurrogates(error));
+  return body;
+}
+
+function setHeaderCaseInsensitive(
+  headers: Record<string, string>,
+  name: string,
+  value: string
+): void {
+  const lower = name.toLowerCase();
+  const existingKeys = Object.keys(headers);
+  for (let i = 0; i < existingKeys.length; i += 1) {
+    const existingKey = existingKeys[i]!;
+    if (existingKey.toLowerCase() === lower && existingKey !== name) {
+      delete headers[existingKey];
+    }
+  }
+  setOwnProperty(headers, name, value);
+}
+
+function buildNullProtoHeaders(
+  base: Record<string, string>,
+  extra?: Record<string, string>
+): Record<string, string> {
+  const headers = Object.create(null) as Record<string, string>;
+  const baseKeys = Object.keys(base);
+  for (let i = 0; i < baseKeys.length; i += 1) {
+    const key = baseKeys[i]!;
+    if (Object.hasOwn(base, key) && !isUnsafeKey(key)) {
+      const val = base[key];
+      if (typeof val === 'string') {
+        setHeaderCaseInsensitive(headers, key, val);
+      }
+    }
+  }
+  if (extra) {
+    const extraKeys = Object.keys(extra);
+    for (let i = 0; i < extraKeys.length; i += 1) {
+      const key = extraKeys[i]!;
+      if (Object.hasOwn(extra, key) && !isUnsafeKey(key)) {
+        const val = extra[key];
+        if (typeof val === 'string') {
+          setHeaderCaseInsensitive(headers, key, val);
+        }
+      }
+    }
+  }
+  return headers;
+}
+
+function buildNullProtoResponseInit(
+  status: number,
+  headers: Record<string, string>
+): ResponseInit {
+  const init = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(init, 'status', status);
+  setOwnProperty(init, 'headers', headers);
+  return init as ResponseInit;
+}
+
+type SearchParamsResult =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' };
+
+function isMalformedRawUrl(rawUrl: string): boolean {
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return true;
+  }
+  const trimmed = rawUrl.trim();
+  return (
+    trimmed.length === 0 ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\') ||
+    rawUrl.startsWith('\\') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  );
+}
+
+function parseBoundedUrl(rawUrl: string): URL | null {
+  if (isMalformedRawUrl(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  const isRelative = trimmed.startsWith('/');
+  if (!isRelative && !HTTP_ORIGIN_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = isRelative
+      ? new URL(trimmed, 'https://rate.vn')
+      : new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    (isRelative && parsed.origin !== 'https://rate.vn')
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let hasEntries = false;
+  try {
+    hasEntries = hasNonObjectProtoProp(rawParams, 'entries');
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (!hasEntries) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        !safeIsArray(entry) ||
+        entry.length < 2 ||
+        !Object.hasOwn(entry, 0) ||
+        !Object.hasOwn(entry, 1)
+      ) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        HAS_LONE_SURROGATE_RE.test(rawKey) ||
+        HAS_LONE_SURROGATE_RE.test(rawVal)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      if (!rawKey || isUnsafeKey(rawKey)) continue;
+      URLSearchParams.prototype.append.call(clean, rawKey, rawVal);
+    }
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  return { kind: 'ok', params: clean };
+}
+
+function safeGetSearchParams(request: unknown): SearchParamsResult {
+  if (
+    request === undefined ||
+    request === null ||
+    typeof request !== 'object' ||
+    safeIsArray(request)
+  ) {
+    return { kind: 'invalid_url' };
+  }
+
+  // Intentionally read outside a swallowing catch so revoked Proxy requests
+  // and throwing getters propagate to GET's 500 handler.
+  const hasNextUrl = hasNonObjectProtoProp(request, 'nextUrl');
+
+  let nextUrlParams: URLSearchParams | null = null;
+  let validatedHref: string | null = null;
+  if (hasNextUrl) {
+    const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    if (nextUrl !== undefined) {
+      if (
+        nextUrl === null ||
+        typeof nextUrl !== 'object' ||
+        safeIsArray(nextUrl)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      let parsedHrefParams: URLSearchParams | null = null;
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'href')) {
+          const href = (nextUrl as { href?: unknown }).href;
+          if (href !== undefined) {
+            if (typeof href !== 'string') {
+              return { kind: 'invalid_url' };
+            }
+            const parsedHref = parseBoundedUrl(href);
+            if (parsedHref === null) {
+              return { kind: 'invalid_url' };
+            }
+            const copiedHref = copyBoundedSearchParams(parsedHref.searchParams);
+            if (copiedHref.kind !== 'ok') {
+              return { kind: 'invalid_url' };
+            }
+            validatedHref = href;
+            parsedHrefParams = copiedHref.params;
+          }
+        }
+      } catch {
+        // Continue to searchParams or request.url fallback if nextUrl.href throws.
+      }
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const rawSp = (nextUrl as { searchParams?: unknown }).searchParams;
+          if (rawSp !== undefined) {
+            const copied = copyBoundedSearchParams(rawSp);
+            if (copied.kind === 'invalid_url') {
+              return copied;
+            }
+            if (copied.kind === 'ok') {
+              nextUrlParams = copied.params;
+            }
+          }
+        }
+      } catch {
+        // Fall back to parsedHrefParams or request.url below.
+      }
+      if (nextUrlParams === null && parsedHrefParams !== null) {
+        nextUrlParams = parsedHrefParams;
+      }
+    }
+  }
+
+  if (hasNonObjectProtoProp(request, 'url')) {
+    const rawUrl = (request as { url?: unknown }).url;
+    if (rawUrl !== undefined) {
+      if (typeof rawUrl !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (validatedHref !== null && rawUrl === validatedHref) {
+        return {
+          kind: 'ok',
+          params: nextUrlParams ?? new URLSearchParams(),
+        };
+      }
+      const parsed = parseBoundedUrl(rawUrl);
+      if (!parsed) {
+        return { kind: 'invalid_url' };
+      }
+      const copied = copyBoundedSearchParams(parsed.searchParams);
+      if (copied.kind !== 'ok') {
+        return { kind: 'invalid_url' };
+      }
+      return nextUrlParams !== null
+        ? { kind: 'ok', params: nextUrlParams }
+        : copied;
+    }
+  }
+
+  if (nextUrlParams !== null) {
+    return { kind: 'ok', params: nextUrlParams };
+  }
+
+  return { kind: 'invalid_url' };
+}
+
+function safeRequestHeaders(request: NextRequest | Request): Headers {
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    throw new TypeError('Invalid request object');
+  }
+  if (!hasNonObjectProtoProp(request, 'headers')) {
+    return new Headers();
+  }
+  const headers = (request as { headers?: unknown }).headers;
+  if (
+    headers !== null &&
+    typeof headers === 'object' &&
+    !safeIsArray(headers) &&
+    hasNonObjectProtoProp(headers, 'get') &&
+    typeof (headers as { get?: unknown }).get === 'function'
+  ) {
+    return headers as Headers;
+  }
+  return new Headers();
+}
+
+function safeQueryParam(sp: URLSearchParams, key: string): string | null {
+  if (isUnsafeKey(key)) return null;
+  try {
+    const raw = URLSearchParams.prototype.get.call(sp, key);
+    return typeof raw === 'string' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeHasQueryParam(sp: URLSearchParams, key: string): boolean {
+  if (isUnsafeKey(key)) return false;
+  try {
+    return URLSearchParams.prototype.has.call(sp, key);
+  } catch {
+    return false;
+  }
+}
+
+function safeReadHeader(headers: Headers, name: string): string | null {
+  try {
+    const val = headers.get(name);
     return typeof val === 'string' ? val : null;
   } catch {
     return null;
   }
 }
 
-function safeErrorForApi(err: unknown): unknown {
-  if (safeIsError(err)) return err;
-  if (typeof err === 'string') return sanitizeLoneSurrogates(err);
-  return 'Unexpected error';
-}
-
 const STATIC_MARKDOWN_CACHE_CONTROL =
   'public, s-maxage=3600, stale-while-revalidate=86400';
+
+const MARKDOWN_OPTIONS_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  ...buildPublicPolicyRateLimitHeaders(
+    MARKDOWN_DIRECT_MAX_REQUESTS,
+    MARKDOWN_DIRECT_WINDOW_SECONDS
+  ),
+  'X-Content-Type-Options': 'nosniff',
+};
 
 const MARKDOWN_BASE_SUCCESS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
@@ -622,6 +1005,7 @@ const MARKDOWN_BASE_SUCCESS_HEADERS: Record<string, string> = {
   'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
   Vary: 'Accept, Accept-Language',
   'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=3600',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 const MARKDOWN_ERROR_HEADERS: Record<string, string> = {
@@ -629,7 +1013,40 @@ const MARKDOWN_ERROR_HEADERS: Record<string, string> = {
   'X-Robots-Tag': 'noindex',
   Vary: 'Accept',
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
+
+function markdownJsonErrorResponse(
+  status: number,
+  message: string,
+  options?: {
+    code?: string;
+    extraHeaders?: Record<string, string>;
+  }
+): NextResponse {
+  const ownCode =
+    options &&
+    Object.hasOwn(options, 'code') &&
+    typeof options.code === 'string'
+      ? options.code
+      : undefined;
+  const ownExtraHeaders =
+    options &&
+    Object.hasOwn(options, 'extraHeaders') &&
+    isPlainRecord(options.extraHeaders)
+      ? (options.extraHeaders as Record<string, string>)
+      : undefined;
+  const headers = buildNullProtoHeaders(
+    MARKDOWN_ERROR_HEADERS,
+    ownExtraHeaders
+  );
+  setHeaderCaseInsensitive(headers, 'Cache-Control', 'no-store');
+  setHeaderCaseInsensitive(headers, 'X-Content-Type-Options', 'nosniff');
+  return NextResponse.json(
+    buildNullProtoErrorBody(message, ownCode),
+    buildNullProtoResponseInit(status, headers)
+  );
+}
 
 function markdownResponse(
   body: string,
@@ -641,41 +1058,40 @@ function markdownResponse(
   }
 ): NextResponse {
   const safeBody = sanitizeLoneSurrogates(body);
-  const headers: Record<string, string> = {};
-  const baseKeys = Object.keys(MARKDOWN_BASE_SUCCESS_HEADERS);
-  for (let i = 0; i < baseKeys.length; i += 1) {
-    const key = baseKeys[i]!;
-    if (Object.hasOwn(MARKDOWN_BASE_SUCCESS_HEADERS, key)) {
-      setOwnProperty(headers, key, MARKDOWN_BASE_SUCCESS_HEADERS[key]);
-    }
-  }
-  if (options.extraHeaders) {
-    const extraKeys = Object.keys(options.extraHeaders);
-    for (let i = 0; i < extraKeys.length; i += 1) {
-      const key = extraKeys[i]!;
-      if (Object.hasOwn(options.extraHeaders, key) && !UNSAFE_KEYS.has(key)) {
-        setOwnProperty(headers, key, options.extraHeaders[key]);
-      }
-    }
-  }
+  const ownExtraHeaders =
+    Object.hasOwn(options, 'extraHeaders') &&
+    isPlainRecord(options.extraHeaders)
+      ? (options.extraHeaders as Record<string, string>)
+      : undefined;
+  const ownIsCookieCustomized =
+    Object.hasOwn(options, 'isCookieCustomized') &&
+    options.isCookieCustomized === true;
+  const ownCacheControl =
+    Object.hasOwn(options, 'cacheControl') &&
+    typeof options.cacheControl === 'string' &&
+    options.cacheControl.length > 0
+      ? options.cacheControl
+      : undefined;
+  const headers = buildNullProtoHeaders(
+    MARKDOWN_BASE_SUCCESS_HEADERS,
+    ownExtraHeaders
+  );
   const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
-  setOwnProperty(
+  setHeaderCaseInsensitive(
     headers,
     'X-Markdown-Tokens',
     String(normalizeZero(tokenEstimate))
   );
-  if (options.isNegotiated && options.isCookieCustomized) {
-    setOwnProperty(headers, 'Cache-Control', 'private, no-store');
-  } else if (options.cacheControl) {
-    setOwnProperty(headers, 'Cache-Control', options.cacheControl);
+  if (options.isNegotiated && ownIsCookieCustomized) {
+    setHeaderCaseInsensitive(headers, 'Cache-Control', 'private, no-store');
+  } else if (ownCacheControl) {
+    setHeaderCaseInsensitive(headers, 'Cache-Control', ownCacheControl);
   }
   if (!options.isNegotiated) {
-    setOwnProperty(headers, 'X-Robots-Tag', 'noindex');
+    setHeaderCaseInsensitive(headers, 'X-Robots-Tag', 'noindex');
   }
-  return new NextResponse(safeBody, {
-    status: 200,
-    headers,
-  });
+  setHeaderCaseInsensitive(headers, 'X-Content-Type-Options', 'nosniff');
+  return new NextResponse(safeBody, buildNullProtoResponseInit(200, headers));
 }
 
 function notFoundResponse(
@@ -694,27 +1110,25 @@ function notFoundResponse(
       reason: message,
     })
   );
-  const headers: Record<string, string> = {};
-  const errKeys = Object.keys(MARKDOWN_ERROR_HEADERS);
-  for (let i = 0; i < errKeys.length; i += 1) {
-    const key = errKeys[i]!;
-    if (Object.hasOwn(MARKDOWN_ERROR_HEADERS, key)) {
-      setOwnProperty(headers, key, MARKDOWN_ERROR_HEADERS[key]);
-    }
-  }
-  setOwnProperty(headers, 'Content-Type', 'text/markdown; charset=utf-8');
-  setOwnProperty(
+  const headers = buildNullProtoHeaders(MARKDOWN_ERROR_HEADERS);
+  setHeaderCaseInsensitive(
+    headers,
+    'Content-Type',
+    'text/markdown; charset=utf-8'
+  );
+  setHeaderCaseInsensitive(
     headers,
     'Content-Signal',
     'ai-train=yes, search=yes, ai-input=yes'
   );
+  setHeaderCaseInsensitive(headers, 'X-Content-Type-Options', 'nosniff');
   const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
-  setOwnProperty(
+  setHeaderCaseInsensitive(
     headers,
     'X-Markdown-Tokens',
     String(normalizeZero(tokenEstimate))
   );
-  return new NextResponse(safeBody, { status: 404, headers });
+  return new NextResponse(safeBody, buildNullProtoResponseInit(404, headers));
 }
 
 async function resolveVersusPairForMarkdown(
@@ -793,10 +1207,25 @@ async function resolveVersusPairForMarkdown(
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
-  });
+  const response = new NextResponse(
+    null,
+    buildNullProtoResponseInit(
+      204,
+      buildNullProtoHeaders(MARKDOWN_OPTIONS_HEADERS)
+    )
+  );
+  try {
+    const existing = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existing !== 'string' ||
+      existing.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 /**
@@ -804,11 +1233,20 @@ export async function OPTIONS() {
  * Renders clean, bounded Markdown views of public Rate routes using cached
  * server loaders only (no outbound untrusted fetches).
  */
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest | Request) {
+  let comboRateLimitHeaders: Record<string, string> | undefined;
   try {
-    const { searchParams } = new URL(request.url);
-    const rawPath = searchParams.get('path') ?? '';
-    const rawLocale = searchParams.get('locale');
+    const headers = safeRequestHeaders(request);
+    const searchParamsResult = safeGetSearchParams(request);
+    if (searchParamsResult.kind === 'invalid_url') {
+      return markdownJsonErrorResponse(400, 'Invalid request query', {
+        code: 'INVALID_QUERY',
+      });
+    }
+
+    const searchParams = searchParamsResult.params;
+    const rawPath = safeQueryParam(searchParams, 'path') ?? '';
+    const rawLocale = safeQueryParam(searchParams, 'locale');
     const locale = normalizeRateLocale(
       rawLocale === null ? null : sanitizeLoneSurrogates(rawLocale)
     );
@@ -817,18 +1255,16 @@ export async function GET(request: NextRequest) {
       ? null
       : normalizeDirectMarkdownApiPath(rawPath);
     if (!cleanPath) {
-      return jsonApiError(
+      return markdownJsonErrorResponse(
         400,
-        'Invalid or non-negotiable path parameter',
-        undefined,
-        MARKDOWN_ERROR_HEADERS
+        'Invalid or non-negotiable path parameter'
       );
     }
 
     const isCookieCustomized =
-      safeReadHeader(request, MARKDOWN_COOKIE_LOCALE_HEADER) === '1';
+      safeReadHeader(headers, MARKDOWN_COOKIE_LOCALE_HEADER) === '1';
     const rawNegotiatedProof = safeReadHeader(
-      request,
+      headers,
       MARKDOWN_NEGOTIATED_HEADER
     );
     const isNegotiated =
@@ -842,48 +1278,50 @@ export async function GET(request: NextRequest) {
         isCookieCustomized
       );
 
-    let comboRateLimitHeaders: Record<string, string> | undefined;
     if (!isNegotiated) {
-      let safeHeaders: Headers;
-      try {
-        safeHeaders = request.headers;
-      } catch {
-        safeHeaders = new Headers();
-      }
-      const clientRateLimitKey = extractClientRateLimitKey(safeHeaders);
+      const clientRateLimitKey = extractClientRateLimitKey(headers);
       const rateLimitCheck =
         markdownDirectRateLimiter.check(clientRateLimitKey);
       if (!rateLimitCheck.allowed) {
-        return jsonApiError(
+        return markdownJsonErrorResponse(
           429,
           'Too many Markdown API requests. Please retry shortly.',
-          undefined,
           {
-            ...MARKDOWN_ERROR_HEADERS,
-            ...buildRateLimitHeaders(rateLimitCheck),
-            'RateLimit-Policy': '120;w=60',
-            'Retry-After': String(Math.max(1, rateLimitCheck.resetSeconds)),
+            code: 'RATE_LIMIT_EXCEEDED',
+            extraHeaders: {
+              ...buildRateLimitHeaders(rateLimitCheck),
+              'RateLimit-Policy': '120;w=60',
+              'Retry-After': String(Math.max(1, rateLimitCheck.resetSeconds)),
+              'Access-Control-Expose-Headers':
+                'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+            },
           }
         );
       }
-      if (cleanPath === '/combo-cart' && searchParams.has('items')) {
+      if (
+        cleanPath === '/combo-cart' &&
+        safeHasQueryParam(searchParams, 'items')
+      ) {
         const comboRateLimitCheck =
           markdownComboCartRateLimiter.check(clientRateLimitKey);
-        comboRateLimitHeaders = {
-          ...buildRateLimitHeaders(comboRateLimitCheck),
-          'RateLimit-Policy': '60;w=60',
-        };
+        comboRateLimitHeaders = buildNullProtoHeaders(
+          buildRateLimitHeaders(comboRateLimitCheck),
+          { 'RateLimit-Policy': '60;w=60' }
+        );
         if (!comboRateLimitCheck.allowed) {
-          return jsonApiError(
+          return markdownJsonErrorResponse(
             429,
             'Too many combo-cart optimization requests. Please retry shortly.',
-            undefined,
             {
-              ...MARKDOWN_ERROR_HEADERS,
-              ...comboRateLimitHeaders,
-              'Retry-After': String(
-                Math.max(1, comboRateLimitCheck.resetSeconds)
-              ),
+              code: 'RATE_LIMIT_EXCEEDED',
+              extraHeaders: {
+                ...comboRateLimitHeaders,
+                'Retry-After': String(
+                  Math.max(1, comboRateLimitCheck.resetSeconds)
+                ),
+                'Access-Control-Expose-Headers':
+                  'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+              },
             }
           );
         }
@@ -983,7 +1421,8 @@ export async function GET(request: NextRequest) {
 
     if (cleanPath === '/chains') {
       const activeSector =
-        sanitizeRelationCategorySlug(searchParams.get('sector')) || null;
+        sanitizeRelationCategorySlug(safeQueryParam(searchParams, 'sector')) ||
+        null;
       const [sectorItemIds, sectorFacets] = await Promise.all([
         activeSector
           ? getChainItemIdsBySector(activeSector)
@@ -1412,11 +1851,11 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/deals') {
-      const rawCatPrimary = searchParams.get('cat');
+      const rawCatPrimary = safeQueryParam(searchParams, 'cat');
       const rawCatParam =
         rawCatPrimary !== null && rawCatPrimary.length > 0
           ? rawCatPrimary
-          : searchParams.get('category');
+          : safeQueryParam(searchParams, 'category');
       const cleanedCat =
         rawCatParam !== null &&
         rawCatParam.length <= 64 &&
@@ -1431,7 +1870,7 @@ export async function GET(request: NextRequest) {
           ? cleanedCat
           : 'all';
 
-      const rawPlatformParam = searchParams.get('platform');
+      const rawPlatformParam = safeQueryParam(searchParams, 'platform');
       const cleanedPlatform =
         rawPlatformParam !== null &&
         rawPlatformParam.length <= 64 &&
@@ -1447,7 +1886,7 @@ export async function GET(request: NextRequest) {
           : 'all';
 
       const dealsLimit = parseBoundedIntParam(
-        searchParams.get('limit'),
+        safeQueryParam(searchParams, 'limit'),
         15,
         1,
         25
@@ -1462,11 +1901,9 @@ export async function GET(request: NextRequest) {
         ? readOwnProperty(radarResult, 'radar')
         : null;
       if (!isPlainRecord(rawRadar)) {
-        return jsonApiError(
+        return markdownJsonErrorResponse(
           500,
-          'Failed to load deal radar data.',
-          undefined,
-          MARKDOWN_ERROR_HEADERS
+          'Failed to load deal radar data.'
         );
       }
       const radar = rawRadar as unknown as CrossPlatformDealRadarResponse;
@@ -1565,7 +2002,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/combo-cart') {
-      if (!searchParams.has('items')) {
+      if (!safeHasQueryParam(searchParams, 'items')) {
         return markdownResponse(
           renderComboCartMarkdown({
             locale,
@@ -1589,7 +2026,7 @@ export async function GET(request: NextRequest) {
       ] as const;
       for (let i = 0; i < comboParamKeys.length; i += 1) {
         const key = comboParamKeys[i]!;
-        const val = searchParams.get(key);
+        const val = safeQueryParam(searchParams, key);
         if (val !== null) {
           comboSearchParams.set(key, sanitizeLoneSurrogates(val));
         }
@@ -1607,21 +2044,16 @@ export async function GET(request: NextRequest) {
         const rawErr = isPlainRecord(parsedCombo)
           ? readOwnProperty(parsedCombo, 'error')
           : undefined;
-        return NextResponse.json(
+        return markdownJsonErrorResponse(
+          400,
+          typeof rawErr === 'string'
+            ? sanitizeLoneSurrogates(rawErr)
+            : 'Invalid combo-cart query',
           {
-            ok: false,
-            error:
-              typeof rawErr === 'string'
-                ? sanitizeLoneSurrogates(rawErr)
-                : 'Invalid combo-cart query',
             code: 'INVALID_QUERY',
-          },
-          {
-            status: 400,
-            headers: {
-              ...MARKDOWN_ERROR_HEADERS,
-              ...(comboRateLimitHeaders ?? {}),
-            },
+            ...(comboRateLimitHeaders
+              ? { extraHeaders: comboRateLimitHeaders }
+              : {}),
           }
         );
       }
@@ -1638,24 +2070,19 @@ export async function GET(request: NextRequest) {
         const rawCode = isPlainRecord(comboResult)
           ? readOwnProperty(comboResult, 'code')
           : undefined;
-        return NextResponse.json(
+        return markdownJsonErrorResponse(
+          400,
+          typeof rawErr === 'string'
+            ? sanitizeLoneSurrogates(rawErr)
+            : 'Failed to optimize combo cart',
           {
-            ok: false,
-            error:
-              typeof rawErr === 'string'
-                ? sanitizeLoneSurrogates(rawErr)
-                : 'Failed to optimize combo cart',
             code:
               typeof rawCode === 'string'
                 ? sanitizeLoneSurrogates(rawCode)
                 : 'INVALID_QUERY',
-          },
-          {
-            status: 400,
-            headers: {
-              ...MARKDOWN_ERROR_HEADERS,
-              ...(comboRateLimitHeaders ?? {}),
-            },
+            ...(comboRateLimitHeaders
+              ? { extraHeaders: comboRateLimitHeaders }
+              : {}),
           }
         );
       }
@@ -1681,14 +2108,16 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/leaderboard') {
-      const rawCat = sanitizeLoneSurrogates(searchParams.get('cat') ?? '')
+      const rawCat = sanitizeLoneSurrogates(
+        safeQueryParam(searchParams, 'cat') ?? ''
+      )
         .replace(CONTROL_CHARS_GLOBAL_RE, '')
         .trim()
         .toLowerCase()
         .slice(0, 64);
       const leaderboardCategory: CanonicalCategorySlug =
         isCanonicalCategorySlug(rawCat) ? rawCat : 'smartphones';
-      const rawCriterion = searchParams.get('criterion');
+      const rawCriterion = safeQueryParam(searchParams, 'criterion');
       const leaderboardCriterion = normalizeLeaderboardCriterion(
         rawCriterion === null ? null : sanitizeLoneSurrogates(rawCriterion)
       );
@@ -1777,11 +2206,10 @@ export async function GET(request: NextRequest) {
       const businessSlug = cleanPath.slice('/businesses/'.length);
       const detailResult = await getPublicBusinessDetailResult(businessSlug);
       if (detailResult.status === 'degraded') {
-        return jsonApiError(
+        return markdownJsonErrorResponse(
           503,
           'Business directory is temporarily unavailable',
-          undefined,
-          MARKDOWN_ERROR_HEADERS
+          { code: 'SERVICE_UNAVAILABLE' }
         );
       }
       if (detailResult.status !== 'ok') {
@@ -1818,7 +2246,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/requests') {
-      const rawSortParam = searchParams.get('sort');
+      const rawSortParam = safeQueryParam(searchParams, 'sort');
       const cleanedSort =
         rawSortParam !== null &&
         rawSortParam.length <= 32 &&
@@ -1828,7 +2256,7 @@ export async function GET(request: NextRequest) {
           : null;
       const sort = normalizeRequestSort(cleanedSort);
 
-      const rawCategoryParam = searchParams.get('category');
+      const rawCategoryParam = safeQueryParam(searchParams, 'category');
       const cleanedCategory =
         rawCategoryParam !== null &&
         rawCategoryParam.length <= 64 &&
@@ -2116,7 +2544,7 @@ export async function GET(request: NextRequest) {
         CanonicalCategorySlug,
         string,
       ];
-      const rawRequestedVariant = searchParams.get('v');
+      const rawRequestedVariant = safeQueryParam(searchParams, 'v');
       const requestedVariant =
         rawRequestedVariant === null
           ? null
@@ -2334,18 +2762,25 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    return jsonApiError(
+    return markdownJsonErrorResponse(
       400,
-      'Invalid or non-negotiable path parameter',
-      undefined,
-      MARKDOWN_ERROR_HEADERS
+      'Invalid or non-negotiable path parameter'
     );
   } catch (error) {
-    return jsonApiError(
-      500,
-      'Failed to render Markdown view',
-      safeErrorForApi(error),
-      MARKDOWN_ERROR_HEADERS
-    );
+    if (safeIsRateDataUnavailableError(error)) {
+      return markdownJsonErrorResponse(
+        503,
+        'Markdown view is temporarily unavailable',
+        {
+          code: 'SERVICE_UNAVAILABLE',
+          ...(comboRateLimitHeaders
+            ? { extraHeaders: comboRateLimitHeaders }
+            : {}),
+        }
+      );
+    }
+    return markdownJsonErrorResponse(500, 'Failed to render Markdown view', {
+      ...(comboRateLimitHeaders ? { extraHeaders: comboRateLimitHeaders } : {}),
+    });
   }
 }
