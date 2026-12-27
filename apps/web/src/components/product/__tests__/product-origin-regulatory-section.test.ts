@@ -1313,4 +1313,124 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
       false
     );
   });
+
+  it('stacks section header vertically on mobile while keeping sm+ row alignment and non-collapsing eyebrow pill (DOS/Rate#5646)', () => {
+    const tVi = makeTranslator(
+      viMessages.productOrigin as Record<string, string>
+    );
+    const masterId = '22222222-2222-4222-8222-222222225646';
+
+    const checklistHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
+        categorySlug: 'monitors',
+        masterProductId: masterId,
+        locale: 'vi',
+        t: tVi,
+      })
+    );
+
+    const populatedHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: 'CN',
+            originStatus: 'resolved',
+            conflictingCountries: [],
+            provenance: 'open_catalog',
+            sourceUrl: 'https://tiki.vn/dell-pro-e2225hm',
+            sourceListingCount: 1,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'monitors',
+        masterProductId: masterId,
+        locale: 'vi',
+        t: tVi,
+      })
+    );
+
+    for (const [state, html] of [
+      ['checklist', checklistHtml],
+      ['populated', populatedHtml],
+    ] as const) {
+      const headerTagMatch = html.match(
+        /<div\b[^>]*data-testid="pdv-origin-header"[^>]*>/
+      );
+      assert.ok(
+        headerTagMatch,
+        `${state}: must render pdv-origin-header wrapper`
+      );
+      const headerClassMatch = headerTagMatch[0]!.match(/class="([^"]*)"/);
+      assert.ok(
+        headerClassMatch,
+        `${state}: pdv-origin-header must have a class attribute`
+      );
+      const headerClasses = headerClassMatch[1]!.split(/\s+/);
+      for (const expectedClass of [
+        'flex',
+        'flex-col',
+        'items-start',
+        'gap-3',
+        'sm:flex-row',
+        'sm:items-start',
+        'sm:justify-between',
+      ]) {
+        assert.ok(
+          headerClasses.includes(expectedClass),
+          `${state}: header must include "${expectedClass}"`
+        );
+      }
+      assert.equal(
+        headerClasses.includes('flex-wrap'),
+        false,
+        `${state}: header must stack with flex-col on mobile instead of side-by-side flex-wrap`
+      );
+
+      assert.ok(
+        html.includes('class="w-full min-w-0 sm:w-auto sm:flex-1"'),
+        `${state}: heading column must span full width on mobile and flex-1 on sm+`
+      );
+
+      const eyebrowMatch = html.match(
+        /<span\b[^>]*class="([^"]*rate-eyebrow[^"]*)"[^>]*>/
+      );
+      assert.ok(eyebrowMatch, `${state}: must render rate-eyebrow pill`);
+      const eyebrowClasses = eyebrowMatch[1]!.split(/\s+/);
+      assert.ok(
+        eyebrowClasses.includes('w-fit'),
+        `${state}: eyebrow pill must hug text width with w-fit`
+      );
+      assert.ok(
+        eyebrowClasses.includes('max-w-full'),
+        `${state}: eyebrow pill must clamp width with max-w-full to prevent horizontal overflow`
+      );
+      assert.equal(
+        eyebrowClasses.includes('block'),
+        false,
+        `${state}: eyebrow pill must not use block display`
+      );
+
+      const ctaTagMatch = html.match(
+        /<a\b[^>]*data-testid="pdv-origin-inspect-cta"[^>]*>/
+      );
+      assert.ok(
+        ctaTagMatch,
+        `${state}: must render pdv-origin-inspect-cta link`
+      );
+      const ctaClassMatch = ctaTagMatch[0]!.match(/class="([^"]*)"/);
+      assert.ok(
+        ctaClassMatch,
+        `${state}: pdv-origin-inspect-cta link must have a class attribute`
+      );
+      assert.ok(
+        ctaClassMatch[1]!.split(/\s+/).includes('shrink-0'),
+        `${state}: inspect CTA must include shrink-0 so it stays crisp on sm+ desktop`
+      );
+    }
+  });
 });

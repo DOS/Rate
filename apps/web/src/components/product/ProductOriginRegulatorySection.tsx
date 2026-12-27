@@ -473,10 +473,13 @@ export default function ProductOriginRegulatorySection({
         data-state="checklist"
         data-guide-profile={guide.profileKey}
       >
-        <div className="mb-[12px] flex flex-wrap items-start justify-between gap-[12px]">
-          <div className="min-w-0 flex-1">
+        <div
+          className="mb-[12px] flex flex-col items-start gap-3 sm:flex-row sm:items-start sm:justify-between"
+          data-testid="pdv-origin-header"
+        >
+          <div className="w-full min-w-0 sm:w-auto sm:flex-1">
             <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
-              <span className="rate-eyebrow text-[11px] font-semibold tracking-wider text-fg-secondary uppercase">
+              <span className="rate-eyebrow w-fit max-w-full text-[11px] font-semibold tracking-wider text-fg-secondary uppercase">
                 {t('checklistEyebrow')}
               </span>
               <Badge variant="secondary">{t(guide.badgeKey)}</Badge>
@@ -488,7 +491,7 @@ export default function ProductOriginRegulatorySection({
               {t('checklistTitle')}
             </h2>
           </div>
-          <Button variant="outline" size="sm" asChild>
+          <Button variant="outline" size="sm" className="shrink-0" asChild>
             <a href={INSPECT_ORIGIN_HREF} data-testid="pdv-origin-inspect-cta">
               {t('inspectCta')}
             </a>
@@ -538,9 +541,12 @@ export default function ProductOriginRegulatorySection({
       data-testid="pdv-origin-regulatory-section"
       data-state="populated"
     >
-      <div className="mb-[12px] flex flex-wrap items-start justify-between gap-[12px]">
-        <div className="min-w-0 flex-1">
-          <span className="rate-eyebrow mb-[4px] block text-[11px] font-semibold tracking-wider text-fg-secondary uppercase">
+      <div
+        className="mb-[12px] flex flex-col items-start gap-3 sm:flex-row sm:items-start sm:justify-between"
+        data-testid="pdv-origin-header"
+      >
+        <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+          <span className="rate-eyebrow mb-[4px] w-fit max-w-full text-[11px] font-semibold tracking-wider text-fg-secondary uppercase">
             {t('eyebrow')}
           </span>
           <h2
@@ -550,7 +556,7 @@ export default function ProductOriginRegulatorySection({
             {t('title')}
           </h2>
         </div>
-        <Button variant="outline" size="sm" asChild>
+        <Button variant="outline" size="sm" className="shrink-0" asChild>
           <a href={inspectHref} data-testid="pdv-origin-inspect-cta">
             {t('inspectCta')}
           </a>
