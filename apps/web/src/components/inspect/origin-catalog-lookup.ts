@@ -1,4 +1,17 @@
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  CONTROL_CHARS_RE,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  readSafeOwnProp,
+  safeIsArray,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import {
   isSensitiveSerialOrImei,
   lookupGs1Prefix,
@@ -25,9 +38,273 @@ import {
 const PURE_DIGITS_RE = /^[0-9]+$/;
 const GTIN14_INPUT_RE = /^[0-9][0-9\s-]{13,27}$/;
 const ISO2_COUNTRY_RE = /^[A-Z]{2}$/;
-const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const MAX_CERTIFICATIONS_SHOWN = 12;
+const MAX_CERTIFICATIONS_SCAN = 128;
 const MAX_CONFLICTING_COUNTRIES = 10;
+const MAX_CONFLICTING_COUNTRIES_SCAN = 128;
+
+export const MAX_ORIGIN_LOOKUP_RESPONSE_BYTES = 256 * 1024;
+export const ORIGIN_LOOKUP_REQUEST_TIMEOUT_MS = 10_000;
+const MAX_ORIGIN_LOOKUP_TIMEOUT_MS = 60_000;
+const MAX_CONTENT_TYPE_LENGTH = 512;
+const MAX_CONTENT_LENGTH_HEADER_LENGTH = 64;
+const JSON_MEDIA_TYPE_RE =
+  /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ALLOWED_RESPONSE_TYPES: ReadonlySet<string> = new Set([
+  'basic',
+  'cors',
+  'default',
+]);
+const ABORTED_RACE = Symbol('origin_lookup_aborted_race');
+
+function noop(): void {}
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined
+): void {
+  if (!controller) return;
+  try {
+    controller.abort();
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveOriginLookupTimeoutMs(rawTimeoutMs?: number): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_ORIGIN_LOOKUP_TIMEOUT_MS);
+  }
+  return ORIGIN_LOOKUP_REQUEST_TIMEOUT_MS;
+}
+
+function resolveOriginLookupMaxBytes(rawMaxBytes?: number): number {
+  if (
+    typeof rawMaxBytes === 'number' &&
+    Number.isFinite(rawMaxBytes) &&
+    rawMaxBytes >= 1
+  ) {
+    return Math.min(Math.floor(rawMaxBytes), MAX_ORIGIN_LOOKUP_RESPONSE_BYTES);
+  }
+  return MAX_ORIGIN_LOOKUP_RESPONSE_BYTES;
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_RACE> | null = signal
+    ? new Promise<typeof ABORTED_RACE>((resolve) => {
+        if (isSignalAbortedSafe(signal)) {
+          resolve(ABORTED_RACE);
+          return;
+        }
+        onAbort = () => {
+          resolve(ABORTED_RACE);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+        } catch {
+          // Ignore non-standard AbortSignal implementations.
+        }
+      })
+    : null;
+
+  try {
+    const workPromise = Promise.resolve(work());
+    if (abortPromise) {
+      workPromise.then(noop, noop);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_RACE || isSignalAbortedSafe(signal)) {
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (isSignalAbortedSafe(signal)) {
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+  }
+}
+
+interface ResponseMetaSnapshot {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly type: string | undefined;
+}
+
+function snapshotResponseMeta(
+  response: Response | null | undefined
+): ResponseMetaSnapshot | null {
+  if (
+    response === null ||
+    response === undefined ||
+    typeof response !== 'object'
+  ) {
+    return null;
+  }
+  let ok: unknown;
+  let status: unknown;
+  let type: unknown;
+  try {
+    ok = response.ok;
+    status = response.status;
+    type = response.type;
+  } catch {
+    return null;
+  }
+  if (
+    typeof ok !== 'boolean' ||
+    typeof status !== 'number' ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599
+  ) {
+    return null;
+  }
+  if (type !== undefined && typeof type !== 'string') {
+    return null;
+  }
+  return { ok, status, type };
+}
+
+function isJsonContentType(
+  response: Pick<Response, 'headers'> | null | undefined
+): boolean {
+  if (
+    response === null ||
+    response === undefined ||
+    typeof response !== 'object'
+  ) {
+    return false;
+  }
+  let raw: unknown;
+  try {
+    const headers = response.headers;
+    if (
+      headers === null ||
+      headers === undefined ||
+      typeof headers.get !== 'function'
+    ) {
+      return false;
+    }
+    raw = headers.get('content-type');
+  } catch {
+    return false;
+  }
+  if (typeof raw !== 'string') {
+    return false;
+  }
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+function isBoundedContentLengthAllowed(
+  response: Response,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = response.headers;
+    if (headers === null || headers === undefined) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (
+    raw.length > MAX_CONTENT_LENGTH_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+function readBoundedOwnArrayElements(
+  raw: unknown,
+  maxScan: number
+): readonly unknown[] {
+  if (!safeIsArray(raw)) return [];
+  let len: number;
+  try {
+    const rawLen = raw.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen <= 0
+    ) {
+      return [];
+    }
+    len = Math.min(rawLen, maxScan);
+  } catch {
+    return [];
+  }
+  const items: unknown[] = [];
+  for (let i = 0; i < len; i += 1) {
+    try {
+      if (!Object.hasOwn(raw, String(i))) continue;
+      items.push(raw[i]);
+    } catch {
+      continue;
+    }
+  }
+  return items;
+}
 
 const ALLOWED_ORIGIN_STATUSES: ReadonlySet<string> =
   new Set<ProductOriginStatus>(['resolved', 'conflicted', 'unknown']);
@@ -271,9 +548,18 @@ export type OriginCatalogLookupOutcome =
 
 function sanitizeShortText(value: unknown, maxLen = 240): string | null {
   if (typeof value !== 'string') return null;
-  const clean = value.replace(CONTROL_CHARS_RE, ' ').trim();
+  const limit =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
+      ? Math.min(Math.floor(maxLen), 4_096)
+      : 240;
+  const bounded = sliceUtf16Safe(value, Math.max(limit * 4, 4_096));
+  const clean = stripLoneSurrogates(bounded)
+    .replace(CONTROL_CHARS_RE, ' ')
+    .trim();
   if (!clean) return null;
-  return clean.length > maxLen ? clean.slice(0, maxLen) : clean;
+  const sliced =
+    clean.length > limit ? sliceUtf16Safe(clean, limit).trim() : clean;
+  return sliced || null;
 }
 
 function isValidCatalogGtinDigits(digits: string): boolean {
@@ -377,8 +663,15 @@ export function buildOriginLookupApiUrl(gtin: string): string | null {
 }
 
 export function sanitizeOriginLookupHref(raw: unknown): string | null {
-  const clean = sanitizeShortText(raw, 500);
-  if (!clean) return null;
+  if (
+    typeof raw !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    HAS_CONTROL_CHAR_RE.test(raw)
+  ) {
+    return null;
+  }
+  const clean = raw.trim();
+  if (!clean || clean.length > 500) return null;
   if (
     !clean.startsWith('/') ||
     clean.startsWith('//') ||
@@ -391,8 +684,15 @@ export function sanitizeOriginLookupHref(raw: unknown): string | null {
 }
 
 export function sanitizeOriginLookupExternalUrl(raw: unknown): string | null {
-  const clean = sanitizeShortText(raw, 1000);
-  if (!clean) return null;
+  if (
+    typeof raw !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    HAS_CONTROL_CHAR_RE.test(raw)
+  ) {
+    return null;
+  }
+  const clean = raw.trim();
+  if (!clean || clean.length > 1000) return null;
   try {
     const parsed = new URL(clean);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
@@ -408,8 +708,15 @@ export function sanitizeOriginLookupExternalUrl(raw: unknown): string | null {
 }
 
 export function sanitizeOriginLookupImageUrl(raw: unknown): string | null {
-  const clean = sanitizeShortText(raw, 1000);
-  if (!clean) return null;
+  if (
+    typeof raw !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    HAS_CONTROL_CHAR_RE.test(raw)
+  ) {
+    return null;
+  }
+  const clean = raw.trim();
+  if (!clean || clean.length > 1000) return null;
   if (
     clean.startsWith('/') &&
     !clean.startsWith('//') &&
@@ -436,23 +743,32 @@ function parseSafeRating5(value: unknown): number | null {
 }
 
 function parseSafePositiveInt(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > Number.MAX_SAFE_INTEGER
+  ) {
     return null;
   }
-  return Math.round(value);
+  const rounded = Math.round(value);
+  return Number.isSafeInteger(rounded) && rounded > 0 ? rounded : null;
 }
 
 function parseMatchedIdentifier(
   raw: unknown
 ): OriginCatalogIdentifierSummary | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const rawType = sanitizeShortText(rec.identifierType, 32);
-  const identifierValue = sanitizeShortText(rec.identifierValue, 128);
+  if (!isSafePlainRecord(raw)) return null;
+  const rawType = sanitizeShortText(readSafeOwnProp(raw, 'identifierType'), 32);
+  const identifierValue = sanitizeShortText(
+    readSafeOwnProp(raw, 'identifierValue'),
+    128
+  );
   if (!rawType || !ALLOWED_IDENTIFIER_TYPES.has(rawType) || !identifierValue) {
     return null;
   }
-  const rawProv = sanitizeShortText(rec.provenance, 32) ?? 'open_catalog';
+  const rawProv =
+    sanitizeShortText(readSafeOwnProp(raw, 'provenance'), 32) ?? 'open_catalog';
   const provenance: ProductOriginProvenance = ALLOWED_PROVENANCES.has(rawProv)
     ? (rawProv as ProductOriginProvenance)
     : 'open_catalog';
@@ -460,37 +776,74 @@ function parseMatchedIdentifier(
   return {
     identifierType: rawType as ProductIdentifierType,
     identifierValue,
-    marketCode: sanitizeShortText(rec.marketCode, 32),
-    gs1PrefixCountry: sanitizeShortText(rec.gs1PrefixCountry, 64),
-    countryOfOrigin: sanitizeShortText(rec.countryOfOrigin, 64),
-    authorizedDistributor: sanitizeShortText(rec.authorizedDistributor, 200),
+    marketCode: sanitizeShortText(readSafeOwnProp(raw, 'marketCode'), 32),
+    gs1PrefixCountry: sanitizeShortText(
+      readSafeOwnProp(raw, 'gs1PrefixCountry'),
+      64
+    ),
+    countryOfOrigin: sanitizeShortText(
+      readSafeOwnProp(raw, 'countryOfOrigin'),
+      64
+    ),
+    authorizedDistributor: sanitizeShortText(
+      readSafeOwnProp(raw, 'authorizedDistributor'),
+      200
+    ),
     provenance,
-    sourceUrl: sanitizeOriginLookupExternalUrl(rec.sourceUrl),
+    sourceUrl: sanitizeOriginLookupExternalUrl(
+      readSafeOwnProp(raw, 'sourceUrl')
+    ),
   };
 }
 
 function parseStrictIso2(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
+  if (
+    typeof value !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(value) ||
+    HAS_CONTROL_CHAR_RE.test(value)
+  ) {
+    return null;
+  }
   const trimmed = value.trim();
   return ISO2_COUNTRY_RE.test(trimmed) ? trimmed : null;
+}
+
+function parseConflictingCountries(raw: unknown): string[] {
+  const seen = new Set<string>();
+  const conflictingCountries: string[] = [];
+  const entries = readBoundedOwnArrayElements(
+    raw,
+    MAX_CONFLICTING_COUNTRIES_SCAN
+  );
+  for (const item of entries) {
+    if (conflictingCountries.length >= MAX_CONFLICTING_COUNTRIES) break;
+    const code = parseStrictIso2(item);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    conflictingCountries.push(code);
+  }
+  conflictingCountries.sort();
+  return conflictingCountries;
 }
 
 function parseOriginProfile(
   raw: unknown
 ): OriginCatalogOriginProfileSummary | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const rawStatus = sanitizeShortText(rec.originStatus, 32);
+  if (!isSafePlainRecord(raw)) return null;
+  const rawStatus = sanitizeShortText(readSafeOwnProp(raw, 'originStatus'), 32);
   if (!rawStatus || !ALLOWED_ORIGIN_STATUSES.has(rawStatus)) return null;
   const originStatus = rawStatus as ProductOriginStatus;
 
-  const rawProv = sanitizeShortText(rec.provenance, 32) ?? 'open_catalog';
+  const rawProv =
+    sanitizeShortText(readSafeOwnProp(raw, 'provenance'), 32) ?? 'open_catalog';
   const provenance: ProductOriginProvenance = ALLOWED_PROVENANCES.has(rawProv)
     ? (rawProv as ProductOriginProvenance)
     : 'open_catalog';
 
-  const sourceUrl = sanitizeOriginLookupExternalUrl(rec.sourceUrl);
-  const rawCount = rec.sourceListingCount;
+  const sourceUrl = sanitizeOriginLookupExternalUrl(
+    readSafeOwnProp(raw, 'sourceUrl')
+  );
+  const rawCount = readSafeOwnProp(raw, 'sourceListingCount');
   const sourceListingCount =
     typeof rawCount === 'number' &&
     Number.isSafeInteger(rawCount) &&
@@ -500,7 +853,9 @@ function parseOriginProfile(
       : 0;
 
   if (originStatus === 'resolved') {
-    const countryOfOrigin = parseStrictIso2(rec.countryOfOrigin);
+    const countryOfOrigin = parseStrictIso2(
+      readSafeOwnProp(raw, 'countryOfOrigin')
+    );
     if (!countryOfOrigin) return null;
     return {
       countryOfOrigin,
@@ -513,22 +868,12 @@ function parseOriginProfile(
   }
 
   if (originStatus === 'conflicted') {
-    const seen = new Set<string>();
-    const conflictingCountries: string[] = [];
-    if (Array.isArray(rec.conflictingCountries)) {
-      for (const item of rec.conflictingCountries) {
-        if (conflictingCountries.length >= MAX_CONFLICTING_COUNTRIES) break;
-        const code = parseStrictIso2(item);
-        if (!code || seen.has(code)) continue;
-        seen.add(code);
-        conflictingCountries.push(code);
-      }
-      conflictingCountries.sort();
-    }
     return {
       countryOfOrigin: null,
       originStatus: 'conflicted',
-      conflictingCountries,
+      conflictingCountries: parseConflictingCountries(
+        readSafeOwnProp(raw, 'conflictingCountries')
+      ),
       provenance,
       sourceListingCount,
       sourceUrl,
@@ -546,19 +891,21 @@ function parseOriginProfile(
 }
 
 function parseDisplayOrigin(raw: unknown): CatalogDisplayOrigin | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const rawStatus = sanitizeShortText(rec.status, 32);
+  if (!isSafePlainRecord(raw)) return null;
+  const rawStatus = sanitizeShortText(readSafeOwnProp(raw, 'status'), 32);
   if (rawStatus !== 'resolved' && rawStatus !== 'conflicted') return null;
 
-  const rawProv = sanitizeShortText(rec.provenance, 32) ?? 'open_catalog';
+  const rawProv =
+    sanitizeShortText(readSafeOwnProp(raw, 'provenance'), 32) ?? 'open_catalog';
   const provenance: ProductOriginProvenance = ALLOWED_PROVENANCES.has(rawProv)
     ? (rawProv as ProductOriginProvenance)
     : 'open_catalog';
 
-  const rawSource = sanitizeShortText(rec.source, 32);
-  const sourceUrl = sanitizeOriginLookupExternalUrl(rec.sourceUrl);
-  const rawCount = rec.sourceListingCount;
+  const rawSource = sanitizeShortText(readSafeOwnProp(raw, 'source'), 32);
+  const sourceUrl = sanitizeOriginLookupExternalUrl(
+    readSafeOwnProp(raw, 'sourceUrl')
+  );
+  const rawCount = readSafeOwnProp(raw, 'sourceListingCount');
   const validListingCount =
     typeof rawCount === 'number' &&
     Number.isSafeInteger(rawCount) &&
@@ -571,10 +918,11 @@ function parseDisplayOrigin(raw: unknown): CatalogDisplayOrigin | null {
     if (rawSource !== 'identifier' && rawSource !== 'origin_profile') {
       return null;
     }
+    const rawCountry = readSafeOwnProp(raw, 'countryOfOrigin');
     const countryOfOrigin =
       rawSource === 'origin_profile'
-        ? parseStrictIso2(rec.countryOfOrigin)
-        : sanitizeShortText(rec.countryOfOrigin, 64);
+        ? parseStrictIso2(rawCountry)
+        : sanitizeShortText(rawCountry, 64);
     if (!countryOfOrigin) return null;
     return {
       status: 'resolved',
@@ -590,19 +938,6 @@ function parseDisplayOrigin(raw: unknown): CatalogDisplayOrigin | null {
 
   if (rawSource !== 'origin_profile') return null;
 
-  const seen = new Set<string>();
-  const conflictingCountries: string[] = [];
-  if (Array.isArray(rec.conflictingCountries)) {
-    for (const item of rec.conflictingCountries) {
-      if (conflictingCountries.length >= MAX_CONFLICTING_COUNTRIES) break;
-      const code = parseStrictIso2(item);
-      if (!code || seen.has(code)) continue;
-      seen.add(code);
-      conflictingCountries.push(code);
-    }
-    conflictingCountries.sort();
-  }
-
   return {
     status: 'conflicted',
     countryOfOrigin: null,
@@ -610,31 +945,41 @@ function parseDisplayOrigin(raw: unknown): CatalogDisplayOrigin | null {
     source: 'origin_profile',
     sourceUrl,
     sourceListingCount: validListingCount ?? 0,
-    conflictingCountries,
+    conflictingCountries: parseConflictingCountries(
+      readSafeOwnProp(raw, 'conflictingCountries')
+    ),
   };
 }
 
 function parseCertificationBadges(raw: unknown): OriginCatalogCertBadge[] {
-  if (!Array.isArray(raw)) return [];
+  const entries = readBoundedOwnArrayElements(raw, MAX_CERTIFICATIONS_SCAN);
+  if (entries.length === 0) return [];
   const out: OriginCatalogCertBadge[] = [];
   const seenIds = new Set<string>();
 
-  for (const item of raw) {
+  for (const item of entries) {
     if (out.length >= MAX_CERTIFICATIONS_SHOWN) break;
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const id = sanitizeShortText(rec.id, 64);
-    const certNumber = sanitizeShortText(rec.certNumber, 128);
-    const issuingAuthority = sanitizeShortText(rec.issuingAuthority, 200);
+    if (!isSafePlainRecord(item)) continue;
+    const id = sanitizeShortText(readSafeOwnProp(item, 'id'), 64);
+    const certNumber = sanitizeShortText(
+      readSafeOwnProp(item, 'certNumber'),
+      128
+    );
+    const issuingAuthority = sanitizeShortText(
+      readSafeOwnProp(item, 'issuingAuthority'),
+      200
+    );
     if (!id || !certNumber || !issuingAuthority || seenIds.has(id)) continue;
 
-    const rawType = sanitizeShortText(rec.certType, 32) ?? 'other';
+    const rawType =
+      sanitizeShortText(readSafeOwnProp(item, 'certType'), 32) ?? 'other';
     const certType: ProductCertificationType = ALLOWED_CERT_TYPES.has(rawType)
       ? (rawType as ProductCertificationType)
       : 'other';
 
     const rawStatus =
-      sanitizeShortText(rec.verificationStatus, 32) ?? 'format_valid';
+      sanitizeShortText(readSafeOwnProp(item, 'verificationStatus'), 32) ??
+      'format_valid';
     const verificationStatus: ProductCertificationVerificationStatus =
       ALLOWED_CERT_STATUSES.has(rawStatus)
         ? (rawStatus as ProductCertificationVerificationStatus)
@@ -646,15 +991,29 @@ function parseCertificationBadges(raw: unknown): OriginCatalogCertBadge[] {
       certType,
       certNumber,
       issuingAuthority,
-      holderName: sanitizeShortText(rec.holderName, 200),
-      expiresAt: sanitizeShortText(rec.expiresAt, 32),
-      vietnameseSubLabelRequired: rec.vietnameseSubLabelRequired === true,
-      officialLookupUrl: sanitizeOriginLookupExternalUrl(rec.officialLookupUrl),
+      holderName: sanitizeShortText(readSafeOwnProp(item, 'holderName'), 200),
+      expiresAt: sanitizeShortText(readSafeOwnProp(item, 'expiresAt'), 32),
+      vietnameseSubLabelRequired:
+        readSafeOwnProp(item, 'vietnameseSubLabelRequired') === true,
+      officialLookupUrl: sanitizeOriginLookupExternalUrl(
+        readSafeOwnProp(item, 'officialLookupUrl')
+      ),
       verificationStatus,
     });
   }
 
   return out;
+}
+
+function parseAttestationSummary(
+  raw: unknown
+): ProductAttestationSummary | null {
+  if (!isSafePlainRecord(raw)) return null;
+  try {
+    return normalizeProductAttestationSummary(raw);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -664,40 +1023,54 @@ export function parseOriginLookupPayload(
   gtin: string,
   payload: unknown
 ): OriginCatalogLookupOutcome {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (!isSafePlainRecord(payload)) {
     return { status: 'error', gtin };
   }
-  const root = payload as Record<string, unknown>;
-  if (root.ok !== true || !root.data || typeof root.data !== 'object') {
+  if (readSafeOwnProp(payload, 'ok') !== true) {
     return { status: 'error', gtin };
   }
 
-  const data = root.data as Record<string, unknown>;
-  const schemaReady = data.schemaReady === true;
-
-  if (data.matched !== true) {
-    return { status: 'unmatched', gtin, schemaReady };
+  const rawData = readSafeOwnProp(payload, 'data');
+  if (!isSafePlainRecord(rawData)) {
+    return { status: 'error', gtin };
   }
 
-  const rawMatch = data.match;
-  if (!rawMatch || typeof rawMatch !== 'object' || Array.isArray(rawMatch)) {
-    return { status: 'unmatched', gtin, schemaReady };
+  const rawMatched = readSafeOwnProp(rawData, 'matched');
+  if (typeof rawMatched !== 'boolean') {
+    return { status: 'error', gtin };
   }
 
-  const matchRec = rawMatch as Record<string, unknown>;
-  const masterProductId = sanitizeShortText(matchRec.masterProductId, 64);
-  const slug = sanitizeShortText(matchRec.slug, 200);
-  const name = sanitizeShortText(matchRec.name, 240);
-  const href = sanitizeOriginLookupHref(matchRec.href);
+  if (rawMatched === false) {
+    return {
+      status: 'unmatched',
+      gtin,
+      schemaReady: readSafeOwnProp(rawData, 'schemaReady') === true,
+    };
+  }
+
+  const rawMatch = readSafeOwnProp(rawData, 'match');
+  if (!isSafePlainRecord(rawMatch)) {
+    return { status: 'error', gtin };
+  }
+
+  const masterProductId = sanitizeShortText(
+    readSafeOwnProp(rawMatch, 'masterProductId'),
+    64
+  );
+  const slug = sanitizeShortText(readSafeOwnProp(rawMatch, 'slug'), 200);
+  const name = sanitizeShortText(readSafeOwnProp(rawMatch, 'name'), 240);
+  const href = sanitizeOriginLookupHref(readSafeOwnProp(rawMatch, 'href'));
   if (!masterProductId || !slug || !name || !href) {
-    return { status: 'unmatched', gtin, schemaReady };
+    return { status: 'error', gtin };
   }
 
+  const rawTotalReviewsProp = readSafeOwnProp(rawMatch, 'totalReviews');
   const rawTotalReviews =
-    typeof matchRec.totalReviews === 'number' &&
-    Number.isFinite(matchRec.totalReviews) &&
-    matchRec.totalReviews > 0
-      ? Math.trunc(matchRec.totalReviews)
+    typeof rawTotalReviewsProp === 'number' &&
+    Number.isFinite(rawTotalReviewsProp) &&
+    rawTotalReviewsProp > 0 &&
+    rawTotalReviewsProp <= Number.MAX_SAFE_INTEGER
+      ? Math.trunc(rawTotalReviewsProp)
       : 0;
 
   return {
@@ -707,38 +1080,60 @@ export function parseOriginLookupPayload(
       masterProductId,
       slug,
       name,
-      brand: sanitizeShortText(matchRec.brand, 120),
-      categorySlug: sanitizeShortText(matchRec.categorySlug, 64),
+      brand: sanitizeShortText(readSafeOwnProp(rawMatch, 'brand'), 120),
+      categorySlug: sanitizeShortText(
+        readSafeOwnProp(rawMatch, 'categorySlug'),
+        64
+      ),
       href,
       thumbnailUrl: sanitizeOriginLookupImageUrl(
-        matchRec.thumbnailUrl ?? matchRec.thumbnail_url
+        readSafeOwnProp(rawMatch, 'thumbnailUrl') ??
+          readSafeOwnProp(rawMatch, 'thumbnail_url')
       ),
-      userRating5: parseSafeRating5(matchRec.userRating5),
-      expertRating5: parseSafeRating5(matchRec.expertRating5),
+      userRating5: parseSafeRating5(readSafeOwnProp(rawMatch, 'userRating5')),
+      expertRating5: parseSafeRating5(
+        readSafeOwnProp(rawMatch, 'expertRating5')
+      ),
       totalReviews: rawTotalReviews,
-      minPriceVnd: parseSafePositiveInt(matchRec.minPriceVnd),
-      merchantCount: parseSafePositiveInt(
-        matchRec.merchantCount ?? matchRec.merchant_count
+      minPriceVnd: parseSafePositiveInt(
+        readSafeOwnProp(rawMatch, 'minPriceVnd')
       ),
-      matchedIdentifier: parseMatchedIdentifier(matchRec.matchedIdentifier),
-      certifications: parseCertificationBadges(matchRec.certifications),
-      attestation: normalizeProductAttestationSummary(matchRec.attestation),
-      originProfile: parseOriginProfile(matchRec.originProfile),
-      displayOrigin: parseDisplayOrigin(matchRec.displayOrigin),
+      merchantCount: parseSafePositiveInt(
+        readSafeOwnProp(rawMatch, 'merchantCount') ??
+          readSafeOwnProp(rawMatch, 'merchant_count')
+      ),
+      matchedIdentifier: parseMatchedIdentifier(
+        readSafeOwnProp(rawMatch, 'matchedIdentifier')
+      ),
+      certifications: parseCertificationBadges(
+        readSafeOwnProp(rawMatch, 'certifications')
+      ),
+      attestation: parseAttestationSummary(
+        readSafeOwnProp(rawMatch, 'attestation')
+      ),
+      originProfile: parseOriginProfile(
+        readSafeOwnProp(rawMatch, 'originProfile')
+      ),
+      displayOrigin: parseDisplayOrigin(
+        readSafeOwnProp(rawMatch, 'displayOrigin')
+      ),
     },
   };
 }
 
 /**
- * Fetches `GET /api/v1/rate/origin-lookup?code=<gtin>` with AbortController
- * cancellation and graceful error/rate-limit handling. Returns `null` when
- * aborted so callers skip state updates on stale requests.
+ * Fetches `GET /api/v1/rate/origin-lookup?code=<gtin>` with bounded JSON
+ * reading, per-request timeout, AbortController cancellation, and fail-closed
+ * status/Content-Type/payload handling. Returns `null` ONLY on caller-initiated
+ * `options.signal` abort so callers skip state updates on stale requests.
  */
 export async function fetchOriginCatalogLookup(
   gtin: string,
   options?: {
     readonly signal?: AbortSignal;
     readonly fetchImpl?: typeof fetch;
+    readonly timeoutMs?: number;
+    readonly maxBytes?: number;
   }
 ): Promise<OriginCatalogLookupOutcome | null> {
   const apiUrl = buildOriginLookupApiUrl(gtin);
@@ -746,40 +1141,162 @@ export async function fetchOriginCatalogLookup(
     return { status: 'idle' };
   }
 
-  const signal = options?.signal;
-  if (signal?.aborted) return null;
+  const callerSignal = options?.signal;
+  if (isSignalAbortedSafe(callerSignal)) return null;
 
   const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchFn !== 'function') {
+    return { status: 'error', gtin };
+  }
+
+  const timeoutMs = resolveOriginLookupTimeoutMs(options?.timeoutMs);
+  const maxBytes = resolveOriginLookupMaxBytes(options?.maxBytes);
+
+  const requestController = new AbortController();
+  let callerAborted = false;
+  let timedOut = false;
+  let receivedResponse: Response | undefined;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+  const onCallerAbort = () => {
+    callerAborted = true;
+    abortControllerBestEffort(requestController);
+  };
+
+  if (callerSignal) {
+    try {
+      if (callerSignal.aborted) {
+        return null;
+      }
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      if (callerSignal.aborted) {
+        callerAborted = true;
+        try {
+          callerSignal.removeEventListener('abort', onCallerAbort);
+        } catch {
+          // Ignore non-standard AbortSignal cleanup errors.
+        }
+        return null;
+      }
+    } catch {
+      if (isSignalAbortedSafe(callerSignal)) {
+        return null;
+      }
+    }
+  }
+
   try {
-    const res = await fetchFn(apiUrl, {
-      redirect: 'error',
-      signal,
-    });
-    if (signal?.aborted) {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      abortControllerBestEffort(requestController);
+    }, timeoutMs);
+
+    const fetchPromise = Promise.resolve().then(() =>
+      fetchFn(apiUrl, {
+        redirect: 'error',
+        signal: requestController.signal,
+      })
+    );
+    fetchPromise.then(noop, noop);
+
+    const racedFetch = await raceWithAbortSignal(
+      () => fetchPromise,
+      requestController.signal
+    );
+    if (racedFetch.aborted) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noop);
+      if (callerAborted || isSignalAbortedSafe(callerSignal)) {
+        return null;
+      }
+      return { status: 'error', gtin };
+    }
+
+    const res = racedFetch.value;
+    receivedResponse = res;
+
+    if (callerAborted || isSignalAbortedSafe(callerSignal)) {
       cancelUnreadResponseBody(res);
       return null;
     }
-    if (res.status === 429) {
-      cancelUnreadResponseBody(res);
-      return { status: 'rate_limited', gtin };
-    }
-    if (!res.ok) {
+
+    if (timedOut || isSignalAbortedSafe(requestController.signal)) {
       cancelUnreadResponseBody(res);
       return { status: 'error', gtin };
     }
-    const json: unknown = await res.json();
-    if (signal?.aborted) return null;
-    return parseOriginLookupPayload(gtin, json);
-  } catch (err) {
-    if (
-      signal?.aborted ||
-      (err &&
-        typeof err === 'object' &&
-        'name' in err &&
-        (err as { name?: unknown }).name === 'AbortError')
-    ) {
+
+    const meta = snapshotResponseMeta(res);
+    if (!meta) {
+      cancelUnreadResponseBody(res);
+      return { status: 'error', gtin };
+    }
+
+    if (meta.type !== undefined && !ALLOWED_RESPONSE_TYPES.has(meta.type)) {
+      cancelUnreadResponseBody(res);
+      return { status: 'error', gtin };
+    }
+
+    if (meta.ok && (meta.status < 200 || meta.status > 299)) {
+      cancelUnreadResponseBody(res);
+      return { status: 'error', gtin };
+    }
+
+    if (meta.status === 429) {
+      cancelUnreadResponseBody(res);
+      return { status: 'rate_limited', gtin };
+    }
+
+    if (!meta.ok || (meta.status !== 200 && meta.status !== 206)) {
+      cancelUnreadResponseBody(res);
+      return { status: 'error', gtin };
+    }
+
+    if (!isJsonContentType(res)) {
+      cancelUnreadResponseBody(res);
+      return { status: 'error', gtin };
+    }
+
+    if (!isBoundedContentLengthAllowed(res, maxBytes)) {
+      cancelUnreadResponseBody(res);
+      return { status: 'error', gtin };
+    }
+
+    const bounded = await readBoundedJsonResponse(
+      res,
+      maxBytes,
+      requestController.signal
+    );
+
+    if (callerAborted || isSignalAbortedSafe(callerSignal)) {
+      cancelUnreadResponseBody(res);
+      return null;
+    }
+
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(res);
+      return { status: 'error', gtin };
+    }
+
+    return parseOriginLookupPayload(gtin, bounded.value);
+  } catch {
+    if (receivedResponse) {
+      cancelUnreadResponseBody(receivedResponse);
+    }
+    if (callerAborted || isSignalAbortedSafe(callerSignal)) {
       return null;
     }
     return { status: 'error', gtin };
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+    if (callerSignal) {
+      try {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      } catch {
+        // Ignore non-standard AbortSignal cleanup errors.
+      }
+    }
   }
 }
