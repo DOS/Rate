@@ -56,7 +56,7 @@ import { pathToFileURL } from 'node:url';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import { STRICT_UUID_REGEX, resolveBackfillSupabaseTarget } from '../shopee/paging.js';
-import { scopeSupabaseToRate, type RateSupabaseClient } from '../shopee/types.js';
+import type { RateSupabaseClient } from '../shopee/types.js';
 import {
   ALL_DB_CERTIFICATION_TYPES,
   ALL_ORIGIN_REJECTION_REASONS,
@@ -99,6 +99,8 @@ export const DEFAULT_ORIGIN_BACKFILL_BATCH_SIZE = 100;
 export const MAX_ORIGIN_BACKFILL_BATCH_SIZE = 500;
 export const DEFAULT_ORIGIN_BACKFILL_DB_LIMIT = 1000;
 export const MAX_ORIGIN_BACKFILL_RECORDS = 100_000;
+export const DEFAULT_ORIGIN_BACKFILL_MAX_KEYSET_PAGES = 500;
+export const MAX_ORIGIN_BACKFILL_KEYSET_PAGES = 10_000;
 
 const ZERO_UUID = '00000000-0000-0000-0000-000000000000';
 const PRODUCT_LISTING_SOURCE_PRIORITY = 1;
@@ -122,6 +124,7 @@ const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]+/g;
 const NON_ASCII_WHITESPACE_RE = /[^\S ]/;
 const NON_ASCII_WHITESPACE_GLOBAL_RE = /[^\S ]+/g;
+const ANY_WHITESPACE_RE = /\s/;
 const ASCII_SPACE_CODE = 0x20;
 const UNSIGNED_INT_RE = /^[0-9]+$/;
 const NUMERIC_GTIN_VALUE_RE = /^[0-9]{8,14}$/;
@@ -555,10 +558,83 @@ function isSafeString(value: unknown, maxLen: number): value is string {
   );
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsPromise(value: unknown): value is Promise<unknown> {
+  try {
+    return value instanceof Promise;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnProtoKeyViaReflect(value: object): boolean | typeof OWN_PROP_THREW {
+  try {
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i] === '__proto__') return true;
+    }
+    return false;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function hasOwnProtoKeyStrict(value: object): boolean | typeof OWN_PROP_THREW {
+  const viaReflect = hasOwnProtoKeyViaReflect(value);
+  if (viaReflect !== false) return viaReflect;
+  try {
+    return Object.hasOwn(value, '__proto__');
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function isPlainAccessibleRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  return hasOwnProtoKeyStrict(value) === false;
+}
+
+function isAccessibleErrorObject(value: unknown): value is Record<string, unknown> | Error {
+  if (isPlainAccessibleRecord(value)) return true;
+  if (!safeIsError(value)) return false;
+  return hasOwnProtoKeyStrict(value) === false;
+}
+
+function isProcessEnvOrPlainRecord(
+  value: unknown
+): value is Readonly<Record<string, string | undefined>> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  if (typeof process !== 'undefined' && value === process.env) {
+    return true;
+  }
+  return isPlainAccessibleRecord(value);
 }
 
 function hasForbiddenOwnKey(value: object): boolean {
@@ -2106,59 +2182,83 @@ export async function runOriginBackfill(
 // Concrete Supabase `rate` schema repository adapter
 // ---------------------------------------------------------------------------
 
-interface SupabaseProductRow {
-  readonly id?: unknown;
-  readonly cluster_id?: unknown;
-  readonly item_id?: unknown;
-  readonly title?: unknown;
-  readonly description?: unknown;
-  readonly attributes?: unknown;
-  readonly url?: unknown;
-}
-
-interface SupabaseMasterProductRow {
-  readonly id?: unknown;
-  readonly item_id?: unknown;
-  readonly name?: unknown;
-  readonly description?: unknown;
-  readonly specifications?: unknown;
-  readonly entity_type?: unknown;
-}
-
-interface SupabaseExistingCertRow {
-  readonly id?: unknown;
-  readonly master_product_id?: unknown;
-  readonly item_id?: unknown;
-  readonly cert_type?: unknown;
-  readonly cert_number?: unknown;
-}
-
-interface SupabaseExistingIdentifierRow {
-  readonly id?: unknown;
-  readonly master_product_id?: unknown;
-  readonly identifier_type?: unknown;
-  readonly normalized_value?: unknown;
-}
-
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const OWN_PROP_WRITE_ONLY = Symbol('OWN_PROP_WRITE_ONLY');
+const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
+const ERROR_OUTAGE_HTTP_STATUSES: ReadonlySet<number> = new Set([0, 401, 403, 408, 429]);
 
 function readOwnPropStrict(obj: object, key: string): unknown {
   try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? (obj as Record<string, unknown>)[key]
-      : undefined;
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return undefined;
+    }
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) {
+      return OWN_PROP_THREW;
+    }
+    const hasValue = Object.prototype.hasOwnProperty.call(desc, 'value');
+    const hasGetter =
+      Object.prototype.hasOwnProperty.call(desc, 'get') && typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return OWN_PROP_WRITE_ONLY;
+    }
+    return (obj as Record<string, unknown>)[key];
   } catch {
     return OWN_PROP_THREW;
   }
 }
 
-function redactSupabaseErrorMessage(error: unknown): string {
+function readErrorPropStrict(errObj: Record<string, unknown> | Error, key: string): unknown {
+  if (!safeIsError(errObj)) {
+    return readOwnPropStrict(errObj, key);
+  }
+  try {
+    let cur: object | null = errObj;
+    while (cur && cur !== Object.prototype && cur !== Error.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, key)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, key);
+        if (!desc) {
+          return OWN_PROP_THREW;
+        }
+        const hasValue = Object.prototype.hasOwnProperty.call(desc, 'value');
+        const hasGetter =
+          Object.prototype.hasOwnProperty.call(desc, 'get') && typeof desc.get === 'function';
+        if (!hasValue && !hasGetter) {
+          return OWN_PROP_WRITE_ONLY;
+        }
+        return hasValue ? desc.value : desc.get!.call(errObj);
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readRowPropOrThrow(row: Record<string, unknown>, key: string, context: string): unknown {
+  const val = readOwnPropStrict(row, key);
+  if (val === OWN_PROP_THREW) {
+    throw new Error(`${context}: row "${key}" getter threw`);
+  }
+  if (val === OWN_PROP_WRITE_ONLY) {
+    throw new Error(`${context}: row "${key}" is a write-only accessor`);
+  }
+  return val;
+}
+
+function redactSupabaseErrorMessage(error: unknown, secrets: readonly string[] = []): string {
   let raw = '';
   try {
     if (typeof error === 'string') {
       raw = error;
-    } else if (error instanceof Error) {
-      raw = error.message;
+    } else if (safeIsError(error)) {
+      const msg = readOwnPropStrict(error, 'message');
+      if (typeof msg === 'string') {
+        raw = msg;
+      } else if (msg === undefined && typeof error.message === 'string') {
+        raw = error.message;
+      }
     } else if (typeof error === 'object' && error !== null) {
       const msg = readOwnPropStrict(error, 'message');
       if (typeof msg === 'string') raw = msg;
@@ -2169,7 +2269,13 @@ function redactSupabaseErrorMessage(error: unknown): string {
   if (!raw.trim()) {
     return 'unknown Supabase error';
   }
-  const redacted = raw
+  let withoutSecrets = raw;
+  for (const secret of secrets) {
+    if (secret) {
+      withoutSecrets = withoutSecrets.split(secret).join('<redacted>');
+    }
+  }
+  const redacted = withoutSecrets
     .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
     .replace(REDACT_URL_CREDENTIALS_RE, '$1<redacted>@')
     .replace(RAW_EMAIL_IN_TEXT_RE, '<redacted-email>')
@@ -2209,13 +2315,27 @@ function getMissingRelationErrorCode(error: unknown): 'PGRST205' | '42P01' | nul
   return null;
 }
 
-function validatePostgrestStatus(raw: object): string | null {
+interface PostgrestResponseValidationOptions {
+  readonly allowNoContent: boolean;
+  readonly allowCreated?: boolean;
+  readonly maxRows?: number;
+}
+
+function validatePostgrestStatus(
+  raw: object,
+  options: { readonly allowNoContent: boolean; readonly allowCreated?: boolean } = {
+    allowNoContent: false,
+  }
+): string | null {
   const rawStatus = readOwnPropStrict(raw, 'status');
   if (rawStatus === undefined) {
     return null;
   }
   if (rawStatus === OWN_PROP_THREW) {
     return 'PostgREST response status getter threw';
+  }
+  if (rawStatus === OWN_PROP_WRITE_ONLY) {
+    return 'PostgREST response status is a write-only accessor';
   }
   if (
     typeof rawStatus !== 'number' ||
@@ -2230,11 +2350,213 @@ function validatePostgrestStatus(raw: object): string | null {
           : typeof rawStatus;
     return redactSupabaseErrorMessage(`PostgREST returned invalid HTTP status (${statusDesc})`);
   }
-  const status = Object.is(rawStatus, -0) ? 0 : rawStatus;
-  if (status === 0 || status === 204 || status < 200 || status >= 300) {
-    return redactSupabaseErrorMessage(`PostgREST returned HTTP status ${status}`);
+  if (Object.is(rawStatus, -0)) {
+    return 'PostgREST returned HTTP status 0';
+  }
+  if (rawStatus < 100 || rawStatus > 599) {
+    return redactSupabaseErrorMessage(`PostgREST returned HTTP status ${rawStatus}`);
+  }
+  const allowed =
+    rawStatus === 200 ||
+    rawStatus === 206 ||
+    (options.allowCreated === true && rawStatus === 201) ||
+    (options.allowNoContent === true && rawStatus === 204);
+  if (!allowed) {
+    return redactSupabaseErrorMessage(`PostgREST returned HTTP status ${rawStatus}`);
   }
   return null;
+}
+
+type ErrorEnvelopeStatusCheck =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'domain_4xx'; readonly status: number }
+  | { readonly kind: 'protocol_error'; readonly reason: string };
+
+function inspectErrorEnvelopeStatus(rawStatus: unknown, label: string): ErrorEnvelopeStatusCheck {
+  if (rawStatus === undefined) {
+    return { kind: 'absent' };
+  }
+  if (rawStatus === OWN_PROP_THREW) {
+    return { kind: 'protocol_error', reason: `${label} getter threw` };
+  }
+  if (rawStatus === OWN_PROP_WRITE_ONLY) {
+    return { kind: 'protocol_error', reason: `${label} is a write-only accessor` };
+  }
+  if (
+    typeof rawStatus !== 'number' ||
+    !Number.isFinite(rawStatus) ||
+    !Number.isInteger(rawStatus) ||
+    Object.is(rawStatus, -0)
+  ) {
+    const desc = Object.is(rawStatus, -0)
+      ? '-0'
+      : typeof rawStatus === 'number'
+        ? String(rawStatus)
+        : rawStatus === null
+          ? 'null'
+          : typeof rawStatus;
+    return {
+      kind: 'protocol_error',
+      reason: redactSupabaseErrorMessage(`${label} is invalid (${desc})`),
+    };
+  }
+  if (rawStatus < 400 || rawStatus >= 500 || ERROR_OUTAGE_HTTP_STATUSES.has(rawStatus)) {
+    return {
+      kind: 'protocol_error',
+      reason: redactSupabaseErrorMessage(`${label} ${rawStatus}`),
+    };
+  }
+  return { kind: 'domain_4xx', status: rawStatus };
+}
+
+type ThenResolution =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'fn';
+      readonly fn: (
+        onFulfilled: (v: unknown) => void,
+        onRejected: (err: unknown) => void
+      ) => unknown;
+    }
+  | { readonly kind: 'malformed' };
+
+function wrapResolvedRaw(raw: unknown): { readonly raw: unknown } {
+  const box = Object.create(null) as { raw: unknown };
+  box.raw = raw;
+  return box;
+}
+
+function isolateResolvedEnvelope(value: unknown): unknown {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return value;
+  }
+  try {
+    Object.getPrototypeOf(value);
+  } catch {
+    return MALFORMED_ENVELOPE;
+  }
+  let cur: object | null = value;
+  while (cur && cur !== Object.prototype) {
+    let hasThen: boolean;
+    let desc: PropertyDescriptor | undefined;
+    try {
+      hasThen = Object.prototype.hasOwnProperty.call(cur, 'then');
+      desc = hasThen ? Object.getOwnPropertyDescriptor(cur, 'then') : undefined;
+    } catch {
+      return value;
+    }
+    if (hasThen) {
+      if (
+        !desc ||
+        Object.prototype.hasOwnProperty.call(desc, 'get') ||
+        Object.prototype.hasOwnProperty.call(desc, 'set')
+      ) {
+        return MALFORMED_ENVELOPE;
+      }
+      return value;
+    }
+    try {
+      cur = Object.getPrototypeOf(cur) as object | null;
+    } catch {
+      return MALFORMED_ENVELOPE;
+    }
+  }
+  return value;
+}
+
+function resolveThenHandler(value: unknown): ThenResolution {
+  if ((typeof value !== 'object' && typeof value !== 'function') || value === null) {
+    return { kind: 'none' };
+  }
+  if (safeIsArray(value)) {
+    return { kind: 'none' };
+  }
+  try {
+    let cur: object | null = value;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, 'then')) {
+        const desc = Object.getOwnPropertyDescriptor(cur, 'then');
+        if (!desc) {
+          return { kind: 'malformed' };
+        }
+        const hasGet = Object.prototype.hasOwnProperty.call(desc, 'get');
+        const hasSet = Object.prototype.hasOwnProperty.call(desc, 'set');
+        if (hasGet || hasSet) {
+          if (typeof desc.get !== 'function') {
+            return { kind: 'malformed' };
+          }
+          const candidate = desc.get.call(value);
+          if (typeof candidate !== 'function') {
+            return { kind: 'malformed' };
+          }
+          return {
+            kind: 'fn',
+            fn: (candidate as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        if (typeof desc.value === 'function') {
+          return {
+            kind: 'fn',
+            fn: (desc.value as (...args: unknown[]) => unknown).bind(value) as (
+              onFulfilled: (v: unknown) => void,
+              onRejected: (err: unknown) => void
+            ) => unknown,
+          };
+        }
+        return { kind: 'none' };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { kind: 'none' };
+  } catch {
+    return { kind: 'malformed' };
+  }
+}
+
+async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown }> {
+  if (safeIsPromise(value)) {
+    const resolved = await value;
+    return wrapResolvedRaw(isolateResolvedEnvelope(resolved));
+  }
+  if ((typeof value === 'object' || typeof value === 'function') && value !== null) {
+    try {
+      Object.getPrototypeOf(value);
+    } catch {
+      return wrapResolvedRaw(MALFORMED_ENVELOPE);
+    }
+  }
+  const thenRes = resolveThenHandler(value);
+  if (thenRes.kind === 'malformed') {
+    return wrapResolvedRaw(MALFORMED_ENVELOPE);
+  }
+  if (thenRes.kind === 'none') {
+    return wrapResolvedRaw(isolateResolvedEnvelope(value));
+  }
+  return await new Promise<{ readonly raw: unknown }>((resolve, reject) => {
+    let settled = false;
+    const resolveOnce = (v: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (safeIsPromise(v)) {
+        v.then(inner => resolve(wrapResolvedRaw(isolateResolvedEnvelope(inner))), reject);
+        return;
+      }
+      resolve(wrapResolvedRaw(isolateResolvedEnvelope(v)));
+    };
+    const rejectOnce = (err: unknown): void => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    try {
+      thenRes.fn(resolveOnce, rejectOnce);
+    } catch (err) {
+      rejectOnce(err);
+    }
+  });
 }
 
 type PostgrestArrayResponseResult<T> =
@@ -2246,7 +2568,10 @@ type PostgrestArrayResponseResult<T> =
       readonly isProtocolError: boolean;
     };
 
-function validatePostgrestArrayResponse<T>(raw: unknown): PostgrestArrayResponseResult<T> {
+function validatePostgrestArrayResponse<T>(
+  raw: unknown,
+  options: PostgrestResponseValidationOptions = { allowNoContent: false }
+): PostgrestArrayResponseResult<T> {
   if (typeof raw !== 'object' || raw === null) {
     const rawDesc = raw === null ? 'null' : typeof raw;
     return {
@@ -2275,6 +2600,23 @@ function validatePostgrestArrayResponse<T>(raw: unknown): PostgrestArrayResponse
       isProtocolError: true,
     };
   }
+  if (!isPlainRecord(raw)) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST returned malformed response (non-plain object)',
+      isProtocolError: true,
+    };
+  }
+  const protoKeyViaReflect = hasOwnProtoKeyViaReflect(raw);
+  if (protoKeyViaReflect !== false) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST returned malformed response (invalid envelope)',
+      isProtocolError: true,
+    };
+  }
 
   const rawError = readOwnPropStrict(raw, 'error');
   if (rawError === OWN_PROP_THREW) {
@@ -2285,16 +2627,94 @@ function validatePostgrestArrayResponse<T>(raw: unknown): PostgrestArrayResponse
       isProtocolError: true,
     };
   }
-  if (rawError !== undefined && rawError !== null) {
+  if (rawError === OWN_PROP_WRITE_ONLY) {
     return {
       ok: false,
-      error: rawError,
-      redactedMessage: redactSupabaseErrorMessage(rawError),
-      isProtocolError: false,
+      error: null,
+      redactedMessage: 'PostgREST response error is a write-only accessor',
+      isProtocolError: true,
+    };
+  }
+  let hasOwnProto = false;
+  try {
+    hasOwnProto = Object.hasOwn(raw, '__proto__');
+  } catch {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST returned malformed response (invalid envelope)',
+      isProtocolError: true,
+    };
+  }
+  if (hasOwnProto) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST returned malformed response (forbidden __proto__ key)',
+      isProtocolError: true,
     };
   }
 
-  const statusError = validatePostgrestStatus(raw);
+  if (rawError !== undefined && rawError !== null) {
+    const outerStatusCheck = inspectErrorEnvelopeStatus(
+      readOwnPropStrict(raw, 'status'),
+      'PostgREST response status'
+    );
+    const rawDataOnError = readOwnPropStrict(raw, 'data');
+    const hasCorruptOrContradictoryData =
+      rawDataOnError === OWN_PROP_THREW ||
+      rawDataOnError === OWN_PROP_WRITE_ONLY ||
+      (rawDataOnError !== undefined && rawDataOnError !== null);
+
+    const errorShapeAccessible = isAccessibleErrorObject(rawError);
+    let errorPropsCorrupt = false;
+    let nestedStatusCheck: ErrorEnvelopeStatusCheck = { kind: 'absent' };
+    if (errorShapeAccessible) {
+      const errCode = readErrorPropStrict(rawError, 'code');
+      const errMsg = readErrorPropStrict(rawError, 'message');
+      const errStatus = readErrorPropStrict(rawError, 'status');
+      errorPropsCorrupt =
+        errCode === OWN_PROP_THREW ||
+        errCode === OWN_PROP_WRITE_ONLY ||
+        errMsg === OWN_PROP_THREW ||
+        errMsg === OWN_PROP_WRITE_ONLY;
+      nestedStatusCheck = inspectErrorEnvelopeStatus(errStatus, 'PostgREST error.status');
+    }
+
+    const isProtocolError =
+      !errorShapeAccessible ||
+      errorPropsCorrupt ||
+      hasCorruptOrContradictoryData ||
+      outerStatusCheck.kind === 'protocol_error' ||
+      nestedStatusCheck.kind === 'protocol_error';
+
+    const baseErrMessage = redactSupabaseErrorMessage(rawError);
+    let redactedMessage = baseErrMessage;
+    if (outerStatusCheck.kind === 'protocol_error') {
+      redactedMessage = redactSupabaseErrorMessage(`${outerStatusCheck.reason}: ${baseErrMessage}`);
+    } else if (nestedStatusCheck.kind === 'protocol_error') {
+      redactedMessage = redactSupabaseErrorMessage(
+        `${nestedStatusCheck.reason}: ${baseErrMessage}`
+      );
+    } else if (hasCorruptOrContradictoryData) {
+      redactedMessage = redactSupabaseErrorMessage(
+        `PostgREST returned contradictory error envelope data: ${baseErrMessage}`
+      );
+    } else if (!errorShapeAccessible || errorPropsCorrupt) {
+      redactedMessage = redactSupabaseErrorMessage(
+        `PostgREST returned malformed error object: ${baseErrMessage}`
+      );
+    }
+
+    return {
+      ok: false,
+      error: rawError,
+      redactedMessage,
+      isProtocolError,
+    };
+  }
+
+  const statusError = validatePostgrestStatus(raw, options);
   if (statusError !== null) {
     return {
       ok: false,
@@ -2310,6 +2730,14 @@ function validatePostgrestArrayResponse<T>(raw: unknown): PostgrestArrayResponse
       ok: false,
       error: null,
       redactedMessage: 'PostgREST response data getter threw',
+      isProtocolError: true,
+    };
+  }
+  if (rawData === OWN_PROP_WRITE_ONLY) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST response data is a write-only accessor',
       isProtocolError: true,
     };
   }
@@ -2334,26 +2762,263 @@ function validatePostgrestArrayResponse<T>(raw: unknown): PostgrestArrayResponse
     };
   }
 
+  const rawDataArr = rawData as unknown[];
+  let dataLen: unknown;
+  try {
+    if (Object.getPrototypeOf(rawDataArr) !== Array.prototype) {
+      return {
+        ok: false,
+        error: null,
+        redactedMessage: 'PostgREST response data is not a plain array',
+        isProtocolError: true,
+      };
+    }
+    if (hasOwnProtoKeyStrict(rawDataArr) !== false) {
+      return {
+        ok: false,
+        error: null,
+        redactedMessage: 'PostgREST response data is not a plain array',
+        isProtocolError: true,
+      };
+    }
+    dataLen = rawDataArr.length;
+  } catch {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST response data validation threw',
+      isProtocolError: true,
+    };
+  }
+
+  if (
+    typeof dataLen !== 'number' ||
+    !Number.isInteger(dataLen) ||
+    Object.is(dataLen, -0) ||
+    dataLen < 0
+  ) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: 'PostgREST response data length is invalid',
+      isProtocolError: true,
+    };
+  }
+
+  const maxRows = options.maxRows ?? MAX_ORIGIN_BACKFILL_RECORDS;
+  if (dataLen > maxRows) {
+    return {
+      ok: false,
+      error: null,
+      redactedMessage: `PostgREST returned more rows (${dataLen}) than allowed (${maxRows})`,
+      isProtocolError: true,
+    };
+  }
+
+  const rows: T[] = [];
+  for (let i = 0; i < dataLen; i += 1) {
+    let present = false;
+    let desc: PropertyDescriptor | undefined;
+    try {
+      present = Object.prototype.hasOwnProperty.call(rawData, i);
+      if (present) {
+        desc = Object.getOwnPropertyDescriptor(rawData, i);
+      }
+    } catch {
+      return {
+        ok: false,
+        error: null,
+        redactedMessage: 'PostgREST response data validation threw',
+        isProtocolError: true,
+      };
+    }
+    if (!present) {
+      return {
+        ok: false,
+        error: null,
+        redactedMessage: 'PostgREST response data array is sparse',
+        isProtocolError: true,
+      };
+    }
+    if (!desc) {
+      return {
+        ok: false,
+        error: null,
+        redactedMessage: 'PostgREST response data validation threw',
+        isProtocolError: true,
+      };
+    }
+    const hasValue = Object.prototype.hasOwnProperty.call(desc, 'value');
+    const hasGetter =
+      Object.prototype.hasOwnProperty.call(desc, 'get') && typeof desc.get === 'function';
+    if (!hasValue && !hasGetter) {
+      return {
+        ok: false,
+        error: null,
+        redactedMessage: 'PostgREST response data contains write-only row accessor',
+        isProtocolError: true,
+      };
+    }
+    let row: unknown;
+    try {
+      row = (rawData as Record<number, unknown>)[i];
+    } catch {
+      return {
+        ok: false,
+        error: null,
+        redactedMessage: 'PostgREST response data row getter threw',
+        isProtocolError: true,
+      };
+    }
+    if (!isPlainAccessibleRecord(row)) {
+      return {
+        ok: false,
+        error: null,
+        redactedMessage: 'PostgREST response data contains non-plain row',
+        isProtocolError: true,
+      };
+    }
+    rows.push(row as T);
+  }
+
   return {
     ok: true,
-    rows: rawData as readonly T[],
+    rows,
   };
 }
 
-function unwrapPostgrestArrayResponse<T>(raw: unknown, failurePrefix: string): readonly T[] {
-  const parsed = validatePostgrestArrayResponse<T>(raw);
+function unwrapPostgrestArrayResponse<T>(
+  raw: unknown,
+  failurePrefix: string,
+  options: PostgrestResponseValidationOptions = { allowNoContent: false }
+): readonly T[] {
+  const parsed = validatePostgrestArrayResponse<T>(raw, options);
   if (!parsed.ok) {
     throw new Error(`${failurePrefix}: ${parsed.redactedMessage}`);
   }
   return parsed.rows;
 }
 
-function isObjectWithFunction(value: unknown, method: string): boolean {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as Record<string, unknown>)[method] === 'function'
-  );
+type ResolvedObjectMethod<T extends (...args: never[]) => unknown> =
+  | { readonly ok: true; readonly found: true; readonly threw: false; readonly fn: T }
+  | { readonly ok: false; readonly found: boolean; readonly threw: boolean };
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): ResolvedObjectMethod<T> {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    safeIsArray(obj) ||
+    FORBIDDEN_KEYS.has(methodName)
+  ) {
+    return { ok: false, found: false, threw: false };
+  }
+  try {
+    let cur: object | null = obj;
+    while (cur && cur !== Object.prototype) {
+      if (Object.prototype.hasOwnProperty.call(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (!desc) {
+          return { ok: false, found: true, threw: true };
+        }
+        const hasValue = Object.prototype.hasOwnProperty.call(desc, 'value');
+        const hasGetter =
+          Object.prototype.hasOwnProperty.call(desc, 'get') && typeof desc.get === 'function';
+        if (!hasValue && !hasGetter) {
+          return { ok: false, found: true, threw: true };
+        }
+        const candidate = hasValue ? desc.value : desc.get!.call(obj);
+        if (typeof candidate === 'function') {
+          return {
+            ok: true,
+            found: true,
+            threw: false,
+            fn: (candidate as (...args: unknown[]) => unknown).bind(obj) as unknown as T,
+          };
+        }
+        if (candidate === undefined) {
+          return { ok: false, found: false, threw: false };
+        }
+        return { ok: false, found: true, threw: false };
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+    return { ok: false, found: false, threw: false };
+  } catch {
+    return { ok: false, found: true, threw: true };
+  }
+}
+
+function extractMonotonicUuidCursor(
+  row: Record<string, unknown>,
+  lastId: string | null,
+  label: string
+): string {
+  const rawId = readRowPropOrThrow(row, 'id', label);
+  const tailId = normalizeOptionalUuid(rawId);
+  if (tailId === null) {
+    throw new Error(`${label}: keyset pagination row has invalid or missing UUID cursor`);
+  }
+  if (lastId !== null && tailId <= lastId) {
+    throw new Error(`${label}: keyset pagination cursor did not advance monotonically`);
+  }
+  return tailId;
+}
+
+function validateReturnedWriteRows(
+  rows: readonly Record<string, unknown>[],
+  options: {
+    readonly maxCount: number;
+    readonly keyField: 'id' | 'master_product_id';
+    readonly requireUuid: boolean;
+    readonly allowedUuids?: ReadonlySet<string>;
+    readonly context: string;
+  }
+): number {
+  if (rows.length > options.maxCount) {
+    throw new Error(
+      `${options.context}: PostgREST returned more rows (${rows.length}) than attempted (${options.maxCount})`
+    );
+  }
+  const seenKeys = new Set<string>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    if (!isPlainAccessibleRecord(row)) {
+      throw new Error(`${options.context}: returned row at index ${i} is not a plain record`);
+    }
+    const rawKey = readRowPropOrThrow(row, options.keyField, options.context);
+    if (options.requireUuid) {
+      const normalized = normalizeOptionalUuid(rawKey);
+      if (normalized === null) {
+        throw new Error(
+          `${options.context}: returned row at index ${i} has invalid ${options.keyField}`
+        );
+      }
+      if (options.allowedUuids && !options.allowedUuids.has(normalized)) {
+        throw new Error(
+          `${options.context}: returned row at index ${i} has unexpected ${options.keyField}`
+        );
+      }
+      if (seenKeys.has(normalized)) {
+        throw new Error(`${options.context}: returned duplicate ${options.keyField} at index ${i}`);
+      }
+      seenKeys.add(normalized);
+    } else {
+      if (!isSafeString(rawKey, 128) || rawKey.trim().length === 0) {
+        throw new Error(
+          `${options.context}: returned row at index ${i} has invalid ${options.keyField}`
+        );
+      }
+      const trimmed = rawKey.trim();
+      if (seenKeys.has(trimmed)) {
+        throw new Error(`${options.context}: returned duplicate ${options.keyField} at index ${i}`);
+      }
+      seenKeys.add(trimmed);
+    }
+  }
+  return rows.length;
 }
 
 async function resolveValidItemIds(
@@ -2364,12 +3029,16 @@ async function resolveValidItemIds(
   const valid = new Set<string>();
   for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
     const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
-    const rows = unwrapPostgrestArrayResponse<{ readonly id?: unknown }>(
-      await rateClient.from('items').select('id').in('id', idChunk),
-      'Failed to validate item_id references in rate.items'
+    const { raw } = await awaitQueryResult(rateClient.from('items').select('id').in('id', idChunk));
+    const rows = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+      raw,
+      'Failed to validate item_id references in rate.items',
+      { allowNoContent: false }
     );
     for (const row of rows) {
-      const normalized = normalizeOptionalUuid(row.id);
+      const normalized = normalizeOptionalUuid(
+        readRowPropOrThrow(row, 'id', 'Failed to validate item_id references in rate.items')
+      );
       if (normalized) valid.add(normalized);
     }
   }
@@ -2386,44 +3055,67 @@ async function resolveValidMasterProductIds(
   const selectCols = options.physicalOnly ? 'id, entity_type' : 'id';
   for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
     const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
-    const rows = unwrapPostgrestArrayResponse<{
-      readonly id?: unknown;
-      readonly entity_type?: unknown;
-    }>(
-      await rateClient.from('master_products').select(selectCols).in('id', idChunk),
-      'Failed to validate master_product_id references in rate.master_products'
+    const { raw } = await awaitQueryResult(
+      rateClient.from('master_products').select(selectCols).in('id', idChunk)
+    );
+    const rows = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+      raw,
+      'Failed to validate master_product_id references in rate.master_products',
+      { allowNoContent: false }
     );
     for (const row of rows) {
-      if (options.physicalOnly && isNonPhysicalEntityType(row.entity_type)) {
-        continue;
+      if (options.physicalOnly) {
+        const entityType = readRowPropOrThrow(
+          row,
+          'entity_type',
+          'Failed to validate master_product_id references in rate.master_products'
+        );
+        if (isNonPhysicalEntityType(entityType)) {
+          continue;
+        }
       }
-      const normalized = normalizeOptionalUuid(row.id);
+      const normalized = normalizeOptionalUuid(
+        readRowPropOrThrow(
+          row,
+          'id',
+          'Failed to validate master_product_id references in rate.master_products'
+        )
+      );
       if (normalized) valid.add(normalized);
     }
   }
   return valid;
 }
 
-function certificationKeysFromExistingRow(row: SupabaseExistingCertRow): readonly string[] {
-  const masterId = normalizeOptionalUuid(row.master_product_id);
-  const itemId = normalizeOptionalUuid(row.item_id);
+function certificationKeysFromExistingRow(row: Record<string, unknown>): readonly string[] {
+  const masterId = normalizeOptionalUuid(
+    readRowPropOrThrow(row, 'master_product_id', 'rate.product_certifications pre-check')
+  );
+  const itemId = normalizeOptionalUuid(
+    readRowPropOrThrow(row, 'item_id', 'rate.product_certifications pre-check')
+  );
   if (masterId === null && itemId === null) return [];
-  if (typeof row.cert_type !== 'string' || !ALLOWED_DB_CERT_TYPES.has(row.cert_type)) return [];
-  if (typeof row.cert_number !== 'string') return [];
-  const normalizedNum = pgTrimUpperCertNumber(row.cert_number);
+  const certType = readRowPropOrThrow(row, 'cert_type', 'rate.product_certifications pre-check');
+  if (typeof certType !== 'string' || !ALLOWED_DB_CERT_TYPES.has(certType)) return [];
+  const certNumber = readRowPropOrThrow(
+    row,
+    'cert_number',
+    'rate.product_certifications pre-check'
+  );
+  if (typeof certNumber !== 'string') return [];
+  const normalizedNum = pgTrimUpperCertNumber(certNumber);
   if (!normalizedNum) return [];
-  const keys = [
-    [masterId ?? ZERO_UUID, itemId ?? ZERO_UUID, row.cert_type, normalizedNum].join('\0'),
-  ];
+  const keys = [[masterId ?? ZERO_UUID, itemId ?? ZERO_UUID, certType, normalizedNum].join('\0')];
   if (masterId !== null) {
-    keys.push([masterId, row.cert_type, normalizedNum].join('\0'));
+    keys.push([masterId, certType, normalizedNum].join('\0'));
   }
   return keys;
 }
 
 async function resolveExistingGtinOwners(
   rateClient: RateSupabaseClient,
-  gtinRows: readonly ProductIdentifierBackfillRow[]
+  gtinRows: readonly ProductIdentifierBackfillRow[],
+  maxKeysetPages: number
 ): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
   const ownersByCanonicalGtin = new Map<string, Set<string>>();
   if (gtinRows.length === 0) return ownersByCanonicalGtin;
@@ -2440,8 +3132,8 @@ async function resolveExistingGtinOwners(
   for (let i = 0; i < sortedLookupValues.length; i += DB_PRECHECK_IN_CHUNK_SIZE) {
     const valueChunk = sortedLookupValues.slice(i, i + DB_PRECHECK_IN_CHUNK_SIZE);
     let lastIdentifierId: string | null = null;
-    const seenCursors = new Set<string>();
-    while (true) {
+    let exhausted = false;
+    for (let pageIndex = 0; pageIndex < maxKeysetPages; pageIndex += 1) {
       let query = rateClient
         .from('product_identifiers')
         .select('id, master_product_id, identifier_type, normalized_value')
@@ -2450,16 +3142,41 @@ async function resolveExistingGtinOwners(
       if (lastIdentifierId !== null) {
         query = query.gt('id', lastIdentifierId);
       }
-      const existingRows = unwrapPostgrestArrayResponse<SupabaseExistingIdentifierRow>(
-        await query.order('id').limit(DB_FETCH_PAGE_SIZE),
-        'Failed to pre-check existing GTINs in rate.product_identifiers'
+      const { raw } = await awaitQueryResult(query.order('id').limit(DB_FETCH_PAGE_SIZE));
+      const existingRows = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+        raw,
+        'Failed to pre-check existing GTINs in rate.product_identifiers',
+        { allowNoContent: false, maxRows: DB_FETCH_PAGE_SIZE }
+      );
+      if (existingRows.length === 0) {
+        exhausted = true;
+        break;
+      }
+      const tailId = extractMonotonicUuidCursor(
+        existingRows[existingRows.length - 1]!,
+        lastIdentifierId,
+        'rate.product_identifiers GTIN pre-check'
       );
       for (const existing of existingRows) {
-        const existingMasterId = normalizeOptionalUuid(existing.master_product_id);
-        const existingType =
-          typeof existing.identifier_type === 'string' ? existing.identifier_type : '';
-        const existingVal =
-          typeof existing.normalized_value === 'string' ? existing.normalized_value.trim() : '';
+        const existingMasterId = normalizeOptionalUuid(
+          readRowPropOrThrow(
+            existing,
+            'master_product_id',
+            'rate.product_identifiers GTIN pre-check'
+          )
+        );
+        const rawType = readRowPropOrThrow(
+          existing,
+          'identifier_type',
+          'rate.product_identifiers GTIN pre-check'
+        );
+        const rawVal = readRowPropOrThrow(
+          existing,
+          'normalized_value',
+          'rate.product_identifiers GTIN pre-check'
+        );
+        const existingType = typeof rawType === 'string' ? rawType : '';
+        const existingVal = typeof rawVal === 'string' ? rawVal.trim() : '';
         if (
           existingMasterId === null ||
           !NUMERIC_DB_IDENTIFIER_TYPES.has(existingType) ||
@@ -2475,49 +3192,91 @@ async function resolveExistingGtinOwners(
         }
         owners.add(existingMasterId);
       }
-      if (existingRows.length < DB_FETCH_PAGE_SIZE) break;
-      const tailId = normalizeOptionalUuid(existingRows[existingRows.length - 1]?.id);
-      if (tailId === null || seenCursors.has(tailId)) {
-        throw new Error('rate.product_identifiers GTIN pre-check cursor did not advance');
-      }
-      seenCursors.add(tailId);
       lastIdentifierId = tailId;
+      if (existingRows.length < DB_FETCH_PAGE_SIZE) {
+        exhausted = true;
+        break;
+      }
+    }
+    if (!exhausted) {
+      throw new Error(
+        `rate.product_identifiers GTIN pre-check exceeded MAX_PAGES (${maxKeysetPages})`
+      );
     }
   }
 
   return ownersByCanonicalGtin;
 }
 
-/**
- * Creates an `OriginBackfillRepository` backed by Supabase `schema('rate')`.
- * Accepts either a root `SupabaseClient` (auto-scoped to `rate`) or an already
- * `rate`-scoped `RateSupabaseClient`.
- */
-export function createSupabaseOriginBackfillRepository(
-  client: SupabaseClient | RateSupabaseClient
-): OriginBackfillRepository {
-  if (!client || typeof client !== 'object') {
-    throw new Error('createSupabaseOriginBackfillRepository requires a valid SupabaseClient');
-  }
-  const rateClient: RateSupabaseClient = isObjectWithFunction(client, 'schema')
-    ? scopeSupabaseToRate(client as SupabaseClient)
-    : (client as RateSupabaseClient);
+export interface SupabaseOriginBackfillRepositoryOptions {
+  readonly maxKeysetPages?: number;
+}
 
-  if (!isObjectWithFunction(rateClient, 'from')) {
+export interface DefaultSupabaseRepositoryOptions {
+  readonly apply: boolean;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly createClientImpl?: (
+    url: string,
+    key: string,
+    options?: { readonly auth?: { readonly persistSession?: boolean } }
+  ) => unknown;
+  readonly maxKeysetPages?: number;
+}
+
+function parseMaxKeysetPagesOption(rawMaxPages: unknown): number {
+  if (rawMaxPages === undefined) {
+    return DEFAULT_ORIGIN_BACKFILL_MAX_KEYSET_PAGES;
+  }
+  const bound = parseBoundedPositiveInt(
+    rawMaxPages,
+    'maxKeysetPages',
+    1,
+    MAX_ORIGIN_BACKFILL_KEYSET_PAGES
+  );
+  if (!bound.ok) {
+    throw new RangeError(bound.error);
+  }
+  return bound.value;
+}
+
+function validateClientObjectShape(client: unknown, label: string): asserts client is object {
+  if (typeof client !== 'object' || client === null || safeIsArray(client)) {
+    throw new Error(`${label} requires a valid SupabaseClient`);
+  }
+  try {
+    Object.getPrototypeOf(client);
+  } catch {
+    throw new Error(`${label} received an inaccessible SupabaseClient`);
+  }
+  if (hasOwnProtoKeyStrict(client) !== false) {
+    throw new Error(`${label} received an invalid SupabaseClient`);
+  }
+}
+
+function createRepositoryFromScopedRateClient(
+  rateClient: RateSupabaseClient,
+  maxKeysetPages: number
+): OriginBackfillRepository {
+  validateClientObjectShape(rateClient, 'Rate Supabase client');
+  const fromRes = resolveObjectMethod<(table: string) => unknown>(rateClient, 'from');
+  if (fromRes.threw) {
+    throw new Error('Invalid Rate Supabase client: from property getter threw');
+  }
+  if (!fromRes.ok) {
     throw new Error('Rate Supabase client must expose a .from() method');
   }
 
   const fetchCrawledProductsForMasters = async (
     masterIds: readonly string[]
-  ): Promise<readonly SupabaseProductRow[]> => {
+  ): Promise<readonly Record<string, unknown>[]> => {
     const uniqueIds = [...new Set(masterIds)].sort();
     if (uniqueIds.length === 0) return [];
-    const hydrated: SupabaseProductRow[] = [];
+    const hydrated: Record<string, unknown>[] = [];
     for (let i = 0; i < uniqueIds.length; i += DB_MASTER_IN_CHUNK_SIZE) {
       const idChunk = uniqueIds.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
       let lastSiblingId: string | null = null;
-      const seenSiblingCursors = new Set<string>();
-      for (;;) {
+      let exhausted = false;
+      for (let pageIndex = 0; pageIndex < maxKeysetPages; pageIndex += 1) {
         let query = rateClient
           .from('products')
           .select('id, cluster_id, item_id, title, description, attributes, url')
@@ -2526,63 +3285,91 @@ export function createSupabaseOriginBackfillRepository(
         if (lastSiblingId !== null) {
           query = query.gt('id', lastSiblingId);
         }
-        const page = unwrapPostgrestArrayResponse<SupabaseProductRow>(
-          await query.order('id').limit(DB_FETCH_PAGE_SIZE),
-          'Failed to read sibling rate.products for origin backfill'
+        const { raw } = await awaitQueryResult(query.order('id').limit(DB_FETCH_PAGE_SIZE));
+        const page = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+          raw,
+          'Failed to read sibling rate.products for origin backfill',
+          { allowNoContent: false, maxRows: DB_FETCH_PAGE_SIZE }
         );
-        if (page.length === 0) break;
-        hydrated.push(...page);
-        const tailId = normalizeOptionalUuid(page[page.length - 1]?.id);
-        if (tailId === null || page.length < DB_FETCH_PAGE_SIZE) break;
-        if (seenSiblingCursors.has(tailId)) {
-          throw new Error('Sibling rate.products keyset pagination cursor did not advance');
+        if (page.length === 0) {
+          exhausted = true;
+          break;
         }
-        seenSiblingCursors.add(tailId);
+        const tailId = extractMonotonicUuidCursor(
+          page[page.length - 1]!,
+          lastSiblingId,
+          'Sibling rate.products'
+        );
+        hydrated.push(...page);
         lastSiblingId = tailId;
+        if (page.length < DB_FETCH_PAGE_SIZE) {
+          exhausted = true;
+          break;
+        }
+      }
+      if (!exhausted) {
+        throw new Error(`Sibling rate.products exceeded MAX_PAGES (${maxKeysetPages})`);
       }
     }
     return hydrated;
   };
 
   const toProductListingRecord = (
-    row: SupabaseProductRow,
+    row: Record<string, unknown>,
     masterId: string,
-    master: SupabaseMasterProductRow
-  ): OriginBackfillListingRecord => ({
-    id: typeof row.id === 'string' ? row.id : undefined,
-    master_product_id: masterId,
-    item_id: normalizeOptionalUuid(row.item_id) ?? normalizeOptionalUuid(master.item_id),
-    title: typeof row.title === 'string' ? row.title : null,
-    description: typeof row.description === 'string' ? row.description : null,
-    attributes:
-      Array.isArray(row.attributes) || isPlainRecord(row.attributes)
-        ? (row.attributes as OriginBackfillListingRecord['attributes'])
-        : null,
-    // Keep product records strictly separate from master specifications (which are emitted
-    // as their own source_priority: 2 record) so differing listing vs master origins never
-    // self-destruct into an intra-record ambiguous_origin rejection.
-    specifications: null,
-    entity_type: typeof master.entity_type === 'string' ? master.entity_type : null,
-    source_url: normalizeSafeSourceUrl(row.url),
-    source_priority: PRODUCT_LISTING_SOURCE_PRIORITY,
-  });
+    master: Record<string, unknown>
+  ): OriginBackfillListingRecord => {
+    const rawId = readRowPropOrThrow(row, 'id', 'rate.products');
+    const rawItemId = readRowPropOrThrow(row, 'item_id', 'rate.products');
+    const rawMasterItemId = readRowPropOrThrow(master, 'item_id', 'rate.master_products');
+    const rawTitle = readRowPropOrThrow(row, 'title', 'rate.products');
+    const rawDescription = readRowPropOrThrow(row, 'description', 'rate.products');
+    const rawAttributes = readRowPropOrThrow(row, 'attributes', 'rate.products');
+    const rawEntityType = readRowPropOrThrow(master, 'entity_type', 'rate.master_products');
+    const rawUrl = readRowPropOrThrow(row, 'url', 'rate.products');
+    return {
+      id: typeof rawId === 'string' ? rawId : undefined,
+      master_product_id: masterId,
+      item_id: normalizeOptionalUuid(rawItemId) ?? normalizeOptionalUuid(rawMasterItemId),
+      title: typeof rawTitle === 'string' ? rawTitle : null,
+      description: typeof rawDescription === 'string' ? rawDescription : null,
+      attributes:
+        safeIsArray(rawAttributes) || isPlainAccessibleRecord(rawAttributes)
+          ? (rawAttributes as OriginBackfillListingRecord['attributes'])
+          : null,
+      // Keep product records strictly separate from master specifications (which are emitted
+      // as their own source_priority: 2 record) so differing listing vs master origins never
+      // self-destruct into an intra-record ambiguous_origin rejection.
+      specifications: null,
+      entity_type: typeof rawEntityType === 'string' ? rawEntityType : null,
+      source_url: normalizeSafeSourceUrl(rawUrl),
+      source_priority: PRODUCT_LISTING_SOURCE_PRIORITY,
+    };
+  };
 
   const toMasterListingRecord = (
     masterId: string,
-    master: SupabaseMasterProductRow
-  ): OriginBackfillListingRecord => ({
-    id: masterId,
-    master_product_id: masterId,
-    item_id: normalizeOptionalUuid(master.item_id),
-    title: typeof master.name === 'string' ? master.name : null,
-    description: typeof master.description === 'string' ? master.description : null,
-    specifications: isPlainRecord(master.specifications)
-      ? (master.specifications as Readonly<Record<string, unknown>>)
-      : null,
-    entity_type: typeof master.entity_type === 'string' ? master.entity_type : null,
-    source_url: null,
-    source_priority: MASTER_SPEC_SOURCE_PRIORITY,
-  });
+    master: Record<string, unknown>
+  ): OriginBackfillListingRecord => {
+    const rawItemId = readRowPropOrThrow(master, 'item_id', 'rate.master_products');
+    const rawName = readRowPropOrThrow(master, 'name', 'rate.master_products');
+    const rawDescription = readRowPropOrThrow(master, 'description', 'rate.master_products');
+    const rawSpecs = readRowPropOrThrow(master, 'specifications', 'rate.master_products');
+    const rawEntityType = readRowPropOrThrow(master, 'entity_type', 'rate.master_products');
+    return {
+      id: masterId,
+      master_product_id: masterId,
+      item_id: normalizeOptionalUuid(rawItemId),
+      title: typeof rawName === 'string' ? rawName : null,
+      description: typeof rawDescription === 'string' ? rawDescription : null,
+      specifications: isPlainAccessibleRecord(rawSpecs)
+        ? (rawSpecs as Readonly<Record<string, unknown>>)
+        : null,
+      entity_type: typeof rawEntityType === 'string' ? rawEntityType : null,
+      source_url: null,
+      source_priority: MASTER_SPEC_SOURCE_PRIORITY,
+    };
+  };
 
   return {
     async fetchListingRecords(
@@ -2612,12 +3399,16 @@ export function createSupabaseOriginBackfillRepository(
         initialAfterMasterId = normalized;
       }
 
-      const productRows: SupabaseProductRow[] = [];
+      const productRows: Record<string, unknown>[] = [];
       let lastProductId: string | null = initialAfterProductId;
       let productsExhausted = false;
-      const seenProductCursors = new Set<string>();
+      let primaryScanDone = false;
 
-      while (productRows.length < limit) {
+      for (
+        let pageIndex = 0;
+        pageIndex < maxKeysetPages && productRows.length < limit;
+        pageIndex += 1
+      ) {
         const remaining = limit - productRows.length;
         const pageSize = Math.min(DB_FETCH_PAGE_SIZE, remaining);
         let query = rateClient
@@ -2628,57 +3419,68 @@ export function createSupabaseOriginBackfillRepository(
         if (lastProductId !== null) {
           query = query.gt('id', lastProductId);
         }
-        const page = unwrapPostgrestArrayResponse<SupabaseProductRow>(
-          await query.order('id').limit(pageSize),
-          'Failed to read rate.products for origin backfill'
+        const { raw } = await awaitQueryResult(query.order('id').limit(pageSize));
+        const page = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+          raw,
+          'Failed to read rate.products for origin backfill',
+          { allowNoContent: false, maxRows: pageSize }
         );
         if (page.length === 0) {
           productsExhausted = true;
+          primaryScanDone = true;
           break;
         }
 
-        let lastTakenId: string | null = null;
+        const tailId = extractMonotonicUuidCursor(
+          page[page.length - 1]!,
+          lastProductId,
+          'rate.products'
+        );
         for (const row of page) {
           productRows.push(row);
-          const rowId = normalizeOptionalUuid(row.id);
-          if (rowId) lastTakenId = rowId;
-          if (productRows.length >= limit) break;
         }
-        const tailId = lastTakenId ?? normalizeOptionalUuid(page[page.length - 1]?.id);
-        if (tailId === null) {
-          productsExhausted = true;
-          break;
-        }
-        if (seenProductCursors.has(tailId)) {
-          throw new Error('rate.products keyset pagination cursor did not advance');
-        }
-        seenProductCursors.add(tailId);
         lastProductId = tailId;
         if (page.length < pageSize) {
           productsExhausted = true;
+          primaryScanDone = true;
           break;
         }
+        if (productRows.length >= limit) {
+          primaryScanDone = true;
+          break;
+        }
+      }
+      if (!primaryScanDone && productRows.length < limit) {
+        throw new Error(`rate.products keyset pagination exceeded MAX_PAGES (${maxKeysetPages})`);
       }
 
       const masterIdsNeeded = new Set<string>();
       for (const row of productRows) {
-        const masterId = normalizeOptionalUuid(row.cluster_id);
+        const masterId = normalizeOptionalUuid(
+          readRowPropOrThrow(row, 'cluster_id', 'rate.products')
+        );
         if (masterId) masterIdsNeeded.add(masterId);
       }
 
-      const masterById = new Map<string, SupabaseMasterProductRow>();
+      const masterById = new Map<string, Record<string, unknown>>();
       const neededList = [...masterIdsNeeded].sort();
       for (let i = 0; i < neededList.length; i += DB_MASTER_IN_CHUNK_SIZE) {
         const idChunk = neededList.slice(i, i + DB_MASTER_IN_CHUNK_SIZE);
-        const rows = unwrapPostgrestArrayResponse<SupabaseMasterProductRow>(
-          await rateClient
+        const { raw } = await awaitQueryResult(
+          rateClient
             .from('master_products')
             .select('id, item_id, name, description, specifications, entity_type')
-            .in('id', idChunk),
-          'Failed to read rate.master_products for origin backfill'
+            .in('id', idChunk)
+        );
+        const rows = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+          raw,
+          'Failed to read rate.master_products for origin backfill',
+          { allowNoContent: false }
         );
         for (const master of rows) {
-          const masterId = normalizeOptionalUuid(master.id);
+          const masterId = normalizeOptionalUuid(
+            readRowPropOrThrow(master, 'id', 'rate.master_products')
+          );
           if (masterId) masterById.set(masterId, master);
         }
       }
@@ -2689,12 +3491,14 @@ export function createSupabaseOriginBackfillRepository(
       let skippedOrphanedProducts = 0;
 
       const validPrimaryProductRows: Array<{
-        readonly row: SupabaseProductRow;
+        readonly row: Record<string, unknown>;
         readonly masterId: string;
-        readonly master: SupabaseMasterProductRow;
+        readonly master: Record<string, unknown>;
       }> = [];
       for (const row of productRows) {
-        const masterId = normalizeOptionalUuid(row.cluster_id);
+        const masterId = normalizeOptionalUuid(
+          readRowPropOrThrow(row, 'cluster_id', 'rate.products')
+        );
         if (!masterId) continue;
         // rate.products.cluster_id FK to rate.master_products was added NOT VALID;
         // skip orphaned cluster_id rows so downstream writes never hit 23503.
@@ -2713,7 +3517,7 @@ export function createSupabaseOriginBackfillRepository(
       const hydratedPrimarySiblings = await fetchCrawledProductsForMasters(validPrimaryMasterIds);
 
       for (const { row, masterId, master } of validPrimaryProductRows) {
-        const prodId = normalizeOptionalUuid(row.id);
+        const prodId = normalizeOptionalUuid(readRowPropOrThrow(row, 'id', 'rate.products'));
         if (prodId) {
           if (emittedProductIds.has(prodId)) continue;
           emittedProductIds.add(prodId);
@@ -2721,11 +3525,15 @@ export function createSupabaseOriginBackfillRepository(
         records.push(toProductListingRecord(row, masterId, master));
       }
       for (const sibling of hydratedPrimarySiblings) {
-        const masterId = normalizeOptionalUuid(sibling.cluster_id);
+        const masterId = normalizeOptionalUuid(
+          readRowPropOrThrow(sibling, 'cluster_id', 'Sibling rate.products')
+        );
         if (!masterId) continue;
         const master = masterById.get(masterId);
         if (!master) continue;
-        const prodId = normalizeOptionalUuid(sibling.id);
+        const prodId = normalizeOptionalUuid(
+          readRowPropOrThrow(sibling, 'id', 'Sibling rate.products')
+        );
         if (prodId) {
           if (emittedProductIds.has(prodId)) continue;
           emittedProductIds.add(prodId);
@@ -2745,8 +3553,12 @@ export function createSupabaseOriginBackfillRepository(
       let lastMasterId: string | null = initialAfterMasterId;
       let mastersExhausted = false;
       if (records.length < limit) {
-        const seenMasterCursors = new Set<string>();
-        while (records.length < limit) {
+        let masterTopUpDone = false;
+        for (
+          let pageIndex = 0;
+          pageIndex < maxKeysetPages && records.length < limit;
+          pageIndex += 1
+        ) {
           const pageSize = DB_FETCH_PAGE_SIZE;
           let query = rateClient
             .from('master_products')
@@ -2754,45 +3566,60 @@ export function createSupabaseOriginBackfillRepository(
           if (lastMasterId !== null) {
             query = query.gt('id', lastMasterId);
           }
-          const page = unwrapPostgrestArrayResponse<SupabaseMasterProductRow>(
-            await query.order('id').limit(pageSize),
-            'Failed to page rate.master_products for origin backfill'
+          const { raw } = await awaitQueryResult(query.order('id').limit(pageSize));
+          const page = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+            raw,
+            'Failed to page rate.master_products for origin backfill',
+            { allowNoContent: false, maxRows: pageSize }
           );
           if (page.length === 0) {
             mastersExhausted = true;
+            masterTopUpDone = true;
             break;
           }
 
           let hitLimitMidPage = false;
-          let lastExaminedId: string | null = null;
+          let cursorRow: Record<string, unknown> = page[page.length - 1]!;
           const pageNewMasters: Array<{
             readonly masterId: string;
-            readonly master: SupabaseMasterProductRow;
+            readonly master: Record<string, unknown>;
           }> = [];
-          const pageMasterById = new Map<string, SupabaseMasterProductRow>();
+          const pageMasterById = new Map<string, Record<string, unknown>>();
           for (const master of page) {
-            const masterId = normalizeOptionalUuid(master.id);
-            if (masterId) lastExaminedId = masterId;
+            const masterId = normalizeOptionalUuid(
+              readRowPropOrThrow(master, 'id', 'rate.master_products')
+            );
             if (!masterId || emittedMasterIds.has(masterId)) continue;
             emittedMasterIds.add(masterId);
             pageNewMasters.push({ masterId, master });
             pageMasterById.set(masterId, master);
             if (records.length + pageNewMasters.length >= limit) {
               hitLimitMidPage = true;
+              cursorRow = master;
               break;
             }
           }
+
+          const tailId = extractMonotonicUuidCursor(
+            cursorRow,
+            lastMasterId,
+            'rate.master_products'
+          );
 
           if (pageNewMasters.length > 0) {
             const topUpSiblings = await fetchCrawledProductsForMasters(
               pageNewMasters.map(entry => entry.masterId)
             );
             for (const sibling of topUpSiblings) {
-              const masterId = normalizeOptionalUuid(sibling.cluster_id);
+              const masterId = normalizeOptionalUuid(
+                readRowPropOrThrow(sibling, 'cluster_id', 'Sibling rate.products')
+              );
               if (!masterId) continue;
               const master = pageMasterById.get(masterId);
               if (!master) continue;
-              const prodId = normalizeOptionalUuid(sibling.id);
+              const prodId = normalizeOptionalUuid(
+                readRowPropOrThrow(sibling, 'id', 'Sibling rate.products')
+              );
               if (prodId) {
                 if (emittedProductIds.has(prodId)) continue;
                 emittedProductIds.add(prodId);
@@ -2804,20 +3631,21 @@ export function createSupabaseOriginBackfillRepository(
             }
           }
 
-          const tailId = lastExaminedId ?? normalizeOptionalUuid(page[page.length - 1]?.id);
-          if (tailId === null) {
-            mastersExhausted = true;
-            break;
-          }
-          if (seenMasterCursors.has(tailId)) {
-            throw new Error('rate.master_products keyset pagination cursor did not advance');
-          }
-          seenMasterCursors.add(tailId);
           lastMasterId = tailId;
           if (!hitLimitMidPage && page.length < pageSize) {
             mastersExhausted = true;
+            masterTopUpDone = true;
             break;
           }
+          if (hitLimitMidPage || records.length >= limit) {
+            masterTopUpDone = true;
+            break;
+          }
+        }
+        if (!masterTopUpDone && records.length < limit) {
+          throw new Error(
+            `rate.master_products keyset pagination exceeded MAX_PAGES (${maxKeysetPages})`
+          );
         }
       }
 
@@ -2880,7 +3708,11 @@ export function createSupabaseOriginBackfillRepository(
           owners.add(row.master_product_id.toLowerCase());
         }
 
-        const existingOwnersByCanonicalGtin = await resolveExistingGtinOwners(rateClient, gtinRows);
+        const existingOwnersByCanonicalGtin = await resolveExistingGtinOwners(
+          rateClient,
+          gtinRows,
+          maxKeysetPages
+        );
         const nonConflictingRows: ProductIdentifierBackfillRow[] = [];
         for (const row of sanitizedRows) {
           if (!NUMERIC_DB_IDENTIFIER_TYPES.has(row.identifier_type)) {
@@ -2933,17 +3765,31 @@ export function createSupabaseOriginBackfillRepository(
         );
       }
 
-      const insertedRows = unwrapPostgrestArrayResponse<unknown>(
-        await rateClient
+      const failurePrefix = `Failed to upsert rate.product_identifiers chunk (${rows.length} row(s))`;
+      const { raw } = await awaitQueryResult(
+        rateClient
           .from('product_identifiers')
           .upsert([...sanitizedRows], {
             onConflict: PRODUCT_IDENTIFIERS_CONFLICT_TARGET,
             ignoreDuplicates: true,
           })
-          .select('id'),
-        `Failed to upsert rate.product_identifiers chunk (${rows.length} row(s))`
+          .select('id')
       );
-      const inserted = insertedRows.length;
+      const insertedRows = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+        raw,
+        failurePrefix,
+        {
+          allowNoContent: false,
+          allowCreated: true,
+          maxRows: sanitizedRows.length,
+        }
+      );
+      const inserted = validateReturnedWriteRows(insertedRows, {
+        maxCount: sanitizedRows.length,
+        keyField: 'id',
+        requireUuid: false,
+        context: failurePrefix,
+      });
       return {
         attempted: rows.length,
         inserted,
@@ -3007,8 +3853,8 @@ export function createSupabaseOriginBackfillRepository(
       for (let i = 0; i < masterIds.length; i += 100) {
         const idChunk = masterIds.slice(i, i + 100);
         let lastCertId: string | null = null;
-        const seenCertCursors = new Set<string>();
-        while (true) {
+        let exhausted = false;
+        for (let pageIndex = 0; pageIndex < maxKeysetPages; pageIndex += 1) {
           let query = rateClient
             .from('product_certifications')
             .select('id, master_product_id, item_id, cert_type, cert_number')
@@ -3016,22 +3862,36 @@ export function createSupabaseOriginBackfillRepository(
           if (lastCertId !== null) {
             query = query.gt('id', lastCertId);
           }
-          const existingRows = unwrapPostgrestArrayResponse<SupabaseExistingCertRow>(
-            await query.order('id').limit(DB_FETCH_PAGE_SIZE),
-            'Failed to pre-check rate.product_certifications'
+          const { raw } = await awaitQueryResult(query.order('id').limit(DB_FETCH_PAGE_SIZE));
+          const existingRows = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+            raw,
+            'Failed to pre-check rate.product_certifications',
+            { allowNoContent: false, maxRows: DB_FETCH_PAGE_SIZE }
+          );
+          if (existingRows.length === 0) {
+            exhausted = true;
+            break;
+          }
+          const tailId = extractMonotonicUuidCursor(
+            existingRows[existingRows.length - 1]!,
+            lastCertId,
+            'rate.product_certifications pre-check'
           );
           for (const existing of existingRows) {
             for (const key of certificationKeysFromExistingRow(existing)) {
               existingKeys.add(key);
             }
           }
-          if (existingRows.length < DB_FETCH_PAGE_SIZE) break;
-          const tailId = normalizeOptionalUuid(existingRows[existingRows.length - 1]?.id);
-          if (tailId === null || seenCertCursors.has(tailId)) {
-            throw new Error('rate.product_certifications pre-check cursor did not advance');
-          }
-          seenCertCursors.add(tailId);
           lastCertId = tailId;
+          if (existingRows.length < DB_FETCH_PAGE_SIZE) {
+            exhausted = true;
+            break;
+          }
+        }
+        if (!exhausted) {
+          throw new Error(
+            `rate.product_certifications pre-check exceeded MAX_PAGES (${maxKeysetPages})`
+          );
         }
       }
 
@@ -3045,8 +3905,8 @@ export function createSupabaseOriginBackfillRepository(
       for (let i = 0; i < itemOnlyIds.length; i += 100) {
         const idChunk = itemOnlyIds.slice(i, i + 100);
         let lastCertId: string | null = null;
-        const seenCertCursors = new Set<string>();
-        while (true) {
+        let exhausted = false;
+        for (let pageIndex = 0; pageIndex < maxKeysetPages; pageIndex += 1) {
           let query = rateClient
             .from('product_certifications')
             .select('id, master_product_id, item_id, cert_type, cert_number')
@@ -3055,24 +3915,36 @@ export function createSupabaseOriginBackfillRepository(
           if (lastCertId !== null) {
             query = query.gt('id', lastCertId);
           }
-          const existingRows = unwrapPostgrestArrayResponse<SupabaseExistingCertRow>(
-            await query.order('id').limit(DB_FETCH_PAGE_SIZE),
-            'Failed to pre-check item-anchored rate.product_certifications'
+          const { raw } = await awaitQueryResult(query.order('id').limit(DB_FETCH_PAGE_SIZE));
+          const existingRows = unwrapPostgrestArrayResponse<Record<string, unknown>>(
+            raw,
+            'Failed to pre-check item-anchored rate.product_certifications',
+            { allowNoContent: false, maxRows: DB_FETCH_PAGE_SIZE }
+          );
+          if (existingRows.length === 0) {
+            exhausted = true;
+            break;
+          }
+          const tailId = extractMonotonicUuidCursor(
+            existingRows[existingRows.length - 1]!,
+            lastCertId,
+            'item-anchored rate.product_certifications pre-check'
           );
           for (const existing of existingRows) {
             for (const key of certificationKeysFromExistingRow(existing)) {
               existingKeys.add(key);
             }
           }
-          if (existingRows.length < DB_FETCH_PAGE_SIZE) break;
-          const tailId = normalizeOptionalUuid(existingRows[existingRows.length - 1]?.id);
-          if (tailId === null || seenCertCursors.has(tailId)) {
-            throw new Error(
-              'item-anchored rate.product_certifications pre-check cursor did not advance'
-            );
-          }
-          seenCertCursors.add(tailId);
           lastCertId = tailId;
+          if (existingRows.length < DB_FETCH_PAGE_SIZE) {
+            exhausted = true;
+            break;
+          }
+        }
+        if (!exhausted) {
+          throw new Error(
+            `item-anchored rate.product_certifications pre-check exceeded MAX_PAGES (${maxKeysetPages})`
+          );
         }
       }
 
@@ -3105,14 +3977,25 @@ export function createSupabaseOriginBackfillRepository(
       }
 
       // 4. Bulk insert missing rows; fall back to row-by-row inserts on 23505 concurrent race.
-      const bulkRes = validatePostgrestArrayResponse<unknown>(
-        await rateClient
+      const bulkFailurePrefix = `Failed to insert rate.product_certifications chunk (${rows.length} row(s))`;
+      const { raw: bulkRaw } = await awaitQueryResult(
+        rateClient
           .from('product_certifications')
           .insert([...missingRows])
           .select('id')
       );
+      const bulkRes = validatePostgrestArrayResponse<Record<string, unknown>>(bulkRaw, {
+        allowNoContent: false,
+        allowCreated: true,
+        maxRows: missingRows.length,
+      });
       if (bulkRes.ok) {
-        const inserted = bulkRes.rows.length;
+        const inserted = validateReturnedWriteRows(bulkRes.rows, {
+          maxCount: missingRows.length,
+          keyField: 'id',
+          requireUuid: false,
+          context: bulkFailurePrefix,
+        });
         return {
           attempted: rows.length,
           inserted,
@@ -3122,26 +4005,34 @@ export function createSupabaseOriginBackfillRepository(
       }
 
       if (bulkRes.isProtocolError || !isUniqueViolationError(bulkRes.error)) {
-        throw new Error(
-          `Failed to insert rate.product_certifications chunk (${rows.length} row(s)): ${bulkRes.redactedMessage}`
-        );
+        throw new Error(`${bulkFailurePrefix}: ${bulkRes.redactedMessage}`);
       }
 
+      const fallbackFailurePrefix =
+        'Failed to insert rate.product_certifications row during 23505 fallback';
       let inserted = 0;
       for (const row of missingRows) {
-        const rowRes = validatePostgrestArrayResponse<unknown>(
-          await rateClient.from('product_certifications').insert([row]).select('id')
+        const { raw: rowRaw } = await awaitQueryResult(
+          rateClient.from('product_certifications').insert([row]).select('id')
         );
+        const rowRes = validatePostgrestArrayResponse<Record<string, unknown>>(rowRaw, {
+          allowNoContent: false,
+          allowCreated: true,
+          maxRows: 1,
+        });
         if (rowRes.ok) {
-          inserted += rowRes.rows.length;
+          inserted += validateReturnedWriteRows(rowRes.rows, {
+            maxCount: 1,
+            keyField: 'id',
+            requireUuid: false,
+            context: fallbackFailurePrefix,
+          });
           continue;
         }
         if (!rowRes.isProtocolError && isUniqueViolationError(rowRes.error)) {
           continue;
         }
-        throw new Error(
-          `Failed to insert rate.product_certifications row during 23505 fallback: ${rowRes.redactedMessage}`
-        );
+        throw new Error(`${fallbackFailurePrefix}: ${rowRes.redactedMessage}`);
       }
 
       return {
@@ -3177,8 +4068,9 @@ export function createSupabaseOriginBackfillRepository(
         };
       }
 
-      const upsertRes = validatePostgrestArrayResponse<unknown>(
-        await rateClient
+      const failurePrefix = `Failed to upsert rate.product_origin_profiles chunk (${rows.length} row(s))`;
+      const { raw: upsertRaw } = await awaitQueryResult(
+        rateClient
           .from('product_origin_profiles')
           .upsert([...sanitizedRows], {
             onConflict: PRODUCT_ORIGIN_PROFILES_CONFLICT_TARGET,
@@ -3186,6 +4078,11 @@ export function createSupabaseOriginBackfillRepository(
           })
           .select('master_product_id')
       );
+      const upsertRes = validatePostgrestArrayResponse<Record<string, unknown>>(upsertRaw, {
+        allowNoContent: false,
+        allowCreated: true,
+        maxRows: sanitizedRows.length,
+      });
       if (!upsertRes.ok) {
         if (!upsertRes.isProtocolError) {
           const missingCode = getMissingRelationErrorCode(upsertRes.error);
@@ -3195,12 +4092,19 @@ export function createSupabaseOriginBackfillRepository(
             );
           }
         }
-        throw new Error(
-          `Failed to upsert rate.product_origin_profiles chunk (${rows.length} row(s)): ${upsertRes.redactedMessage}`
-        );
+        throw new Error(`${failurePrefix}: ${upsertRes.redactedMessage}`);
       }
 
-      const inserted = upsertRes.rows.length;
+      const sanitizedMasterIdSet = new Set(
+        sanitizedRows.map(row => row.master_product_id.toLowerCase())
+      );
+      const inserted = validateReturnedWriteRows(upsertRes.rows, {
+        maxCount: sanitizedRows.length,
+        keyField: 'master_product_id',
+        requireUuid: true,
+        allowedUuids: sanitizedMasterIdSet,
+        context: failurePrefix,
+      });
       return {
         attempted: rows.length,
         inserted,
@@ -3211,33 +4115,171 @@ export function createSupabaseOriginBackfillRepository(
   };
 }
 
-async function createDefaultSupabaseRepository(options: {
-  readonly apply: boolean;
-}): Promise<OriginBackfillRepository> {
-  const rawUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-  const secretKey = (
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    ''
-  ).trim();
-  const readOnlyKey = (
-    secretKey ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
-  const key = options.apply ? secretKey : readOnlyKey;
-  if (!rawUrl.trim() || !key) {
+/**
+ * Creates an `OriginBackfillRepository` backed by Supabase `schema('rate')`.
+ * Accepts either a root `SupabaseClient` (auto-scoped to `rate`) or an already
+ * `rate`-scoped `RateSupabaseClient`.
+ */
+export function createSupabaseOriginBackfillRepository(
+  client: SupabaseClient | RateSupabaseClient,
+  options?: SupabaseOriginBackfillRepositoryOptions
+): OriginBackfillRepository {
+  validateClientObjectShape(client, 'createSupabaseOriginBackfillRepository');
+
+  let maxKeysetPages = DEFAULT_ORIGIN_BACKFILL_MAX_KEYSET_PAGES;
+  if (options !== undefined) {
+    if (!isPlainAccessibleRecord(options)) {
+      throw new TypeError('createSupabaseOriginBackfillRepository options must be a plain object');
+    }
+    const rawMaxPages = readOwnPropStrict(options, 'maxKeysetPages');
+    if (rawMaxPages === OWN_PROP_THREW || rawMaxPages === OWN_PROP_WRITE_ONLY) {
+      throw new TypeError('createSupabaseOriginBackfillRepository maxKeysetPages getter failed');
+    }
+    maxKeysetPages = parseMaxKeysetPagesOption(rawMaxPages);
+  }
+
+  const schemaRes = resolveObjectMethod<(name: 'rate') => unknown>(client, 'schema');
+  if (schemaRes.threw) {
+    throw new Error('Invalid Supabase client: schema property getter threw');
+  }
+  let rateClient: RateSupabaseClient;
+  if (schemaRes.ok) {
+    try {
+      rateClient = schemaRes.fn('rate') as RateSupabaseClient;
+    } catch (err) {
+      throw new Error(
+        `Failed to scope Supabase client to rate schema: ${redactSupabaseErrorMessage(err)}`
+      );
+    }
+  } else if (schemaRes.found) {
+    throw new Error('Invalid Supabase client: schema property must be a function');
+  } else {
+    rateClient = client as RateSupabaseClient;
+  }
+
+  return createRepositoryFromScopedRateClient(rateClient, maxKeysetPages);
+}
+
+function readValidatedEnvValue(
+  env: Readonly<Record<string, string | undefined>>,
+  varName: string
+): string | null {
+  const raw = readOwnPropStrict(env, varName);
+  if (raw === OWN_PROP_THREW) {
+    throw new Error(`Invalid ${varName}: environment property getter threw`);
+  }
+  if (raw === OWN_PROP_WRITE_ONLY) {
+    throw new Error(`Invalid ${varName}: environment property is a write-only accessor`);
+  }
+  if (raw === undefined || raw === '') {
+    return null;
+  }
+  if (typeof raw !== 'string') {
+    throw new Error(`Invalid ${varName}: expected string value`);
+  }
+  if (
+    raw.length > MAX_PATH_LENGTH ||
+    CONTROL_CHAR_RE.test(raw) ||
+    ANY_WHITESPACE_RE.test(raw) ||
+    hasLoneSurrogate(raw)
+  ) {
     throw new Error(
-      options.apply
+      `Invalid ${varName}: must not contain control characters, whitespace, or lone surrogates`
+    );
+  }
+  return raw;
+}
+
+export async function createDefaultSupabaseRepository(
+  options: DefaultSupabaseRepositoryOptions
+): Promise<OriginBackfillRepository> {
+  if (!isPlainAccessibleRecord(options)) {
+    throw new TypeError('createDefaultSupabaseRepository options must be a plain object');
+  }
+  const rawApply = readOwnPropStrict(options, 'apply');
+  if (rawApply === OWN_PROP_THREW || rawApply === OWN_PROP_WRITE_ONLY) {
+    throw new TypeError('createDefaultSupabaseRepository apply option getter failed');
+  }
+  if (typeof rawApply !== 'boolean') {
+    throw new TypeError('createDefaultSupabaseRepository requires a boolean apply option');
+  }
+  const apply = rawApply;
+
+  const rawEnv = readOwnPropStrict(options, 'env');
+  if (rawEnv === OWN_PROP_THREW || rawEnv === OWN_PROP_WRITE_ONLY) {
+    throw new TypeError('createDefaultSupabaseRepository env option getter failed');
+  }
+  const env: Readonly<Record<string, string | undefined>> =
+    rawEnv === undefined ? process.env : (rawEnv as Readonly<Record<string, string | undefined>>);
+  if (!isProcessEnvOrPlainRecord(env)) {
+    throw new TypeError('createDefaultSupabaseRepository env must be a plain object');
+  }
+
+  const rawCreateClientImpl = readOwnPropStrict(options, 'createClientImpl');
+  if (rawCreateClientImpl === OWN_PROP_THREW || rawCreateClientImpl === OWN_PROP_WRITE_ONLY) {
+    throw new TypeError('createDefaultSupabaseRepository createClientImpl option getter failed');
+  }
+  if (rawCreateClientImpl !== undefined && typeof rawCreateClientImpl !== 'function') {
+    throw new TypeError('createDefaultSupabaseRepository createClientImpl must be a function');
+  }
+
+  const rawMaxPages = readOwnPropStrict(options, 'maxKeysetPages');
+  if (rawMaxPages === OWN_PROP_THREW || rawMaxPages === OWN_PROP_WRITE_ONLY) {
+    throw new TypeError('createDefaultSupabaseRepository maxKeysetPages option getter failed');
+  }
+  const maxKeysetPages = parseMaxKeysetPagesOption(rawMaxPages);
+
+  const rawUrl =
+    readValidatedEnvValue(env, 'SUPABASE_URL') ??
+    readValidatedEnvValue(env, 'NEXT_PUBLIC_SUPABASE_URL');
+  const secretKey =
+    readValidatedEnvValue(env, 'SUPABASE_SECRET_KEY') ??
+    readValidatedEnvValue(env, 'SUPABASE_SERVICE_ROLE_KEY');
+  const key = apply
+    ? secretKey
+    : (secretKey ??
+      readValidatedEnvValue(env, 'NEXT_PUBLIC_SUPABASE_ANON_KEY') ??
+      readValidatedEnvValue(env, 'SUPABASE_ANON_KEY'));
+
+  if (!rawUrl || !key) {
+    throw new Error(
+      apply
         ? 'Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment (required for --apply)'
         : 'Missing SUPABASE_URL or Supabase key in environment (required for --from-db)'
     );
   }
+
   const { url } = resolveBackfillSupabaseTarget(rawUrl);
-  const { createClient } = await import('@supabase/supabase-js');
-  const client = createClient(url, key, { auth: { persistSession: false } });
-  return createSupabaseOriginBackfillRepository(client);
+  const createClientFn =
+    (rawCreateClientImpl as DefaultSupabaseRepositoryOptions['createClientImpl']) ??
+    (await import('@supabase/supabase-js')).createClient;
+
+  let client: unknown;
+  try {
+    client = createClientFn(url, key, { auth: { persistSession: false } });
+  } catch (err) {
+    const redacted = redactSupabaseErrorMessage(err, [key]);
+    throw new Error(`Failed to create Supabase client: ${redacted}`);
+  }
+
+  validateClientObjectShape(client, 'createDefaultSupabaseRepository');
+  const schemaRes = resolveObjectMethod<(name: 'rate') => unknown>(client, 'schema');
+  if (schemaRes.threw) {
+    throw new Error('Invalid Supabase client: schema property getter threw');
+  }
+  if (!schemaRes.ok) {
+    throw new Error('Invalid Supabase client: missing .schema() method');
+  }
+
+  let rateClient: unknown;
+  try {
+    rateClient = schemaRes.fn('rate');
+  } catch (err) {
+    const redacted = redactSupabaseErrorMessage(err, [key]);
+    throw new Error(`Failed to scope Supabase client to rate schema: ${redacted}`);
+  }
+
+  return createRepositoryFromScopedRateClient(rateClient as RateSupabaseClient, maxKeysetPages);
 }
 
 // ---------------------------------------------------------------------------
