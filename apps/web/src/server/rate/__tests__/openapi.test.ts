@@ -3015,7 +3015,7 @@ async function main() {
       '/api/v1/rate/combo-cart': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
         degraded200NoStore: true,
-        expectedStatuses: ['200', '400', '429', '500'],
+        expectedStatuses: ['200', '400', '429', '500', '503'],
       },
       '/api/v1/rate/lookup': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
@@ -3051,7 +3051,7 @@ async function main() {
       '/api/v1/rate/merchants/directory': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '500'],
+        expectedStatuses: ['200', '400', '500', '503'],
       },
       '/api/v1/rate/merchants/{id}': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
@@ -3066,7 +3066,7 @@ async function main() {
       '/api/v1/rate/stats': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '500'],
+        expectedStatuses: ['200', '400', '500', '503'],
       },
       '/api/v1/rate/leaderboard': {
         healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',

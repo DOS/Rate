@@ -12,6 +12,11 @@ const SELECT_SIZE_ALLOWLIST: Record<SelectSize, true> = {
 };
 
 const CONTROLLED_SELECT_PROP_KEYS = new Set<string>(['data-slot', 'data-size']);
+const FORBIDDEN_SELECT_PROP_KEYS = new Set<string>([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 
 function normalizeNonEmptyAttr(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -45,21 +50,14 @@ export function omitControlledSelectProps(
 
   const next: Record<string, unknown> = {};
   for (const key of keys) {
-    if (CONTROLLED_SELECT_PROP_KEYS.has(key)) {
+    if (
+      CONTROLLED_SELECT_PROP_KEYS.has(key) ||
+      FORBIDDEN_SELECT_PROP_KEYS.has(key)
+    ) {
       continue;
     }
     try {
-      const value = props[key];
-      if (key === '__proto__') {
-        Object.defineProperty(next, key, {
-          value,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
-      } else {
-        next[key] = value;
-      }
+      next[key] = props[key];
     } catch {
       // Skip hostile throwing property getters.
     }

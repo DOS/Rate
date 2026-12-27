@@ -22,6 +22,7 @@ import {
   type StoredProductPointRow,
 } from '../product-points-display';
 import { RateDataUnavailableError, resetRateClientForTests } from '../rate-api';
+import { assertLinearTimeAsync } from './timing';
 
 const MASTER_ID = '22222222-2222-4222-8222-222222221624';
 
@@ -710,7 +711,7 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
     failNext = false;
 
     // Linear scan + claim-conflict disambiguation:
-    // - 5,000 distinct valid lines complete in < 500ms (no quadratic clustering).
+    // - 5,000 distinct valid lines scale linearly vs 1,250 rows (no quadratic clustering).
     // - Writer line "Pin dùng 10 giờ" never marks AI-only "Dùng pin 20 giờ" (or
     //   negated / conflicting-aspect rows) as has_own_words.
     const conflictStamp = '2026-11-02T08:00:00Z';
@@ -764,31 +765,39 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
         updated_at: conflictStamp,
       }),
     ];
-    const largeReviewRows = Array.from({ length: 5_000 }, (_, i) => ({
-      id: `bulk-rev-${i}`,
-      reviewer_type: 'user',
-      helpfulness_weight: i < 3 ? 0.5 : 1,
-      created_at: '2026-11-01T06:00:00Z',
-      review_points: [
-        {
-          id: `bulk-rp-${i}`,
-          kind: i === 1 ? 'con' : 'pro',
-          criterion_key:
-            i === 1 ? 'performance' : i === 2 ? 'display' : 'battery',
-          body:
-            i === 0
-              ? 'Pin dùng 10 giờ'
-              : i === 1
-                ? 'Máy nóng khi chơi game'
-                : i === 2
-                  ? 'Mình thấy màn hình hiển thị 2 tuần ổn định'
-                  : `Nhận xét thực tế điểm riêng thứ ${i} ổn định`,
-          method: i % 2 === 0 ? 'writer' : 'ai',
-          created_at: '2026-11-01T06:00:00Z',
-        },
-      ],
-      review_flags: { include_in_rating: true, verdict: 'authentic' },
-    }));
+    const buildBulkReviewRows = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `bulk-rev-${i}`,
+        reviewer_type: 'user',
+        helpfulness_weight: i < 3 ? 0.5 : 1,
+        created_at: '2026-11-01T06:00:00Z',
+        review_points: [
+          {
+            id: `bulk-rp-${i}`,
+            kind: i === 1 ? 'con' : 'pro',
+            criterion_key:
+              i === 1 ? 'performance' : i === 2 ? 'display' : 'battery',
+            body:
+              i === 0
+                ? 'Pin dùng 10 giờ'
+                : i === 1
+                  ? 'Máy nóng khi chơi game'
+                  : i === 2
+                    ? 'Mình thấy màn hình hiển thị 2 tuần ổn định'
+                    : `Nhận xét thực tế điểm riêng thứ ${i} ổn định`,
+            method: i % 2 === 0 ? 'writer' : 'ai',
+            created_at: '2026-11-01T06:00:00Z',
+          },
+        ],
+        review_flags: { include_in_rating: true, verdict: 'authentic' },
+      }));
+    // Pre-serialize mock payloads outside fetch so JSON.stringify noise is not
+    // charged to getMasterProductPoints (DOS/Rate#5781).
+    const masterItemBody = JSON.stringify({ item_id: null });
+    const conflictStoredBody = JSON.stringify(conflictStoredRows);
+    const conflictStoredRange = `0-${conflictStoredRows.length - 1}/${conflictStoredRows.length}`;
+    let activeReviewBody = '[]';
+    let activeReviewRange = '0-0/0';
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const reqUrl =
         typeof input === 'string'
@@ -797,30 +806,47 @@ export async function runProductPointsDisplaySuite(): Promise<void> {
             ? input.href
             : input.url;
       if (reqUrl.includes('/rest/v1/master_products?')) {
-        return new Response(JSON.stringify({ item_id: null }), {
+        return new Response(masterItemBody, {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      const rowsOut = reqUrl.includes('/rest/v1/reviews?')
-        ? largeReviewRows
-        : conflictStoredRows;
-      return new Response(JSON.stringify(rowsOut), {
+      const isReviews = reqUrl.includes('/rest/v1/reviews?');
+      return new Response(isReviews ? activeReviewBody : conflictStoredBody, {
         status: 200,
         headers: {
           'Content-Type': 'application/json',
-          'Content-Range': `0-${rowsOut.length - 1}/${rowsOut.length}`,
+          'Content-Range': isReviews ? activeReviewRange : conflictStoredRange,
         },
       });
     }) as typeof fetch;
 
-    const t0 = performance.now();
-    const perfData = await getMasterProductPoints(
-      '33333333-3333-4333-8333-333333333333',
-      'smartphones'
+    const perfBox: {
+      data: Awaited<ReturnType<typeof getMasterProductPoints>> | null;
+    } = { data: null };
+    await assertLinearTimeAsync(
+      'getMasterProductPoints (5,000 rows)',
+      (count) => {
+        const reviewRows = buildBulkReviewRows(count);
+        const reviewBody = JSON.stringify(reviewRows);
+        const reviewRange = `0-${reviewRows.length - 1}/${reviewRows.length}`;
+        return async () => {
+          activeReviewBody = reviewBody;
+          activeReviewRange = reviewRange;
+          const result = await getMasterProductPoints(
+            '33333333-3333-4333-8333-333333333333',
+            'smartphones'
+          );
+          if (count === 5_000) {
+            perfBox.data = result;
+          }
+          return result;
+        };
+      },
+      5_000
     );
-    const elapsedMs = performance.now() - t0;
-    assert.ok(elapsedMs < 1_000, `Expected <1000ms, got ${elapsedMs}ms`);
+    const perfData = perfBox.data;
+    assert.ok(perfData);
     assert.equal(perfData.reviewCount, 5_000);
     const rowById = new Map(perfData.rows.map((r) => [r.id, r]));
     assert.equal(rowById.get('writer-10h')?.has_own_words, true);

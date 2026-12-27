@@ -85,6 +85,35 @@ function bestMs(fn: () => unknown, attempts: number): number {
   return best;
 }
 
+async function bestMsAsync(
+  fn: () => Promise<unknown>,
+  attempts: number
+): Promise<number> {
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < attempts; i += 1) {
+    const start = performance.now();
+    await fn();
+    const ms = performance.now() - start;
+    if (ms < best) best = ms;
+  }
+  return best;
+}
+
+function throwIfNotLinear(
+  label: string,
+  n: number,
+  maxRatio: number,
+  result: LinearTimeResult
+): void {
+  if (result.judged && result.ratio > maxRatio) {
+    throw new Error(
+      `${label}: not linear. n=${n} took ${result.largeMs.toFixed(2)}ms, n/4 took ` +
+        `${result.smallMs.toFixed(2)}ms (ratio ${result.ratio.toFixed(1)}, limit ${maxRatio}; ` +
+        'linear is about 4, quadratic about 16)'
+    );
+  }
+}
+
 export function measureLinearTime(
   makeRun: (count: number) => () => unknown,
   n: number,
@@ -130,12 +159,55 @@ export function assertLinearTime(
 ): LinearTimeResult {
   const { maxRatio = 10 } = options;
   const result = measureLinearTime(makeRun, n, options);
-  if (result.judged && result.ratio > maxRatio) {
-    throw new Error(
-      `${label}: not linear. n=${n} took ${result.largeMs.toFixed(2)}ms, n/4 took ` +
-        `${result.smallMs.toFixed(2)}ms (ratio ${result.ratio.toFixed(1)}, limit ${maxRatio}; ` +
-        'linear is about 4, quadratic about 16)'
-    );
+  throwIfNotLinear(label, n, maxRatio, result);
+  return result;
+}
+
+export async function measureLinearTimeAsync(
+  makeRun: (count: number) => () => Promise<unknown>,
+  n: number,
+  options: LinearTimeOptions = {}
+): Promise<LinearTimeResult> {
+  const {
+    maxRatio = 10,
+    attempts = 7,
+    noiseFloorMs = 2,
+    extraRounds = 4,
+  } = options;
+  if (!Number.isInteger(n) || n < 4)
+    throw new Error(`n must be an integer >= 4, got ${n}`);
+  const small = makeRun(Math.max(1, Math.floor(n / 4)));
+  const large = makeRun(n);
+  await small(); // warm up: regex compilation, JIT, and async plumbing must not skew small
+  await large();
+  // Alternate small and large runs (matching measureLinearTime, DOS/Rate#3497, #5781) so a
+  // parallel CPU spike slows both sides instead of skewing only one block.
+  let smallMs = Number.POSITIVE_INFINITY;
+  let largeMs = Number.POSITIVE_INFINITY;
+  let ratio = Number.POSITIVE_INFINITY;
+  let judged = false;
+  const startedAt = performance.now();
+  for (let round = 0; round <= extraRounds; round += 1) {
+    for (let i = 0; i < attempts; i += 1) {
+      smallMs = Math.min(smallMs, await bestMsAsync(small, 1));
+      largeMs = Math.min(largeMs, await bestMsAsync(large, 1));
+    }
+    ratio = largeMs / Math.max(smallMs, MIN_DENOMINATOR_MS);
+    judged = largeMs >= noiseFloorMs && maxRatio > 0;
+    if (!judged || ratio <= maxRatio) break;
+    if (performance.now() - startedAt >= EXTRA_ROUNDS_BUDGET_MS) break;
   }
+  return { smallMs, largeMs, ratio, judged };
+}
+
+export async function assertLinearTimeAsync(
+  label: string,
+  makeRun: (count: number) => () => Promise<unknown>,
+  n: number,
+  options: LinearTimeOptions = {}
+): Promise<LinearTimeResult> {
+  const { maxRatio = 10 } = options;
+  const result = await measureLinearTimeAsync(makeRun, n, options);
+  throwIfNotLinear(label, n, maxRatio, result);
   return result;
 }
