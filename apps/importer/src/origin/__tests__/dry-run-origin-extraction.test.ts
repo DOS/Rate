@@ -685,5 +685,60 @@ describe('dry-run-origin-extraction (Phase 2.5 benchmark & CLI, DOS/Rate#4367)',
       assert.ok(!serialized.includes('490154203237518'));
       assert.ok(!serialized.includes('0909123456'));
     });
+
+    it('plumbs master brand into extractProductOrigin to reject brand-mismatched listing origins (DOS/Rate#5469)', () => {
+      const masterId = '00000000-0000-4000-8000-000000005469';
+      const report = runOriginExtractionDryRun(
+        [
+          {
+            id: 'viewsonic-twolf-listing-blank',
+            master_product_id: masterId,
+            source_priority: 1,
+            title: 'ViewSonic VX2758-C-MH',
+            brand: '   ',
+            attributes: [
+              { name: 'Thương hiệu', value: 'T-WOLF' },
+              { name: 'Xuất xứ (Made in)', value: 'Anh' },
+            ],
+          },
+          {
+            id: 'viewsonic-twolf-listing-wrong',
+            master_product_id: masterId,
+            source_priority: 1,
+            title: 'ViewSonic VX2758-C-MH',
+            brand: 'T-WOLF',
+            attributes: [
+              { name: 'Thương hiệu', value: 'T-WOLF' },
+              { name: 'Xuất xứ (Made in)', value: 'Anh' },
+            ],
+          },
+          {
+            id: 'viewsonic-master',
+            master_product_id: masterId,
+            source_priority: 2,
+            name: 'ViewSonic VX2758-C-MH',
+            brand: 'ViewSonic',
+          },
+        ],
+        { includeListings: true, strictZeroPii: true }
+      );
+
+      assert.equal(report.country_of_origin.resolved_count, 0);
+      assert.equal(report.master_origin_consensus.masters_resolved, 0);
+      assert.equal(report.rejections.by_reason.brand_mismatch_origin, 2);
+      assert.equal(report.listings![0]?.country_of_origin, null);
+      assert.equal(report.listings![1]?.country_of_origin, null);
+
+      // Non-string `brand` in snapshot JSON does not throw
+      const numericBrandReport = runOriginExtractionDryRun([
+        {
+          id: 'numeric-brand-listing',
+          master_product_id: '00000000-0000-4000-8000-000000005470',
+          brand: 123 as unknown as string,
+          attributes: [{ name: 'Xuất xứ', value: 'Việt Nam' }],
+        },
+      ]);
+      assert.equal(numericBrandReport.country_of_origin.by_country.VN, 1);
+    });
   });
 });

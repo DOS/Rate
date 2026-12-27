@@ -1483,9 +1483,13 @@ export function planOriginBackfill(
   let totalZeroPiiRejections = 0;
   let unredactedRejectionDetected = false;
 
-  // Pre-pass to detect non-physical masters (service/place/organization) across all
-  // sibling records permutation-invariantly before collecting origin signals or
-  // master consensus stats.
+  // Pre-pass to detect non-physical masters (service/place/organization) and resolve
+  // canonical master_product brands across all sibling records permutation-invariantly
+  // before collecting origin signals or master consensus stats.
+  const masterBrandCandidates = new Map<
+    string,
+    { priority: number; brands: Set<string>; representative: string }
+  >();
   for (let i = 0; i < slicedRecords.length; i += 1) {
     const rawRecord = slicedRecords[i];
     if (!isPlainRecord(rawRecord) || hasForbiddenOwnKey(rawRecord)) {
@@ -1495,6 +1499,38 @@ export function planOriginBackfill(
     const masterProductId = normalizeOptionalUuid(record.master_product_id ?? record.cluster_id);
     if (masterProductId !== null && isNonPhysicalEntityType(record.entity_type)) {
       nonPhysicalMasterIds.add(masterProductId);
+    }
+    if (masterProductId !== null) {
+      const rawBrand = record.expectedBrand ?? record.brand;
+      if (typeof rawBrand === 'string' && rawBrand.trim()) {
+        const trimmedBrand = rawBrand.trim();
+        const normKey = trimmedBrand
+          .normalize('NFD')
+          .replace(/\p{M}+/gu, '')
+          .replace(/đ/g, 'd')
+          .replace(/Đ/g, 'D')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '');
+        if (normKey) {
+          const priority = normalizeSourcePriority(record.source_priority);
+          const existing = masterBrandCandidates.get(masterProductId);
+          if (!existing || priority > existing.priority) {
+            masterBrandCandidates.set(masterProductId, {
+              priority,
+              brands: new Set([normKey]),
+              representative: trimmedBrand,
+            });
+          } else if (priority === existing.priority) {
+            existing.brands.add(normKey);
+          }
+        }
+      }
+    }
+  }
+  const masterBrandById = new Map<string, string>();
+  for (const [masterId, entry] of masterBrandCandidates) {
+    if (entry.brands.size === 1) {
+      masterBrandById.set(masterId, entry.representative);
     }
   }
 
@@ -1516,9 +1552,17 @@ export function planOriginBackfill(
     const sourcePriority = normalizeSourcePriority(record.source_priority);
     const confidence = normalizeConfidence(record.confidence);
 
+    const fallbackBrand =
+      typeof record.expectedBrand === 'string' && record.expectedBrand.trim()
+        ? record.expectedBrand.trim()
+        : typeof record.brand === 'string' && record.brand.trim()
+          ? record.brand.trim()
+          : null;
+
     const extracted = extractProductOrigin({
       title: record.title ?? record.name ?? null,
       description: record.description ?? null,
+      expectedBrand: masterBrandById.get(masterProductId) ?? fallbackBrand,
       sku: record.sku ?? null,
       gtin: record.gtin ?? null,
       barcode: record.barcode ?? null,
@@ -3326,12 +3370,14 @@ function createRepositoryFromScopedRateClient(
     const rawDescription = readRowPropOrThrow(row, 'description', 'rate.products');
     const rawAttributes = readRowPropOrThrow(row, 'attributes', 'rate.products');
     const rawEntityType = readRowPropOrThrow(master, 'entity_type', 'rate.master_products');
+    const rawBrand = readRowPropOrThrow(master, 'brand', 'rate.master_products');
     const rawUrl = readRowPropOrThrow(row, 'url', 'rate.products');
     return {
       id: typeof rawId === 'string' ? rawId : undefined,
       master_product_id: masterId,
       item_id: normalizeOptionalUuid(rawItemId) ?? normalizeOptionalUuid(rawMasterItemId),
       title: typeof rawTitle === 'string' ? rawTitle : null,
+      brand: typeof rawBrand === 'string' ? rawBrand : null,
       description: typeof rawDescription === 'string' ? rawDescription : null,
       attributes:
         safeIsArray(rawAttributes) || isPlainAccessibleRecord(rawAttributes)
@@ -3353,6 +3399,7 @@ function createRepositoryFromScopedRateClient(
   ): OriginBackfillListingRecord => {
     const rawItemId = readRowPropOrThrow(master, 'item_id', 'rate.master_products');
     const rawName = readRowPropOrThrow(master, 'name', 'rate.master_products');
+    const rawBrand = readRowPropOrThrow(master, 'brand', 'rate.master_products');
     const rawDescription = readRowPropOrThrow(master, 'description', 'rate.master_products');
     const rawSpecs = readRowPropOrThrow(master, 'specifications', 'rate.master_products');
     const rawEntityType = readRowPropOrThrow(master, 'entity_type', 'rate.master_products');
@@ -3361,6 +3408,7 @@ function createRepositoryFromScopedRateClient(
       master_product_id: masterId,
       item_id: normalizeOptionalUuid(rawItemId),
       title: typeof rawName === 'string' ? rawName : null,
+      brand: typeof rawBrand === 'string' ? rawBrand : null,
       description: typeof rawDescription === 'string' ? rawDescription : null,
       specifications: isPlainAccessibleRecord(rawSpecs)
         ? (rawSpecs as Readonly<Record<string, unknown>>)
@@ -3469,7 +3517,7 @@ function createRepositoryFromScopedRateClient(
         const { raw } = await awaitQueryResult(
           rateClient
             .from('master_products')
-            .select('id, item_id, name, description, specifications, entity_type')
+            .select('id, item_id, name, brand, description, specifications, entity_type')
             .in('id', idChunk)
         );
         const rows = unwrapPostgrestArrayResponse<Record<string, unknown>>(
@@ -3562,7 +3610,7 @@ function createRepositoryFromScopedRateClient(
           const pageSize = DB_FETCH_PAGE_SIZE;
           let query = rateClient
             .from('master_products')
-            .select('id, item_id, name, description, specifications, entity_type');
+            .select('id, item_id, name, brand, description, specifications, entity_type');
           if (lastMasterId !== null) {
             query = query.gt('id', lastMasterId);
           }
