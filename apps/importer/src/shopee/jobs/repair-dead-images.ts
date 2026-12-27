@@ -366,14 +366,10 @@ function isUrlAuthorityTerminator(code: number): boolean {
     code === 0x3f ||
     code === 0x23 ||
     code === 0x22 ||
-    code === 0x27 ||
     code === 0x60 ||
-    code === 0x2c ||
-    code === 0x3b ||
-    code === 0x29 ||
-    code === 0x7d ||
     code === 0x3c ||
     code === 0x3e ||
+    code === 0x5c ||
     code === 0x7f ||
     code === 0xa0
   );

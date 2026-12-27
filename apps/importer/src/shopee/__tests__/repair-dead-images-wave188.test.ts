@@ -180,6 +180,21 @@ describe('Wave 188: linear-time secret redaction, overlapping spans, escaped quo
       '{"url":"https://db.example.com","email":"alice@example.com"}'
     );
 
+    // RFC 3986 sub-delim punctuation in userinfo must still be redacted.
+    const rfcSubDelims = redactSecrets("connect https://user,a:p;a(s)s'1@db.example.com/path");
+    assert.equal(rfcSubDelims, 'connect https://[REDACTED]:[REDACTED]@db.example.com/path');
+    assert.ok(!rfcSubDelims.includes('user,a'));
+    assert.ok(!rfcSubDelims.includes("p;a(s)s'1"));
+
+    // Partially redacted userinfo ([REDACTED] after candidate secret replacement) must still redact the remaining password.
+    const partialRedacted = redactSecrets(
+      'connect https://known-user:private-pass@db.example.com/path',
+      ['known-user']
+    );
+    assert.equal(partialRedacted, 'connect https://[REDACTED]:[REDACTED]@db.example.com/path');
+    assert.ok(!partialRedacted.includes('known-user'));
+    assert.ok(!partialRedacted.includes('private-pass'));
+
     // Chained URLs without path separators between them must still redact the second URL's userinfo.
     for (const chained of [
       'http://proxy:8080:https://admin:secret123@db.internal/v1',
