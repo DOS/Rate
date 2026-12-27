@@ -1520,13 +1520,17 @@ export async function readMemberCounts(
   const itemIds = [...byItem.keys()];
   // Masters that share one Item (variants) are each credited with the Item's listings and
   // reviews, so a copy can look `has_content` because of the survivor's reviews: the safe side.
-  const credit = (itemId: string, field: 'reviews' | 'listings') => {
-    if (itemId === '') return;
+  const credit = (label: string, itemId: string, field: 'reviews' | 'listings') => {
     const targetIds = byItem.get(itemId);
-    if (!targetIds) return;
+    if (!targetIds) {
+      throw new Error(`Failed to read ${label}: row with missing or unrequested item_id`);
+    }
     for (const id of targetIds) {
       const entry = counts.get(id);
-      if (entry) entry[field] += 1;
+      if (!entry) {
+        throw new Error(`Failed to read ${label}: missing count bucket for master ${id}`);
+      }
+      entry[field] += 1;
     }
   };
 
@@ -1541,7 +1545,12 @@ export async function readMemberCounts(
     );
     for (const r of citations) {
       const entry = counts.get(str(r, 'master_product_id'));
-      if (entry) entry.citations += 1;
+      if (!entry) {
+        throw new Error(
+          'Failed to read expert_citations: row with missing or unrequested master_product_id'
+        );
+      }
+      entry.citations += 1;
     }
     const alerts = await readAll('price_alerts', (from, to) =>
       supabase
@@ -1553,7 +1562,12 @@ export async function readMemberCounts(
     );
     for (const r of alerts) {
       const entry = counts.get(str(r, 'master_product_id'));
-      if (entry) entry.priceAlerts += 1;
+      if (!entry) {
+        throw new Error(
+          'Failed to read price_alerts: row with missing or unrequested master_product_id'
+        );
+      }
+      entry.priceAlerts += 1;
     }
   }
   const listingItem = new Map<string, string>();
@@ -1569,15 +1583,17 @@ export async function readMemberCounts(
     for (const r of listings) {
       const listingId = str(r, 'id');
       const itemId = str(r, 'item_id');
-      if (listingId !== '' && itemId !== '') listingItem.set(listingId, itemId);
-      if (itemId !== '') credit(itemId, 'listings');
+      if (listingId === '' || itemId === '') {
+        throw new Error('Failed to read listings: row with missing id or item_id');
+      }
+      credit('listings', itemId, 'listings');
+      listingItem.set(listingId, itemId);
     }
     const itemReviews = await readAll('item reviews', (from, to) =>
       supabase.from('reviews').select('item_id').in('item_id', chunk).order('id').range(from, to)
     );
     for (const r of itemReviews) {
-      const itemId = str(r, 'item_id');
-      if (itemId !== '') credit(itemId, 'reviews');
+      credit('item reviews', str(r, 'item_id'), 'reviews');
     }
   }
   for (const chunk of chunks([...listingItem.keys()], ID_CHUNK)) {
@@ -1591,7 +1607,12 @@ export async function readMemberCounts(
     );
     for (const r of reviews) {
       const itemId = listingItem.get(str(r, 'product_id'));
-      if (itemId !== undefined) credit(itemId, 'reviews');
+      if (itemId === undefined) {
+        throw new Error(
+          'Failed to read listing reviews: row with missing or unrequested product_id'
+        );
+      }
+      credit('listing reviews', itemId, 'reviews');
     }
   }
   return counts;
@@ -1608,6 +1629,7 @@ export async function readOrphanCitations(supabase: RateSupabaseClient): Promise
       .range(from, to)
   );
   const archivedIds = archived.map(r => str(r, 'id')).filter(id => id !== '');
+  const archivedIdSet = new Set(archivedIds);
   let count = 0;
   const withCitation = new Set<string>();
   for (const chunk of chunks(archivedIds, ID_CHUNK)) {
@@ -1621,7 +1643,11 @@ export async function readOrphanCitations(supabase: RateSupabaseClient): Promise
     );
     for (const r of rows) {
       const masterId = str(r, 'master_product_id');
-      if (masterId === '') continue;
+      if (masterId === '' || !archivedIdSet.has(masterId)) {
+        throw new Error(
+          'Failed to read orphan citations: row with missing or unrequested master_product_id'
+        );
+      }
       count += 1;
       withCitation.add(masterId);
     }

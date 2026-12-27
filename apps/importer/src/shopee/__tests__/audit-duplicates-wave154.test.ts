@@ -21,6 +21,7 @@ import {
   readEmptiedMasterInputs,
   readGooglePlaceIds,
   readMemberCounts,
+  readOrphanCitations,
   resolveAuditDuplicatesEnv,
   str,
   strOrNull,
@@ -694,61 +695,135 @@ async function testSafeAccessorsMemberCountsAndExternalId() {
   assert.deepEqual(obj({ d: new Date() }, 'd'), {});
   assert.deepEqual(obj({ p: JSON.parse('{"__proto__":{"a":1}}') }, 'p'), {});
 
-  // readMemberCounts does not crash on missing/unexpected ids in returned rows
-  const weirdCountsClient = makeStaticTableClient(table => {
+  // readMemberCounts deduplicates duplicate member inputs cleanly
+  const cleanCountsClient = makeStaticTableClient(table => {
     if (table === 'expert_citations') {
-      return {
-        status: 200,
-        data: [
-          { master_product_id: 'm1' },
-          { master_product_id: 'unknown-master' },
-          { master_product_id: null },
-        ],
-        error: null,
-      };
+      return { status: 200, data: [{ master_product_id: 'm1' }], error: null };
     }
     if (table === 'price_alerts') {
-      return {
-        status: 200,
-        data: [{ master_product_id: 'm1' }, { master_product_id: 'unknown-master' }, {}],
-        error: null,
-      };
+      return { status: 200, data: [{ master_product_id: 'm1' }], error: null };
     }
     if (table === 'products') {
-      return {
-        status: 200,
-        data: [
-          { id: 'l1', item_id: 'item-1' },
-          { id: '', item_id: 'item-1' },
-          { id: 'l2', item_id: 'unknown-item' },
-        ],
-        error: null,
-      };
+      return { status: 200, data: [{ id: 'l1', item_id: 'item-1' }], error: null };
     }
     if (table === 'reviews') {
-      return {
-        status: 200,
-        data: [
-          { item_id: 'item-1', product_id: 'l1' },
-          { item_id: 'unknown-item', product_id: 'unknown-listing' },
-          {},
-        ],
-        error: null,
-      };
+      return { status: 200, data: [{ item_id: 'item-1', product_id: 'l1' }], error: null };
     }
     return { status: 200, data: [], error: null };
   });
-
-  const counts = await readMemberCounts(weirdCountsClient, [
+  const cleanCounts = await readMemberCounts(cleanCountsClient, [
     { id: 'm1', itemId: 'item-1' },
-    { id: 'm1', itemId: 'item-1' }, // duplicate member safely deduplicated
+    { id: 'm1', itemId: 'item-1' },
   ]);
-  assert.deepEqual(counts.get('m1'), {
+  assert.deepEqual(cleanCounts.get('m1'), {
     reviews: 2, // 1 item review + 1 listing review
     citations: 1,
     priceAlerts: 1,
-    listings: 2, // both rows have item_id = item-1
+    listings: 1,
   });
+
+  // readMemberCounts fails closed with descriptive errors (never silently under-counting or
+  // throwing an opaque TypeError from `!`) on missing or unrequested IDs across all tables
+  await assert.rejects(
+    readMemberCounts(
+      makeStaticTableClient(table =>
+        table === 'expert_citations'
+          ? { status: 200, data: [{ master_product_id: 'unknown-master' }], error: null }
+          : { status: 200, data: [], error: null }
+      ),
+      [{ id: 'm1', itemId: 'item-1' }]
+    ),
+    /Failed to read expert_citations: row with missing or unrequested master_product_id/
+  );
+  await assert.rejects(
+    readMemberCounts(
+      makeStaticTableClient(table =>
+        table === 'price_alerts'
+          ? { status: 200, data: [{ master_product_id: null }], error: null }
+          : { status: 200, data: [], error: null }
+      ),
+      [{ id: 'm1', itemId: 'item-1' }]
+    ),
+    /Failed to read price_alerts: row with missing or unrequested master_product_id/
+  );
+  await assert.rejects(
+    readMemberCounts(
+      makeStaticTableClient(table =>
+        table === 'products'
+          ? { status: 200, data: [{ id: '', item_id: 'item-1' }], error: null }
+          : { status: 200, data: [], error: null }
+      ),
+      [{ id: 'm1', itemId: 'item-1' }]
+    ),
+    /Failed to read listings: row with missing id or item_id/
+  );
+  await assert.rejects(
+    readMemberCounts(
+      makeStaticTableClient(table =>
+        table === 'products'
+          ? { status: 200, data: [{ id: 'l1', item_id: 'unknown-item' }], error: null }
+          : { status: 200, data: [], error: null }
+      ),
+      [{ id: 'm1', itemId: 'item-1' }]
+    ),
+    /Failed to read listings: row with missing or unrequested item_id/
+  );
+  await assert.rejects(
+    readMemberCounts(
+      makeStaticTableClient(table => {
+        if (table === 'products') {
+          return { status: 200, data: [{ id: 'l1', item_id: 'item-1' }], error: null };
+        }
+        if (table === 'reviews') {
+          return { status: 200, data: [{ item_id: 'unknown-item' }], error: null };
+        }
+        return { status: 200, data: [], error: null };
+      }),
+      [{ id: 'm1', itemId: 'item-1' }]
+    ),
+    /Failed to read item reviews: row with missing or unrequested item_id/
+  );
+  let reviewCalls = 0;
+  await assert.rejects(
+    readMemberCounts(
+      makeStaticTableClient(table => {
+        if (table === 'products') {
+          return { status: 200, data: [{ id: 'l1', item_id: 'item-1' }], error: null };
+        }
+        if (table === 'reviews') {
+          reviewCalls += 1;
+          return reviewCalls === 1
+            ? { status: 200, data: [], error: null }
+            : { status: 200, data: [{ product_id: 'unknown-listing' }], error: null };
+        }
+        return { status: 200, data: [], error: null };
+      }),
+      [{ id: 'm1', itemId: 'item-1' }]
+    ),
+    /Failed to read listing reviews: row with missing or unrequested product_id/
+  );
+
+  // readOrphanCitations fails closed on missing or unrequested master_product_id
+  await assert.rejects(
+    readOrphanCitations(
+      makeStaticTableClient(table =>
+        table === 'master_products'
+          ? { status: 200, data: [{ id: 'arch-1' }], error: null }
+          : { status: 200, data: [{ master_product_id: '' }], error: null }
+      )
+    ),
+    /Failed to read orphan citations: row with missing or unrequested master_product_id/
+  );
+  await assert.rejects(
+    readOrphanCitations(
+      makeStaticTableClient(table =>
+        table === 'master_products'
+          ? { status: 200, data: [{ id: 'arch-1' }], error: null }
+          : { status: 200, data: [{ master_product_id: 'unrequested' }], error: null }
+      )
+    ),
+    /Failed to read orphan citations: row with missing or unrequested master_product_id/
+  );
 
   // readEmptiedMasterInputs rejects non-finite numbers in meta.externalId and handles -0
   const emptiedClient = makeStaticTableClient(table => {
