@@ -190,6 +190,8 @@ describe('google photos gallery route (DOS/Rate#3575)', () => {
         'private, no-store, max-age=0'
       );
       assert.deepEqual(await badUrlRes.json(), {
+        ok: false,
+        code: 'INVALID_QUERY',
         error: 'Invalid request URL',
       });
       assert.equal(loadCalled, false);
