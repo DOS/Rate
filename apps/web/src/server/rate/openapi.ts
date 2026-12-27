@@ -1821,6 +1821,9 @@ function buildBaseRateOpenApiSpec(
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while comparing master products.'
             ),
+            '503': publicNoStoreErrorResponse(
+              'Product comparison is temporarily unavailable because the primary catalog read failed or the Supabase client is unavailable.'
+            ),
           },
         },
       },
@@ -3389,6 +3392,9 @@ function buildBaseRateOpenApiSpec(
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while looking up product or merchant.'
             ),
+            '503': publicNoStoreErrorResponse(
+              'Rate lookup service is temporarily unavailable because the primary catalog read failed or the Supabase client is unavailable.'
+            ),
           },
         },
       },
@@ -4028,6 +4034,9 @@ function buildBaseRateOpenApiSpec(
             '429': inspectRateLimitedResponse(),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while inspecting product URL or query.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Rate inspection service is temporarily unavailable because the primary catalog read failed or the Supabase client is unavailable.'
             ),
           },
         },
@@ -4669,10 +4678,13 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Unknown `platform` filter value.'
+              'Unknown `platform` filter value or malformed/invalid request URL.'
             ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while listing merchants.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Merchants list is temporarily unavailable because the primary catalog read failed or the Supabase client is unavailable.'
             ),
           },
         },
@@ -7513,7 +7525,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Invalid type or role filter (`code: "INVALID_TYPE" | "INVALID_ROLE"`).'
+              'Invalid query parameters, type, or role filter (`code: "INVALID_QUERY" | "INVALID_TYPE" | "INVALID_ROLE"`).'
             ),
             '500': publicNoStoreErrorResponse(
               'Internal server error while listing verified businesses (`code: "INTERNAL_ERROR"`).'
