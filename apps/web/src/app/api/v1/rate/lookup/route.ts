@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   computeProductRadarSignal,
   getCachedInspectProductOrShopUrl,
@@ -43,12 +44,24 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+const OVERRIDDEN_RESULT_KEYS: ReadonlySet<string> = new Set([
+  'masterProduct',
+  'suggestions',
+  'matchedOffer',
+  'allOffers',
+  'merchantProfile',
+  'radarSignal',
+]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_LOCALE_PARAM_LENGTH = 64;
 const MAX_QUERY_PARAMS = 64;
 const MAX_LOOKUP_LIST_ITEMS = 250;
 const MAX_OPENSEARCH_SUGGESTIONS = 10;
+const DEFAULT_LOOKUP_RATE_LIMIT = 30;
+const DEFAULT_LOOKUP_WINDOW_SECONDS = 60;
 const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 const OPENSEARCH_CONTENT_TYPE = 'application/x-suggestions+json; charset=utf-8';
 const OPENSEARCH_CONTROL_CHARS_RE = /\p{Cc}+/gu;
@@ -70,6 +83,7 @@ const SAFE_OPENSEARCH_PRODUCT_HREF_RE = /^\/[a-z0-9-]{1,64}\/[^/\s\\]{1,256}$/;
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 function safeGetOwn(obj: unknown, key: string): unknown {
@@ -158,7 +172,7 @@ function denseArrayItems<T>(
   return out;
 }
 
-function safeRequestHeaders(request: NextRequest): Headers {
+function safeRequestHeaders(request: NextRequest | Request): Headers {
   try {
     const headers = request.headers;
     if (headers && typeof headers.get === 'function') {
@@ -170,13 +184,24 @@ function safeRequestHeaders(request: NextRequest): Headers {
   return new Headers();
 }
 
-function sanitizeSearchParams(
-  rawParams: URLSearchParams | null | undefined
-): URLSearchParams {
-  const clean = new URLSearchParams();
-  if (!rawParams || typeof rawParams.entries !== 'function') {
-    return clean;
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  while (cur !== null && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
   }
+  return false;
+}
+
+function sanitizeSearchParamsStrict(
+  rawParams: URLSearchParams | null | undefined
+): URLSearchParams | null {
+  if (!rawParams || typeof rawParams.entries !== 'function') {
+    return null;
+  }
+  const clean = new URLSearchParams();
   try {
     let count = 0;
     for (const [rawKey, rawVal] of rawParams.entries()) {
@@ -188,16 +213,188 @@ function sanitizeSearchParams(
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
-    return clean;
+    return null;
   }
   return clean;
 }
 
-function safeDisplayLocale(request: NextRequest): SupportedRateLocale {
+function sanitizeSearchParams(
+  rawParams: URLSearchParams | null | undefined
+): URLSearchParams {
+  return sanitizeSearchParamsStrict(rawParams) ?? new URLSearchParams();
+}
+
+function extractLookupSearchParams(
+  request: NextRequest | Request
+): URLSearchParams {
+  if (request === null || typeof request !== 'object') {
+    return new URLSearchParams();
+  }
+  if (hasNonObjectProtoProp(request, 'nextUrl')) {
+    // Intentionally read `request.nextUrl` directly when present on the request
+    // or its non-Object prototype so throwing `nextUrl` getters propagate to
+    // the route's 500 `Cache-Control: no-store` handler, while standard Request
+    // objects or `nextUrl` values with missing/throwing `searchParams` fall
+    // back cleanly to `request.url`.
+    const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    if (nextUrl !== null && typeof nextUrl === 'object') {
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const rawSearchParams = (nextUrl as { searchParams?: unknown })
+            .searchParams;
+          const sanitized = sanitizeSearchParamsStrict(
+            rawSearchParams as URLSearchParams | null | undefined
+          );
+          if (sanitized !== null) {
+            return sanitized;
+          }
+        }
+      } catch {
+        // Fall back to request.url when nextUrl.searchParams throws.
+      }
+    }
+  }
+  let rawUrl: unknown;
   try {
-    return parseApiDisplayLocale(request);
+    if (hasNonObjectProtoProp(request, 'url')) {
+      rawUrl = (request as { url?: unknown }).url;
+    }
+  } catch {
+    return new URLSearchParams();
+  }
+  if (
+    typeof rawUrl === 'string' &&
+    rawUrl.length > 0 &&
+    rawUrl.length <= MAX_REQUEST_URL_LENGTH
+  ) {
+    try {
+      const parsed = new URL(
+        sanitizeLoneSurrogates(rawUrl),
+        CANONICAL_RATE_ORIGIN
+      );
+      return sanitizeSearchParams(parsed.searchParams);
+    } catch {
+      return new URLSearchParams();
+    }
+  }
+  return new URLSearchParams();
+}
+
+function safeDisplayLocale(searchParams: URLSearchParams): SupportedRateLocale {
+  try {
+    const fromParam = searchParams.get('locale');
+    if (fromParam === null) {
+      return 'vi';
+    }
+    const bounded = truncateUtf16Safe(fromParam, MAX_LOCALE_PARAM_LENGTH);
+    const syntheticReq = Object.create(null) as { url: string };
+    syntheticReq.url = `${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?locale=${encodeURIComponent(bounded)}`;
+    return parseApiDisplayLocale(syntheticReq as unknown as Request);
   } catch {
     return 'vi';
+  }
+}
+
+function readOwnPropSafe(
+  obj: Record<string, unknown>,
+  key: string
+): { ok: true; present: boolean; value: unknown } | { ok: false } {
+  if (UNSAFE_KEYS.has(key)) {
+    return { ok: true, present: false, value: undefined };
+  }
+  try {
+    if (!Object.hasOwn(obj, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return { ok: true, present: true, value: obj[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function normalizeRateLimitCheck(raw: unknown): RateLimitCheckResult | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  try {
+    if (
+      Object.hasOwn(raw, '__proto__') ||
+      Object.hasOwn(raw, 'constructor') ||
+      Object.hasOwn(raw, 'prototype')
+    ) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  const allowedProp = readOwnPropSafe(raw, 'allowed');
+  if (
+    !allowedProp.ok ||
+    !allowedProp.present ||
+    typeof allowedProp.value !== 'boolean'
+  ) {
+    return null;
+  }
+  const limitProp = readOwnPropSafe(raw, 'limit');
+  if (
+    !limitProp.ok ||
+    !limitProp.present ||
+    typeof limitProp.value !== 'number' ||
+    !Number.isFinite(limitProp.value) ||
+    limitProp.value < 1
+  ) {
+    return null;
+  }
+  const remainingProp = readOwnPropSafe(raw, 'remaining');
+  const resetProp = readOwnPropSafe(raw, 'resetSeconds');
+  if (!remainingProp.ok || !resetProp.ok) {
+    return null;
+  }
+  const safeLimit = Math.min(100_000, Math.floor(limitProp.value));
+  const safeRemaining =
+    remainingProp.present &&
+    typeof remainingProp.value === 'number' &&
+    Number.isFinite(remainingProp.value)
+      ? Math.max(0, Math.min(safeLimit, Math.floor(remainingProp.value)))
+      : 0;
+  const safeResetSeconds =
+    resetProp.present &&
+    typeof resetProp.value === 'number' &&
+    Number.isFinite(resetProp.value) &&
+    resetProp.value > 0
+      ? Math.max(1, Math.min(86_400, Math.ceil(resetProp.value)))
+      : DEFAULT_LOOKUP_WINDOW_SECONDS;
+  return {
+    allowed: allowedProp.value,
+    limit: safeLimit,
+    remaining: safeRemaining,
+    resetSeconds: safeResetSeconds,
+  };
+}
+
+function safePublicOfferReviewRisk<
+  T extends Parameters<typeof withPublicOfferReviewRisk>[0],
+>(offer: T): T | null {
+  if (!isPlainRecord(offer)) return null;
+  try {
+    const sanitized = [offer].map(withPublicOfferReviewRisk)[0];
+    return isPlainRecord(sanitized) ? (sanitized as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safePublicReviewRisk<
+  T extends Parameters<typeof withPublicReviewRisk>[0],
+>(merchant: T): ReturnType<typeof withPublicReviewRisk<T>> | null {
+  if (!isPlainRecord(merchant)) return null;
+  try {
+    const sanitized = withPublicReviewRisk(merchant);
+    return isPlainRecord(sanitized)
+      ? (sanitized as ReturnType<typeof withPublicReviewRisk<T>>)
+      : null;
+  } catch {
+    return null;
   }
 }
 
@@ -485,10 +682,16 @@ function buildOpenSearchSuggestionsTuple(
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
     headers: PUBLIC_API_CORS_HEADERS,
   });
+  try {
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 /**
@@ -497,17 +700,33 @@ export async function OPTIONS() {
  * Parses Shopee / Lazada / Tiki URLs or search keywords and returns matched Master Product,
  * Live Offers, Fake Discount Analysis, JReviews Authenticity Summary, and Merchant Dual Risk Score.
  */
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest | Request) {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
-    rateLimitCheck = inspectRateLimiter.check(
+    const rawRateLimitCheck: unknown = inspectRateLimiter.check(
       extractClientRateLimitKey(safeRequestHeaders(request))
     );
+    const normalizedRateLimit = normalizeRateLimitCheck(rawRateLimitCheck);
+    if (!normalizedRateLimit) {
+      return jsonApiError(
+        500,
+        'Failed to lookup product or shop URL',
+        undefined,
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...buildPublicPolicyRateLimitHeaders(
+            DEFAULT_LOOKUP_RATE_LIMIT,
+            DEFAULT_LOOKUP_WINDOW_SECONDS
+          ),
+        }
+      );
+    }
+    rateLimitCheck = normalizedRateLimit;
     if (!rateLimitCheck.allowed) {
       return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
     }
-    const sp = sanitizeSearchParams(request.nextUrl.searchParams);
-    const locale = safeDisplayLocale(request);
+    const sp = extractLookupSearchParams(request);
+    const locale = safeDisplayLocale(sp);
     const rawFormat = parseBoundedStringParam(sp.get('format'), 32);
     const isOpenSearch =
       rawFormat !== null && rawFormat.toLowerCase() === 'opensearch';
@@ -522,7 +741,10 @@ export async function GET(request: NextRequest) {
           status: 200,
           headers: {
             ...PUBLIC_API_CORS_HEADERS,
-            ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+            ...buildPublicPolicyRateLimitHeaders(
+              rateLimitCheck.limit,
+              DEFAULT_LOOKUP_WINDOW_SECONDS
+            ),
             'Content-Type': OPENSEARCH_CONTENT_TYPE,
             'X-Content-Type-Options': 'nosniff',
             'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
@@ -603,7 +825,7 @@ export async function GET(request: NextRequest) {
     }
 
     const publicMerchantProfile = rawMerchantProfile
-      ? withPublicReviewRisk(rawMerchantProfile)
+      ? safePublicReviewRisk(rawMerchantProfile)
       : null;
 
     if (isOpenSearch) {
@@ -620,7 +842,10 @@ export async function GET(request: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+          ...buildPublicPolicyRateLimitHeaders(
+            rateLimitCheck.limit,
+            DEFAULT_LOOKUP_WINDOW_SECONDS
+          ),
           'Content-Type': OPENSEARCH_CONTENT_TYPE,
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
@@ -639,7 +864,18 @@ export async function GET(request: NextRequest) {
       if (!isPlainRecord(offer)) continue;
       appendItem(safeAllOffers, offer);
     }
-    const publicAllOffers = safeAllOffers.map(withPublicOfferReviewRisk);
+    const publicAllOffers: typeof safeAllOffers = [];
+    for (let i = 0; i < safeAllOffers.length; i += 1) {
+      const offer = safeAllOffers[i];
+      if (!offer) continue;
+      const sanitizedOffer = safePublicOfferReviewRisk(offer);
+      if (sanitizedOffer !== null) {
+        appendItem(publicAllOffers, sanitizedOffer);
+      }
+    }
+    const publicMatchedOffer = rawMatchedOffer
+      ? safePublicOfferReviewRisk(rawMatchedOffer)
+      : null;
 
     const radarSignal = masterProduct
       ? computeProductRadarSignal(masterProduct, safeAllOffers)
@@ -649,17 +885,13 @@ export async function GET(request: NextRequest) {
     const resultKeys = safeOwnRecordKeys(result);
     for (let i = 0; i < resultKeys.length; i += 1) {
       const key = resultKeys[i];
-      if (key === undefined) continue;
+      if (key === undefined || OVERRIDDEN_RESULT_KEYS.has(key)) continue;
       setOwnProperty(data, key, safeGetOwn(result, key));
     }
     setOwnProperty(data, 'masterProduct', masterProduct);
     setOwnProperty(data, 'suggestions', suggestions);
     // A seller with no analysed review has no review risk (#1376).
-    setOwnProperty(
-      data,
-      'matchedOffer',
-      rawMatchedOffer ? withPublicOfferReviewRisk(rawMatchedOffer) : null
-    );
+    setOwnProperty(data, 'matchedOffer', publicMatchedOffer);
     setOwnProperty(data, 'allOffers', publicAllOffers);
     setOwnProperty(data, 'merchantProfile', publicMerchantProfile);
     setOwnProperty(data, 'radarSignal', radarSignal);
@@ -673,21 +905,54 @@ export async function GET(request: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
-          ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+          ...buildPublicPolicyRateLimitHeaders(
+            rateLimitCheck.limit,
+            DEFAULT_LOOKUP_WINDOW_SECONDS
+          ),
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
         },
       }
     );
   } catch (error) {
+    let isUnavailable = false;
+    try {
+      isUnavailable = isRateDataUnavailableError(error) === true;
+    } catch {
+      isUnavailable = false;
+    }
+    let rateLimitHeaders: Record<string, string>;
+    try {
+      rateLimitHeaders = rateLimitCheck
+        ? buildRateLimitHeaders(rateLimitCheck)
+        : buildPublicPolicyRateLimitHeaders(
+            DEFAULT_LOOKUP_RATE_LIMIT,
+            DEFAULT_LOOKUP_WINDOW_SECONDS
+          );
+    } catch {
+      rateLimitHeaders = buildPublicPolicyRateLimitHeaders(
+        DEFAULT_LOOKUP_RATE_LIMIT,
+        DEFAULT_LOOKUP_WINDOW_SECONDS
+      );
+    }
+    if (isUnavailable) {
+      return jsonApiError(
+        503,
+        'Rate lookup service is temporarily unavailable',
+        undefined,
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...rateLimitHeaders,
+        }
+      );
+    }
     return jsonApiError(
       500,
       'Failed to lookup product or shop URL',
       safeIsError(error) ? error : undefined,
       {
         ...PUBLIC_API_ERROR_HEADERS,
-        ...(rateLimitCheck
-          ? buildRateLimitHeaders(rateLimitCheck)
-          : buildPublicPolicyRateLimitHeaders(30, 60)),
+        ...rateLimitHeaders,
       }
     );
   }
