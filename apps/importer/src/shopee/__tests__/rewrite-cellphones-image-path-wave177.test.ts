@@ -705,7 +705,8 @@ test('#5758 createRateSupabaseClientFromEnv rejects lone surrogates, control cha
 
   for (const badEnv of [
     null,
-    undefined,
+    'not-an-env',
+    123,
     [],
     { SUPABASE_URL: `${validUrl}\uD800`, SUPABASE_SECRET_KEY: validKey },
     { SUPABASE_URL: `${validUrl}\uDC00`, SUPABASE_SECRET_KEY: validKey },
@@ -716,6 +717,7 @@ test('#5758 createRateSupabaseClientFromEnv rejects lone surrogates, control cha
     { SUPABASE_URL: validUrl, SUPABASE_SECRET_KEY: `${validKey}\uDC00` },
     { SUPABASE_URL: validUrl, SUPABASE_KEY: `${validKey}\uD800` },
     { SUPABASE_URL: validUrl, SUPABASE_SECRET_KEY: `${validKey}\x00` },
+    { SUPABASE_URL: validUrl, SUPABASE_SECRET_KEY: `${validKey}\n` },
   ]) {
     await assert.rejects(
       () =>
@@ -724,7 +726,7 @@ test('#5758 createRateSupabaseClientFromEnv rejects lone surrogates, control cha
     );
   }
 
-  // Revoked Proxy and throwing env getter fail closed without leaking secrets
+  // Revoked Proxy, throwing getter, and write-only accessor fail closed without leaking secrets
   await assert.rejects(
     () =>
       createRateSupabaseClientFromEnv(
@@ -739,6 +741,11 @@ test('#5758 createRateSupabaseClientFromEnv rejects lone surrogates, control cha
       err instanceof Error &&
       /SUPABASE_URL could not be read/.test(err.message) &&
       !err.message.includes('SECRET_')
+  );
+  const writeOnlyEnv = writeOnlyProp({ SUPABASE_SECRET_KEY: validKey }, 'SUPABASE_URL');
+  await assert.rejects(
+    () => createRateSupabaseClientFromEnv(writeOnlyEnv as Record<string, string | undefined>),
+    /SUPABASE_URL could not be read/
   );
 
   // Prototype-polluted env values are ignored
