@@ -3346,7 +3346,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Invalid `items`, `officialOnly`, `minTrust`, `maxStores`, `shippingVnd`, or duplicate resolved products (`code: "INVALID_QUERY"`).'
+              'Invalid `items`, `officialOnly`, `minTrust`, `maxStores`, `shippingVnd`, duplicate resolved products, or oversized/malformed request URL (over 8,192 characters, over 64 query parameters, containing control characters or lone surrogates, protocol-relative, or malformed; `code: "INVALID_QUERY"`).'
             ),
             '429': publicRateLimitedResponse(
               'More than 60 combo-cart requests per minute from this client IP.',
@@ -3354,6 +3354,9 @@ function buildBaseRateOpenApiSpec(
               60
             ),
             '500': publicNoStoreErrorResponse('Failed to optimize combo cart.'),
+            '503': publicNoStoreErrorResponse(
+              'Combo cart optimization is temporarily unavailable due to an upstream catalog or offer read outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
+            ),
           },
         },
       },
@@ -4814,8 +4817,14 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
+            '400': publicNoStoreErrorResponse(
+              'Invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, containing control characters or lone surrogates, protocol-relative, or malformed; `code: "INVALID_QUERY"`).'
+            ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while loading merchant directory.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Merchant directory is temporarily unavailable due to an upstream merchant catalog outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
           },
         },
@@ -6160,8 +6169,14 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
+            '400': publicNoStoreErrorResponse(
+              'Invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, containing control characters or lone surrogates, protocol-relative, or malformed; `code: "INVALID_QUERY"`).'
+            ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while loading platform statistics.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Platform stats are temporarily unavailable due to an upstream platform stats data outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
           },
         },
