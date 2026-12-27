@@ -21,9 +21,10 @@
  *   pnpm exec tsx src/shopee/jobs/set-free-place-photos.ts --revert <snapshot> --apply --expect <n>
  */
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, realpathSync } from 'node:fs';
+import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
 import {
@@ -33,6 +34,7 @@ import {
   type FetchedBody,
 } from '../official-site-fetch.js';
 import { assertOnlyKnown, onlyHint, parseOnlyList } from '../only-filter.js';
+import { resolveBackfillSupabaseTarget } from '../paging.js';
 import {
   MAX_PHOTO_BYTES,
   resolvePlacePhoto,
@@ -55,19 +57,52 @@ const logger = createImporterLogger('SetFreePlacePhotosJob');
 
 const PAGE_SIZE = 1000;
 export const MAX_PLACE_PHOTO_PAGES = 1_000;
+export const MAX_CLI_ARGS = 256;
+export const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const IN_CHUNK = 100;
 const FETCH_CONCURRENCY = 4;
 const MAX_FETCH_CONCURRENCY = 32;
 const MAX_CLI_ARG_LENGTH = 4096;
 const MAX_ONLY_ARG_LENGTH = 65_536;
+const MAX_ONLY_ITEMS = 20_000;
+const MAX_PATH_ARG_LENGTH = 1024;
+const MAX_MODULE_URL_LENGTH = 4096;
+const MAX_ENV_CREDENTIAL_LENGTH = 4096;
+const MAX_REDACT_INPUT_LENGTH = 16_384;
+const MAX_PROTO_DEPTH = 32;
 const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
 const MAX_SANITIZE_DEPTH = 16;
 const MAX_SAMPLES = 10;
 const COMMONS_API_BASE = 'https://commons.wikimedia.org/w/api.php';
 const MAX_COMMONS_API_BYTES = 600_000;
 const DEFAULT_COMMONS_GEO_RADIUS_M = 250;
+const MISSING_ENV_ERROR = 'Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.';
+const OWN_PROP_THREW = Symbol('place-photo-own-prop-threw');
+const OWN_PROP_WRITE_ONLY = Symbol('place-photo-own-prop-write-only');
+const objectHasOwn = Object.hasOwn;
 
-const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_OWN_KEYS = ['__proto__', 'constructor', 'prototype'] as const;
+const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set(UNSAFE_OWN_KEYS);
+const UNSAFE_METHOD_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+const ENV_SECRET_KEYS = [
+  'SUPABASE_SECRET_KEY',
+  'SUPABASE_KEY',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_PUBLISHABLE_KEY',
+  'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+] as const;
 
 function hasLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -86,13 +121,730 @@ function hasLoneSurrogate(value: string): boolean {
   return false;
 }
 
+function stripLoneSurrogates(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += value[i]! + value[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += value[i]!;
+  }
+  return out;
+}
+
+function truncateUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
+function isHexDigit(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+function parseJsonUnicodeEscape(value: string, backslashIndex: number): number {
+  if (backslashIndex + 5 >= value.length || value.charCodeAt(backslashIndex + 1) !== 0x75) {
+    return -1;
+  }
+  for (let j = backslashIndex + 2; j < backslashIndex + 6; j += 1) {
+    if (!isHexDigit(value.charCodeAt(j))) return -1;
+  }
+  return Number.parseInt(value.slice(backslashIndex + 2, backslashIndex + 6), 16);
+}
+
+function hasJsonEscapedLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length;) {
+    if (value.charCodeAt(i) !== 0x5c) {
+      i += 1;
+      continue;
+    }
+    if (i + 1 >= value.length) break;
+    const next = value.charCodeAt(i + 1);
+    if (next === 0x5c) {
+      i += 2;
+      continue;
+    }
+    if (next === 0x75) {
+      const code = parseJsonUnicodeEscape(value, i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const pairCode =
+          i + 6 < value.length && value.charCodeAt(i + 6) === 0x5c
+            ? parseJsonUnicodeEscape(value, i + 6)
+            : -1;
+        if (pairCode >= 0xdc00 && pairCode <= 0xdfff) {
+          i += 12;
+          continue;
+        }
+        return true;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        return true;
+      }
+      if (code >= 0) {
+        i += 6;
+        continue;
+      }
+    }
+    i += 2;
+  }
+  return false;
+}
+
+function isCanonicalArrayIndex(key: string): boolean {
+  if (key.length === 0 || key.length > 10) return false;
+  if (key.length > 1 && key.charCodeAt(0) === 48) return false;
+  for (let i = 0; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n < 0xffffffff;
+}
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(arr, arr.length, desc);
+}
+
+function isPlainArray(value: unknown): value is unknown[] {
+  if (!safeIsArray(value)) return false;
+  try {
+    if (Object.getPrototypeOf(value) !== Array.prototype) return false;
+    return !objectHasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function hasUnsafeOwnKey(record: object): boolean | typeof OWN_PROP_THREW {
+  for (const key of UNSAFE_OWN_KEYS) {
+    const has = hasOwnStrict(record, key);
+    if (has === OWN_PROP_THREW) return OWN_PROP_THREW;
+    if (has) return true;
+  }
+  return false;
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    Reflect.ownKeys(value);
+    const unsafe = hasUnsafeOwnKey(value);
+    return unsafe === false;
+  } catch {
+    return false;
+  }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (typeof process !== 'undefined' && value === process.env) {
+    try {
+      Reflect.ownKeys(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return isStrictPlainRecord(value);
+}
+
+function validateEnvObject(env: unknown): Record<string, string | undefined> {
+  if (!isEnvRecord(env)) {
+    throw new Error('Environment must be a plain object.');
+  }
+  return env;
+}
+
+function readOwnStrictWithDescriptor(obj: object, key: string): unknown {
+  try {
+    if (!objectHasOwn(obj, key)) {
+      return undefined;
+    }
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) {
+      return OWN_PROP_THREW;
+    }
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return OWN_PROP_WRITE_ONLY;
+    }
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function isUnreadableProp(value: unknown): boolean {
+  return value === OWN_PROP_THREW || value === OWN_PROP_WRITE_ONLY;
+}
+
+function readOptionalOwnFunction<T extends (...args: never[]) => unknown>(
+  record: Record<string, unknown>,
+  key: string,
+  label: string
+): T | undefined {
+  const value = readOwnStrictWithDescriptor(record, key);
+  if (value === OWN_PROP_THREW) {
+    throw new Error(`${label} could not be read.`);
+  }
+  if (value === OWN_PROP_WRITE_ONLY) {
+    throw new Error(`${label} is a write-only accessor.`);
+  }
+  if (value === undefined) return undefined;
+  if (typeof value !== 'function') {
+    throw new Error(`${label} must be a function.`);
+  }
+  return value as T;
+}
+
+function resolveObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (
+    typeof obj !== 'object' ||
+    obj === null ||
+    safeIsArray(obj) ||
+    UNSAFE_METHOD_KEYS.has(methodName.toLowerCase())
+  ) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    let depth = 0;
+    while (cur && cur !== Object.prototype && depth <= MAX_PROTO_DEPTH) {
+      if (objectHasOwn(cur, methodName)) {
+        const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+        if (desc && objectHasOwn(desc, 'value') && typeof desc.value === 'function') {
+          return (desc.value as (...args: unknown[]) => unknown).bind(obj) as unknown as T;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+      depth += 1;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readEnvVarStrict(
+  env: Record<string, string | undefined>,
+  key: string,
+  options?: { readonly asciiPrintable?: boolean }
+): string {
+  const value = readOwnStrictWithDescriptor(env, key);
+  if (value === OWN_PROP_THREW) {
+    throw new Error(`Environment variable "${key}" could not be read.`);
+  }
+  if (value === OWN_PROP_WRITE_ONLY) {
+    throw new Error(`Environment variable "${key}" is a write-only accessor.`);
+  }
+  if (value === undefined) {
+    return '';
+  }
+  const invalidMsg = `Environment variable "${key}" is invalid (non-string, too long, control character, or lone surrogate).`;
+  if (typeof value !== 'string') {
+    throw new Error(invalidMsg);
+  }
+  if (
+    value.length > MAX_ENV_CREDENTIAL_LENGTH ||
+    /\p{Cc}/u.test(value) ||
+    hasLoneSurrogate(value)
+  ) {
+    throw new Error(invalidMsg);
+  }
+  if (options?.asciiPrintable && /[^\x20-\x7e]/.test(value)) {
+    throw new Error(`Environment variable "${key}" must be a printable ASCII credential.`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  if (/\s/u.test(trimmed)) {
+    throw new Error(`Environment variable "${key}" must not contain whitespace.`);
+  }
+  if (options?.asciiPrintable && /[^\x21-\x7e]/.test(trimmed)) {
+    throw new Error(`Environment variable "${key}" must be a printable ASCII credential.`);
+  }
+  return trimmed;
+}
+
+function redactSecretPatterns(
+  text: string,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  let out = truncateUtf16Safe(stripLoneSurrogates(text), MAX_REDACT_INPUT_LENGTH)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+
+  if (safeIsArray(extraSecrets)) {
+    let secretsLen = 0;
+    try {
+      secretsLen = Math.min(extraSecrets.length, 64);
+    } catch {
+      secretsLen = 0;
+    }
+    const candidates: string[] = [];
+    for (let i = 0; i < secretsLen; i += 1) {
+      let secret: unknown;
+      try {
+        secret = objectHasOwn(extraSecrets, i) ? extraSecrets[i] : undefined;
+      } catch {
+        secret = undefined;
+      }
+      if (typeof secret === 'string') {
+        const sanitizedRaw = stripLoneSurrogates(secret).replace(/\p{Cc}+/gu, ' ');
+        const trimmed = sanitizedRaw.trim();
+        if (trimmed.length >= 6) {
+          if (sanitizedRaw !== trimmed) {
+            appendArrayElement(candidates, sanitizedRaw);
+          }
+          appendArrayElement(candidates, trimmed);
+        }
+      }
+    }
+    candidates.sort((a, b) => b.length - a.length);
+    for (const secret of candidates) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+
+  return out
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi, '$1[REDACTED]@')
+    .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
+      '[REDACTED]'
+    )
+    .replace(/\bAIza[0-9A-Za-z_-]{10,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
+    .replace(
+      /\b(?:sb_secret|sb_publishable|sbp|dos_sk|sk_live|sk_test|pk_live|pk_test)_[A-Za-z0-9_-]+/gi,
+      '[REDACTED]'
+    )
+    .replace(
+      /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    );
+}
+
+function collectEnvSecrets(env?: unknown): Array<string | undefined> {
+  const extraSecrets: Array<string | undefined> = [];
+  if (isEnvRecord(env)) {
+    for (const key of ENV_SECRET_KEYS) {
+      const value = readOwnStrictWithDescriptor(env, key);
+      if (typeof value === 'string') {
+        appendArrayElement(extraSecrets, value);
+      }
+    }
+  }
+  return extraSecrets;
+}
+
+export function redactSecrets(
+  raw: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (typeof raw === 'symbol') {
+    try {
+      text = Symbol.prototype.toString.call(raw);
+    } catch {
+      text = 'unknown error';
+    }
+  } else {
+    let isErr = false;
+    try {
+      isErr = raw instanceof Error;
+    } catch {
+      isErr = false;
+    }
+    if (isErr) {
+      let msg: unknown;
+      try {
+        const desc = Object.getOwnPropertyDescriptor(raw as object, 'message');
+        if (
+          desc &&
+          (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+          typeof desc.get !== 'function'
+        ) {
+          msg = undefined;
+        } else {
+          msg = (raw as Error).message;
+        }
+      } catch {
+        msg = undefined;
+      }
+      text = typeof msg === 'string' && msg.length > 0 ? msg : 'unknown error';
+    } else if (typeof raw === 'object' && raw !== null) {
+      const ownMsg = readOwnStrictWithDescriptor(raw, 'message');
+      if (typeof ownMsg === 'string' && ownMsg.length > 0) {
+        text = ownMsg;
+      } else {
+        try {
+          text = String(raw);
+        } catch {
+          text = 'unknown error';
+        }
+      }
+    } else {
+      try {
+        text = String(raw);
+      } catch {
+        text = 'unknown error';
+      }
+    }
+  }
+
+  const redacted = redactSecretPatterns(text, extraSecrets);
+  return truncateUtf16Safe(redacted, 500).trimEnd() || 'unknown error';
+}
+
+export function formatErrorMessage(
+  err: unknown,
+  env: unknown = typeof process !== 'undefined' ? process.env : undefined
+): string {
+  return redactSecrets(err, collectEnvSecrets(env));
+}
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return (
+    typeof err === 'object' && err !== null && readOwnStrictWithDescriptor(err, 'code') === code
+  );
+}
+
+class UnsafeFileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeFileError';
+  }
+}
+
+async function isAllowedSystemRootSymlink(
+  cur: string,
+  segmentIndex: number,
+  realpathFn: typeof realpath
+): Promise<boolean> {
+  if (
+    process.platform !== 'darwin' ||
+    segmentIndex !== 0 ||
+    (cur !== '/var' && cur !== '/tmp' && cur !== '/etc')
+  ) {
+    return false;
+  }
+  try {
+    return (await realpathFn(cur)) === `/private${cur}`;
+  } catch {
+    return false;
+  }
+}
+
+async function assertNoSymlinkPath(
+  resolvedPath: string,
+  lstatFn: typeof lstat,
+  realpathFn: typeof realpath,
+  label: string
+): Promise<void> {
+  const { root } = path.parse(resolvedPath);
+  const rest = resolvedPath.slice(root.length);
+  const rawSegments = rest.split(path.sep);
+  const segments: string[] = [];
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const seg = rawSegments[i]!;
+    if (seg.length > 0) appendArrayElement(segments, seg);
+  }
+  let cur = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = path.join(cur, segments[i]!);
+    let st: Awaited<ReturnType<typeof lstat>>;
+    try {
+      st = await lstatFn(cur);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return;
+      }
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (await isAllowedSystemRootSymlink(cur, i, realpathFn)) {
+        continue;
+      }
+      throw new UnsafeFileError(`${label} must not traverse a symbolic link: ${cur}`);
+    }
+    if (!st.isDirectory()) {
+      throw new UnsafeFileError(`${label} is not a directory: ${cur}`);
+    }
+  }
+}
+
+async function readRegularFileUtf8NoFollow(
+  resolvedPath: string,
+  maxBytes: number,
+  label: string,
+  openFn: typeof open = open
+): Promise<string> {
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await openFn(resolvedPath, flags);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new UnsafeFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (isErrnoCode(err, 'EISDIR')) {
+      throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    throw err;
+  }
+  let decoded = '';
+  let hasErr = false;
+  let hasPendingCloseErr = false;
+  let pendingCloseErr: unknown;
+  try {
+    const st = await handle.stat();
+    if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+      throw new UnsafeFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (!st.isFile()) {
+      throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
+      throw new Error(`${label} has invalid file size (${st.size} bytes)`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(
+        `${label} exceeds maximum allowed size (${st.size} bytes > ${maxBytes} bytes)`
+      );
+    }
+    const readChunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 65_536;
+    while (true) {
+      const remaining = maxBytes - total + 1;
+      const toRead = Math.min(chunkSize, remaining);
+      const buf = Buffer.allocUnsafe(toRead);
+      const readResult = await handle.read(buf, 0, toRead, null);
+      const bytesRead =
+        typeof readResult === 'object' && readResult !== null
+          ? readOwnStrictWithDescriptor(readResult, 'bytesRead')
+          : undefined;
+      if (
+        isUnreadableProp(bytesRead) ||
+        typeof bytesRead !== 'number' ||
+        Object.is(bytesRead, -0) ||
+        !Number.isSafeInteger(bytesRead) ||
+        bytesRead < 0 ||
+        bytesRead > toRead
+      ) {
+        throw new Error(`${label} read returned invalid byte count`);
+      }
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum allowed size (max ${maxBytes} bytes)`);
+      }
+      appendArrayElement(readChunks, bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+    }
+    const combined = Buffer.concat(readChunks, total);
+    try {
+      decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(combined);
+    } catch {
+      throw new Error(`${label} contains invalid UTF-8 or lone UTF-16 surrogates`);
+    }
+  } catch (err) {
+    hasErr = true;
+    throw err;
+  } finally {
+    try {
+      await handle.close();
+    } catch (closeErr) {
+      if (hasErr) {
+        logger.warn(
+          'place_photos.file_close',
+          `Failed to close ${label} handle for ${resolvedPath}: ${formatErrorMessage(closeErr)}`
+        );
+      } else {
+        hasPendingCloseErr = true;
+        pendingCloseErr = closeErr;
+      }
+    }
+  }
+  if (hasPendingCloseErr) {
+    throw pendingCloseErr;
+  }
+  return decoded;
+}
+
+async function cleanupRegularFileInDir(
+  filePath: string,
+  expectedRealDir: string,
+  label: string,
+  lstatFn: typeof lstat,
+  realpathFn: typeof realpath,
+  unlinkFn: typeof unlink
+): Promise<void> {
+  try {
+    const realParent = await realpathFn(path.dirname(filePath));
+    if (realParent === expectedRealDir) {
+      const cleanupStat = await lstatFn(filePath);
+      if (!cleanupStat.isSymbolicLink() && cleanupStat.isFile()) {
+        await unlinkFn(filePath);
+      }
+    }
+  } catch (cleanupErr) {
+    if (!isErrnoCode(cleanupErr, 'ENOENT')) {
+      logger.warn(
+        'place_photos.file_cleanup',
+        `Failed to clean up partial ${label} ${filePath}: ${formatErrorMessage(cleanupErr)}`
+      );
+    }
+  }
+}
+
+async function writeRegularFileExclusiveNoFollow(
+  resolvedPath: string,
+  text: string,
+  label: string,
+  openFn: typeof open = open,
+  cleanupContext?: {
+    readonly expectedRealDir: string;
+    readonly lstatFn: typeof lstat;
+    readonly realpathFn: typeof realpath;
+    readonly unlinkFn: typeof unlink;
+  }
+): Promise<void> {
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW ?? 0) |
+    (fsConstants.O_NONBLOCK ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await openFn(resolvedPath, flags, 0o600);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new UnsafeFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (isErrnoCode(err, 'EISDIR')) {
+      throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    throw err;
+  }
+  let hasErr = false;
+  let caughtErr: unknown;
+  let hasPendingCloseErr = false;
+  let pendingCloseErr: unknown;
+  try {
+    const st = await handle.stat();
+    if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+      throw new UnsafeFileError(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    if (!st.isFile()) {
+      throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    const buf = Buffer.from(text, 'utf8');
+    let offset = 0;
+    while (offset < buf.length) {
+      const writeResult = await handle.write(buf, offset, buf.length - offset, null);
+      const bytesWritten =
+        typeof writeResult === 'object' && writeResult !== null
+          ? readOwnStrictWithDescriptor(writeResult, 'bytesWritten')
+          : undefined;
+      if (
+        isUnreadableProp(bytesWritten) ||
+        typeof bytesWritten !== 'number' ||
+        Object.is(bytesWritten, -0) ||
+        !Number.isSafeInteger(bytesWritten) ||
+        bytesWritten <= 0 ||
+        bytesWritten > buf.length - offset
+      ) {
+        throw new Error(`${label} write returned invalid byte count`);
+      }
+      offset += bytesWritten;
+    }
+  } catch (err) {
+    hasErr = true;
+    caughtErr = err;
+  } finally {
+    try {
+      await handle.close();
+    } catch (closeErr) {
+      if (hasErr) {
+        logger.warn(
+          'place_photos.file_close',
+          `Failed to close ${label} handle for ${resolvedPath}: ${formatErrorMessage(closeErr)}`
+        );
+      } else {
+        hasPendingCloseErr = true;
+        pendingCloseErr = closeErr;
+      }
+    }
+  }
+  if (hasErr || hasPendingCloseErr) {
+    const finalErr = hasErr ? caughtErr : pendingCloseErr;
+    if (cleanupContext && !(finalErr instanceof UnsafeFileError)) {
+      await cleanupRegularFileInDir(
+        resolvedPath,
+        cleanupContext.expectedRealDir,
+        label,
+        cleanupContext.lstatFn,
+        cleanupContext.realpathFn,
+        cleanupContext.unlinkFn
+      );
+    }
+    throw finalErr;
+  }
+}
+
 function validateSafePathArg(value: unknown, flagName: string): string {
   if (typeof value !== 'string') {
     throw new Error(`${flagName} must be a non-empty path`);
   }
   if (
     value.trim() === '' ||
-    value.length > MAX_CLI_ARG_LENGTH ||
+    value.length > MAX_PATH_ARG_LENGTH ||
     /\p{Cc}/u.test(value) ||
     hasLoneSurrogate(value)
   ) {
@@ -155,6 +907,104 @@ export interface PlacePhotoArgs {
 }
 
 export function parsePlacePhotoArgs(argv: readonly string[]): PlacePhotoArgs {
+  if (!isPlainArray(argv)) {
+    throw new Error('CLI arguments must be an array.');
+  }
+  const unsafeArgvKey = hasUnsafeOwnKey(argv);
+  if (unsafeArgvKey === OWN_PROP_THREW || unsafeArgvKey) {
+    throw new Error('CLI arguments contain an unsafe property key.');
+  }
+  let rawLength: unknown = 0;
+  try {
+    rawLength = argv.length;
+  } catch {
+    throw new Error('CLI arguments length could not be read.');
+  }
+  if (
+    typeof rawLength !== 'number' ||
+    Object.is(rawLength, -0) ||
+    !Number.isSafeInteger(rawLength) ||
+    rawLength < 0 ||
+    rawLength > MAX_CLI_ARGS
+  ) {
+    throw new Error('CLI arguments exceed allowed length bounds.');
+  }
+
+  if (rawLength > 0) {
+    let ownKeys: string[];
+    try {
+      ownKeys = Object.keys(argv);
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    let numericCount = 0;
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i]!;
+      if (isCanonicalArrayIndex(key) && Number(key) < rawLength) {
+        numericCount += 1;
+      }
+    }
+    if (numericCount !== rawLength) {
+      let allOwnNames: string[];
+      try {
+        allOwnNames = Object.getOwnPropertyNames(argv);
+      } catch {
+        throw new Error('CLI argument could not be read.');
+      }
+      let allIndexCount = 0;
+      for (let i = 0; i < allOwnNames.length; i += 1) {
+        const key = allOwnNames[i]!;
+        if (isCanonicalArrayIndex(key) && Number(key) < rawLength) {
+          allIndexCount += 1;
+        }
+      }
+      if (allIndexCount !== rawLength) {
+        throw new Error('CLI arguments must not contain sparse holes.');
+      }
+      throw new Error('CLI arguments must not contain non-enumerable elements.');
+    }
+  }
+
+  const tokens: string[] = [];
+  for (let i = 0; i < rawLength; i += 1) {
+    const indexKey = String(i);
+    let hasIndex = false;
+    let desc: PropertyDescriptor | undefined;
+    try {
+      hasIndex = objectHasOwn(argv, indexKey);
+      if (hasIndex) {
+        desc = Object.getOwnPropertyDescriptor(argv, indexKey);
+      }
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (!hasIndex) {
+      throw new Error('CLI arguments must not contain sparse holes.');
+    }
+    if (!desc) {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (desc.enumerable !== true) {
+      throw new Error('CLI arguments must not contain non-enumerable elements.');
+    }
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      throw new Error('CLI argument is a write-only accessor.');
+    }
+    let item: unknown;
+    try {
+      item = argv[i];
+    } catch {
+      throw new Error('CLI argument could not be read.');
+    }
+    if (typeof item !== 'string') {
+      throw new Error('CLI argument must be a string.');
+    }
+    appendArrayElement(tokens, item);
+  }
+
   const flags = new Set<string>();
   const values = new Map<string, string>();
   const valued = new Set([
@@ -167,13 +1017,16 @@ export function parsePlacePhotoArgs(argv: readonly string[]): PlacePhotoArgs {
     '--report-json',
   ]);
 
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const arg = tokens[i]!;
+    if (arg.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(arg) || hasLoneSurrogate(arg)) {
+      throw new Error('CLI argument contains invalid characters or exceeds length bounds.');
+    }
     if (arg === '--apply') {
       if (flags.has(arg)) throw new Error(`${arg} is repeated`);
       flags.add(arg);
     } else if (valued.has(arg)) {
-      const value = argv[i + 1];
+      const value = tokens[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       const maxLength = arg === '--only' ? MAX_ONLY_ARG_LENGTH : MAX_CLI_ARG_LENGTH;
       if (value.length > maxLength || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
@@ -193,23 +1046,30 @@ export function parsePlacePhotoArgs(argv: readonly string[]): PlacePhotoArgs {
   let expect: number | undefined;
   const expectRaw = values.get('--expect');
   if (expectRaw !== undefined) {
-    if (!/^\d+$/.test(expectRaw.trim()) || !Number.isSafeInteger(Number(expectRaw))) {
+    const parsedExpect = Number(expectRaw);
+    if (
+      !/^\d+$/.test(expectRaw.trim()) ||
+      Object.is(parsedExpect, -0) ||
+      !Number.isSafeInteger(parsedExpect)
+    ) {
       throw new Error(`--expect needs a whole number, got ${JSON.stringify(expectRaw)}`);
     }
-    expect = Number(expectRaw);
+    expect = parsedExpect;
   }
 
   let limit: number | undefined;
   const limitRaw = values.get('--limit');
   if (limitRaw !== undefined) {
+    const parsedLimit = Number(limitRaw);
     if (
       !/^\d+$/.test(limitRaw.trim()) ||
-      !Number.isSafeInteger(Number(limitRaw)) ||
-      Number(limitRaw) < 1
+      Object.is(parsedLimit, -0) ||
+      !Number.isSafeInteger(parsedLimit) ||
+      parsedLimit < 1
     ) {
       throw new Error(`--limit needs a positive integer, got ${JSON.stringify(limitRaw)}`);
     }
-    limit = Number(limitRaw);
+    limit = parsedLimit;
   }
 
   let category: string | undefined;
@@ -683,17 +1543,68 @@ export function buildPlacePhotoSnapshot(
   return { version: 1, createdAt: now.toISOString(), writes: plan.writes };
 }
 
+export interface PlacePhotoFileIoDeps {
+  readonly mkdirFn?: typeof mkdir;
+  readonly openFn?: typeof open;
+  readonly lstatFn?: typeof lstat;
+  readonly realpathFn?: typeof realpath;
+  readonly unlinkFn?: typeof unlink;
+}
+
+export type PlacePhotoSnapshotReadDeps = Pick<
+  PlacePhotoFileIoDeps,
+  'openFn' | 'lstatFn' | 'realpathFn'
+>;
+
+function parseFileIoDeps(
+  deps: PlacePhotoFileIoDeps | undefined,
+  owner: string
+): {
+  readonly mkdirFn: typeof mkdir;
+  readonly openFn: typeof open;
+  readonly lstatFn: typeof lstat;
+  readonly realpathFn: typeof realpath;
+  readonly unlinkFn: typeof unlink;
+} {
+  let mkdirFn = mkdir;
+  let openFn = open;
+  let lstatFn = lstat;
+  let realpathFn = realpath;
+  let unlinkFn = unlink;
+  if (deps !== undefined) {
+    if (!isStrictPlainRecord(deps)) {
+      throw new Error(`${owner} deps must be a plain object`);
+    }
+    mkdirFn =
+      readOptionalOwnFunction<typeof mkdir>(deps, 'mkdirFn', `${owner} deps.mkdirFn`) ?? mkdir;
+    openFn = readOptionalOwnFunction<typeof open>(deps, 'openFn', `${owner} deps.openFn`) ?? open;
+    lstatFn =
+      readOptionalOwnFunction<typeof lstat>(deps, 'lstatFn', `${owner} deps.lstatFn`) ?? lstat;
+    realpathFn =
+      readOptionalOwnFunction<typeof realpath>(deps, 'realpathFn', `${owner} deps.realpathFn`) ??
+      realpath;
+    unlinkFn =
+      readOptionalOwnFunction<typeof unlink>(deps, 'unlinkFn', `${owner} deps.unlinkFn`) ?? unlink;
+  }
+  return { mkdirFn, openFn, lstatFn, realpathFn, unlinkFn };
+}
+
 export function createPlacePhotoSnapshotWriter(
-  dir: string = DEFAULT_SNAPSHOT_DIR
+  dir: string = DEFAULT_SNAPSHOT_DIR,
+  deps?: PlacePhotoFileIoDeps
 ): PlacePhotoSnapshotWriter {
   const safeDir = validateSafePathArg(dir, 'snapshotDir');
   const resolvedDir = path.resolve(safeDir);
+  const { mkdirFn, openFn, lstatFn, realpathFn, unlinkFn } = parseFileIoDeps(
+    deps,
+    'createPlacePhotoSnapshotWriter'
+  );
   return async snapshot => {
-    if (!isPlainRecord(snapshot)) {
+    if (!isStrictPlainRecord(snapshot)) {
       throw new Error('snapshot must be a plain object');
     }
-    const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
-    if (rawCreatedAt === OWN_PROP_THREW) {
+    const rawCreatedAt = readOwnStrictWithDescriptor(snapshot, 'createdAt');
+    if (isUnreadableProp(rawCreatedAt)) {
       throw new Error('snapshot createdAt getter threw');
     }
     const createdAt = validateSnapshotCreatedAt(rawCreatedAt);
@@ -709,21 +1620,254 @@ export function createPlacePhotoSnapshotWriter(
       !rel ||
       rel === '.' ||
       rel === '..' ||
+      rel !== filename ||
       rel.startsWith(`..${path.sep}`) ||
       rel.includes(path.sep) ||
       rel.includes('/') ||
       rel.includes('\\') ||
-      path.isAbsolute(rel)
+      path.isAbsolute(rel) ||
+      path.dirname(file) !== resolvedDir
     ) {
       throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
     }
-    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
-    await mkdir(resolvedDir, { recursive: true });
-    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
-    const back = await readFile(file, 'utf8');
-    if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
+
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(snapshot, null, 2);
+    } catch (err) {
+      throw new Error(`snapshot could not be serialized: ${formatErrorMessage(err)}`);
+    }
+    if (typeof serialized !== 'string') {
+      throw new Error('snapshot could not be serialized');
+    }
+    const text = `${serialized}\n`;
+    const byteLength = Buffer.byteLength(text, 'utf8');
+    if (byteLength > MAX_SNAPSHOT_BYTES) {
+      throw new Error(
+        `snapshot exceeds maximum allowed size (${byteLength} bytes > ${MAX_SNAPSHOT_BYTES} bytes)`
+      );
+    }
+    if (hasLoneSurrogate(text) || hasJsonEscapedLoneSurrogate(text)) {
+      throw new Error('snapshot contains lone UTF-16 surrogates');
+    }
+
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
+    await mkdirFn(resolvedDir, { recursive: true, mode: 0o700 });
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
+
+    const dirStat = await lstatFn(resolvedDir);
+    const allowedRootSymlink =
+      dirStat.isSymbolicLink() && (await isAllowedSystemRootSymlink(resolvedDir, 0, realpathFn));
+    if (!allowedRootSymlink && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+      throw new UnsafeFileError('snapshot directory must be a real directory, not a symbolic link');
+    }
+    const realDir = await realpathFn(resolvedDir);
+    const resolvedRealFile = path.resolve(realDir, filename);
+    if (
+      path.dirname(resolvedRealFile) !== realDir ||
+      path.basename(resolvedRealFile) !== filename
+    ) {
+      throw new Error(`snapshot path escapes snapshot directory: ${filename}`);
+    }
+
+    let existingStat: Awaited<ReturnType<typeof lstat>> | null = null;
+    try {
+      existingStat = await lstatFn(file);
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw err;
+      }
+    }
+    if (existingStat !== null) {
+      if (existingStat.isSymbolicLink()) {
+        throw new UnsafeFileError(`snapshot ${file} must not be a symbolic link`);
+      }
+      if (!existingStat.isFile()) {
+        throw new UnsafeFileError(`snapshot ${file} is not a regular file`);
+      }
+    }
+
+    await writeRegularFileExclusiveNoFollow(file, text, 'snapshot', openFn, {
+      expectedRealDir: realDir,
+      lstatFn,
+      realpathFn,
+      unlinkFn,
+    });
+
+    try {
+      const fileStat = await lstatFn(file);
+      if (fileStat.isSymbolicLink()) {
+        throw new UnsafeFileError(`snapshot ${file} must not be a symbolic link`);
+      }
+      if (!fileStat.isFile()) {
+        throw new UnsafeFileError(`snapshot ${file} is not a regular file`);
+      }
+      const realFile = await realpathFn(file);
+      if (path.dirname(realFile) !== realDir || path.basename(realFile) !== filename) {
+        throw new UnsafeFileError(`snapshot path escapes snapshot directory: ${filename}`);
+      }
+      const back = await readRegularFileUtf8NoFollow(file, MAX_SNAPSHOT_BYTES, 'snapshot', openFn);
+      if (back !== text) {
+        throw new Error(`snapshot ${file} does not read back as written`);
+      }
+    } catch (verifyErr) {
+      if (!(verifyErr instanceof UnsafeFileError)) {
+        await cleanupRegularFileInDir(file, realDir, 'snapshot', lstatFn, realpathFn, unlinkFn);
+      }
+      throw verifyErr;
+    }
+
     return file;
   };
+}
+
+/**
+ * Reads and validates a `--revert` snapshot file via symlink-free parent validation, `lstat`
+ * regular-file check, `open()` with `O_RDONLY | O_NOFOLLOW | (O_NONBLOCK ?? 0)`, `fstat`
+ * regular-file/size validation, bounded chunked read (`<= MAX_SNAPSHOT_BYTES`), and lone-surrogate
+ * rejection before `JSON.parse` and `parsePlacePhotoSnapshot`.
+ */
+export async function readPlacePhotoSnapshotFile(
+  filePath: string,
+  deps?: PlacePhotoSnapshotReadDeps
+): Promise<PlacePhotoSnapshot> {
+  const safePath = validateSafePathArg(filePath, '--revert');
+  const { openFn, lstatFn, realpathFn } = parseFileIoDeps(deps, 'readPlacePhotoSnapshotFile');
+  const resolvedPath = path.resolve(safePath);
+  await assertNoSymlinkPath(path.dirname(resolvedPath), lstatFn, realpathFn, 'snapshot directory');
+
+  const st = await lstatFn(resolvedPath);
+  if (st.isSymbolicLink()) {
+    throw new UnsafeFileError(`snapshot file must not be a symbolic link: ${safePath}`);
+  }
+  if (!st.isFile()) {
+    throw new UnsafeFileError(`snapshot file is not a regular file: ${safePath}`);
+  }
+  if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
+    throw new Error(`snapshot file has invalid file size (${st.size} bytes)`);
+  }
+  if (st.size > MAX_SNAPSHOT_BYTES) {
+    throw new Error(
+      `snapshot file exceeds maximum allowed size (${st.size} bytes > ${MAX_SNAPSHOT_BYTES} bytes)`
+    );
+  }
+
+  const text = await readRegularFileUtf8NoFollow(
+    resolvedPath,
+    MAX_SNAPSHOT_BYTES,
+    'snapshot file',
+    openFn
+  );
+  if (hasLoneSurrogate(text) || hasJsonEscapedLoneSurrogate(text)) {
+    throw new Error('snapshot file contains lone UTF-16 surrogates');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`snapshot file is not valid JSON: ${formatErrorMessage(err)}`);
+  }
+  return parsePlacePhotoSnapshot(parsed);
+}
+
+/**
+ * Writes a `--report-json` dry-run report file via symlink-free parent validation, `lstat` target
+ * validation, exclusive `open()` with `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | (O_NONBLOCK ?? 0)`,
+ * `0o600` permissions, `fstat` regular-file verification, and strict `MAX_SNAPSHOT_BYTES` cap.
+ */
+export async function writePlacePhotoReportFile(
+  filePath: string,
+  reports: readonly PlacePhotoReportRow[],
+  deps?: PlacePhotoFileIoDeps
+): Promise<string> {
+  const safePath = validateSafePathArg(filePath, '--report-json');
+  if (/[\\/]$/.test(safePath)) {
+    throw new Error(`--report-json must point to a file path: ${safePath}`);
+  }
+  const { mkdirFn, openFn, lstatFn, realpathFn, unlinkFn } = parseFileIoDeps(
+    deps,
+    'writePlacePhotoReportFile'
+  );
+  if (!isDenseArray(reports)) {
+    throw new Error('report rows must be a dense array');
+  }
+
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(reports, null, 2);
+  } catch (err) {
+    throw new Error(`report could not be serialized: ${formatErrorMessage(err)}`);
+  }
+  if (typeof serialized !== 'string') {
+    throw new Error('report could not be serialized');
+  }
+  const text = `${serialized}\n`;
+  const byteLength = Buffer.byteLength(text, 'utf8');
+  if (byteLength > MAX_SNAPSHOT_BYTES) {
+    throw new Error(
+      `report exceeds maximum allowed size (${byteLength} bytes > ${MAX_SNAPSHOT_BYTES} bytes)`
+    );
+  }
+  if (hasLoneSurrogate(text) || hasJsonEscapedLoneSurrogate(text)) {
+    throw new Error('report contains lone UTF-16 surrogates');
+  }
+
+  const resolvedPath = path.resolve(safePath);
+  const parentDir = path.dirname(resolvedPath);
+  const fileName = path.basename(resolvedPath);
+  if (!fileName || fileName === '.' || fileName === '..') {
+    throw new Error(`--report-json must point to a file path: ${safePath}`);
+  }
+
+  await assertNoSymlinkPath(parentDir, lstatFn, realpathFn, 'report directory');
+  await mkdirFn(parentDir, { recursive: true, mode: 0o700 });
+  await assertNoSymlinkPath(parentDir, lstatFn, realpathFn, 'report directory');
+
+  const dirStat = await lstatFn(parentDir);
+  const allowedRootSymlink =
+    dirStat.isSymbolicLink() && (await isAllowedSystemRootSymlink(parentDir, 0, realpathFn));
+  if (!allowedRootSymlink && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+    throw new UnsafeFileError('report directory must be a real directory, not a symbolic link');
+  }
+  const realParent = await realpathFn(parentDir);
+
+  let existingStat: Awaited<ReturnType<typeof lstat>> | null = null;
+  try {
+    existingStat = await lstatFn(resolvedPath);
+  } catch (err) {
+    if (!isErrnoCode(err, 'ENOENT')) {
+      throw err;
+    }
+  }
+  if (existingStat !== null) {
+    if (existingStat.isSymbolicLink()) {
+      throw new UnsafeFileError(`report file must not be a symbolic link: ${safePath}`);
+    }
+    if (!existingStat.isFile()) {
+      throw new UnsafeFileError(`report file is not a regular file: ${safePath}`);
+    }
+  }
+
+  await writeRegularFileExclusiveNoFollow(resolvedPath, text, 'report file', openFn, {
+    expectedRealDir: realParent,
+    lstatFn,
+    realpathFn,
+    unlinkFn,
+  });
+
+  const fileStat = await lstatFn(resolvedPath);
+  if (fileStat.isSymbolicLink()) {
+    throw new UnsafeFileError(`report file must not be a symbolic link: ${safePath}`);
+  }
+  if (!fileStat.isFile()) {
+    throw new UnsafeFileError(`report file is not a regular file: ${safePath}`);
+  }
+  const realFile = await realpathFn(resolvedPath);
+  if (path.dirname(realFile) !== realParent || path.basename(realFile) !== fileName) {
+    throw new UnsafeFileError(`report file path escapes report directory: ${safePath}`);
+  }
+
+  return resolvedPath;
 }
 
 const VALID_SOURCES: ReadonlySet<string> = new Set<PlacePhotoSource>([
@@ -956,36 +2100,264 @@ export interface PlacePhotoRunDeps extends PlacePhotoPlanDeps {
   readonly announce?: (line: string) => void;
 }
 
+function validateOnlyArrayArg(raw: unknown, callerName: string): string[] {
+  if (!isPlainArray(raw)) {
+    throw new Error(`${callerName} requires args.only to be an array: nothing written`);
+  }
+  const unsafeKey = hasUnsafeOwnKey(raw);
+  if (unsafeKey === OWN_PROP_THREW || unsafeKey) {
+    throw new Error(`${callerName} args.only contains an unsafe property key: nothing written`);
+  }
+  let len: unknown;
+  try {
+    len = raw.length;
+  } catch {
+    throw new Error(`${callerName} args.only length could not be read: nothing written`);
+  }
+  if (
+    typeof len !== 'number' ||
+    Object.is(len, -0) ||
+    !Number.isSafeInteger(len) ||
+    len < 1 ||
+    len > MAX_ONLY_ITEMS
+  ) {
+    throw new Error(
+      `${callerName} args.only must contain between 1 and ${MAX_ONLY_ITEMS} items: nothing written`
+    );
+  }
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    let hasIndex = false;
+    let desc: PropertyDescriptor | undefined;
+    try {
+      hasIndex = objectHasOwn(raw, indexKey);
+      if (hasIndex) {
+        desc = Object.getOwnPropertyDescriptor(raw, indexKey);
+      }
+    } catch {
+      throw new Error(`${callerName} args.only[${i}] could not be read: nothing written`);
+    }
+    if (!hasIndex || !desc || desc.enumerable !== true) {
+      throw new Error(`${callerName} args.only must not contain sparse holes: nothing written`);
+    }
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      throw new Error(`${callerName} args.only[${i}] is a write-only accessor: nothing written`);
+    }
+    let item: unknown;
+    try {
+      item = raw[i];
+    } catch {
+      throw new Error(`${callerName} args.only[${i}] could not be read: nothing written`);
+    }
+    if (
+      typeof item !== 'string' ||
+      item.trim() === '' ||
+      item.length > MAX_CLI_ARG_LENGTH ||
+      /\p{Cc}/u.test(item) ||
+      hasLoneSurrogate(item)
+    ) {
+      throw new Error(`${callerName} args.only[${i}] must be a valid string: nothing written`);
+    }
+    appendArrayElement(out, item);
+  }
+  return out;
+}
+
+function validatePlacePhotoRunArgs(rawArgs: unknown, callerName: string): PlacePhotoArgs {
+  if (!isStrictPlainRecord(rawArgs)) {
+    throw new Error(`${callerName} requires a plain args object: nothing written`);
+  }
+  const rawRevert = readOwnStrictWithDescriptor(rawArgs, 'revert');
+  if (isUnreadableProp(rawRevert)) {
+    throw new Error(`${callerName} received unreadable args.revert: nothing written`);
+  }
+  if (rawRevert !== undefined) {
+    throw new Error(
+      `${callerName} does not run --revert: use readPlacePhotoSnapshotFile and runPlacePhotoRevert instead (nothing written)`
+    );
+  }
+
+  const rawApply = readOwnStrictWithDescriptor(rawArgs, 'apply');
+  if (isUnreadableProp(rawApply) || typeof rawApply !== 'boolean') {
+    throw new Error(`${callerName} requires args.apply to be a boolean: nothing written`);
+  }
+  const apply = rawApply;
+
+  const rawExpect = readOwnStrictWithDescriptor(rawArgs, 'expect');
+  if (isUnreadableProp(rawExpect)) {
+    throw new Error(`${callerName} received unreadable args.expect: nothing written`);
+  }
+  let expect: number | undefined;
+  if (rawExpect !== undefined) {
+    if (
+      typeof rawExpect !== 'number' ||
+      Object.is(rawExpect, -0) ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0
+    ) {
+      throw new Error(
+        `${callerName} requires args.expect to be a non-negative safe integer: nothing written`
+      );
+    }
+    expect = rawExpect;
+  }
+  if (apply && expect === undefined) {
+    throw new Error('apply needs expect: nothing written');
+  }
+  if (!apply && expect !== undefined) {
+    throw new Error(`${callerName} args.expect only goes with args.apply: nothing written`);
+  }
+
+  const rawCategory = readOwnStrictWithDescriptor(rawArgs, 'category');
+  if (isUnreadableProp(rawCategory)) {
+    throw new Error(`${callerName} received unreadable args.category: nothing written`);
+  }
+  let category: string | undefined;
+  if (rawCategory !== undefined) {
+    if (
+      typeof rawCategory !== 'string' ||
+      rawCategory.length > MAX_CLI_ARG_LENGTH ||
+      /\p{Cc}/u.test(rawCategory) ||
+      hasLoneSurrogate(rawCategory)
+    ) {
+      throw new Error(`${callerName} requires args.category to be a valid slug: nothing written`);
+    }
+    const trimmed = rawCategory.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{0,120}$/.test(trimmed)) {
+      throw new Error(`${callerName} requires args.category to be a valid slug: nothing written`);
+    }
+    category = trimmed;
+  }
+
+  const rawLimit = readOwnStrictWithDescriptor(rawArgs, 'limit');
+  if (isUnreadableProp(rawLimit)) {
+    throw new Error(`${callerName} received unreadable args.limit: nothing written`);
+  }
+  let limit: number | undefined;
+  if (rawLimit !== undefined) {
+    if (
+      typeof rawLimit !== 'number' ||
+      Object.is(rawLimit, -0) ||
+      !Number.isSafeInteger(rawLimit) ||
+      rawLimit < 1
+    ) {
+      throw new Error(
+        `${callerName} requires args.limit to be a positive safe integer: nothing written`
+      );
+    }
+    limit = rawLimit;
+  }
+
+  const rawOnly = readOwnStrictWithDescriptor(rawArgs, 'only');
+  if (isUnreadableProp(rawOnly)) {
+    throw new Error(`${callerName} received unreadable args.only: nothing written`);
+  }
+  const only = rawOnly !== undefined ? validateOnlyArrayArg(rawOnly, callerName) : undefined;
+
+  const rawSnapshotDir = readOwnStrictWithDescriptor(rawArgs, 'snapshotDir');
+  if (isUnreadableProp(rawSnapshotDir)) {
+    throw new Error(`${callerName} received unreadable args.snapshotDir: nothing written`);
+  }
+  let snapshotDir: string | undefined;
+  if (rawSnapshotDir !== undefined) {
+    if (!apply) {
+      throw new Error(`${callerName} args.snapshotDir only goes with args.apply: nothing written`);
+    }
+    snapshotDir = validateSafePathArg(rawSnapshotDir, '--snapshot-dir');
+  }
+
+  const rawReportJson = readOwnStrictWithDescriptor(rawArgs, 'reportJson');
+  if (isUnreadableProp(rawReportJson)) {
+    throw new Error(`${callerName} received unreadable args.reportJson: nothing written`);
+  }
+  let reportJson: string | undefined;
+  if (rawReportJson !== undefined) {
+    if (apply) {
+      throw new Error(`${callerName} args.reportJson only goes with a dry run: nothing written`);
+    }
+    reportJson = validateSafePathArg(rawReportJson, '--report-json');
+  }
+
+  return {
+    apply,
+    ...(expect !== undefined ? { expect } : {}),
+    ...(category !== undefined ? { category } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(only !== undefined ? { only } : {}),
+    ...(snapshotDir !== undefined ? { snapshotDir } : {}),
+    ...(reportJson !== undefined ? { reportJson } : {}),
+  };
+}
+
 export async function runPlacePhotos(
   store: PlacePhotoStore,
   args: PlacePhotoArgs,
   deps: PlacePhotoRunDeps
 ): Promise<PlacePhotoResult> {
-  const plan = await planPlacePhotos(store, deps, {
-    ...(args.category !== undefined ? { category: args.category } : {}),
-    ...(args.only !== undefined ? { only: args.only } : {}),
-    ...(args.limit !== undefined ? { limit: args.limit } : {}),
+  const safeArgs = validatePlacePhotoRunArgs(args, 'runPlacePhotos');
+  if (!isStrictPlainRecord(deps)) {
+    throw new Error('runPlacePhotos requires a plain deps object: nothing written');
+  }
+  const resolvePhoto = readOptionalOwnFunction<PlacePhotoPlanDeps['resolvePhoto']>(
+    deps,
+    'resolvePhoto',
+    'deps.resolvePhoto'
+  );
+  if (!resolvePhoto) {
+    throw new Error('runPlacePhotos requires deps.resolvePhoto: nothing written');
+  }
+  const now = readOptionalOwnFunction<NonNullable<PlacePhotoPlanDeps['now']>>(
+    deps,
+    'now',
+    'deps.now'
+  );
+  const writeSnapshot = readOptionalOwnFunction<PlacePhotoSnapshotWriter>(
+    deps,
+    'writeSnapshot',
+    'deps.writeSnapshot'
+  );
+  const announce = readOptionalOwnFunction<NonNullable<PlacePhotoRunDeps['announce']>>(
+    deps,
+    'announce',
+    'deps.announce'
+  );
+  const rawConcurrency = readOwnStrictWithDescriptor(deps, 'concurrency');
+  if (isUnreadableProp(rawConcurrency)) {
+    throw new Error('runPlacePhotos received unreadable deps.concurrency: nothing written');
+  }
+  const planDeps: PlacePhotoPlanDeps = {
+    resolvePhoto,
+    ...(now !== undefined ? { now } : {}),
+    ...(typeof rawConcurrency === 'number' ? { concurrency: rawConcurrency } : {}),
+  };
+
+  const plan = await planPlacePhotos(store, planDeps, {
+    ...(safeArgs.category !== undefined ? { category: safeArgs.category } : {}),
+    ...(safeArgs.only !== undefined ? { only: safeArgs.only } : {}),
+    ...(safeArgs.limit !== undefined ? { limit: safeArgs.limit } : {}),
   });
-  if (!args.apply) return { dryRun: true, plan, written: 0, skipped: [] };
-  if (args.expect === undefined) throw new Error('apply needs expect: nothing written');
-  if (args.expect !== plan.writes.length) {
+  if (!safeArgs.apply) return { dryRun: true, plan, written: 0, skipped: [] };
+  if (safeArgs.expect === undefined) throw new Error('apply needs expect: nothing written');
+  if (safeArgs.expect !== plan.writes.length) {
     throw new Error(
-      `--expect ${args.expect} does not match the plan (${plan.writes.length} master(s)): nothing written`
+      `--expect ${safeArgs.expect} does not match the plan (${plan.writes.length} master(s)): nothing written`
     );
   }
   let snapshotPath: string | undefined;
   if (plan.writes.length > 0) {
-    if (!deps.writeSnapshot) throw new Error('apply needs a snapshot writer: nothing written');
+    if (!writeSnapshot) throw new Error('apply needs a snapshot writer: nothing written');
     try {
       const snapshot = buildPlacePhotoSnapshot(plan);
       parsePlacePhotoSnapshot(JSON.parse(JSON.stringify(snapshot)));
-      snapshotPath = await deps.writeSnapshot(snapshot);
+      snapshotPath = await writeSnapshot(snapshot);
     } catch (err) {
-      throw new Error(
-        `snapshot could not be written, nothing changed: ${err instanceof Error ? err.message : String(err)}`
-      );
+      throw new Error(`snapshot could not be written, nothing changed: ${formatErrorMessage(err)}`);
     }
-    deps.announce?.(`snapshot: ${snapshotPath}`);
+    announce?.(`snapshot: ${snapshotPath}`);
   }
   let written = 0;
   const skipped: string[] = [];
@@ -995,7 +2367,7 @@ export async function runPlacePhotos(
       changed = await store.writePhoto(w);
     } catch (err) {
       throw new Error(
-        `write failed at ${w.slug || w.modelKey}: ${err instanceof Error ? err.message : String(err)} (written so far: ${written}; snapshot ${snapshotPath ?? 'none'})`
+        `write failed at ${w.slug || w.modelKey}: ${formatErrorMessage(err)} (written so far: ${written}; snapshot ${snapshotPath ?? 'none'})`
       );
     }
     if (changed.master === 1) written += 1;
@@ -1017,26 +2389,68 @@ export async function runPlacePhotoRevert(
   snapshot: PlacePhotoSnapshot,
   args: PlacePhotoArgs
 ): Promise<PlacePhotoRevertResult> {
-  if (!args.apply) {
+  if (!isStrictPlainRecord(args)) {
+    throw new Error('runPlacePhotoRevert requires a plain args object: nothing written');
+  }
+  const rawApply = readOwnStrictWithDescriptor(args, 'apply');
+  if (isUnreadableProp(rawApply) || typeof rawApply !== 'boolean') {
+    throw new Error('runPlacePhotoRevert requires args.apply to be a boolean: nothing written');
+  }
+  const rawExpect = readOwnStrictWithDescriptor(args, 'expect');
+  if (isUnreadableProp(rawExpect)) {
+    throw new Error('runPlacePhotoRevert received unreadable args.expect: nothing written');
+  }
+  if (
+    rawExpect !== undefined &&
+    (typeof rawExpect !== 'number' ||
+      Object.is(rawExpect, -0) ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0)
+  ) {
+    throw new Error(
+      'runPlacePhotoRevert requires args.expect to be a non-negative safe integer: nothing written'
+    );
+  }
+  if (!rawApply && rawExpect !== undefined) {
+    throw new Error('runPlacePhotoRevert args.expect only goes with args.apply: nothing written');
+  }
+  for (const forbidden of ['category', 'limit', 'only', 'snapshotDir', 'reportJson'] as const) {
+    const val = readOwnStrictWithDescriptor(args, forbidden);
+    if (isUnreadableProp(val)) {
+      throw new Error(`runPlacePhotoRevert received unreadable args.${forbidden}: nothing written`);
+    }
+    if (val !== undefined) {
+      throw new Error(`runPlacePhotoRevert does not accept args.${forbidden}: nothing written`);
+    }
+  }
+  const rawRevert = readOwnStrictWithDescriptor(args, 'revert');
+  if (isUnreadableProp(rawRevert)) {
+    throw new Error('runPlacePhotoRevert received unreadable args.revert: nothing written');
+  }
+  if (rawRevert !== undefined) {
+    validateSafePathArg(rawRevert, '--revert');
+  }
+  const safeSnapshot = parsePlacePhotoSnapshot(snapshot);
+  if (!rawApply) {
     return { dryRun: true, restored: 0, itemOnlyRestored: 0, skipped: [], warnings: [] };
   }
-  if (args.expect !== snapshot.writes.length) {
+  if (rawExpect !== safeSnapshot.writes.length) {
     throw new Error(
-      `--expect ${args.expect ?? 'missing'} does not match the snapshot (${snapshot.writes.length} master(s)): nothing written`
+      `--expect ${rawExpect ?? 'missing'} does not match the snapshot (${safeSnapshot.writes.length} master(s)): nothing written`
     );
   }
   let restored = 0;
   let itemOnlyRestored = 0;
   const skipped: string[] = [];
   const warnings: string[] = [];
-  for (const w of snapshot.writes) {
+  for (const w of safeSnapshot.writes) {
     const label = w.slug || w.modelKey;
     let changed: PlacePhotoRestoreOutcome;
     try {
       changed = await store.restorePhoto(w);
     } catch (err) {
       throw new Error(
-        `revert failed at ${label}: ${safeErrorMessage(err)} (restored so far: ${restored}; item-only restored so far: ${itemOnlyRestored})`
+        `revert failed at ${label}: ${formatErrorMessage(err)} (restored so far: ${restored}; item-only restored so far: ${itemOnlyRestored})`
       );
     }
     if (changed.master === 1) {
@@ -1106,8 +2520,6 @@ const asFiniteNumber = (v: unknown): number | null => {
   }
   return null;
 };
-
-const OWN_PROP_THREW = Symbol('place-photo-own-prop-threw');
 
 function safeIsArray(value: unknown): value is unknown[] {
   try {
@@ -2090,45 +3502,295 @@ export function createNetworkPlacePhotoDeps(
   };
 }
 
-export async function setFreePlacePhotos(args: PlacePhotoArgs): Promise<PlacePhotoResult> {
-  const store = createSupabasePlacePhotoStore(await createRateSupabaseClientFromEnv());
-  const networkDeps = createNetworkPlacePhotoDeps();
-  return runPlacePhotos(store, args, {
-    resolvePhoto: place =>
-      resolvePlacePhoto(
-        {
-          name: place.name,
-          website: officialWebsiteOf(place),
-          geoLat: place.geo_lat,
-          geoLng: place.geo_lng,
-          cityOrProvince: cityLabelForPlace(place.province_code, place.address),
-        },
-        networkDeps
-      ),
-    writeSnapshot: createPlacePhotoSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
-    announce: line => process.stdout.write(`${line}\n`),
-  });
+export interface SetFreePlacePhotosOptions {
+  readonly env?: Record<string, string | undefined>;
+  readonly createClient?: (
+    env: Record<string, string | undefined>
+  ) => Promise<RateSupabaseClient> | RateSupabaseClient;
+  readonly resolvePhoto?: (place: PlaceMasterRow) => Promise<PlacePhotoPickResult>;
+  readonly writeSnapshot?: PlacePhotoSnapshotWriter;
+  readonly announce?: (line: string) => void;
 }
 
-const isDirectExecution =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]!).href;
+async function createValidatedSupabaseClient(
+  env: unknown,
+  createClientFn?: (
+    validatedEnv: Record<string, string | undefined>
+  ) => Promise<RateSupabaseClient> | RateSupabaseClient
+): Promise<{ readonly client: RateSupabaseClient; readonly runSecrets: readonly string[] }> {
+  const safeEnv = validateEnvObject(env);
 
-if (isDirectExecution) {
-  (async () => {
-    dotenv.config({ quiet: true });
-    dotenv.config({ path: '../../.env', quiet: true });
-    const args = parsePlacePhotoArgs(process.argv.slice(2));
-    if (args.revert) {
-      const snapshot = parsePlacePhotoSnapshot(JSON.parse(await readFile(args.revert, 'utf8')));
+  // TOCTOU-safe single-read validation: read each env key at most once.
+  const supabaseUrlVal = readEnvVarStrict(safeEnv, 'SUPABASE_URL');
+  const rawUrl = supabaseUrlVal || readEnvVarStrict(safeEnv, 'NEXT_PUBLIC_SUPABASE_URL');
+
+  const secretKeyPrimary = readEnvVarStrict(safeEnv, 'SUPABASE_SECRET_KEY', {
+    asciiPrintable: true,
+  });
+  let secretKeyFallback = '';
+  let readFallbackKey = false;
+  if (!secretKeyPrimary) {
+    readFallbackKey = true;
+    secretKeyFallback = readEnvVarStrict(safeEnv, 'SUPABASE_KEY', { asciiPrintable: true });
+  }
+  const secretKey = secretKeyPrimary || secretKeyFallback;
+
+  const runSecrets: string[] = [];
+  if (secretKey) appendArrayElement(runSecrets, secretKey);
+  for (const key of ENV_SECRET_KEYS) {
+    if (key === 'SUPABASE_SECRET_KEY') continue;
+    if (key === 'SUPABASE_KEY' && readFallbackKey) continue;
+    const extraVal = readOwnStrictWithDescriptor(safeEnv, key);
+    if (typeof extraVal === 'string' && extraVal.trim().length >= 6) {
+      appendArrayElement(runSecrets, extraVal);
+    }
+  }
+
+  if (!rawUrl || !secretKey) {
+    throw new Error(MISSING_ENV_ERROR);
+  }
+
+  let safeUrl: string;
+  try {
+    const target = resolveBackfillSupabaseTarget(rawUrl);
+    if (!isPlainRecord(target)) {
+      throw new Error('Missing or malformed SUPABASE_URL in environment.');
+    }
+    const urlVal = readOwnStrictWithDescriptor(target, 'url');
+    if (
+      typeof urlVal !== 'string' ||
+      urlVal.trim() === '' ||
+      urlVal.length > MAX_ENV_CREDENTIAL_LENGTH ||
+      /\p{Cc}/u.test(urlVal) ||
+      hasLoneSurrogate(urlVal)
+    ) {
+      throw new Error('Missing or malformed SUPABASE_URL in environment.');
+    }
+    safeUrl = urlVal;
+  } catch (err) {
+    throw new Error(redactSecrets(err, runSecrets));
+  }
+
+  const validatedEnv: Record<string, string | undefined> = {
+    SUPABASE_URL: safeUrl,
+    SUPABASE_SECRET_KEY: secretKey,
+  };
+  const factory = createClientFn ?? createRateSupabaseClientFromEnv;
+  let client: RateSupabaseClient;
+  try {
+    client = await factory(validatedEnv);
+  } catch (err) {
+    throw new Error(redactSecrets(err, runSecrets));
+  }
+  if (!resolveObjectMethod(client, 'from')) {
+    throw new Error('Supabase client method "from" is not available');
+  }
+  return { client, runSecrets };
+}
+
+export async function setFreePlacePhotos(
+  args: PlacePhotoArgs,
+  options?: SetFreePlacePhotosOptions
+): Promise<PlacePhotoResult> {
+  const safeArgs = validatePlacePhotoRunArgs(args, 'setFreePlacePhotos');
+
+  let rawEnv: unknown = typeof process !== 'undefined' ? process.env : undefined;
+  let createClientFn: SetFreePlacePhotosOptions['createClient'];
+  let resolvePhotoFn: SetFreePlacePhotosOptions['resolvePhoto'];
+  let writeSnapshotFn: SetFreePlacePhotosOptions['writeSnapshot'];
+  let announceFn: SetFreePlacePhotosOptions['announce'];
+
+  if (options !== undefined) {
+    if (!isStrictPlainRecord(options)) {
+      throw new Error('setFreePlacePhotos options must be a plain object.');
+    }
+    const optEnv = readOwnStrictWithDescriptor(options, 'env');
+    if (isUnreadableProp(optEnv)) {
+      throw new Error('setFreePlacePhotos options.env could not be read.');
+    }
+    if (optEnv !== undefined) {
+      rawEnv = optEnv;
+    }
+    createClientFn = readOptionalOwnFunction<
+      NonNullable<SetFreePlacePhotosOptions['createClient']>
+    >(options, 'createClient', 'options.createClient');
+    resolvePhotoFn = readOptionalOwnFunction<
+      NonNullable<SetFreePlacePhotosOptions['resolvePhoto']>
+    >(options, 'resolvePhoto', 'options.resolvePhoto');
+    writeSnapshotFn = readOptionalOwnFunction<
+      NonNullable<SetFreePlacePhotosOptions['writeSnapshot']>
+    >(options, 'writeSnapshot', 'options.writeSnapshot');
+    announceFn = readOptionalOwnFunction<NonNullable<SetFreePlacePhotosOptions['announce']>>(
+      options,
+      'announce',
+      'options.announce'
+    );
+  }
+
+  const { client, runSecrets } = await createValidatedSupabaseClient(rawEnv, createClientFn);
+  const store = createSupabasePlacePhotoStore(client);
+  const networkDeps = resolvePhotoFn ? null : createNetworkPlacePhotoDeps();
+
+  try {
+    return await runPlacePhotos(store, safeArgs, {
+      resolvePhoto:
+        resolvePhotoFn ??
+        (place =>
+          resolvePlacePhoto(
+            {
+              name: place.name,
+              website: officialWebsiteOf(place),
+              geoLat: place.geo_lat,
+              geoLng: place.geo_lng,
+              cityOrProvince: cityLabelForPlace(place.province_code, place.address),
+            },
+            networkDeps!
+          )),
+      writeSnapshot:
+        writeSnapshotFn ??
+        createPlacePhotoSnapshotWriter(safeArgs.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
+      announce: announceFn ?? (line => process.stdout.write(`${line}\n`)),
+    });
+  } catch (err) {
+    throw new Error(redactSecrets(err, runSecrets));
+  }
+}
+
+function readEntryArgv1(argv: unknown): string | null {
+  if (!isPlainArray(argv)) return null;
+  if (hasUnsafeOwnKey(argv) !== false) return null;
+  try {
+    if (!objectHasOwn(argv, 1)) return null;
+    const desc = Object.getOwnPropertyDescriptor(argv, 1);
+    if (!desc) return null;
+    if (desc.enumerable !== true) return null;
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return null;
+    }
+    const value = (argv as unknown[])[1];
+    if (
+      typeof value !== 'string' ||
+      value.length === 0 ||
+      value.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(value) ||
+      hasLoneSurrogate(value)
+    ) {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+export function isDirectExecution(...args: [argv?: unknown, metaUrl?: unknown]): boolean {
+  const argv =
+    args.length >= 1 ? args[0] : typeof process !== 'undefined' ? process.argv : undefined;
+  const metaUrl = args.length >= 2 ? args[1] : import.meta.url;
+  const entryArg = readEntryArgv1(argv);
+  if (entryArg === null) return false;
+  if (
+    typeof metaUrl !== 'string' ||
+    !metaUrl.startsWith('file://') ||
+    metaUrl.length > MAX_MODULE_URL_LENGTH ||
+    /\p{Cc}/u.test(metaUrl) ||
+    hasLoneSurrogate(metaUrl)
+  ) {
+    return false;
+  }
+  try {
+    const modulePath = fileURLToPath(metaUrl);
+    if (
+      modulePath.length === 0 ||
+      modulePath.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(modulePath) ||
+      hasLoneSurrogate(modulePath)
+    ) {
+      return false;
+    }
+    const resolved = path.resolve(entryArg);
+    const realEntry = realpathSync(resolved);
+    const realModule = realpathSync(modulePath);
+    return realEntry === realModule;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveDotenvPaths(metaUrl: unknown = import.meta.url): readonly string[] {
+  if (
+    typeof metaUrl !== 'string' ||
+    !metaUrl.startsWith('file://') ||
+    metaUrl.length > MAX_MODULE_URL_LENGTH ||
+    /\p{Cc}/u.test(metaUrl) ||
+    hasLoneSurrogate(metaUrl)
+  ) {
+    return [];
+  }
+  try {
+    let modulePath = fileURLToPath(metaUrl);
+    if (
+      modulePath.length === 0 ||
+      modulePath.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(modulePath) ||
+      hasLoneSurrogate(modulePath)
+    ) {
+      return [];
+    }
+    try {
+      modulePath = realpathSync(modulePath);
+    } catch {
+      // Keep resolved fileURLToPath when testing with non-existent virtual paths.
+    }
+    if (/\p{Cc}/u.test(modulePath) || hasLoneSurrogate(modulePath)) {
+      return [];
+    }
+    const moduleDir = path.dirname(modulePath);
+    const packageEnv = path.resolve(moduleDir, '..', '..', '..', '.env');
+    const repoEnv = path.resolve(moduleDir, '..', '..', '..', '..', '..', '.env');
+    return packageEnv === repoEnv ? [packageEnv] : [packageEnv, repoEnv];
+  } catch {
+    return [];
+  }
+}
+
+export function loadDotenv(
+  configFn: (options?: { path?: string; quiet?: boolean }) => unknown = dotenv.config,
+  metaUrl: unknown = import.meta.url
+): void {
+  if (typeof configFn !== 'function') return;
+  for (const envPath of resolveDotenvPaths(metaUrl)) {
+    try {
+      configFn({ path: envPath, quiet: true });
+    } catch {
+      // Ignore dotenv errors so already-populated process.env values can still be used.
+    }
+  }
+}
+
+if (isDirectExecution()) {
+  void (async () => {
+    loadDotenv();
+    const rawArgv =
+      typeof process !== 'undefined' && isPlainArray(process.argv) ? process.argv : [];
+    const args = parsePlacePhotoArgs(rawArgv.slice(2));
+    if (args.revert !== undefined) {
+      const snapshot = await readPlacePhotoSnapshotFile(args.revert);
       if (!args.apply) {
         process.stdout.write(`${formatPlacePhotoRevert(snapshot)}\n`);
         return;
       }
-      const store = createSupabasePlacePhotoStore(await createRateSupabaseClientFromEnv());
-      const result = await runPlacePhotoRevert(store, snapshot, args);
+      const { client, runSecrets } = await createValidatedSupabaseClient(process.env);
+      const store = createSupabasePlacePhotoStore(client);
+      let result: PlacePhotoRevertResult;
+      try {
+        result = await runPlacePhotoRevert(store, snapshot, args);
+      } catch (err) {
+        throw new Error(redactSecrets(err, runSecrets));
+      }
       process.stdout.write(
         `reverted: ${result.restored} master(s)${result.itemOnlyRestored ? `, ${result.itemOnlyRestored} item-only` : ''}${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
       );
@@ -2141,11 +3803,8 @@ if (isDirectExecution) {
       return;
     }
     const result = await setFreePlacePhotos(args);
-    if (args.reportJson) {
-      await writeFile(args.reportJson, `${JSON.stringify(result.plan.reports, null, 2)}\n`, {
-        flag: 'wx',
-        encoding: 'utf8',
-      });
+    if (args.reportJson !== undefined) {
+      await writePlacePhotoReportFile(args.reportJson, result.plan.reports);
     }
     process.stdout.write(`${formatPlacePhotoPlan(result.plan)}\n`);
     if (result.dryRun) {
@@ -2160,10 +3819,12 @@ if (isDirectExecution) {
       );
     }
   })().catch((err: unknown) => {
-    logger.error(
-      'place_photos.fatal',
-      `Place photo run failed: ${err instanceof Error ? err.message : String(err)}`
-    );
-    process.exit(1);
+    try {
+      const env = typeof process !== 'undefined' ? process.env : undefined;
+      logger.error('place_photos.fatal', `Place photo run failed: ${formatErrorMessage(err, env)}`);
+    } catch {
+      // Never allow fatal error logging failure to trigger an unhandled rejection.
+    }
+    process.exitCode = 1;
   });
 }
