@@ -60,9 +60,10 @@
  * Unknown, repeated or `--flag=value` arguments fail.
  */
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, realpathSync } from 'node:fs';
+import { lstat, mkdir, open, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
@@ -87,12 +88,15 @@ const MAX_KEY_LENGTH = 256;
 export const MAX_SNAPSHOT_ENTRIES = 10_000;
 const MAX_SNAPSHOT_CREATED_AT_LENGTH = 128;
 const MAX_SNAPSHOT_STRING_LENGTH = 4096;
+export const MAX_SNAPSHOT_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_MODULE_URL_LENGTH = 4096;
 export const MAX_POSTGREST_ROWS = 10_000;
 const MAX_JSONB_DEPTH = 8;
 const MAX_JSONB_ENTRIES = 200;
 const ID_PATTERN = /^[0-9a-zA-Z_-]{1,64}$/;
 
-const UNSAFE_JSONB_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const UNSAFE_OWN_KEYS = ['__proto__', 'constructor', 'prototype'] as const;
+const UNSAFE_JSONB_KEYS: ReadonlySet<string> = new Set(UNSAFE_OWN_KEYS);
 
 function hasLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -137,6 +141,231 @@ function formatUnexpectedValue(value: unknown): string {
   } catch {
     return typeof value;
   }
+}
+
+function safeErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error && typeof err.message === 'string') {
+      return err.message;
+    }
+  } catch {
+    return 'unknown error';
+  }
+  try {
+    return String(err);
+  } catch {
+    return 'unknown error';
+  }
+}
+
+function safeIsValidDate(value: unknown): value is Date {
+  try {
+    return value instanceof Date && Number.isFinite(value.getTime());
+  } catch {
+    return false;
+  }
+}
+
+function isPlainEnvelope(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    Reflect.ownKeys(value);
+    return !Object.prototype.hasOwnProperty.call(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function hasUnsafeOwnKey(record: object): boolean | typeof OWN_PROP_THREW {
+  for (const key of UNSAFE_OWN_KEYS) {
+    const has = hasOwnStrict(record, key);
+    if (has === OWN_PROP_THREW) return OWN_PROP_THREW;
+    if (has) return true;
+  }
+  return false;
+}
+
+function isHexDigit(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+function parseJsonUnicodeEscape(value: string, backslashIndex: number): number {
+  if (backslashIndex + 5 >= value.length || value.charCodeAt(backslashIndex + 1) !== 0x75) {
+    return -1;
+  }
+  for (let j = backslashIndex + 2; j < backslashIndex + 6; j += 1) {
+    if (!isHexDigit(value.charCodeAt(j))) return -1;
+  }
+  return Number.parseInt(value.slice(backslashIndex + 2, backslashIndex + 6), 16);
+}
+
+function hasJsonEscapedLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length;) {
+    if (value.charCodeAt(i) !== 0x5c) {
+      i += 1;
+      continue;
+    }
+    if (i + 1 >= value.length) break;
+    const next = value.charCodeAt(i + 1);
+    if (next === 0x5c) {
+      i += 2;
+      continue;
+    }
+    if (next === 0x75) {
+      const code = parseJsonUnicodeEscape(value, i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const pairCode =
+          i + 6 < value.length && value.charCodeAt(i + 6) === 0x5c
+            ? parseJsonUnicodeEscape(value, i + 6)
+            : -1;
+        if (pairCode >= 0xdc00 && pairCode <= 0xdfff) {
+          i += 12;
+          continue;
+        }
+        return true;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        return true;
+      }
+      if (code >= 0) {
+        i += 6;
+        continue;
+      }
+    }
+    i += 2;
+  }
+  return false;
+}
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return typeof err === 'object' && err !== null && readOwnPropStrict(err, 'code') === code;
+}
+
+async function isAllowedSystemRootSymlink(
+  cur: string,
+  segmentIndex: number,
+  realpathFn: typeof realpath
+): Promise<boolean> {
+  if (
+    process.platform !== 'darwin' ||
+    segmentIndex !== 0 ||
+    (cur !== '/var' && cur !== '/tmp' && cur !== '/etc')
+  ) {
+    return false;
+  }
+  try {
+    return (await realpathFn(cur)) === `/private${cur}`;
+  } catch {
+    return false;
+  }
+}
+
+async function assertNoSymlinkPath(
+  resolvedPath: string,
+  lstatFn: typeof lstat,
+  realpathFn: typeof realpath,
+  label: string
+): Promise<void> {
+  const { root } = path.parse(resolvedPath);
+  const rest = resolvedPath.slice(root.length);
+  const segments = rest.split(path.sep).filter(seg => seg.length > 0);
+  let cur = root;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = path.join(cur, segments[i]!);
+    let st: Awaited<ReturnType<typeof lstat>>;
+    try {
+      st = await lstatFn(cur);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return;
+      }
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      if (await isAllowedSystemRootSymlink(cur, i, realpathFn)) {
+        continue;
+      }
+      throw new Error(`${label} must not traverse a symbolic link: ${cur}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`${label} is not a directory: ${cur}`);
+    }
+  }
+}
+
+async function readRegularFileUtf8NoFollow(
+  resolvedPath: string,
+  maxBytes: number,
+  label: string,
+  openFn: typeof open = open
+): Promise<string> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await openFn(resolvedPath, flags);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new Error(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
+    throw err;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new Error(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
+      throw new Error(`${label} has invalid file size (${st.size} bytes)`);
+    }
+    if (st.size > maxBytes) {
+      throw new Error(
+        `${label} exceeds maximum allowed size (${st.size} bytes > ${maxBytes} bytes)`
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 65_536;
+    while (true) {
+      const remaining = maxBytes - total + 1;
+      const toRead = Math.min(chunkSize, remaining);
+      const buf = Buffer.allocUnsafe(toRead);
+      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`${label} exceeds maximum allowed size (max ${maxBytes} bytes)`);
+      }
+      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead));
+    }
+    const combined = Buffer.concat(chunks, total);
+    try {
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(combined);
+    } catch {
+      throw new Error(`${label} contains invalid UTF-8 or lone UTF-16 surrogates`);
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+function readOptionalDep<T extends (...args: never[]) => unknown>(
+  deps: Record<string, unknown>,
+  key: string,
+  owner: string
+): T | undefined {
+  const val = readOwnPropStrict(deps, key);
+  if (val === OWN_PROP_THREW) {
+    throw new Error(`${owner} deps.${key} could not be read`);
+  }
+  if (val === undefined) return undefined;
+  if (typeof val !== 'function') {
+    throw new Error(`${owner} deps.${key} must be a function`);
+  }
+  return val as T;
 }
 
 function validateSafePathArg(value: unknown, flagName: string): string {
@@ -833,6 +1062,9 @@ export interface SplitSnapshot {
 }
 
 export function buildSplitSnapshot(plan: SplitPlan, now: Date = new Date()): SplitSnapshot {
+  if (!safeIsValidDate(now)) {
+    throw new Error('now must be a valid Date');
+  }
   return {
     version: 1,
     createdAt: now.toISOString(),
@@ -864,6 +1096,20 @@ export function buildSplitSnapshot(plan: SplitPlan, now: Date = new Date()): Spl
 
 export type SplitSnapshotWriter = (snapshot: SplitSnapshot) => Promise<string>;
 
+export interface SplitSnapshotReadDeps {
+  readonly openFn?: typeof open;
+  readonly lstatFn?: typeof lstat;
+  readonly realpathFn?: typeof realpath;
+}
+
+export interface SplitSnapshotWriterDeps {
+  readonly mkdirFn?: typeof mkdir;
+  readonly writeFileFn?: typeof writeFile;
+  readonly openFn?: typeof open;
+  readonly lstatFn?: typeof lstat;
+  readonly realpathFn?: typeof realpath;
+}
+
 function validateSnapshotCreatedAt(value: unknown, label: string): string {
   if (
     typeof value !== 'string' ||
@@ -880,12 +1126,104 @@ function validateSnapshotCreatedAt(value: unknown, label: string): string {
   return value;
 }
 
-export function createSplitSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): SplitSnapshotWriter {
+/**
+ * Reads a snapshot file from disk via symlink-free parent validation, regular-file `lstat` check,
+ * `O_RDONLY | O_NOFOLLOW` open, `fstat` regular-file/size check, bounded chunked read, and raw /
+ * JSON-escaped lone UTF-16 surrogate rejection before `JSON.parse`.
+ */
+export async function readSplitSnapshotFileBounded(
+  filePath: string,
+  deps?: SplitSnapshotReadDeps
+): Promise<string> {
+  const safePath = validateSafePathArg(filePath, '--revert');
+  let openFn = open;
+  let lstatFn = lstat;
+  let realpathFn = realpath;
+  if (deps !== undefined) {
+    if (!isPlainEnvelope(deps)) {
+      throw new Error('readSplitSnapshotFileBounded deps must be a plain object');
+    }
+    const unsafeDepsKey = hasUnsafeOwnKey(deps);
+    if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+      throw new Error('readSplitSnapshotFileBounded deps contains an unsafe property key');
+    }
+    openFn = readOptionalDep<typeof open>(deps, 'openFn', 'readSplitSnapshotFileBounded') ?? open;
+    lstatFn =
+      readOptionalDep<typeof lstat>(deps, 'lstatFn', 'readSplitSnapshotFileBounded') ?? lstat;
+    realpathFn =
+      readOptionalDep<typeof realpath>(deps, 'realpathFn', 'readSplitSnapshotFileBounded') ??
+      realpath;
+  }
+  const resolvedPath = path.resolve(safePath);
+  await assertNoSymlinkPath(path.dirname(resolvedPath), lstatFn, realpathFn, 'snapshot directory');
+  const st = await lstatFn(resolvedPath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`snapshot file must not be a symbolic link: ${safePath}`);
+  }
+  if (!st.isFile()) {
+    throw new Error(`snapshot file is not a regular file: ${safePath}`);
+  }
+  if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
+    throw new Error(`snapshot file has invalid file size (${st.size} bytes)`);
+  }
+  if (st.size > MAX_SNAPSHOT_FILE_BYTES) {
+    throw new Error(
+      `snapshot file exceeds maximum allowed size (${st.size} bytes > ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
+    );
+  }
+  const text = await readRegularFileUtf8NoFollow(
+    resolvedPath,
+    MAX_SNAPSHOT_FILE_BYTES,
+    'snapshot file',
+    openFn
+  );
+  if (hasLoneSurrogate(text) || hasJsonEscapedLoneSurrogate(text)) {
+    throw new Error('snapshot file contains lone UTF-16 surrogates');
+  }
+  return text;
+}
+
+export function createSplitSnapshotWriter(
+  dir: string = DEFAULT_SNAPSHOT_DIR,
+  deps?: SplitSnapshotWriterDeps
+): SplitSnapshotWriter {
   const safeDir = validateSafePathArg(dir, '--snapshot-dir');
   const resolvedDir = path.resolve(safeDir);
+  let mkdirFn = mkdir;
+  let writeFileFn = writeFile;
+  let openFn = open;
+  let lstatFn = lstat;
+  let realpathFn = realpath;
+  if (deps !== undefined) {
+    if (!isPlainEnvelope(deps)) {
+      throw new Error('createSplitSnapshotWriter deps must be a plain object');
+    }
+    const unsafeDepsKey = hasUnsafeOwnKey(deps);
+    if (unsafeDepsKey === OWN_PROP_THREW || unsafeDepsKey) {
+      throw new Error('createSplitSnapshotWriter deps contains an unsafe property key');
+    }
+    mkdirFn = readOptionalDep<typeof mkdir>(deps, 'mkdirFn', 'createSplitSnapshotWriter') ?? mkdir;
+    writeFileFn =
+      readOptionalDep<typeof writeFile>(deps, 'writeFileFn', 'createSplitSnapshotWriter') ??
+      writeFile;
+    openFn = readOptionalDep<typeof open>(deps, 'openFn', 'createSplitSnapshotWriter') ?? open;
+    lstatFn = readOptionalDep<typeof lstat>(deps, 'lstatFn', 'createSplitSnapshotWriter') ?? lstat;
+    realpathFn =
+      readOptionalDep<typeof realpath>(deps, 'realpathFn', 'createSplitSnapshotWriter') ?? realpath;
+  }
+
   return async snapshot => {
     if (!isPlainRecord(snapshot)) {
       throw new Error('snapshot must be a plain object');
+    }
+    try {
+      Reflect.ownKeys(snapshot);
+    } catch {
+      throw new Error('snapshot must be a plain object');
+    }
+    const unsafeKey = hasUnsafeOwnKey(snapshot);
+    if (unsafeKey === OWN_PROP_THREW || unsafeKey) {
+      throw new Error('snapshot contains an unsafe property key');
     }
     const rawCreatedAt = readOwnPropStrict(snapshot, 'createdAt');
     if (rawCreatedAt === OWN_PROP_THREW) {
@@ -909,7 +1247,9 @@ export function createSplitSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): S
       !rel ||
       rel === '.' ||
       rel === '..' ||
+      rel !== fileName ||
       rel.startsWith(`..${path.sep}`) ||
+      rel.includes(path.sep) ||
       rel.includes('/') ||
       rel.includes('\\') ||
       path.isAbsolute(rel) ||
@@ -917,12 +1257,73 @@ export function createSplitSnapshotWriter(dir: string = DEFAULT_SNAPSHOT_DIR): S
     ) {
       throw new Error('snapshot path escapes the snapshot directory');
     }
-    const text = `${JSON.stringify(snapshot, null, 2)}\n`;
+    let serialized: string | undefined;
+    try {
+      serialized = JSON.stringify(snapshot, null, 2);
+    } catch (err) {
+      throw new Error(`snapshot could not be serialized: ${safeErrorMessage(err)}`);
+    }
+    if (typeof serialized !== 'string') {
+      throw new Error('snapshot could not be serialized');
+    }
+    const text = `${serialized}\n`;
+    const byteLength = Buffer.byteLength(text, 'utf8');
+    if (byteLength > MAX_SNAPSHOT_FILE_BYTES) {
+      throw new Error(
+        `snapshot exceeds maximum allowed size (${byteLength} bytes > ${MAX_SNAPSHOT_FILE_BYTES} bytes)`
+      );
+    }
+    if (hasLoneSurrogate(text) || hasJsonEscapedLoneSurrogate(text)) {
+      throw new Error('snapshot contains lone UTF-16 surrogates');
+    }
     // Verify the serialized snapshot round-trips through the strict parser before writing to disk.
     parseSplitSnapshot(JSON.parse(text));
-    await mkdir(resolvedDir, { recursive: true });
-    await writeFile(file, text, { flag: 'wx', encoding: 'utf8' });
-    const back = await readFile(file, 'utf8');
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
+    await mkdirFn(resolvedDir, { recursive: true, mode: 0o700 });
+    await assertNoSymlinkPath(resolvedDir, lstatFn, realpathFn, 'snapshot directory');
+    const dirStat = await lstatFn(resolvedDir);
+    const allowedRootSymlink =
+      dirStat.isSymbolicLink() && (await isAllowedSystemRootSymlink(resolvedDir, 0, realpathFn));
+    if (!allowedRootSymlink && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+      throw new Error('snapshot directory must be a real directory, not a symbolic link');
+    }
+    const realDir = await realpathFn(resolvedDir);
+    const resolvedRealFile = path.resolve(realDir, fileName);
+    if (
+      path.dirname(resolvedRealFile) !== realDir ||
+      path.basename(resolvedRealFile) !== fileName
+    ) {
+      throw new Error(`snapshot path escapes the snapshot directory: ${fileName}`);
+    }
+    let existingStat: Awaited<ReturnType<typeof lstat>> | null = null;
+    try {
+      existingStat = await lstatFn(file);
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw err;
+      }
+    }
+    if (existingStat !== null && existingStat.isSymbolicLink()) {
+      throw new Error(`snapshot ${file} must not be a symbolic link`);
+    }
+    await writeFileFn(file, text, { flag: 'wx', mode: 0o600, encoding: 'utf8' });
+    const fileStat = await lstatFn(file);
+    if (fileStat.isSymbolicLink()) {
+      throw new Error(`snapshot ${file} must not be a symbolic link`);
+    }
+    if (!fileStat.isFile()) {
+      throw new Error(`snapshot ${file} is not a regular file`);
+    }
+    const realFile = await realpathFn(file);
+    if (path.dirname(realFile) !== realDir || path.basename(realFile) !== fileName) {
+      throw new Error(`snapshot path escapes the snapshot directory: ${fileName}`);
+    }
+    const back = await readRegularFileUtf8NoFollow(
+      file,
+      MAX_SNAPSHOT_FILE_BYTES,
+      'snapshot',
+      openFn
+    );
     if (back !== text) throw new Error(`snapshot ${file} does not read back as written`);
     return file;
   };
@@ -1360,7 +1761,17 @@ function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_TH
 
 function readOwnPropStrict(record: object, key: string): unknown {
   try {
-    return Object.hasOwn(record, key) ? (record as Record<string, unknown>)[key] : undefined;
+    if (!Object.hasOwn(record, key)) return undefined;
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (!desc) return OWN_PROP_THREW;
+    if (
+      (Object.prototype.hasOwnProperty.call(desc, 'get') ||
+        Object.prototype.hasOwnProperty.call(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return OWN_PROP_THREW;
+    }
+    return (record as Record<string, unknown>)[key];
   } catch {
     return OWN_PROP_THREW;
   }
@@ -1893,31 +2304,245 @@ export function seedFromCandidate(candidate: unknown): SplitSeed | null {
   };
 }
 
+function validateSplitMovesArg(rawMoves: unknown): SplitMove[] {
+  if (!safeIsArray(rawMoves)) {
+    throw new Error('splitListings requires args.moves to be an array');
+  }
+  let len: unknown;
+  try {
+    len = rawMoves.length;
+  } catch {
+    throw new Error('splitListings received unreadable args.moves');
+  }
+  if (
+    typeof len !== 'number' ||
+    Object.is(len, -0) ||
+    !Number.isSafeInteger(len) ||
+    len < 0 ||
+    len > MAX_LISTINGS
+  ) {
+    throw new Error(
+      `splitListings args.moves length is invalid or exceeds limit (${MAX_LISTINGS})`
+    );
+  }
+  const seen = new Set<string>();
+  const validated: SplitMove[] = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    const present = hasOwnStrict(rawMoves, indexKey);
+    if (present === OWN_PROP_THREW || !present) {
+      throw new Error(`splitListings args.moves has a missing or unreadable entry at index ${i}`);
+    }
+    const entry = readOwnPropStrict(rawMoves, indexKey);
+    if (entry === OWN_PROP_THREW || !isPlainRecord(entry)) {
+      throw new Error(`splitListings args.moves[${i}] must be a plain object`);
+    }
+    const unsafeEntryKey = hasUnsafeOwnKey(entry);
+    if (unsafeEntryKey === OWN_PROP_THREW || unsafeEntryKey) {
+      throw new Error(`splitListings args.moves[${i}] contains an unsafe property key`);
+    }
+    const listingId = readOwnPropStrict(entry, 'listingId');
+    const newKey = readOwnPropStrict(entry, 'newKey');
+    if (
+      listingId === OWN_PROP_THREW ||
+      typeof listingId !== 'string' ||
+      !ID_PATTERN.test(listingId)
+    ) {
+      throw new Error(`splitListings args.moves[${i}] has a malformed listingId`);
+    }
+    if (
+      newKey === OWN_PROP_THREW ||
+      typeof newKey !== 'string' ||
+      newKey.length > MAX_KEY_LENGTH ||
+      !MODEL_KEY_PATTERN.test(newKey)
+    ) {
+      throw new Error(`splitListings args.moves[${i}] has a malformed newKey`);
+    }
+    if (seen.has(listingId)) {
+      throw new Error(`splitListings args.moves names listing ${listingId} twice`);
+    }
+    seen.add(listingId);
+    validated.push({ listingId, newKey });
+  }
+  return validated;
+}
+
 /** The job against the database the environment names, keyed by today's normalizer. */
 export async function splitListings(args: SplitArgs): Promise<SplitResult> {
+  if (!isPlainRecord(args)) {
+    throw new Error('splitListings requires a plain args object');
+  }
+  try {
+    Reflect.ownKeys(args);
+  } catch {
+    throw new Error('splitListings requires a plain args object');
+  }
+  const unsafeArgsKey = hasUnsafeOwnKey(args);
+  if (unsafeArgsKey === OWN_PROP_THREW || unsafeArgsKey) {
+    throw new Error('splitListings args contains an unsafe property key');
+  }
+  const rawFrom = readOwnPropStrict(args, 'from');
+  if (
+    rawFrom === OWN_PROP_THREW ||
+    typeof rawFrom !== 'string' ||
+    rawFrom.length > MAX_KEY_LENGTH ||
+    !MODEL_KEY_PATTERN.test(rawFrom)
+  ) {
+    throw new Error('splitListings requires a valid args.from model_key');
+  }
+  const rawSuggest = readOwnPropStrict(args, 'suggest');
+  if (rawSuggest === OWN_PROP_THREW || typeof rawSuggest !== 'boolean') {
+    throw new Error('splitListings requires args.suggest to be a boolean');
+  }
+  const rawApply = readOwnPropStrict(args, 'apply');
+  if (rawApply === OWN_PROP_THREW || typeof rawApply !== 'boolean') {
+    throw new Error('splitListings requires args.apply to be a boolean');
+  }
+  const rawAllowDraft = readOwnPropStrict(args, 'allowDraft');
+  if (
+    rawAllowDraft === OWN_PROP_THREW ||
+    (rawAllowDraft !== undefined && typeof rawAllowDraft !== 'boolean')
+  ) {
+    throw new Error('splitListings requires args.allowDraft to be a boolean');
+  }
+  const rawCreateTargets = readOwnPropStrict(args, 'createTargets');
+  if (
+    rawCreateTargets === OWN_PROP_THREW ||
+    (rawCreateTargets !== undefined && typeof rawCreateTargets !== 'boolean')
+  ) {
+    throw new Error('splitListings requires args.createTargets to be a boolean');
+  }
+  const rawExpect = readOwnPropStrict(args, 'expect');
+  if (rawExpect === OWN_PROP_THREW) {
+    throw new Error('splitListings received unreadable args.expect');
+  }
+  if (
+    rawExpect !== undefined &&
+    (typeof rawExpect !== 'number' ||
+      Object.is(rawExpect, -0) ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0)
+  ) {
+    throw new Error('splitListings requires args.expect to be a non-negative safe integer');
+  }
+  const rawExpectCreates = readOwnPropStrict(args, 'expectCreates');
+  if (rawExpectCreates === OWN_PROP_THREW) {
+    throw new Error('splitListings received unreadable args.expectCreates');
+  }
+  if (
+    rawExpectCreates !== undefined &&
+    (typeof rawExpectCreates !== 'number' ||
+      Object.is(rawExpectCreates, -0) ||
+      !Number.isSafeInteger(rawExpectCreates) ||
+      rawExpectCreates < 0)
+  ) {
+    throw new Error('splitListings requires args.expectCreates to be a non-negative safe integer');
+  }
+  const rawSnapshotDir = readOwnPropStrict(args, 'snapshotDir');
+  if (rawSnapshotDir === OWN_PROP_THREW) {
+    throw new Error('splitListings received unreadable args.snapshotDir');
+  }
+  const safeSnapshotDir =
+    rawSnapshotDir !== undefined
+      ? validateSafePathArg(rawSnapshotDir, '--snapshot-dir')
+      : DEFAULT_SNAPSHOT_DIR;
+  const rawRevert = readOwnPropStrict(args, 'revert');
+  if (rawRevert === OWN_PROP_THREW) {
+    throw new Error('splitListings received unreadable args.revert');
+  }
+  const safeRevert =
+    rawRevert !== undefined ? validateSafePathArg(rawRevert, '--revert') : undefined;
+  const rawMoves = readOwnPropStrict(args, 'moves');
+  if (rawMoves === OWN_PROP_THREW) {
+    throw new Error('splitListings received unreadable args.moves');
+  }
+  const validatedMoves = rawMoves !== undefined ? validateSplitMovesArg(rawMoves) : undefined;
+  const safeArgs: SplitArgs = {
+    from: rawFrom,
+    ...(validatedMoves !== undefined ? { moves: validatedMoves } : {}),
+    suggest: rawSuggest,
+    ...(rawAllowDraft === true ? { allowDraft: true } : {}),
+    ...(rawCreateTargets === true ? { createTargets: true } : {}),
+    apply: rawApply,
+    ...(rawExpect !== undefined ? { expect: rawExpect } : {}),
+    ...(rawExpectCreates !== undefined ? { expectCreates: rawExpectCreates } : {}),
+    ...(rawSnapshotDir !== undefined ? { snapshotDir: safeSnapshotDir } : {}),
+    ...(safeRevert !== undefined ? { revert: safeRevert } : {}),
+  };
+  const writeSnapshot = createSplitSnapshotWriter(safeSnapshotDir);
   const store = createSupabaseSplitStore(await createRateSupabaseClientFromEnv());
   const normalizer = new ProductNormalizer();
-  return runSplit(store, title => normalizedKeyOf(normalizer, title), args, {
+  return runSplit(store, title => normalizedKeyOf(normalizer, title), safeArgs, {
     seedOf: (title, categorySlug) =>
       seedFromCandidate(normalizedCandidateOf(normalizer, title, categorySlug)),
-    writeSnapshot: createSplitSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
+    writeSnapshot,
     announce: line => process.stdout.write(`${line}\n`),
   });
 }
 
-const isDirectExecution =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]!).href;
+function readEntryArgv1(argv: unknown): string | null {
+  if (!safeIsArray(argv)) return null;
+  try {
+    if (!Object.prototype.hasOwnProperty.call(argv, 1)) return null;
+    const desc = Object.getOwnPropertyDescriptor(argv, 1);
+    if (!desc) return null;
+    if (
+      (Object.prototype.hasOwnProperty.call(desc, 'get') ||
+        Object.prototype.hasOwnProperty.call(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return null;
+    }
+    const value = (argv as unknown[])[1];
+    if (
+      typeof value !== 'string' ||
+      value.length === 0 ||
+      value.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(value) ||
+      hasLoneSurrogate(value)
+    ) {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+}
 
-if (isDirectExecution) {
+export function isDirectExecution(...args: [argv?: unknown, moduleUrl?: unknown]): boolean {
+  const argv =
+    args.length >= 1 ? args[0] : typeof process !== 'undefined' ? process.argv : undefined;
+  const moduleUrl = args.length >= 2 ? args[1] : import.meta.url;
+  const entryArg = readEntryArgv1(argv);
+  if (entryArg === null) return false;
+  if (
+    typeof moduleUrl !== 'string' ||
+    !moduleUrl.startsWith('file://') ||
+    moduleUrl.length > MAX_MODULE_URL_LENGTH ||
+    /\p{Cc}/u.test(moduleUrl) ||
+    hasLoneSurrogate(moduleUrl)
+  ) {
+    return false;
+  }
+  try {
+    const resolved = path.resolve(entryArg);
+    const realEntry = realpathSync(resolved);
+    const realModule = realpathSync(fileURLToPath(moduleUrl));
+    return realEntry === realModule;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectExecution()) {
   (async () => {
     dotenv.config({ quiet: true });
     dotenv.config({ path: '../../.env', quiet: true });
-    const args = parseSplitArgs(process.argv.slice(2));
+    const rawArgv = typeof process !== 'undefined' && safeIsArray(process.argv) ? process.argv : [];
+    const args = parseSplitArgs(rawArgv.slice(2));
     if (args.revert) {
-      const snapshot = parseSplitSnapshot(JSON.parse(await readFile(args.revert, 'utf8')));
+      const rawText = await readSplitSnapshotFileBounded(args.revert);
+      const snapshot = parseSplitSnapshot(JSON.parse(rawText));
       process.stdout.write(`${formatSplitRevert(snapshot)}\n`);
       return;
     }
@@ -1949,10 +2574,7 @@ if (isDirectExecution) {
       );
     }
   })().catch((err: unknown) => {
-    logger.error(
-      'split.fatal',
-      `Split run failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    logger.error('split.fatal', `Split run failed: ${safeErrorMessage(err)}`);
     process.exit(1);
   });
 }
