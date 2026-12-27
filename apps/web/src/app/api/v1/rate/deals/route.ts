@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { getCrossPlatformDealRadarWithStatus } from '../../../../../server/rate/deals';
 import type { CanonicalCategorySlug } from '../../../../../lib/rate-api';
 import {
@@ -24,6 +25,8 @@ import {
 } from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale } from '../display-name';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -31,6 +34,7 @@ import {
   safeIsError,
   sanitizeLoneSurrogates,
   setOwnProperty,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -39,7 +43,11 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
+const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
+const MAX_HEADER_VALUE_LENGTH = 256;
+const MAX_LOCALE_PARAM_LENGTH = 64;
 const MAX_DEAL_LIST_ITEMS = 250;
 
 const VALID_CATEGORIES = new Set<CanonicalCategorySlug>([
@@ -69,8 +77,14 @@ const VALID_PLATFORMS = SUPPORTED_PLATFORM_SLUGS;
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
   [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
+
+type ExtractedSearchParams =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'error'; readonly error: unknown };
 
 function safeGetOwn(obj: unknown, key: string): unknown {
   if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
@@ -158,34 +172,228 @@ function denseArrayItems<T>(
   return out;
 }
 
-function sanitizeSearchParams(
-  rawParams: URLSearchParams | null | undefined
-): URLSearchParams {
-  const clean = new URLSearchParams();
-  if (!rawParams || typeof rawParams.entries !== 'function') {
-    return clean;
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  while (cur !== null && cur !== Object.prototype) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
   }
+  return false;
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
   try {
-    let count = 0;
-    for (const [rawKey, rawVal] of rawParams.entries()) {
-      if (count >= MAX_QUERY_PARAMS) break;
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
       count += 1;
-      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (!safeIsArray(entry) || entry.length < 2) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { kind: 'unreadable' };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
       const key = sanitizeLoneSurrogates(rawKey);
       if (!key || UNSAFE_KEYS.has(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
-    return clean;
+    return { kind: 'unreadable' };
   }
-  return clean;
+  return { kind: 'ok', params: clean };
 }
 
-function safeDisplayLocale(request: Request): SupportedRateLocale {
+function extractDealsSearchParams(request: unknown): ExtractedSearchParams {
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    return { kind: 'error', error: new TypeError('Invalid request object') };
+  }
+
+  let hasNextUrl = false;
   try {
-    return parseApiDisplayLocale(request);
+    hasNextUrl = hasNonObjectProtoProp(request, 'nextUrl');
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+
+  if (hasNextUrl) {
+    let nextUrl: unknown;
+    try {
+      nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    } catch (error) {
+      return { kind: 'error', error };
+    }
+
+    if (
+      nextUrl !== null &&
+      typeof nextUrl === 'object' &&
+      !safeIsArray(nextUrl)
+    ) {
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'href')) {
+          const href = (nextUrl as { href?: unknown }).href;
+          if (
+            typeof href === 'string' &&
+            href.length > MAX_REQUEST_URL_LENGTH
+          ) {
+            return { kind: 'invalid_url' };
+          }
+        }
+      } catch {
+        // Fall back to searchParams or request.url if nextUrl.href throws.
+      }
+
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const sp = (nextUrl as { searchParams?: unknown }).searchParams;
+          const copied = copyBoundedSearchParams(sp);
+          if (copied.kind === 'ok' || copied.kind === 'invalid_url') {
+            return copied;
+          }
+        }
+      } catch {
+        // Fall back to request.url when nextUrl.searchParams throws.
+      }
+    }
+  }
+
+  let hasUrl = false;
+  try {
+    hasUrl = hasNonObjectProtoProp(request, 'url');
+  } catch (error) {
+    return { kind: 'error', error };
+  }
+
+  if (hasUrl) {
+    let rawUrl: unknown;
+    try {
+      rawUrl = (request as { url?: unknown }).url;
+    } catch (error) {
+      return { kind: 'error', error };
+    }
+    if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+      if (rawUrl.length > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      try {
+        const cleanedUrl = sanitizeLoneSurrogates(rawUrl);
+        const parsed =
+          cleanedUrl.startsWith('/') && !cleanedUrl.startsWith('//')
+            ? new URL(cleanedUrl, 'https://rate.vn')
+            : new URL(cleanedUrl);
+        const copied = copyBoundedSearchParams(parsed.searchParams);
+        if (copied.kind === 'ok') {
+          return copied;
+        }
+        return { kind: 'invalid_url' };
+      } catch {
+        return { kind: 'invalid_url' };
+      }
+    }
+  }
+
+  return { kind: 'ok', params: new URLSearchParams() };
+}
+
+function safeSearchParam(sp: URLSearchParams, key: string): string | null {
+  try {
+    const raw = sp.get(key);
+    return typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeDisplayLocale(searchParams: URLSearchParams): SupportedRateLocale {
+  try {
+    const fromParam = safeSearchParam(searchParams, 'locale');
+    if (fromParam === null) {
+      return 'vi';
+    }
+    const bounded = sliceUtf16Safe(fromParam, MAX_LOCALE_PARAM_LENGTH);
+    const synthetic = Object.create(null) as { url: string };
+    synthetic.url = `https://rate.vn/api/v1/rate/deals?locale=${encodeURIComponent(bounded)}`;
+    return parseApiDisplayLocale(synthetic as unknown as Request);
   } catch {
     return 'vi';
+  }
+}
+
+function isSafeHeaderValue(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_HEADER_VALUE_LENGTH &&
+    !HAS_CONTROL_CHAR_RE.test(value) &&
+    !HAS_LONE_SURROGATE_RE.test(value) &&
+    PRINTABLE_ASCII_HEADER_VALUE_RE.test(value)
+  );
+}
+
+function safeExtractRecordsFreshness(radar: unknown): string {
+  try {
+    const freshness = extractRecordsFreshness(radar);
+    if (isSafeHeaderValue(freshness)) {
+      const trimmed = freshness.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  } catch {
+    // Fall back to unknown when freshness extraction throws.
+  }
+  return DATA_FRESHNESS_UNKNOWN;
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
+  try {
+    return isRateDataUnavailableError(error) === true;
+  } catch {
+    return false;
   }
 }
 
@@ -240,20 +448,46 @@ function mapDealItems<T extends DealDisplayItem>(
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
     headers: PUBLIC_API_CORS_HEADERS,
   });
+  try {
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
-async function handleDealsGet(request: Request): Promise<NextResponse> {
+async function handleDealsGet(
+  request: NextRequest | Request
+): Promise<NextResponse> {
   try {
-    const { searchParams: rawSearchParams } = new URL(request.url);
-    const searchParams = sanitizeSearchParams(rawSearchParams);
-    const locale = safeDisplayLocale(request);
+    const extracted = extractDealsSearchParams(request);
+    if (extracted.kind === 'error') {
+      return jsonApiError(
+        500,
+        'Failed to load Cross-Platform Deal Radar',
+        safeIsError(extracted.error) ? extracted.error : undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+    if (extracted.kind === 'invalid_url') {
+      return jsonApiError(
+        400,
+        'Invalid request URL',
+        undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+
+    const searchParams = extracted.params;
+    const locale = safeDisplayLocale(searchParams);
     const rawCat = sanitizeLoneSurrogates(
       parseBoundedStringParam(
-        searchParams.get('category') || searchParams.get('cat'),
+        safeSearchParam(searchParams, 'category') ||
+          safeSearchParam(searchParams, 'cat'),
         32
       ) || 'all'
     )
@@ -267,14 +501,15 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
         : 'all';
 
     const rawPlatform = sanitizeLoneSurrogates(
-      parseBoundedStringParam(searchParams.get('platform'), 32) || 'all'
+      parseBoundedStringParam(safeSearchParam(searchParams, 'platform'), 32) ||
+        'all'
     )
       .trim()
       .toLowerCase();
     const platform = VALID_PLATFORMS.has(rawPlatform) ? rawPlatform : 'all';
 
     const limit = normalizeZero(
-      parseBoundedIntParam(searchParams.get('limit'), 12, 1, 50)
+      parseBoundedIntParam(safeSearchParam(searchParams, 'limit'), 12, 1, 50)
     );
 
     const radarResult = await getCrossPlatformDealRadarWithStatus({
@@ -337,11 +572,20 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
           'Cache-Control': radarDegraded
             ? 'no-store'
             : 'public, s-maxage=120, stale-while-revalidate=300',
-          [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(radar),
+          'X-Content-Type-Options': 'nosniff',
+          [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(radar),
         },
       }
     );
   } catch (err) {
+    if (safeIsRateDataUnavailableError(err)) {
+      return jsonApiError(
+        503,
+        'Deal radar is temporarily unavailable',
+        undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
     return jsonApiError(
       500,
       'Failed to load Cross-Platform Deal Radar',
@@ -351,18 +595,79 @@ async function handleDealsGet(request: Request): Promise<NextResponse> {
   }
 }
 
-export async function GET(request: Request) {
-  const startedAt = Date.now();
-  const userAgent = extractRequestUserAgent(request);
-  const response = await handleDealsGet(request);
-  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
-    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+export async function GET(request: NextRequest | Request) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
   }
-  recordPublicApiCallMetric({
-    endpoint: '/api/v1/rate/deals',
-    userAgent,
-    outcome: classifyHttpOutcome(response.status),
-    durationMs: Date.now() - startedAt,
-  });
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleDealsGet(request);
+  } catch (err) {
+    response = safeIsRateDataUnavailableError(err)
+      ? jsonApiError(
+          503,
+          'Deal radar is temporarily unavailable',
+          undefined,
+          PUBLIC_API_ERROR_HEADERS
+        )
+      : jsonApiError(
+          500,
+          'Failed to load Cross-Platform Deal Radar',
+          safeIsError(err) ? err : undefined,
+          PUBLIC_API_ERROR_HEADERS
+        );
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement reject a built response.
+  }
+
+  try {
+    const existingNosniff = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existingNosniff !== 'string' ||
+      existingNosniff.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Never let nosniff header enforcement reject a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/deals',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
   return response;
 }

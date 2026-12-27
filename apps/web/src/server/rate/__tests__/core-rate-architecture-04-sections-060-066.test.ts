@@ -216,7 +216,7 @@ async function runPart04() {
     )
   );
 
-  assert.ok([200, 500].includes(dealsGet.status));
+  assert.ok([200, 500, 503].includes(dealsGet.status));
 
   const leaderboardGet = await leaderboardRoute.GET(
     new NextRequest(
