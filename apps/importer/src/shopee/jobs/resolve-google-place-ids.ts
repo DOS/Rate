@@ -401,14 +401,264 @@ async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown
   return { raw: resolved };
 }
 
+function isControlCharCode(code: number): boolean {
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+}
+
+function isLeadingTrimChar(value: string, index: number, code: number): boolean {
+  if (isControlCharCode(code) || code === 0x20 || code === 0xa0) return true;
+  if (code < 0x80) return false;
+  return /\s/.test(value[index]!);
+}
+
+/**
+ * Skips leading whitespace/control chars/lone surrogates in O(n) without copying, then collapses
+ * control-character runs into single spaces and drops lone surrogates up to `maxUnits` UTF-16
+ * code units (preserving valid surrogate pairs). Reports whether additional non-empty input
+ * existed past `maxUnits`.
+ */
+function normalizeRedactInput(
+  value: string,
+  maxUnits: number
+): { readonly text: string; readonly truncated: boolean } {
+  if (maxUnits <= 0 || value.length === 0) return { text: '', truncated: false };
+  let start = 0;
+  while (start < value.length) {
+    const code = value.charCodeAt(start);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = start + 1 < value.length ? value.charCodeAt(start + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        break;
+      }
+      start += 1;
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      start += 1;
+      continue;
+    }
+    if (isLeadingTrimChar(value, start, code)) {
+      start += 1;
+      continue;
+    }
+    break;
+  }
+  if (start >= value.length) return { text: '', truncated: false };
+
+  let out = '';
+  let inControlRun = false;
+  let i = start;
+  for (; i < value.length && out.length < maxUnits; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        if (out.length + 2 > maxUnits) break;
+        out += value.slice(i, i + 2);
+        i += 1;
+        inControlRun = false;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (isControlCharCode(code)) {
+      if (!inControlRun) {
+        out += ' ';
+        inControlRun = true;
+      }
+      continue;
+    }
+    out += value[i]!;
+    inControlRun = false;
+  }
+  return { text: out.trimEnd(), truncated: i < value.length };
+}
+
+interface RedactWindowState {
+  text: string;
+  cutoff: number;
+  readonly truncated: boolean;
+}
+
+function replaceLiteralWithCutoff(
+  state: RedactWindowState,
+  needle: string,
+  replacement: string
+): void {
+  if (needle.length === 0 || !state.text.includes(needle)) return;
+  let out = '';
+  let cursor = 0;
+  let newCutoff = state.cutoff;
+  let cutoffLocked = false;
+  while (cursor < state.text.length) {
+    const idx = state.text.indexOf(needle, cursor);
+    if (idx === -1) {
+      out += state.text.slice(cursor);
+      break;
+    }
+    const matchEnd = idx + needle.length;
+    out += state.text.slice(cursor, idx);
+    const outMatchStart = out.length;
+    out += replacement;
+    if (state.truncated && !cutoffLocked) {
+      if (matchEnd <= state.cutoff) {
+        newCutoff += replacement.length - needle.length;
+      } else if (idx < state.cutoff) {
+        newCutoff = outMatchStart + replacement.length;
+        cutoffLocked = true;
+      }
+    }
+    cursor = matchEnd;
+  }
+  state.text = out;
+  if (state.truncated) {
+    state.cutoff = Math.max(0, newCutoff);
+  }
+}
+
+function replaceRegexWithCutoff(
+  state: RedactWindowState,
+  pattern: RegExp,
+  replacer: (match: RegExpExecArray) => string
+): void {
+  pattern.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let newCutoff = state.cutoff;
+  let cutoffLocked = false;
+  let matched = false;
+  let m: RegExpExecArray | null;
+  while ((m = pattern.exec(state.text)) !== null) {
+    matched = true;
+    const idx = m.index;
+    const matchLen = m[0].length;
+    const matchEnd = idx + matchLen;
+    const replacement = replacer(m);
+    out += state.text.slice(cursor, idx);
+    const outMatchStart = out.length;
+    out += replacement;
+    if (state.truncated && !cutoffLocked) {
+      if (matchEnd <= state.cutoff) {
+        newCutoff += replacement.length - matchLen;
+      } else if (idx < state.cutoff) {
+        newCutoff = outMatchStart + replacement.length;
+        cutoffLocked = true;
+      }
+    }
+    cursor = matchEnd;
+    if (matchLen === 0) {
+      pattern.lastIndex += 1;
+    }
+  }
+  if (!matched) return;
+  out += state.text.slice(cursor);
+  state.text = out;
+  if (state.truncated) {
+    state.cutoff = Math.max(0, newCutoff);
+  }
+}
+
+function isUrlSchemeChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x2b || // +
+    code === 0x2d || // -
+    code === 0x2e // .
+  );
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isAuthorityBoundaryChar(ch: string): boolean {
+  return (
+    ch === '/' ||
+    ch === '?' ||
+    ch === '#' ||
+    ch === '"' ||
+    ch === '`' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === '\\' ||
+    /\s/.test(ch)
+  );
+}
+
+/** Linear-time URL userinfo redactor (`scheme://user:pass@host` / `scheme://token@host`). */
+function redactUrlUserinfoWithCutoff(state: RedactWindowState): void {
+  const input = state.text;
+  if (!input.includes('://')) return;
+  let out = '';
+  let cursor = 0;
+  let newCutoff = state.cutoff;
+  let cutoffLocked = false;
+  while (cursor < input.length) {
+    const sep = input.indexOf('://', cursor);
+    if (sep === -1) {
+      out += input.slice(cursor);
+      break;
+    }
+    let schemeStart = sep;
+    while (schemeStart > cursor && isUrlSchemeChar(input.charCodeAt(schemeStart - 1))) {
+      schemeStart -= 1;
+    }
+    while (schemeStart < sep && !isAsciiLetter(input.charCodeAt(schemeStart))) {
+      schemeStart += 1;
+    }
+    const hasValidScheme = schemeStart < sep;
+    const authStart = sep + 3;
+    if (!hasValidScheme || authStart >= input.length) {
+      out += input.slice(cursor, authStart);
+      cursor = authStart;
+      continue;
+    }
+    let authEnd = authStart;
+    let lastAt = -1;
+    while (authEnd < input.length && !isAuthorityBoundaryChar(input[authEnd]!)) {
+      if (input[authEnd] === '@') {
+        lastAt = authEnd;
+      }
+      authEnd += 1;
+    }
+    if (lastAt > authStart) {
+      const userinfo = input.slice(authStart, lastAt);
+      const replacement = userinfo.includes(':') ? '[REDACTED]:[REDACTED]@' : '[REDACTED]@';
+      const matchEnd = lastAt + 1;
+      const matchLen = matchEnd - authStart;
+      out += input.slice(cursor, authStart);
+      const outMatchStart = out.length;
+      out += replacement;
+      if (state.truncated && !cutoffLocked) {
+        if (matchEnd <= state.cutoff) {
+          newCutoff += replacement.length - matchLen;
+        } else if (authStart < state.cutoff) {
+          newCutoff = outMatchStart + replacement.length;
+          cutoffLocked = true;
+        }
+      }
+      cursor = matchEnd;
+    } else {
+      out += input.slice(cursor, authStart);
+      cursor = authStart;
+    }
+  }
+  state.text = out;
+  if (state.truncated) {
+    state.cutoff = Math.max(0, newCutoff);
+  }
+}
+
 function redactSecretPatterns(
   text: string,
   extraSecrets?: readonly (string | undefined)[]
 ): string {
-  let out = sliceUtf16WellFormed(text, MAX_REDACT_INPUT_LENGTH)
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim();
-
+  const candidates: string[] = [];
+  let maxCandidateLen = 0;
   if (safeIsArray(extraSecrets)) {
     let secretsLen = 0;
     try {
@@ -416,7 +666,6 @@ function redactSecretPatterns(
     } catch {
       secretsLen = 0;
     }
-    const candidates: string[] = [];
     for (let i = 0; i < secretsLen; i += 1) {
       let secret: unknown;
       try {
@@ -429,67 +678,127 @@ function redactSecretPatterns(
         const trimmed = sanitizedRaw.trim();
         if (sanitizedRaw.length >= 6 && sanitizedRaw !== trimmed) {
           candidates.push(sanitizedRaw);
+          if (sanitizedRaw.length > maxCandidateLen) maxCandidateLen = sanitizedRaw.length;
         }
         if (trimmed.length >= 6) {
           candidates.push(trimmed);
+          if (trimmed.length > maxCandidateLen) maxCandidateLen = trimmed.length;
         }
       }
     }
     candidates.sort((a, b) => b.length - a.length);
-    for (const secret of candidates) {
-      out = out.split(secret).join('[REDACTED]');
-    }
   }
 
-  return out
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi, '$1[REDACTED]@')
-    .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
-    .replace(
-      /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
-      '[REDACTED]'
-    )
-    .replace(/\bAIza[0-9A-Za-z_-]{10,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
-    .replace(
-      /\b(?:sb_secret|sb_publishable|sbp|dos_sk|sk_live|sk_test|pk_live|pk_test)_[A-Za-z0-9_-]+/gi,
-      '[REDACTED]'
-    )
-    .replace(
-      /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /(\b(?:x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    );
+  // Normalize leading whitespace/control chars BEFORE bounding, and retain a lookahead tail margin
+  // so secrets starting within MAX_REDACT_INPUT_LENGTH are never sliced before redaction while
+  // any truncated lookahead tail is discarded even after shrinkage.
+  const tailMargin = Math.min(Math.max(MAX_ENV_CREDENTIAL_LENGTH, maxCandidateLen), 16_384);
+  const normalized = normalizeRedactInput(text, MAX_REDACT_INPUT_LENGTH + tailMargin);
+  const state: RedactWindowState = {
+    text: normalized.text,
+    cutoff: Math.min(normalized.text.length, MAX_REDACT_INPUT_LENGTH),
+    truncated: normalized.truncated,
+  };
+
+  for (const secret of candidates) {
+    replaceLiteralWithCutoff(state, secret, '[REDACTED]');
+  }
+
+  redactUrlUserinfoWithCutoff(state);
+  replaceRegexWithCutoff(state, /\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, m => `${m[1]!} [REDACTED]`);
+  replaceRegexWithCutoff(
+    state,
+    /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
+    () => '[REDACTED]'
+  );
+  replaceRegexWithCutoff(state, /\bAIza[0-9A-Za-z_-]{10,}(?![A-Za-z0-9_-])/g, () => '[REDACTED]');
+  replaceRegexWithCutoff(
+    state,
+    /\b(?:sb_secret|sb_publishable|sbp|dos_sk|sk_live|sk_test|pk_live|pk_test)_[A-Za-z0-9_-]+/gi,
+    () => '[REDACTED]'
+  );
+  replaceRegexWithCutoff(
+    state,
+    /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
+    m => `${m[1]!}[REDACTED]`
+  );
+  replaceRegexWithCutoff(
+    state,
+    /(\b(?:x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+    m => `${m[1]!}[REDACTED]`
+  );
+  replaceRegexWithCutoff(
+    state,
+    /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+    m => `${m[1]!}[REDACTED]`
+  );
+
+  const finalLimit = state.truncated
+    ? Math.min(state.cutoff, MAX_REDACT_INPUT_LENGTH)
+    : MAX_REDACT_INPUT_LENGTH;
+  return sliceUtf16WellFormed(state.text, finalLimit).trimEnd();
+}
+
+const RESOLVE_ENV_SECRET_KEYS = [
+  'GOOGLE_PLACES_SERVER_KEY',
+  'GOOGLE_PLACES_API_KEY',
+  'SUPABASE_URL',
+  'NEXT_PUBLIC_SUPABASE_URL',
+  'RATE_WORKER_PASSWORD',
+  'SUPABASE_SECRET_KEY',
+  'SUPABASE_KEY',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_PUBLISHABLE_KEY',
+  'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+] as const;
+
+const RESOLVE_ENV_SNAPSHOT_KEYS = [...RESOLVE_ENV_SECRET_KEYS, 'RATE_WORKER_EMAIL'] as const;
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) {
+    end -= 1;
+  }
+  return end < value.length ? value.slice(0, end) : value;
 }
 
 function collectEnvSecrets(env?: unknown): Array<string | undefined> {
   const extraSecrets: Array<string | undefined> = [];
   if (isEnvRecord(env)) {
-    for (const key of [
-      'GOOGLE_PLACES_SERVER_KEY',
-      'GOOGLE_PLACES_API_KEY',
-      'SUPABASE_URL',
-      'NEXT_PUBLIC_SUPABASE_URL',
-      'RATE_WORKER_PASSWORD',
-      'SUPABASE_SECRET_KEY',
-      'SUPABASE_KEY',
-      'SUPABASE_SERVICE_ROLE_KEY',
-      'SUPABASE_PUBLISHABLE_KEY',
-      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
-    ]) {
+    for (const key of RESOLVE_ENV_SECRET_KEYS) {
       const value = ownProp(env, key);
       if (typeof value === 'string') {
         extraSecrets.push(value);
+        if (key === 'SUPABASE_URL' || key === 'NEXT_PUBLIC_SUPABASE_URL') {
+          const trimmed = value.trim();
+          const withoutTrailingSlash = stripTrailingSlashes(trimmed);
+          if (withoutTrailingSlash.length >= 6 && withoutTrailingSlash !== trimmed) {
+            extraSecrets.push(withoutTrailingSlash);
+          }
+        }
       }
     }
   }
   return extraSecrets;
+}
+
+function snapshotResolveEnv(
+  env: Record<string, string | undefined>
+): Readonly<Record<string, string | undefined>> {
+  const snapshot = Object.create(null) as Record<string, string | undefined>;
+  for (const key of RESOLVE_ENV_SNAPSHOT_KEYS) {
+    const value = readOwnPropStrict(env, key);
+    if (value === OWN_PROP_THREW) {
+      throw new Error(`Environment variable "${key}" could not be read.`);
+    }
+    if (value === OWN_PROP_WRITE_ONLY) {
+      throw new Error(`Environment variable "${key}" is a write-only accessor.`);
+    }
+    if (value !== undefined) {
+      snapshot[key] = value as string;
+    }
+  }
+  return Object.freeze(snapshot);
 }
 
 export function redactSecrets(
@@ -2298,12 +2607,14 @@ export async function createResolveClient(
     >(options, 'resolveTargetFn', 'options.resolveTargetFn');
   }
 
+  const envSnapshot = snapshotResolveEnv(safeEnv);
   const secretKey =
-    readEnvVarStrict(safeEnv, 'SUPABASE_SECRET_KEY', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
-    readEnvVarStrict(safeEnv, 'SUPABASE_KEY', { maxLength: MAX_ENV_CREDENTIAL_LENGTH });
+    readEnvVarStrict(envSnapshot, 'SUPABASE_SECRET_KEY', {
+      maxLength: MAX_ENV_CREDENTIAL_LENGTH,
+    }) || readEnvVarStrict(envSnapshot, 'SUPABASE_KEY', { maxLength: MAX_ENV_CREDENTIAL_LENGTH });
   const rawUrl =
-    readEnvVarStrict(safeEnv, 'SUPABASE_URL', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
-    readEnvVarStrict(safeEnv, 'NEXT_PUBLIC_SUPABASE_URL', {
+    readEnvVarStrict(envSnapshot, 'SUPABASE_URL', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
+    readEnvVarStrict(envSnapshot, 'NEXT_PUBLIC_SUPABASE_URL', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     });
 
@@ -2320,7 +2631,7 @@ export async function createResolveClient(
     try {
       client = await secretFactory(secretEnv);
     } catch (err) {
-      throw new Error(redactSecrets(err, [rawUrl, secretKey, ...collectEnvSecrets(safeEnv)]));
+      throw new Error(redactSecrets(err, [rawUrl, secretKey, ...collectEnvSecrets(envSnapshot)]));
     }
     if (!resolveMethod(client, 'from')) {
       throw new Error('Supabase client method "from" is not available');
@@ -2329,16 +2640,16 @@ export async function createResolveClient(
   }
 
   const key =
-    readEnvVarStrict(safeEnv, 'SUPABASE_PUBLISHABLE_KEY', {
+    readEnvVarStrict(envSnapshot, 'SUPABASE_PUBLISHABLE_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     }) ||
-    readEnvVarStrict(safeEnv, 'NEXT_PUBLIC_SUPABASE_ANON_KEY', {
+    readEnvVarStrict(envSnapshot, 'NEXT_PUBLIC_SUPABASE_ANON_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     });
-  const email = readEnvVarStrict(safeEnv, 'RATE_WORKER_EMAIL', {
+  const email = readEnvVarStrict(envSnapshot, 'RATE_WORKER_EMAIL', {
     maxLength: MAX_WORKER_EMAIL_LENGTH,
   });
-  const password = readEnvVarStrict(safeEnv, 'RATE_WORKER_PASSWORD', {
+  const password = readEnvVarStrict(envSnapshot, 'RATE_WORKER_PASSWORD', {
     maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     allowSpaces: true,
   });
@@ -2347,7 +2658,7 @@ export async function createResolveClient(
   }
 
   const secrets: Array<string | undefined> = [rawUrl, key, password];
-  const getErrorSecrets = () => [...secrets, ...collectEnvSecrets(safeEnv)];
+  const getErrorSecrets = () => [...secrets, ...collectEnvSecrets(envSnapshot)];
   const resolveTarget = resolveTargetFn ?? resolveBackfillSupabaseTarget;
   let target: unknown;
   try {
@@ -2512,8 +2823,9 @@ export async function resolveGooglePlaceIds(
   }
 
   const safeEnv = validateEnvObject(env);
-  const key = readGooglePlacesApiKey(safeEnv);
-  const runSecrets = collectEnvSecrets(safeEnv);
+  const envSnapshot = snapshotResolveEnv(safeEnv);
+  const key = readGooglePlacesApiKey(envSnapshot);
+  const runSecrets = collectEnvSecrets(envSnapshot);
   if (!runSecrets.includes(key)) {
     runSecrets.push(key);
   }
@@ -2521,7 +2833,7 @@ export async function resolveGooglePlaceIds(
   let client: RateSupabaseClient;
   let signOut: () => Promise<void> = async () => undefined;
   try {
-    const resolved = await (createResolveClientFn ?? createResolveClient)(safeEnv);
+    const resolved = await (createResolveClientFn ?? createResolveClient)(envSnapshot);
     if (!isPlainRecord(resolved)) {
       throw new Error('createResolveClient returned a malformed client result');
     }
