@@ -533,9 +533,9 @@ describe('CompareWorkspace Wave 176 export & clipboard hardening (DOS/Rate#5740)
         expert_rating: 9.0,
         key_specs: {
           chip: 'Snapdragon 8 | Elite\r\nGen 4',
-          ram: '16GB | LPDDR5X\u0000',
-          storage: '512GB\n| UFS 4.0',
-          battery: '5500 mAh | 120W\r\nFast',
+          ram: 'Unified | LPDDR5X\u0000',
+          storage: 'Flash\n| NVMe',
+          battery: 'All-day | 45W\r\nFast\u0000',
         },
       });
       const hostileB = makeProduct({
@@ -617,6 +617,12 @@ describe('CompareWorkspace Wave 176 export & clipboard hardening (DOS/Rate#5740)
           `Table row must keep exact column alignment (4 pipes): ${row}`
         );
       }
+      // Verify raw non-numeric key_specs fallback branches were sanitized
+      assert.match(
+        md,
+        /Snapdragon 8 - Elite Gen 4 \/ Unified - LPDDR5X \/ Flash - NVMe/
+      );
+      assert.match(md, /All-day - 45W Fast/);
 
       // Hostile URL omits the audit URL line instead of injecting raw text
       const mdNoUrl = buildCompareMarkdownReport({
@@ -944,6 +950,43 @@ describe('CompareWorkspace Wave 176 export & clipboard hardening (DOS/Rate#5740)
         }),
         false
       );
+
+      // Class/function URLObj (like native global URL constructor) is accepted
+      {
+        const classRevoked: string[] = [];
+        class FakeURLClass {
+          static createObjectURL() {
+            return 'blob:from-class';
+          }
+          static revokeObjectURL(url: string) {
+            classRevoked.push(url);
+          }
+        }
+        assert.equal(
+          triggerCompareFileDownload('x', 'text/csv', 'a.csv', {
+            BlobCtor: FakeBlob as unknown as typeof Blob,
+            URLObj: FakeURLClass,
+            document: validDoc,
+          }),
+          true
+        );
+        assert.deepEqual(classRevoked, ['blob:from-class']);
+      }
+
+      // Truthy non-string createObjectURL return returns false and never passes non-string to revokeObjectURL
+      {
+        const bogusRevoked: unknown[] = [];
+        assert.equal(
+          triggerCompareFileDownload('x', 'text/csv', 'a.csv', {
+            BlobCtor: FakeBlob as unknown as typeof Blob,
+            createObjectURL: () => 123 as unknown as string,
+            revokeObjectURL: (u) => bogusRevoked.push(u),
+            document: validDoc,
+          }),
+          false
+        );
+        assert.deepEqual(bogusRevoked, []);
+      }
 
       // Missing / null / hostile document or document.body
       assert.equal(

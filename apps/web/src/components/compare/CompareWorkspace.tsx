@@ -2649,7 +2649,7 @@ export function scheduleCompareToastReset(options: {
   try {
     let fired = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    timer = scheduleFn(() => {
+    const handle = scheduleFn(() => {
       fired = true;
       if (timer !== null && options.timerRef.current === timer) {
         options.timerRef.current = null;
@@ -2661,8 +2661,11 @@ export function scheduleCompareToastReset(options: {
         // Ignore state reset errors
       }
     }, safeDelay);
-    if (!fired && timer !== null) {
-      options.timerRef.current = timer;
+    if (handle !== null && handle !== undefined) {
+      timer = handle;
+      if (!fired) {
+        options.timerRef.current = handle;
+      }
     }
   } catch {
     options.timerRef.current = null;
@@ -2704,27 +2707,27 @@ export async function writeCompareClipboardText(
         Number.isFinite(rawTimeout) &&
         rawTimeout > 0
       ) {
-        safeTimeoutMs = Math.min(
-          MAX_COMPARE_CLIPBOARD_TIMEOUT_MS,
-          Math.floor(rawTimeout)
+        safeTimeoutMs = Math.max(
+          1,
+          Math.min(MAX_COMPARE_CLIPBOARD_TIMEOUT_MS, Math.floor(rawTimeout))
         );
       }
     }
-    if (
-      hasDeps &&
-      Object.hasOwn(deps!, 'setTimeoutFn') &&
-      typeof deps!.setTimeoutFn === 'function'
-    ) {
-      scheduleTimeout = deps!.setTimeoutFn;
+    const rawSetTimeoutFn =
+      hasDeps && Object.hasOwn(deps!, 'setTimeoutFn')
+        ? deps!.setTimeoutFn
+        : undefined;
+    if (typeof rawSetTimeoutFn === 'function') {
+      scheduleTimeout = rawSetTimeoutFn;
     } else if (typeof setTimeout === 'function') {
       scheduleTimeout = (cb, ms) => setTimeout(cb, ms);
     }
-    if (
-      hasDeps &&
-      Object.hasOwn(deps!, 'clearTimeoutFn') &&
-      typeof deps!.clearTimeoutFn === 'function'
-    ) {
-      clearFn = deps!.clearTimeoutFn;
+    const rawClearTimeoutFn =
+      hasDeps && Object.hasOwn(deps!, 'clearTimeoutFn')
+        ? deps!.clearTimeoutFn
+        : undefined;
+    if (typeof rawClearTimeoutFn === 'function') {
+      clearFn = rawClearTimeoutFn;
     } else if (typeof clearTimeout === 'function') {
       clearFn = (timer) => clearTimeout(timer);
     }
@@ -2793,7 +2796,7 @@ export async function writeCompareClipboardText(
             timer = null;
             finish(false);
           }, safeTimeoutMs);
-          if (!fired) {
+          if (!fired && handle !== null && handle !== undefined) {
             timer = handle;
           }
         } catch {
@@ -2876,79 +2879,82 @@ export function triggerCompareFileDownload(
         : typeof document !== 'undefined'
           ? (document as unknown as CompareDownloadDocumentLike)
           : undefined;
-    if (
-      !doc ||
-      typeof doc !== 'object' ||
-      safeIsArray(doc) ||
-      typeof doc.createElement !== 'function'
-    ) {
+    if (!doc || typeof doc !== 'object' || safeIsArray(doc)) {
       return false;
     }
-    createElementFn = doc.createElement;
+    const rawCreateElement = doc.createElement;
+    if (typeof rawCreateElement !== 'function') {
+      return false;
+    }
+    createElementFn = rawCreateElement;
 
     body = doc.body ?? null;
-    if (
-      !body ||
-      typeof body !== 'object' ||
-      safeIsArray(body) ||
-      typeof body.appendChild !== 'function'
-    ) {
+    if (!body || typeof body !== 'object' || safeIsArray(body)) {
       return false;
     }
-    appendChildFn = body.appendChild;
+    const rawAppendChild = body.appendChild;
+    if (typeof rawAppendChild !== 'function') {
+      return false;
+    }
+    appendChildFn = rawAppendChild;
+
+    let urlObjRef: CompareDownloadUrlLike | null | undefined;
+    let hasUrlObj = false;
+    if (hasDeps && Object.hasOwn(deps!, 'URLObj')) {
+      hasUrlObj = true;
+      urlObjRef = deps!.URLObj;
+    }
 
     if (hasDeps && Object.hasOwn(deps!, 'createObjectURL')) {
-      createUrl =
-        typeof deps!.createObjectURL === 'function'
-          ? deps!.createObjectURL
-          : null;
-    } else if (hasDeps && Object.hasOwn(deps!, 'URLObj')) {
-      const urlObj = deps!.URLObj;
+      const rawCreateUrl = deps!.createObjectURL;
+      createUrl = typeof rawCreateUrl === 'function' ? rawCreateUrl : null;
+    } else if (hasUrlObj) {
       if (
-        urlObj &&
-        typeof urlObj === 'object' &&
-        !safeIsArray(urlObj) &&
-        typeof urlObj.createObjectURL === 'function'
+        urlObjRef &&
+        (typeof urlObjRef === 'object' || typeof urlObjRef === 'function') &&
+        !safeIsArray(urlObjRef)
       ) {
-        const boundCreate = urlObj.createObjectURL;
-        createUrl = (blob: Blob) => boundCreate.call(urlObj, blob);
+        const boundCreate = urlObjRef.createObjectURL;
+        if (typeof boundCreate === 'function') {
+          const targetUrlObj = urlObjRef;
+          createUrl = (blob: Blob) => boundCreate.call(targetUrlObj, blob);
+        }
       }
-    } else if (
-      typeof URL !== 'undefined' &&
-      typeof URL.createObjectURL === 'function'
-    ) {
-      createUrl = (blob: Blob) => URL.createObjectURL(blob);
+    } else if (typeof URL !== 'undefined') {
+      const globalCreate = URL.createObjectURL;
+      if (typeof globalCreate === 'function') {
+        createUrl = (blob: Blob) => globalCreate.call(URL, blob);
+      }
     }
     if (!createUrl) return false;
-  } catch {
-    return false;
-  }
 
-  try {
-    if (hasDeps && Object.hasOwn(deps!, 'revokeObjectURL')) {
-      revokeUrl =
-        typeof deps!.revokeObjectURL === 'function'
-          ? deps!.revokeObjectURL
-          : null;
-    } else if (hasDeps && Object.hasOwn(deps!, 'URLObj')) {
-      const urlObj = deps!.URLObj;
-      if (
-        urlObj &&
-        typeof urlObj === 'object' &&
-        !safeIsArray(urlObj) &&
-        typeof urlObj.revokeObjectURL === 'function'
-      ) {
-        const boundRevoke = urlObj.revokeObjectURL;
-        revokeUrl = (url: string) => boundRevoke.call(urlObj, url);
+    try {
+      if (hasDeps && Object.hasOwn(deps!, 'revokeObjectURL')) {
+        const rawRevokeUrl = deps!.revokeObjectURL;
+        revokeUrl = typeof rawRevokeUrl === 'function' ? rawRevokeUrl : null;
+      } else if (hasUrlObj) {
+        if (
+          urlObjRef &&
+          (typeof urlObjRef === 'object' || typeof urlObjRef === 'function') &&
+          !safeIsArray(urlObjRef)
+        ) {
+          const boundRevoke = urlObjRef.revokeObjectURL;
+          if (typeof boundRevoke === 'function') {
+            const targetUrlObj = urlObjRef;
+            revokeUrl = (url: string) => boundRevoke.call(targetUrlObj, url);
+          }
+        }
+      } else if (typeof URL !== 'undefined') {
+        const globalRevoke = URL.revokeObjectURL;
+        if (typeof globalRevoke === 'function') {
+          revokeUrl = (url: string) => globalRevoke.call(URL, url);
+        }
       }
-    } else if (
-      typeof URL !== 'undefined' &&
-      typeof URL.revokeObjectURL === 'function'
-    ) {
-      revokeUrl = (url: string) => URL.revokeObjectURL(url);
+    } catch {
+      revokeUrl = null;
     }
   } catch {
-    revokeUrl = null;
+    return false;
   }
 
   let objectUrl: string | null = null;
@@ -2957,44 +2963,51 @@ export function triggerCompareFileDownload(
 
   try {
     const blob = new BlobCtor([content], { type: mimeType });
-    objectUrl = createUrl(blob);
-    if (typeof objectUrl !== 'string' || !objectUrl) return false;
+    const createdUrl = createUrl(blob);
+    if (typeof createdUrl !== 'string' || !createdUrl) return false;
+    objectUrl = createdUrl;
     anchor = createElementFn.call(doc, 'a');
-    if (
-      !anchor ||
-      typeof anchor !== 'object' ||
-      typeof anchor.click !== 'function'
-    ) {
+    if (!anchor || typeof anchor !== 'object') {
+      return false;
+    }
+    const anchorClick = anchor.click;
+    if (typeof anchorClick !== 'function') {
       return false;
     }
     anchor.href = objectUrl;
     anchor.download = filename;
     anchor.rel = 'noopener';
     try {
-      if (anchor.style && typeof anchor.style === 'object') {
-        anchor.style.display = 'none';
+      const anchorStyle = anchor.style;
+      if (anchorStyle && typeof anchorStyle === 'object') {
+        anchorStyle.display = 'none';
       }
     } catch {
       // Ignore read-only or hostile anchor.style
     }
     appendChildFn.call(body, anchor);
     appended = true;
-    anchor.click();
+    anchorClick.call(anchor);
     return true;
   } catch {
     return false;
   } finally {
     if (anchor && appended) {
       try {
-        if (typeof anchor.remove === 'function') {
-          anchor.remove();
-        } else if (
-          anchor.parentNode &&
-          typeof anchor.parentNode.removeChild === 'function'
-        ) {
-          anchor.parentNode.removeChild(anchor);
-        } else if (typeof body.removeChild === 'function') {
-          body.removeChild(anchor);
+        const anchorRemove = anchor.remove;
+        if (typeof anchorRemove === 'function') {
+          anchorRemove.call(anchor);
+        } else {
+          const parentNode = anchor.parentNode;
+          const parentRemoveChild = parentNode?.removeChild;
+          if (parentNode && typeof parentRemoveChild === 'function') {
+            parentRemoveChild.call(parentNode, anchor);
+          } else {
+            const bodyRemoveChild = body.removeChild;
+            if (typeof bodyRemoveChild === 'function') {
+              bodyRemoveChild.call(body, anchor);
+            }
+          }
         }
       } catch {
         // Ignore DOM cleanup errors
@@ -5578,9 +5591,6 @@ export default function CompareWorkspace({
     ) {
       return;
     }
-    const seq = copiedMarkdownSeqRef.current + 1;
-    copiedMarkdownSeqRef.current = seq;
-    clearCompareToastTimer(copiedMarkdownTimerRef);
     const safeCategoryLabel = sanitizeCompareMarkdownCell(
       activeCategoryMeta.label
     );
@@ -5607,6 +5617,9 @@ export default function CompareWorkspace({
       getSignal: (slug) => getRadarSignal(radarIndex, slug),
     });
     if (!markdown) return;
+    const seq = copiedMarkdownSeqRef.current + 1;
+    copiedMarkdownSeqRef.current = seq;
+    clearCompareToastTimer(copiedMarkdownTimerRef);
     const copied = await writeCompareClipboardText(markdown);
     if (!mountedRef.current || copiedMarkdownSeqRef.current !== seq) return;
     if (!copied) {
