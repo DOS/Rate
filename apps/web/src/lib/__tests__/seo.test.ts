@@ -2825,69 +2825,76 @@ async function runOgTruthCardAsyncSuite() {
     };
 
     // 200 OK product social download
-    const okRes = await handleOgTruthCardRequest(
-      new NextRequest(
-        'https://rate.vn/api/v1/rate/og?type=product&slug=apple-iphone-17-pro-256gb&locale=vi&format=social&download=1',
-        { headers: { 'x-forwarded-for': '203.0.113.10' } }
-      ),
-      mockResolvers
-    );
-    assert.equal(okRes.status, 200);
-    assert.equal(okRes.headers.get('content-type'), 'image/png');
-    assert.equal(
-      okRes.headers.get('cache-control'),
-      OG_TRUTH_CARD_CACHE_CONTROL
-    );
-    assert.match(
-      okRes.headers.get('content-disposition') ?? '',
-      /^attachment; filename="rate-truth-card-apple-iphone-17-pro-256gb-4x5\.png"$/
-    );
-    const okBytes = Buffer.from(await okRes.arrayBuffer());
-    assert.ok(okBytes.subarray(0, 8).equals(pngMagic));
+    const origNow = Date.now;
+    const pinnedNow = origNow();
+    Date.now = () => pinnedNow;
+    try {
+      const okRes = await handleOgTruthCardRequest(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/og?type=product&slug=apple-iphone-17-pro-256gb&locale=vi&format=social&download=1',
+          { headers: { 'x-forwarded-for': '203.0.113.10' } }
+        ),
+        mockResolvers
+      );
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get('content-type'), 'image/png');
+      assert.equal(
+        okRes.headers.get('cache-control'),
+        OG_TRUTH_CARD_CACHE_CONTROL
+      );
+      assert.match(
+        okRes.headers.get('content-disposition') ?? '',
+        /^attachment; filename="rate-truth-card-apple-iphone-17-pro-256gb-4x5\.png"$/
+      );
+      const okBytes = Buffer.from(await okRes.arrayBuffer());
+      assert.ok(okBytes.subarray(0, 8).equals(pngMagic));
 
-    // 400 Bad Request on untrusted free-form query parameters
-    const phishRes = await handleOgTruthCardRequest(
-      new NextRequest(
-        'https://rate.vn/api/v1/rate/og?type=product&slug=apple-iphone-17-pro-256gb&title=Fake+Sale&price=1000',
-        { headers: { 'x-forwarded-for': '203.0.113.10' } }
-      ),
-      mockResolvers
-    );
-    assert.equal(phishRes.status, 400);
-    assert.equal(phishRes.headers.get('cache-control'), 'no-store');
+      // 400 Bad Request on untrusted free-form query parameters
+      const phishRes = await handleOgTruthCardRequest(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/og?type=product&slug=apple-iphone-17-pro-256gb&title=Fake+Sale&price=1000',
+          { headers: { 'x-forwarded-for': '203.0.113.10' } }
+        ),
+        mockResolvers
+      );
+      assert.equal(phishRes.status, 400);
+      assert.equal(phishRes.headers.get('cache-control'), 'no-store');
 
-    // 404 Not Found on unknown catalog slug
-    const missingRes = await handleOgTruthCardRequest(
-      new NextRequest(
-        'https://rate.vn/api/v1/rate/og?type=product&slug=unknown-device-999&locale=en',
-        { headers: { 'x-forwarded-for': '203.0.113.10' } }
-      ),
-      mockResolvers
-    );
-    assert.equal(missingRes.status, 404);
+      // 404 Not Found on unknown catalog slug
+      const missingRes = await handleOgTruthCardRequest(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/og?type=product&slug=unknown-device-999&locale=en',
+          { headers: { 'x-forwarded-for': '203.0.113.10' } }
+        ),
+        mockResolvers
+      );
+      assert.equal(missingRes.status, 404);
 
-    // 429 Rate Limit Exceeded after 5 requests in window from same IP
-    await handleOgTruthCardRequest(
-      new NextRequest('https://rate.vn/api/v1/rate/og?type=deals&locale=vi', {
-        headers: { 'x-forwarded-for': '203.0.113.10' },
-      }),
-      mockResolvers
-    );
-    await handleOgTruthCardRequest(
-      new NextRequest(
-        'https://rate.vn/api/v1/rate/og?type=versus&versus=apple-iphone-17-pro-vs-samsung-galaxy-s26-ultra&locale=en',
-        { headers: { 'x-forwarded-for': '203.0.113.10' } }
-      ),
-      mockResolvers
-    );
-    const limitedRes = await handleOgTruthCardRequest(
-      new NextRequest('https://rate.vn/api/v1/rate/og?type=deals&locale=vi', {
-        headers: { 'x-forwarded-for': '203.0.113.10' },
-      }),
-      mockResolvers
-    );
-    assert.equal(limitedRes.status, 429);
-    assert.equal(limitedRes.headers.get('retry-after'), '60');
+      // 429 Rate Limit Exceeded after 5 requests in window from same IP
+      await handleOgTruthCardRequest(
+        new NextRequest('https://rate.vn/api/v1/rate/og?type=deals&locale=vi', {
+          headers: { 'x-forwarded-for': '203.0.113.10' },
+        }),
+        mockResolvers
+      );
+      await handleOgTruthCardRequest(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/og?type=versus&versus=apple-iphone-17-pro-vs-samsung-galaxy-s26-ultra&locale=en',
+          { headers: { 'x-forwarded-for': '203.0.113.10' } }
+        ),
+        mockResolvers
+      );
+      const limitedRes = await handleOgTruthCardRequest(
+        new NextRequest('https://rate.vn/api/v1/rate/og?type=deals&locale=vi', {
+          headers: { 'x-forwarded-for': '203.0.113.10' },
+        }),
+        mockResolvers
+      );
+      assert.equal(limitedRes.status, 429);
+      assert.equal(limitedRes.headers.get('retry-after'), '60');
+    } finally {
+      Date.now = origNow;
+    }
 
     // 500 Internal Error masks internal database messages
     const errRes = await handleOgTruthCardRequest(
