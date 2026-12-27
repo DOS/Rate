@@ -20,6 +20,16 @@ import './server-only';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import {
+  appendItem,
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsArray,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+  UNSAFE_OBJECT_KEYS,
+} from '@/lib/client-guards';
+import {
   cancelUnreadResponseBody,
   readBoundedJsonResponse,
 } from '@/lib/fetch-response';
@@ -52,6 +62,11 @@ const ATTRIBUTION_HOSTS = [
 const BREAKER_QUOTA_MS = 30 * 60_000;
 const BREAKER_REFUSED_MS = 15 * 60_000;
 const BREAKER_OUTAGE_MS = 60_000;
+const MAX_API_KEY_LENGTH = 512;
+const MAX_PHOTOS_ARRAY_LENGTH = 512;
+const MAX_ATTRIBUTIONS_ARRAY_LENGTH = 64;
+const MAX_VALID_DATE_MS = 8_640_000_000_000_000;
+const FETCH_TIMED_OUT = Symbol('google_places_fetch_timed_out');
 
 export const MAX_PLACES_JSON_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = MAX_PLACES_JSON_BYTES;
@@ -61,6 +76,83 @@ class GooglePlacesResponseTooLargeError extends Error {
     super('Google response too large');
     this.name = 'GooglePlacesResponseTooLargeError';
   }
+}
+
+function noop(): void {}
+
+function isResponseTooLargeError(err: unknown): boolean {
+  try {
+    return err instanceof GooglePlacesResponseTooLargeError;
+  } catch {
+    return false;
+  }
+}
+
+type ParsedContentLength =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'valid'; readonly length: number }
+  | { readonly kind: 'oversized' }
+  | { readonly kind: 'invalid' };
+
+function parseStrictContentLength(
+  headers: Readonly<Record<string, string | string[] | undefined>>,
+  rawHeaders?: readonly string[]
+): ParsedContentLength {
+  const entries: unknown[] = [];
+  if (Array.isArray(rawHeaders)) {
+    for (let i = 0; i + 1 < rawHeaders.length; i += 2) {
+      const name = rawHeaders[i];
+      if (typeof name === 'string' && name.toLowerCase() === 'content-length') {
+        entries.push(rawHeaders[i + 1]);
+      }
+    }
+  }
+  if (entries.length === 0 && headers['content-length'] !== undefined) {
+    const raw = headers['content-length'];
+    if (Array.isArray(raw)) {
+      if (raw.length === 0) return { kind: 'invalid' };
+      entries.push(...raw);
+    } else {
+      entries.push(raw);
+    }
+  }
+  if (entries.length === 0) {
+    return { kind: 'none' };
+  }
+
+  let canonicalNormalized: string | null = null;
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (typeof entry !== 'string') return { kind: 'invalid' };
+    const parts = entry.split(',');
+    for (let j = 0; j < parts.length; j += 1) {
+      const token = parts[j]!.replace(/^[ \t]+|[ \t]+$/g, '');
+      if (!/^\d+$/.test(token)) {
+        return { kind: 'invalid' };
+      }
+      const normalized = token.replace(/^0+(?=\d)/, '');
+      if (canonicalNormalized === null) {
+        canonicalNormalized = normalized;
+      } else if (canonicalNormalized !== normalized) {
+        return { kind: 'invalid' };
+      }
+    }
+  }
+
+  if (canonicalNormalized === null) {
+    return { kind: 'invalid' };
+  }
+  if (canonicalNormalized.length > 15) {
+    return { kind: 'oversized' };
+  }
+  const parsed = Number(canonicalNormalized);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    return { kind: 'oversized' };
+  }
+  if (parsed > MAX_RESPONSE_BYTES) {
+    return { kind: 'oversized' };
+  }
+  return { kind: 'valid', length: parsed };
 }
 
 /**
@@ -86,6 +178,10 @@ export function createNodeFetch(): typeof fetch {
             ? input.href
             : input.url
       );
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        reject(new TypeError(`Unsupported protocol: ${url.protocol}`));
+        return;
+      }
       const method = init?.method ?? 'GET';
       const isHead = method.toUpperCase() === 'HEAD';
       const send = url.protocol === 'http:' ? httpRequest : httpsRequest;
@@ -140,6 +236,17 @@ export function createNodeFetch(): typeof fetch {
               ? rawStatus
               : 502;
           const isErrorStatus = clampedStatus >= 400;
+          const parsedContentLength = parseStrictContentLength(
+            res.headers,
+            res.rawHeaders
+          );
+          if (parsedContentLength.kind === 'invalid') {
+            res.on('error', () => {});
+            settleReject(new Error('Invalid Content-Length header'));
+            res.destroy();
+            req.destroy();
+            return;
+          }
           const chunks: Buffer[] = [];
           const settleErrorStatus = (): void => {
             if (settled) return;
@@ -177,31 +284,14 @@ export function createNodeFetch(): typeof fetch {
             res.destroy();
             req.destroy();
           };
-          const rawContentLength = Array.isArray(res.headers['content-length'])
-            ? res.headers['content-length'][0]
-            : res.headers['content-length'];
-          let declaredLength: number | null = null;
-          if (
-            typeof rawContentLength === 'string' &&
-            rawContentLength.trim() !== ''
-          ) {
-            const trimmedLength = rawContentLength.trim();
-            const parsedLength = Number(trimmedLength);
-            if (
-              Number.isFinite(parsedLength) &&
-              parsedLength > MAX_RESPONSE_BYTES
-            ) {
-              handleOversized();
-              return;
-            }
-            if (
-              /^\d+$/.test(trimmedLength) &&
-              Number.isSafeInteger(parsedLength) &&
-              parsedLength >= 0
-            ) {
-              declaredLength = parsedLength;
-            }
+          if (parsedContentLength.kind === 'oversized') {
+            handleOversized();
+            return;
           }
+          const declaredLength =
+            parsedContentLength.kind === 'valid'
+              ? parsedContentLength.length
+              : null;
           let size = 0;
           res.on('data', (chunk: Buffer) => {
             if (settled) return;
@@ -303,13 +393,191 @@ export interface GooglePlacesPhotoClientDeps {
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
+type StrictOwnPropRead =
+  | { readonly ok: true; readonly present: false; readonly value: undefined }
+  | { readonly ok: true; readonly present: true; readonly value: unknown }
+  | { readonly ok: false };
+
+function safeHasOwnProto(value: object): boolean {
+  try {
+    return Object.hasOwn(value, '__proto__');
+  } catch {
+    return true;
+  }
+}
+
+function isWriteOnlyDescriptor(descriptor: PropertyDescriptor): boolean {
+  const hasOwnValue = Object.hasOwn(descriptor, 'value');
+  const hasOwnGetter =
+    Object.hasOwn(descriptor, 'get') && typeof descriptor.get === 'function';
+  return !hasOwnValue && !hasOwnGetter;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  return !safeHasOwnProto(value);
+}
+
+function readStrictOwnProperty(
+  target: Record<string, unknown>,
+  key: string
+): StrictOwnPropRead {
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return { ok: false };
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    if (isWriteOnlyDescriptor(desc)) {
+      return { ok: false };
+    }
+    const value = Object.hasOwn(desc, 'value')
+      ? desc.value
+      : desc.get!.call(target);
+    return { ok: true, present: true, value };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isStrictPlainArray(value: unknown): value is readonly unknown[] {
+  if (!safeIsArray(value)) return false;
+  try {
+    if (Object.getPrototypeOf(value) !== Array.prototype) {
+      return false;
+    }
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function readDensePlainArray(
+  value: unknown,
+  maxLength: number
+): unknown[] | null {
+  if (!isStrictPlainArray(value)) return null;
+  let len: number;
+  try {
+    const rawLen = value.length;
+    if (
+      typeof rawLen !== 'number' ||
+      Object.is(rawLen, -0) ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen < 0 ||
+      rawLen > maxLength
+    ) {
+      return null;
+    }
+    len = rawLen;
+  } catch {
+    return null;
+  }
+  const out: unknown[] = [];
+  for (let i = 0; i < len; i += 1) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(value, String(i));
+      if (desc === undefined || isWriteOnlyDescriptor(desc)) {
+        return null;
+      }
+      const entry = Object.hasOwn(desc, 'value')
+        ? desc.value
+        : desc.get!.call(value);
+      appendItem(out, entry);
+    } catch {
+      return null;
+    }
+  }
+  return out;
+}
+
+function safeIsResponse(value: unknown): value is Response {
+  if (typeof Response !== 'function') return false;
+  try {
+    return value instanceof Response;
+  } catch {
+    return false;
+  }
+}
+
+function readResponseField(
+  res: object,
+  key: 'ok' | 'status'
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  try {
+    if (Object.hasOwn(res, '__proto__')) {
+      return { ok: false };
+    }
+    const ownDesc = Object.getOwnPropertyDescriptor(res, key);
+    if (ownDesc !== undefined) {
+      if (isWriteOnlyDescriptor(ownDesc)) {
+        return { ok: false };
+      }
+      const value = Object.hasOwn(ownDesc, 'value')
+        ? ownDesc.value
+        : ownDesc.get!.call(res);
+      return { ok: true, value };
+    }
+    if (!safeIsResponse(res)) {
+      return { ok: false };
+    }
+    return { ok: true, value: res[key] };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isValidHttpStatus(status: unknown): status is number {
+  return (
+    typeof status === 'number' &&
+    !Object.is(status, -0) &&
+    Number.isSafeInteger(status) &&
+    status >= 100 &&
+    status <= 599
+  );
+}
+
+function isSignalAbortedSafe(signal: AbortSignal): boolean {
+  try {
+    return signal.aborted === true;
+  } catch {
+    return true;
+  }
+}
+
+function abortControllerBestEffort(controller: AbortController): void {
+  try {
+    if (typeof DOMException === 'function') {
+      controller.abort(
+        new DOMException('Google Places request timed out', 'TimeoutError')
+      );
+    } else {
+      controller.abort();
+    }
+  } catch {
+    try {
+      controller.abort();
+    } catch {
+      // Ignore abort errors on custom or already-aborted controllers.
+    }
+  }
+}
+
 function hostMatches(host: string, domains: readonly string[]): boolean {
   const h = host.toLowerCase();
   return domains.some((d) => h === d || h.endsWith(`.${d}`));
 }
 
 function safeHttpsUrl(raw: unknown, domains: readonly string[]): string | null {
-  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) {
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > 2048 ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
     return null;
   }
   const absolute = raw.startsWith('//') ? `https:${raw}` : raw;
@@ -321,44 +589,95 @@ function safeHttpsUrl(raw: unknown, domains: readonly string[]): string | null {
   }
   if (url.protocol !== 'https:' || url.username || url.password) return null;
   if (!hostMatches(url.hostname, domains)) return null;
-  return url.toString();
+  const normalized = url.toString();
+  return normalized.length <= 2048 ? normalized : null;
 }
 
 function cleanName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const text = raw
-    .replace(/\p{Cc}+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_NAME_LENGTH);
+  const bounded = sliceUtf16Safe(raw, MAX_NAME_LENGTH * 8);
+  const text = sliceUtf16Safe(
+    stripLoneSurrogates(bounded)
+      .replace(/\p{Cc}+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    MAX_NAME_LENGTH
+  ).trim();
   return text === '' ? null : text;
 }
 
 function positiveInt(raw: unknown): number | null {
-  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0
+  return typeof raw === 'number' &&
+    !Object.is(raw, -0) &&
+    Number.isSafeInteger(raw) &&
+    raw > 0
     ? raw
     : null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function parseDailyCap(raw: string | undefined): number {
-  if (typeof raw !== 'string' || !/^\d{1,9}$/.test(raw.trim())) return 0;
-  return Number(raw.trim());
+  if (typeof raw !== 'string') return 0;
+  const trimmed = raw.trim();
+  if (
+    HAS_CONTROL_CHAR_RE.test(trimmed) ||
+    HAS_LONE_SURROGATE_RE.test(trimmed) ||
+    !/^\d{1,9}$/.test(trimmed)
+  ) {
+    return 0;
+  }
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
 }
 
 function parseAttributions(raw: unknown): GooglePhotoAttribution[] {
-  if (!Array.isArray(raw)) return [];
+  if (raw === undefined) return [];
+  const dense = readDensePlainArray(raw, MAX_ATTRIBUTIONS_ARRAY_LENGTH);
+  if (dense === null) return [];
   const out: GooglePhotoAttribution[] = [];
-  for (const entry of raw.slice(0, 4)) {
+  const limit = Math.min(dense.length, 4);
+  for (let i = 0; i < limit; i += 1) {
+    const entry = dense[i];
     if (!isRecord(entry)) continue;
-    const name = cleanName(entry.displayName);
+    const displayNameProp = readStrictOwnProperty(entry, 'displayName');
+    const uriProp = readStrictOwnProperty(entry, 'uri');
+    if (!displayNameProp.ok || !uriProp.ok) continue;
+    const name = cleanName(displayNameProp.value);
     if (!name) continue;
-    out.push({ name, url: safeHttpsUrl(entry.uri, ATTRIBUTION_HOSTS) });
+    appendItem(out, {
+      name,
+      url: safeHttpsUrl(uriProp.value, ATTRIBUTION_HOSTS),
+    });
   }
   return out;
+}
+
+function isSafeNonNegativeInt(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    !Object.is(value, -0) &&
+    Number.isSafeInteger(value) &&
+    value >= 0
+  );
+}
+
+function isSafePositiveInt(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    !Object.is(value, -0) &&
+    Number.isSafeInteger(value) &&
+    value >= 1
+  );
+}
+
+function isGoogleBudget(value: unknown): value is GoogleBudget {
+  return value === 'cover' || value === 'gallery';
+}
+
+interface PickedPhoto {
+  readonly name: string;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly attributions: readonly GooglePhotoAttribution[];
 }
 
 type CallOutcome =
@@ -371,36 +690,119 @@ export function createGooglePlacesPhotoClient(
 ) {
   const fetchImpl = deps.fetchImpl ?? createNodeFetch();
   const now = deps.now ?? Date.now;
-  const readEnv = (name: string): string | undefined =>
-    (deps.env ?? process.env)[name];
+  const readEnv = (name: string): string | undefined => {
+    let envSource: unknown;
+    try {
+      envSource = deps.env;
+    } catch {
+      return undefined;
+    }
+    if (envSource === undefined) {
+      try {
+        const val = process.env[name];
+        return typeof val === 'string' ? val : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    if (!isRecord(envSource)) return undefined;
+    const prop = readStrictOwnProperty(envSource, name);
+    if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+      return undefined;
+    }
+    return prop.value;
+  };
+
+  function readApiKey(): string | null {
+    const raw = readEnv(GOOGLE_PLACES_KEY_ENV);
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (
+      trimmed === '' ||
+      trimmed.length > MAX_API_KEY_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(trimmed) ||
+      HAS_LONE_SURROGATE_RE.test(trimmed)
+    ) {
+      return null;
+    }
+    return trimmed;
+  }
 
   let breakerOpenUntil = 0;
+  let lastValidNowMs: number | null = null;
   let spendDay = '';
   let spentToday = 0;
   let galleryToday = 0;
   const inFlight = new Map<string, Promise<GooglePlacePhotoSet | null>>();
 
-  const today = () => new Date(now()).toISOString().slice(0, 10);
-
-  function openBreaker(ms: number): void {
-    breakerOpenUntil = Math.max(breakerOpenUntil, now() + ms);
+  function readNowMs(): number | null {
+    let value: unknown;
+    try {
+      value = now();
+    } catch {
+      return null;
+    }
+    if (
+      typeof value !== 'number' ||
+      !Number.isFinite(value) ||
+      Math.abs(value) > MAX_VALID_DATE_MS
+    ) {
+      return null;
+    }
+    lastValidNowMs = value;
+    return value;
   }
 
-  function rollDay(): void {
-    const day = today();
+  function utcDayFromMs(ms: number): string | null {
+    if (!Number.isFinite(ms) || Math.abs(ms) > MAX_VALID_DATE_MS) {
+      return null;
+    }
+    try {
+      return new Date(ms).toISOString().slice(0, 10);
+    } catch {
+      return null;
+    }
+  }
+
+  function openBreaker(ms: number): void {
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    const baseMs = readNowMs() ?? lastValidNowMs;
+    if (baseMs === null) return;
+    const nextUntil = baseMs + ms;
+    if (Number.isFinite(nextUntil)) {
+      breakerOpenUntil = Math.max(breakerOpenUntil, nextUntil);
+    }
+  }
+
+  function rollDay(nowMs: number | null = readNowMs()): string | null {
+    const day = nowMs === null ? null : utcDayFromMs(nowMs);
+    if (day === null) return null;
     if (day !== spendDay) {
       spendDay = day;
       spentToday = 0;
       galleryToday = 0;
     }
+    return day;
   }
 
   const galleryCap = (cap: number): number =>
     Math.floor(cap * GALLERY_CAP_SHARE);
 
   /** Whether `calls` more Google calls fit in today's cap (and, for the gallery, its share). */
-  function fits(calls: number, cap: number, budget: GoogleBudget): boolean {
-    rollDay();
+  function fits(
+    calls: number,
+    cap: number,
+    budget: GoogleBudget,
+    nowMs: number | null = readNowMs()
+  ): boolean {
+    if (
+      !isSafePositiveInt(calls) ||
+      !isSafePositiveInt(cap) ||
+      !isGoogleBudget(budget)
+    ) {
+      return false;
+    }
+    if (rollDay(nowMs) === null) return false;
     if (spentToday + calls > cap) return false;
     return budget !== 'gallery' || galleryToday + calls <= galleryCap(cap);
   }
@@ -409,9 +811,10 @@ export function createGooglePlacesPhotoClient(
   function reserve(
     calls: number,
     cap: number,
-    budget: GoogleBudget
+    budget: GoogleBudget,
+    nowMs: number | null = readNowMs()
   ): string | null {
-    if (!fits(calls, cap, budget)) return null;
+    if (!fits(calls, cap, budget, nowMs)) return null;
     spentToday += calls;
     if (budget === 'gallery') galleryToday += calls;
     return spendDay;
@@ -423,8 +826,17 @@ export function createGooglePlacesPhotoClient(
    * its counters are already gone.
    */
   function refund(day: string, calls: number, budget: GoogleBudget): void {
-    rollDay();
-    if (calls <= 0 || day !== spendDay) return;
+    if (
+      typeof day !== 'string' ||
+      day === '' ||
+      !isSafePositiveInt(calls) ||
+      !isGoogleBudget(budget)
+    ) {
+      return;
+    }
+    const currentDay = rollDay();
+    const effectiveDay = currentDay ?? spendDay;
+    if (day !== effectiveDay) return;
     spentToday = Math.max(0, spentToday - calls);
     if (budget === 'gallery') galleryToday = Math.max(0, galleryToday - calls);
   }
@@ -435,66 +847,193 @@ export function createGooglePlacesPhotoClient(
     fieldMask: string | null,
     timeoutMs: number
   ): Promise<CallOutcome> {
-    let response: Response;
-    const signal = AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs)));
-    try {
-      response = await fetchImpl(url, {
-        method: 'GET',
-        headers: {
-          'X-Goog-Api-Key': key,
-          ...(fieldMask ? { 'X-Goog-FieldMask': fieldMask } : {}),
-        },
-        redirect: 'error',
-        signal,
-      });
-    } catch (err) {
-      if (!(err instanceof GooglePlacesResponseTooLargeError)) {
-        openBreaker(BREAKER_OUTAGE_MS);
-      }
+    if (
+      typeof timeoutMs !== 'number' ||
+      !Number.isFinite(timeoutMs) ||
+      timeoutMs <= 0
+    ) {
       return { kind: 'fail' };
     }
-    if (response.ok) {
-      const bodyRead = await readBoundedJsonResponse(
-        response,
-        MAX_PLACES_JSON_BYTES,
-        signal
-      );
-      if (!bodyRead.ok) {
-        if (bodyRead.aborted || bodyRead.reason === 'stream_error') {
+    const boundedTimeoutMs = Math.min(
+      2_147_483_647,
+      Math.max(1, Math.floor(timeoutMs))
+    );
+    const controller = new AbortController();
+    let timedOut = false;
+    let resolveTimeout!: (value: typeof FETCH_TIMED_OUT) => void;
+    const timeoutPromise = new Promise<typeof FETCH_TIMED_OUT>((resolve) => {
+      resolveTimeout = resolve;
+    });
+
+    let timerId: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      timerId = null;
+      timedOut = true;
+      abortControllerBestEffort(controller);
+      queueMicrotask(() => {
+        resolveTimeout(FETCH_TIMED_OUT);
+      });
+    }, boundedTimeoutMs);
+
+    let fetchHandled = false;
+    try {
+      let fetchPromise: Promise<Response>;
+      try {
+        fetchPromise = Promise.resolve(
+          fetchImpl(url, {
+            method: 'GET',
+            headers: {
+              'X-Goog-Api-Key': key,
+              ...(fieldMask ? { 'X-Goog-FieldMask': fieldMask } : {}),
+            },
+            redirect: 'error',
+            signal: controller.signal,
+          })
+        );
+      } catch (err) {
+        if (!isResponseTooLargeError(err)) {
           openBreaker(BREAKER_OUTAGE_MS);
         }
         return { kind: 'fail' };
       }
-      return { kind: 'ok', body: bodyRead.value };
+
+      fetchPromise.then((lateRes) => {
+        if (
+          !fetchHandled &&
+          timedOut &&
+          lateRes !== null &&
+          typeof lateRes === 'object' &&
+          !safeIsArray(lateRes)
+        ) {
+          cancelUnreadResponseBody(lateRes as Response);
+        }
+      }, noop);
+
+      let raced: Response | typeof FETCH_TIMED_OUT;
+      try {
+        raced = await Promise.race([fetchPromise, timeoutPromise]);
+      } catch (err) {
+        fetchHandled = true;
+        if (!isResponseTooLargeError(err)) {
+          openBreaker(BREAKER_OUTAGE_MS);
+        }
+        return { kind: 'fail' };
+      }
+
+      if (raced === FETCH_TIMED_OUT) {
+        openBreaker(BREAKER_OUTAGE_MS);
+        return { kind: 'fail' };
+      }
+      fetchHandled = true;
+
+      if (raced === null || typeof raced !== 'object' || safeIsArray(raced)) {
+        openBreaker(BREAKER_OUTAGE_MS);
+        return { kind: 'fail' };
+      }
+      const response = raced as Response;
+
+      const okField = readResponseField(response, 'ok');
+      const statusField = readResponseField(response, 'status');
+      if (
+        !okField.ok ||
+        !statusField.ok ||
+        typeof okField.value !== 'boolean' ||
+        !isValidHttpStatus(statusField.value)
+      ) {
+        cancelUnreadResponseBody(response);
+        openBreaker(BREAKER_OUTAGE_MS);
+        return { kind: 'fail' };
+      }
+
+      const status = statusField.value;
+      const expectedOk = status >= 200 && status <= 299;
+      if (okField.value !== expectedOk) {
+        cancelUnreadResponseBody(response);
+        openBreaker(BREAKER_OUTAGE_MS);
+        return { kind: 'fail' };
+      }
+
+      if (status < 200 || (status >= 300 && status < 400)) {
+        cancelUnreadResponseBody(response);
+        openBreaker(BREAKER_OUTAGE_MS);
+        return { kind: 'fail' };
+      }
+
+      if (status === 204) {
+        cancelUnreadResponseBody(response);
+        return { kind: 'fail' };
+      }
+
+      if (status === 205) {
+        cancelUnreadResponseBody(response);
+        openBreaker(BREAKER_OUTAGE_MS);
+        return { kind: 'fail' };
+      }
+
+      if (okField.value === true) {
+        if (timedOut || isSignalAbortedSafe(controller.signal)) {
+          cancelUnreadResponseBody(response);
+          openBreaker(BREAKER_OUTAGE_MS);
+          return { kind: 'fail' };
+        }
+        const bodyRead = await readBoundedJsonResponse(
+          response,
+          MAX_PLACES_JSON_BYTES,
+          controller.signal
+        );
+        if (!bodyRead.ok) {
+          if (bodyRead.aborted || bodyRead.reason === 'stream_error') {
+            openBreaker(BREAKER_OUTAGE_MS);
+          }
+          return { kind: 'fail' };
+        }
+        return { kind: 'ok', body: bodyRead.value };
+      }
+
+      if (status === 404) {
+        cancelUnreadResponseBody(response);
+        return { kind: 'skip' };
+      }
+
+      let errorStatus = '';
+      const errRead = await readBoundedJsonResponse(
+        response,
+        MAX_PLACES_JSON_BYTES,
+        controller.signal
+      );
+      if (errRead.ok && isRecord(errRead.value)) {
+        const errorProp = readStrictOwnProperty(errRead.value, 'error');
+        if (errorProp.ok && errorProp.present && isRecord(errorProp.value)) {
+          const errStatusProp = readStrictOwnProperty(
+            errorProp.value,
+            'status'
+          );
+          if (
+            errStatusProp.ok &&
+            errStatusProp.present &&
+            typeof errStatusProp.value === 'string'
+          ) {
+            errorStatus = errStatusProp.value;
+          }
+        }
+      }
+
+      if (status === 429 || errorStatus === 'RESOURCE_EXHAUSTED') {
+        openBreaker(BREAKER_QUOTA_MS);
+      } else if (status === 401 || status === 403) {
+        openBreaker(BREAKER_REFUSED_MS);
+      } else if (
+        status >= 500 ||
+        (!errRead.ok && (errRead.aborted || errRead.reason === 'stream_error'))
+      ) {
+        openBreaker(BREAKER_OUTAGE_MS);
+      }
+      return { kind: 'fail' };
+    } finally {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
     }
-    if (response.status === 404) {
-      cancelUnreadResponseBody(response);
-      return { kind: 'skip' };
-    }
-    let status = '';
-    const errRead = await readBoundedJsonResponse(
-      response,
-      MAX_PLACES_JSON_BYTES,
-      signal
-    );
-    if (
-      errRead.ok &&
-      isRecord(errRead.value) &&
-      isRecord(errRead.value.error)
-    ) {
-      status = String(errRead.value.error.status ?? '');
-    }
-    if (response.status === 429 || status === 'RESOURCE_EXHAUSTED') {
-      openBreaker(BREAKER_QUOTA_MS);
-    } else if (response.status === 401 || response.status === 403) {
-      openBreaker(BREAKER_REFUSED_MS);
-    } else if (
-      response.status >= 500 ||
-      (!errRead.ok && (errRead.aborted || errRead.reason === 'stream_error'))
-    ) {
-      openBreaker(BREAKER_OUTAGE_MS);
-    }
-    return { kind: 'fail' };
   }
 
   async function load(
@@ -504,68 +1043,141 @@ export function createGooglePlacesPhotoClient(
     timeoutMs: number,
     budget: GoogleBudget
   ): Promise<GooglePlacePhotoSet | null> {
-    const key = readEnv(GOOGLE_PLACES_KEY_ENV)?.trim();
+    const key = readApiKey();
     const cap = parseDailyCap(readEnv(GOOGLE_PLACES_DAILY_CAP_ENV));
     if (!key || cap <= 0) return null;
-    if (now() < breakerOpenUntil) return null;
+    const startMs = readNowMs();
+    if (startMs === null || startMs < breakerOpenUntil) return null;
     // The details call plus one photo call per photo: reserved together, so a set is never cut short
     // by the cap half way. Calls that turn out not to be needed are refunded below.
-    const reservedDay = reserve(1 + count, cap, budget);
+    const reservedDay = reserve(1 + count, cap, budget, startMs);
     if (!reservedDay) return null;
 
-    // One deadline for the whole load: the photo calls get what the details call left.
-    const deadlineAt = now() + timeoutMs;
-    const remaining = (): number => deadlineAt - now();
-
-    const details = await call(
-      `${PLACES_BASE}/places/${encodeURIComponent(placeId)}`,
-      key,
-      'photos,googleMapsUri',
-      remaining()
-    );
-    if (details.kind !== 'ok' || !isRecord(details.body)) {
-      refund(reservedDay, count, budget);
-      return null;
-    }
-    const rawPhotos = Array.isArray(details.body.photos)
-      ? details.body.photos
-      : [];
-    const picked = rawPhotos
-      .filter(isRecord)
-      .filter((p) => typeof p.name === 'string' && PHOTO_NAME_RE.test(p.name))
-      .slice(skip, skip + count);
-    refund(reservedDay, count - picked.length, budget);
-    if (picked.length === 0) return null;
-
-    const photos = await Promise.all(
-      picked.map(async (p): Promise<GooglePlacePhoto | null> => {
-        if (now() < breakerOpenUntil || remaining() <= 0) {
-          refund(reservedDay, 1, budget);
-          return null;
-        }
-        const media = await call(
-          `${PLACES_BASE}/${String(p.name)}/media?maxHeightPx=900&maxWidthPx=1200&skipHttpRedirect=true`,
-          key,
-          null,
-          remaining()
-        );
-        if (media.kind !== 'ok' || !isRecord(media.body)) return null;
-        const uri = safeHttpsUrl(media.body.photoUri, PHOTO_HOSTS);
-        if (!uri) return null;
-        return {
-          uri,
-          width: positiveInt(p.widthPx),
-          height: positiveInt(p.heightPx),
-          attributions: parseAttributions(p.authorAttributions),
-        };
-      })
-    );
-    const shown = photos.filter((p): p is GooglePlacePhoto => p !== null);
-    if (shown.length === 0) return null;
-    return {
-      mapsUri: safeHttpsUrl(details.body.googleMapsUri, ATTRIBUTION_HOSTS),
-      photos: shown,
+    let unissuedCalls = 1 + count;
+    const releaseUnused = (calls: number): void => {
+      if (calls <= 0) return;
+      const toRefund = Math.min(unissuedCalls, calls);
+      if (toRefund <= 0) return;
+      unissuedCalls -= toRefund;
+      refund(reservedDay, toRefund, budget);
     };
+
+    try {
+      // One deadline for the whole load: the photo calls get what the details call left.
+      const deadlineAt = startMs + timeoutMs;
+      if (!Number.isFinite(deadlineAt)) {
+        return null;
+      }
+      const remaining = (): number => {
+        const currentMs = readNowMs();
+        if (currentMs === null) return 0;
+        return deadlineAt - currentMs;
+      };
+
+      const initialRemaining = remaining();
+      if (!Number.isFinite(initialRemaining) || initialRemaining <= 0) {
+        return null;
+      }
+
+      unissuedCalls -= 1;
+      const details = await call(
+        `${PLACES_BASE}/places/${encodeURIComponent(placeId)}`,
+        key,
+        'photos,googleMapsUri',
+        initialRemaining
+      );
+      if (details.kind !== 'ok' || !isRecord(details.body)) {
+        return null;
+      }
+      const mapsUriProp = readStrictOwnProperty(details.body, 'googleMapsUri');
+      const photosProp = readStrictOwnProperty(details.body, 'photos');
+      if (!mapsUriProp.ok || !photosProp.ok) {
+        return null;
+      }
+      const rawPhotos =
+        photosProp.present && photosProp.value !== undefined
+          ? readDensePlainArray(photosProp.value, MAX_PHOTOS_ARRAY_LENGTH)
+          : [];
+      if (rawPhotos === null) {
+        return null;
+      }
+
+      const candidates: PickedPhoto[] = [];
+      for (let i = 0; i < rawPhotos.length; i += 1) {
+        const p = rawPhotos[i];
+        if (!isRecord(p)) continue;
+        const nameProp = readStrictOwnProperty(p, 'name');
+        const widthProp = readStrictOwnProperty(p, 'widthPx');
+        const heightProp = readStrictOwnProperty(p, 'heightPx');
+        const attrProp = readStrictOwnProperty(p, 'authorAttributions');
+        if (!nameProp.ok || !widthProp.ok || !heightProp.ok || !attrProp.ok) {
+          continue;
+        }
+        if (
+          typeof nameProp.value !== 'string' ||
+          !PHOTO_NAME_RE.test(nameProp.value)
+        ) {
+          continue;
+        }
+        appendItem(candidates, {
+          name: nameProp.value,
+          width: positiveInt(widthProp.value),
+          height: positiveInt(heightProp.value),
+          attributions: parseAttributions(attrProp.value),
+        });
+      }
+
+      const picked = candidates.slice(skip, skip + count);
+      releaseUnused(count - picked.length);
+      if (picked.length === 0) return null;
+
+      const mapsUri = safeHttpsUrl(mapsUriProp.value, ATTRIBUTION_HOSTS);
+
+      const photos = await Promise.all(
+        picked.map(async (p): Promise<GooglePlacePhoto | null> => {
+          const photoNowMs = readNowMs();
+          const photoRemaining =
+            photoNowMs === null ? 0 : deadlineAt - photoNowMs;
+          if (
+            photoNowMs === null ||
+            photoNowMs < breakerOpenUntil ||
+            !Number.isFinite(photoRemaining) ||
+            photoRemaining <= 0
+          ) {
+            releaseUnused(1);
+            return null;
+          }
+          unissuedCalls -= 1;
+          const media = await call(
+            `${PLACES_BASE}/${p.name}/media?maxHeightPx=900&maxWidthPx=1200&skipHttpRedirect=true`,
+            key,
+            null,
+            photoRemaining
+          );
+          if (media.kind !== 'ok' || !isRecord(media.body)) return null;
+          const photoUriProp = readStrictOwnProperty(media.body, 'photoUri');
+          if (!photoUriProp.ok) return null;
+          const uri = safeHttpsUrl(photoUriProp.value, PHOTO_HOSTS);
+          if (!uri) return null;
+          return {
+            uri,
+            width: p.width,
+            height: p.height,
+            attributions: p.attributions,
+          };
+        })
+      );
+      const shown = photos.filter((p): p is GooglePlacePhoto => p !== null);
+      if (shown.length === 0) return null;
+      return {
+        mapsUri,
+        photos: shown,
+      };
+    } finally {
+      if (unissuedCalls > 0) {
+        releaseUnused(unissuedCalls);
+      }
+    }
   }
 
   /**
@@ -575,10 +1187,19 @@ export function createGooglePlacesPhotoClient(
    * off, so a stop never shows a button that would open empty.
    */
   function available(budget: GoogleBudget = 'cover'): boolean {
-    const key = readEnv(GOOGLE_PLACES_KEY_ENV)?.trim();
+    if (!isGoogleBudget(budget)) return false;
+    const key = readApiKey();
     const cap = parseDailyCap(readEnv(GOOGLE_PLACES_DAILY_CAP_ENV));
-    if (!key || cap <= 0 || now() < breakerOpenUntil) return false;
-    return fits(budget === 'gallery' ? GALLERY_CALLS_PER_OPEN : 2, cap, budget);
+    const nowMs = readNowMs();
+    if (!key || cap <= 0 || nowMs === null || nowMs < breakerOpenUntil) {
+      return false;
+    }
+    return fits(
+      budget === 'gallery' ? GALLERY_CALLS_PER_OPEN : 2,
+      cap,
+      budget,
+      nowMs
+    );
   }
 
   /**
@@ -591,19 +1212,40 @@ export function createGooglePlacesPhotoClient(
   ): Promise<GooglePlacePhotoSet | null> {
     const placeId = sanitizeGooglePlaceId(googlePlaceId);
     if (!placeId) return Promise.resolve(null);
-    const skip = Math.min(
-      MAX_PHOTOS - 1,
-      Math.max(0, Math.floor(options.skip ?? 0))
-    );
-    const count = Math.min(
-      MAX_PHOTOS,
-      Math.max(1, Math.floor(options.count ?? 1))
-    );
-    const timeoutMs = Math.min(
-      10_000,
-      Math.max(500, options.timeoutMs ?? 3_000)
-    );
-    const budget: GoogleBudget = options.budget ?? 'cover';
+
+    let skip = 0;
+    let count = 1;
+    let timeoutMs = 3_000;
+    let budget: GoogleBudget = 'cover';
+
+    if (options !== undefined) {
+      if (!isRecord(options)) return Promise.resolve(null);
+      const skipProp = readStrictOwnProperty(options, 'skip');
+      const countProp = readStrictOwnProperty(options, 'count');
+      const timeoutProp = readStrictOwnProperty(options, 'timeoutMs');
+      const budgetProp = readStrictOwnProperty(options, 'budget');
+      if (!skipProp.ok || !countProp.ok || !timeoutProp.ok || !budgetProp.ok) {
+        return Promise.resolve(null);
+      }
+
+      if (skipProp.present && skipProp.value !== undefined) {
+        if (!isSafeNonNegativeInt(skipProp.value)) return Promise.resolve(null);
+        skip = Math.min(MAX_PHOTOS - 1, skipProp.value);
+      }
+      if (countProp.present && countProp.value !== undefined) {
+        if (!isSafePositiveInt(countProp.value)) return Promise.resolve(null);
+        count = Math.min(MAX_PHOTOS, countProp.value);
+      }
+      if (timeoutProp.present && timeoutProp.value !== undefined) {
+        if (!isSafePositiveInt(timeoutProp.value)) return Promise.resolve(null);
+        timeoutMs = Math.min(10_000, Math.max(500, timeoutProp.value));
+      }
+      if (budgetProp.present && budgetProp.value !== undefined) {
+        if (!isGoogleBudget(budgetProp.value)) return Promise.resolve(null);
+        budget = budgetProp.value;
+      }
+    }
+
     const coalesceKey = `${placeId}|${skip}|${count}|${budget}`;
     const running = inFlight.get(coalesceKey);
     if (running) return running;
@@ -620,11 +1262,16 @@ export function createGooglePlacesPhotoClient(
     fetchPlacePhotos,
     available,
     /** For tests and diagnostics: today's reserved calls and whether the breaker is open. */
-    state: () => ({
-      spentToday: today() === spendDay ? spentToday : 0,
-      galleryToday: today() === spendDay ? galleryToday : 0,
-      breakerOpen: now() < breakerOpenUntil,
-    }),
+    state: () => {
+      const nowMs = readNowMs();
+      const day = nowMs === null ? null : utcDayFromMs(nowMs);
+      return {
+        spentToday: day !== null && day === spendDay ? spentToday : 0,
+        galleryToday: day !== null && day === spendDay ? galleryToday : 0,
+        breakerOpen:
+          nowMs === null ? breakerOpenUntil > 0 : nowMs < breakerOpenUntil,
+      };
+    },
   };
 }
 
