@@ -22,10 +22,12 @@ import {
   MAX_DB_IN_FILTER_ENCODED_CHARS,
   PartialResolveApplyError,
   chunkModelKeysForPostgrestIn,
+  createResolveClient,
   createSupabasePlaceIdStore,
   extractPartialApplyAudit,
   formatErrorMessage,
   parseResolveArgs,
+  redactSecrets,
   resolveGooglePlaceIds,
   runResolve,
   writeAuditLinesToStderr,
@@ -881,6 +883,290 @@ describe('resolve-google-place-ids Wave 187 hardening (DOS/Rate#5887)', () => {
       assert.ok(dryStopped.plan.stoppedEarly !== null);
       for (const secret of allSecrets) {
         assert.equal(dryStopped.plan.stoppedEarly.includes(secret), false);
+      }
+    });
+
+    it('snapshots getter-backed env once so toggling credentials cannot bypass runSecrets redaction (DOS/Rate#5911)', async () => {
+      const FIRST_SUPA_SECRET = makeOpaqueToken('opaque_', 'toctou_', 'first_', '5911');
+      const SECOND_SUPA_SECRET = makeOpaqueToken('opaque_', 'toctou_', 'second_', '5911');
+      const FIRST_URL = makeOpaqueToken('https://', 'opaque-first-5911', '.example.internal/');
+      const SECOND_URL = makeOpaqueToken('https://', 'opaque-second-5911', '.example.internal/');
+      const FIRST_GOOGLE_KEY = makeOpaqueToken('opaque_', 'gkey_', 'first_', '5911');
+      const SECOND_GOOGLE_KEY = makeOpaqueToken('opaque_', 'gkey_', 'second_', '5911');
+      const FIRST_WORKER_PW = makeOpaqueToken('opaque_', 'wpw_', 'first_', '5911');
+      const SECOND_WORKER_PW = makeOpaqueToken('opaque_', 'wpw_', 'second_', '5911');
+
+      const makeTogglingEnv = () => {
+        const counts = {
+          SUPABASE_SECRET_KEY: 0,
+          SUPABASE_URL: 0,
+          GOOGLE_PLACES_SERVER_KEY: 0,
+          RATE_WORKER_PASSWORD: 0,
+        };
+        const env: Record<string, unknown> = {};
+        const defineToggle = (key: keyof typeof counts, firstVal: string, secondVal: string) => {
+          Object.defineProperty(env, key, {
+            enumerable: true,
+            configurable: true,
+            get() {
+              counts[key] += 1;
+              return counts[key] === 1 ? firstVal : secondVal;
+            },
+          });
+        };
+        defineToggle('SUPABASE_SECRET_KEY', FIRST_SUPA_SECRET, SECOND_SUPA_SECRET);
+        defineToggle('SUPABASE_URL', FIRST_URL, SECOND_URL);
+        defineToggle('GOOGLE_PLACES_SERVER_KEY', FIRST_GOOGLE_KEY, SECOND_GOOGLE_KEY);
+        defineToggle('RATE_WORKER_PASSWORD', FIRST_WORKER_PW, SECOND_WORKER_PW);
+        return { env: env as NodeJS.ProcessEnv, counts };
+      };
+
+      // 1. Injected clientFactory throws its received opaque credentials from the env snapshot.
+      const { env: env1, counts: counts1 } = makeTogglingEnv();
+      let seenProto: unknown = Symbol('unset');
+      let seenFrozen = false;
+      let seenCreds: Record<string, string | undefined> = {};
+
+      await assert.rejects(
+        resolveGooglePlaceIds({ apply: false, maxCalls: 10 }, env1, {
+          createResolveClientFn: async receivedEnv => {
+            seenProto = Object.getPrototypeOf(receivedEnv);
+            seenFrozen = Object.isFrozen(receivedEnv);
+            seenCreds = {
+              SUPABASE_SECRET_KEY: receivedEnv.SUPABASE_SECRET_KEY,
+              SUPABASE_URL: receivedEnv.SUPABASE_URL,
+              GOOGLE_PLACES_SERVER_KEY: receivedEnv.GOOGLE_PLACES_SERVER_KEY,
+              RATE_WORKER_PASSWORD: receivedEnv.RATE_WORKER_PASSWORD,
+            };
+            const normalizedUrl = (receivedEnv.SUPABASE_URL ?? '').replace(/\/+$/, '');
+            throw new Error(
+              `clientFactory boom cred=${receivedEnv.SUPABASE_SECRET_KEY} url=${normalizedUrl} gkey=${receivedEnv.GOOGLE_PLACES_SERVER_KEY} pw=${receivedEnv.RATE_WORKER_PASSWORD}`
+            );
+          },
+          createSearchFn: () => async () => [],
+        }),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.equal('cause' in err, false);
+          assert.match(err.message, /\[REDACTED\]/);
+          for (const secret of [
+            FIRST_SUPA_SECRET,
+            SECOND_SUPA_SECRET,
+            FIRST_URL,
+            FIRST_URL.replace(/\/+$/, ''),
+            SECOND_URL,
+            FIRST_GOOGLE_KEY,
+            SECOND_GOOGLE_KEY,
+            FIRST_WORKER_PW,
+            SECOND_WORKER_PW,
+          ]) {
+            assert.equal(err.message.includes(secret), false, `leaked ${secret}`);
+          }
+          return true;
+        }
+      );
+
+      assert.equal(seenProto, null, 'forwarded env snapshot must be null-prototype');
+      assert.equal(seenFrozen, true, 'forwarded env snapshot must be frozen');
+      assert.deepEqual(seenCreds, {
+        SUPABASE_SECRET_KEY: FIRST_SUPA_SECRET,
+        SUPABASE_URL: FIRST_URL,
+        GOOGLE_PLACES_SERVER_KEY: FIRST_GOOGLE_KEY,
+        RATE_WORKER_PASSWORD: FIRST_WORKER_PW,
+      });
+      assert.deepEqual(counts1, {
+        SUPABASE_SECRET_KEY: 1,
+        SUPABASE_URL: 1,
+        GOOGLE_PLACES_SERVER_KEY: 1,
+        RATE_WORKER_PASSWORD: 1,
+      });
+
+      // 2. Downstream partial-apply DB write throw with toggling env still reads each getter once
+      // and redacts 100% of credentials in PartialResolveApplyError.
+      const { env: env2, counts: counts2 } = makeTogglingEnv();
+      let caughtPartial: unknown;
+      try {
+        await resolveGooglePlaceIds({ apply: true, expect: 1, maxCalls: 10 }, env2, {
+          createResolveClientFn: async receivedEnv => ({
+            client: makeSupabaseClient({
+              onSelect: () => ({
+                data: [makeDbRow(makePlace('place:hcm:toctou', 1))],
+                error: null,
+                status: 200,
+              }),
+              onUpdate: () => {
+                throw new Error(
+                  `write boom cred=${receivedEnv.SUPABASE_SECRET_KEY} url=${receivedEnv.SUPABASE_URL} gkey=${receivedEnv.GOOGLE_PLACES_SERVER_KEY}`
+                );
+              },
+            }),
+            signOut: async () => undefined,
+          }),
+          createSearchFn: () => async p => [{ id: ID_A, name: p.name, lat: p.lat, lng: p.lng }],
+        });
+      } catch (err) {
+        caughtPartial = err;
+      }
+
+      assert.ok(caughtPartial instanceof PartialResolveApplyError);
+      assert.equal('cause' in caughtPartial, false);
+      assert.match(caughtPartial.summary, /\[REDACTED\]/);
+      for (const secret of [
+        FIRST_SUPA_SECRET,
+        SECOND_SUPA_SECRET,
+        FIRST_URL,
+        SECOND_URL,
+        FIRST_GOOGLE_KEY,
+        SECOND_GOOGLE_KEY,
+      ]) {
+        assert.equal(caughtPartial.message.includes(secret), false);
+        assert.equal(caughtPartial.summary.includes(secret), false);
+      }
+      assert.deepEqual(counts2, {
+        SUPABASE_SECRET_KEY: 1,
+        SUPABASE_URL: 1,
+        GOOGLE_PLACES_SERVER_KEY: 1,
+        RATE_WORKER_PASSWORD: 1,
+      });
+
+      // 3. Direct createResolveClient with toggling getter also reads once and redacts on throw.
+      const { env: env3, counts: counts3 } = makeTogglingEnv();
+      await assert.rejects(
+        createResolveClient(env3, {
+          createSecretClientFn: async forwardedEnv => {
+            throw new Error(
+              `secret factory boom ${forwardedEnv.SUPABASE_SECRET_KEY} ${forwardedEnv.SUPABASE_URL}`
+            );
+          },
+        }),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, /\[REDACTED\]/);
+          assert.equal(err.message.includes(FIRST_SUPA_SECRET), false);
+          assert.equal(err.message.includes(SECOND_SUPA_SECRET), false);
+          assert.equal(err.message.includes(FIRST_URL), false);
+          assert.equal(err.message.includes(SECOND_URL), false);
+          return true;
+        }
+      );
+      assert.deepEqual(counts3, {
+        SUPABASE_SECRET_KEY: 1,
+        SUPABASE_URL: 1,
+        GOOGLE_PLACES_SERVER_KEY: 1,
+        RATE_WORKER_PASSWORD: 1,
+      });
+    });
+
+    it('redacts secrets preceded by 16 KiB+ leading control chars/whitespace without slicing a secret prefix (DOS/Rate#5911)', async () => {
+      const secret = makeOpaqueToken('opaque_', 'padded_', 'secret_', '5911_xyz987');
+      const paddedNewlines = `${'\n'.repeat(16_360)}${secret}`;
+      const redactedNewlines = redactSecrets(paddedNewlines, [secret]);
+      assert.equal(redactedNewlines, '[REDACTED]');
+      assert.equal(redactedNewlines.includes('opaque_padded_'), false);
+
+      const paddedMixed = `${' \t\r\n'.repeat(6000)}prefix ${secret} https://admin:s3cr3t@db.example.internal/rest`;
+      const redactedMixed = redactSecrets(paddedMixed, [secret]);
+      assert.equal(redactedMixed.includes(secret), false);
+      assert.equal(redactedMixed.includes('opaque_padded_'), false);
+      assert.equal(redactedMixed.includes('admin:s3cr3t'), false);
+      assert.equal(
+        redactedMixed,
+        'prefix [REDACTED] https://[REDACTED]:[REDACTED]@db.example.internal/rest'
+      );
+
+      // Token-only URL userinfo without password is also redacted in linear time.
+      const tokenUrl = `${'\n'.repeat(16_360)}https://onlytoken123@proxy.example.internal/path`;
+      assert.equal(redactSecrets(tokenUrl), 'https://[REDACTED]@proxy.example.internal/path');
+
+      // formatErrorMessage with env also redacts leading-padded secret without leaking a prefix.
+      const formatted = formatErrorMessage(new Error(`${'\n'.repeat(16_360)}${secret}`), {
+        SUPABASE_SECRET_KEY: secret,
+      });
+      assert.equal(formatted, '[REDACTED]');
+      assert.equal(formatted.includes('opaque_padded_'), false);
+
+      // URLs preceded by +, -, ., or digits still have userinfo redacted (no scheme walkback bypass).
+      for (const prefix of ['+', '-', '...', '1.']) {
+        const out = redactSecrets(`${prefix}https://user:pass@db.example.com/path`);
+        assert.equal(out, `${prefix}https://[REDACTED]:[REDACTED]@db.example.com/path`);
+        assert.equal(out.includes('user:pass'), false);
+      }
+      assert.equal(redactSecrets('123://a@b'), '123://a@b');
+
+      // Shrinkage of an earlier long Bearer token does not pull a truncated lookahead tail secret
+      // prefix into the redacted output.
+      const shrunkTail = `Bearer ${'x'.repeat(20_456)} ${secret}`;
+      const redactedShrunk = redactSecrets(shrunkTail, [secret]);
+      assert.equal(redactedShrunk, 'Bearer [REDACTED]');
+      assert.equal(redactedShrunk.includes('opaque_padded_'), false);
+
+      // Slash-heavy SUPABASE_URL in env is normalized in linear time (no ReDoS).
+      const slashHeavyUrl = `${'/'.repeat(100_000)}a`;
+      const t0 = Date.now();
+      const slashFormatted = formatErrorMessage(new Error('plain failure'), {
+        SUPABASE_URL: slashHeavyUrl,
+      });
+      assert.equal(slashFormatted, 'plain failure');
+      assert.ok(Date.now() - t0 < 1000, 'slash-heavy SUPABASE_URL must normalize in linear time');
+
+      // Throwing/write-only accessors on snapshot-only keys fail closed without leaking getter errors.
+      for (const snapKey of ['GOOGLE_PLACES_API_KEY', 'SUPABASE_SERVICE_ROLE_KEY'] as const) {
+        const throwingEnv = Object.defineProperty(
+          {
+            GOOGLE_PLACES_SERVER_KEY: CUSTOM_GOOGLE_SERVER_KEY,
+            SUPABASE_URL: CUSTOM_URL,
+            SUPABASE_SECRET_KEY: CUSTOM_SUPA_SECRET,
+          } as Record<string, unknown>,
+          snapKey,
+          {
+            enumerable: true,
+            configurable: true,
+            get() {
+              throw new Error(`LEAKED_SNAP_${snapKey}`);
+            },
+          }
+        ) as NodeJS.ProcessEnv;
+        await assert.rejects(
+          resolveGooglePlaceIds({ apply: false, maxCalls: 10 }, throwingEnv, {
+            createResolveClientFn: async () => ({
+              client: makeSupabaseClient({ onSelect: () => ({ data: [], error: null }) }),
+              signOut: async () => undefined,
+            }),
+            createSearchFn: () => async () => [],
+          }),
+          err => {
+            assert.ok(err instanceof Error);
+            assert.match(err.message, /could not be read/);
+            assert.doesNotMatch(err.message, /LEAKED_SNAP_/);
+            return true;
+          }
+        );
+
+        const writeOnlyEnv = Object.defineProperty(
+          {
+            GOOGLE_PLACES_SERVER_KEY: CUSTOM_GOOGLE_SERVER_KEY,
+            SUPABASE_URL: CUSTOM_URL,
+            SUPABASE_SECRET_KEY: CUSTOM_SUPA_SECRET,
+          } as Record<string, unknown>,
+          snapKey,
+          {
+            enumerable: true,
+            configurable: true,
+            set() {
+              // write-only
+            },
+          }
+        ) as NodeJS.ProcessEnv;
+        await assert.rejects(
+          resolveGooglePlaceIds({ apply: false, maxCalls: 10 }, writeOnlyEnv, {
+            createResolveClientFn: async () => ({
+              client: makeSupabaseClient({ onSelect: () => ({ data: [], error: null }) }),
+              signOut: async () => undefined,
+            }),
+            createSearchFn: () => async () => [],
+          }),
+          /write-only accessor/
+        );
       }
     });
   });
