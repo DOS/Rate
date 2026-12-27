@@ -511,8 +511,8 @@ describe('Select Wave 176 hardening (DOS/Rate#5736)', () => {
       );
       assert.match(
         cssCode,
-        /\.select:disabled\s*\{[^}]*cursor:\s*not-allowed;/,
-        'select.module.css must set cursor: not-allowed on .select:disabled'
+        /\.select:disabled\s*\{[^}]*cursor:\s*not-allowed;[^}]*opacity:\s*0\.5;/,
+        'select.module.css must set cursor: not-allowed and opacity: 0.5 on .select:disabled'
       );
       assert.match(
         cssCode,
