@@ -24,9 +24,11 @@ import {
 } from '@/server/rate/api-handler';
 import { normalizeOpenApiServerOrigin } from '@/server/rate/openapi';
 import {
+  HAS_CONTROL_CHAR_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
+  safeIsArray,
   safeIsError,
   setOwnProperty,
 } from '@/lib/client-guards';
@@ -53,11 +55,69 @@ const RESEND_AUDIENCE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const VERCEL_PREVIEW_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.vercel\.app$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const UPSTREAM_FETCH_TIMED_OUT = Symbol(
+  'watchlist_unsubscribe_upstream_timed_out'
+);
+const TYPED_ARRAY_BYTE_LENGTH_GETTER = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  'byteLength'
+)?.get;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
 ]);
+
+type SafePropRead =
+  | { readonly ok: true; readonly present: false; readonly value: undefined }
+  | { readonly ok: true; readonly present: true; readonly value: unknown }
+  | { readonly ok: false };
+
+interface UpstreamResponseStatus {
+  readonly accepted: boolean;
+  readonly status: number | null;
+  readonly canRetryConflict: boolean;
+}
+
+type UpstreamFetchResult =
+  | { readonly ok: true; readonly response: unknown }
+  | {
+      readonly ok: false;
+      readonly timedOut: boolean;
+      readonly error?: unknown;
+    };
+
+function noop(): void {}
+
+function safeLogError(message: string, meta?: Record<string, unknown>): void {
+  try {
+    log.error(message, meta);
+  } catch {
+    // Ignore logger failure on adversarial error objects
+  }
+}
+
+function safeHasOwnProto(value: object): boolean {
+  try {
+    return Object.hasOwn(value, '__proto__');
+  } catch {
+    return true;
+  }
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  return !safeHasOwnProto(value);
+}
+
+function safeIsResponse(value: unknown): value is Response {
+  if (typeof Response !== 'function') return false;
+  try {
+    return value instanceof Response;
+  } catch {
+    return false;
+  }
+}
 
 function safeIsUint8Array(value: unknown): value is Uint8Array {
   try {
@@ -67,15 +127,246 @@ function safeIsUint8Array(value: unknown): value is Uint8Array {
   }
 }
 
+function readSafeOwnProperty(target: unknown, key: string): SafePropRead {
+  if (
+    target === null ||
+    typeof target !== 'object' ||
+    safeIsArray(target) ||
+    UNSAFE_KEYS.has(key)
+  ) {
+    return { ok: false };
+  }
+  try {
+    if (!Object.hasOwn(target, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (!desc) {
+      return { ok: false };
+    }
+    if (Object.hasOwn(desc, 'value')) {
+      return { ok: true, present: true, value: desc.value };
+    }
+    if (Object.hasOwn(desc, 'get') && typeof desc.get === 'function') {
+      return { ok: true, present: true, value: desc.get.call(target) };
+    }
+    // Reject write-only accessors (setter without getter).
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function readOwnOrNativeProtoProp(
+  target: unknown,
+  key: string,
+  isNativeInstance: boolean,
+  nativeProto: object | undefined
+): SafePropRead {
+  const own = readSafeOwnProperty(target, key);
+  if (!own.ok || own.present) {
+    return own;
+  }
+  if (!isNativeInstance || !nativeProto) {
+    return { ok: true, present: false, value: undefined };
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(nativeProto, key);
+    if (!desc) {
+      return { ok: true, present: false, value: undefined };
+    }
+    if (Object.hasOwn(desc, 'value')) {
+      return { ok: true, present: true, value: desc.value };
+    }
+    if (Object.hasOwn(desc, 'get') && typeof desc.get === 'function') {
+      return { ok: true, present: true, value: desc.get.call(target) };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function readEnvProp(
+  key: string
+): { readonly ok: true; readonly value: string } | { readonly ok: false } {
+  let envObj: unknown;
+  try {
+    envObj = typeof process !== 'undefined' ? process.env : undefined;
+  } catch {
+    return { ok: false };
+  }
+  if (
+    envObj === null ||
+    typeof envObj !== 'object' ||
+    safeIsArray(envObj) ||
+    safeHasOwnProto(envObj)
+  ) {
+    return { ok: false };
+  }
+  const prop = readSafeOwnProperty(envObj, key);
+  if (!prop.ok) {
+    return { ok: false };
+  }
+  if (!prop.present || prop.value === undefined) {
+    return { ok: true, value: '' };
+  }
+  if (typeof prop.value !== 'string') {
+    return { ok: false };
+  }
+  return { ok: true, value: prop.value };
+}
+
+function readEnvString(key: string): string {
+  const prop = readEnvProp(key);
+  return prop.ok ? prop.value : '';
+}
+
+function hasHttpHeaderControlChar(value: string): boolean {
+  return HAS_CONTROL_CHAR_RE.test(value.replaceAll('\t', ' '));
+}
+
 function readOwnProperty(
   record: Record<string, unknown>,
   key: string
 ): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+  if (!isStrictPlainRecord(record)) return undefined;
+  const prop = readSafeOwnProperty(record, key);
+  return prop.ok && prop.present ? prop.value : undefined;
+}
+
+function readUpstreamResponseStatus(res: unknown): UpstreamResponseStatus {
   try {
-    return Object.hasOwn(record, key) ? record[key] : undefined;
+    if (
+      res === null ||
+      typeof res !== 'object' ||
+      safeIsArray(res) ||
+      safeHasOwnProto(res)
+    ) {
+      return { accepted: false, status: null, canRetryConflict: false };
+    }
+    const proto = Object.getPrototypeOf(res);
+    const isNativeRes = safeIsResponse(res);
+    if (!isNativeRes && proto !== Object.prototype && proto !== null) {
+      return { accepted: false, status: null, canRetryConflict: false };
+    }
+
+    const responseProto =
+      typeof Response === 'function' ? Response.prototype : undefined;
+    const okProp = readOwnOrNativeProtoProp(
+      res,
+      'ok',
+      isNativeRes,
+      responseProto
+    );
+    const statusProp = readOwnOrNativeProtoProp(
+      res,
+      'status',
+      isNativeRes,
+      responseProto
+    );
+    if (
+      !okProp.ok ||
+      !okProp.present ||
+      !statusProp.ok ||
+      !statusProp.present
+    ) {
+      return { accepted: false, status: null, canRetryConflict: false };
+    }
+
+    const okVal = okProp.value;
+    const statusVal = statusProp.value;
+    if (typeof okVal !== 'boolean') {
+      return { accepted: false, status: null, canRetryConflict: false };
+    }
+    if (
+      typeof statusVal !== 'number' ||
+      Object.is(statusVal, -0) ||
+      !Number.isSafeInteger(statusVal) ||
+      statusVal < 100 ||
+      statusVal > 599
+    ) {
+      return { accepted: false, status: null, canRetryConflict: false };
+    }
+
+    const accepted =
+      okVal === true &&
+      statusVal >= 200 &&
+      statusVal < 300 &&
+      statusVal !== 205;
+    const canRetryConflict =
+      okVal === false && (statusVal === 409 || statusVal === 422);
+
+    return { accepted, status: statusVal, canRetryConflict };
   } catch {
-    return undefined;
+    return { accepted: false, status: null, canRetryConflict: false };
+  } finally {
+    cancelUnreadResponseBody(res as Response);
+  }
+}
+
+async function fetchWithUpstreamTimeout(
+  url: string,
+  init: Omit<RequestInit, 'signal'>,
+  timeoutLabel: string
+): Promise<UpstreamFetchResult> {
+  const controller = new AbortController();
+  let timedOut = false;
+  let fetchWon = false;
+
+  let resolveTimeout!: (value: typeof UPSTREAM_FETCH_TIMED_OUT) => void;
+  const timeoutPromise = new Promise<typeof UPSTREAM_FETCH_TIMED_OUT>(
+    (resolve) => {
+      resolveTimeout = resolve;
+    }
+  );
+
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    try {
+      const timeoutErr = new Error(`${timeoutLabel} timed out`);
+      timeoutErr.name = 'TimeoutError';
+      controller.abort(timeoutErr);
+    } catch {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors on custom or already-aborted controllers.
+      }
+    }
+    resolveTimeout(UPSTREAM_FETCH_TIMED_OUT);
+  }, UPSTREAM_TIMEOUT_MS);
+
+  try {
+    const fetchPromise = Promise.resolve(
+      fetch(url, {
+        ...init,
+        signal: controller.signal,
+      })
+    );
+    fetchPromise.then((lateRes) => {
+      if (timedOut && !fetchWon) {
+        cancelUnreadResponseBody(lateRes as Response);
+      }
+    }, noop);
+
+    const raced: unknown = await Promise.race([fetchPromise, timeoutPromise]);
+    if (
+      raced === UPSTREAM_FETCH_TIMED_OUT ||
+      timedOut ||
+      controller.signal.aborted
+    ) {
+      if (raced !== UPSTREAM_FETCH_TIMED_OUT) {
+        cancelUnreadResponseBody(raced as Response);
+      }
+      return { ok: false, timedOut: true };
+    }
+    fetchWon = true;
+    return { ok: true, response: raced };
+  } catch (err: unknown) {
+    return { ok: false, timedOut, error: err };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -121,13 +412,10 @@ function isLoopbackUrlHostname(hostname: string): boolean {
 function collectTrustedPreviewHosts(): string[] {
   const out: string[] = [];
   for (const candidate of [
-    process.env.VERCEL_URL,
-    process.env.VERCEL_BRANCH_URL,
+    readEnvString('VERCEL_URL'),
+    readEnvString('VERCEL_BRANCH_URL'),
   ]) {
-    if (
-      typeof candidate !== 'string' ||
-      HAS_LONE_SURROGATE_RE.test(candidate)
-    ) {
+    if (!candidate || HAS_LONE_SURROGATE_RE.test(candidate)) {
       continue;
     }
     const cleaned = candidate.trim().toLowerCase();
@@ -140,7 +428,7 @@ function collectTrustedPreviewHosts(): string[] {
 
 function resolveSafeRedirectOrigin(request: Request): string {
   const configuredOrigin = normalizeOpenApiServerOrigin(
-    process.env.APP_PUBLIC_URL || 'https://rate.vn'
+    readEnvString('APP_PUBLIC_URL') || 'https://rate.vn'
   );
   try {
     const reqUrl = new URL(request.url);
@@ -241,7 +529,7 @@ function isTrustedSameOriginPost(request: Request): boolean {
 
   const trustedOrigins = new Set<string>([
     normalizeOpenApiServerOrigin(
-      process.env.APP_PUBLIC_URL || 'https://rate.vn'
+      readEnvString('APP_PUBLIC_URL') || 'https://rate.vn'
     ),
   ]);
   if (
@@ -273,7 +561,7 @@ function isTrustedSameOriginPost(request: Request): boolean {
   // Only prefer X-Forwarded-Host when set by Vercel or when it already resolves
   // to an allowlisted canonical origin (e.g. `rate.vn:443` behind an ingress proxy).
   const effectiveOrigin =
-    process.env.VERCEL === '1'
+    readEnvString('VERCEL') === '1'
       ? (forwardedOrigin ?? directOrigin)
       : forwardedOrigin && trustedOrigins.has(forwardedOrigin)
         ? forwardedOrigin
@@ -322,26 +610,72 @@ async function readBoundedRawBody(
       ? normalizeZero(Math.floor(maxBytes))
       : MAX_UNSUBSCRIBE_BODY_BYTES;
   const rawLength = safeHeaderGet(request, 'content-length');
-  if (rawLength !== null && rawLength.trim() !== '') {
+  let declaredLength: number | null = null;
+  if (rawLength !== null) {
+    if (
+      HAS_LONE_SURROGATE_RE.test(rawLength) ||
+      hasHttpHeaderControlChar(rawLength)
+    ) {
+      return { kind: 'malformed' };
+    }
     const trimmedLength = rawLength.trim();
-    if (!DIGITS_ONLY_RE.test(trimmedLength)) {
-      return { kind: 'malformed' };
-    }
-    const declared = Number.parseInt(trimmedLength, 10);
-    if (!Number.isSafeInteger(declared) || declared < 0) {
-      return { kind: 'malformed' };
-    }
-    if (declared > safeMaxBytes) {
-      return { kind: 'too_large' };
+    if (trimmedLength !== '') {
+      if (!DIGITS_ONLY_RE.test(trimmedLength)) {
+        return { kind: 'malformed' };
+      }
+      const declared = Number.parseInt(trimmedLength, 10);
+      if (!Number.isSafeInteger(declared) || declared < 0) {
+        return { kind: 'malformed' };
+      }
+      if (declared > safeMaxBytes) {
+        return { kind: 'too_large' };
+      }
+      declaredLength = declared;
     }
   }
-  if (!request.body) {
+
+  let body: ReadableStream<Uint8Array> | null;
+  try {
+    const rawBody: unknown = request?.body;
+    if (rawBody === null || rawBody === undefined) {
+      body = null;
+    } else if (typeof rawBody === 'object' && !safeIsArray(rawBody)) {
+      body = rawBody as ReadableStream<Uint8Array>;
+    } else {
+      return { kind: 'malformed' };
+    }
+  } catch {
+    return { kind: 'malformed' };
+  }
+
+  if (body === null) {
+    if (declaredLength !== null && declaredLength > 0) {
+      return { kind: 'malformed' };
+    }
     return { kind: 'ok', bytes: new Uint8Array(0) };
   }
 
   let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    reader = request.body.getReader();
+    if (typeof body.getReader !== 'function') {
+      return { kind: 'malformed' };
+    }
+    const candidate: unknown = body.getReader();
+    if (
+      candidate === null ||
+      typeof candidate !== 'object' ||
+      safeIsArray(candidate) ||
+      typeof (candidate as { read?: unknown }).read !== 'function'
+    ) {
+      cancelStreamReaderBestEffort(
+        candidate as { cancel?: () => unknown } | null
+      );
+      releaseStreamReaderLockBestEffort(
+        candidate as { releaseLock?: () => unknown } | null
+      );
+      return { kind: 'malformed' };
+    }
+    reader = candidate as ReadableStreamDefaultReader<Uint8Array>;
   } catch {
     return { kind: 'malformed' };
   }
@@ -367,17 +701,34 @@ async function readBoundedRawBody(
       if (timedOut) {
         return { kind: 'malformed' };
       }
-      if (step === null || typeof step !== 'object' || Array.isArray(step)) {
+      if (!isStrictPlainRecord(step)) {
         cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
       }
-      const { done, value } = step as { done?: unknown; value?: unknown };
-      if (done === true) break;
+      const doneProp = readSafeOwnProperty(step, 'done');
+      if (
+        !doneProp.ok ||
+        !doneProp.present ||
+        typeof doneProp.value !== 'boolean'
+      ) {
+        cancelStreamReaderBestEffort(reader);
+        return { kind: 'malformed' };
+      }
+      if (doneProp.value) break;
+      const valueProp = readSafeOwnProperty(step, 'value');
+      if (!valueProp.ok || !valueProp.present) {
+        cancelStreamReaderBestEffort(reader);
+        return { kind: 'malformed' };
+      }
+      const value = valueProp.value;
       if (!safeIsUint8Array(value)) {
         cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
       }
-      const chunkLen = value.byteLength;
+      const chunkLen =
+        typeof TYPED_ARRAY_BYTE_LENGTH_GETTER === 'function'
+          ? TYPED_ARRAY_BYTE_LENGTH_GETTER.call(value)
+          : value.byteLength;
       if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
         cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
@@ -387,7 +738,11 @@ async function readBoundedRawBody(
         cancelStreamReaderBestEffort(reader);
         return { kind: 'too_large' };
       }
-      appendItem(chunks, value);
+      if (chunkLen > 0) {
+        const copy = new Uint8Array(chunkLen);
+        copy.set(value);
+        appendItem(chunks, copy);
+      }
     }
   } catch {
     if (!timedOut) {
@@ -399,15 +754,22 @@ async function readBoundedRawBody(
     releaseStreamReaderLockBestEffort(reader);
   }
 
-  const combined = new Uint8Array(size);
-  let offset = 0;
-  for (let i = 0; i < chunks.length; i += 1) {
-    const chunk = chunks[i];
-    if (!chunk) continue;
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  try {
+    const combined = new Uint8Array(size);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i];
+      if (!chunk) continue;
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if (offset !== size) {
+      return { kind: 'malformed' };
+    }
+    return { kind: 'ok', bytes: combined };
+  } catch {
+    return { kind: 'malformed' };
   }
-  return { kind: 'ok', bytes: combined };
 }
 
 function hasCaseInsensitiveOneClickPair(
@@ -488,7 +850,8 @@ async function extractPostUnsubscribeToken(
   const rawContentType = safeHeaderGet(request, 'content-type') ?? '';
   if (
     rawContentType.length > MAX_CONTENT_TYPE_HEADER_LENGTH ||
-    HAS_LONE_SURROGATE_RE.test(rawContentType)
+    HAS_LONE_SURROGATE_RE.test(rawContentType) ||
+    hasHttpHeaderControlChar(rawContentType)
   ) {
     return {
       ok: false,
@@ -708,8 +1071,18 @@ interface PersistenceConfig {
 
 function resolvePersistenceConfig():
   { ok: true; config: PersistenceConfig } | { ok: false; error: string } {
-  const resendKeyRaw = process.env.RESEND_API_KEY?.trim() ?? '';
-  const resendAudienceRaw = process.env.RESEND_AUDIENCE_ID?.trim() ?? '';
+  const resendKeyProp = readEnvProp('RESEND_API_KEY');
+  const resendAudienceProp = readEnvProp('RESEND_AUDIENCE_ID');
+  const webhookProp = readEnvProp('RATE_UNSUBSCRIBE_WEBHOOK_URL');
+  if (!resendKeyProp.ok || !resendAudienceProp.ok || !webhookProp.ok) {
+    return {
+      ok: false,
+      error: 'Unsubscribe persistence is misconfigured',
+    };
+  }
+
+  const resendKeyRaw = resendKeyProp.value.trim();
+  const resendAudienceRaw = resendAudienceProp.value.trim();
   let resend: { apiKey: string; audienceId: string } | null = null;
   if (resendAudienceRaw && !resendKeyRaw) {
     return {
@@ -732,7 +1105,7 @@ function resolvePersistenceConfig():
     resend = { apiKey: resendKeyRaw, audienceId: resendAudienceRaw };
   }
 
-  const rawWebhook = process.env.RATE_UNSUBSCRIBE_WEBHOOK_URL?.trim() ?? '';
+  const rawWebhook = webhookProp.value.trim();
   let webhookUrl: string | null = null;
   if (rawWebhook) {
     if (
@@ -744,7 +1117,14 @@ function resolvePersistenceConfig():
         error: 'Unsubscribe webhook URL must be a public https:// endpoint',
       };
     }
-    webhookUrl = new URL(rawWebhook).toString();
+    try {
+      webhookUrl = new URL(rawWebhook).toString();
+    } catch {
+      return {
+        ok: false,
+        error: 'Unsubscribe webhook URL must be a public https:// endpoint',
+      };
+    }
   }
 
   if (!resend && !webhookUrl) {
@@ -757,66 +1137,138 @@ function resolvePersistenceConfig():
   return { ok: true, config: { resend, webhookUrl } };
 }
 
+function serializeWebhookPayload(
+  verified: AlertUnsubscribeTokenPayload
+): string | null {
+  if (!isStrictPlainRecord(verified)) {
+    return null;
+  }
+  const webhookPayload = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(webhookPayload, 'event', 'price_alert.unsubscribed');
+  let verifiedKeys: string[];
+  try {
+    verifiedKeys = Object.keys(verified);
+  } catch {
+    return null;
+  }
+  for (let i = 0; i < verifiedKeys.length; i += 1) {
+    const key = verifiedKeys[i]!;
+    if (UNSAFE_KEYS.has(key) || key === 'event' || key === 'unsubscribedAt') {
+      continue;
+    }
+    const prop = readSafeOwnProperty(verified, key);
+    if (!prop.ok || !prop.present) {
+      return null;
+    }
+    setOwnProperty(webhookPayload, key, prop.value);
+  }
+  setOwnProperty(webhookPayload, 'unsubscribedAt', new Date().toISOString());
+
+  let payloadKeys: string[];
+  try {
+    payloadKeys = Object.keys(webhookPayload);
+  } catch {
+    return null;
+  }
+  for (let i = 0; i < payloadKeys.length; i += 1) {
+    const key = payloadKeys[i]!;
+    if (UNSAFE_KEYS.has(key)) return null;
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(webhookPayload, key);
+    } catch {
+      return null;
+    }
+    if (!desc || !Object.hasOwn(desc, 'value')) {
+      return null;
+    }
+  }
+
+  try {
+    const serialized = JSON.stringify(webhookPayload);
+    return typeof serialized === 'string' && serialized.length > 0
+      ? serialized
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function upsertResendUnsubscribedContact(
   apiKey: string,
   audienceId: string,
   email: string
 ): Promise<boolean> {
-  const signal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
   const baseContactsUrl = `https://api.resend.com/audiences/${encodeURIComponent(audienceId)}/contacts`;
   const headers = {
     Authorization: `Bearer ${apiKey}`,
     'Content-Type': 'application/json',
   };
 
-  try {
-    const createRes = await fetch(baseContactsUrl, {
+  const createFetch = await fetchWithUpstreamTimeout(
+    baseContactsUrl,
+    {
       method: 'POST',
       headers,
       body: JSON.stringify({ email, unsubscribed: true }),
       redirect: 'error',
-      signal,
-    });
-    const createOk = createRes.ok;
-    const createStatus = createRes.status;
-    cancelUnreadResponseBody(createRes);
-    if (createOk) {
-      return true;
-    }
+    },
+    'Resend unsubscribe POST'
+  );
+  if (!createFetch.ok) {
+    safeLogError(
+      createFetch.timedOut
+        ? 'Resend unsubscribe POST timed out'
+        : 'Resend unsubscribe request threw',
+      createFetch.error !== undefined
+        ? { error: serializeError(createFetch.error) }
+        : undefined
+    );
+    return false;
+  }
 
-    if (createStatus === 409 || createStatus === 422) {
-      const patchRes = await fetch(
-        `${baseContactsUrl}/${encodeURIComponent(email)}`,
-        {
-          method: 'PATCH',
-          headers,
-          body: JSON.stringify({ unsubscribed: true }),
-          redirect: 'error',
-          signal,
-        }
+  const createOutcome = readUpstreamResponseStatus(createFetch.response);
+  if (createOutcome.accepted) {
+    return true;
+  }
+
+  if (createOutcome.canRetryConflict) {
+    const patchFetch = await fetchWithUpstreamTimeout(
+      `${baseContactsUrl}/${encodeURIComponent(email)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ unsubscribed: true }),
+        redirect: 'error',
+      },
+      'Resend unsubscribe PATCH'
+    );
+    if (!patchFetch.ok) {
+      safeLogError(
+        patchFetch.timedOut
+          ? 'Resend unsubscribe PATCH fallback timed out'
+          : 'Resend unsubscribe PATCH fallback threw',
+        patchFetch.error !== undefined
+          ? { error: serializeError(patchFetch.error) }
+          : undefined
       );
-      const patchOk = patchRes.ok;
-      const patchStatus = patchRes.status;
-      cancelUnreadResponseBody(patchRes);
-      if (patchOk) {
-        return true;
-      }
-      log.error('Resend unsubscribe contact PATCH fallback failed', {
-        status: patchStatus,
-      });
       return false;
     }
 
-    log.error('Resend unsubscribe contact POST failed', {
-      status: createStatus,
-    });
-    return false;
-  } catch (err: unknown) {
-    log.error('Resend unsubscribe request threw', {
-      error: serializeError(err),
+    const patchOutcome = readUpstreamResponseStatus(patchFetch.response);
+    if (patchOutcome.accepted) {
+      return true;
+    }
+    safeLogError('Resend unsubscribe contact PATCH fallback failed', {
+      status: patchOutcome.status,
     });
     return false;
   }
+
+  safeLogError('Resend unsubscribe contact POST failed', {
+    status: createOutcome.status,
+  });
+  return false;
 }
 
 async function persistUnsubscribeSuppression(
@@ -824,6 +1276,19 @@ async function persistUnsubscribeSuppression(
   secret: string,
   config: PersistenceConfig
 ): Promise<boolean> {
+  let webhookBody: string | null = null;
+  let webhookSigHex = '';
+  if (config.webhookUrl) {
+    webhookBody = serializeWebhookPayload(verified);
+    if (webhookBody === null) {
+      safeLogError('Unsubscribe webhook payload serialization failed');
+      return false;
+    }
+    webhookSigHex = createHmac('sha256', secret)
+      .update(webhookBody, 'utf8')
+      .digest('hex');
+  }
+
   const tasks: Promise<boolean>[] = [];
 
   if (config.resend) {
@@ -837,51 +1302,46 @@ async function persistUnsubscribeSuppression(
     );
   }
 
-  if (config.webhookUrl) {
-    const webhookPayload = Object.create(null) as Record<string, unknown>;
-    setOwnProperty(webhookPayload, 'event', 'price_alert.unsubscribed');
-    if (isPlainRecord(verified)) {
-      for (const key of Object.keys(verified)) {
-        if (UNSAFE_KEYS.has(key)) continue;
-        setOwnProperty(webhookPayload, key, readOwnProperty(verified, key));
-      }
-    }
-    setOwnProperty(webhookPayload, 'unsubscribedAt', new Date().toISOString());
-    const webhookBody = JSON.stringify(webhookPayload);
-    const sigHex = createHmac('sha256', secret)
-      .update(webhookBody, 'utf8')
-      .digest('hex');
+  if (config.webhookUrl && webhookBody !== null) {
     const targetUrl = config.webhookUrl;
+    const bodyToSend = webhookBody;
+    const sigHex = webhookSigHex;
     appendItem(
       tasks,
-      fetch(targetUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Unsubscribe-Signature': `sha256=${sigHex}`,
-        },
-        body: webhookBody,
-        redirect: 'error',
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      })
-        .then((res) => {
-          const ok = res.ok;
-          const status = res.status;
-          cancelUnreadResponseBody(res);
-          if (!ok) {
-            log.error('Unsubscribe webhook returned non-2xx', {
-              status,
-            });
-            return false;
-          }
-          return true;
-        })
-        .catch((err: unknown) => {
-          log.error('Unsubscribe webhook request threw', {
-            error: serializeError(err),
+      (async (): Promise<boolean> => {
+        const hookFetch = await fetchWithUpstreamTimeout(
+          targetUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Unsubscribe-Signature': `sha256=${sigHex}`,
+            },
+            body: bodyToSend,
+            redirect: 'error',
+          },
+          'Unsubscribe webhook POST'
+        );
+        if (!hookFetch.ok) {
+          safeLogError(
+            hookFetch.timedOut
+              ? 'Unsubscribe webhook request timed out'
+              : 'Unsubscribe webhook request threw',
+            hookFetch.error !== undefined
+              ? { error: serializeError(hookFetch.error) }
+              : undefined
+          );
+          return false;
+        }
+        const hookOutcome = readUpstreamResponseStatus(hookFetch.response);
+        if (!hookOutcome.accepted) {
+          safeLogError('Unsubscribe webhook returned non-2xx', {
+            status: hookOutcome.status,
           });
           return false;
-        })
+        }
+        return true;
+      })()
     );
   }
 
@@ -908,7 +1368,7 @@ export async function OPTIONS() {
 export async function GET(request: NextRequest) {
   try {
     const secret = normalizeAlertUnsubscribeSecret(
-      process.env.RATE_ALERT_UNSUBSCRIBE_SECRET
+      readEnvString('RATE_ALERT_UNSUBSCRIBE_SECRET')
     );
     if (!secret) {
       return jsonNoStore(503, {
@@ -992,7 +1452,7 @@ export async function POST(request: NextRequest) {
     }
 
     const secret = normalizeAlertUnsubscribeSecret(
-      process.env.RATE_ALERT_UNSUBSCRIBE_SECRET
+      readEnvString('RATE_ALERT_UNSUBSCRIBE_SECRET')
     );
     if (!secret) {
       return jsonNoStore(503, {
@@ -1030,7 +1490,7 @@ export async function POST(request: NextRequest) {
         persistence.config.webhookUrl
       );
       if (!dnsValidated.ok) {
-        log.error('Unsubscribe webhook failed pre-flight DNS/IP check', {
+        safeLogError('Unsubscribe webhook failed pre-flight DNS/IP check', {
           reason: dnsValidated.reason,
         });
         if (dnsValidated.reason === 'dns_error') {
