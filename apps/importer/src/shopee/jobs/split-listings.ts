@@ -303,7 +303,8 @@ async function readRegularFileUtf8NoFollow(
   label: string,
   openFn: typeof open = open
 ): Promise<string> {
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   let handle: Awaited<ReturnType<typeof open>>;
   try {
     handle = await openFn(resolvedPath, flags);
@@ -311,10 +312,20 @@ async function readRegularFileUtf8NoFollow(
     if (isErrnoCode(err, 'ELOOP')) {
       throw new Error(`${label} must not be a symbolic link: ${resolvedPath}`);
     }
+    if (isErrnoCode(err, 'EISDIR')) {
+      throw new Error(`${label} is not a regular file: ${resolvedPath}`);
+    }
     throw err;
   }
+  let decoded = '';
+  let hasErr = false;
+  let hasPendingCloseErr = false;
+  let pendingCloseErr: unknown;
   try {
     const st = await handle.stat();
+    if (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+      throw new Error(`${label} must not be a symbolic link: ${resolvedPath}`);
+    }
     if (!st.isFile()) {
       throw new Error(`${label} is not a regular file: ${resolvedPath}`);
     }
@@ -333,7 +344,25 @@ async function readRegularFileUtf8NoFollow(
       const remaining = maxBytes - total + 1;
       const toRead = Math.min(chunkSize, remaining);
       const buf = Buffer.allocUnsafe(toRead);
-      const { bytesRead } = await handle.read(buf, 0, toRead, null);
+      const readResult = await handle.read(buf, 0, toRead, null);
+      const bytesRead =
+        typeof readResult === 'object' && readResult !== null
+          ? readOwnPropStrict(readResult, 'bytesRead')
+          : undefined;
+      if (
+        bytesRead === OWN_PROP_THREW ||
+        typeof bytesRead !== 'number' ||
+        Object.is(bytesRead, -0) ||
+        !Number.isSafeInteger(bytesRead) ||
+        bytesRead < 0 ||
+        bytesRead > toRead
+      ) {
+        throw new Error(
+          `${label} read returned invalid byte count (${
+            bytesRead === OWN_PROP_THREW ? 'unreadable' : formatUnexpectedValue(bytesRead)
+          })`
+        );
+      }
       if (bytesRead === 0) break;
       total += bytesRead;
       if (total > maxBytes) {
@@ -343,13 +372,32 @@ async function readRegularFileUtf8NoFollow(
     }
     const combined = Buffer.concat(chunks, total);
     try {
-      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(combined);
+      decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(combined);
     } catch {
       throw new Error(`${label} contains invalid UTF-8 or lone UTF-16 surrogates`);
     }
+  } catch (err) {
+    hasErr = true;
+    throw err;
   } finally {
-    await handle.close();
+    try {
+      await handle.close();
+    } catch (closeErr) {
+      if (hasErr) {
+        logger.warn(
+          'split.snapshot_close',
+          `Failed to close snapshot handle for ${resolvedPath}: ${safeErrorMessage(closeErr)}`
+        );
+      } else {
+        hasPendingCloseErr = true;
+        pendingCloseErr = closeErr;
+      }
+    }
   }
+  if (hasPendingCloseErr) {
+    throw pendingCloseErr;
+  }
+  return decoded;
 }
 
 function readOptionalDep<T extends (...args: never[]) => unknown>(
@@ -1128,8 +1176,8 @@ function validateSnapshotCreatedAt(value: unknown, label: string): string {
 
 /**
  * Reads a snapshot file from disk via symlink-free parent validation, regular-file `lstat` check,
- * `O_RDONLY | O_NOFOLLOW` open, `fstat` regular-file/size check, bounded chunked read, and raw /
- * JSON-escaped lone UTF-16 surrogate rejection before `JSON.parse`.
+ * `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` open, `fstat` regular-file/size check, bounded chunked read,
+ * and raw / JSON-escaped lone UTF-16 surrogate rejection before `JSON.parse`.
  */
 export async function readSplitSnapshotFileBounded(
   filePath: string,
@@ -1502,56 +1550,136 @@ export async function runSplit(
   args: SplitArgs,
   deps: SplitDeps = {}
 ): Promise<SplitResult> {
-  if (args.expect !== undefined) {
+  if (!isPlainRecord(args)) {
+    throw new Error('runSplit requires a plain args object: nothing written');
+  }
+  try {
+    Reflect.ownKeys(args);
+  } catch {
+    throw new Error('runSplit requires a plain args object: nothing written');
+  }
+  const unsafeArgsKey = hasUnsafeOwnKey(args);
+  if (unsafeArgsKey === OWN_PROP_THREW || unsafeArgsKey) {
+    throw new Error('runSplit args contains an unsafe property key: nothing written');
+  }
+  const rawRevert = readOwnPropStrict(args, 'revert');
+  if (rawRevert === OWN_PROP_THREW) {
+    throw new Error('runSplit received unreadable args.revert: nothing written');
+  }
+  if (rawRevert !== undefined) {
+    throw new Error(
+      'runSplit does not run --revert: read the snapshot with readSplitSnapshotFileBounded, parseSplitSnapshot, and formatSplitRevert instead (nothing written)'
+    );
+  }
+  const rawFrom = readOwnPropStrict(args, 'from');
+  const rawSuggest = readOwnPropStrict(args, 'suggest');
+  const rawApply = readOwnPropStrict(args, 'apply');
+  const rawAllowDraft = readOwnPropStrict(args, 'allowDraft');
+  const rawCreateTargets = readOwnPropStrict(args, 'createTargets');
+  const rawMoves = readOwnPropStrict(args, 'moves');
+  const rawExpect = readOwnPropStrict(args, 'expect');
+  const rawExpectCreates = readOwnPropStrict(args, 'expectCreates');
+  if (
+    rawFrom === OWN_PROP_THREW ||
+    rawSuggest === OWN_PROP_THREW ||
+    rawApply === OWN_PROP_THREW ||
+    rawAllowDraft === OWN_PROP_THREW ||
+    rawCreateTargets === OWN_PROP_THREW ||
+    rawMoves === OWN_PROP_THREW ||
+    rawExpect === OWN_PROP_THREW ||
+    rawExpectCreates === OWN_PROP_THREW
+  ) {
+    throw new Error('runSplit received unreadable args properties: nothing written');
+  }
+  if (typeof rawFrom !== 'string') {
+    throw new Error('runSplit requires args.from to be a string: nothing written');
+  }
+  if (typeof rawSuggest !== 'boolean') {
+    throw new Error('runSplit requires args.suggest to be a boolean: nothing written');
+  }
+  if (typeof rawApply !== 'boolean') {
+    throw new Error('runSplit requires args.apply to be a boolean: nothing written');
+  }
+  if (rawAllowDraft !== undefined && typeof rawAllowDraft !== 'boolean') {
+    throw new Error('runSplit requires args.allowDraft to be a boolean: nothing written');
+  }
+  if (rawCreateTargets !== undefined && typeof rawCreateTargets !== 'boolean') {
+    throw new Error('runSplit requires args.createTargets to be a boolean: nothing written');
+  }
+  if (rawMoves !== undefined && !safeIsArray(rawMoves)) {
+    throw new Error('runSplit requires args.moves to be an array: nothing written');
+  }
+  if (rawExpect !== undefined) {
     if (
-      typeof args.expect !== 'number' ||
-      Object.is(args.expect, -0) ||
-      !Number.isSafeInteger(args.expect) ||
-      args.expect < 0
+      typeof rawExpect !== 'number' ||
+      Object.is(rawExpect, -0) ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0
     ) {
       throw new Error(
-        `--expect needs a whole number, got ${formatUnexpectedValue(args.expect)}: nothing written`
+        `--expect needs a whole number, got ${formatUnexpectedValue(rawExpect)}: nothing written`
       );
     }
   }
-  if (args.expectCreates !== undefined) {
+  if (rawExpectCreates !== undefined) {
     if (
-      typeof args.expectCreates !== 'number' ||
-      Object.is(args.expectCreates, -0) ||
-      !Number.isSafeInteger(args.expectCreates) ||
-      args.expectCreates < 0
+      typeof rawExpectCreates !== 'number' ||
+      Object.is(rawExpectCreates, -0) ||
+      !Number.isSafeInteger(rawExpectCreates) ||
+      rawExpectCreates < 0
     ) {
       throw new Error(
-        `--expect-creates needs a whole number, got ${formatUnexpectedValue(args.expectCreates)}: nothing written`
+        `--expect-creates needs a whole number, got ${formatUnexpectedValue(rawExpectCreates)}: nothing written`
       );
     }
   }
-  const plan = await planSplit(store, keyOf, args, deps);
-  if (args.suggest || !args.apply) {
-    if (args.expect !== undefined && args.expect !== plan.moves.length) {
+  if (rawSuggest && (rawApply || rawExpect !== undefined || rawExpectCreates !== undefined)) {
+    throw new Error(
+      'runSplit --suggest only prints a plan: it takes no apply, expect, or expectCreates (nothing written)'
+    );
+  }
+  if (rawCreateTargets === true && (rawSuggest || rawMoves === undefined)) {
+    throw new Error('runSplit createTargets goes with moves (not suggest): nothing written');
+  }
+  if ((rawMoves === undefined) === !rawSuggest) {
+    throw new Error('runSplit requires exactly one of moves or suggest: nothing written');
+  }
+  const safeArgs: SplitArgs = {
+    from: rawFrom,
+    ...(rawMoves !== undefined ? { moves: rawMoves as readonly SplitMove[] } : {}),
+    suggest: rawSuggest,
+    ...(rawAllowDraft === true ? { allowDraft: true } : {}),
+    ...(rawCreateTargets === true ? { createTargets: true } : {}),
+    apply: rawApply,
+    ...(rawExpect !== undefined ? { expect: rawExpect } : {}),
+    ...(rawExpectCreates !== undefined ? { expectCreates: rawExpectCreates } : {}),
+  };
+  const plan = await planSplit(store, keyOf, safeArgs, deps);
+  if (rawSuggest || !rawApply) {
+    if (rawExpect !== undefined && rawExpect !== plan.moves.length) {
       throw new Error(
-        `--expect ${args.expect} does not match the plan (${plan.moves.length} move(s)): nothing written`
+        `--expect ${rawExpect} does not match the plan (${plan.moves.length} move(s)): nothing written`
       );
     }
-    if (args.expectCreates !== undefined && args.expectCreates !== plan.creates.length) {
+    if (rawExpectCreates !== undefined && rawExpectCreates !== plan.creates.length) {
       throw new Error(
-        `--expect-creates ${args.expectCreates} does not match the plan (${plan.creates.length} create(s)): nothing written`
+        `--expect-creates ${rawExpectCreates} does not match the plan (${plan.creates.length} create(s)): nothing written`
       );
     }
     return { dryRun: true, plan, written: 0 };
   }
-  if (args.expect === undefined) {
+  if (rawExpect === undefined) {
     throw new Error('apply needs expect (the number of listings the plan moves): nothing written');
   }
   deps.announce?.(formatSplitPlan(plan));
-  if (args.expect !== plan.moves.length) {
+  if (rawExpect !== plan.moves.length) {
     throw new Error(
-      `--expect ${args.expect} does not match the plan (${plan.moves.length} move(s)): nothing written`
+      `--expect ${rawExpect} does not match the plan (${plan.moves.length} move(s)): nothing written`
     );
   }
-  if (args.expectCreates !== undefined && args.expectCreates !== plan.creates.length) {
+  if (rawExpectCreates !== undefined && rawExpectCreates !== plan.creates.length) {
     throw new Error(
-      `--expect-creates ${args.expectCreates} does not match the plan (${plan.creates.length} create(s)): nothing written`
+      `--expect-creates ${rawExpectCreates} does not match the plan (${plan.creates.length} create(s)): nothing written`
     );
   }
   if (plan.blocked.length > 0) {
@@ -2325,6 +2453,9 @@ function validateSplitMovesArg(rawMoves: unknown): SplitMove[] {
       `splitListings args.moves length is invalid or exceeds limit (${MAX_LISTINGS})`
     );
   }
+  if (len === 0) {
+    throw new Error('splitListings args.moves needs at least one move');
+  }
   const seen = new Set<string>();
   const validated: SplitMove[] = [];
   for (let i = 0; i < len; i += 1) {
@@ -2380,6 +2511,15 @@ export async function splitListings(args: SplitArgs): Promise<SplitResult> {
   const unsafeArgsKey = hasUnsafeOwnKey(args);
   if (unsafeArgsKey === OWN_PROP_THREW || unsafeArgsKey) {
     throw new Error('splitListings args contains an unsafe property key');
+  }
+  const rawRevert = readOwnPropStrict(args, 'revert');
+  if (rawRevert === OWN_PROP_THREW) {
+    throw new Error('splitListings received unreadable args.revert');
+  }
+  if (rawRevert !== undefined) {
+    throw new Error(
+      'splitListings does not run --revert: read the snapshot with readSplitSnapshotFileBounded, parseSplitSnapshot, and formatSplitRevert instead (nothing written)'
+    );
   }
   const rawFrom = readOwnPropStrict(args, 'from');
   if (
@@ -2446,17 +2586,46 @@ export async function splitListings(args: SplitArgs): Promise<SplitResult> {
     rawSnapshotDir !== undefined
       ? validateSafePathArg(rawSnapshotDir, '--snapshot-dir')
       : DEFAULT_SNAPSHOT_DIR;
-  const rawRevert = readOwnPropStrict(args, 'revert');
-  if (rawRevert === OWN_PROP_THREW) {
-    throw new Error('splitListings received unreadable args.revert');
-  }
-  const safeRevert =
-    rawRevert !== undefined ? validateSafePathArg(rawRevert, '--revert') : undefined;
   const rawMoves = readOwnPropStrict(args, 'moves');
   if (rawMoves === OWN_PROP_THREW) {
     throw new Error('splitListings received unreadable args.moves');
   }
   const validatedMoves = rawMoves !== undefined ? validateSplitMovesArg(rawMoves) : undefined;
+  if (
+    rawSuggest &&
+    (rawApply ||
+      rawExpect !== undefined ||
+      rawExpectCreates !== undefined ||
+      rawSnapshotDir !== undefined)
+  ) {
+    throw new Error(
+      'splitListings --suggest only prints a plan: it takes no apply, expect, expectCreates, or snapshotDir (nothing written)'
+    );
+  }
+  if (rawCreateTargets === true && (rawSuggest || validatedMoves === undefined)) {
+    throw new Error(
+      'splitListings args.createTargets goes with args.moves (not suggest): nothing written'
+    );
+  }
+  if ((validatedMoves === undefined) === !rawSuggest) {
+    throw new Error(
+      'splitListings requires exactly one of args.moves or args.suggest: nothing written'
+    );
+  }
+  if (rawApply && rawExpect === undefined) {
+    throw new Error(
+      'splitListings apply needs expect (the number of listings the plan moves): nothing written'
+    );
+  }
+  if (!rawApply && rawExpect !== undefined) {
+    throw new Error('splitListings args.expect only goes with args.apply: nothing written');
+  }
+  if (!rawApply && rawExpectCreates !== undefined) {
+    throw new Error('splitListings args.expectCreates only goes with args.apply: nothing written');
+  }
+  if (!rawApply && rawSnapshotDir !== undefined) {
+    throw new Error('splitListings args.snapshotDir only goes with args.apply: nothing written');
+  }
   const safeArgs: SplitArgs = {
     from: rawFrom,
     ...(validatedMoves !== undefined ? { moves: validatedMoves } : {}),
@@ -2467,7 +2636,6 @@ export async function splitListings(args: SplitArgs): Promise<SplitResult> {
     ...(rawExpect !== undefined ? { expect: rawExpect } : {}),
     ...(rawExpectCreates !== undefined ? { expectCreates: rawExpectCreates } : {}),
     ...(rawSnapshotDir !== undefined ? { snapshotDir: safeSnapshotDir } : {}),
-    ...(safeRevert !== undefined ? { revert: safeRevert } : {}),
   };
   const writeSnapshot = createSplitSnapshotWriter(safeSnapshotDir);
   const store = createSupabaseSplitStore(await createRateSupabaseClientFromEnv());

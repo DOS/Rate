@@ -347,7 +347,10 @@ test('#5810 createSplitSnapshotWriter rejects symlinks, enforces containment, 0o
     assert.equal(path.dirname(writtenPath), path.resolve(validDir));
     assert.equal(path.basename(writtenPath), snapFileName);
     assert.equal(openCalls.length, 1);
-    assert.equal(openCalls[0]!.flags, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    assert.equal(
+      openCalls[0]!.flags,
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0)
+    );
     if (process.platform !== 'win32') {
       const dirSt = await stat(validDir);
       assert.equal(dirSt.mode & 0o777, 0o700);
