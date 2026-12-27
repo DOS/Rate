@@ -670,15 +670,58 @@ describe('merchant-directory and bank-directory hardening guards (DOS/Rate#3131)
           }),
       });
 
+      const denseClient = createStubBankClient({
+        rpc: async () => ({ data: [{ item_id: BANK_ITEM_ID_1 }], error: null }),
+        from: (table) =>
+          makeStubQuery(async (state) => {
+            if (table === 'categories') {
+              return {
+                data: [
+                  { id: CAT_BANKS_ID, slug: 'banks' },
+                  { id: CAT_CARDS_ID, slug: 'credit-cards' },
+                ],
+                error: null,
+              };
+            }
+            if (table === 'items' && state.eqs.category_id === CAT_BANKS_ID) {
+              return {
+                data: [{ id: BANK_ORG_ID, slug: 'vietcombank' }],
+                error: null,
+              };
+            }
+            if (table === 'item_relations') {
+              return {
+                data: [
+                  { target_item_id: BANK_ORG_ID, source_item_id: PRODUCT_ID_1 },
+                ],
+                error: null,
+              };
+            }
+            if (table === 'items') {
+              return {
+                data: [{ id: PRODUCT_ID_1, category_id: CAT_CARDS_ID }],
+                error: null,
+              };
+            }
+            return { data: [], error: null };
+          }),
+      });
+
       assert.deepEqual(normalizeBankTypeFacets(hugeFacets), [
         { bank_type: 'state_owned', bank_count: 4 },
       ]);
-      assert.deepEqual(
-        await getBankItemIdsByType('state_owned', { client: sparseClient }),
-        [BANK_ITEM_ID_1]
+      // Sparse PostgREST data payloads fail closed in O(present keys) without scanning holes (#5411).
+      await assert.rejects(
+        () => getBankItemIdsByType('state_owned', { client: sparseClient }),
+        RateDataUnavailableError
       );
+      await assert.rejects(
+        () => getBankProductCountsBatch(hugeSlugs, { client: sparseClient }),
+        RateDataUnavailableError
+      );
+      // Sparse caller slug input succeeds against dense DB rows without scanning holes.
       const counts = await getBankProductCountsBatch(hugeSlugs, {
-        client: sparseClient,
+        client: denseClient,
       });
       assert.equal(counts.vietcombank, 1);
 

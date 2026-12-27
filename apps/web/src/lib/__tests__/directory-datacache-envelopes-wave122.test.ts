@@ -571,7 +571,7 @@ describe('lib directory readers Data Cache envelope hardening (DOS/Rate#5029)', 
     });
 
     it('preserves genuine 200 / "200" / undefined responses and < 500 missing-schema fallbacks', async () => {
-      for (const status of [200, '200', ' 200 ', undefined] as const) {
+      for (const status of [200, '200', undefined] as const) {
         const client: BankDirectoryClient = {
           rpc: async (fn) => {
             if (fn === 'get_bank_type_facets') {

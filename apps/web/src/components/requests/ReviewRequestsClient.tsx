@@ -12,12 +12,20 @@ import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import {
+  HAS_CONTROL_CHAR_RE,
   UNSAFE_OBJECT_KEYS,
+  appendItem,
+  forEachOwnArrayEntry,
   isPlainRecord,
   readSafeOwnProp,
+  safeIsArray,
+  setSafeOwnProperty,
   sliceUtf16Safe,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import {
   formatDate,
   toFormatLocale,
@@ -44,15 +52,37 @@ const MAX_CATEGORY_SLUG_LEN = 64;
 const MAX_JSON_CONTENT_TYPE_LENGTH = 256;
 const MAX_SERVER_ERROR_MESSAGE_LEN = 240;
 
+export const MAX_REVIEW_REQUESTS_FEED_RESPONSE_BYTES = 512 * 1024;
+export const MAX_REVIEW_REQUESTS_MUTATION_RESPONSE_BYTES = 65_536;
+export const MAX_REVIEW_REQUESTS_WATCH_SYNC_RESPONSE_BYTES = 65_536;
+export const MAX_REVIEW_REQUESTS_FEED_ITEMS = 200;
+export const MAX_REVIEW_REQUESTS_WATCHED_IDS = 200;
+export const REVIEW_REQUESTS_SUBMIT_TIMEOUT_MS = 15_000;
+export const REVIEW_REQUESTS_WATCH_TIMEOUT_MS = 10_000;
+export const REVIEW_REQUESTS_FEED_TIMEOUT_MS = 10_000;
+export const REVIEW_REQUESTS_WATCH_SYNC_TIMEOUT_MS = 10_000;
+
+const MAX_REVIEW_REQUESTS_TIMEOUT_MS = 60_000;
+const MAX_WATCHED_REQUEST_ID_LEN = 128;
+
 export const CANONICAL_REQUESTS_PATH = '/requests';
 
-const JSON_SUFFIX_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+\+json$/;
+const JSON_SUFFIX_MIME_RE =
+  /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ALLOWED_RESPONSE_TYPES: ReadonlySet<string> = new Set([
+  'basic',
+  'cors',
+  'default',
+]);
 const VALID_REVIEW_REQUEST_STATUSES: ReadonlySet<string> = new Set([
   'open',
   'fulfilled',
   'closed',
 ]);
 const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const ABORTED_OR_TIMED_OUT = Symbol('review_requests_aborted_or_timed_out');
+const TIMEOUT_ABORT_REASON = Symbol('review_requests_timeout_abort');
 
 function noop(): void {}
 
@@ -410,9 +440,14 @@ export function filterRequestsByCategory(
 export interface ReviewRequestsResponseLike {
   readonly ok: boolean;
   readonly status: number;
+  readonly type?: ResponseType | string;
   readonly headers?: { get?: (name: string) => string | null } | null;
-  readonly body?: { cancel?: () => unknown } | null;
-  json: () => Promise<unknown>;
+  readonly body?: {
+    cancel?: () => unknown;
+    getReader?: () => unknown;
+  } | null;
+  readonly text?: () => Promise<string>;
+  readonly json?: () => Promise<unknown>;
 }
 
 export type ParseReviewRequestsJsonResult =
@@ -420,7 +455,13 @@ export type ParseReviewRequestsJsonResult =
   | {
       readonly ok: false;
       readonly reason:
-        'aborted' | 'empty_status' | 'non_json' | 'invalid_json' | 'non_plain';
+        | 'aborted'
+        | 'empty_status'
+        | 'invalid_response'
+        | 'non_json'
+        | 'too_large'
+        | 'invalid_json'
+        | 'non_plain';
     };
 
 export interface CreateReviewRequestPayload {
@@ -500,21 +541,280 @@ export interface ToggleReviewRequestWatchCallbacks {
   readonly onFinish?: () => void;
 }
 
+interface ReviewRequestsResponseMeta {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly type: string;
+}
+
+interface ReviewRequestsTimeoutGuard {
+  readonly fetchSignal?: AbortSignal;
+  readonly bodySignal?: AbortSignal;
+  readonly racePromise: Promise<typeof ABORTED_OR_TIMED_OUT>;
+  readonly didTimeout: () => boolean;
+  readonly cleanup: () => void;
+}
+
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function isCurrentSafe(isCurrent: () => boolean): boolean {
+  try {
+    return Boolean(isCurrent());
+  } catch {
+    return false;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveReviewRequestsTimeoutMs(
+  rawTimeoutMs: number | undefined,
+  fallbackMs: number
+): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_REVIEW_REQUESTS_TIMEOUT_MS);
+  }
+  return fallbackMs;
+}
+
+function createReviewRequestsTimeoutGuard(options: {
+  readonly externalSignal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly defaultTimeoutMs: number;
+}): ReviewRequestsTimeoutGuard {
+  const resolvedTimeoutMs = resolveReviewRequestsTimeoutMs(
+    options.timeoutMs,
+    options.defaultTimeoutMs
+  );
+  const linkedController =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timedOut = false;
+  let cleanedUp = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let resolveRace!: (value: typeof ABORTED_OR_TIMED_OUT) => void;
+  const racePromise = new Promise<typeof ABORTED_OR_TIMED_OUT>((resolve) => {
+    resolveRace = resolve;
+  });
+
+  const clearTimer = (): void => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const onExternalAbort = (): void => {
+    clearTimer();
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  };
+
+  if (isSignalAbortedSafe(options.externalSignal)) {
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  } else {
+    if (options.externalSignal) {
+      try {
+        options.externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (cleanedUp || isSignalAbortedSafe(options.externalSignal)) {
+        return;
+      }
+      timedOut = true;
+      abortControllerBestEffort(linkedController, TIMEOUT_ABORT_REASON);
+      resolveRace(ABORTED_OR_TIMED_OUT);
+    }, resolvedTimeoutMs);
+  }
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimer();
+    if (options.externalSignal) {
+      try {
+        options.externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+  };
+
+  return {
+    fetchSignal: linkedController?.signal,
+    bodySignal: linkedController?.signal,
+    racePromise,
+    didTimeout: () => timedOut,
+    cleanup,
+  };
+}
+
+/**
+ * Snapshots `res.ok`, `res.status`, and `res.type` once inside `try/catch`,
+ * rejecting throwing getters, non-integer/out-of-range statuses, and opaque or
+ * error response types.
+ */
+function readReviewRequestsResponseMeta(
+  res: ReviewRequestsResponseLike | null | undefined
+): ReviewRequestsResponseMeta | null {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return null;
+  }
+  let ok: unknown;
+  let status: unknown;
+  let type: unknown;
+  try {
+    ok = res.ok;
+    status = res.status;
+    type = res.type;
+  } catch {
+    return null;
+  }
+  if (
+    typeof ok !== 'boolean' ||
+    typeof status !== 'number' ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599 ||
+    ok !== (status >= 200 && status <= 299)
+  ) {
+    return null;
+  }
+  let normalizedType = '';
+  if (type !== undefined) {
+    if (
+      typeof type !== 'string' ||
+      HAS_CONTROL_CHAR_RE.test(type) ||
+      HAS_LONE_SURROGATE_RE.test(type)
+    ) {
+      return null;
+    }
+    normalizedType = type.trim().toLowerCase();
+    if (!ALLOWED_RESPONSE_TYPES.has(normalizedType)) {
+      return null;
+    }
+  }
+  return { ok, status, type: normalizedType };
+}
+
+function isSuccessJsonStatus(meta: ReviewRequestsResponseMeta): boolean {
+  return (
+    meta.ok &&
+    meta.status >= 200 &&
+    meta.status <= 299 &&
+    meta.status !== 204 &&
+    meta.status !== 205
+  );
+}
+
+function isBoundedContentLengthAllowed(
+  res: ReviewRequestsResponseLike,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = res.headers;
+    if (headers === null || headers === undefined) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+function createEmptyWatchedMap(): Record<string, boolean> {
+  return Object.create(null) as Record<string, boolean>;
+}
+
+function withWatchedEntry(
+  prev: Readonly<Record<string, boolean>>,
+  requestId: string,
+  watching: boolean
+): Record<string, boolean> {
+  const next = createEmptyWatchedMap();
+  for (const key of Object.keys(prev)) {
+    if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) continue;
+    setSafeOwnProperty(next, key, Boolean(prev[key]));
+  }
+  setSafeOwnProperty(next, requestId, watching);
+  return next;
+}
+
 /**
  * Returns true when `res` declares a JSON `content-type` (`application/json`
  * or `<type>/<subtype>+json`, case-insensitive, stripping parameters). Fails
- * closed on missing, malformed, or throwing `headers`.
+ * closed on empty, overlong, comma-joined, control-char, lone-surrogate,
+ * missing, malformed, or throwing `headers`.
  */
 export function isJsonResponseContentType(
   res: Pick<ReviewRequestsResponseLike, 'headers'> | null | undefined
 ): boolean {
-  let raw: string | null | undefined;
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return false;
+  }
+  let raw: unknown;
   try {
-    raw = res?.headers?.get?.('content-type');
+    const headers = res.headers;
+    if (
+      headers === null ||
+      headers === undefined ||
+      typeof headers.get !== 'function'
+    ) {
+      return false;
+    }
+    raw = headers.get('content-type');
   } catch {
     return false;
   }
-  if (typeof raw !== 'string' || raw.length > MAX_JSON_CONTENT_TYPE_LENGTH) {
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > MAX_JSON_CONTENT_TYPE_LENGTH ||
+    raw.includes(',') ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
     return false;
   }
   const mime = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
@@ -663,23 +963,86 @@ export function parseReviewRequestItem(raw: unknown): ReviewRequestItem | null {
   };
 }
 
-/**
- * Shared response-parsing helper for ReviewRequestsClient fetch flows.
- * Rejects HTTP 204/205, non-JSON content types, malformed JSON, and non-plain
- * JSON values while canceling unread/rejected/aborted response bodies.
- */
-export async function parseReviewRequestsJsonResponse(
+async function raceFallbackJsonRead(
   res: ReviewRequestsResponseLike,
+  jsonFn: (this: unknown) => Promise<unknown>,
   signal?: AbortSignal
+): Promise<
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly reason: 'aborted' | 'invalid_json' }
+> {
+  let cancelled = false;
+  const cancelOnce = (): void => {
+    if (cancelled) return;
+    cancelled = true;
+    cancelUnreadResponseBody(res);
+  };
+
+  if (isSignalAbortedSafe(signal)) {
+    cancelOnce();
+    return { ok: false, reason: 'aborted' };
+  }
+
+  let onAbort: (() => void) | null = null;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (isSignalAbortedSafe(signal)) {
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          cancelOnce();
+          resolve(ABORTED_JSON_READ);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+        } catch {
+          // Ignore non-standard AbortSignal implementations.
+        }
+      })
+    : null;
+
+  try {
+    const jsonPromise = Promise.resolve(jsonFn.call(res));
+    if (abortPromise) {
+      jsonPromise.then(noop, noop);
+    }
+    const raced = abortPromise
+      ? await Promise.race([jsonPromise, abortPromise])
+      : await jsonPromise;
+    if (raced === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
+      cancelOnce();
+      return { ok: false, reason: 'aborted' };
+    }
+    return { ok: true, value: raced };
+  } catch {
+    cancelOnce();
+    if (isSignalAbortedSafe(signal)) {
+      return { ok: false, reason: 'aborted' };
+    }
+    return { ok: false, reason: 'invalid_json' };
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore non-standard AbortSignal implementations.
+      }
+    }
+  }
+}
+
+async function parseReviewRequestsJsonResponseWithMeta(
+  res: ReviewRequestsResponseLike,
+  meta: ReviewRequestsResponseMeta,
+  signal?: AbortSignal,
+  maxBytes: number = MAX_REVIEW_REQUESTS_FEED_RESPONSE_BYTES
 ): Promise<ParseReviewRequestsJsonResult> {
-  if (signal?.aborted) {
+  if (isSignalAbortedSafe(signal)) {
     cancelUnreadResponseBody(res);
     return { ok: false, reason: 'aborted' };
   }
-  if (!res) {
-    return { ok: false, reason: 'invalid_json' };
-  }
-  if (res.status === 204 || res.status === 205) {
+  if (meta.status === 204 || meta.status === 205) {
     cancelUnreadResponseBody(res);
     return { ok: false, reason: 'empty_status' };
   }
@@ -687,54 +1050,129 @@ export async function parseReviewRequestsJsonResponse(
     cancelUnreadResponseBody(res);
     return { ok: false, reason: 'non_json' };
   }
-  if (typeof res.json !== 'function') {
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
     cancelUnreadResponseBody(res);
-    return { ok: false, reason: 'invalid_json' };
+    return { ok: false, reason: 'too_large' };
+  }
+  const effectiveMaxBytes = Math.min(
+    Math.floor(maxBytes),
+    MAX_REVIEW_REQUESTS_FEED_RESPONSE_BYTES
+  );
+  if (!isBoundedContentLengthAllowed(res, effectiveMaxBytes)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'too_large' };
   }
 
-  let onAbort: (() => void) | null = null;
-  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
-    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
-        if (signal.aborted) {
-          resolve(ABORTED_JSON_READ);
-          return;
-        }
-        onAbort = () => {
-          cancelUnreadResponseBody(res);
-          resolve(ABORTED_JSON_READ);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      })
-    : null;
-
-  let payload: unknown;
+  let hasStreamBody = false;
   try {
-    const jsonPromise = Promise.resolve(res.json());
-    if (abortPromise) {
-      jsonPromise.then(noop, noop);
-      payload = await Promise.race([jsonPromise, abortPromise]);
-    } else {
-      payload = await jsonPromise;
+    const body = res.body;
+    const bodyIsNullish = body == null;
+    const rawGetReader = bodyIsNullish ? undefined : body?.getReader;
+    if (
+      !bodyIsNullish &&
+      rawGetReader !== undefined &&
+      typeof rawGetReader !== 'function'
+    ) {
+      cancelUnreadResponseBody(res);
+      return { ok: false, reason: 'invalid_json' };
     }
+    hasStreamBody = !bodyIsNullish && typeof rawGetReader === 'function';
   } catch {
     cancelUnreadResponseBody(res);
-    if (signal?.aborted) {
-      return { ok: false, reason: 'aborted' };
-    }
     return { ok: false, reason: 'invalid_json' };
-  } finally {
-    if (signal && onAbort) {
-      signal.removeEventListener('abort', onAbort);
-    }
   }
 
-  if (payload === ABORTED_JSON_READ || signal?.aborted) {
+  let hasTextMethod = false;
+  try {
+    hasTextMethod = typeof res.text === 'function';
+  } catch {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'invalid_json' };
+  }
+
+  let payload: unknown;
+  if (hasStreamBody || hasTextMethod) {
+    const bounded = await readBoundedJsonResponse(
+      res as unknown as Response,
+      effectiveMaxBytes,
+      signal
+    );
+    if (!bounded.ok) {
+      cancelUnreadResponseBody(res);
+      if (
+        bounded.reason === 'aborted' ||
+        bounded.aborted ||
+        isSignalAbortedSafe(signal)
+      ) {
+        return { ok: false, reason: 'aborted' };
+      }
+      if (bounded.reason === 'too_large') {
+        return { ok: false, reason: 'too_large' };
+      }
+      return { ok: false, reason: 'invalid_json' };
+    }
+    payload = bounded.value;
+  } else {
+    let jsonFn: unknown;
+    try {
+      jsonFn = res.json;
+    } catch {
+      cancelUnreadResponseBody(res);
+      return { ok: false, reason: 'invalid_json' };
+    }
+    if (typeof jsonFn !== 'function') {
+      cancelUnreadResponseBody(res);
+      return { ok: false, reason: 'invalid_json' };
+    }
+    const fallback = await raceFallbackJsonRead(
+      res,
+      jsonFn as (this: unknown) => Promise<unknown>,
+      signal
+    );
+    if (!fallback.ok) {
+      return { ok: false, reason: fallback.reason };
+    }
+    payload = fallback.value;
+  }
+
+  if (isSignalAbortedSafe(signal)) {
     return { ok: false, reason: 'aborted' };
   }
   if (!isPlainRecord(payload)) {
     return { ok: false, reason: 'non_plain' };
   }
   return { ok: true, data: payload };
+}
+
+/**
+ * Shared response-parsing helper for ReviewRequestsClient fetch flows.
+ * Snapshots response metadata safely, rejects opaque responses, HTTP 204/205,
+ * non-JSON content types, oversized UTF-8 payloads, malformed JSON, and
+ * non-plain JSON values while forwarding AbortSignal and canceling unread,
+ * rejected, or aborted response bodies.
+ */
+export async function parseReviewRequestsJsonResponse(
+  res: ReviewRequestsResponseLike,
+  signal?: AbortSignal,
+  maxBytes: number = MAX_REVIEW_REQUESTS_FEED_RESPONSE_BYTES
+): Promise<ParseReviewRequestsJsonResult> {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'aborted' };
+  }
+  if (!res) {
+    return { ok: false, reason: 'invalid_json' };
+  }
+  const meta = readReviewRequestsResponseMeta(res);
+  if (!meta) {
+    cancelUnreadResponseBody(res);
+    return { ok: false, reason: 'invalid_response' };
+  }
+  return parseReviewRequestsJsonResponseWithMeta(res, meta, signal, maxBytes);
 }
 
 export async function submitReviewRequestWithAbort(
@@ -745,41 +1183,106 @@ export async function submitReviewRequestWithAbort(
     readonly mountedRef: { current: boolean };
   },
   callbacks: SubmitReviewRequestCallbacks = {},
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = REVIEW_REQUESTS_SUBMIT_TIMEOUT_MS
 ): Promise<SubmitReviewRequestOutcome> {
   if (refs.isSubmittingRef.current || !refs.mountedRef.current) {
     return { kind: 'locked' };
   }
   refs.isSubmittingRef.current = true;
 
-  refs.submitAbortRef.current?.abort();
-  const controller =
+  abortControllerBestEffort(refs.submitAbortRef.current);
+  const callerController =
     typeof AbortController !== 'undefined' ? new AbortController() : null;
-  refs.submitAbortRef.current = controller;
+  refs.submitAbortRef.current = callerController;
 
-  const isAbortedOrUnmounted = () =>
-    Boolean(controller?.signal.aborted) || !refs.mountedRef.current;
+  const isCallerAbortedOrUnmounted = () =>
+    isSignalAbortedSafe(callerController?.signal) || !refs.mountedRef.current;
 
   callbacks.onStart?.();
 
-  try {
-    const res = await fetchImpl('/api/v1/rate/requests', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify(payload),
-      redirect: 'error',
-      ...(controller ? { signal: controller.signal } : {}),
-    });
+  const guard = createReviewRequestsTimeoutGuard({
+    externalSignal: callerController?.signal,
+    timeoutMs,
+    defaultTimeoutMs: REVIEW_REQUESTS_SUBMIT_TIMEOUT_MS,
+  });
 
-    if (isAbortedOrUnmounted()) {
+  try {
+    let lateResponse: Response | null = null;
+    let responseHandled = false;
+    let raceEnded = false;
+
+    const fetchPromise = Promise.resolve(
+      fetchImpl('/api/v1/rate/requests', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+        redirect: 'error',
+        ...(guard.fetchSignal ? { signal: guard.fetchSignal } : {}),
+      })
+    );
+    fetchPromise.then((lateRes) => {
+      if (responseHandled) return;
+      if (raceEnded) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateRes);
+      } else {
+        lateResponse = lateRes;
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (lateResponse !== null && !responseHandled) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateResponse);
+      }
+      if (isCallerAbortedOrUnmounted()) {
+        return { kind: 'aborted' };
+      }
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSubmitFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    responseHandled = true;
+    const res = raced;
+
+    if (isCallerAbortedOrUnmounted()) {
       cancelUnreadResponseBody(res);
       return { kind: 'aborted' };
     }
+    if (guard.didTimeout()) {
+      cancelUnreadResponseBody(res);
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSubmitFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
 
-    if (res.status === 401) {
+    const meta = readReviewRequestsResponseMeta(res);
+    if (!meta) {
+      cancelUnreadResponseBody(res);
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSubmitFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    if (meta.status === 401 && !meta.ok) {
       cancelUnreadResponseBody(res);
       const outcome: SubmitReviewRequestOutcome = {
         kind: 'error',
@@ -788,7 +1291,7 @@ export async function submitReviewRequestWithAbort(
       callbacks.onError?.(outcome);
       return outcome;
     }
-    if (res.status === 429) {
+    if (meta.status === 429 && !meta.ok) {
       cancelUnreadResponseBody(res);
       const outcome: SubmitReviewRequestOutcome = {
         kind: 'error',
@@ -797,7 +1300,7 @@ export async function submitReviewRequestWithAbort(
       callbacks.onError?.(outcome);
       return outcome;
     }
-    if (res.status === 503) {
+    if (meta.status === 503 && !meta.ok) {
       cancelUnreadResponseBody(res);
       const outcome: SubmitReviewRequestOutcome = {
         kind: 'error',
@@ -806,19 +1309,49 @@ export async function submitReviewRequestWithAbort(
       callbacks.onError?.(outcome);
       return outcome;
     }
+    if (
+      meta.status === 204 ||
+      meta.status === 205 ||
+      (meta.ok && !isSuccessJsonStatus(meta))
+    ) {
+      cancelUnreadResponseBody(res);
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSubmitFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
 
-    const parsed = await parseReviewRequestsJsonResponse(
+    const parsed = await parseReviewRequestsJsonResponseWithMeta(
       res,
-      controller?.signal
+      meta,
+      guard.bodySignal,
+      MAX_REVIEW_REQUESTS_MUTATION_RESPONSE_BYTES
     );
 
-    if (isAbortedOrUnmounted() || (!parsed.ok && parsed.reason === 'aborted')) {
+    if (isCallerAbortedOrUnmounted()) {
+      return { kind: 'aborted' };
+    }
+    if (guard.didTimeout()) {
+      const outcome: SubmitReviewRequestOutcome = {
+        kind: 'error',
+        errorKey: 'errorSubmitFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+    if (!parsed.ok && parsed.reason === 'aborted') {
       return { kind: 'aborted' };
     }
 
     const body = parsed.ok ? parsed.data : null;
     const rawCode = body ? readSafeOwnProp(body, 'code') : undefined;
-    if (res.status === 403 && rawCode === 'ANONYMOUS_NOT_ALLOWED') {
+    if (
+      meta.status === 403 &&
+      !meta.ok &&
+      rawCode === 'ANONYMOUS_NOT_ALLOWED'
+    ) {
       const outcome: SubmitReviewRequestOutcome = {
         kind: 'error',
         errorKey: 'errorSignInRequired',
@@ -827,7 +1360,11 @@ export async function submitReviewRequestWithAbort(
       return outcome;
     }
 
-    if (!res.ok || !parsed.ok || readSafeOwnProp(parsed.data, 'ok') !== true) {
+    if (
+      !isSuccessJsonStatus(meta) ||
+      !parsed.ok ||
+      readSafeOwnProp(parsed.data, 'ok') !== true
+    ) {
       const serverMessage = body
         ? (sanitizeReviewRequestErrorMessage(readSafeOwnProp(body, 'error')) ??
           undefined)
@@ -862,7 +1399,7 @@ export async function submitReviewRequestWithAbort(
     callbacks.onSuccess?.({ request: validatedRequest, watching });
     return outcome;
   } catch {
-    if (isAbortedOrUnmounted()) {
+    if (isCallerAbortedOrUnmounted()) {
       return { kind: 'aborted' };
     }
     const outcome: SubmitReviewRequestOutcome = {
@@ -872,7 +1409,8 @@ export async function submitReviewRequestWithAbort(
     callbacks.onError?.(outcome);
     return outcome;
   } finally {
-    if (refs.submitAbortRef.current === controller) {
+    guard.cleanup();
+    if (refs.submitAbortRef.current === callerController) {
       refs.submitAbortRef.current = null;
       refs.isSubmittingRef.current = false;
       if (refs.mountedRef.current) {
@@ -891,44 +1429,109 @@ export async function toggleReviewRequestWatchWithAbort(
     readonly mountedRef: { current: boolean };
   },
   callbacks: ToggleReviewRequestWatchCallbacks = {},
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = REVIEW_REQUESTS_WATCH_TIMEOUT_MS
 ): Promise<ToggleReviewRequestWatchOutcome> {
   if (refs.watchingBusyRef.current !== null || !refs.mountedRef.current) {
     return { kind: 'locked' };
   }
   refs.watchingBusyRef.current = requestId;
 
-  refs.watchAbortRef.current?.abort();
-  const controller =
+  abortControllerBestEffort(refs.watchAbortRef.current);
+  const callerController =
     typeof AbortController !== 'undefined' ? new AbortController() : null;
-  refs.watchAbortRef.current = controller;
+  refs.watchAbortRef.current = callerController;
 
-  const isAbortedOrUnmounted = () =>
-    Boolean(controller?.signal.aborted) || !refs.mountedRef.current;
+  const isCallerAbortedOrUnmounted = () =>
+    isSignalAbortedSafe(callerController?.signal) || !refs.mountedRef.current;
 
   callbacks.onStart?.(requestId);
 
-  try {
-    const res = await fetchImpl(
-      `/api/v1/rate/requests/${encodeURIComponent(requestId)}/watch`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({ watch: desiredWatch }),
-        redirect: 'error',
-        ...(controller ? { signal: controller.signal } : {}),
-      }
-    );
+  const guard = createReviewRequestsTimeoutGuard({
+    externalSignal: callerController?.signal,
+    timeoutMs,
+    defaultTimeoutMs: REVIEW_REQUESTS_WATCH_TIMEOUT_MS,
+  });
 
-    if (isAbortedOrUnmounted()) {
+  try {
+    let lateResponse: Response | null = null;
+    let responseHandled = false;
+    let raceEnded = false;
+
+    const fetchPromise = Promise.resolve(
+      fetchImpl(
+        `/api/v1/rate/requests/${encodeURIComponent(requestId)}/watch`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ watch: desiredWatch }),
+          redirect: 'error',
+          ...(guard.fetchSignal ? { signal: guard.fetchSignal } : {}),
+        }
+      )
+    );
+    fetchPromise.then((lateRes) => {
+      if (responseHandled) return;
+      if (raceEnded) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateRes);
+      } else {
+        lateResponse = lateRes;
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (lateResponse !== null && !responseHandled) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateResponse);
+      }
+      if (isCallerAbortedOrUnmounted()) {
+        return { kind: 'aborted' };
+      }
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorWatchFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    responseHandled = true;
+    const res = raced;
+
+    if (isCallerAbortedOrUnmounted()) {
       cancelUnreadResponseBody(res);
       return { kind: 'aborted' };
     }
+    if (guard.didTimeout()) {
+      cancelUnreadResponseBody(res);
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorWatchFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
 
-    if (res.status === 401) {
+    const meta = readReviewRequestsResponseMeta(res);
+    if (!meta) {
+      cancelUnreadResponseBody(res);
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorWatchFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+
+    if (meta.status === 401 && !meta.ok) {
       cancelUnreadResponseBody(res);
       const outcome: ToggleReviewRequestWatchOutcome = {
         kind: 'error',
@@ -938,7 +1541,7 @@ export async function toggleReviewRequestWatchWithAbort(
       callbacks.onError?.(outcome);
       return outcome;
     }
-    if (res.status === 429) {
+    if (meta.status === 429 && !meta.ok) {
       cancelUnreadResponseBody(res);
       const outcome: ToggleReviewRequestWatchOutcome = {
         kind: 'error',
@@ -947,7 +1550,7 @@ export async function toggleReviewRequestWatchWithAbort(
       callbacks.onError?.(outcome);
       return outcome;
     }
-    if (res.status === 503) {
+    if (meta.status === 503 && !meta.ok) {
       cancelUnreadResponseBody(res);
       const outcome: ToggleReviewRequestWatchOutcome = {
         kind: 'error',
@@ -956,19 +1559,49 @@ export async function toggleReviewRequestWatchWithAbort(
       callbacks.onError?.(outcome);
       return outcome;
     }
+    if (
+      meta.status === 204 ||
+      meta.status === 205 ||
+      (meta.ok && !isSuccessJsonStatus(meta))
+    ) {
+      cancelUnreadResponseBody(res);
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorWatchFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
 
-    const parsed = await parseReviewRequestsJsonResponse(
+    const parsed = await parseReviewRequestsJsonResponseWithMeta(
       res,
-      controller?.signal
+      meta,
+      guard.bodySignal,
+      MAX_REVIEW_REQUESTS_MUTATION_RESPONSE_BYTES
     );
 
-    if (isAbortedOrUnmounted() || (!parsed.ok && parsed.reason === 'aborted')) {
+    if (isCallerAbortedOrUnmounted()) {
+      return { kind: 'aborted' };
+    }
+    if (guard.didTimeout()) {
+      const outcome: ToggleReviewRequestWatchOutcome = {
+        kind: 'error',
+        errorKey: 'errorWatchFailed',
+      };
+      callbacks.onError?.(outcome);
+      return outcome;
+    }
+    if (!parsed.ok && parsed.reason === 'aborted') {
       return { kind: 'aborted' };
     }
 
     const body = parsed.ok ? parsed.data : null;
     const rawCode = body ? readSafeOwnProp(body, 'code') : undefined;
-    if (res.status === 403 && rawCode === 'ANONYMOUS_NOT_ALLOWED') {
+    if (
+      meta.status === 403 &&
+      !meta.ok &&
+      rawCode === 'ANONYMOUS_NOT_ALLOWED'
+    ) {
       const outcome: ToggleReviewRequestWatchOutcome = {
         kind: 'error',
         errorKey: 'errorSignInRequired',
@@ -978,7 +1611,11 @@ export async function toggleReviewRequestWatchWithAbort(
       return outcome;
     }
 
-    if (!res.ok || !parsed.ok || readSafeOwnProp(parsed.data, 'ok') !== true) {
+    if (
+      !isSuccessJsonStatus(meta) ||
+      !parsed.ok ||
+      readSafeOwnProp(parsed.data, 'ok') !== true
+    ) {
       const serverMessage = body
         ? (sanitizeReviewRequestErrorMessage(readSafeOwnProp(body, 'error')) ??
           undefined)
@@ -1025,7 +1662,7 @@ export async function toggleReviewRequestWatchWithAbort(
     });
     return outcome;
   } catch {
-    if (isAbortedOrUnmounted()) {
+    if (isCallerAbortedOrUnmounted()) {
       return { kind: 'aborted' };
     }
     const outcome: ToggleReviewRequestWatchOutcome = {
@@ -1035,7 +1672,8 @@ export async function toggleReviewRequestWatchWithAbort(
     callbacks.onError?.(outcome);
     return outcome;
   } finally {
-    if (refs.watchAbortRef.current === controller) {
+    guard.cleanup();
+    if (refs.watchAbortRef.current === callerController) {
       refs.watchAbortRef.current = null;
       refs.watchingBusyRef.current = null;
       if (refs.mountedRef.current) {
@@ -1049,54 +1687,108 @@ export async function fetchReviewRequestsWithAbort(
   sort: ReviewRequestSort,
   abortRef: { current: AbortController | null },
   callbacks: FetchReviewRequestsCallbacks,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = REVIEW_REQUESTS_FEED_TIMEOUT_MS
 ): Promise<'applied' | 'aborted' | 'stale' | 'error'> {
-  abortRef.current?.abort();
-  const controller =
+  abortControllerBestEffort(abortRef.current);
+  const callerController =
     typeof AbortController !== 'undefined' ? new AbortController() : null;
-  abortRef.current = controller;
+  abortRef.current = callerController;
 
   callbacks.onStart?.();
 
+  const guard = createReviewRequestsTimeoutGuard({
+    externalSignal: callerController?.signal,
+    timeoutMs,
+    defaultTimeoutMs: REVIEW_REQUESTS_FEED_TIMEOUT_MS,
+  });
+
   try {
-    const res = await fetchImpl(
-      `/api/v1/rate/requests?sort=${encodeURIComponent(sort)}`,
-      {
+    let lateResponse: Response | null = null;
+    let responseHandled = false;
+    let raceEnded = false;
+
+    const fetchPromise = Promise.resolve(
+      fetchImpl(`/api/v1/rate/requests?sort=${encodeURIComponent(sort)}`, {
         method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
         headers: { Accept: 'application/json' },
         redirect: 'error',
-        ...(controller ? { signal: controller.signal } : {}),
-      }
+        ...(guard.fetchSignal ? { signal: guard.fetchSignal } : {}),
+      })
     );
+    fetchPromise.then((lateRes) => {
+      if (responseHandled) return;
+      if (raceEnded) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateRes);
+      } else {
+        lateResponse = lateRes;
+      }
+    }, noop);
 
-    if (controller?.signal.aborted || !callbacks.isCurrent()) {
-      cancelUnreadResponseBody(res);
-      return controller?.signal.aborted ? 'aborted' : 'stale';
-    }
-
-    if (!res.ok) {
-      cancelUnreadResponseBody(res);
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (lateResponse !== null && !responseHandled) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateResponse);
+      }
+      if (
+        isSignalAbortedSafe(callerController?.signal) ||
+        !isCurrentSafe(callbacks.isCurrent)
+      ) {
+        return isSignalAbortedSafe(callerController?.signal)
+          ? 'aborted'
+          : 'stale';
+      }
       return 'error';
     }
 
-    const parsed = await parseReviewRequestsJsonResponse(
-      res,
-      controller?.signal
-    );
+    responseHandled = true;
+    const res = raced;
 
     if (
-      controller?.signal.aborted ||
-      !callbacks.isCurrent() ||
-      (!parsed.ok && parsed.reason === 'aborted')
+      isSignalAbortedSafe(callerController?.signal) ||
+      !isCurrentSafe(callbacks.isCurrent)
     ) {
-      return controller?.signal.aborted ||
-        (!parsed.ok && parsed.reason === 'aborted')
+      cancelUnreadResponseBody(res);
+      return isSignalAbortedSafe(callerController?.signal)
         ? 'aborted'
         : 'stale';
     }
-
-    if (!parsed.ok) {
+    if (guard.didTimeout()) {
+      cancelUnreadResponseBody(res);
       return 'error';
+    }
+
+    const meta = readReviewRequestsResponseMeta(res);
+    if (!meta || !isSuccessJsonStatus(meta)) {
+      cancelUnreadResponseBody(res);
+      return 'error';
+    }
+
+    const parsed = await parseReviewRequestsJsonResponseWithMeta(
+      res,
+      meta,
+      guard.bodySignal,
+      MAX_REVIEW_REQUESTS_FEED_RESPONSE_BYTES
+    );
+
+    if (
+      isSignalAbortedSafe(callerController?.signal) ||
+      !isCurrentSafe(callbacks.isCurrent)
+    ) {
+      return isSignalAbortedSafe(callerController?.signal)
+        ? 'aborted'
+        : 'stale';
+    }
+    if (guard.didTimeout()) {
+      return 'error';
+    }
+    if (!parsed.ok) {
+      return parsed.reason === 'aborted' ? 'aborted' : 'error';
     }
 
     const payload = parsed.data;
@@ -1105,13 +1797,34 @@ export async function fetchReviewRequestsWithAbort(
     }
 
     const rawRequests = readSafeOwnProp(payload, 'requests');
-    if (!Array.isArray(rawRequests)) {
+    if (!safeIsArray(rawRequests)) {
+      return 'error';
+    }
+
+    let rawRequestsLength: number;
+    try {
+      const len = rawRequests.length;
+      if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+        return 'error';
+      }
+      rawRequestsLength = len;
+    } catch {
+      return 'error';
+    }
+
+    if (rawRequestsLength > MAX_REVIEW_REQUESTS_FEED_ITEMS) {
       return 'error';
     }
 
     const validRequests: ReviewRequestItem[] = [];
-    for (let i = 0; i < rawRequests.length; i += 1) {
-      if (!Object.hasOwn(rawRequests, i)) {
+    for (let i = 0; i < rawRequestsLength; i += 1) {
+      let hasOwn = false;
+      try {
+        hasOwn = Object.hasOwn(rawRequests, i);
+      } catch {
+        return 'error';
+      }
+      if (!hasOwn) {
         return 'error';
       }
       let entry: unknown;
@@ -1124,7 +1837,7 @@ export async function fetchReviewRequestsWithAbort(
       if (!validated) {
         return 'error';
       }
-      validRequests.push(validated);
+      appendItem(validRequests, validated);
     }
 
     const rawTotal = readSafeOwnProp(payload, 'total_open_count');
@@ -1144,16 +1857,22 @@ export async function fetchReviewRequestsWithAbort(
     });
     return 'applied';
   } catch {
-    if (controller?.signal.aborted || !callbacks.isCurrent()) {
-      return controller?.signal.aborted ? 'aborted' : 'stale';
+    if (
+      isSignalAbortedSafe(callerController?.signal) ||
+      !isCurrentSafe(callbacks.isCurrent)
+    ) {
+      return isSignalAbortedSafe(callerController?.signal)
+        ? 'aborted'
+        : 'stale';
     }
     // Keep current list on transient network error
     return 'error';
   } finally {
-    if (abortRef.current === controller) {
+    guard.cleanup();
+    if (abortRef.current === callerController) {
       abortRef.current = null;
     }
-    if (callbacks.isCurrent()) {
+    if (isCurrentSafe(callbacks.isCurrent)) {
       callbacks.onFinish?.();
     }
   }
@@ -1170,58 +1889,136 @@ export async function fetchWatchedRequestIdsWithAbort(
   ids: readonly string[],
   controller: AbortController,
   callbacks: FetchWatchSyncCallbacks,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = REVIEW_REQUESTS_WATCH_SYNC_TIMEOUT_MS
 ): Promise<'ready' | 'anonymous' | 'aborted' | 'stale' | 'failed'> {
-  if (controller.signal.aborted || !callbacks.isCurrent()) {
-    return controller.signal.aborted ? 'aborted' : 'stale';
+  if (
+    isSignalAbortedSafe(controller?.signal) ||
+    !isCurrentSafe(callbacks.isCurrent)
+  ) {
+    return isSignalAbortedSafe(controller?.signal) ? 'aborted' : 'stale';
   }
 
+  const boundedIds: string[] = [];
+  forEachOwnArrayEntry(ids, MAX_REVIEW_REQUESTS_WATCHED_IDS, (entry) => {
+    if (
+      typeof entry === 'string' &&
+      entry.length > 0 &&
+      entry.length <= MAX_WATCHED_REQUEST_ID_LEN &&
+      !UNSAFE_OBJECT_KEYS.has(entry.toLowerCase())
+    ) {
+      appendItem(boundedIds, entry);
+    }
+  });
+
+  const guard = createReviewRequestsTimeoutGuard({
+    externalSignal: controller?.signal,
+    timeoutMs,
+    defaultTimeoutMs: REVIEW_REQUESTS_WATCH_SYNC_TIMEOUT_MS,
+  });
+
   try {
-    const res = await fetchImpl('/api/v1/rate/requests/my-watches', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ ids }),
-      redirect: 'error',
-      signal: controller.signal,
-    });
+    let lateResponse: Response | null = null;
+    let responseHandled = false;
+    let raceEnded = false;
 
-    if (controller.signal.aborted || !callbacks.isCurrent()) {
-      cancelUnreadResponseBody(res);
-      return controller.signal.aborted ? 'aborted' : 'stale';
+    const fetchPromise = Promise.resolve(
+      fetchImpl('/api/v1/rate/requests/my-watches', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ ids: boundedIds }),
+        redirect: 'error',
+        ...(guard.fetchSignal ? { signal: guard.fetchSignal } : {}),
+      })
+    );
+    fetchPromise.then((lateRes) => {
+      if (responseHandled) return;
+      if (raceEnded) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateRes);
+      } else {
+        lateResponse = lateRes;
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (lateResponse !== null && !responseHandled) {
+        responseHandled = true;
+        cancelUnreadResponseBody(lateResponse);
+      }
+      if (
+        isSignalAbortedSafe(controller?.signal) ||
+        !isCurrentSafe(callbacks.isCurrent)
+      ) {
+        return isSignalAbortedSafe(controller?.signal) ? 'aborted' : 'stale';
+      }
+      callbacks.onFailed();
+      return 'failed';
     }
 
-    if (res.status === 401 || res.status === 403) {
-      cancelUnreadResponseBody(res);
-      callbacks.onAnonymous();
-      return 'anonymous';
-    }
+    responseHandled = true;
+    const res = raced;
 
-    if (!res.ok) {
+    if (
+      isSignalAbortedSafe(controller?.signal) ||
+      !isCurrentSafe(callbacks.isCurrent)
+    ) {
+      cancelUnreadResponseBody(res);
+      return isSignalAbortedSafe(controller?.signal) ? 'aborted' : 'stale';
+    }
+    if (guard.didTimeout()) {
       cancelUnreadResponseBody(res);
       callbacks.onFailed();
       return 'failed';
     }
 
-    const parsed = await parseReviewRequestsJsonResponse(
+    const meta = readReviewRequestsResponseMeta(res);
+    if (!meta) {
+      cancelUnreadResponseBody(res);
+      callbacks.onFailed();
+      return 'failed';
+    }
+
+    if (!meta.ok && (meta.status === 401 || meta.status === 403)) {
+      cancelUnreadResponseBody(res);
+      callbacks.onAnonymous();
+      return 'anonymous';
+    }
+
+    if (!isSuccessJsonStatus(meta)) {
+      cancelUnreadResponseBody(res);
+      callbacks.onFailed();
+      return 'failed';
+    }
+
+    const parsed = await parseReviewRequestsJsonResponseWithMeta(
       res,
-      controller.signal
+      meta,
+      guard.bodySignal,
+      MAX_REVIEW_REQUESTS_WATCH_SYNC_RESPONSE_BYTES
     );
 
     if (
-      controller.signal.aborted ||
-      !callbacks.isCurrent() ||
-      (!parsed.ok && parsed.reason === 'aborted')
+      isSignalAbortedSafe(controller?.signal) ||
+      !isCurrentSafe(callbacks.isCurrent)
     ) {
-      return controller.signal.aborted ||
-        (!parsed.ok && parsed.reason === 'aborted')
-        ? 'aborted'
-        : 'stale';
+      return isSignalAbortedSafe(controller?.signal) ? 'aborted' : 'stale';
     }
-
+    if (guard.didTimeout()) {
+      callbacks.onFailed();
+      return 'failed';
+    }
     if (!parsed.ok) {
+      if (parsed.reason === 'aborted') {
+        return 'aborted';
+      }
       callbacks.onFailed();
       return 'failed';
     }
@@ -1233,38 +2030,60 @@ export async function fetchWatchedRequestIdsWithAbort(
     }
 
     const rawWatchedIds = readSafeOwnProp(body, 'watched_ids');
-    if (!Array.isArray(rawWatchedIds)) {
+    if (!safeIsArray(rawWatchedIds)) {
+      callbacks.onFailed();
+      return 'failed';
+    }
+
+    let rawWatchedLength: number;
+    try {
+      const len = rawWatchedIds.length;
+      if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+        callbacks.onFailed();
+        return 'failed';
+      }
+      rawWatchedLength = len;
+    } catch {
       callbacks.onFailed();
       return 'failed';
     }
 
     const nextWatched = new Set<string>();
-    for (let i = 0; i < rawWatchedIds.length; i += 1) {
-      if (!Object.hasOwn(rawWatchedIds, i)) continue;
-      let entry: unknown;
-      try {
-        entry = rawWatchedIds[i];
-      } catch {
-        continue;
-      }
-      if (typeof entry === 'string') {
-        nextWatched.add(entry);
-      }
+    if (rawWatchedLength > 0) {
+      forEachOwnArrayEntry(
+        rawWatchedIds,
+        MAX_REVIEW_REQUESTS_WATCHED_IDS,
+        (entry) => {
+          if (
+            typeof entry === 'string' &&
+            entry.length > 0 &&
+            entry.length <= MAX_WATCHED_REQUEST_ID_LEN &&
+            !UNSAFE_OBJECT_KEYS.has(entry.toLowerCase())
+          ) {
+            nextWatched.add(entry);
+          }
+        }
+      );
     }
 
-    const fresh: Record<string, boolean> = {};
-    for (const id of ids) {
-      if (UNSAFE_OBJECT_KEYS.has(id.toLowerCase())) continue;
-      fresh[id] = nextWatched.has(id);
+    const fresh = createEmptyWatchedMap();
+    for (let i = 0; i < boundedIds.length; i += 1) {
+      const id = boundedIds[i]!;
+      setSafeOwnProperty(fresh, id, nextWatched.has(id));
     }
     callbacks.onReady(fresh);
     return 'ready';
   } catch {
-    if (controller.signal.aborted || !callbacks.isCurrent()) {
-      return controller.signal.aborted ? 'aborted' : 'stale';
+    if (
+      isSignalAbortedSafe(controller?.signal) ||
+      !isCurrentSafe(callbacks.isCurrent)
+    ) {
+      return isSignalAbortedSafe(controller?.signal) ? 'aborted' : 'stale';
     }
     callbacks.onFailed();
     return 'failed';
+  } finally {
+    guard.cleanup();
   }
 }
 
@@ -1311,7 +2130,9 @@ export default function ReviewRequestsClient({
   const [totalOpenCount, setTotalOpenCount] = useState<number>(
     initialTotalOpenCount
   );
-  const [watchedIds, setWatchedIds] = useState<Record<string, boolean>>({});
+  const [watchedIds, setWatchedIds] = useState<Record<string, boolean>>(() =>
+    createEmptyWatchedMap()
+  );
   const [watchSyncState, setWatchSyncState] = useState<
     'idle' | 'loading' | 'ready' | 'failed'
   >('idle');
@@ -1635,7 +2456,7 @@ export default function ReviewRequestsClient({
       isCurrent,
       onAnonymous: () => {
         // Visitor is signed out or anonymous: clear any stale watched map.
-        setWatchedIds({});
+        setWatchedIds(createEmptyWatchedMap());
         setWatchSyncState('ready');
       },
       onReady: (fresh) => {
@@ -1666,7 +2487,7 @@ export default function ReviewRequestsClient({
         event.key.includes('auth-token') ||
         event.key.startsWith('sb-')
       ) {
-        setWatchedIds({});
+        setWatchedIds(createEmptyWatchedMap());
         setWatchSyncState('loading');
         setWatchSyncNonce((n) => n + 1);
       }
@@ -1782,7 +2603,9 @@ export default function ReviewRequestsClient({
             syncUrlState(nextState);
           }
           if (watching) {
-            setWatchedIds((prev) => ({ ...prev, [createdRequest.id]: true }));
+            setWatchedIds((prev) =>
+              withWatchedEntry(prev, createdRequest.id, true)
+            );
           }
           setTotalOpenCount((prev) => prev + 1);
           setUrlInput('');
@@ -1834,7 +2657,7 @@ export default function ReviewRequestsClient({
         },
         onSuccess: ({ requestId: id, watching, watcherCount }) => {
           if (!mountedRef.current) return;
-          setWatchedIds((prev) => ({ ...prev, [id]: watching }));
+          setWatchedIds((prev) => withWatchedEntry(prev, id, watching));
           setRequests((prev) =>
             prev.map((item) =>
               item.id === id
@@ -1852,7 +2675,7 @@ export default function ReviewRequestsClient({
         onError: ({ errorKey, clearWatched, serverMessage }) => {
           if (!mountedRef.current) return;
           if (clearWatched) {
-            setWatchedIds({});
+            setWatchedIds(createEmptyWatchedMap());
           }
           setFeedback({
             tone: 'error',
