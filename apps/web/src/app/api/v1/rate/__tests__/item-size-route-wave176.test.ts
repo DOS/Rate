@@ -1128,5 +1128,50 @@ describe('Wave 176: /api/v1/rate/item-size/[slug] 503 outages, slug/URL bounds, 
         }
       );
     });
+
+    it('preserves the full 1,000-point chronological priceHistory window without dropping newest observations', async () => {
+      const points1000 = Array.from({ length: 1_000 }, (_, i) => ({
+        date: `2026-01-${String(i + 1).padStart(4, '0')}`,
+        min_price: 20_000_000 + i,
+      }));
+      await withStubbedItemSizeRoute(
+        {
+          itemPage: {
+            loadItemSizePanel: async () =>
+              makeBasePanelData({
+                priceHistory: {
+                  ...makeBasePanelData().priceHistory,
+                  points: points1000,
+                },
+              }),
+          },
+        },
+        async (route) => {
+          const res = await route.GET(
+            new Request(`${BASE_URL}/${VARIANT_SLUG}`),
+            makeContext(VARIANT_SLUG)
+          );
+          assert.equal(res.status, 200);
+          const body = (await res.json()) as {
+            ok: boolean;
+            data: {
+              priceHistory: {
+                points: Array<{ date: string; min_price: number }>;
+              };
+            };
+          };
+          assert.equal(body.ok, true);
+          assert.equal(body.data.priceHistory.points.length, 1_000);
+          assert.equal(
+            body.data.priceHistory.points[999]?.date,
+            '2026-01-1000'
+          );
+          assert.equal(
+            body.data.priceHistory.points[999]?.min_price,
+            20_000_999
+          );
+        }
+      );
+    });
   });
 });

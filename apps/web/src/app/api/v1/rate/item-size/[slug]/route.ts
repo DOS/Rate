@@ -35,7 +35,9 @@ const MAX_QUERY_PARAMS = 64;
 const MAX_LOCALE_PARAM_LENGTH = 64;
 const MAX_SANITIZE_DEPTH = 8;
 const MAX_SANITIZE_KEYS = 256;
-const MAX_SANITIZE_ARRAY_ITEMS = 500;
+// Match getMasterProductPriceHistory()'s 1,000-observation window so lazy
+// size charts never drop the newest chronological history points.
+const MAX_SANITIZE_ARRAY_ITEMS = 1_000;
 
 const ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
