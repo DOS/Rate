@@ -20,25 +20,84 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 
+export const MAX_ADMIN_REVIEWS_QUEUE_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const MAX_ADMIN_REVIEWS_MUTATION_RESPONSE_BYTES = 64 * 1024;
+export const ADMIN_REVIEWS_QUEUE_TIMEOUT_MS = 15_000;
+export const ADMIN_REVIEWS_MUTATION_TIMEOUT_MS = 15_000;
+
+const MAX_ADMIN_REVIEWS_TIMEOUT_MS = 60_000;
 const MAX_CONTENT_TYPE_LENGTH = 512;
+const MAX_CONTENT_LENGTH_HEADER_LENGTH = 64;
 const MAX_SERVER_ERROR_MESSAGE_LEN = 240;
 const MAX_REVIEWS_SCANNED = 500;
 const MAX_WRITER_POINTS_PER_LIST = 50;
 const MAX_CRITERION_POINT_KEYS = 50;
 const JSON_MEDIA_TYPE_RE =
   /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
+const ALLOWED_RESPONSE_TYPES: ReadonlySet<string> = new Set([
+  'basic',
+  'cors',
+  'default',
+]);
 const BIDI_AND_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const ABORTED_JSON_READ = Symbol('aborted_json_read');
+const ABORTED_OR_TIMED_OUT = Symbol('admin_reviews_aborted_or_timed_out');
+const TIMEOUT_ABORT_REASON = Symbol('admin_reviews_timeout_abort');
 
 function noop(): void {}
 
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof DOMException && err.name === 'AbortError') ||
-    (err instanceof Error && err.name === 'AbortError')
-  );
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isSignalAbortedSafe(signal: AbortSignal | null | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return Boolean(signal.aborted);
+  } catch {
+    return true;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveAdminReviewsTimeoutMs(
+  rawTimeoutMs: number | undefined,
+  fallbackMs: number
+): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_ADMIN_REVIEWS_TIMEOUT_MS);
+  }
+  return fallbackMs;
 }
 
 const REVIEW_STATUS_FILTERS = [
@@ -209,8 +268,13 @@ export interface AdminReviewsResponseLike extends Pick<
   Response,
   'ok' | 'status' | 'json'
 > {
+  readonly type?: ResponseType | string;
   readonly headers?: { get?: (name: string) => string | null } | null;
-  readonly body?: { cancel?: () => unknown } | null;
+  readonly body?: {
+    cancel?: () => unknown;
+    getReader?: () => unknown;
+  } | null;
+  readonly text?: () => Promise<string>;
 }
 
 export function isReviewModerationNotConfiguredResponse(
@@ -282,6 +346,287 @@ export function hasAcceptableAdminReviewsJsonContentType(
   }
   const mediaType = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   return JSON_MEDIA_TYPE_RE.test(mediaType);
+}
+
+interface AdminReviewsResponseMeta {
+  readonly ok: boolean;
+  readonly status: number;
+}
+
+function snapshotAdminReviewsResponseMeta(
+  res: AdminReviewsResponseLike | null | undefined
+): AdminReviewsResponseMeta | null {
+  if (res === null || res === undefined || typeof res !== 'object') {
+    return null;
+  }
+  let ok: unknown;
+  let status: unknown;
+  let type: unknown;
+  try {
+    ok = res.ok;
+    status = res.status;
+    type = res.type;
+  } catch {
+    return null;
+  }
+  if (
+    typeof ok !== 'boolean' ||
+    typeof status !== 'number' ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599 ||
+    ok !== (status >= 200 && status <= 299)
+  ) {
+    return null;
+  }
+  if (type !== undefined) {
+    if (
+      typeof type !== 'string' ||
+      HAS_CONTROL_CHAR_RE.test(type) ||
+      HAS_LONE_SURROGATE_RE.test(type)
+    ) {
+      return null;
+    }
+    if (!ALLOWED_RESPONSE_TYPES.has(type.trim().toLowerCase())) {
+      return null;
+    }
+  }
+  return { ok, status };
+}
+
+function isBoundedContentLengthAllowed(
+  res: AdminReviewsResponseLike,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = res.headers;
+    if (headers === undefined || headers === null) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (
+    raw.length > MAX_CONTENT_LENGTH_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+interface SafeBridgedAbortSignal {
+  readonly signal?: AbortSignal;
+  readonly alreadyAborted: boolean;
+  readonly cleanup: () => void;
+}
+
+function createSafeBridgedAbortSignal(
+  signal?: AbortSignal
+): SafeBridgedAbortSignal {
+  if (!signal) {
+    return { signal: undefined, alreadyAborted: false, cleanup: noop };
+  }
+  if (isSignalAbortedSafe(signal)) {
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const bridged = new AbortController();
+  let attached = false;
+  const onAbort = (): void => {
+    abortControllerBestEffort(bridged);
+  };
+  try {
+    signal.addEventListener('abort', onAbort, { once: true });
+    attached = true;
+  } catch {
+    // Ignore hostile or non-standard AbortSignal implementations.
+  }
+  if (isSignalAbortedSafe(signal)) {
+    abortControllerBestEffort(bridged);
+    if (attached) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore hostile or non-standard AbortSignal implementations.
+      }
+      attached = false;
+    }
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const cleanup = (): void => {
+    if (!attached) return;
+    attached = false;
+    try {
+      signal.removeEventListener('abort', onAbort);
+    } catch {
+      // Ignore hostile or non-standard AbortSignal implementations.
+    }
+  };
+  return { signal: bridged.signal, alreadyAborted: false, cleanup };
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbortCleanup: () => void
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    onAbortCleanup();
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  let attached = false;
+  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
+    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+        if (isSignalAbortedSafe(signal)) {
+          onAbortCleanup();
+          resolve(ABORTED_JSON_READ);
+          return;
+        }
+        onAbort = () => {
+          onAbortCleanup();
+          resolve(ABORTED_JSON_READ);
+        };
+        try {
+          signal.addEventListener('abort', onAbort, { once: true });
+          attached = true;
+        } catch {
+          // Ignore hostile or non-standard AbortSignal implementations.
+        }
+        if (isSignalAbortedSafe(signal)) {
+          onAbortCleanup();
+          resolve(ABORTED_JSON_READ);
+        }
+      })
+    : null;
+
+  try {
+    const workPromise = Promise.resolve().then(work);
+    if (abortPromise) {
+      workPromise.then(noop, noop);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
+        onAbortCleanup();
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (isSignalAbortedSafe(signal)) {
+      onAbortCleanup();
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort && attached) {
+      attached = false;
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore hostile or non-standard AbortSignal implementations.
+      }
+    }
+  }
+}
+
+interface LinkedRequestTimeoutGuard {
+  readonly signal: AbortSignal;
+  readonly racePromise: Promise<typeof ABORTED_OR_TIMED_OUT>;
+  readonly didTimeout: () => boolean;
+  readonly cleanup: () => void;
+}
+
+function createLinkedRequestTimeoutGuard(options: {
+  readonly externalSignal: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly defaultTimeoutMs: number;
+}): LinkedRequestTimeoutGuard {
+  const resolvedTimeoutMs = resolveAdminReviewsTimeoutMs(
+    options.timeoutMs,
+    options.defaultTimeoutMs
+  );
+  const linkedController = new AbortController();
+  let timedOut = false;
+  let cleanedUp = false;
+  let attached = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let resolveRace!: (value: typeof ABORTED_OR_TIMED_OUT) => void;
+  const racePromise = new Promise<typeof ABORTED_OR_TIMED_OUT>((resolve) => {
+    resolveRace = resolve;
+  });
+
+  const clearTimer = (): void => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const onExternalAbort = (): void => {
+    clearTimer();
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  };
+
+  if (isSignalAbortedSafe(options.externalSignal)) {
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  } else {
+    try {
+      options.externalSignal.addEventListener('abort', onExternalAbort, {
+        once: true,
+      });
+      attached = true;
+    } catch {
+      // Ignore hostile or non-standard AbortSignal implementations.
+    }
+    if (isSignalAbortedSafe(options.externalSignal)) {
+      abortControllerBestEffort(linkedController);
+      resolveRace(ABORTED_OR_TIMED_OUT);
+    } else {
+      timerId = setTimeout(() => {
+        timerId = null;
+        if (cleanedUp || isSignalAbortedSafe(options.externalSignal)) {
+          return;
+        }
+        timedOut = true;
+        abortControllerBestEffort(linkedController, TIMEOUT_ABORT_REASON);
+        resolveRace(ABORTED_OR_TIMED_OUT);
+      }, resolvedTimeoutMs);
+    }
+  }
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimer();
+    if (attached) {
+      attached = false;
+      try {
+        options.externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore hostile or non-standard AbortSignal implementations.
+      }
+    }
+  };
+
+  return {
+    signal: linkedController.signal,
+    racePromise,
+    didTimeout: () => timedOut,
+    cleanup,
+  };
 }
 
 function isSuccessHttpStatus(ok: boolean, status: number): boolean {
@@ -368,7 +713,7 @@ function readWriterCriterionPoints(
 export function parseAdminCommunityReview(
   raw: unknown
 ): AdminCommunityReview | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isSafePlainRecord(raw)) return null;
 
   const rawId = readSafeOwnProp(raw, 'id');
   if (typeof rawId !== 'string') return null;
@@ -443,63 +788,152 @@ export function parseAdminCommunityReview(
 
 async function readAdminReviewsJsonSafely(
   res: AdminReviewsResponseLike,
+  maxBytes: number,
   signal?: AbortSignal
 ): Promise<Record<string, unknown> | null> {
-  if (signal?.aborted) {
+  let cancelled = false;
+  const cancelOnce = (): void => {
+    if (cancelled) return;
+    cancelled = true;
     cancelUnreadResponseBody(res);
+  };
+
+  if (isSignalAbortedSafe(signal)) {
+    cancelOnce();
     return null;
   }
-  let jsonFn: unknown;
-  try {
-    jsonFn = res.json;
-  } catch {
-    cancelUnreadResponseBody(res);
+  if (
+    typeof maxBytes !== 'number' ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes < 0
+  ) {
+    cancelOnce();
     return null;
   }
-  if (typeof jsonFn !== 'function') {
-    cancelUnreadResponseBody(res);
+  const effectiveMaxBytes = Math.floor(maxBytes);
+
+  if (!isBoundedContentLengthAllowed(res, effectiveMaxBytes)) {
+    cancelOnce();
+    return null;
+  }
+  if (isSignalAbortedSafe(signal)) {
+    cancelOnce();
     return null;
   }
 
-  let onAbort: (() => void) | null = null;
-  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
-    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
-        if (signal.aborted) {
-          resolve(ABORTED_JSON_READ);
-          return;
-        }
-        onAbort = () => {
-          cancelUnreadResponseBody(res);
-          resolve(ABORTED_JSON_READ);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      })
-    : null;
+  let bodyIsNullish = false;
+  let hasStreamBody = false;
+  try {
+    const body = res.body;
+    bodyIsNullish = body == null;
+    const rawGetReader = bodyIsNullish ? undefined : body?.getReader;
+    if (
+      !bodyIsNullish &&
+      rawGetReader !== undefined &&
+      typeof rawGetReader !== 'function'
+    ) {
+      cancelOnce();
+      return null;
+    }
+    hasStreamBody = !bodyIsNullish && typeof rawGetReader === 'function';
+  } catch {
+    cancelOnce();
+    return null;
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = res.text;
+  } catch {
+    cancelOnce();
+    return null;
+  }
+  const hasTextMethod = typeof textFn === 'function';
 
   let parsed: unknown;
-  try {
-    const jsonPromise = Promise.resolve().then(() =>
-      (jsonFn as (this: unknown) => Promise<unknown>).call(res)
-    );
-    if (abortPromise) {
-      jsonPromise.then(noop, noop);
-      parsed = await Promise.race([jsonPromise, abortPromise]);
-    } else {
-      parsed = await jsonPromise;
+  if (hasStreamBody || (bodyIsNullish && hasTextMethod)) {
+    const bridged = createSafeBridgedAbortSignal(signal);
+    if (bridged.alreadyAborted) {
+      bridged.cleanup();
+      cancelOnce();
+      return null;
     }
-  } catch {
-    cancelUnreadResponseBody(res);
-    return null;
-  } finally {
-    if (signal && onAbort) {
-      signal.removeEventListener('abort', onAbort);
+    let bounded: Awaited<ReturnType<typeof readBoundedJsonResponse>>;
+    try {
+      bounded = await readBoundedJsonResponse(
+        res as unknown as Response,
+        effectiveMaxBytes,
+        bridged.signal
+      );
+    } catch {
+      cancelOnce();
+      return null;
+    } finally {
+      bridged.cleanup();
+    }
+    if (!bounded.ok || isSignalAbortedSafe(signal)) {
+      return null;
+    }
+    parsed = bounded.value;
+  } else if (hasTextMethod) {
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (textFn as (this: unknown) => Promise<unknown>).call(res),
+        signal,
+        cancelOnce
+      );
+      if (raced.aborted) {
+        return null;
+      }
+      if (typeof raced.value !== 'string') {
+        cancelOnce();
+        return null;
+      }
+      const rawText = raced.value;
+      if (
+        rawText.length > effectiveMaxBytes ||
+        new TextEncoder().encode(rawText).byteLength > effectiveMaxBytes
+      ) {
+        cancelOnce();
+        return null;
+      }
+      parsed = JSON.parse(rawText) as unknown;
+    } catch {
+      cancelOnce();
+      return null;
+    }
+  } else {
+    let jsonFn: unknown;
+    try {
+      jsonFn = res.json;
+    } catch {
+      cancelOnce();
+      return null;
+    }
+    if (typeof jsonFn !== 'function') {
+      cancelOnce();
+      return null;
+    }
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (jsonFn as (this: unknown) => Promise<unknown>).call(res),
+        signal,
+        cancelOnce
+      );
+      if (raced.aborted) {
+        return null;
+      }
+      parsed = raced.value;
+    } catch {
+      cancelOnce();
+      return null;
     }
   }
 
-  if (parsed === ABORTED_JSON_READ || signal?.aborted) {
+  if (isSignalAbortedSafe(signal)) {
     return null;
   }
-  return isPlainRecord(parsed) ? parsed : null;
+  return isSafePlainRecord(parsed) ? parsed : null;
 }
 
 export async function parseAdminReviewsQueueResponse(
@@ -511,11 +945,20 @@ export async function parseAdminReviewsQueueResponse(
   },
   signal?: AbortSignal
 ): Promise<AdminReviewsQueueFetchOutcome> {
-  if (res.status === 401) {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'queue_error', error: messages.genericError };
+  }
+  const meta = snapshotAdminReviewsResponseMeta(res);
+  if (isSignalAbortedSafe(signal) || !meta) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'queue_error', error: messages.genericError };
+  }
+  if (meta.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth_locked', error: messages.unauthorizedError };
   }
-  if (res.status === 204 || res.status === 205) {
+  if (meta.status === 204 || meta.status === 205) {
     cancelUnreadResponseBody(res);
     return { kind: 'queue_error', error: messages.genericError };
   }
@@ -523,11 +966,22 @@ export async function parseAdminReviewsQueueResponse(
     cancelUnreadResponseBody(res);
     return { kind: 'queue_error', error: messages.genericError };
   }
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'queue_error', error: messages.genericError };
+  }
 
-  const json = await readAdminReviewsJsonSafely(res, signal);
+  const json = await readAdminReviewsJsonSafely(
+    res,
+    MAX_ADMIN_REVIEWS_QUEUE_RESPONSE_BYTES,
+    signal
+  );
+  if (isSignalAbortedSafe(signal)) {
+    return { kind: 'queue_error', error: messages.genericError };
+  }
   const code = json ? readSafeOwnProp(json, 'code') : undefined;
 
-  if (isReviewModerationNotConfiguredResponse(res.status, code)) {
+  if (isReviewModerationNotConfiguredResponse(meta.status, code)) {
     return { kind: 'auth_locked', error: messages.notConfiguredError };
   }
 
@@ -536,7 +990,7 @@ export async function parseAdminReviewsQueueResponse(
     ? sanitizeModerationErrorMessage(readSafeOwnProp(json, 'error'))
     : null;
 
-  if (!isSuccessHttpStatus(res.ok, res.status) || !json || okField !== true) {
+  if (!isSuccessHttpStatus(meta.ok, meta.status) || !json || okField !== true) {
     return {
       kind: 'queue_error',
       error: sanitizedError ?? messages.genericError,
@@ -544,7 +998,7 @@ export async function parseAdminReviewsQueueResponse(
   }
 
   const data = readSafeOwnProp(json, 'data');
-  if (!isPlainRecord(data)) {
+  if (!isSafePlainRecord(data)) {
     return { kind: 'queue_error', error: messages.genericError };
   }
 
@@ -577,15 +1031,24 @@ export async function parseAdminReviewsMutationResponse(
   },
   signal?: AbortSignal
 ): Promise<AdminReviewsMutationOutcome> {
-  if (res.status === 401) {
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', error: messages.genericError };
+  }
+  const meta = snapshotAdminReviewsResponseMeta(res);
+  if (isSignalAbortedSafe(signal) || !meta) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', error: messages.genericError };
+  }
+  if (meta.status === 401) {
     cancelUnreadResponseBody(res);
     return { kind: 'auth_locked', error: messages.unauthorizedError };
   }
-  if (res.status === 409) {
+  if (meta.status === 409) {
     cancelUnreadResponseBody(res);
     return { kind: 'stale', message: messages.staleNotice };
   }
-  if (res.status === 204 || res.status === 205) {
+  if (meta.status === 204 || meta.status === 205) {
     cancelUnreadResponseBody(res);
     return { kind: 'error', error: messages.genericError };
   }
@@ -593,11 +1056,22 @@ export async function parseAdminReviewsMutationResponse(
     cancelUnreadResponseBody(res);
     return { kind: 'error', error: messages.genericError };
   }
+  if (isSignalAbortedSafe(signal)) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', error: messages.genericError };
+  }
 
-  const json = await readAdminReviewsJsonSafely(res, signal);
+  const json = await readAdminReviewsJsonSafely(
+    res,
+    MAX_ADMIN_REVIEWS_MUTATION_RESPONSE_BYTES,
+    signal
+  );
+  if (isSignalAbortedSafe(signal)) {
+    return { kind: 'error', error: messages.genericError };
+  }
   const code = json ? readSafeOwnProp(json, 'code') : undefined;
 
-  if (isReviewModerationNotConfiguredResponse(res.status, code)) {
+  if (isReviewModerationNotConfiguredResponse(meta.status, code)) {
     return { kind: 'auth_locked', error: messages.notConfiguredError };
   }
 
@@ -606,7 +1080,7 @@ export async function parseAdminReviewsMutationResponse(
     ? sanitizeModerationErrorMessage(readSafeOwnProp(json, 'error'))
     : null;
 
-  if (!isSuccessHttpStatus(res.ok, res.status) || !json || okField !== true) {
+  if (!isSuccessHttpStatus(meta.ok, meta.status) || !json || okField !== true) {
     return {
       kind: 'error',
       error: sanitizedError ?? messages.genericError,
@@ -645,6 +1119,7 @@ export interface AdminReviewsQueueFetchParams {
     readonly onAuthLocked?: (message: string) => void;
     readonly onCountChange?: (count: number | null) => void;
   };
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -654,57 +1129,113 @@ export async function executeAdminReviewsQueueFetch({
   messages,
   refs,
   callbacks,
+  timeoutMs,
   fetchImpl,
 }: AdminReviewsQueueFetchParams): Promise<void> {
   if (!refs.mountedRef.current) return;
 
-  refs.abortRef.current?.abort();
+  abortControllerBestEffort(refs.abortRef.current);
   const controller = new AbortController();
   refs.abortRef.current = controller;
   const reqSeq = ++refs.requestSeqRef.current;
   const epoch = refs.secretEpochRef.current;
 
-  const isStale = () =>
+  const isCallerStale = () =>
     !refs.mountedRef.current ||
     reqSeq !== refs.requestSeqRef.current ||
     epoch !== refs.secretEpochRef.current ||
-    controller.signal.aborted;
+    isSignalAbortedSafe(controller.signal);
+
+  const surfaceQueueError = (errorMessage: string): void => {
+    callbacks.setReviews([]);
+    callbacks.setQueueLoadError(errorMessage);
+    if (filter === 'pending') {
+      callbacks.onCountChange?.(null);
+    }
+    callbacks.setNotice((prev) =>
+      prev && prev.kind !== 'error'
+        ? prev
+        : {
+            kind: 'error',
+            message: errorMessage,
+          }
+    );
+  };
 
   callbacks.setLoading(true);
   callbacks.setQueueLoadError(null);
   callbacks.setNotice((prev) => (prev?.kind === 'error' ? null : prev));
 
+  const guard = createLinkedRequestTimeoutGuard({
+    externalSignal: controller.signal,
+    timeoutMs,
+    defaultTimeoutMs: ADMIN_REVIEWS_QUEUE_TIMEOUT_MS,
+  });
+
   try {
     const url = `/api/v1/rate/admin/reviews?status=${encodeURIComponent(filter)}&limit=50`;
-    const res = fetchImpl
-      ? await fetchImpl(url, {
-          method: 'GET',
-          headers: {
-            'X-Rate-Moderation-Secret': secret,
-          },
-          cache: 'no-store',
-          redirect: 'error',
-          signal: controller.signal,
-        })
-      : await fetch(url, {
-          method: 'GET',
-          headers: {
-            'X-Rate-Moderation-Secret': secret,
-          },
-          cache: 'no-store',
-          redirect: 'error',
-          signal: controller.signal,
-        });
-    if (isStale()) {
+    let raceEnded = false;
+    let responseHandled = false;
+    const fetchPromise = Promise.resolve(
+      fetchImpl
+        ? fetchImpl(url, {
+            method: 'GET',
+            headers: {
+              'X-Rate-Moderation-Secret': secret,
+            },
+            cache: 'no-store',
+            redirect: 'error',
+            signal: guard.signal,
+          })
+        : fetch(url, {
+            method: 'GET',
+            headers: {
+              'X-Rate-Moderation-Secret': secret,
+            },
+            cache: 'no-store',
+            redirect: 'error',
+            signal: guard.signal,
+          })
+    );
+    fetchPromise.then((lateRes) => {
+      if (raceEnded && !responseHandled) {
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (isCallerStale()) {
+        return;
+      }
+      if (guard.didTimeout()) {
+        surfaceQueueError(messages.genericError);
+      }
+      return;
+    }
+
+    responseHandled = true;
+    const res = raced;
+    if (isCallerStale()) {
       cancelUnreadResponseBody(res);
+      return;
+    }
+    if (guard.didTimeout()) {
+      cancelUnreadResponseBody(res);
+      surfaceQueueError(messages.genericError);
       return;
     }
     const outcome = await parseAdminReviewsQueueResponse(
       res,
       messages,
-      controller.signal
+      guard.signal
     );
-    if (isStale()) {
+    if (isCallerStale()) {
+      return;
+    }
+    if (guard.didTimeout()) {
+      surfaceQueueError(messages.genericError);
       return;
     }
     if (outcome.kind === 'auth_locked') {
@@ -712,15 +1243,7 @@ export async function executeAdminReviewsQueueFetch({
       return;
     }
     if (outcome.kind === 'queue_error') {
-      callbacks.setReviews([]);
-      callbacks.setQueueLoadError(outcome.error);
-      if (filter === 'pending') {
-        callbacks.onCountChange?.(null);
-      }
-      callbacks.setNotice({
-        kind: 'error',
-        message: outcome.error,
-      });
+      surfaceQueueError(outcome.error);
       return;
     }
     callbacks.setQueueLoadError(null);
@@ -729,17 +1252,13 @@ export async function executeAdminReviewsQueueFetch({
     if (filter === 'pending') {
       callbacks.onCountChange?.(outcome.reviews.length);
     }
-  } catch (err) {
-    if (isStale() || isAbortError(err)) {
+  } catch {
+    if (isCallerStale()) {
       return;
     }
-    callbacks.setReviews([]);
-    callbacks.setQueueLoadError(messages.genericError);
-    if (filter === 'pending') {
-      callbacks.onCountChange?.(null);
-    }
-    callbacks.setNotice({ kind: 'error', message: messages.genericError });
+    surfaceQueueError(messages.genericError);
   } finally {
+    guard.cleanup();
     if (refs.abortRef.current === controller) {
       refs.abortRef.current = null;
     }
@@ -789,6 +1308,7 @@ export interface AdminReviewModerationSubmitParams {
     readonly onAuthLocked?: (message: string) => void;
     readonly refreshQueue: (filter: ReviewStatusFilter) => Promise<void>;
   };
+  readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -800,6 +1320,7 @@ export async function executeAdminReviewModeration({
   messages,
   refs,
   callbacks,
+  timeoutMs,
   fetchImpl,
 }: AdminReviewModerationSubmitParams): Promise<'locked' | 'aborted' | 'done'> {
   if (refs.moderatingRef.current || !refs.mountedRef.current) {
@@ -808,17 +1329,42 @@ export async function executeAdminReviewModeration({
   refs.moderatingRef.current = true;
   const epoch = refs.secretEpochRef.current;
 
-  refs.mutationAbortRef.current?.abort();
+  abortControllerBestEffort(refs.mutationAbortRef.current);
   const controller = new AbortController();
   refs.mutationAbortRef.current = controller;
 
-  const isStale = () =>
+  const isCallerStale = () =>
     !refs.mountedRef.current ||
     epoch !== refs.secretEpochRef.current ||
-    controller.signal.aborted;
+    isSignalAbortedSafe(controller.signal);
 
   callbacks.setBusyId(review.id);
   callbacks.setNotice(null);
+
+  const guard = createLinkedRequestTimeoutGuard({
+    externalSignal: controller.signal,
+    timeoutMs,
+    defaultTimeoutMs: ADMIN_REVIEWS_MUTATION_TIMEOUT_MS,
+  });
+
+  const handleMutationTimeout = async (): Promise<'aborted' | 'done'> => {
+    if (isCallerStale()) {
+      return 'aborted';
+    }
+    callbacks.setNotice({ kind: 'error', message: messages.genericError });
+    guard.cleanup();
+    try {
+      await callbacks.refreshQueue(refs.statusFilterRef.current);
+    } catch {
+      // Preserve timeout notice if reconciliation queue refresh throws.
+    }
+    if (!isCallerStale()) {
+      callbacks.setNotice(
+        (prev) => prev ?? { kind: 'error', message: messages.genericError }
+      );
+    }
+    return 'done';
+  };
 
   try {
     const body = JSON.stringify({
@@ -828,32 +1374,60 @@ export async function executeAdminReviewModeration({
       inputHash: review.input_hash,
       ...(flagCategory ? { flagCategory } : {}),
     });
-    const res = fetchImpl
-      ? await fetchImpl('/api/v1/rate/admin/reviews', {
-          method: 'PATCH',
-          cache: 'no-store',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Rate-Moderation-Secret': secret,
-          },
-          redirect: 'error',
-          signal: controller.signal,
-          body,
-        })
-      : await fetch('/api/v1/rate/admin/reviews', {
-          method: 'PATCH',
-          cache: 'no-store',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Rate-Moderation-Secret': secret,
-          },
-          redirect: 'error',
-          signal: controller.signal,
-          body,
-        });
-    if (isStale()) {
+    let raceEnded = false;
+    let responseHandled = false;
+    const fetchPromise = Promise.resolve(
+      fetchImpl
+        ? fetchImpl('/api/v1/rate/admin/reviews', {
+            method: 'PATCH',
+            cache: 'no-store',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            redirect: 'error',
+            signal: guard.signal,
+            body,
+          })
+        : fetch('/api/v1/rate/admin/reviews', {
+            method: 'PATCH',
+            cache: 'no-store',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Rate-Moderation-Secret': secret,
+            },
+            redirect: 'error',
+            signal: guard.signal,
+            body,
+          })
+    );
+    fetchPromise.then((lateRes) => {
+      if (raceEnded && !responseHandled) {
+        cancelUnreadResponseBody(lateRes);
+      }
+    }, noop);
+
+    const raced = await Promise.race([fetchPromise, guard.racePromise]);
+    raceEnded = true;
+    if (raced === ABORTED_OR_TIMED_OUT) {
+      if (isCallerStale()) {
+        return 'aborted';
+      }
+      if (guard.didTimeout()) {
+        return await handleMutationTimeout();
+      }
+      return 'aborted';
+    }
+
+    responseHandled = true;
+    const res = raced;
+    if (isCallerStale()) {
       cancelUnreadResponseBody(res);
       return 'aborted';
+    }
+    if (guard.didTimeout()) {
+      cancelUnreadResponseBody(res);
+      return await handleMutationTimeout();
     }
     const outcome = await parseAdminReviewsMutationResponse(
       res,
@@ -863,10 +1437,13 @@ export async function executeAdminReviewModeration({
         staleNotice: messages.staleNotice,
         genericError: messages.genericError,
       },
-      controller.signal
+      guard.signal
     );
-    if (isStale()) {
+    if (isCallerStale()) {
       return 'aborted';
+    }
+    if (guard.didTimeout()) {
+      return await handleMutationTimeout();
     }
     if (outcome.kind === 'auth_locked') {
       callbacks.onAuthLocked?.(outcome.error);
@@ -874,7 +1451,12 @@ export async function executeAdminReviewModeration({
     }
     if (outcome.kind === 'stale') {
       callbacks.setNotice({ kind: 'info', message: outcome.message });
-      await callbacks.refreshQueue(refs.statusFilterRef.current);
+      guard.cleanup();
+      try {
+        await callbacks.refreshQueue(refs.statusFilterRef.current);
+      } catch {
+        // Preserve committed stale notice if follow-up queue refresh throws.
+      }
       return 'done';
     }
     if (outcome.kind === 'error') {
@@ -891,15 +1473,24 @@ export async function executeAdminReviewModeration({
           ? messages.approvedNotice
           : messages.rejectedNotice,
     });
-    await callbacks.refreshQueue(refs.statusFilterRef.current);
+    guard.cleanup();
+    try {
+      await callbacks.refreshQueue(refs.statusFilterRef.current);
+    } catch {
+      // Preserve committed moderation notice if follow-up queue refresh throws.
+    }
     return 'done';
-  } catch (err) {
-    if (isStale() || isAbortError(err)) {
+  } catch {
+    if (isCallerStale()) {
       return 'aborted';
+    }
+    if (guard.didTimeout()) {
+      return await handleMutationTimeout();
     }
     callbacks.setNotice({ kind: 'error', message: messages.genericError });
     return 'done';
   } finally {
+    guard.cleanup();
     if (refs.mutationAbortRef.current === controller) {
       refs.mutationAbortRef.current = null;
     }
@@ -945,9 +1536,9 @@ export default function ReviewModerationConsole({
       mountedRef.current = false;
       requestSeqRef.current += 1;
       secretEpochRef.current += 1;
-      abortRef.current?.abort();
+      abortControllerBestEffort(abortRef.current);
       abortRef.current = null;
-      mutationAbortRef.current?.abort();
+      abortControllerBestEffort(mutationAbortRef.current);
       mutationAbortRef.current = null;
       moderatingRef.current = false;
     };
@@ -961,9 +1552,9 @@ export default function ReviewModerationConsole({
     return () => {
       secretEpochRef.current += 1;
       requestSeqRef.current += 1;
-      abortRef.current?.abort();
+      abortControllerBestEffort(abortRef.current);
       abortRef.current = null;
-      mutationAbortRef.current?.abort();
+      abortControllerBestEffort(mutationAbortRef.current);
       mutationAbortRef.current = null;
       moderatingRef.current = false;
     };
@@ -1008,7 +1599,7 @@ export default function ReviewModerationConsole({
   useEffect(() => {
     void fetchReviews(statusFilter);
     return () => {
-      abortRef.current?.abort();
+      abortControllerBestEffort(abortRef.current);
     };
   }, [fetchReviews, statusFilter]);
 
@@ -1089,7 +1680,7 @@ export default function ReviewModerationConsole({
         </Button>
       </div>
 
-      {notice && !queueLoadError && (
+      {notice && (!queueLoadError || notice.kind !== 'error') && (
         <div
           role={notice.kind === 'error' ? 'alert' : 'status'}
           className={`rounded-[10px] border-[1px] border-solid px-[14px] py-[10px] text-[13px] font-medium ${
