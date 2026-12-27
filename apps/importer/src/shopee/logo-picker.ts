@@ -171,42 +171,224 @@ const AGGREGATOR_HOSTS: readonly string[] = [
 const PLACEHOLDER_NAME =
   /(?:^|[/_.-])(?:placeholder|no[-_]?image|noimage|default[-_]?(?:image|img|logo|avatar)|blank|spacer|pixel|transparent|1x1|dummy|lazy[-_]?load|loading)(?:[/_.-]|$)/i;
 
+const MAX_HTML_SCAN_CHARS = 400_000;
+const MAX_SCRIPT_OPEN_TAG_CHARS = 600;
+const MAX_JSONLD_BLOCK_CHARS = 100_000;
+const MAX_JSONLD_DEPTH = 6;
+const MAX_JSONLD_ARRAY_ITEMS = 50;
+const MAX_JSONLD_LOGO_ARRAY_ITEMS = 5;
+const MAX_JSONLD_URLS = 64;
+const MAX_TAG_ATTRS = 64;
+const MAX_SNIFF_BYTES = 5_000_000;
+const MAX_PNG_DIMENSION = 0x7fffffff;
+const MAX_BRAND_NAMES = 64;
+const MAX_BRAND_NAME_CHARS = 2_048;
+const MAX_BRAND_TOKENS = 64;
+const MAX_BRAND_TEXT_CHARS = 4_096;
+const MAX_BRAND_TOKEN_CHARS = 128;
+
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+// Illegal XML 1.0 control characters (NUL, C0 except TAB/LF/CR, DEL, C1).
+// eslint-disable-next-line no-control-regex
+const SVG_ILLEGAL_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
+
+const VALID_LOGO_SOURCES: ReadonlySet<LogoSource> = new Set([
+  'jsonld',
+  'itemprop',
+  'page-logo',
+  'og-image',
+  'apple-touch-icon',
+  'icon',
+  'pinned',
+]);
+
+const GENERIC_SECOND_LEVEL_LABELS: ReadonlySet<string> = new Set([
+  'com',
+  'net',
+  'org',
+  'edu',
+  'gov',
+  'co',
+  'ac',
+  'biz',
+  'info',
+]);
+
+const BRAND_STOP_WORDS: ReadonlySet<string> = new Set([
+  'viet',
+  'nam',
+  'group',
+  'bank',
+  'holdings',
+  'land',
+  'construction',
+  'services',
+  'service',
+  'telecom',
+  'homes',
+  'home',
+  'property',
+  'management',
+  'company',
+  'cong',
+  'ty',
+  'tap',
+  'doan',
+  'the',
+  'and',
+  'xay',
+  'dung',
+  'invest',
+  'cloud',
+  'hosting',
+  'standard',
+]);
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasControlOrLoneSurrogate(value: string): boolean {
+  return CONTROL_CHAR_RE.test(value) || hasLoneSurrogate(value);
+}
+
+/** Slices `value` to at most `maxChars` UTF-16 code units without splitting a surrogate pair. */
+function safeSlice(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  if (maxChars <= 0) return '';
+  let end = maxChars;
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    const next = value.charCodeAt(end);
+    if (next >= 0xdc00 && next <= 0xdfff) {
+      end -= 1;
+    }
+  }
+  return value.slice(0, end);
+}
+
+function isSafeArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value) as unknown;
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasAuthorityAtSign(rawUrl: string): boolean {
+  return /^(?:https?:)?\/\/[^/?#]*@/i.test(rawUrl);
+}
+
+function hasEmptyAuthorityHost(rawUrl: string): boolean {
+  return /^(?:https?:)?\/\/(?:[/?#:]|$)/i.test(rawUrl);
+}
+
+function normalizeHostname(hostname: unknown): string | null {
+  if (typeof hostname !== 'string' || hasControlOrLoneSurrogate(hostname)) return null;
+  const trimmed = hostname.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  const host = trimmed.toLowerCase().replace(/\.+$/, '');
+  if (!host || host.startsWith('.') || host.includes('..')) return null;
+  return host;
+}
+
+function parseSafeHttpsUrl(raw: unknown): { readonly url: string; readonly host: string } | null {
+  if (typeof raw !== 'string') return null;
+  if (
+    !raw ||
+    raw !== raw.trim() ||
+    /\s/.test(raw) ||
+    !raw.startsWith('https://') ||
+    hasControlOrLoneSurrogate(raw) ||
+    hasAuthorityAtSign(raw) ||
+    hasEmptyAuthorityHost(raw)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
+      return null;
+    }
+    const host = normalizeHostname(parsed.hostname);
+    if (!host) return null;
+    return { url: raw, host };
+  } catch {
+    return null;
+  }
+}
+
 /** Last label, or last two when the second-level label is generic ("com.vn"), so "www.acb.com.vn" is "acb.com.vn". */
 export function registrableHost(hostname: string): string {
-  const labels = hostname.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean);
+  const host = normalizeHostname(hostname);
+  if (!host) return '';
+  const labels = host.split('.');
   if (labels.length <= 2) return labels.join('.');
-  const generic = new Set(['com', 'net', 'org', 'edu', 'gov', 'co', 'ac', 'biz', 'info']);
   const tail2 = labels.slice(-2);
-  if (tail2[1]!.length === 2 && generic.has(tail2[0]!)) return labels.slice(-3).join('.');
+  if (tail2[1]!.length === 2 && GENERIC_SECOND_LEVEL_LABELS.has(tail2[0]!)) {
+    return labels.slice(-3).join('.');
+  }
   return tail2.join('.');
 }
 
 export function isAggregatorHost(hostname: string): boolean {
-  const host = hostname.toLowerCase();
+  const host = normalizeHostname(hostname);
+  if (!host) return true;
   return AGGREGATOR_HOSTS.some(a => host === a || host.endsWith(`.${a}`));
 }
 
 function codePoint(n: number): string {
-  return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+  if (!Number.isInteger(n)) return '';
+  if (n < 0x20 || n > 0x10ffff) return '';
+  if (n >= 0x7f && n <= 0x9f) return '';
+  if (n >= 0xd800 && n <= 0xdfff) return '';
+  return String.fromCodePoint(n);
 }
 
-const NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  amp: '&',
-  quot: '"',
-  apos: "'",
-  lt: '<',
-  gt: '>',
-};
+const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
+    amp: '&',
+    quot: '"',
+    apos: "'",
+    lt: '<',
+    gt: '>',
+  })
+);
 
 /** One pass, so "&amp;lt;" becomes "&lt;" and no further (no double unescaping). */
 function decodeEntities(value: string): string {
   return value
     .replace(
-      /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,5}));/gi,
+      /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,16}));/gi,
       (whole, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
         if (hex !== undefined) return codePoint(parseInt(hex, 16));
         if (dec !== undefined) return codePoint(parseInt(dec, 10));
-        return NAMED_ENTITIES[(name ?? '').toLowerCase()] ?? whole;
+        const lower = (name ?? '').toLowerCase();
+        return Object.hasOwn(NAMED_ENTITIES, lower) ? NAMED_ENTITIES[lower]! : whole;
       }
     )
     .trim();
@@ -219,7 +401,9 @@ function parseAttrs(tag: string): Map<string, string> {
   let m: RegExpExecArray | null;
   // Skip the tag name itself.
   const body = tag.replace(/^<\s*[a-zA-Z0-9-]+/, '');
-  while ((m = re.exec(body)) !== null) {
+  let count = 0;
+  while ((m = re.exec(body)) !== null && count < MAX_TAG_ATTRS) {
+    count += 1;
     const name = m[1]!.toLowerCase();
     if (!attrs.has(name)) attrs.set(name, decodeEntities(m[2] ?? m[3] ?? m[4] ?? ''));
   }
@@ -227,17 +411,29 @@ function parseAttrs(tag: string): Map<string, string> {
 }
 
 function resolveHttpUrl(raw: string | undefined, base: string): string | null {
-  if (!raw) return null;
+  if (typeof raw !== 'string' || typeof base !== 'string') return null;
   const value = raw.trim();
-  if (!value || /^(?:data|javascript|blob|about|mailto|tel):/i.test(value)) return null;
+  if (
+    !value ||
+    hasControlOrLoneSurrogate(value) ||
+    hasControlOrLoneSurrogate(base) ||
+    hasAuthorityAtSign(value) ||
+    hasAuthorityAtSign(base) ||
+    hasEmptyAuthorityHost(value) ||
+    /^(?:data|javascript|vbscript|blob|about|mailto|tel):/i.test(value)
+  ) {
+    return null;
+  }
   try {
     const u = new URL(value, base);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
     if (u.username || u.password) return null;
+    if (!normalizeHostname(u.hostname)) return null;
     // rate.vn is served over https: a plain-http picture would be blocked as mixed content.
     u.protocol = 'https:';
     u.hash = '';
-    return u.toString();
+    const serialized = u.toString();
+    return hasControlOrLoneSurrogate(serialized) ? null : serialized;
   } catch {
     return null;
   }
@@ -254,31 +450,52 @@ function sizeHintOf(sizes: string | undefined): number {
 }
 
 function logoFromJsonLd(node: unknown, out: string[], depth = 0): void {
-  if (depth > 6 || node === null || node === undefined) return;
-  if (Array.isArray(node)) {
-    for (const item of node.slice(0, 50)) logoFromJsonLd(item, out, depth + 1);
+  if (
+    depth > MAX_JSONLD_DEPTH ||
+    out.length >= MAX_JSONLD_URLS ||
+    node === null ||
+    node === undefined
+  ) {
     return;
   }
-  if (typeof node !== 'object') return;
-  const rec = node as Record<string, unknown>;
-  const logo = rec.logo;
-  const pushUrl = (v: unknown): void => {
-    if (typeof v === 'string') out.push(v);
-    else if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const o = v as Record<string, unknown>;
+  if (isSafeArray(node)) {
+    const limit = Math.min(node.length, MAX_JSONLD_ARRAY_ITEMS);
+    for (let i = 0; i < limit && out.length < MAX_JSONLD_URLS; i += 1) {
+      if (!Object.hasOwn(node, i)) continue;
+      logoFromJsonLd(node[i], out, depth + 1);
+    }
+    return;
+  }
+  if (!isPlainRecord(node)) return;
+
+  const pushUrl = (v: unknown, nestedDepth: number): void => {
+    if (out.length >= MAX_JSONLD_URLS || nestedDepth > MAX_JSONLD_DEPTH) return;
+    if (typeof v === 'string') {
+      out.push(v);
+    } else if (isPlainRecord(v)) {
       for (const key of ['url', 'contentUrl', '@id']) {
-        if (typeof o[key] === 'string') {
-          out.push(o[key] as string);
+        if (Object.hasOwn(v, key) && typeof v[key] === 'string') {
+          out.push(v[key]);
           return;
         }
       }
-    } else if (Array.isArray(v)) {
-      for (const x of v.slice(0, 5)) pushUrl(x);
+    } else if (isSafeArray(v)) {
+      const limit = Math.min(v.length, MAX_JSONLD_LOGO_ARRAY_ITEMS);
+      for (let i = 0; i < limit && out.length < MAX_JSONLD_URLS; i += 1) {
+        if (!Object.hasOwn(v, i)) continue;
+        pushUrl(v[i], nestedDepth + 1);
+      }
     }
   };
-  if (logo !== undefined) pushUrl(logo);
+
+  if (Object.hasOwn(node, 'logo') && node.logo !== undefined) {
+    pushUrl(node.logo, depth + 1);
+  }
   for (const key of ['@graph', 'publisher', 'provider', 'brand', 'parentOrganization']) {
-    if (rec[key] !== undefined) logoFromJsonLd(rec[key], out, depth + 1);
+    if (out.length >= MAX_JSONLD_URLS) break;
+    if (Object.hasOwn(node, key) && node[key] !== undefined) {
+      logoFromJsonLd(node[key], out, depth + 1);
+    }
   }
 }
 
@@ -286,61 +503,58 @@ function logoFromJsonLd(node: unknown, out: string[], depth = 0): void {
 const NOT_OWN_LOGO =
   /partner|client|customer|sponsor|footer|payment|bank[-_ ]?list|brand[-_ ]?list|award|badge|certif|iso[-_ ]?\d|top[-_ ]?\d+|vnpay|momo|zalopay|napas|visa|master[-_ ]?card|jcb|chatbot|(?:^|[^a-z])ai(?:[^a-z]|$)|(?:^|[^a-z])app(?:[^a-z]|$)|myvib|white|trang(?![a-z])|trắng|inverse|negative|reverse|dark[-_ ]?mode|pci|dss|compliant|soc2|gdpr|chung[-_ ]?chi|giai[-_ ]?thuong|sao[-_ ]?vang|danh[-_ ]?hieu|item|slide|carousel|bhtg/i;
 
+function foldAlnum(value: string, maxChars: number): string {
+  return safeSlice(value, maxChars)
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase();
+}
+
 /** The words of an organization's name that a logo file or alt text would carry ("techcombank", "vpbank"). */
 export function brandTokensOf(...names: string[]): string[] {
-  const stop = new Set([
-    'viet',
-    'nam',
-    'group',
-    'bank',
-    'holdings',
-    'land',
-    'construction',
-    'services',
-    'service',
-    'telecom',
-    'homes',
-    'home',
-    'property',
-    'management',
-    'company',
-    'cong',
-    'ty',
-    'tap',
-    'doan',
-    'the',
-    'and',
-    'xay',
-    'dung',
-    'invest',
-    'cloud',
-    'hosting',
-    'standard',
-  ]);
   const out = new Set<string>();
-  for (const name of names) {
-    const folded = name
-      .normalize('NFD')
-      .replace(/\p{M}+/gu, '')
-      .replace(/đ/gi, 'd')
-      .toLowerCase();
+  const limit = Math.min(names.length, MAX_BRAND_NAMES);
+  for (let i = 0; i < limit && out.size < MAX_BRAND_TOKENS; i += 1) {
+    const name = names[i];
+    if (typeof name !== 'string' || !name) continue;
+    const folded = foldAlnum(name, MAX_BRAND_NAME_CHARS);
     const compactWhole = folded.replace(/[^a-z0-9]+/g, '');
     if (compactWhole.length >= 3 && compactWhole.length <= 24) out.add(compactWhole);
     for (const word of folded.split(/[^a-z0-9]+/)) {
-      if (word.length >= 3 && !stop.has(word)) out.add(word);
+      if (out.size >= MAX_BRAND_TOKENS) break;
+      if (word.length >= 3 && !BRAND_STOP_WORDS.has(word)) out.add(word);
     }
   }
   return [...out];
 }
 
+function snapshotBrandTokens(tokens: unknown): readonly string[] {
+  if (!isSafeArray(tokens)) return [];
+  const out: string[] = [];
+  const limit = Math.min(tokens.length, MAX_BRAND_TOKENS);
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.hasOwn(tokens, i)) continue;
+    let raw: unknown;
+    try {
+      raw = tokens[i];
+    } catch {
+      continue;
+    }
+    if (typeof raw !== 'string' || hasControlOrLoneSurrogate(raw)) continue;
+    const folded = foldAlnum(raw, MAX_BRAND_TOKEN_CHARS).replace(/[^a-z0-9]+/g, '');
+    if (folded.length > 0) out.push(folded);
+  }
+  return out;
+}
+
 export function hitsBrand(text: string, tokens: readonly string[]): boolean {
-  if (tokens.length === 0) return false;
-  const compact = text
-    .normalize('NFD')
-    .replace(/\p{M}+/gu, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '');
-  return tokens.some(t => compact.includes(t));
+  if (typeof text !== 'string' || !isSafeArray(tokens) || tokens.length === 0) return false;
+  const compact = foldAlnum(text, MAX_BRAND_TEXT_CHARS).replace(/[^a-z0-9]+/g, '');
+  if (!compact) return false;
+  const safeTokens = snapshotBrandTokens(tokens);
+  if (safeTokens.length === 0) return false;
+  return safeTokens.some(t => compact.includes(t));
 }
 
 /** Whether the tag at `index` sits inside a link to the site's home page (how a header logo is built). */
@@ -351,11 +565,20 @@ function insideHomeLink(html: string, index: number, pageUrl: string): boolean {
   const href = /href\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(before.slice(open));
   const raw = href?.[1] ?? href?.[2];
   if (raw === undefined) return false;
-  // "#" and "javascript:" stay on the page; they are no link to the home page.
-  if (/^\s*(?:#|javascript:)/i.test(raw)) return false;
+  const decoded = decodeEntities(raw);
+  if (
+    hasControlOrLoneSurrogate(decoded) ||
+    hasAuthorityAtSign(decoded) ||
+    /^\s*(?:#|javascript:|vbscript:|data:)/i.test(decoded)
+  ) {
+    return false;
+  }
   try {
-    const u = new URL(decodeEntities(raw), pageUrl);
+    const u = new URL(decoded, pageUrl);
     const base = new URL(pageUrl);
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) {
+      return false;
+    }
     return u.hostname === base.hostname && (u.pathname === '/' || u.pathname === '') && !u.search;
   } catch {
     return false;
@@ -371,6 +594,29 @@ export function extractLogoCandidates(
   pageUrl: string,
   brandTokens: readonly string[] = []
 ): LogoCandidate[] {
+  if (
+    typeof html !== 'string' ||
+    typeof pageUrl !== 'string' ||
+    hasControlOrLoneSurrogate(pageUrl) ||
+    hasAuthorityAtSign(pageUrl) ||
+    hasEmptyAuthorityHost(pageUrl)
+  ) {
+    return [];
+  }
+  try {
+    const parsedPage = new URL(pageUrl);
+    if (
+      (parsedPage.protocol !== 'https:' && parsedPage.protocol !== 'http:') ||
+      parsedPage.username ||
+      parsedPage.password ||
+      !normalizeHostname(parsedPage.hostname)
+    ) {
+      return [];
+    }
+  } catch {
+    return [];
+  }
+  const safeBrandTokens = snapshotBrandTokens(brandTokens);
   const out: LogoCandidate[] = [];
   const seen = new Set<string>();
   const add = (raw: string | undefined, source: LogoSource, sizeHint = 0): void => {
@@ -379,7 +625,7 @@ export function extractLogoCandidates(
     seen.add(url);
     out.push({ url, source, sizeHint });
   };
-  const head = html.slice(0, 400_000);
+  const head = safeSlice(html, MAX_HTML_SCAN_CHARS);
 
   // 1. JSON-LD
   // Found with plain scans (no regex that reads to the end of the page from every "<script").
@@ -390,7 +636,10 @@ export function extractLogoCandidates(
   while ((so = scriptOpen.exec(head)) !== null && ldCount < 20) {
     const tagEnd = head.indexOf('>', so.index);
     if (tagEnd < 0) break;
-    const openTag = head.slice(so.index, Math.min(tagEnd + 1, so.index + 600));
+    const openTag = safeSlice(
+      head.slice(so.index, Math.min(tagEnd + 1, so.index + MAX_SCRIPT_OPEN_TAG_CHARS + 1)),
+      MAX_SCRIPT_OPEN_TAG_CHARS
+    );
     scriptOpen.lastIndex = tagEnd + 1;
     if (!/\btype\s*=\s*["']?application\/ld\+json/i.test(openTag)) continue;
     scriptClose.lastIndex = tagEnd + 1;
@@ -398,9 +647,13 @@ export function extractLogoCandidates(
     if (!close) break;
     ldCount += 1;
     scriptOpen.lastIndex = close.index;
+    const blockLen = close.index - (tagEnd + 1);
+    if (blockLen <= 0 || blockLen > MAX_JSONLD_BLOCK_CHARS) continue;
+    const rawJson = head.slice(tagEnd + 1, close.index).trim();
+    if (!rawJson) continue;
     try {
       const urls: string[] = [];
-      logoFromJsonLd(JSON.parse(head.slice(tagEnd + 1, close.index).trim()), urls);
+      logoFromJsonLd(JSON.parse(rawJson), urls);
       for (const u of urls) add(u, 'jsonld');
     } catch {
       // A broken block is skipped; the other sources still apply.
@@ -434,7 +687,7 @@ export function extractLogoCandidates(
     if (!(says.test(label) || says.test(file))) continue;
     if (NOT_OWN_LOGO.test(`${label} ${file}`)) continue;
     const home = insideHomeLink(head, index, pageUrl);
-    const brand = hitsBrand(`${label} ${file}`, brandTokens);
+    const brand = hitsBrand(`${label} ${file}`, safeBrandTokens);
     // A logo that is neither in the home link nor carries the name is somebody else's (a footer
     // partner, a regulator's seal).
     if (!home && !brand) continue;
@@ -494,7 +747,7 @@ function ascii(b: Uint8Array, o: number, n: number): string {
 
 function jpegSize(b: Uint8Array): { width: number; height: number } | null {
   let o = 2;
-  while (o + 9 < b.length) {
+  while (o + 9 <= b.length) {
     if (b[o] !== 0xff) {
       o += 1;
       continue;
@@ -512,7 +765,9 @@ function jpegSize(b: Uint8Array): { width: number; height: number } | null {
     const isSof =
       marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
     if (isSof) {
-      return { height: (b[o + 5]! << 8) | b[o + 6]!, width: (b[o + 7]! << 8) | b[o + 8]! };
+      const height = (b[o + 5]! << 8) | b[o + 6]!;
+      const width = (b[o + 7]! << 8) | b[o + 8]!;
+      return width > 0 && height > 0 ? { width, height } : null;
     }
     if (len < 2) return null;
     o += 2 + len;
@@ -523,7 +778,9 @@ function jpegSize(b: Uint8Array): { width: number; height: number } | null {
 function webpSize(b: Uint8Array): { width: number; height: number } | null {
   const kind = ascii(b, 12, 4);
   if (kind === 'VP8 ' && b.length >= 30) {
-    return { width: u16le(b, 26) & 0x3fff, height: u16le(b, 28) & 0x3fff };
+    const width = u16le(b, 26) & 0x3fff;
+    const height = u16le(b, 28) & 0x3fff;
+    return width > 0 && height > 0 ? { width, height } : null;
   }
   if (kind === 'VP8L' && b.length >= 25) {
     const bits = b[21]! | (b[22]! << 8) | (b[23]! << 16) | (b[24]! << 24);
@@ -550,12 +807,16 @@ function icoSize(b: Uint8Array): { width: number; height: number } | null {
   return best;
 }
 
+function isXmlWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
 /** Whether the text is an SVG: an optional XML declaration, comments and doctype, then "<svg". No backtracking. */
 function startsWithSvg(text: string): boolean {
-  let i = 0;
+  let i = text.startsWith('\uFEFF') ? 1 : 0;
   const n = text.length;
   for (let steps = 0; steps < 64; steps += 1) {
-    while (i < n && text.charCodeAt(i) <= 32) i += 1;
+    while (i < n && isXmlWhitespace(text.charCodeAt(i))) i += 1;
     if (text.startsWith('<?', i)) {
       const e = text.indexOf('?>', i + 2);
       if (e < 0) return false;
@@ -565,9 +826,16 @@ function startsWithSvg(text: string): boolean {
       if (e < 0) return false;
       i = e + 3;
     } else if (text.slice(i, i + 9).toLowerCase() === '<!doctype') {
-      const e = text.indexOf('>', i + 9);
-      if (e < 0) return false;
-      i = e + 1;
+      const closeAngle = text.indexOf('>', i + 9);
+      if (closeAngle < 0) return false;
+      const openBracket = text.indexOf('[', i + 9);
+      if (openBracket >= 0 && openBracket < closeAngle) {
+        const closeSubset = text.indexOf(']>', openBracket + 1);
+        if (closeSubset < 0) return false;
+        i = closeSubset + 2;
+      } else {
+        i = closeAngle + 1;
+      }
     } else {
       break;
     }
@@ -575,17 +843,36 @@ function startsWithSvg(text: string): boolean {
   return /^<svg[\s>]/i.test(text.slice(i, i + 6));
 }
 
-function svgInfo(text: string): ImageInfo | 'unsafe' | null {
-  const start = text.search(/<svg[\s>]/i);
-  if (start < 0) return null;
-  if (
-    /<(?:[\w-]+:)?(?:script|foreignObject)[\s>/]|\son[a-z]+\s*=|j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t\s*:/i.test(
-      text
-    )
-  ) {
+const UNSAFE_SVG_TAG_RE =
+  /<(?:[\w-]+:)?(?:script|foreignObject|iframe|embed|object|animate(?:Transform|Motion|Color)?|set)[\s>/]/i;
+const UNSAFE_SVG_EVENT_RE = /[\s/]on[a-z]+\s*=/i;
+const UNSAFE_SVG_SCHEME_RE =
+  /(?:^|[^a-z0-9_-])(?:j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t|d\s*a\s*t\s*a)\s*:/i;
+const UNSAFE_SVG_ENTITY_RE = /<!\s*entity\b/i;
+
+function isUnsafeSvgText(text: string): boolean {
+  return (
+    SVG_ILLEGAL_CONTROL_RE.test(text) ||
+    hasLoneSurrogate(text) ||
+    UNSAFE_SVG_TAG_RE.test(text) ||
+    UNSAFE_SVG_EVENT_RE.test(text) ||
+    UNSAFE_SVG_SCHEME_RE.test(text) ||
+    UNSAFE_SVG_ENTITY_RE.test(text)
+  );
+}
+
+function svgInfo(rawText: string): ImageInfo | 'unsafe' | null {
+  if (SVG_ILLEGAL_CONTROL_RE.test(rawText) || hasLoneSurrogate(rawText)) {
     return 'unsafe';
   }
-  const tag = /<svg\b[^>]*>/i.exec(text.slice(start))?.[0] ?? '';
+  const text = decodeEntities(rawText);
+  const start = text.search(/<svg[\s>]/i);
+  if (start < 0) return null;
+  if (isUnsafeSvgText(rawText) || isUnsafeSvgText(text)) {
+    return 'unsafe';
+  }
+  const tag = /<svg\b[^>]{0,4000}>/i.exec(text.slice(start))?.[0];
+  if (!tag) return null;
   const attrs = parseAttrs(tag);
   const num = (v: string | undefined): number | null => {
     const m = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i.exec(v ?? '');
@@ -609,17 +896,44 @@ function svgInfo(text: string): ImageInfo | 'unsafe' | null {
   return { format: 'svg', width, height };
 }
 
+function hasPngMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 24 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  );
+}
+
 /** What the bytes are, or null when they are not a picture format we accept. */
 export function sniffImage(bytes: Uint8Array): ImageInfo | 'unsafe-svg' | null {
-  if (bytes.length >= 24 && bytes[0] === 0x89 && ascii(bytes, 1, 3) === 'PNG') {
-    return { format: 'png', width: u32be(bytes, 16), height: u32be(bytes, 20) };
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > MAX_SNIFF_BYTES) {
+    return null;
+  }
+  if (hasPngMagic(bytes)) {
+    const width = u32be(bytes, 16);
+    const height = u32be(bytes, 20);
+    if (width === 0 || height === 0 || width > MAX_PNG_DIMENSION || height > MAX_PNG_DIMENSION) {
+      return null;
+    }
+    return { format: 'png', width, height };
   }
   if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
     const size = jpegSize(bytes);
     return size ? { format: 'jpeg', ...size } : null;
   }
-  if (bytes.length >= 10 && ascii(bytes, 0, 4) === 'GIF8') {
-    return { format: 'gif', width: u16le(bytes, 6), height: u16le(bytes, 8) };
+  if (bytes.length >= 10) {
+    const gifHeader = ascii(bytes, 0, 6);
+    if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') {
+      const width = u16le(bytes, 6);
+      const height = u16le(bytes, 8);
+      return width > 0 && height > 0 ? { format: 'gif', width, height } : null;
+    }
   }
   if (bytes.length >= 16 && ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'WEBP') {
     const size = webpSize(bytes);
@@ -629,13 +943,32 @@ export function sniffImage(bytes: Uint8Array): ImageInfo | 'unsafe-svg' | null {
     const size = icoSize(bytes);
     return size ? { format: 'ico', ...size } : null;
   }
-  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  const hasUtf8Bom =
+    bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const svgBytes = hasUtf8Bom ? bytes.subarray(3) : bytes;
+  const text = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(svgBytes);
   if (startsWithSvg(text)) {
-    // The whole file is checked, with character references decoded ("&#106;avascript:").
-    const info = svgInfo(decodeEntities(text));
+    // The whole file is checked, both raw (for illegal control bytes) and entity-decoded.
+    const info = svgInfo(text);
     return info === 'unsafe' ? 'unsafe-svg' : info;
   }
   return null;
+}
+
+function snapshotFetchedImage(raw: unknown): FetchedImage | null {
+  if (!isPlainRecord(raw)) return null;
+  try {
+    const url = raw.url;
+    const contentType = raw.contentType;
+    const bytes = raw.bytes;
+    return {
+      url: url as string,
+      contentType: typeof contentType === 'string' ? contentType : '',
+      bytes: bytes as Uint8Array,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Whether a picture passes, or why not. `source` decides whether an og:image has to prove it is a logo. */
@@ -644,18 +977,35 @@ export function judgeLogo(
   source: LogoSource,
   brandTokens: readonly string[] = []
 ): { ok: true; info: ImageInfo } | { ok: false; reason: LogoRejection } {
-  if (image.bytes.length >= MAX_LOGO_BYTES) return { ok: false, reason: 'too-large' };
-  const info = sniffImage(image.bytes);
+  const snap = snapshotFetchedImage(image);
+  if (!snap) return { ok: false, reason: 'not-an-image' };
+  if (typeof snap.url !== 'string' || hasControlOrLoneSurrogate(snap.url)) {
+    return { ok: false, reason: 'insecure' };
+  }
+  if (!(snap.bytes instanceof Uint8Array)) return { ok: false, reason: 'not-an-image' };
+  if (typeof source !== 'string' || !VALID_LOGO_SOURCES.has(source)) {
+    return { ok: false, reason: 'not-a-logo' };
+  }
+  if (snap.bytes.length >= MAX_LOGO_BYTES) return { ok: false, reason: 'too-large' };
+  const info = sniffImage(snap.bytes);
   if (info === 'unsafe-svg') return { ok: false, reason: 'unsafe-svg' };
   if (!info) return { ok: false, reason: 'not-an-image' };
-  if (PLACEHOLDER_NAME.test(image.url.split(/[?#]/)[0]!.split('/').slice(-2).join('/'))) {
+  if (PLACEHOLDER_NAME.test(snap.url.split(/[?#]/)[0]!.split('/').slice(-2).join('/'))) {
     return { ok: false, reason: 'placeholder' };
   }
-  if (info.format !== 'svg' && image.bytes.length < MIN_RASTER_BYTES) {
+  if (info.format !== 'svg' && snap.bytes.length < MIN_RASTER_BYTES) {
     return { ok: false, reason: 'tiny-file' };
   }
+  const safeBrandTokens = snapshotBrandTokens(brandTokens);
   if (info.width !== null && info.height !== null) {
-    if (info.width <= 1 || info.height <= 1) return { ok: false, reason: 'placeholder' };
+    if (
+      !Number.isFinite(info.width) ||
+      !Number.isFinite(info.height) ||
+      info.width <= 1 ||
+      info.height <= 1
+    ) {
+      return { ok: false, reason: 'placeholder' };
+    }
     const short = Math.min(info.width, info.height);
     const long = Math.max(info.width, info.height);
     // A pinned logo was looked at by a person: its size is theirs to judge (an SVG's declared size
@@ -663,24 +1013,24 @@ export function judgeLogo(
     if (short < MIN_SHORT_SIDE && source !== 'pinned') return { ok: false, reason: 'too-small' };
     if (long / short > MAX_ASPECT) return { ok: false, reason: 'too-wide' };
     if (source === 'og-image') {
-      const name = image.url.split(/[?#]/)[0]!.split('/').pop() ?? '';
+      const name = snap.url.split(/[?#]/)[0]!.split('/').pop() ?? '';
       // A share picture is big; a logo placed there is small. A big og:image is a banner whatever
       // its file name says ("seoLogo.png" of HDBank is 835x835 with a campaign on it): DOS/Rate#3665.
       if (long > OG_MAX_SIDE) return { ok: false, reason: 'not-a-logo' };
       const namesLogo = /logo|brand|biểu|bieu|thuong-?hieu/i.test(name);
       // A banner or a stock share picture is no logo. An og:image counts only when its file name
       // says "logo", or carries the organization's name and the picture is near square.
-      const namesBrand = hitsBrand(name, brandTokens) && long / short <= 1.5;
+      const namesBrand = hitsBrand(name, safeBrandTokens) && long / short <= 1.5;
       if (!namesLogo && !namesBrand) return { ok: false, reason: 'not-a-logo' };
       // 1200x630 and its kin is the share-card size: a logo placed on a banner is no logo.
       const ratio = long / short;
-      if (info.width! > info.height! && ratio >= 1.85 && ratio <= 1.95) {
+      if (info.width > info.height && ratio >= 1.85 && ratio <= 1.95) {
         return { ok: false, reason: 'not-a-logo' };
       }
     }
   } else if (source === 'og-image') {
-    const name = image.url.split(/[?#]/)[0]!.split('/').pop() ?? '';
-    if (!/logo|brand/i.test(name) && !hitsBrand(name, brandTokens)) {
+    const name = snap.url.split(/[?#]/)[0]!.split('/').pop() ?? '';
+    if (!/logo|brand/i.test(name) && !hitsBrand(name, safeBrandTokens)) {
       return { ok: false, reason: 'not-a-logo' };
     }
   }
@@ -696,64 +1046,129 @@ export async function pickLogo(
   siteUrl: string,
   deps: PickDeps
 ): Promise<LogoPickResult> {
-  const rejected: Array<{ url: string; source: LogoSource; reason: LogoRejection }> = [];
-  let siteHost = '';
-  try {
-    siteHost = registrableHost(new URL(siteUrl).hostname);
-  } catch {
-    siteHost = '';
+  if (!isSafeArray(candidates) || !isPlainRecord(deps)) {
+    return { logo: null, rejected: [], candidates: 0 };
   }
-  for (const c of candidates) {
-    let host = '';
+  let fetchImage: PickDeps['fetchImage'];
+  let brandTokens: readonly string[];
+  try {
+    const rawFetch = deps.fetchImage;
+    if (typeof rawFetch !== 'function') {
+      return { logo: null, rejected: [], candidates: 0 };
+    }
+    fetchImage = rawFetch;
+    brandTokens = snapshotBrandTokens(deps.brandTokens);
+  } catch {
+    return { logo: null, rejected: [], candidates: 0 };
+  }
+
+  const safeCandidates: Array<{ readonly url: string; readonly source: LogoSource }> = [];
+  const limit = Math.min(candidates.length, MAX_CANDIDATES);
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.hasOwn(candidates, i)) continue;
+    let rawCandidate: unknown;
     try {
-      host = new URL(c.url).hostname;
+      rawCandidate = candidates[i];
     } catch {
       continue;
     }
-    if (isAggregatorHost(host)) {
+    if (!isPlainRecord(rawCandidate)) continue;
+    let url: unknown;
+    let source: unknown;
+    try {
+      url = rawCandidate.url;
+      source = rawCandidate.source;
+    } catch {
+      continue;
+    }
+    if (
+      typeof url !== 'string' ||
+      typeof source !== 'string' ||
+      !VALID_LOGO_SOURCES.has(source as LogoSource)
+    ) {
+      continue;
+    }
+    safeCandidates.push({ url, source: source as LogoSource });
+  }
+
+  const rejected: Array<{ url: string; source: LogoSource; reason: LogoRejection }> = [];
+  let siteHost = '';
+  if (
+    typeof siteUrl === 'string' &&
+    !hasControlOrLoneSurrogate(siteUrl) &&
+    !hasAuthorityAtSign(siteUrl) &&
+    !hasEmptyAuthorityHost(siteUrl)
+  ) {
+    try {
+      const parsedSite = new URL(siteUrl);
+      if (
+        (parsedSite.protocol === 'https:' || parsedSite.protocol === 'http:') &&
+        parsedSite.username === '' &&
+        parsedSite.password === ''
+      ) {
+        siteHost = registrableHost(parsedSite.hostname);
+      }
+    } catch {
+      siteHost = '';
+    }
+  }
+
+  for (const c of safeCandidates) {
+    const parsedCandidate = parseSafeHttpsUrl(c.url);
+    if (!parsedCandidate) {
+      rejected.push({ url: c.url, source: c.source, reason: 'insecure' });
+      continue;
+    }
+    if (isAggregatorHost(parsedCandidate.host)) {
       rejected.push({ url: c.url, source: c.source, reason: 'aggregator' });
       continue;
     }
-    const image = await deps.fetchImage(c.url);
-    if (!image) {
+    let rawImage: FetchedImage | null;
+    try {
+      rawImage = await fetchImage(c.url);
+    } catch {
       rejected.push({ url: c.url, source: c.source, reason: 'fetch-failed' });
       continue;
     }
-    const verdict = judgeLogo(image, c.source, deps.brandTokens ?? []);
+    if (!rawImage) {
+      rejected.push({ url: c.url, source: c.source, reason: 'fetch-failed' });
+      continue;
+    }
+    const image = snapshotFetchedImage(rawImage);
+    if (!image) {
+      rejected.push({ url: c.url, source: c.source, reason: 'not-an-image' });
+      continue;
+    }
+    // Fail closed if the redirected final URL is unparseable, non-https, credentialed, or malformed.
+    const parsedFinal = parseSafeHttpsUrl(image.url);
+    if (!parsedFinal) {
+      rejected.push({ url: c.url, source: c.source, reason: 'insecure' });
+      continue;
+    }
+    // A redirect can end on an aggregator: the final URL counts too.
+    if (isAggregatorHost(parsedFinal.host)) {
+      rejected.push({ url: c.url, source: c.source, reason: 'aggregator' });
+      continue;
+    }
+    const verdict = judgeLogo(image, c.source, brandTokens);
     if (!verdict.ok) {
       rejected.push({ url: c.url, source: c.source, reason: verdict.reason });
       continue;
     }
-    // A redirect can end on an aggregator: the final URL counts too.
-    let finalHost = host;
-    try {
-      finalHost = new URL(image.url).hostname;
-    } catch {
-      // keep the candidate's host
-    }
-    if (isAggregatorHost(finalHost)) {
-      rejected.push({ url: c.url, source: c.source, reason: 'aggregator' });
-      continue;
-    }
-    // A redirect can end on plain http: that would be mixed content on rate.vn.
-    if (!image.url.startsWith('https://')) {
-      rejected.push({ url: c.url, source: c.source, reason: 'insecure' });
-      continue;
-    }
     return {
       logo: {
-        url: image.url,
+        url: parsedFinal.url,
         source: c.source,
         format: verdict.info.format,
         width: verdict.info.width,
         height: verdict.info.height,
-        sameSite: siteHost !== '' && registrableHost(finalHost) === siteHost,
+        sameSite: siteHost !== '' && registrableHost(parsedFinal.host) === siteHost,
       },
       rejected,
-      candidates: candidates.length,
+      candidates: safeCandidates.length,
     };
   }
-  return { logo: null, rejected, candidates: candidates.length };
+  return { logo: null, rejected, candidates: safeCandidates.length };
 }
 
 /**
