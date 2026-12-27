@@ -1094,4 +1094,223 @@ describe('ProductOriginRegulatorySection (DOS/Rate#4334)', () => {
       nonGtinHtml.includes('data-testid="pdv-origin-summary-identifiers"')
     );
   });
+
+  it('uses provenance-aware seller-stated labels and neutral single-source wording for open_catalog while preserving box wording for official records (DOS/Rate#5469)', () => {
+    const tVi = makeTranslator(
+      viMessages.productOrigin as Record<string, string>
+    );
+    const tEn = makeTranslator(
+      enMessages.productOrigin as Record<string, string>
+    );
+    const masterId = '22222222-2222-4222-8222-222222225469';
+
+    // 1. Standalone open_catalog with sourceListingCount === 1 (vi & en)
+    const singleSourceProfile = {
+      schemaReady: true,
+      identifiers: [],
+      certifications: [],
+      originProfile: {
+        masterProductId: masterId,
+        countryOfOrigin: 'US',
+        originStatus: 'resolved' as const,
+        conflictingCountries: [] as readonly string[],
+        provenance: 'open_catalog' as const,
+        sourceUrl: 'https://tiki.vn/example-listing',
+        sourceListingCount: 1,
+        verifiedAt: null,
+      },
+    };
+
+    const viSingleHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: singleSourceProfile,
+        categorySlug: 'monitors',
+        masterProductId: masterId,
+        locale: 'vi',
+        t: tVi,
+      })
+    );
+    assert.ok(viSingleHtml.includes('Nơi sản xuất theo thông tin nơi bán'));
+    assert.equal(
+      viSingleHtml.includes('Nơi sản xuất trên bao bì'),
+      false,
+      'open_catalog standalone origin must never claim printed on box (vi)'
+    );
+    assert.ok(viSingleHtml.includes('Theo thông tin nơi bán'));
+    assert.equal(
+      viSingleHtml.includes('Đã xác định'),
+      false,
+      'open_catalog single-source origin must never show Resolved badge (vi)'
+    );
+    assert.ok(viSingleHtml.includes('data-testid="pdv-origin-single-source"'));
+    assert.ok(viSingleHtml.includes('1 nơi bán khai báo'));
+    assert.equal(
+      viSingleHtml.includes('Số nguồn đồng thuận'),
+      false,
+      'single-source origin must never show consensus count wording (vi)'
+    );
+
+    const enSingleHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: singleSourceProfile,
+        categorySlug: 'monitors',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+    assert.ok(
+      enSingleHtml.includes('Manufacturing country, as stated by sellers')
+    );
+    assert.equal(
+      enSingleHtml.includes('Manufacturing country on box'),
+      false,
+      'open_catalog standalone origin must never claim printed on box (en)'
+    );
+    assert.ok(enSingleHtml.includes('Seller-stated'));
+    assert.equal(
+      enSingleHtml.includes('>Resolved<'),
+      false,
+      'open_catalog single-source origin must never show Resolved badge (en)'
+    );
+    assert.ok(enSingleHtml.includes('Reported by 1 seller'));
+    assert.equal(
+      enSingleHtml.includes('Agreeing retail sources'),
+      false,
+      'single-source origin must never show agreeing retail sources (en)'
+    );
+
+    // 2. open_catalog identifier card (without standalone originProfile) must also use seller-stated label
+    const openIdentifierProfile = {
+      schemaReady: true,
+      identifiers: [
+        {
+          id: '10000000-0000-4000-8000-000000005469',
+          masterProductId: masterId,
+          itemId: null,
+          identifierType: 'ean13' as const,
+          identifierValue: '8934563138165',
+          normalizedValue: '8934563138165',
+          marketCode: null,
+          gs1PrefixCountry: 'VN',
+          countryOfOrigin: 'CN',
+          authorizedDistributor: null,
+          provenance: 'open_catalog' as const,
+          sourceUrl: null,
+          verifiedAt: null,
+        },
+      ],
+      certifications: [],
+    };
+    const viOpenIdHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: openIdentifierProfile,
+        categorySlug: 'monitors',
+        masterProductId: masterId,
+        locale: 'vi',
+        t: tVi,
+      })
+    );
+    assert.ok(viOpenIdHtml.includes('Nơi sản xuất theo thông tin nơi bán'));
+    assert.equal(
+      viOpenIdHtml.includes('Nơi sản xuất trên bao bì'),
+      false,
+      'open_catalog identifier card must never claim printed on box (vi)'
+    );
+
+    const enOpenIdHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: openIdentifierProfile,
+        categorySlug: 'monitors',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+    assert.ok(
+      enOpenIdHtml.includes('Manufacturing country, as stated by sellers')
+    );
+    assert.equal(
+      enOpenIdHtml.includes('Manufacturing country on box'),
+      false,
+      'open_catalog identifier card must never claim printed on box (en)'
+    );
+
+    // 3. brand_official and regulatory_registry standalone records preserve box label + Resolved badge
+    for (const provenance of [
+      'brand_official',
+      'regulatory_registry',
+    ] as const) {
+      const officialProfile = {
+        schemaReady: true,
+        identifiers: [],
+        certifications: [],
+        originProfile: {
+          masterProductId: masterId,
+          countryOfOrigin: 'JP',
+          originStatus: 'resolved' as const,
+          conflictingCountries: [] as readonly string[],
+          provenance,
+          sourceUrl: 'https://official.example/spec',
+          sourceListingCount: 0,
+          verifiedAt: '2026-12-27T00:00:00Z',
+        },
+      };
+      const viOfficialHtml = renderToStaticMarkup(
+        React.createElement(ProductOriginRegulatorySection, {
+          profile: officialProfile,
+          categorySlug: 'monitors',
+          masterProductId: masterId,
+          locale: 'vi',
+          t: tVi,
+        })
+      );
+      assert.ok(viOfficialHtml.includes('Nơi sản xuất trên bao bì'));
+      assert.ok(viOfficialHtml.includes('Đã xác định'));
+
+      const enOfficialHtml = renderToStaticMarkup(
+        React.createElement(ProductOriginRegulatorySection, {
+          profile: officialProfile,
+          categorySlug: 'monitors',
+          masterProductId: masterId,
+          locale: 'en',
+          t: tEn,
+        })
+      );
+      assert.ok(enOfficialHtml.includes('Manufacturing country on box'));
+      assert.ok(enOfficialHtml.includes('>Resolved<'));
+    }
+
+    // 4. Non-authoritative single-source (e.g. community_verified with sourceListingCount === 1)
+    //    must not show Resolved badge or box label
+    const communitySingleHtml = renderToStaticMarkup(
+      React.createElement(ProductOriginRegulatorySection, {
+        profile: {
+          schemaReady: true,
+          identifiers: [],
+          certifications: [],
+          originProfile: {
+            masterProductId: masterId,
+            countryOfOrigin: 'VN',
+            originStatus: 'resolved',
+            conflictingCountries: [],
+            provenance: 'community_verified',
+            sourceUrl: null,
+            sourceListingCount: 1,
+            verifiedAt: null,
+          },
+        },
+        categorySlug: 'monitors',
+        masterProductId: masterId,
+        locale: 'en',
+        t: tEn,
+      })
+    );
+    assert.ok(communitySingleHtml.includes('Single source'));
+    assert.equal(communitySingleHtml.includes('>Resolved<'), false);
+    assert.equal(
+      communitySingleHtml.includes('Manufacturing country on box'),
+      false
+    );
+  });
 });

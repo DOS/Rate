@@ -81,6 +81,43 @@ function provenanceBadgeVariant(
   }
 }
 
+function originCountryFieldKey(provenance: ProductOriginProvenance): string {
+  if (AUTHORITATIVE_ORIGIN_PROVENANCES.has(provenance)) {
+    return 'fieldCountryOfOrigin';
+  }
+  if (provenance === 'open_catalog') {
+    return 'fieldCountryOfOriginSellerStated';
+  }
+  return 'fieldCountryOfOriginGeneral';
+}
+
+function resolveStandaloneStatusBadge(
+  origin: Extract<CanonicalDisplayOrigin, { status: 'resolved' }>
+): {
+  readonly labelKey: string;
+  readonly variant: BadgeProps['variant'];
+} {
+  if (origin.provenance === 'open_catalog') {
+    return {
+      labelKey: 'originStatusSellerStated',
+      variant: 'secondary',
+    };
+  }
+  if (
+    !AUTHORITATIVE_ORIGIN_PROVENANCES.has(origin.provenance) &&
+    origin.sourceListingCount === 1
+  ) {
+    return {
+      labelKey: 'originStatusSingleSource',
+      variant: 'secondary',
+    };
+  }
+  return {
+    labelKey: 'originStatusResolved',
+    variant: 'default',
+  };
+}
+
 function certStatusBadgeVariant(
   status: ProductCertificationVerificationStatus
 ): BadgeProps['variant'] {
@@ -162,6 +199,8 @@ function renderStandaloneOriginCard(
   }
 
   const countryLabel = formatOriginCountryLabel(origin.countryOfOrigin, locale);
+  const statusBadge = resolveStandaloneStatusBadge(origin);
+  const countryFieldKey = originCountryFieldKey(origin.provenance);
 
   return (
     <div className="mb-[16px]">
@@ -176,14 +215,19 @@ function renderStandaloneOriginCard(
         data-origin-country={origin.countryOfOrigin}
       >
         <div className="flex flex-wrap items-center justify-between gap-[6px]">
-          <Badge variant="default">{t('originStatusResolved')}</Badge>
+          <Badge
+            variant={statusBadge.variant}
+            data-testid="pdv-origin-status-badge"
+          >
+            {t(statusBadge.labelKey)}
+          </Badge>
           <Badge variant={provenanceBadgeVariant(origin.provenance)}>
             {t(`prov_${origin.provenance}`)}
           </Badge>
         </div>
         <dl className="m-[0px] grid grid-cols-1 gap-[4px] text-[13px] leading-[1.45]">
           <div className="flex flex-wrap gap-x-[6px]">
-            <dt className="text-fg-secondary">{t('fieldCountryOfOrigin')}:</dt>
+            <dt className="text-fg-secondary">{t(countryFieldKey)}:</dt>
             <dd
               className="m-[0px] font-semibold text-fg-primary"
               data-testid="pdv-origin-country-value"
@@ -192,8 +236,20 @@ function renderStandaloneOriginCard(
             </dd>
           </div>
           {origin.provenance === 'open_catalog' &&
+            origin.sourceListingCount === 1 && (
+              <div className="flex flex-wrap gap-x-[6px]">
+                <dt className="text-fg-secondary">{t('fieldSourceBasis')}:</dt>
+                <dd
+                  className="m-[0px] font-medium text-fg-primary"
+                  data-testid="pdv-origin-single-source"
+                >
+                  {t('singleSourceListingNote')}
+                </dd>
+              </div>
+            )}
+          {origin.provenance === 'open_catalog' &&
             origin.sourceListingCount !== null &&
-            origin.sourceListingCount > 0 && (
+            origin.sourceListingCount > 1 && (
               <div className="flex flex-wrap gap-x-[6px]">
                 <dt className="text-fg-secondary">
                   {t('fieldSourceListingCount')}:
@@ -264,7 +320,9 @@ function renderIdentifierCard(
         )}
         {showIdentifierOriginCountry && item.countryOfOrigin && (
           <div className="flex flex-wrap gap-x-[6px]">
-            <dt className="text-fg-secondary">{t('fieldCountryOfOrigin')}:</dt>
+            <dt className="text-fg-secondary">
+              {t(originCountryFieldKey(item.provenance))}:
+            </dt>
             <dd className="m-[0px] font-medium text-fg-primary">
               {formatOriginCountryLabel(item.countryOfOrigin, locale)}
             </dd>

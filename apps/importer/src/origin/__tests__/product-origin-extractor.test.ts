@@ -1833,4 +1833,148 @@ describe('product-origin-extractor (Phase 2.5 dry-run, DOS/Rate#4357)', () => {
       }
     });
   });
+
+  describe('Listing brand mismatch origin guard (DOS/Rate#5469)', () => {
+    it('ignores origin attribute and text origin when listing brand contradicts expectedBrand (ViewSonic vs T-WOLF)', () => {
+      const mismatched = extractProductOrigin({
+        title: 'Màn hình ViewSonic VX2758-C-MH 27 inch Full HD',
+        expectedBrand: 'ViewSonic',
+        attributes: [
+          { name: 'Thương hiệu', value: 'T-WOLF' },
+          { name: 'Xuất xứ (Made in)', value: 'Anh' },
+        ],
+        description: 'Xuất xứ: United Kingdom. Bảo hành chính hãng.',
+      });
+
+      assert.equal(mismatched.country_of_origin, null);
+      assert.ok(
+        mismatched.rejected.some(
+          r =>
+            r.kind === 'origin_country' &&
+            r.reason === 'brand_mismatch_origin' &&
+            r.field === 'attribute:Xuất xứ (Made in)' &&
+            r.redacted_hint === 'origin:brand_mismatch'
+        )
+      );
+      assert.ok(
+        mismatched.rejected.some(
+          r =>
+            r.kind === 'origin_country' &&
+            r.reason === 'brand_mismatch_origin' &&
+            r.field === 'description'
+        )
+      );
+
+      // Plain record attributes format with English "Brand" key also triggers guard
+      const mismatchedRecord = extractProductOrigin({
+        title: 'ViewSonic VX2758-C-MH Monitor',
+        expectedBrand: 'ViewSonic',
+        attributes: {
+          Brand: 'T-WOLF',
+          'Made in': 'United Kingdom',
+        },
+      });
+      assert.equal(mismatchedRecord.country_of_origin, null);
+      assert.ok(mismatchedRecord.rejected.some(r => r.reason === 'brand_mismatch_origin'));
+    });
+
+    it('still extracts origin when listing brand matches expectedBrand, uses corporate suffix, is generic/missing, or only specifies brand origin', () => {
+      const exactMatch = extractProductOrigin({
+        title: 'Màn hình ViewSonic VX2758-C-MH',
+        expectedBrand: 'ViewSonic',
+        attributes: [
+          { name: 'Thương hiệu', value: 'View Sonic Corp.' },
+          { name: 'Xuất xứ (Made in)', value: 'Trung Quốc' },
+        ],
+      });
+      assert.equal(exactMatch.country_of_origin, 'CN');
+      assert.equal(
+        exactMatch.rejected.some(r => r.reason === 'brand_mismatch_origin'),
+        false
+      );
+
+      const placeholderBrand = extractProductOrigin({
+        title: 'Màn hình ViewSonic VX2758-C-MH',
+        expectedBrand: 'ViewSonic',
+        attributes: [
+          { name: 'Brand', value: 'No Brand' },
+          { name: 'Xuất xứ', value: 'Trung Quốc' },
+        ],
+      });
+      assert.equal(placeholderBrand.country_of_origin, 'CN');
+
+      // "Xuất xứ thương hiệu" (brand origin) must never be treated as a contradicting listing brand name
+      const brandOriginOnly = extractProductOrigin({
+        title: 'Dell Pro E2225HM',
+        expectedBrand: 'Dell',
+        attributes: [
+          { name: 'Xuất xứ thương hiệu', value: 'Trung Quốc' },
+          { name: 'Xuất xứ (Made in)', value: 'Việt Nam' },
+        ],
+      });
+      assert.equal(brandOriginOnly.country_of_origin, 'VN');
+      assert.equal(
+        brandOriginOnly.rejected.some(r => r.reason === 'brand_mismatch_origin'),
+        false
+      );
+
+      // Parent-company manufacturer fields ("Hãng sản xuất" / "Nhà sản xuất") must not reject sub-brand listings
+      const parentManufacturer = extractProductOrigin({
+        title: 'Sữa tắm Dove 500g',
+        expectedBrand: 'Dove',
+        attributes: [
+          { name: 'Hãng sản xuất', value: 'Unilever' },
+          { name: 'Xuất xứ', value: 'Việt Nam' },
+        ],
+      });
+      assert.equal(parentManufacturer.country_of_origin, 'VN');
+      assert.equal(
+        parentManufacturer.rejected.some(r => r.reason === 'brand_mismatch_origin'),
+        false
+      );
+
+      // Canonical brand-family aliases (Redmi -> Xiaomi, Hewlett-Packard -> HP) stay compatible
+      const redmiOnXiaomi = extractProductOrigin({
+        title: 'Xiaomi Redmi Note 14 Pro',
+        expectedBrand: 'Xiaomi',
+        attributes: [
+          { name: 'Thương hiệu', value: 'Redmi' },
+          { name: 'Xuất xứ', value: 'Trung Quốc' },
+        ],
+      });
+      assert.equal(redmiOnXiaomi.country_of_origin, 'CN');
+      assert.equal(
+        redmiOnXiaomi.rejected.some(r => r.reason === 'brand_mismatch_origin'),
+        false
+      );
+
+      const hpAlias = extractProductOrigin({
+        title: 'HP ProBook 450 G10',
+        expectedBrand: 'HP',
+        attributes: [
+          { name: 'Brand', value: 'Hewlett-Packard' },
+          { name: 'Made in', value: 'China' },
+        ],
+      });
+      assert.equal(hpAlias.country_of_origin, 'CN');
+      assert.equal(
+        hpAlias.rejected.some(r => r.reason === 'brand_mismatch_origin'),
+        false
+      );
+
+      // Non-brand storefront/placeholder strings ("Hàng chính hãng", "Others", "ODM", "Không xác định")
+      // never trigger false brand mismatches
+      for (const nonBrand of ['Hàng chính hãng', 'Others', 'ODM', 'Không xác định']) {
+        const res = extractProductOrigin({
+          title: 'ViewSonic VX2758-C-MH',
+          expectedBrand: 'ViewSonic',
+          attributes: [
+            { name: 'Thương hiệu', value: nonBrand },
+            { name: 'Xuất xứ', value: 'Trung Quốc' },
+          ],
+        });
+        assert.equal(res.country_of_origin, 'CN', `non-brand "${nonBrand}" must not reject origin`);
+      }
+    });
+  });
 });

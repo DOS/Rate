@@ -983,4 +983,112 @@ describe('OriginCatalogMatchCard & OriginCodeVerifierPanel rendering (DOS/Rate#4
       renderMatchCard('en', parsedInvalid).includes('South Korea (KR)')
     );
   });
+
+  it('uses provenance-aware country labels on /inspect for open_catalog vs authoritative records (DOS/Rate#5469)', () => {
+    const openCatalogOutcome: OriginCatalogLookupOutcome = {
+      status: 'matched',
+      gtin: '8934563138165',
+      match: {
+        masterProductId: '22222222-2222-4222-8222-222222225469',
+        slug: 'dell-pro-e2225hm',
+        name: 'Dell Pro E2225HM',
+        brand: 'Dell',
+        categorySlug: 'monitors',
+        href: '/monitors/dell-pro-e2225hm',
+        thumbnailUrl: null,
+        userRating5: null,
+        expertRating5: null,
+        totalReviews: 0,
+        minPriceVnd: null,
+        merchantCount: null,
+        matchedIdentifier: {
+          identifierType: 'ean13',
+          identifierValue: '8934563138165',
+          marketCode: null,
+          gs1PrefixCountry: 'VN',
+          countryOfOrigin: null,
+          authorizedDistributor: null,
+          provenance: 'open_catalog',
+          sourceUrl: null,
+        },
+        certifications: [],
+        originProfile: {
+          countryOfOrigin: 'US',
+          originStatus: 'resolved',
+          conflictingCountries: [],
+          provenance: 'open_catalog',
+          sourceListingCount: 1,
+          sourceUrl: 'https://tiki.vn/example',
+        },
+      },
+    };
+
+    const viOpenHtml = renderMatchCard('vi', openCatalogOutcome);
+    assert.ok(viOpenHtml.includes('Nơi sản xuất theo thông tin nơi bán'));
+    assert.equal(
+      viOpenHtml.includes('Nơi sản xuất trên bao bì'),
+      false,
+      '/inspect must not describe open_catalog origin as printed on box (vi)'
+    );
+
+    const enOpenHtml = renderMatchCard('en', openCatalogOutcome);
+    assert.ok(
+      enOpenHtml.includes('Manufacturing country, as stated by sellers')
+    );
+    assert.equal(
+      enOpenHtml.includes('Manufacturing country on box'),
+      false,
+      '/inspect must not describe open_catalog origin as printed on box (en)'
+    );
+
+    // Authoritative provenances keep box wording on /inspect
+    for (const provenance of [
+      'brand_official',
+      'regulatory_registry',
+    ] as const) {
+      const officialOutcome: OriginCatalogLookupOutcome = {
+        ...openCatalogOutcome,
+        match: {
+          ...openCatalogOutcome.match,
+          matchedIdentifier: {
+            ...openCatalogOutcome.match.matchedIdentifier!,
+            countryOfOrigin: 'JP',
+            provenance,
+          },
+          originProfile: null,
+        },
+      };
+      assert.ok(
+        renderMatchCard('vi', officialOutcome).includes(
+          'Nơi sản xuất trên bao bì'
+        )
+      );
+      assert.ok(
+        renderMatchCard('en', officialOutcome).includes(
+          'Manufacturing country on box'
+        )
+      );
+    }
+
+    // authorized_distributor uses general label without claiming printed on box
+    const distributorOutcome: OriginCatalogLookupOutcome = {
+      ...openCatalogOutcome,
+      match: {
+        ...openCatalogOutcome.match,
+        matchedIdentifier: {
+          ...openCatalogOutcome.match.matchedIdentifier!,
+          countryOfOrigin: 'TH',
+          provenance: 'authorized_distributor',
+        },
+        originProfile: null,
+      },
+    };
+    const viDistHtml = renderMatchCard('vi', distributorOutcome);
+    assert.ok(viDistHtml.includes('Nơi sản xuất:'));
+    assert.equal(viDistHtml.includes('Nơi sản xuất trên bao bì'), false);
+
+    const enDistHtml = renderMatchCard('en', distributorOutcome);
+    assert.ok(enDistHtml.includes('Manufacturing country:'));
+    assert.equal(enDistHtml.includes('Manufacturing country on box'), false);
+  });
 });

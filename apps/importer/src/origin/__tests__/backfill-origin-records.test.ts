@@ -3330,5 +3330,194 @@ describe('backfill-origin-records (Phase 2.5 backfill writer & CLI, DOS/Rate#437
       assert.ok(cliProbes.includes('wholesale.contact@example.vn'));
       assert.equal(stdoutText.includes('wholesale.contact@example.vn'), false);
     });
+
+    it('plumbs master_products.brand in fetchListingRecords and planOriginBackfill to block brand-mismatched listing origins (DOS/Rate#5469)', async () => {
+      const MASTER_VIEWSONIC = '99999999-9999-4999-8999-999999995469';
+      const MASTER_DELL = '99999999-9999-4999-8999-999999995470';
+      const PROD_TWOLF = '88888888-8888-4888-8888-888888885469';
+      const PROD_DELL = '88888888-8888-4888-8888-888888885470';
+
+      const masterCatalog = [
+        {
+          id: MASTER_VIEWSONIC,
+          item_id: null,
+          name: 'ViewSonic VX2758-C-MH',
+          brand: 'ViewSonic',
+          description: null,
+          specifications: null,
+          entity_type: 'product',
+        },
+        {
+          id: MASTER_DELL,
+          item_id: null,
+          name: 'Dell UltraSharp U2424H',
+          brand: 'Dell',
+          description: null,
+          specifications: null,
+          entity_type: 'product',
+        },
+      ];
+      const productCatalog = [
+        {
+          id: PROD_TWOLF,
+          cluster_id: MASTER_VIEWSONIC,
+          item_id: null,
+          title: 'Màn hình ViewSonic VX2758-C-MH 27 inch',
+          description: null,
+          attributes: [
+            { name: 'Thương hiệu', value: 'T-WOLF' },
+            { name: 'Xuất xứ (Made in)', value: 'Anh' },
+          ],
+          url: 'https://tiki.vn/viewsonic-vx2758-c-mh-p123',
+        },
+        {
+          id: PROD_DELL,
+          cluster_id: MASTER_DELL,
+          item_id: null,
+          title: 'Màn hình Dell UltraSharp U2424H',
+          description: null,
+          attributes: [
+            { name: 'Thương hiệu', value: 'Dell Technologies' },
+            { name: 'Xuất xứ (Made in)', value: 'Trung Quốc' },
+          ],
+          url: 'https://tiki.vn/dell-u2424h-p456',
+        },
+      ];
+
+      let masterSelectColumns = '';
+      const mockRateClient = {
+        from(table: string) {
+          return {
+            select(cols?: string) {
+              if (table === 'master_products' && typeof cols === 'string') {
+                masterSelectColumns = cols;
+              }
+              const state: { inIds?: string[]; gtId?: string } = {};
+              const builder = {
+                eq() {
+                  return builder;
+                },
+                not() {
+                  return builder;
+                },
+                in(_col: string, vals: string[]) {
+                  state.inIds = vals;
+                  if (table === 'master_products') {
+                    return Promise.resolve({
+                      data: masterCatalog.filter(m => vals.includes(m.id)),
+                      error: null,
+                    });
+                  }
+                  return builder;
+                },
+                gt(_col: string, val: string) {
+                  state.gtId = val;
+                  return builder;
+                },
+                order() {
+                  return builder;
+                },
+                limit(n: number) {
+                  if (table === 'products') {
+                    const scoped = state.inIds
+                      ? productCatalog.filter(p => state.inIds!.includes(p.cluster_id))
+                      : productCatalog;
+                    const filtered = state.gtId ? scoped.filter(p => p.id > state.gtId!) : scoped;
+                    return Promise.resolve({ data: filtered.slice(0, n), error: null });
+                  }
+                  if (table === 'master_products') {
+                    const filtered = state.gtId
+                      ? masterCatalog.filter(m => m.id > state.gtId!)
+                      : masterCatalog;
+                    return Promise.resolve({ data: filtered.slice(0, n), error: null });
+                  }
+                  return Promise.resolve({ data: [], error: null });
+                },
+              };
+              return builder;
+            },
+          };
+        },
+      } as unknown as SupabaseClient;
+
+      const repo = createSupabaseOriginBackfillRepository(mockRateClient);
+      const fetched = await repo.fetchListingRecords!({ limit: 10 });
+      assert.ok(
+        masterSelectColumns.includes('brand'),
+        'fetchListingRecords must select master_products.brand'
+      );
+
+      const viewSonicRecords = fetched.records.filter(
+        r => r.master_product_id === MASTER_VIEWSONIC
+      );
+      assert.ok(viewSonicRecords.length >= 2);
+      assert.ok(viewSonicRecords.every(r => r.brand === 'ViewSonic'));
+
+      const plan = planOriginBackfill(fetched.records);
+      assert.equal(
+        plan.origin_profiles.find(p => p.master_product_id === MASTER_VIEWSONIC),
+        undefined,
+        'ViewSonic profile must not resolve GB from T-WOLF brand-mismatched listing'
+      );
+      assert.equal(plan.rejections.by_reason.brand_mismatch_origin, 1);
+
+      const dellProfile = plan.origin_profiles.find(p => p.master_product_id === MASTER_DELL);
+      assert.ok(dellProfile);
+      assert.equal(dellProfile.origin_status, 'resolved');
+      assert.equal(dellProfile.country_of_origin, 'CN');
+
+      // Snapshot input where listing has blank or conflicting top-level `brand` defers to priority-2 master `brand`
+      const snapshotForward: OriginBackfillListingRecord[] = [
+        {
+          id: 'listing-twolf-blank',
+          master_product_id: MASTER_VIEWSONIC,
+          title: 'ViewSonic VX2758-C-MH',
+          brand: '',
+          attributes: [
+            { name: 'Brand', value: 'T-WOLF' },
+            { name: 'Made in', value: 'United Kingdom' },
+          ],
+          source_priority: 1,
+        },
+        {
+          id: 'listing-twolf-wrong-brand',
+          master_product_id: MASTER_VIEWSONIC,
+          title: 'ViewSonic VX2758-C-MH',
+          brand: 'T-WOLF',
+          attributes: [
+            { name: 'Brand', value: 'T-WOLF' },
+            { name: 'Made in', value: 'United Kingdom' },
+          ],
+          source_priority: 1,
+        },
+        {
+          id: 'master-viewsonic',
+          master_product_id: MASTER_VIEWSONIC,
+          name: 'ViewSonic VX2758-C-MH',
+          brand: 'ViewSonic',
+          source_priority: 2,
+        },
+      ];
+      const forwardPlan = planOriginBackfill(snapshotForward);
+      const reversePlan = planOriginBackfill([...snapshotForward].reverse());
+      assert.equal(forwardPlan.origin_profiles.length, 0);
+      assert.equal(reversePlan.origin_profiles.length, 0);
+      assert.equal(forwardPlan.rejections.by_reason.brand_mismatch_origin, 2);
+      assert.equal(reversePlan.rejections.by_reason.brand_mismatch_origin, 2);
+
+      // Malformed non-string `brand` in snapshot JSON (e.g. numeric 123) is safely ignored without throwing
+      const numericBrandPlan = planOriginBackfill([
+        {
+          id: 'listing-numeric-brand',
+          master_product_id: MASTER_DELL,
+          title: 'Dell Monitor',
+          brand: 123 as unknown as string,
+          attributes: [{ name: 'Xuất xứ', value: 'Trung Quốc' }],
+          source_priority: 1,
+        },
+      ]);
+      assert.equal(numericBrandPlan.origin_profiles.length, 1);
+      assert.equal(numericBrandPlan.origin_profiles[0]?.country_of_origin, 'CN');
+    });
   });
 });

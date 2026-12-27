@@ -70,6 +70,7 @@ export const ALL_ORIGIN_REJECTION_REASONS: readonly OriginRejectionReason[] = [
   'invalid_checksum',
   'ambiguous_origin',
   'sentinel_origin',
+  'brand_mismatch_origin',
   'invalid_mpn',
 ] as const;
 
@@ -94,6 +95,8 @@ export interface OriginDryRunListingRecord extends ProductOriginExtractionInput 
   readonly cluster_id?: string | null;
   /** Optional `rate.master_products.name` alias for `title`. */
   readonly name?: string | null;
+  /** Optional `rate.master_products.brand` alias for `expectedBrand`. */
+  readonly brand?: string | null;
   /** Optional item UUID for in-memory DB-row mapping. */
   readonly item_id?: string | null;
   /** Optional source URL attached to mapped `rate.product_identifiers` rows. */
@@ -871,6 +874,52 @@ export function runOriginExtractionDryRun(
     }
   }
 
+  const masterBrandCandidates = new Map<
+    string,
+    { priority: number; brands: Set<string>; representative: string }
+  >();
+  for (let i = 0; i < records.length; i += 1) {
+    const rawRec = records[i];
+    if (!isPlainRecord(rawRec) || hasForbiddenOwnKey(rawRec)) {
+      throw new TypeError(`Invalid listing record at index ${i}: expected a plain object`);
+    }
+    const listingRecord = rawRec as OriginDryRunListingRecord;
+    const rawMasterId = listingRecord.master_product_id ?? listingRecord.cluster_id;
+    const trimmedMasterId = typeof rawMasterId === 'string' ? rawMasterId.trim() : '';
+    if (!trimmedMasterId) continue;
+    const masterId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      trimmedMasterId
+    )
+      ? trimmedMasterId.toLowerCase()
+      : trimmedMasterId;
+    const rawBrand = listingRecord.expectedBrand ?? listingRecord.brand;
+    if (typeof rawBrand !== 'string' || !rawBrand.trim()) continue;
+    const trimmedBrand = rawBrand.trim();
+    const normKey = foldDiacritics(trimmedBrand).replace(/[^a-z0-9]+/g, '');
+    if (!normKey) continue;
+    const priority =
+      typeof listingRecord.source_priority === 'number' &&
+      Number.isFinite(listingRecord.source_priority)
+        ? Math.trunc(listingRecord.source_priority)
+        : 0;
+    const existing = masterBrandCandidates.get(masterId);
+    if (!existing || priority > existing.priority) {
+      masterBrandCandidates.set(masterId, {
+        priority,
+        brands: new Set([normKey]),
+        representative: trimmedBrand,
+      });
+    } else if (priority === existing.priority) {
+      existing.brands.add(normKey);
+    }
+  }
+  const masterBrandById = new Map<string, string>();
+  for (const [masterId, entry] of masterBrandCandidates) {
+    if (entry.brands.size === 1) {
+      masterBrandById.set(masterId, entry.representative);
+    }
+  }
+
   for (let i = 0; i < records.length; i += 1) {
     const record = records[i];
     if (!isPlainRecord(record) || hasForbiddenOwnKey(record)) {
@@ -908,9 +957,17 @@ export function runOriginExtractionDryRun(
         ? Math.max(0, Math.min(1, listingRecord.confidence))
         : 0;
 
+    const fallbackBrand =
+      typeof listingRecord.expectedBrand === 'string' && listingRecord.expectedBrand.trim()
+        ? listingRecord.expectedBrand.trim()
+        : typeof listingRecord.brand === 'string' && listingRecord.brand.trim()
+          ? listingRecord.brand.trim()
+          : null;
+
     const extracted = extractProductOrigin({
       ...listingRecord,
       title: listingRecord.title ?? listingRecord.name ?? null,
+      expectedBrand: masterBrandById.get(masterProductId) ?? fallbackBrand,
     });
 
     if (extracted.country_of_origin !== null) {
