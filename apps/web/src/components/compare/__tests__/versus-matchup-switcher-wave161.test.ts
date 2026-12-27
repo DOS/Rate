@@ -14,6 +14,7 @@ import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.s
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
+import { assertLinearTime } from '../../../lib/__tests__/timing';
 import type { MasterProduct } from '@repo/shared-data';
 import type { ItemCatalogRow } from '../../../lib/item-directory';
 import VersusMatchupSwitcher, {
@@ -562,28 +563,37 @@ describe('VersusMatchupSwitcher Wave 161 hardening (DOS/Rate#5547)', () => {
       );
 
       // O(N) performance: 5,000 same-Item peers (worst case for old O(N^2) scan).
-      const largeSameItemPeers: ItemCatalogRow[] = [];
-      for (let i = 0; i < MAX_VERSUS_PEER_SCAN; i += 1) {
-        largeSameItemPeers.push({
-          slug: `iphone-16-variant-${i}`,
-          item_slug: 'apple-iphone-16',
-        } as ItemCatalogRow);
-      }
-      const start = performance.now();
-      const largeRes = resolveEffectivePeerSlugs(
-        largeSameItemPeers,
-        'missing-a',
-        'missing-b'
+      const largeBox: {
+        result: ReturnType<typeof resolveEffectivePeerSlugs> | null;
+      } = { result: null };
+      assertLinearTime(
+        'resolveEffectivePeerSlugs (5,000 same-Item peers)',
+        (count) => {
+          const sameItemPeers: ItemCatalogRow[] = [];
+          for (let i = 0; i < count; i += 1) {
+            sameItemPeers.push({
+              slug: `iphone-16-variant-${i}`,
+              item_slug: 'apple-iphone-16',
+            } as ItemCatalogRow);
+          }
+          return () => {
+            const res = resolveEffectivePeerSlugs(
+              sameItemPeers,
+              'missing-a',
+              'missing-b'
+            );
+            if (count === MAX_VERSUS_PEER_SCAN) {
+              largeBox.result = res;
+            }
+            return res;
+          };
+        },
+        MAX_VERSUS_PEER_SCAN
       );
-      const elapsedMs = performance.now() - start;
-      assert.deepEqual(largeRes, {
+      assert.deepEqual(largeBox.result, {
         effectiveSlugA: 'iphone-16-variant-0',
         effectiveSlugB: '',
       });
-      assert.ok(
-        elapsedMs < 1_000,
-        `resolveEffectivePeerSlugs must stay linear O(N); took ${elapsedMs.toFixed(1)}ms`
-      );
     });
   });
 
