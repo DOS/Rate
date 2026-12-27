@@ -20,11 +20,14 @@ import {
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
   normalizeZero,
-  readSafeOwnProp,
   safeIsArray,
   sanitizeInlineText,
+  UNSAFE_OBJECT_KEYS,
 } from '@/lib/client-guards';
-import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
 import {
   formatRateAmount,
   resolveRewardsIntlLocale,
@@ -130,11 +133,20 @@ function ledgerTypePillClass(entryType: RewardLedgerEntryType): string {
   }
 }
 
+export const MAX_REWARDS_HUB_RESPONSE_BYTES = 256 * 1024;
+export const REWARDS_HUB_FETCH_TIMEOUT_MS = 10_000;
+
+const MAX_REWARDS_HUB_FETCH_TIMEOUT_MS = 60_000;
 const MAX_CONTENT_TYPE_LENGTH = 512;
+const MAX_CONTENT_LENGTH_HEADER_LENGTH = 64;
+const MAX_SYNTHETIC_JSON_DEPTH = 32;
 const JSON_MEDIA_TYPE_RE =
   /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.-]*\+json)$/;
+const STRICT_CONTENT_LENGTH_RE = /^\d+$/;
 const ABORTED_JSON_READ = Symbol('aborted_json_read');
 const INVALID_JSON_READ = Symbol('invalid_json_read');
+const ABORTED_OR_TIMED_OUT = Symbol('rewards_hub_aborted_or_timed_out');
+const TIMEOUT_ABORT_REASON = Symbol('rewards_hub_timeout_abort');
 
 const MAX_QUESTS = 64;
 const MAX_SCANNED_QUESTS = 128;
@@ -191,6 +203,75 @@ const VALID_SPEND_UTILITY_IDS: ReadonlySet<SpendUtilityItem['id']> = new Set<
 
 function noop(): void {}
 
+function isSignalAbortedSafe(signal: AbortSignal | undefined): boolean {
+  if (!signal) return false;
+  try {
+    return signal.aborted === true;
+  } catch {
+    return true;
+  }
+}
+
+function abortControllerBestEffort(
+  controller: AbortController | null | undefined,
+  reason?: unknown
+): void {
+  if (!controller) return;
+  try {
+    if (reason !== undefined) {
+      controller.abort(reason);
+    } else {
+      controller.abort();
+    }
+  } catch {
+    // Ignore abort errors on custom or already-aborted controllers.
+  }
+}
+
+function resolveRewardsHubTimeoutMs(rawTimeoutMs: number | undefined): number {
+  if (
+    typeof rawTimeoutMs === 'number' &&
+    Number.isFinite(rawTimeoutMs) &&
+    rawTimeoutMs >= 1
+  ) {
+    return Math.min(Math.floor(rawTimeoutMs), MAX_REWARDS_HUB_FETCH_TIMEOUT_MS);
+  }
+  return REWARDS_HUB_FETCH_TIMEOUT_MS;
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    return !Object.hasOwn(value, '__proto__');
+  } catch {
+    return false;
+  }
+}
+
+function isWriteOnlyDescriptor(descriptor: PropertyDescriptor): boolean {
+  const hasOwnValue = Object.hasOwn(descriptor, 'value');
+  const hasOwnGetter =
+    Object.hasOwn(descriptor, 'get') && typeof descriptor.get === 'function';
+  return !hasOwnValue && !hasOwnGetter;
+}
+
+function hasOwnWriteOnlyAccessor(obj: Record<string, unknown>): boolean {
+  try {
+    const names = Object.getOwnPropertyNames(obj);
+    for (let i = 0; i < names.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(obj, names[i]!);
+      if (desc && isWriteOnlyDescriptor(desc)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 type StrictOwnPropResult =
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false };
@@ -199,17 +280,36 @@ function readStrictOwnProp(
   obj: Record<string, unknown>,
   key: string
 ): StrictOwnPropResult {
-  if (!isPlainRecord(obj)) {
+  if (
+    !isStrictPlainRecord(obj) ||
+    typeof key !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+  ) {
     return { ok: false };
   }
   try {
-    if (!Object.hasOwn(obj, key)) {
+    const descriptor = Object.getOwnPropertyDescriptor(obj, key);
+    if (descriptor === undefined) {
       return { ok: true, present: false, value: undefined };
     }
-    return { ok: true, present: true, value: obj[key] };
+    if (isWriteOnlyDescriptor(descriptor)) {
+      return { ok: false };
+    }
+    const value = Object.hasOwn(descriptor, 'value')
+      ? descriptor.value
+      : descriptor.get!.call(obj);
+    return { ok: true, present: true, value };
   } catch {
     return { ok: false };
   }
+}
+
+function readStrictPropValue(
+  obj: Record<string, unknown>,
+  key: string
+): unknown {
+  const prop = readStrictOwnProp(obj, key);
+  return prop.ok && prop.present ? prop.value : undefined;
 }
 
 function readFiniteNumber(
@@ -217,7 +317,7 @@ function readFiniteNumber(
   key: string,
   options?: { readonly min?: number }
 ): number | null {
-  const value = readSafeOwnProp(obj, key);
+  const value = readStrictPropValue(obj, key);
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return null;
   }
@@ -233,7 +333,7 @@ function readNonEmptyString(
   key: string,
   maxLen = MAX_SHORT_STRING_LENGTH
 ): string | null {
-  const value = readSafeOwnProp(obj, key);
+  const value = readStrictPropValue(obj, key);
   const cleaned = sanitizeInlineText(value, maxLen, true);
   return cleaned.length > 0 ? cleaned : null;
 }
@@ -251,6 +351,417 @@ function readSafeArrayLength(raw: unknown): number | null {
   } catch {
     return null;
   }
+}
+
+function isBoundedContentLengthAllowed(
+  res: Response,
+  maxBytes: number
+): boolean {
+  let raw: unknown;
+  try {
+    const headers = res.headers;
+    if (headers === null || headers === undefined) return true;
+    if (typeof headers.get !== 'function') return false;
+    raw = headers.get('content-length');
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  if (
+    raw.length > MAX_CONTENT_LENGTH_HEADER_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw)
+  ) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed === '') return true;
+  if (!STRICT_CONTENT_LENGTH_RE.test(trimmed)) return false;
+  const declared = Number(trimmed);
+  return Number.isSafeInteger(declared) && declared <= maxBytes;
+}
+
+function countJsonStringUtf8BytesBounded(
+  value: string,
+  budget: number
+): number {
+  if (budget < 0 || value.length > budget) {
+    return -1;
+  }
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      if (
+        code === 0x22 ||
+        code === 0x5c ||
+        code === 0x08 ||
+        code === 0x0c ||
+        code === 0x0a ||
+        code === 0x0d ||
+        code === 0x09
+      ) {
+        bytes += 2;
+      } else if (code < 0x20) {
+        bytes += 6;
+      } else {
+        bytes += 1;
+      }
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += code >= 0xd800 && code <= 0xdfff ? 6 : 3;
+    }
+    if (bytes > budget) {
+      return -1;
+    }
+  }
+  return bytes;
+}
+
+function isJsonValueWithinByteLimit(root: unknown, maxBytes: number): boolean {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    return false;
+  }
+  let used = 0;
+  const active = new WeakSet<object>();
+  const add = (n: number): boolean => {
+    used += n;
+    return used <= maxBytes;
+  };
+
+  const walk = (value: unknown, depth: number): boolean => {
+    if (depth > MAX_SYNTHETIC_JSON_DEPTH) {
+      return false;
+    }
+    if (value === null || value === undefined) {
+      return add(4);
+    }
+    if (typeof value === 'boolean') {
+      return add(value ? 4 : 5);
+    }
+    if (typeof value === 'number') {
+      return add(Number.isFinite(value) ? String(value).length : 4);
+    }
+    if (typeof value === 'string') {
+      if (!add(2)) return false;
+      const strBytes = countJsonStringUtf8BytesBounded(value, maxBytes - used);
+      if (strBytes < 0) return false;
+      return add(strBytes);
+    }
+    if (typeof value !== 'object') {
+      return false;
+    }
+    if (safeIsArray(value)) {
+      if (active.has(value)) return false;
+      active.add(value);
+      try {
+        const len = value.length;
+        if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+          return false;
+        }
+        if (!add(2)) return false;
+        if (len > 0 && used + len * 2 - 1 > maxBytes) {
+          return false;
+        }
+        for (let i = 0; i < len; i += 1) {
+          if (i > 0 && !add(1)) return false;
+          const desc = Object.getOwnPropertyDescriptor(value, String(i));
+          if (desc === undefined) {
+            if (!add(4)) return false;
+            continue;
+          }
+          if (isWriteOnlyDescriptor(desc)) {
+            return false;
+          }
+          const elem = Object.hasOwn(desc, 'value')
+            ? desc.value
+            : desc.get!.call(value);
+          if (!walk(elem, depth + 1)) {
+            return false;
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      } finally {
+        active.delete(value);
+      }
+    }
+    if (!isStrictPlainRecord(value)) {
+      return false;
+    }
+    if (active.has(value)) return false;
+    active.add(value);
+    try {
+      if (!add(2)) return false;
+      const names = Object.getOwnPropertyNames(value);
+      let emitted = 0;
+      for (let i = 0; i < names.length; i += 1) {
+        const key = names[i]!;
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (!desc) continue;
+        if (isWriteOnlyDescriptor(desc)) {
+          return false;
+        }
+        if (desc.enumerable !== true) continue;
+        const propVal = Object.hasOwn(desc, 'value')
+          ? desc.value
+          : desc.get!.call(value);
+        if (propVal === undefined) continue;
+        if (emitted > 0 && !add(1)) return false;
+        if (!add(3)) return false;
+        const keyBytes = countJsonStringUtf8BytesBounded(key, maxBytes - used);
+        if (keyBytes < 0 || !add(keyBytes)) return false;
+        if (!walk(propVal, depth + 1)) return false;
+        emitted += 1;
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      active.delete(value);
+    }
+  };
+
+  return walk(root, 0);
+}
+
+interface SafeBridgedAbortSignal {
+  readonly signal: AbortSignal | undefined;
+  readonly alreadyAborted: boolean;
+  readonly cleanup: () => void;
+}
+
+function createSafeBridgedAbortSignal(
+  externalSignal: AbortSignal | undefined
+): SafeBridgedAbortSignal {
+  if (!externalSignal) {
+    return { signal: undefined, alreadyAborted: false, cleanup: noop };
+  }
+  if (isSignalAbortedSafe(externalSignal)) {
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const bridgeController = new AbortController();
+  let attached = false;
+  let cleanedUp = false;
+  const onAbort = (): void => {
+    abortControllerBestEffort(bridgeController);
+  };
+  try {
+    externalSignal.addEventListener('abort', onAbort, { once: true });
+    attached = true;
+  } catch {
+    abortControllerBestEffort(bridgeController);
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  if (isSignalAbortedSafe(externalSignal)) {
+    abortControllerBestEffort(bridgeController);
+    try {
+      externalSignal.removeEventListener('abort', onAbort);
+    } catch {
+      // Ignore cleanup errors on custom AbortSignal implementations.
+    }
+    return { signal: undefined, alreadyAborted: true, cleanup: noop };
+  }
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (attached) {
+      attached = false;
+      try {
+        externalSignal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  };
+  return {
+    signal: bridgeController.signal,
+    alreadyAborted: false,
+    cleanup,
+  };
+}
+
+async function raceWithAbortSignal<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbortCleanup: () => void
+): Promise<
+  { readonly aborted: true } | { readonly aborted: false; readonly value: T }
+> {
+  if (isSignalAbortedSafe(signal)) {
+    onAbortCleanup();
+    return { aborted: true };
+  }
+
+  let onAbort: (() => void) | null = null;
+  let abortPromise: Promise<typeof ABORTED_JSON_READ> | null = null;
+  if (signal) {
+    let listenerError = false;
+    abortPromise = new Promise<typeof ABORTED_JSON_READ>((resolve) => {
+      if (isSignalAbortedSafe(signal)) {
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+        return;
+      }
+      onAbort = () => {
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+      };
+      try {
+        signal.addEventListener('abort', onAbort, { once: true });
+      } catch {
+        listenerError = true;
+        onAbort = null;
+        onAbortCleanup();
+        resolve(ABORTED_JSON_READ);
+      }
+    });
+    if (listenerError || isSignalAbortedSafe(signal)) {
+      if (onAbort) {
+        try {
+          signal.removeEventListener('abort', onAbort);
+        } catch {
+          // Ignore cleanup errors on custom AbortSignal implementations.
+        }
+        onAbort = null;
+      }
+      onAbortCleanup();
+      return { aborted: true };
+    }
+  }
+
+  try {
+    const workPromise = Promise.resolve().then(work);
+    if (abortPromise) {
+      workPromise.then(noop, noop);
+      const raced = await Promise.race([workPromise, abortPromise]);
+      if (raced === ABORTED_JSON_READ || isSignalAbortedSafe(signal)) {
+        onAbortCleanup();
+        return { aborted: true };
+      }
+      return { aborted: false, value: raced };
+    }
+    const value = await workPromise;
+    if (isSignalAbortedSafe(signal)) {
+      onAbortCleanup();
+      return { aborted: true };
+    }
+    return { aborted: false, value };
+  } finally {
+    if (signal && onAbort) {
+      try {
+        signal.removeEventListener('abort', onAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  }
+}
+
+interface LinkedRequestTimeoutGuard {
+  readonly signal: AbortSignal;
+  readonly racePromise: Promise<typeof ABORTED_OR_TIMED_OUT>;
+  readonly didTimeout: () => boolean;
+  readonly cleanup: () => void;
+}
+
+function createLinkedRequestTimeoutGuard(options: {
+  readonly externalSignal?: AbortSignal;
+  readonly timeoutMs?: number;
+}): LinkedRequestTimeoutGuard {
+  const resolvedTimeoutMs = resolveRewardsHubTimeoutMs(options.timeoutMs);
+  const linkedController = new AbortController();
+  let timedOut = false;
+  let cleanedUp = false;
+  let attached = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let resolveRace!: (value: typeof ABORTED_OR_TIMED_OUT) => void;
+  const racePromise = new Promise<typeof ABORTED_OR_TIMED_OUT>((resolve) => {
+    resolveRace = resolve;
+  });
+
+  const clearTimer = (): void => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const onExternalAbort = (): void => {
+    clearTimer();
+    abortControllerBestEffort(linkedController);
+    resolveRace(ABORTED_OR_TIMED_OUT);
+  };
+
+  let failedClosed = false;
+  if (options.externalSignal) {
+    if (isSignalAbortedSafe(options.externalSignal)) {
+      failedClosed = true;
+      abortControllerBestEffort(linkedController);
+      resolveRace(ABORTED_OR_TIMED_OUT);
+    } else {
+      try {
+        options.externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+        attached = true;
+      } catch {
+        failedClosed = true;
+        abortControllerBestEffort(linkedController);
+        resolveRace(ABORTED_OR_TIMED_OUT);
+      }
+      if (!failedClosed && isSignalAbortedSafe(options.externalSignal)) {
+        failedClosed = true;
+        abortControllerBestEffort(linkedController);
+        resolveRace(ABORTED_OR_TIMED_OUT);
+      }
+    }
+  }
+
+  if (!failedClosed) {
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (cleanedUp || isSignalAbortedSafe(options.externalSignal)) {
+        return;
+      }
+      timedOut = true;
+      abortControllerBestEffort(linkedController, TIMEOUT_ABORT_REASON);
+      resolveRace(ABORTED_OR_TIMED_OUT);
+    }, resolvedTimeoutMs);
+  }
+
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    clearTimer();
+    if (attached && options.externalSignal) {
+      attached = false;
+      try {
+        options.externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore cleanup errors on custom AbortSignal implementations.
+      }
+    }
+  };
+
+  return {
+    signal: linkedController.signal,
+    racePromise,
+    didTimeout: () => timedOut,
+    cleanup,
+  };
 }
 
 export function isRewardsHubJsonContentType(
@@ -286,7 +797,7 @@ function checkAborted(
   isAborted: (() => boolean) | undefined
 ): boolean {
   try {
-    if (signal?.aborted) return true;
+    if (isSignalAbortedSafe(signal)) return true;
     if (isAborted?.()) return true;
   } catch {
     return true;
@@ -299,66 +810,171 @@ async function readJsonPayloadOrCancel(
   signal: AbortSignal | undefined,
   shouldAbort: () => boolean
 ): Promise<unknown> {
-  if (shouldAbort()) {
+  let cancelled = false;
+  const cancelOnce = (): void => {
+    if (cancelled) return;
+    cancelled = true;
     cancelUnreadResponseBody(res);
+  };
+
+  if (shouldAbort()) {
+    cancelOnce();
     return ABORTED_JSON_READ;
   }
+
+  if (!isBoundedContentLengthAllowed(res, MAX_REWARDS_HUB_RESPONSE_BYTES)) {
+    cancelOnce();
+    return INVALID_JSON_READ;
+  }
+
+  try {
+    if ((res as { readonly bodyUsed?: unknown }).bodyUsed === true) {
+      cancelOnce();
+      return INVALID_JSON_READ;
+    }
+  } catch {
+    cancelOnce();
+    return INVALID_JSON_READ;
+  }
+
+  let bodyIsNullish = false;
+  let hasStreamBody = false;
+  try {
+    const body = res.body;
+    bodyIsNullish = body == null;
+    if (!bodyIsNullish) {
+      if (typeof body !== 'object') {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      if ((body as { readonly locked?: unknown }).locked === true) {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      const rawGetReader = (body as { readonly getReader?: unknown }).getReader;
+      if (rawGetReader !== undefined && typeof rawGetReader !== 'function') {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      hasStreamBody = typeof rawGetReader === 'function';
+    }
+  } catch {
+    cancelOnce();
+    return INVALID_JSON_READ;
+  }
+
+  let textFn: unknown;
+  try {
+    textFn = res.text;
+  } catch {
+    cancelOnce();
+    return INVALID_JSON_READ;
+  }
+  const hasTextMethod = typeof textFn === 'function';
+
+  if (hasStreamBody || (bodyIsNullish && hasTextMethod)) {
+    const bridged = createSafeBridgedAbortSignal(signal);
+    if (bridged.alreadyAborted || shouldAbort()) {
+      bridged.cleanup();
+      cancelOnce();
+      return ABORTED_JSON_READ;
+    }
+    let bounded: Awaited<ReturnType<typeof readBoundedJsonResponse>>;
+    try {
+      bounded = await readBoundedJsonResponse(
+        res,
+        MAX_REWARDS_HUB_RESPONSE_BYTES,
+        bridged.signal
+      );
+    } catch {
+      cancelOnce();
+      return shouldAbort() ? ABORTED_JSON_READ : INVALID_JSON_READ;
+    } finally {
+      bridged.cleanup();
+    }
+    if (!bounded.ok) {
+      return bounded.aborted || shouldAbort()
+        ? ABORTED_JSON_READ
+        : INVALID_JSON_READ;
+    }
+    if (shouldAbort()) {
+      return ABORTED_JSON_READ;
+    }
+    return bounded.value;
+  }
+
+  if (hasTextMethod) {
+    try {
+      const raced = await raceWithAbortSignal(
+        () => (textFn as (this: Response) => Promise<unknown>).call(res),
+        signal,
+        cancelOnce
+      );
+      if (raced.aborted || shouldAbort()) {
+        cancelOnce();
+        return ABORTED_JSON_READ;
+      }
+      if (typeof raced.value !== 'string') {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      const rawText = raced.value;
+      if (
+        rawText.length > MAX_REWARDS_HUB_RESPONSE_BYTES ||
+        new TextEncoder().encode(rawText).byteLength >
+          MAX_REWARDS_HUB_RESPONSE_BYTES
+      ) {
+        cancelOnce();
+        return INVALID_JSON_READ;
+      }
+      return JSON.parse(rawText) as unknown;
+    } catch {
+      cancelOnce();
+      return shouldAbort() ? ABORTED_JSON_READ : INVALID_JSON_READ;
+    }
+  }
+
   let jsonFn: unknown;
   try {
     jsonFn = res.json;
   } catch {
-    cancelUnreadResponseBody(res);
+    cancelOnce();
     return INVALID_JSON_READ;
   }
   if (typeof jsonFn !== 'function') {
-    cancelUnreadResponseBody(res);
+    cancelOnce();
     return INVALID_JSON_READ;
   }
 
-  let onAbort: (() => void) | null = null;
-  const abortPromise: Promise<typeof ABORTED_JSON_READ> | null = signal
-    ? new Promise<typeof ABORTED_JSON_READ>((resolve) => {
-        if (signal.aborted) {
-          cancelUnreadResponseBody(res);
-          resolve(ABORTED_JSON_READ);
-          return;
-        }
-        onAbort = () => {
-          cancelUnreadResponseBody(res);
-          resolve(ABORTED_JSON_READ);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      })
-    : null;
-
   try {
-    const jsonPromise = Promise.resolve().then(() =>
-      (jsonFn as (this: Response) => Promise<unknown>).call(res)
+    const raced = await raceWithAbortSignal(
+      () => (jsonFn as (this: Response) => Promise<unknown>).call(res),
+      signal,
+      cancelOnce
     );
-    if (abortPromise) {
-      jsonPromise.then(noop, noop);
-      return await Promise.race([jsonPromise, abortPromise]);
+    if (raced.aborted || shouldAbort()) {
+      cancelOnce();
+      return ABORTED_JSON_READ;
     }
-    return await jsonPromise;
+    if (
+      !isJsonValueWithinByteLimit(raced.value, MAX_REWARDS_HUB_RESPONSE_BYTES)
+    ) {
+      cancelOnce();
+      return INVALID_JSON_READ;
+    }
+    return raced.value;
   } catch {
-    cancelUnreadResponseBody(res);
+    cancelOnce();
     return shouldAbort() ? ABORTED_JSON_READ : INVALID_JSON_READ;
-  } finally {
-    if (signal && onAbort) {
-      try {
-        signal.removeEventListener('abort', onAbort);
-      } catch {
-        // Ignore cleanup errors on custom AbortSignal implementations.
-      }
-    }
   }
 }
 
 /**
  * Validates and parses a `/api/v1/rate/rewards/summary` fetch response.
- * Rejects non-2xx, 204/205, non-JSON Content-Type, aborted reads, and
- * non-plain or non-ok envelopes while cancelling unread response bodies on
- * every rejected or aborted path.
+ * Rejects non-object responses, non-2xx, 204/205, non-JSON Content-Type,
+ * oversized UTF-8 payloads, locked streams, aborted reads, own `__proto__`,
+ * write-only accessors, and non-plain or non-ok envelopes while cancelling
+ * unread response bodies on every rejected or aborted path.
  */
 export async function parseRewardsHubSummaryResponse(
   res: Response | null | undefined,
@@ -367,7 +983,7 @@ export async function parseRewardsHubSummaryResponse(
   const signal = options?.signal;
   const shouldAbort = () => checkAborted(signal, options?.isAborted);
 
-  if (!res) {
+  if (res === null || res === undefined || typeof res !== 'object') {
     return null;
   }
 
@@ -377,22 +993,31 @@ export async function parseRewardsHubSummaryResponse(
   }
 
   let isOk = false;
-  let statusCode = 0;
+  let rawStatus: unknown;
+  let rawType: unknown;
   try {
-    isOk = Boolean(res.ok);
-    statusCode = typeof res.status === 'number' ? res.status : 0;
+    rawType = (res as { readonly type?: unknown }).type;
+    isOk = res.ok === true;
+    rawStatus = res.status;
   } catch {
     cancelUnreadResponseBody(res);
     return null;
   }
 
   if (
+    (rawType !== undefined &&
+      (typeof rawType !== 'string' ||
+        (rawType !== 'basic' &&
+          rawType !== 'cors' &&
+          rawType !== 'default'))) ||
     !isOk ||
-    !Number.isInteger(statusCode) ||
-    statusCode < 200 ||
-    statusCode >= 300 ||
-    statusCode === 204 ||
-    statusCode === 205 ||
+    typeof rawStatus !== 'number' ||
+    Object.is(rawStatus, -0) ||
+    !Number.isInteger(rawStatus) ||
+    rawStatus < 200 ||
+    rawStatus > 299 ||
+    rawStatus === 204 ||
+    rawStatus === 205 ||
     !isRewardsHubJsonContentType(res)
   ) {
     cancelUnreadResponseBody(res);
@@ -408,7 +1033,12 @@ export async function parseRewardsHubSummaryResponse(
     return null;
   }
 
-  if (!isPlainRecord(data) || readSafeOwnProp(data, 'ok') !== true) {
+  if (!isStrictPlainRecord(data) || hasOwnWriteOnlyAccessor(data)) {
+    return null;
+  }
+
+  const okProp = readStrictOwnProp(data, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
     return null;
   }
 
@@ -420,11 +1050,13 @@ export interface FetchRewardsHubSummaryUpdateParams {
   readonly isActive: () => boolean;
   readonly onSummary: (next: Record<string, unknown>) => void;
   readonly fetchImpl?: typeof fetch;
+  readonly timeoutMs?: number;
 }
 
 /**
- * Fetches `/api/v1/rate/rewards/summary` with `cache: 'no-store'`, cancels
- * unread bodies on abort/unmount/rejection, and delivers validated envelopes
+ * Fetches `/api/v1/rate/rewards/summary` with `cache: 'no-store'` and a linked
+ * per-request timeout `AbortController`, cancels unread bodies on
+ * timeout/abort/unmount/rejection, and delivers validated bounded envelopes
  * only while the caller remains mounted and un-aborted.
  */
 export async function fetchRewardsHubSummaryUpdate(
@@ -432,7 +1064,7 @@ export async function fetchRewardsHubSummaryUpdate(
 ): Promise<boolean> {
   const isStillActive = (): boolean => {
     try {
-      if (params.signal?.aborted) return false;
+      if (isSignalAbortedSafe(params.signal)) return false;
       return Boolean(params.isActive());
     } catch {
       return false;
@@ -443,43 +1075,106 @@ export async function fetchRewardsHubSummaryUpdate(
     return false;
   }
 
-  const fetchFn = params.fetchImpl ?? fetch;
-  let res: Response;
-  try {
-    res = await fetchFn('/api/v1/rate/rewards/summary', {
-      method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      redirect: 'error',
-      signal: params.signal,
-    });
-  } catch {
-    return false;
-  }
-
-  if (!isStillActive()) {
-    cancelUnreadResponseBody(res);
-    return false;
-  }
-
-  const parsed = await parseRewardsHubSummaryResponse(res, {
-    signal: params.signal,
-    isAborted: () => !isStillActive(),
+  const timeoutGuard = createLinkedRequestTimeoutGuard({
+    externalSignal: params.signal,
+    timeoutMs: params.timeoutMs,
   });
 
-  if (!parsed || !isStillActive()) {
+  if (
+    timeoutGuard.didTimeout() ||
+    isSignalAbortedSafe(timeoutGuard.signal) ||
+    !isStillActive()
+  ) {
+    timeoutGuard.cleanup();
     return false;
   }
 
-  params.onSummary(parsed);
-  return true;
+  const fetchFn = params.fetchImpl ?? fetch;
+  let responseClaimed = false;
+  let responseCancelled = false;
+  let capturedRes: Response | null = null;
+  const cancelResponseOnce = (r: Response | null | undefined): void => {
+    if (responseCancelled || !r) return;
+    responseCancelled = true;
+    cancelUnreadResponseBody(r);
+  };
+
+  try {
+    const fetchPromise = Promise.resolve(
+      fetchFn('/api/v1/rate/rewards/summary', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: timeoutGuard.signal,
+      })
+    );
+    fetchPromise.then((resolvedRes) => {
+      capturedRes = resolvedRes;
+      if (
+        !responseClaimed &&
+        (timeoutGuard.didTimeout() ||
+          isSignalAbortedSafe(timeoutGuard.signal) ||
+          !isStillActive())
+      ) {
+        cancelResponseOnce(resolvedRes);
+      }
+    }, noop);
+
+    const racedFetch = await Promise.race([
+      fetchPromise,
+      timeoutGuard.racePromise,
+    ]);
+    if (racedFetch === ABORTED_OR_TIMED_OUT) {
+      cancelResponseOnce(capturedRes);
+      return false;
+    }
+
+    const res = racedFetch;
+    responseClaimed = true;
+
+    if (
+      timeoutGuard.didTimeout() ||
+      isSignalAbortedSafe(timeoutGuard.signal) ||
+      !isStillActive()
+    ) {
+      cancelResponseOnce(res);
+      return false;
+    }
+
+    const parsed = await parseRewardsHubSummaryResponse(res, {
+      signal: timeoutGuard.signal,
+      isAborted: () =>
+        timeoutGuard.didTimeout() ||
+        isSignalAbortedSafe(timeoutGuard.signal) ||
+        !isStillActive(),
+    });
+
+    if (
+      !parsed ||
+      timeoutGuard.didTimeout() ||
+      isSignalAbortedSafe(timeoutGuard.signal) ||
+      !isStillActive()
+    ) {
+      return false;
+    }
+
+    timeoutGuard.cleanup();
+    params.onSummary(parsed);
+    return true;
+  } catch {
+    cancelResponseOnce(capturedRes);
+    return false;
+  } finally {
+    timeoutGuard.cleanup();
+  }
 }
 
 function sanitizeAccount(raw: unknown): RewardAccountSummary | null {
-  if (!isPlainRecord(raw)) {
+  if (!isStrictPlainRecord(raw)) {
     return null;
   }
-  const rawRankTier = readSafeOwnProp(raw, 'rankTier');
+  const rawRankTier = readStrictPropValue(raw, 'rankTier');
   if (
     typeof rawRankTier !== 'string' ||
     !VALID_RANK_TIERS.has(rawRankTier as RewardRankTier)
@@ -535,7 +1230,7 @@ function sanitizeAccount(raw: unknown): RewardAccountSummary | null {
 }
 
 function sanitizeEpoch(raw: unknown): RewardEpochSummary | null {
-  if (!isPlainRecord(raw)) {
+  if (!isStrictPlainRecord(raw)) {
     return null;
   }
   const epochNumber = readFiniteNumber(raw, 'epochNumber', { min: 0 });
@@ -616,14 +1311,14 @@ function sanitizeQuests(raw: unknown): readonly RewardQuestItem[] | null {
     if (out.length >= MAX_QUESTS) {
       return false;
     }
-    if (!isPlainRecord(entry)) {
+    if (!isStrictPlainRecord(entry)) {
       return;
     }
     const id = readNonEmptyString(entry, 'id', MAX_SHORT_STRING_LENGTH);
     const code = readNonEmptyString(entry, 'code', MAX_SHORT_STRING_LENGTH);
     const title = readNonEmptyString(entry, 'title', MAX_DESCRIPTION_LENGTH);
-    const rawFrequency = readSafeOwnProp(entry, 'frequency');
-    const rawStatus = readSafeOwnProp(entry, 'status');
+    const rawFrequency = readStrictPropValue(entry, 'frequency');
+    const rawStatus = readStrictPropValue(entry, 'status');
     const progress = readFiniteNumber(entry, 'progress', { min: 0 });
     const target = readFiniteNumber(entry, 'target', { min: 0 });
     const xpReward = readFiniteNumber(entry, 'xpReward', { min: 0 });
@@ -674,7 +1369,7 @@ function sanitizeLedger(raw: unknown): readonly RewardLedgerEntry[] | null {
     if (out.length >= MAX_LEDGER_ENTRIES) {
       return false;
     }
-    if (!isPlainRecord(entry)) {
+    if (!isStrictPlainRecord(entry)) {
       return;
     }
     const id = readNonEmptyString(entry, 'id', MAX_SHORT_STRING_LENGTH);
@@ -684,7 +1379,7 @@ function sanitizeLedger(raw: unknown): readonly RewardLedgerEntry[] | null {
       'description',
       MAX_DESCRIPTION_LENGTH
     );
-    const rawEntryType = readSafeOwnProp(entry, 'entryType');
+    const rawEntryType = readStrictPropValue(entry, 'entryType');
     const deltaRate = readFiniteNumber(entry, 'deltaRate');
     const balanceAfterProp = readStrictOwnProp(entry, 'balanceAfter');
     if (
@@ -733,10 +1428,10 @@ function sanitizeRankPerks(raw: unknown): readonly RankPerkRow[] | null {
     if (out.length >= MAX_RANK_PERKS) {
       return false;
     }
-    if (!isPlainRecord(entry)) {
+    if (!isStrictPlainRecord(entry)) {
       return;
     }
-    const rawTier = readSafeOwnProp(entry, 'tier');
+    const rawTier = readStrictPropValue(entry, 'tier');
     const minLevel = readFiniteNumber(entry, 'minLevel', { min: 0 });
     const minXp = readFiniteNumber(entry, 'minXp', { min: 0 });
     const dailyEnergy = readFiniteNumber(entry, 'dailyEnergy', { min: 0 });
@@ -785,10 +1480,10 @@ function sanitizeSpendUtilities(
     if (out.length >= MAX_SPEND_UTILITIES) {
       return false;
     }
-    if (!isPlainRecord(entry)) {
+    if (!isStrictPlainRecord(entry)) {
       return;
     }
-    const rawId = readSafeOwnProp(entry, 'id');
+    const rawId = readStrictPropValue(entry, 'id');
     const costRate = readFiniteNumber(entry, 'costRate', { min: 0 });
     if (
       typeof rawId !== 'string' ||
@@ -809,7 +1504,11 @@ export function mergeRewardsHubSummaryUpdate(
   prev: RewardsHubSummary,
   next: unknown
 ): RewardsHubSummary {
-  if (!isPlainRecord(next) || readSafeOwnProp(next, 'ok') !== true) {
+  if (!isStrictPlainRecord(next) || hasOwnWriteOnlyAccessor(next)) {
+    return prev;
+  }
+  const okProp = readStrictOwnProp(next, 'ok');
+  if (!okProp.ok || !okProp.present || okProp.value !== true) {
     return prev;
   }
 

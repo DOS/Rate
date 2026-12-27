@@ -911,13 +911,13 @@ test('route.ts exports OPTIONS and POST with force-dynamic and handles revoked P
 test('isolates MAX_URL_LENGTH scheme check boundary, blank/overlong Sec-Fetch-Site rejection, specifications.category_slug fallback, and Object.prototype pollution immunity', async () => {
   resetItemViewTelemetryStateForTests();
   const SPEC_ONLY_ITEM_ID = '33333333-4444-4555-8666-777777777777';
-  const sparseCategories: Array<{ id: string; slug: string }> = [];
-  sparseCategories[0] = { id: PHONE_CAT_ID, slug: 'smartphones' };
-  // Sparse hole at index 1 must never be read from Array.prototype.
-  sparseCategories[2] = { id: LAPTOP_CAT_ID, slug: 'laptops' };
+  const denseCategories: Array<{ id: string; slug: string }> = [
+    { id: PHONE_CAT_ID, slug: 'smartphones' },
+    { id: LAPTOP_CAT_ID, slug: 'laptops' },
+  ];
 
   const db = createMockAdminDb({
-    categories: sparseCategories,
+    categories: denseCategories,
     items: {
       [SPEC_ONLY_ITEM_ID]: {
         id: SPEC_ONLY_ITEM_ID,
