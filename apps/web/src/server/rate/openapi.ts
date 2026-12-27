@@ -3560,7 +3560,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Look up a master product, origin identifiers, and Vietnam regulatory filings by GTIN/EAN/UPC barcode',
           description:
-            'Validates an 8, 12, 13, or 14-digit GTIN/EAN/UPC retail barcode with GS1 Mod-10 checksum verification and returns any matched Rate master product (strictly 5-star ratings only), SKU origin identifiers, and Vietnam regulatory certifications. Strictly rejects 15/16-digit IMEIs and device serial strings with HTTP 400 (`IMEI_NOT_ALLOWED`) for privacy. Degrades gracefully before origin tables roll out (`schemaReady: false`). Limited to 30 requests per minute per client IP (shared with `/lookup` and `/inspect`).',
+            'Validates an 8, 12, 13, or 14-digit GTIN/EAN/UPC retail barcode (max 64 raw characters) with GS1 Mod-10 checksum verification and returns any matched Rate master product (strictly 5-star ratings only), SKU origin identifiers, and Vietnam regulatory certifications. Strictly rejects 15/16-digit IMEIs/IMEISVs and IMEI-prefixed inputs with HTTP 400 (`IMEI_NOT_ALLOWED`), and rejects non-GTIN/alphanumeric device serials with HTTP 400 (`INVALID_GTIN`), for privacy. Degrades gracefully before origin tables roll out (`schemaReady: false`). Limited to 30 requests per minute per client IP (shared with `/lookup`, `/inspect`, and `/origin-evidence/{uid}`, counted on each server instance), plus a stricter 10 requests per minute per client IP burst cap when `?fresh=1` bypasses edge caching.',
           tags: ['URL Inspector & Extension MV3'],
           parameters: [
             {
@@ -3568,10 +3568,21 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: true,
               description:
-                'Retail barcode digits only (EAN-8, UPC-A, EAN-13, or GTIN-14; 8, 12, 13, or 14 digits). IMEIs and device serials are rejected with HTTP 400.',
+                'Retail barcode (EAN-8, UPC-A, EAN-13, or GTIN-14; 8, 12, 13, or 14 digits with optional whitespace or hyphen separators, max 64 raw characters). 15/16-digit IMEIs/IMEISVs and IMEI-prefixed strings are rejected with HTTP 400 (`IMEI_NOT_ALLOWED`); alphanumeric device serials are rejected with HTTP 400 (`INVALID_GTIN`).',
               schema: {
                 type: 'string',
-                maxLength: 32,
+                maxLength: 64,
+              },
+            },
+            {
+              name: 'fresh',
+              in: 'query',
+              required: false,
+              description:
+                'Set to `1` to bypass edge caching and return `Cache-Control: no-store`. Valid `?fresh=1` requests are subject to a stricter 10 requests per minute per client IP burst rate limit (counted per server instance, in addition to the shared 30 requests per minute inspect cap). Any other value uses normal edge caching.',
+              schema: {
+                type: 'string',
+                enum: ['1'],
               },
             },
           ],
@@ -3936,7 +3947,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Missing, malformed, invalid-checksum GTIN, or rejected IMEI/serial code.'
+              'Missing, over-length (> 64 raw characters), malformed, alphanumeric serial, or invalid-checksum GTIN (`code: "INVALID_GTIN"`), rejected 15/16-digit IMEI/IMEISV or IMEI-prefixed string (`code: "IMEI_NOT_ALLOWED"`), or an invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, protocol-relative or backslash-prefixed, non-`http:`/`https:` scheme, containing ASCII control characters or raw UTF-16 lone surrogates; fail-fast `code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.'
             ),
             '429': publicRateLimitedResponse(
               'More than 30 requests per minute from this client IP (shared with `/lookup`, `/inspect`, and `/origin-evidence/{uid}`), or more than 10 live origin lookups per minute when `?fresh=1` is set (counted on each server instance).',
@@ -3947,7 +3958,7 @@ function buildBaseRateOpenApiSpec(
               'Origin lookup failed unexpectedly.'
             ),
             '503': publicNoStoreErrorResponse(
-              'Product origin lookup is temporarily unavailable because the primary catalog read failed or the Supabase client is unavailable.'
+              'Product origin lookup is temporarily unavailable because the primary catalog read failed or the Supabase client is unavailable (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
           },
         },
