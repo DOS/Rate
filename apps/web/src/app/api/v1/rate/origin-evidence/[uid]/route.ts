@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createLogger, serializeError } from '@/lib/logger';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   computeSha256Hex,
   normalizeHex32,
@@ -14,8 +15,9 @@ import {
   UNSAFE_OBJECT_KEYS,
   isPlainRecord,
   safeIsArray,
-  safeIsError,
   sanitizeInlineText,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
 } from '@/lib/client-guards';
 import { isOriginSchemaMissingError } from '@/lib/product-origin-profile';
 import { getRateClient } from '@/lib/rate-api';
@@ -24,9 +26,7 @@ import {
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
   extractClientRateLimitKey,
-  inspectRateLimitResponse,
   inspectRateLimiter,
-  jsonApiError,
   type RateLimitCheckResult,
 } from '@/server/rate/api-handler';
 
@@ -34,10 +34,31 @@ export const runtime = 'nodejs';
 
 const log = createLogger('api.rate.origin-evidence');
 
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const MAX_PROTO_DEPTH = 32;
+const MAX_RAW_UID_LENGTH = 128;
+const MAX_STATUS_STRING_LENGTH = 16;
+const MAX_HEX32_STRING_LENGTH = 80;
+
+const INSPECT_ORIGIN_EVIDENCE_MAX_REQUESTS = 30;
+const INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS = 60;
+
+const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
+
 const EVIDENCE_CORS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Access-Control-Expose-Headers':
     'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness, X-Content-SHA256',
+};
+
+const EVIDENCE_NOSNIFF_HEADERS: Record<string, string> = {
+  ...EVIDENCE_CORS_HEADERS,
+  ...buildPublicPolicyRateLimitHeaders(
+    INSPECT_ORIGIN_EVIDENCE_MAX_REQUESTS,
+    INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS
+  ),
+  'X-Content-Type-Options': 'nosniff',
 };
 
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
@@ -49,22 +70,466 @@ const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
 const NOT_FOUND_CACHE_CONTROL =
   'public, s-maxage=60, stale-while-revalidate=120';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
-const MAX_QUERY_PARAMS = 16;
-const MAX_STATUS_STRING_LENGTH = 16;
-const MAX_HEX32_STRING_LENGTH = 80;
 const utf8Encoder = new TextEncoder();
 
 interface OriginEvidenceRouteContext {
   params: Promise<{ uid: string }>;
 }
 
-function safeRequestHeaders(request: NextRequest | Request): Headers {
+type SearchParamsResult =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' };
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function safeIsRateDataUnavailableError(error: unknown): boolean {
   try {
-    const raw = (request as { headers?: unknown }).headers;
-    if (raw instanceof Headers) return raw;
-    return new Headers(raw as HeadersInit | undefined);
+    return isRateDataUnavailableError(error) === true;
   } catch {
+    return false;
+  }
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  let depth = 0;
+  while (cur !== null && cur !== Object.prototype && depth < MAX_PROTO_DEPTH) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+    depth += 1;
+  }
+  return false;
+}
+
+function buildNullProtoErrorBody(
+  error: string,
+  code?: string
+): Record<string, unknown> {
+  const body = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(body, 'ok', false);
+  if (code !== undefined) {
+    setOwnProperty(body, 'code', sanitizeLoneSurrogates(code));
+  }
+  setOwnProperty(body, 'error', sanitizeLoneSurrogates(error));
+  return body;
+}
+
+function buildNullProtoResponseInit(
+  status: number,
+  headers: Record<string, string>
+): ResponseInit {
+  const init = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(init, 'status', status);
+  setOwnProperty(init, 'headers', headers);
+  return init as ResponseInit;
+}
+
+function buildErrorHeaders(
+  rateLimitCheck: RateLimitCheckResult | null
+): Record<string, string> {
+  return {
+    ...PUBLIC_API_ERROR_HEADERS,
+    ...(rateLimitCheck
+      ? {
+          ...buildPublicPolicyRateLimitHeaders(
+            rateLimitCheck.limit,
+            INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS
+          ),
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
+      : buildPublicPolicyRateLimitHeaders(
+          INSPECT_ORIGIN_EVIDENCE_MAX_REQUESTS,
+          INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS
+        )),
+  };
+}
+
+function buildNullProtoRateLimitResponse(
+  message: string,
+  retryAfterSeconds = INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS,
+  rateLimit?: {
+    readonly limit?: number;
+    readonly resetSeconds?: number;
+  }
+): NextResponse {
+  const cleanedMessage =
+    typeof message === 'string' ? sanitizeLoneSurrogates(message) : '';
+  const safeMessage =
+    cleanedMessage.trim() !== '' ? cleanedMessage : 'Rate limit exceeded';
+  const safeRetryAfterSeconds =
+    typeof retryAfterSeconds === 'number' &&
+    Number.isSafeInteger(retryAfterSeconds) &&
+    retryAfterSeconds >= 1
+      ? Math.min(86_400, retryAfterSeconds)
+      : INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS;
+  const effectiveResetSeconds =
+    typeof rateLimit?.resetSeconds === 'number' &&
+    Number.isFinite(rateLimit.resetSeconds) &&
+    rateLimit.resetSeconds >= 1
+      ? Math.min(86_400, Math.trunc(rateLimit.resetSeconds))
+      : safeRetryAfterSeconds;
+  const rlHeaders = buildRateLimitHeaders({
+    limit:
+      typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
+        ? rateLimit.limit
+        : INSPECT_ORIGIN_EVIDENCE_MAX_REQUESTS,
+    remaining: 0,
+    resetSeconds: effectiveResetSeconds,
+  });
+
+  const headers = Object.create(null) as Record<string, string>;
+  const baseKeys = Object.keys(PUBLIC_API_ERROR_HEADERS);
+  for (let i = 0; i < baseKeys.length; i += 1) {
+    const key = baseKeys[i];
+    if (!key) continue;
+    const lower = key.toLowerCase();
+    if (
+      lower === 'ratelimit-limit' ||
+      lower === 'ratelimit-remaining' ||
+      lower === 'ratelimit-reset' ||
+      lower === 'ratelimit-policy' ||
+      lower === 'retry-after' ||
+      lower === 'access-control-expose-headers'
+    ) {
+      continue;
+    }
+    const val = PUBLIC_API_ERROR_HEADERS[key];
+    if (typeof val === 'string') {
+      setOwnProperty(headers, key, val);
+    }
+  }
+  setOwnProperty(headers, 'RateLimit-Limit', rlHeaders['RateLimit-Limit']);
+  setOwnProperty(
+    headers,
+    'RateLimit-Remaining',
+    rlHeaders['RateLimit-Remaining']
+  );
+  setOwnProperty(headers, 'RateLimit-Reset', rlHeaders['RateLimit-Reset']);
+  setOwnProperty(headers, 'Retry-After', String(effectiveResetSeconds));
+  setOwnProperty(
+    headers,
+    'Access-Control-Expose-Headers',
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+  );
+  setOwnProperty(headers, 'Cache-Control', 'no-store');
+  setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
+
+  return NextResponse.json(
+    buildNullProtoErrorBody(safeMessage, 'RATE_LIMIT_EXCEEDED'),
+    buildNullProtoResponseInit(429, headers)
+  );
+}
+
+function inspectRateLimitNullProtoResponse(
+  rateLimit?: RateLimitCheckResult
+): NextResponse {
+  return buildNullProtoRateLimitResponse(
+    'Rate limit exceeded. Maximum 30 inspections per minute.',
+    INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS,
+    {
+      limit: rateLimit?.limit ?? INSPECT_ORIGIN_EVIDENCE_MAX_REQUESTS,
+      resetSeconds:
+        rateLimit?.resetSeconds ?? INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS,
+    }
+  );
+}
+
+function isMalformedRawUrl(rawUrl: string): boolean {
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return true;
+  }
+  const trimmed = rawUrl.trim();
+  return (
+    trimmed.length === 0 ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\') ||
+    rawUrl.startsWith('\\') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  );
+}
+
+function parseBoundedUrl(rawUrl: string): URL | null {
+  if (isMalformedRawUrl(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  const isRelative = trimmed.startsWith('/');
+  if (!isRelative && !HTTP_ORIGIN_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = isRelative
+      ? new URL(trimmed, 'https://rate.vn')
+      : new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    (isRelative && parsed.origin !== 'https://rate.vn')
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function copyBoundedSearchParams(
+  rawParams: unknown
+):
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' }
+  | { readonly kind: 'unreadable' } {
+  if (
+    rawParams === null ||
+    typeof rawParams !== 'object' ||
+    safeIsArray(rawParams)
+  ) {
+    return { kind: 'unreadable' };
+  }
+  let hasEntries = false;
+  try {
+    hasEntries = hasNonObjectProtoProp(rawParams, 'entries');
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (!hasEntries) {
+    return { kind: 'unreadable' };
+  }
+  let entriesFn: unknown;
+  try {
+    entriesFn = (rawParams as { entries?: unknown }).entries;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (typeof entriesFn !== 'function') {
+    return { kind: 'unreadable' };
+  }
+
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    const iterator = (entriesFn as (this: unknown) => Iterable<unknown>).call(
+      rawParams
+    );
+    if (
+      iterator === null ||
+      iterator === undefined ||
+      typeof (iterator as { [Symbol.iterator]?: unknown })[Symbol.iterator] !==
+        'function'
+    ) {
+      return { kind: 'unreadable' };
+    }
+    for (const entry of iterator) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        !safeIsArray(entry) ||
+        entry.length < 2 ||
+        !Object.hasOwn(entry, 0) ||
+        !Object.hasOwn(entry, 1)
+      ) {
+        return { kind: 'unreadable' };
+      }
+      const rawKey = entry[0];
+      const rawVal = entry[1];
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (
+        HAS_LONE_SURROGATE_RE.test(rawKey) ||
+        HAS_LONE_SURROGATE_RE.test(rawVal)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { kind: 'invalid_url' };
+      }
+      if (!rawKey || isUnsafeKey(rawKey)) continue;
+      URLSearchParams.prototype.append.call(clean, rawKey, rawVal);
+    }
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  return { kind: 'ok', params: clean };
+}
+
+function safeGetSearchParams(request: unknown): SearchParamsResult {
+  if (
+    request === undefined ||
+    request === null ||
+    typeof request !== 'object' ||
+    safeIsArray(request)
+  ) {
+    return { kind: 'invalid_url' };
+  }
+
+  // Intentionally read outside a swallowing catch so revoked Proxy requests
+  // and throwing getters propagate to GET's 500 handler.
+  const hasNextUrl = hasNonObjectProtoProp(request, 'nextUrl');
+
+  let nextUrlParams: URLSearchParams | null = null;
+  let validatedHref: string | null = null;
+  if (hasNextUrl) {
+    const nextUrl = (request as { nextUrl?: unknown }).nextUrl;
+    if (nextUrl !== undefined) {
+      if (
+        nextUrl === null ||
+        typeof nextUrl !== 'object' ||
+        safeIsArray(nextUrl)
+      ) {
+        return { kind: 'invalid_url' };
+      }
+      let parsedHrefParams: URLSearchParams | null = null;
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'href')) {
+          const href = (nextUrl as { href?: unknown }).href;
+          if (href !== undefined) {
+            if (typeof href !== 'string') {
+              return { kind: 'invalid_url' };
+            }
+            const parsedHref = parseBoundedUrl(href);
+            if (parsedHref === null) {
+              return { kind: 'invalid_url' };
+            }
+            const copiedHref = copyBoundedSearchParams(parsedHref.searchParams);
+            if (copiedHref.kind !== 'ok') {
+              return { kind: 'invalid_url' };
+            }
+            validatedHref = href;
+            parsedHrefParams = copiedHref.params;
+          }
+        }
+      } catch {
+        // Continue to searchParams or request.url fallback if nextUrl.href throws.
+      }
+      try {
+        if (hasNonObjectProtoProp(nextUrl, 'searchParams')) {
+          const rawSp = (nextUrl as { searchParams?: unknown }).searchParams;
+          if (rawSp !== undefined) {
+            const copied = copyBoundedSearchParams(rawSp);
+            if (copied.kind === 'invalid_url') {
+              return copied;
+            }
+            if (copied.kind === 'ok') {
+              nextUrlParams = copied.params;
+            }
+          }
+        }
+      } catch {
+        // Fall back to parsedHrefParams or request.url below.
+      }
+      if (nextUrlParams === null && parsedHrefParams !== null) {
+        nextUrlParams = parsedHrefParams;
+      }
+    }
+  }
+
+  if (hasNonObjectProtoProp(request, 'url')) {
+    const rawUrl = (request as { url?: unknown }).url;
+    if (rawUrl !== undefined) {
+      if (typeof rawUrl !== 'string') {
+        return { kind: 'invalid_url' };
+      }
+      if (validatedHref !== null && rawUrl === validatedHref) {
+        return {
+          kind: 'ok',
+          params: nextUrlParams ?? new URLSearchParams(),
+        };
+      }
+      const parsed = parseBoundedUrl(rawUrl);
+      if (!parsed) {
+        return { kind: 'invalid_url' };
+      }
+      const copied = copyBoundedSearchParams(parsed.searchParams);
+      if (copied.kind !== 'ok') {
+        return { kind: 'invalid_url' };
+      }
+      return nextUrlParams !== null
+        ? { kind: 'ok', params: nextUrlParams }
+        : copied;
+    }
+  }
+
+  if (nextUrlParams !== null) {
+    return { kind: 'ok', params: nextUrlParams };
+  }
+
+  return { kind: 'invalid_url' };
+}
+
+function safeRequestHeaders(request: NextRequest | Request): Headers {
+  if (request === null || typeof request !== 'object' || safeIsArray(request)) {
+    throw new TypeError('Invalid request object');
+  }
+  if (!hasNonObjectProtoProp(request, 'headers')) {
     return new Headers();
+  }
+  const headers = (request as { headers?: unknown }).headers;
+  if (
+    headers !== null &&
+    typeof headers === 'object' &&
+    !safeIsArray(headers) &&
+    hasNonObjectProtoProp(headers, 'get') &&
+    typeof (headers as { get?: unknown }).get === 'function'
+  ) {
+    return headers as Headers;
+  }
+  return new Headers();
+}
+
+function isSafeEvidencePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  try {
+    if (Object.hasOwn(value, '__proto__')) {
+      return false;
+    }
+    Object.getOwnPropertyNames(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function tryReadEvidenceOwnProp(
+  obj: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (
+    !obj ||
+    typeof obj !== 'object' ||
+    safeIsArray(obj) ||
+    typeof key !== 'string' ||
+    UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
+  ) {
+    return { ok: false };
+  }
+  try {
+    const present = Object.hasOwn(obj, key);
+    return {
+      ok: true,
+      present,
+      value: present ? (obj as Record<string, unknown>)[key] : undefined,
+    };
+  } catch {
+    return { ok: false };
   }
 }
 
@@ -72,52 +537,66 @@ async function resolveUidParam(
   context: OriginEvidenceRouteContext | undefined | null
 ): Promise<string> {
   try {
-    const paramsPromise = context?.params;
-    if (!paramsPromise) return '';
-    const resolved = await paramsPromise;
+    if (!isSafeEvidencePlainRecord(context)) {
+      return '';
+    }
+    const paramsProp = tryReadEvidenceOwnProp(context, 'params');
     if (
-      resolved === null ||
-      typeof resolved !== 'object' ||
-      Array.isArray(resolved)
+      !paramsProp.ok ||
+      !paramsProp.present ||
+      paramsProp.value === null ||
+      paramsProp.value === undefined
     ) {
       return '';
     }
-    const rawUid = Object.prototype.hasOwnProperty.call(resolved, 'uid')
-      ? (resolved as Record<string, unknown>).uid
-      : undefined;
-    return typeof rawUid === 'string' ? rawUid : '';
+    const rawParams = paramsProp.value;
+    let resolved: unknown;
+    if (
+      rawParams !== null &&
+      typeof rawParams === 'object' &&
+      hasNonObjectProtoProp(rawParams, 'then')
+    ) {
+      resolved = await (rawParams as PromiseLike<unknown>);
+    } else {
+      resolved = rawParams;
+    }
+    if (!isSafeEvidencePlainRecord(resolved)) {
+      return '';
+    }
+    const uidProp = tryReadEvidenceOwnProp(resolved, 'uid');
+    if (!uidProp.ok || !uidProp.present || typeof uidProp.value !== 'string') {
+      return '';
+    }
+    const rawUid = uidProp.value;
+    if (
+      rawUid.length === 0 ||
+      rawUid.length > MAX_RAW_UID_LENGTH ||
+      isUnsafeKey(rawUid) ||
+      HAS_CONTROL_CHAR_RE.test(rawUid) ||
+      HAS_LONE_SURROGATE_RE.test(rawUid)
+    ) {
+      return '';
+    }
+    return rawUid;
   } catch {
     return '';
   }
 }
 
-function resolveChainParam(request: NextRequest | Request): DosChainId | null {
+function resolveChainParam(sp: URLSearchParams): DosChainId | null {
   try {
-    const urlStr =
-      typeof request.url === 'string' && request.url.length > 0
-        ? request.url
-        : '';
-    const sp =
-      'nextUrl' in request && request.nextUrl?.searchParams
-        ? request.nextUrl.searchParams
-        : urlStr
-          ? new URL(urlStr, 'https://rate.vn').searchParams
-          : new URLSearchParams();
-
-    let count = 0;
-    for (const _ of sp.keys()) {
-      count += 1;
-      if (count > MAX_QUERY_PARAMS) return null;
-    }
-
-    const values = sp.getAll('chain');
+    const values = URLSearchParams.prototype.getAll.call(sp, 'chain');
     if (values.length === 0) {
       return parseOriginEvidenceChainParam(null);
     }
     if (values.length > 1) {
       return null;
     }
-    return parseOriginEvidenceChainParam(values[0]);
+    const rawChain = values[0];
+    if (typeof rawChain !== 'string') {
+      return null;
+    }
+    return parseOriginEvidenceChainParam(sanitizeLoneSurrogates(rawChain));
   } catch {
     return null;
   }
@@ -136,21 +615,6 @@ function hashesMatchConstantTime(
 type ParsedEvidenceHttpStatus =
   | { readonly ok: true; readonly status: number | undefined }
   | { readonly ok: false };
-
-function isSafeEvidencePlainRecord(
-  value: unknown
-): value is Record<string, unknown> {
-  if (!isPlainRecord(value)) return false;
-  try {
-    if (Object.hasOwn(value, '__proto__')) {
-      return false;
-    }
-    Object.getOwnPropertyNames(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function parseEvidenceQueryHttpStatus(raw: unknown): ParsedEvidenceHttpStatus {
   if (raw === undefined) {
@@ -220,79 +684,74 @@ function normalizeStrictHex32(raw: unknown): string | null {
   return normalizeHex32(raw);
 }
 
-function tryReadEvidenceOwnProp(
-  obj: unknown,
-  key: string
-):
-  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
-  | { readonly ok: false } {
-  if (
-    !obj ||
-    typeof obj !== 'object' ||
-    safeIsArray(obj) ||
-    typeof key !== 'string' ||
-    UNSAFE_OBJECT_KEYS.has(key.toLowerCase())
-  ) {
-    return { ok: false };
-  }
-  try {
-    const present = Object.hasOwn(obj, key);
-    return {
-      ok: true,
-      present,
-      value: present ? (obj as Record<string, unknown>)[key] : undefined,
-    };
-  } catch {
-    return { ok: false };
-  }
+function buildInternalErrorResponse(
+  rateLimitCheck: RateLimitCheckResult | null
+): NextResponse {
+  return NextResponse.json(
+    buildNullProtoErrorBody('Failed to load attestation evidence'),
+    buildNullProtoResponseInit(500, buildErrorHeaders(rateLimitCheck))
+  );
+}
+
+function buildServiceUnavailableResponse(
+  rateLimitCheck: RateLimitCheckResult | null
+): NextResponse {
+  return NextResponse.json(
+    buildNullProtoErrorBody(
+      'Attestation evidence is temporarily unavailable',
+      'SERVICE_UNAVAILABLE'
+    ),
+    buildNullProtoResponseInit(503, buildErrorHeaders(rateLimitCheck))
+  );
 }
 
 function buildIntegrityMismatchResponse(
   rateLimitCheck: RateLimitCheckResult
 ): NextResponse {
   return NextResponse.json(
-    {
-      ok: false,
-      code: 'EVIDENCE_INTEGRITY_MISMATCH',
-      error: 'Stored attestation evidence failed integrity verification.',
-    },
-    {
-      status: 500,
-      headers: {
-        ...PUBLIC_API_ERROR_HEADERS,
-        ...buildRateLimitHeaders(rateLimitCheck),
-      },
-    }
+    buildNullProtoErrorBody(
+      'Stored attestation evidence failed integrity verification.',
+      'EVIDENCE_INTEGRITY_MISMATCH'
+    ),
+    buildNullProtoResponseInit(500, buildErrorHeaders(rateLimitCheck))
   );
 }
 
 function buildNotFoundResponse(rateLimitLimit: number): NextResponse {
   return NextResponse.json(
-    {
-      ok: false,
-      code: 'EVIDENCE_NOT_FOUND',
-      error: 'Attestation evidence not found.',
-    },
-    {
-      status: 404,
-      headers: {
-        ...EVIDENCE_CORS_HEADERS,
-        ...buildPublicPolicyRateLimitHeaders(rateLimitLimit, 60),
-        'Cache-Control': NOT_FOUND_CACHE_CONTROL,
-        'X-Content-Type-Options': 'nosniff',
-      },
-    }
+    buildNullProtoErrorBody(
+      'Attestation evidence not found.',
+      'EVIDENCE_NOT_FOUND'
+    ),
+    buildNullProtoResponseInit(404, {
+      ...EVIDENCE_CORS_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        rateLimitLimit,
+        INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS
+      ),
+      'Cache-Control': NOT_FOUND_CACHE_CONTROL,
+      'X-Content-Type-Options': 'nosniff',
+    })
   );
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 204,
-    headers: {
-      ...EVIDENCE_CORS_HEADERS,
-      'X-Content-Type-Options': 'nosniff',
-    },
-  });
+  const response = new NextResponse(
+    null,
+    buildNullProtoResponseInit(204, EVIDENCE_NOSNIFF_HEADERS)
+  );
+  try {
+    const existing = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existing !== 'string' ||
+      existing.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header mutation fails.
+  }
+  return response;
 }
 
 /**
@@ -300,6 +759,8 @@ export async function OPTIONS() {
  *
  * Serves the immutable RFC 8785 (JCS) canonical evidence UTF-8 bytes for a
  * DOS Chain EAS product origin attestation (DOS/Rate#4358, DOS/Rate#4366).
+ * - Validates bounded URL and query constraints (<= 8,192 chars, <= 64 params)
+ *   before charging the per-client rate limiter.
  * - Accepts `0x<64-hex>` or `0x<64-hex>.json` UID parameter; returns 400 on
  *   invalid format.
  * - Accepts optional `?chain=mainnet|testnet` (or `7979`/`3939`) query
@@ -321,49 +782,42 @@ export async function GET(
 ) {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
+    const headers = safeRequestHeaders(request);
+    const searchParamsResult = safeGetSearchParams(request);
+    if (searchParamsResult.kind === 'invalid_url') {
+      return NextResponse.json(
+        buildNullProtoErrorBody('Invalid request query', 'INVALID_QUERY'),
+        buildNullProtoResponseInit(400, buildErrorHeaders(null))
+      );
+    }
+
     rateLimitCheck = inspectRateLimiter.check(
-      extractClientRateLimitKey(safeRequestHeaders(request))
+      extractClientRateLimitKey(headers)
     );
     if (!rateLimitCheck.allowed) {
-      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
+      return inspectRateLimitNullProtoResponse(rateLimitCheck);
     }
 
     const rawUid = await resolveUidParam(context);
     const normalizedUid = parseOriginEvidenceUidParam(rawUid);
     if (!normalizedUid) {
       return NextResponse.json(
-        {
-          ok: false,
-          code: 'INVALID_ATTESTATION_UID',
-          error:
-            'Invalid attestation UID. Expected a 32-byte 0x-prefixed hex UID with optional .json suffix.',
-        },
-        {
-          status: 400,
-          headers: {
-            ...PUBLIC_API_ERROR_HEADERS,
-            ...buildRateLimitHeaders(rateLimitCheck),
-          },
-        }
+        buildNullProtoErrorBody(
+          'Invalid attestation UID. Expected a 32-byte 0x-prefixed hex UID with optional .json suffix.',
+          'INVALID_ATTESTATION_UID'
+        ),
+        buildNullProtoResponseInit(400, buildErrorHeaders(rateLimitCheck))
       );
     }
 
-    const chainId = resolveChainParam(request);
+    const chainId = resolveChainParam(searchParamsResult.params);
     if (chainId === null) {
       return NextResponse.json(
-        {
-          ok: false,
-          code: 'INVALID_CHAIN_PARAM',
-          error:
-            'Invalid chain parameter. Expected mainnet, testnet, 7979, or 3939.',
-        },
-        {
-          status: 400,
-          headers: {
-            ...PUBLIC_API_ERROR_HEADERS,
-            ...buildRateLimitHeaders(rateLimitCheck),
-          },
-        }
+        buildNullProtoErrorBody(
+          'Invalid chain parameter. Expected mainnet, testnet, 7979, or 3939.',
+          'INVALID_CHAIN_PARAM'
+        ),
+        buildNullProtoResponseInit(400, buildErrorHeaders(rateLimitCheck))
       );
     }
 
@@ -380,15 +834,7 @@ export async function GET(
         chainId,
         attestationUid: normalizedUid,
       });
-      return jsonApiError(
-        500,
-        'Failed to load attestation evidence',
-        undefined,
-        {
-          ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
-        }
-      );
+      return buildInternalErrorResponse(rateLimitCheck);
     }
 
     const statusProp = tryReadEvidenceOwnProp(rawRes, 'status');
@@ -405,15 +851,7 @@ export async function GET(
         chainId,
         attestationUid: normalizedUid,
       });
-      return jsonApiError(
-        500,
-        'Failed to load attestation evidence',
-        undefined,
-        {
-          ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
-        }
-      );
+      return buildInternalErrorResponse(rateLimitCheck);
     }
 
     const error = errorProp.present ? errorProp.value : undefined;
@@ -435,20 +873,28 @@ export async function GET(
           ...(hasExplicitError ? { error: serializeError(error) } : {}),
         }
       );
-      return jsonApiError(
-        500,
-        'Failed to load attestation evidence',
-        safeIsError(error) ? error : undefined,
-        {
-          ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
-        }
-      );
+      if (
+        parsedStatus.ok &&
+        hasExplicitError &&
+        safeIsRateDataUnavailableError(error)
+      ) {
+        return buildServiceUnavailableResponse(rateLimitCheck);
+      }
+      return buildInternalErrorResponse(rateLimitCheck);
     }
 
     const status = parsedStatus.status;
 
     if (hasExplicitError) {
+      if (status === undefined && safeIsRateDataUnavailableError(error)) {
+        log.error('origin-evidence query unavailable', {
+          chainId,
+          attestationUid: normalizedUid,
+          status,
+          error: serializeError(error),
+        });
+        return buildServiceUnavailableResponse(rateLimitCheck);
+      }
       if (isOriginSchemaMissingError(error, status)) {
         return buildNotFoundResponse(rateLimitCheck.limit);
       }
@@ -458,15 +904,7 @@ export async function GET(
         status,
         error: serializeError(error),
       });
-      return jsonApiError(
-        500,
-        'Failed to load attestation evidence',
-        safeIsError(error) ? error : undefined,
-        {
-          ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
-        }
-      );
+      return buildInternalErrorResponse(rateLimitCheck);
     }
 
     if (isEvidenceErrorlessFailureStatus(status)) {
@@ -478,15 +916,7 @@ export async function GET(
           status,
         }
       );
-      return jsonApiError(
-        500,
-        'Failed to load attestation evidence',
-        undefined,
-        {
-          ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
-        }
-      );
+      return buildInternalErrorResponse(rateLimitCheck);
     }
 
     if (!dataProp.present || dataProp.value === undefined) {
@@ -498,15 +928,7 @@ export async function GET(
           status,
         }
       );
-      return jsonApiError(
-        500,
-        'Failed to load attestation evidence',
-        undefined,
-        {
-          ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
-        }
-      );
+      return buildInternalErrorResponse(rateLimitCheck);
     }
 
     const data = dataProp.value;
@@ -520,15 +942,7 @@ export async function GET(
         attestationUid: normalizedUid,
         status,
       });
-      return jsonApiError(
-        500,
-        'Failed to load attestation evidence',
-        undefined,
-        {
-          ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
-        }
-      );
+      return buildInternalErrorResponse(rateLimitCheck);
     }
 
     const uidProp = tryReadEvidenceOwnProp(data, 'attestation_uid');
@@ -539,15 +953,7 @@ export async function GET(
         chainId,
         attestationUid: normalizedUid,
       });
-      return jsonApiError(
-        500,
-        'Failed to load attestation evidence',
-        undefined,
-        {
-          ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
-        }
-      );
+      return buildInternalErrorResponse(rateLimitCheck);
     }
 
     const rowUid = uidProp.present ? normalizeStrictHex32(uidProp.value) : null;
@@ -596,31 +1002,37 @@ export async function GET(
       return buildIntegrityMismatchResponse(rateLimitCheck);
     }
 
-    return new NextResponse(rawBytes, {
-      status: 200,
-      headers: {
+    return new NextResponse(
+      rawBytes,
+      buildNullProtoResponseInit(200, {
         ...EVIDENCE_CORS_HEADERS,
-        ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+        ...buildPublicPolicyRateLimitHeaders(
+          rateLimitCheck.limit,
+          INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS
+        ),
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': IMMUTABLE_CACHE_CONTROL,
         'X-Content-SHA256': actualHash,
         'X-Content-Type-Options': 'nosniff',
-      },
-    });
-  } catch (error) {
-    log.error('origin-evidence unexpected error', {
-      error: serializeError(error),
-    });
-    return jsonApiError(
-      500,
-      'Failed to load attestation evidence',
-      safeIsError(error) ? error : undefined,
-      {
-        ...PUBLIC_API_ERROR_HEADERS,
-        ...(rateLimitCheck
-          ? buildRateLimitHeaders(rateLimitCheck)
-          : buildPublicPolicyRateLimitHeaders(30, 60)),
-      }
+      })
     );
+  } catch (error) {
+    const isOutage = safeIsRateDataUnavailableError(error);
+    try {
+      log.error(
+        isOutage
+          ? 'origin-evidence unavailable'
+          : 'origin-evidence unexpected error',
+        {
+          error: serializeError(error),
+        }
+      );
+    } catch {
+      // Never let logging failures mask the HTTP error response.
+    }
+    if (isOutage) {
+      return buildServiceUnavailableResponse(rateLimitCheck);
+    }
+    return buildInternalErrorResponse(rateLimitCheck);
   }
 }
