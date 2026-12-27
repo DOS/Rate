@@ -23,6 +23,7 @@ import {
 import { getPlacePhotosAdminClient } from './place-photos';
 import { isSameOriginRequest } from './request-auth';
 import {
+  appendItem,
   isPlainRecord,
   safeIsArray,
   setSafeOwnProperty,
@@ -257,6 +258,34 @@ type SafeOwnEnvelopePropRead =
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false };
 
+function hasOwnProtoKey(value: object): boolean {
+  const keys = Reflect.ownKeys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i] === '__proto__') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isReadableOwnDescriptor(
+  desc: PropertyDescriptor
+):
+  | { readonly readable: true; readonly isData: boolean }
+  | { readonly readable: false } {
+  const hasValue = Object.prototype.hasOwnProperty.call(desc, 'value');
+  if (hasValue) {
+    return { readable: true, isData: true };
+  }
+  const hasGetter =
+    Object.prototype.hasOwnProperty.call(desc, 'get') &&
+    typeof desc.get === 'function';
+  if (hasGetter) {
+    return { readable: true, isData: false };
+  }
+  return { readable: false };
+}
+
 function safeIsAccessiblePlainRecord(
   value: unknown
 ): value is Record<string, unknown> {
@@ -264,7 +293,34 @@ function safeIsAccessiblePlainRecord(
     return false;
   }
   try {
-    Reflect.ownKeys(value);
+    return !hasOwnProtoKey(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeIsReadablePlainRecordWithProps(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!safeIsAccessiblePlainRecord(value)) {
+    return false;
+  }
+  try {
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc) {
+        return false;
+      }
+      const check = isReadableOwnDescriptor(desc);
+      if (!check.readable) {
+        return false;
+      }
+      if (!check.isData) {
+        Reflect.get(value, key, value);
+      }
+    }
     return true;
   } catch {
     return false;
@@ -276,14 +332,50 @@ function safeIsAccessibleArray(value: unknown): value is readonly unknown[] {
     return false;
   }
   try {
+    if (hasOwnProtoKey(value)) {
+      return false;
+    }
     const len = value.length;
     if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
       return false;
     }
-    Reflect.ownKeys(value);
     return true;
   } catch {
     return false;
+  }
+}
+
+function safeReadDensePlainRecordArray(
+  value: unknown
+): readonly Record<string, unknown>[] | null {
+  if (!safeIsAccessibleArray(value)) {
+    return null;
+  }
+  try {
+    const len = value.length;
+    if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+      return null;
+    }
+    const snapshot: Record<string, unknown>[] = [];
+    for (let i = 0; i < len; i += 1) {
+      const key = String(i);
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc) {
+        return null;
+      }
+      const check = isReadableOwnDescriptor(desc);
+      if (!check.readable) {
+        return null;
+      }
+      const entry = check.isData ? desc.value : value[i];
+      if (!safeIsReadablePlainRecordWithProps(entry)) {
+        return null;
+      }
+      appendItem(snapshot, entry);
+    }
+    return snapshot;
+  } catch {
+    return null;
   }
 }
 
@@ -295,11 +387,18 @@ function safeReadOwnEnvelopeProp(
     return { ok: false };
   }
   try {
-    const present = Object.prototype.hasOwnProperty.call(obj, key);
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (desc === undefined) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const check = isReadableOwnDescriptor(desc);
+    if (!check.readable) {
+      return { ok: false };
+    }
     return {
       ok: true,
-      present,
-      value: present ? obj[key] : undefined,
+      present: true,
+      value: check.isData ? desc.value : obj[key],
     };
   } catch {
     return { ok: false };
@@ -366,10 +465,11 @@ export type TelemetryPostgrestEnvelopeValidation<T> =
 
 /**
  * Self-contained PostgREST envelope validator for item-view telemetry reads
- * and RPCs. Fails closed on non-plain/unreadable/revoked envelopes, throwing
- * getters, empty envelopes missing both `data` and `error`, invalid/non-2xx/0/
- * 429/5xx HTTP statuses, non-null `error`, HTTP `204` on data-returning
- * queries, and unexpected `data` shapes.
+ * and RPCs. Fails closed on non-plain/unreadable/revoked envelopes, own
+ * `__proto__` keys, write-only accessors, throwing getters, empty envelopes
+ * missing both `data` and `error`, invalid/non-2xx/0/205/429/5xx HTTP statuses,
+ * non-null `error`, HTTP `204` on data-returning queries, sparse/malformed
+ * array rows, and unexpected `data` shapes.
  *
  * @internal Exported for unit tests.
  */
@@ -380,7 +480,7 @@ export function validateTelemetryPostgrestEnvelope(
 export function validateTelemetryPostgrestEnvelope(
   raw: unknown,
   options: { readonly expectData: 'array' }
-): TelemetryPostgrestEnvelopeValidation<readonly unknown[]>;
+): TelemetryPostgrestEnvelopeValidation<readonly Record<string, unknown>[]>;
 export function validateTelemetryPostgrestEnvelope(
   raw: unknown,
   options: { readonly expectData: 'object' }
@@ -430,6 +530,9 @@ export function validateTelemetryPostgrestEnvelope(
     if (status === 0 || status < 200 || status >= 300) {
       return { ok: false, status, reason: 'non_2xx_status' };
     }
+    if (status === 205) {
+      return { ok: false, status: 205, reason: 'unexpected_205' };
+    }
     if (status === 204 && options.expectData !== 'void') {
       return { ok: false, status: 204, reason: 'unexpected_204' };
     }
@@ -440,6 +543,23 @@ export function validateTelemetryPostgrestEnvelope(
   }
 
   if (options.expectData === 'void') {
+    if (
+      dataProp.present &&
+      dataProp.value !== null &&
+      dataProp.value !== undefined
+    ) {
+      if (safeIsArray(dataProp.value)) {
+        const denseRows = safeReadDensePlainRecordArray(dataProp.value);
+        if (denseRows === null) {
+          return { ok: false, status, reason: 'invalid_data_shape' };
+        }
+        return { ok: true, data: denseRows, status };
+      }
+      if (!safeIsReadablePlainRecordWithProps(dataProp.value)) {
+        return { ok: false, status, reason: 'invalid_data_shape' };
+      }
+      return { ok: true, data: dataProp.value, status };
+    }
     return {
       ok: true,
       data: dataProp.present ? dataProp.value : null,
@@ -456,21 +576,22 @@ export function validateTelemetryPostgrestEnvelope(
     if (rawData === null) {
       return { ok: true, data: null, status };
     }
-    if (!safeIsAccessiblePlainRecord(rawData)) {
+    if (!safeIsReadablePlainRecordWithProps(rawData)) {
       return { ok: false, status, reason: 'invalid_data_shape' };
     }
     return { ok: true, data: rawData, status };
   }
 
   if (options.expectData === 'array') {
-    if (!safeIsAccessibleArray(rawData)) {
+    const denseRows = safeReadDensePlainRecordArray(rawData);
+    if (denseRows === null) {
       return { ok: false, status, reason: 'invalid_data_shape' };
     }
-    return { ok: true, data: rawData, status };
+    return { ok: true, data: denseRows, status };
   }
 
   if (options.expectData === 'object') {
-    if (!safeIsAccessiblePlainRecord(rawData)) {
+    if (!safeIsReadablePlainRecordWithProps(rawData)) {
       return { ok: false, status, reason: 'invalid_data_shape' };
     }
     return { ok: true, data: rawData, status };
@@ -480,14 +601,8 @@ export function validateTelemetryPostgrestEnvelope(
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
-  try {
-    return Object.prototype.hasOwnProperty.call(obj, key)
-      ? obj[key]
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  const prop = safeReadOwnEnvelopeProp(obj, key);
+  return prop.ok && prop.present ? prop.value : undefined;
 }
 
 function isObjectLike(value: unknown): value is Record<string, unknown> {
@@ -764,47 +879,13 @@ export type ItemVerificationResult =
 function extractCanonicalCategorySlugFromRecord(
   raw: unknown
 ): CanonicalCategorySlug | null {
-  if (!isPlainRecord(raw)) return null;
-  const rawSlug = safeGetOwn(raw, 'category_slug');
-  if (typeof rawSlug !== 'string') return null;
-  const normalized = rawSlug.trim().toLowerCase();
+  if (!safeIsAccessiblePlainRecord(raw)) return null;
+  const slugProp = safeReadOwnEnvelopeProp(raw, 'category_slug');
+  if (!slugProp.ok || !slugProp.present || typeof slugProp.value !== 'string') {
+    return null;
+  }
+  const normalized = slugProp.value.trim().toLowerCase();
   return isCanonicalCategorySlug(normalized) ? normalized : null;
-}
-
-function forEachDenseArrayItem(
-  raw: unknown,
-  visitor: (entry: unknown) => void
-): void {
-  if (!safeIsArray(raw)) return;
-  let len = 0;
-  try {
-    const rawLen = raw.length;
-    len =
-      typeof rawLen === 'number' && Number.isSafeInteger(rawLen) && rawLen > 0
-        ? rawLen
-        : 0;
-  } catch {
-    return;
-  }
-  if (len === 0) return;
-  let ownKeys: string[];
-  try {
-    ownKeys = Object.getOwnPropertyNames(raw);
-  } catch {
-    return;
-  }
-  for (let i = 0; i < ownKeys.length; i += 1) {
-    const key = ownKeys[i];
-    if (typeof key !== 'string' || !ARRAY_INDEX_RE.test(key)) continue;
-    const idx = Number(key);
-    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
-    try {
-      if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
-      visitor(raw[idx]);
-    } catch {
-      // Ignore throwing getters on individual array elements.
-    }
-  }
 }
 
 /**
@@ -899,7 +980,26 @@ export class ItemCategoryVerificationCache {
       return { kind: 'not_found' };
     }
 
-    const rawCategoryId = safeGetOwn(itemRow, 'category_id');
+    const expectedItemId = itemId.trim().toLowerCase();
+    const rowIdProp = safeReadOwnEnvelopeProp(itemRow, 'id');
+    if (
+      !rowIdProp.ok ||
+      !rowIdProp.present ||
+      typeof rowIdProp.value !== 'string' ||
+      CONTROL_CHAR_RE.test(rowIdProp.value) ||
+      hasLoneSurrogate(rowIdProp.value) ||
+      rowIdProp.value.trim().toLowerCase() !== expectedItemId
+    ) {
+      return { kind: 'db_error' };
+    }
+
+    const categoryIdProp = safeReadOwnEnvelopeProp(itemRow, 'category_id');
+    if (!categoryIdProp.ok) {
+      return { kind: 'db_error' };
+    }
+    const rawCategoryId = categoryIdProp.present
+      ? categoryIdProp.value
+      : undefined;
     const categoryId =
       typeof rawCategoryId === 'string' && rawCategoryId.trim().length > 0
         ? rawCategoryId.trim().toLowerCase()
@@ -918,12 +1018,17 @@ export class ItemCategoryVerificationCache {
       resolvedCategorySlug = lookup;
     }
     if (!resolvedCategorySlug) {
+      const metadataProp = safeReadOwnEnvelopeProp(itemRow, 'metadata');
+      const specsProp = safeReadOwnEnvelopeProp(itemRow, 'specifications');
+      if (!metadataProp.ok || !specsProp.ok) {
+        return { kind: 'db_error' };
+      }
       resolvedCategorySlug =
         extractCanonicalCategorySlugFromRecord(
-          safeGetOwn(itemRow, 'metadata')
+          metadataProp.present ? metadataProp.value : undefined
         ) ??
         extractCanonicalCategorySlugFromRecord(
-          safeGetOwn(itemRow, 'specifications')
+          specsProp.present ? specsProp.value : undefined
         );
     }
 
@@ -980,17 +1085,28 @@ export class ItemCategoryVerificationCache {
         return false;
       }
       const nextMap = new Map<string, CanonicalCategorySlug>();
-      forEachDenseArrayItem(validated.data, (row) => {
-        if (!isPlainRecord(row)) return;
-        const rawId = safeGetOwn(row, 'id');
-        const rawSlug = safeGetOwn(row, 'slug');
-        if (typeof rawId !== 'string' || typeof rawSlug !== 'string') return;
-        const cleanId = rawId.trim().toLowerCase();
-        const cleanSlug = rawSlug.trim().toLowerCase();
+      for (let i = 0; i < validated.data.length; i += 1) {
+        const row = validated.data[i];
+        if (!safeIsAccessiblePlainRecord(row)) {
+          return false;
+        }
+        const idProp = safeReadOwnEnvelopeProp(row, 'id');
+        const slugProp = safeReadOwnEnvelopeProp(row, 'slug');
+        if (!idProp.ok || !slugProp.ok) {
+          return false;
+        }
+        if (
+          typeof idProp.value !== 'string' ||
+          typeof slugProp.value !== 'string'
+        ) {
+          continue;
+        }
+        const cleanId = idProp.value.trim().toLowerCase();
+        const cleanSlug = slugProp.value.trim().toLowerCase();
         if (cleanId && isCanonicalCategorySlug(cleanSlug)) {
           nextMap.set(cleanId, cleanSlug);
         }
-      });
+      }
       this.categorySlugById = nextMap;
       this.categoriesExpiresAt = nowMs + this.categoriesTtlMs;
       return true;
@@ -1173,7 +1289,9 @@ function isAtomicQuotaStore(
 
 function parseNonNegativeSafeInt(value: unknown): number | null {
   if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+    return !Object.is(value, -0) && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : null;
   }
   if (typeof value === 'string' && ARRAY_INDEX_RE.test(value)) {
     const parsed = Number(value);
@@ -1182,17 +1300,43 @@ function parseNonNegativeSafeInt(value: unknown): number | null {
   return null;
 }
 
-function parseAtomicRateLimitPayload(
+/**
+ * Parses and validates the payload returned by `public.consume_api_rate_limit`.
+ * Rejects non-plain objects, own `__proto__` properties, write-only accessors,
+ * throwing getters, `-0`, and out-of-range or missing counter fields.
+ *
+ * @internal Exported for unit tests.
+ */
+export function parseAtomicRateLimitPayload(
   raw: unknown,
   limit: number
 ): AtomicRateLimitConsumeResult | null {
-  if (!isPlainRecord(raw)) return null;
-  const totalHits = parseNonNegativeSafeInt(safeGetOwn(raw, 'totalHits'));
-  const timeToExpire = parseNonNegativeSafeInt(safeGetOwn(raw, 'timeToExpire'));
-  const timeToBlockExpire = parseNonNegativeSafeInt(
-    safeGetOwn(raw, 'timeToBlockExpire')
+  if (!safeIsAccessiblePlainRecord(raw)) return null;
+  const totalHitsProp = safeReadOwnEnvelopeProp(raw, 'totalHits');
+  const timeToExpireProp = safeReadOwnEnvelopeProp(raw, 'timeToExpire');
+  const timeToBlockExpireProp = safeReadOwnEnvelopeProp(
+    raw,
+    'timeToBlockExpire'
   );
-  const rawBlocked = safeGetOwn(raw, 'isBlocked');
+  const blockedProp = safeReadOwnEnvelopeProp(raw, 'isBlocked');
+  if (
+    !totalHitsProp.ok ||
+    !totalHitsProp.present ||
+    !timeToExpireProp.ok ||
+    !timeToExpireProp.present ||
+    !timeToBlockExpireProp.ok ||
+    !timeToBlockExpireProp.present ||
+    !blockedProp.ok ||
+    !blockedProp.present
+  ) {
+    return null;
+  }
+  const totalHits = parseNonNegativeSafeInt(totalHitsProp.value);
+  const timeToExpire = parseNonNegativeSafeInt(timeToExpireProp.value);
+  const timeToBlockExpire = parseNonNegativeSafeInt(
+    timeToBlockExpireProp.value
+  );
+  const rawBlocked = blockedProp.value;
   if (
     totalHits === null ||
     totalHits < 1 ||
