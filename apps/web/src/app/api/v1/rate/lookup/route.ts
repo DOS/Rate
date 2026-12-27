@@ -59,6 +59,7 @@ const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_LOCALE_PARAM_LENGTH = 64;
 const MAX_QUERY_PARAMS = 64;
 const MAX_LOOKUP_LIST_ITEMS = 250;
+const MAX_LOOKUP_RADAR_OFFERS = 20_000;
 const MAX_OPENSEARCH_SUGGESTIONS = 10;
 const DEFAULT_LOOKUP_RATE_LIMIT = 30;
 const DEFAULT_LOOKUP_WINDOW_SECONDS = 60;
@@ -855,7 +856,7 @@ export async function GET(request: NextRequest | Request) {
 
     const rawAllOffers = denseArrayItems<(typeof result.allOffers)[number]>(
       safeGetOwn(result, 'allOffers'),
-      MAX_LOOKUP_LIST_ITEMS
+      MAX_LOOKUP_RADAR_OFFERS
     );
 
     const safeAllOffers: typeof rawAllOffers = [];
@@ -865,7 +866,12 @@ export async function GET(request: NextRequest | Request) {
       appendItem(safeAllOffers, offer);
     }
     const publicAllOffers: typeof safeAllOffers = [];
-    for (let i = 0; i < safeAllOffers.length; i += 1) {
+    for (
+      let i = 0;
+      i < safeAllOffers.length &&
+      publicAllOffers.length < MAX_LOOKUP_LIST_ITEMS;
+      i += 1
+    ) {
       const offer = safeAllOffers[i];
       if (!offer) continue;
       const sanitizedOffer = safePublicOfferReviewRisk(offer);
