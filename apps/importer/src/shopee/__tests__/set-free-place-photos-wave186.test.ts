@@ -18,6 +18,7 @@ import {
   rm,
   stat,
   symlink,
+  unlink,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -28,6 +29,7 @@ import {
   MAX_CLI_ARGS,
   MAX_SNAPSHOT_BYTES,
   createPlacePhotoSnapshotWriter,
+  createSupabasePlacePhotoStore,
   formatErrorMessage,
   isDirectExecution,
   loadDotenv,
@@ -1007,4 +1009,523 @@ test('#5875 loadDotenv anchors paths to import.meta.url, formatErrorMessage enfo
   assert.equal(/[\u2013\u2014]/.test(src), false, 'source must contain zero Unicode en/em-dashes');
   assert.match(src, /process\.exitCode\s*=\s*1;/);
   assert.doesNotMatch(src, /process\.exit\s*\(\s*1\s*\)/);
+});
+
+test('#5893 P1: injected options.env credential straddling the 500-char boundary is 100% redacted with zero prefix leakage', async () => {
+  const secret = 'ZQX9_STRADDLE_SECRET_TOKEN_884210';
+  const secretPrefix = secret.slice(0, 8); // "ZQX9_STR" - must never leak even partially
+
+  // Helper building a fake Supabase client that serves 1 place and fails on master_products update
+  // with a message placing `secret` directly across both the detail-budget and 500-char boundaries.
+  const makeApplyFailingClient = (
+    errorFactory: () => { data: unknown; error: unknown; status: number }
+  ): RateSupabaseClient => {
+    const client = {
+      from(table: string) {
+        let op: 'select' | 'update' = 'select';
+        const chain: Record<string, unknown> = {};
+        for (const name of ['select', 'eq', 'is', 'in', 'order', 'range']) {
+          chain[name] = () => chain;
+        }
+        chain.update = () => {
+          op = 'update';
+          return chain;
+        };
+        chain.maybeSingle = async () => ({ data: null, error: null, status: 200 });
+        chain.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
+          try {
+            if (table === 'categories') {
+              resolve({ data: [{ id: 'cat-1', slug: 'hotels' }], error: null, status: 200 });
+              return;
+            }
+            if (table === 'master_products' && op === 'select') {
+              resolve({
+                data: [
+                  {
+                    id: 'm1',
+                    slug: 'rex-hotel',
+                    model_key: 'place:rex-hotel:standard',
+                    name: 'Rex Hotel Saigon',
+                    category_id: 'cat-1',
+                    item_id: null,
+                    images: [],
+                    thumbnail: null,
+                    metadata: {},
+                    updated_at: '2026-12-27T00:00:00.000Z',
+                  },
+                ],
+                error: null,
+                status: 200,
+              });
+              return;
+            }
+            if (table === 'place_details') {
+              resolve({ data: [], error: null, status: 200 });
+              return;
+            }
+            if (table === 'master_products' && op === 'update') {
+              resolve(errorFactory());
+              return;
+            }
+            resolve({ data: [], error: null, status: 200 });
+          } catch (err) {
+            reject?.(err);
+          }
+        };
+        return chain;
+      },
+    };
+    return client as unknown as RateSupabaseClient;
+  };
+
+  // Test multiple offsets (straddling inner detail budget ~400-440 AND straddling 500)
+  // across both PostgREST object errors and raw string errors
+  for (const padLen of [390, 420, 488, 495]) {
+    const straddlingMsg = `${'p'.repeat(padLen)}${secret}__tail`;
+    for (const errPayload of [{ message: straddlingMsg }, straddlingMsg]) {
+      await assert.rejects(
+        () =>
+          setFreePlacePhotos(
+            { apply: true, expect: 1 },
+            {
+              env: {
+                SUPABASE_URL: 'https://demo.supabase.co',
+                SUPABASE_SECRET_KEY: secret,
+              },
+              createClient: async () =>
+                makeApplyFailingClient(() => ({
+                  data: null,
+                  error: errPayload,
+                  status: 500,
+                })),
+              resolvePhoto: async () => ({
+                photo: {
+                  url: 'https://rexhotelsaigon.com/hero.jpg',
+                  source: 'official_og_image',
+                  format: 'jpeg',
+                  width: 1200,
+                  height: 800,
+                  sameSite: true,
+                },
+                rejected: [],
+                candidates: 1,
+              }),
+              writeSnapshot: async () => '/tmp/snap-straddle.json',
+              announce: () => {},
+            }
+          ),
+        err => {
+          assert.ok(err instanceof Error);
+          assert.equal('cause' in err && err.cause !== undefined, false);
+          assert.equal(err.message.includes(secret), false, 'full secret must be redacted');
+          assert.equal(
+            err.message.includes(secretPrefix),
+            false,
+            `truncated secret prefix must never leak at padLen=${padLen}: ${err.message}`
+          );
+          return true;
+        }
+      );
+    }
+  }
+
+  // Also test writeSnapshot throwing an error with secret straddling the 500-char boundary
+  await assert.rejects(
+    () =>
+      setFreePlacePhotos(
+        { apply: true, expect: 1 },
+        {
+          env: {
+            SUPABASE_URL: 'https://demo.supabase.co',
+            SUPABASE_SECRET_KEY: secret,
+          },
+          createClient: async () =>
+            makeApplyFailingClient(() => ({ data: [{ id: 'm1' }], error: null, status: 200 })),
+          resolvePhoto: async () => ({
+            photo: {
+              url: 'https://rexhotelsaigon.com/hero.jpg',
+              source: 'official_og_image',
+              format: 'jpeg',
+              width: 1200,
+              height: 800,
+              sameSite: true,
+            },
+            rejected: [],
+            candidates: 1,
+          }),
+          writeSnapshot: async () => {
+            throw new Error(`${'q'.repeat(445)}${secret}__end`);
+          },
+          announce: () => {},
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message.includes(secretPrefix), false, 'writeSnapshot secret prefix leaked');
+      return true;
+    }
+  );
+
+  // Also test runPlacePhotoRevert with extraSecrets straddling the 500-char boundary
+  const revertStore = makeNoopStore();
+  revertStore.restorePhoto = async () => {
+    throw new Error(`${'r'.repeat(415)}${secret}__end`);
+  };
+  await assert.rejects(
+    () =>
+      runPlacePhotoRevert(
+        revertStore,
+        makeSnapshot(),
+        { apply: true, expect: 1 },
+        { extraSecrets: [secret] }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message.includes(secretPrefix), false, 'revert secret prefix leaked');
+      return true;
+    }
+  );
+  // Also test control-char padding pushing secret across the 16 KiB redaction buffer boundary
+  const controlPadded = `x${'\n'.repeat(16_375)}${secret}__end`;
+  const redactedPadded = redactSecrets(controlPadded, [secret]);
+  assert.equal(redactedPadded.includes(secretPrefix), false, 'control-padded secret leaked');
+  assert.match(redactedPadded, /\[REDACTED\]/);
+
+  // Also test direct createSupabasePlacePhotoStore redacting ambient process.env secret before 500-char slice
+  const prevAmbientSecret = process.env.SUPABASE_SECRET_KEY;
+  const ambientSecret = 'AMBIENT_ENV_STRADDLE_SECRET_667788';
+  process.env.SUPABASE_SECRET_KEY = ambientSecret;
+  try {
+    const ambientStore = createSupabasePlacePhotoStore(
+      makeFakeSupabaseClient(() => ({
+        data: null,
+        error: `${'a'.repeat(492)}${ambientSecret}__tail`,
+        status: 500,
+      }))
+    );
+    await assert.rejects(
+      () => ambientStore.listPlaces(),
+      err => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message.includes(ambientSecret.slice(0, 8)), false);
+        return true;
+      }
+    );
+  } finally {
+    if (prevAmbientSecret === undefined) {
+      delete process.env.SUPABASE_SECRET_KEY;
+    } else {
+      process.env.SUPABASE_SECRET_KEY = prevAmbientSecret;
+    }
+  }
+});
+
+test('#5893 P1: createPlacePhotoSnapshotWriter does not unlink a replacement file (different dev/ino) on read-back failure or missing identity', async () => {
+  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'rate-5893-race-'));
+  try {
+    const snap = makeSnapshot();
+    const snapFilename = 'set-free-place-photos-2026-12-27T12-00-00-000Z.json';
+
+    // 1. Replacement race between initial lstat and read-back open (caught by fd dev/ino check)
+    const raceDir = path.join(tmpRoot, 'race-dir');
+    const raceFile = path.join(raceDir, snapFilename);
+    const replacementContent = '{"owner":"concurrent-process","keep":true}\n';
+    let openCount = 0;
+    const raceWriter = createPlacePhotoSnapshotWriter(raceDir, {
+      openFn: (async (fp: Parameters<typeof open>[0], flags?: number, mode?: number) => {
+        openCount += 1;
+        if (openCount === 1) {
+          return open(fp, flags, mode);
+        }
+        // Simulate another process unlinking our snapshot and creating a brand-new file (new inode)
+        await unlink(raceFile);
+        await writeFile(raceFile, replacementContent, 'utf8');
+        return open(fp, flags, mode);
+      }) as typeof open,
+    });
+    await assert.rejects(() => raceWriter(snap), /was replaced before read-back verification/i);
+    assert.equal(
+      await readFile(raceFile, 'utf8'),
+      replacementContent,
+      'replacement file with different inode must NOT be unlinked by cleanup'
+    );
+
+    // 1b. Replacement race AFTER read-back opens/fails -> exercises cleanupRegularFileInDir lstat dev/ino guard directly
+    const cleanupRaceDir = path.join(tmpRoot, 'cleanup-race-dir');
+    const cleanupRaceFile = path.join(cleanupRaceDir, snapFilename);
+    let cleanupRaceOpenCount = 0;
+    const cleanupRaceWriter = createPlacePhotoSnapshotWriter(cleanupRaceDir, {
+      openFn: (async (fp: Parameters<typeof open>[0], flags?: number, mode?: number) => {
+        cleanupRaceOpenCount += 1;
+        if (cleanupRaceOpenCount === 1) {
+          return open(fp, flags, mode);
+        }
+        const realHandle = await open(fp, flags, mode);
+        let served = false;
+        const badBuf = Buffer.from('{"corrupted":true}\n', 'utf8');
+        return {
+          stat: () => realHandle.stat(),
+          async read(buf: Buffer, offset: number, length: number) {
+            if (served) return { bytesRead: 0, buffer: buf };
+            served = true;
+            // Replace the path on disk mid-read so cleanup sees a different inode
+            await unlink(cleanupRaceFile);
+            await writeFile(cleanupRaceFile, replacementContent, 'utf8');
+            const n = badBuf.copy(buf, offset, 0, Math.min(length, badBuf.length));
+            return { bytesRead: n, buffer: buf };
+          },
+          close: () => realHandle.close(),
+        } as unknown as Awaited<ReturnType<typeof open>>;
+      }) as typeof open,
+    });
+    await assert.rejects(() => cleanupRaceWriter(snap), /does not read back as written/i);
+    assert.equal(
+      await readFile(cleanupRaceFile, 'utf8'),
+      replacementContent,
+      'cleanupRegularFileInDir must refuse to unlink replacement file with different inode'
+    );
+
+    // 2. Replacement race before post-write lstat (caught by dev/ino check as UnsafeFileError)
+    const preLstatDir = path.join(tmpRoot, 'pre-lstat-dir');
+    const preLstatFile = path.join(preLstatDir, snapFilename);
+    let preLstatOpenCount = 0;
+    const preLstatWriter = createPlacePhotoSnapshotWriter(preLstatDir, {
+      openFn: (async (fp: Parameters<typeof open>[0], flags?: number, mode?: number) => {
+        preLstatOpenCount += 1;
+        const realHandle = await open(fp, flags, mode);
+        if (preLstatOpenCount === 1) {
+          return {
+            stat: () => realHandle.stat(),
+            write: (...args: Parameters<typeof realHandle.write>) => realHandle.write(...args),
+            async close() {
+              await realHandle.close();
+              // Replace file immediately after writer closes it
+              await unlink(preLstatFile);
+              await writeFile(preLstatFile, replacementContent, 'utf8');
+            },
+          } as unknown as Awaited<ReturnType<typeof open>>;
+        }
+        return realHandle;
+      }) as typeof open,
+    });
+    await assert.rejects(() => preLstatWriter(snap), /was replaced before verification/i);
+    assert.equal(
+      await readFile(preLstatFile, 'utf8'),
+      replacementContent,
+      'replacement file detected at post-write lstat must NOT be unlinked'
+    );
+
+    // 3. Missing/synthetic or precision-lost (> MAX_SAFE_INTEGER) dev/ino -> fail closed, refuse to unlink
+    for (const [subName, fakeStat] of [
+      ['no-id-dir', { isFile: () => true, isSymbolicLink: () => false, size: 0 }],
+      [
+        'unsafe-ino-dir',
+        {
+          isFile: () => true,
+          isSymbolicLink: () => false,
+          size: 0,
+          dev: 1,
+          ino: Number.MAX_SAFE_INTEGER + 1,
+        },
+      ],
+      [
+        'neg-bigint-dir',
+        { isFile: () => true, isSymbolicLink: () => false, size: 0, dev: 1n, ino: -1n },
+      ],
+    ] as const) {
+      const noIdDir = path.join(tmpRoot, subName);
+      const noIdFile = path.join(noIdDir, snapFilename);
+      let noIdOpenCount = 0;
+      const noIdWriter = createPlacePhotoSnapshotWriter(noIdDir, {
+        openFn: (async (fp: Parameters<typeof open>[0], flags?: number, mode?: number) => {
+          noIdOpenCount += 1;
+          if (noIdOpenCount === 1) {
+            const realHandle = await open(fp, flags, mode);
+            return {
+              async stat() {
+                return fakeStat;
+              },
+              write: (...args: Parameters<typeof realHandle.write>) => realHandle.write(...args),
+              close: () => realHandle.close(),
+            } as unknown as Awaited<ReturnType<typeof open>>;
+          }
+          let served = false;
+          const mismatch = Buffer.from('{"corrupted":true}\n', 'utf8');
+          return {
+            async stat() {
+              return { isFile: () => true, isSymbolicLink: () => false, size: mismatch.length };
+            },
+            async read(buf: Buffer, offset: number, length: number) {
+              if (served) return { bytesRead: 0, buffer: buf };
+              served = true;
+              const n = mismatch.copy(buf, offset, 0, Math.min(length, mismatch.length));
+              return { bytesRead: n, buffer: buf };
+            },
+            async close() {},
+          } as unknown as Awaited<ReturnType<typeof open>>;
+        }) as typeof open,
+      });
+      await assert.rejects(() => noIdWriter(snap), /does not read back as written/i);
+      const stAfter = await stat(noIdFile);
+      assert.equal(
+        stAfter.isFile(),
+        true,
+        `${subName}: file must NOT be unlinked when created dev/ino identity could not be verified`
+      );
+    }
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('#5893 P2: runPlacePhotos, setFreePlacePhotos, and runPlacePhotoRevert preserve recovery metadata under 500-char cap with 600-char upstream DB errors', async () => {
+  const longDbError = `db timeout detail: ${'E'.repeat(600)}`;
+  const snapPath = '/var/backups/place-photos/set-free-place-photos-2026-12-27T12-00-00-000Z.json';
+
+  // 1. Apply path via setFreePlacePhotos (includes outer 500-char redactSecrets cap)
+  let updateCalls = 0;
+  const twoPlaceClient = {
+    from(table: string) {
+      let op: 'select' | 'update' = 'select';
+      const chain: Record<string, unknown> = {};
+      for (const name of ['select', 'eq', 'is', 'in', 'order', 'range']) {
+        chain[name] = () => chain;
+      }
+      chain.update = () => {
+        op = 'update';
+        return chain;
+      };
+      chain.maybeSingle = async () => ({ data: null, error: null, status: 200 });
+      chain.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
+        try {
+          if (table === 'categories') {
+            resolve({ data: [{ id: 'cat-1', slug: 'hotels' }], error: null, status: 200 });
+            return;
+          }
+          if (table === 'master_products' && op === 'select') {
+            resolve({
+              data: [
+                {
+                  id: 'm1',
+                  slug: 'hotel-one',
+                  model_key: 'place:hotel-one:standard',
+                  name: 'Hotel One',
+                  category_id: 'cat-1',
+                  item_id: null,
+                  images: [],
+                  thumbnail: null,
+                  metadata: {},
+                  updated_at: '2026-12-27T00:00:00.000Z',
+                },
+                {
+                  id: 'm2',
+                  slug: 'hotel-two',
+                  model_key: 'place:hotel-two:standard',
+                  name: 'Hotel Two',
+                  category_id: 'cat-1',
+                  item_id: null,
+                  images: [],
+                  thumbnail: null,
+                  metadata: {},
+                  updated_at: '2026-12-27T00:00:00.000Z',
+                },
+              ],
+              error: null,
+              status: 200,
+            });
+            return;
+          }
+          if (table === 'place_details') {
+            resolve({ data: [], error: null, status: 200 });
+            return;
+          }
+          if (table === 'master_products' && op === 'update') {
+            updateCalls += 1;
+            if (updateCalls === 1) {
+              resolve({ data: [{ id: 'm1' }], error: null, status: 200 });
+            } else {
+              resolve({ data: null, error: { message: longDbError }, status: 500 });
+            }
+            return;
+          }
+          resolve({ data: [], error: null, status: 200 });
+        } catch (err) {
+          reject?.(err);
+        }
+      };
+      return chain;
+    },
+  } as unknown as RateSupabaseClient;
+
+  await assert.rejects(
+    () =>
+      setFreePlacePhotos(
+        { apply: true, expect: 2 },
+        {
+          env: {
+            SUPABASE_URL: 'https://demo.supabase.co',
+            SUPABASE_SECRET_KEY: 'custom-secret-for-p2-test-1234',
+          },
+          createClient: async () => twoPlaceClient,
+          resolvePhoto: async place => ({
+            photo: {
+              url: `https://example.com/${place.slug}.jpg`,
+              source: 'official_og_image',
+              format: 'jpeg',
+              width: 1200,
+              height: 800,
+              sameSite: true,
+            },
+            rejected: [],
+            candidates: 1,
+          }),
+          writeSnapshot: async () => snapPath,
+          announce: () => {},
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.ok(
+        err.message.length <= 500,
+        `error must fit 500-char cap, got ${err.message.length}`
+      );
+      assert.match(err.message, /written so far: 1/);
+      assert.equal(err.message.includes(snapPath), true, 'snapshot path must be preserved');
+      assert.match(err.message, /write failed at hotel-two:/);
+      assert.match(err.message, /db timeout detail:/);
+      return true;
+    }
+  );
+
+  // 2. Revert path via runPlacePhotoRevert + outer redactSecrets 500-char cap
+  const w1 = makeWrite({ masterId: 'm1', slug: 'hotel-one', modelKey: 'place:hotel-one:standard' });
+  const w2 = makeWrite({ masterId: 'm2', slug: 'hotel-two', modelKey: 'place:hotel-two:standard' });
+  const w3 = makeWrite({
+    masterId: 'm3',
+    slug: 'hotel-three',
+    modelKey: 'place:hotel-three:standard',
+  });
+  const revertStore = makeNoopStore();
+  revertStore.restorePhoto = async w => {
+    if (w.masterId === 'm1') return { master: 1, item: 1 };
+    if (w.masterId === 'm2') return { master: 0, item: 1, itemOnlyRestore: true };
+    throw new Error(longDbError);
+  };
+  await assert.rejects(
+    () =>
+      runPlacePhotoRevert(revertStore, makeSnapshot({ writes: [w1, w2, w3] }), {
+        apply: true,
+        expect: 3,
+      }),
+    err => {
+      assert.ok(err instanceof Error);
+      const capped = redactSecrets(err);
+      assert.ok(capped.length <= 500, `revert error must fit 500-char cap, got ${capped.length}`);
+      assert.match(capped, /restored so far: 1/);
+      assert.match(capped, /item-only restored so far: 1/);
+      assert.match(capped, /revert failed at hotel-three:/);
+      assert.match(capped, /db timeout detail:/);
+      return true;
+    }
+  );
 });

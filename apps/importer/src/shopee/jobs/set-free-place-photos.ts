@@ -399,18 +399,65 @@ function readEnvVarStrict(
   return trimmed;
 }
 
+function normalizeForRedaction(text: string, maxNormalizedUnits: number): string {
+  let out = '';
+  let prevWasControl = false;
+  let started = false;
+  for (let i = 0; i < text.length && out.length < maxNormalizedUnits; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          if (out.length + 2 > maxNormalizedUnits) break;
+          if (prevWasControl && started) {
+            out += ' ';
+            if (out.length + 2 > maxNormalizedUnits) break;
+          }
+          prevWasControl = false;
+          started = true;
+          out += text[i]! + text[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      prevWasControl = true;
+      continue;
+    }
+    if (!started && /\s/u.test(text[i]!)) {
+      continue;
+    }
+    if (prevWasControl && started) {
+      out += ' ';
+      if (out.length >= maxNormalizedUnits) break;
+    }
+    prevWasControl = false;
+    started = true;
+    out += text[i]!;
+  }
+  return out.trimEnd();
+}
+
 function redactSecretPatterns(
   text: string,
   extraSecrets?: readonly (string | undefined)[]
 ): string {
-  let out = truncateUtf16Safe(stripLoneSurrogates(text), MAX_REDACT_INPUT_LENGTH)
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim();
+  // Normalize control characters and leading whitespace BEFORE applying the length cap, and
+  // retain a full MAX_ENV_CREDENTIAL_LENGTH lookahead margin so a secret straddling
+  // MAX_REDACT_INPUT_LENGTH is always matched and redacted before the final slice.
+  const lookaheadLimit = MAX_REDACT_INPUT_LENGTH + MAX_ENV_CREDENTIAL_LENGTH;
+  let out = normalizeForRedaction(text, lookaheadLimit);
 
   if (safeIsArray(extraSecrets)) {
     let secretsLen = 0;
     try {
-      secretsLen = Math.min(extraSecrets.length, 64);
+      secretsLen = Math.min(extraSecrets.length, 128);
     } catch {
       secretsLen = 0;
     }
@@ -439,7 +486,7 @@ function redactSecretPatterns(
     }
   }
 
-  return out
+  const redacted = out
     .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
     .replace(/([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi, '$1[REDACTED]@')
     .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
@@ -464,6 +511,8 @@ function redactSecretPatterns(
       /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
       '$1[REDACTED]'
     );
+
+  return truncateUtf16Safe(redacted, MAX_REDACT_INPUT_LENGTH).trimEnd();
 }
 
 function collectEnvSecrets(env?: unknown): Array<string | undefined> {
@@ -479,63 +528,64 @@ function collectEnvSecrets(env?: unknown): Array<string | undefined> {
   return extraSecrets;
 }
 
+function extractErrorText(raw: unknown): string {
+  if (typeof raw === 'string') {
+    return raw;
+  }
+  if (typeof raw === 'symbol') {
+    try {
+      return Symbol.prototype.toString.call(raw);
+    } catch {
+      return 'unknown error';
+    }
+  }
+  let isErr = false;
+  try {
+    isErr = raw instanceof Error;
+  } catch {
+    isErr = false;
+  }
+  if (isErr) {
+    let msg: unknown;
+    try {
+      const desc = Object.getOwnPropertyDescriptor(raw as object, 'message');
+      if (
+        desc &&
+        (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+        typeof desc.get !== 'function'
+      ) {
+        msg = undefined;
+      } else {
+        msg = (raw as Error).message;
+      }
+    } catch {
+      msg = undefined;
+    }
+    return typeof msg === 'string' && msg.length > 0 ? msg : 'unknown error';
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const ownMsg = readOwnStrictWithDescriptor(raw, 'message');
+    if (typeof ownMsg === 'string' && ownMsg.length > 0) {
+      return ownMsg;
+    }
+    try {
+      return String(raw);
+    } catch {
+      return 'unknown error';
+    }
+  }
+  try {
+    return String(raw);
+  } catch {
+    return 'unknown error';
+  }
+}
+
 export function redactSecrets(
   raw: unknown,
   extraSecrets?: readonly (string | undefined)[]
 ): string {
-  let text = '';
-  if (typeof raw === 'string') {
-    text = raw;
-  } else if (typeof raw === 'symbol') {
-    try {
-      text = Symbol.prototype.toString.call(raw);
-    } catch {
-      text = 'unknown error';
-    }
-  } else {
-    let isErr = false;
-    try {
-      isErr = raw instanceof Error;
-    } catch {
-      isErr = false;
-    }
-    if (isErr) {
-      let msg: unknown;
-      try {
-        const desc = Object.getOwnPropertyDescriptor(raw as object, 'message');
-        if (
-          desc &&
-          (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
-          typeof desc.get !== 'function'
-        ) {
-          msg = undefined;
-        } else {
-          msg = (raw as Error).message;
-        }
-      } catch {
-        msg = undefined;
-      }
-      text = typeof msg === 'string' && msg.length > 0 ? msg : 'unknown error';
-    } else if (typeof raw === 'object' && raw !== null) {
-      const ownMsg = readOwnStrictWithDescriptor(raw, 'message');
-      if (typeof ownMsg === 'string' && ownMsg.length > 0) {
-        text = ownMsg;
-      } else {
-        try {
-          text = String(raw);
-        } catch {
-          text = 'unknown error';
-        }
-      }
-    } else {
-      try {
-        text = String(raw);
-      } catch {
-        text = 'unknown error';
-      }
-    }
-  }
-
+  const text = extractErrorText(raw);
   const redacted = redactSecretPatterns(text, extraSecrets);
   return truncateUtf16Safe(redacted, 500).trimEnd() || 'unknown error';
 }
@@ -545,6 +595,95 @@ export function formatErrorMessage(
   env: unknown = typeof process !== 'undefined' ? process.env : undefined
 ): string {
   return redactSecrets(err, collectEnvSecrets(env));
+}
+
+function mergeWithProcessEnvSecrets(
+  extraSecrets?: readonly (string | undefined)[]
+): Array<string | undefined> {
+  const combined: Array<string | undefined> = [];
+  const envSecrets = collectEnvSecrets(typeof process !== 'undefined' ? process.env : undefined);
+  for (let i = 0; i < envSecrets.length; i += 1) {
+    appendArrayElement(combined, envSecrets[i]);
+  }
+  if (extraSecrets) {
+    for (let i = 0; i < extraSecrets.length; i += 1) {
+      if (objectHasOwn(extraSecrets, i)) {
+        appendArrayElement(combined, extraSecrets[i]);
+      }
+    }
+  }
+  return combined;
+}
+
+function formatErrorWithSecrets(
+  err: unknown,
+  extraSecrets?: readonly (string | undefined)[],
+  maxUnits = 500
+): string {
+  const combined = mergeWithProcessEnvSecrets(extraSecrets);
+  const text = extractErrorText(err);
+  const redacted = redactSecretPatterns(text, combined);
+  return truncateUtf16Safe(redacted, maxUnits).trimEnd() || 'unknown error';
+}
+
+function validateExtraSecretsArg(raw: unknown, label: string): readonly (string | undefined)[] {
+  if (raw === undefined) return [];
+  if (!isPlainArray(raw)) {
+    throw new Error(`${label} must be an array`);
+  }
+  const unsafeKey = hasUnsafeOwnKey(raw);
+  if (unsafeKey === OWN_PROP_THREW || unsafeKey) {
+    throw new Error(`${label} contains an unsafe property key`);
+  }
+  let len: unknown;
+  try {
+    len = raw.length;
+  } catch {
+    throw new Error(`${label} length could not be read`);
+  }
+  if (
+    typeof len !== 'number' ||
+    Object.is(len, -0) ||
+    !Number.isSafeInteger(len) ||
+    len < 0 ||
+    len > 64
+  ) {
+    throw new Error(`${label} exceeds allowed length bounds`);
+  }
+  const out: Array<string | undefined> = [];
+  for (let i = 0; i < len; i += 1) {
+    const indexKey = String(i);
+    let hasIndex = false;
+    let desc: PropertyDescriptor | undefined;
+    try {
+      hasIndex = objectHasOwn(raw, indexKey);
+      if (hasIndex) {
+        desc = Object.getOwnPropertyDescriptor(raw, indexKey);
+      }
+    } catch {
+      throw new Error(`${label}[${i}] could not be read`);
+    }
+    if (!hasIndex || !desc || desc.enumerable !== true) {
+      throw new Error(`${label} must not contain sparse holes`);
+    }
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      throw new Error(`${label}[${i}] is a write-only accessor`);
+    }
+    let val: unknown;
+    try {
+      val = raw[i];
+    } catch {
+      throw new Error(`${label}[${i}] could not be read`);
+    }
+    if (val !== undefined && typeof val !== 'string') {
+      throw new Error(`${label}[${i}] must be a string or undefined`);
+    }
+    appendArrayElement(out, val);
+  }
+  return out;
 }
 
 function isErrnoCode(err: unknown, code: string): boolean {
@@ -621,7 +760,8 @@ async function readRegularFileUtf8NoFollow(
   resolvedPath: string,
   maxBytes: number,
   label: string,
-  openFn: typeof open = open
+  openFn: typeof open = open,
+  expectedIdentity?: CreatedFileIdentity | null
 ): Promise<string> {
   const flags =
     fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
@@ -648,6 +788,14 @@ async function readRegularFileUtf8NoFollow(
     }
     if (!st.isFile()) {
       throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
+    }
+    if (expectedIdentity !== undefined && expectedIdentity !== null) {
+      const readIdentity = readFileIdentity(st);
+      if (readIdentity !== null && !sameFileIdentity(expectedIdentity, readIdentity)) {
+        throw new UnsafeFileError(
+          `${label} was replaced before read-back verification: ${resolvedPath}`
+        );
+      }
     }
     if (!Number.isSafeInteger(st.size) || st.size < 0 || Object.is(st.size, -0)) {
       throw new Error(`${label} has invalid file size (${st.size} bytes)`);
@@ -716,22 +864,65 @@ async function readRegularFileUtf8NoFollow(
   return decoded;
 }
 
+interface CreatedFileIdentity {
+  readonly dev: number | bigint;
+  readonly ino: number | bigint;
+}
+
+function readFileIdentity(st: unknown): CreatedFileIdentity | null {
+  if (typeof st !== 'object' || st === null) return null;
+  const dev = readOwnStrictWithDescriptor(st, 'dev');
+  const ino = readOwnStrictWithDescriptor(st, 'ino');
+  const validId = (v: unknown): v is number | bigint =>
+    (typeof v === 'bigint' && v >= 0n) ||
+    (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && !Object.is(v, -0));
+  if (!validId(dev) || !validId(ino)) return null;
+  if (ino === 0 || ino === 0n) return null;
+  return { dev, ino };
+}
+
+function sameFileIdentity(a: CreatedFileIdentity, b: CreatedFileIdentity): boolean {
+  try {
+    return BigInt(a.dev) === BigInt(b.dev) && BigInt(a.ino) === BigInt(b.ino);
+  } catch {
+    return false;
+  }
+}
+
 async function cleanupRegularFileInDir(
   filePath: string,
   expectedRealDir: string,
   label: string,
   lstatFn: typeof lstat,
   realpathFn: typeof realpath,
-  unlinkFn: typeof unlink
+  unlinkFn: typeof unlink,
+  expectedIdentity: CreatedFileIdentity | null
 ): Promise<void> {
+  if (expectedIdentity === null) {
+    logger.warn(
+      'place_photos.file_cleanup',
+      `Skipped cleanup of ${label} ${filePath}: created file identity (dev/ino) could not be verified`
+    );
+    return;
+  }
   try {
     const realParent = await realpathFn(path.dirname(filePath));
-    if (realParent === expectedRealDir) {
-      const cleanupStat = await lstatFn(filePath);
-      if (!cleanupStat.isSymbolicLink() && cleanupStat.isFile()) {
-        await unlinkFn(filePath);
-      }
+    if (realParent !== expectedRealDir) {
+      return;
     }
+    const cleanupStat = await lstatFn(filePath);
+    if (cleanupStat.isSymbolicLink() || !cleanupStat.isFile()) {
+      return;
+    }
+    const currentIdentity = readFileIdentity(cleanupStat);
+    if (currentIdentity === null || !sameFileIdentity(expectedIdentity, currentIdentity)) {
+      logger.warn(
+        'place_photos.file_cleanup',
+        `Skipped cleanup of ${label} ${filePath}: file identity (dev/ino) no longer matches created file`
+      );
+      return;
+    }
+    await unlinkFn(filePath);
   } catch (cleanupErr) {
     if (!isErrnoCode(cleanupErr, 'ENOENT')) {
       logger.warn(
@@ -753,7 +944,7 @@ async function writeRegularFileExclusiveNoFollow(
     readonly realpathFn: typeof realpath;
     readonly unlinkFn: typeof unlink;
   }
-): Promise<void> {
+): Promise<CreatedFileIdentity | null> {
   const flags =
     fsConstants.O_WRONLY |
     fsConstants.O_CREAT |
@@ -772,6 +963,7 @@ async function writeRegularFileExclusiveNoFollow(
     }
     throw err;
   }
+  let createdIdentity: CreatedFileIdentity | null = null;
   let hasErr = false;
   let caughtErr: unknown;
   let hasPendingCloseErr = false;
@@ -784,6 +976,7 @@ async function writeRegularFileExclusiveNoFollow(
     if (!st.isFile()) {
       throw new UnsafeFileError(`${label} is not a regular file: ${resolvedPath}`);
     }
+    createdIdentity = readFileIdentity(st);
     const buf = Buffer.from(text, 'utf8');
     let offset = 0;
     while (offset < buf.length) {
@@ -831,11 +1024,13 @@ async function writeRegularFileExclusiveNoFollow(
         label,
         cleanupContext.lstatFn,
         cleanupContext.realpathFn,
-        cleanupContext.unlinkFn
+        cleanupContext.unlinkFn,
+        createdIdentity
       );
     }
     throw finalErr;
   }
+  return createdIdentity;
 }
 
 function validateSafePathArg(value: unknown, flagName: string): string {
@@ -1687,12 +1882,18 @@ export function createPlacePhotoSnapshotWriter(
       }
     }
 
-    await writeRegularFileExclusiveNoFollow(file, text, 'snapshot', openFn, {
-      expectedRealDir: realDir,
-      lstatFn,
-      realpathFn,
-      unlinkFn,
-    });
+    const createdIdentity = await writeRegularFileExclusiveNoFollow(
+      file,
+      text,
+      'snapshot',
+      openFn,
+      {
+        expectedRealDir: realDir,
+        lstatFn,
+        realpathFn,
+        unlinkFn,
+      }
+    );
 
     try {
       const fileStat = await lstatFn(file);
@@ -1702,17 +1903,38 @@ export function createPlacePhotoSnapshotWriter(
       if (!fileStat.isFile()) {
         throw new UnsafeFileError(`snapshot ${file} is not a regular file`);
       }
+      const currentIdentity = readFileIdentity(fileStat);
+      if (
+        createdIdentity !== null &&
+        (currentIdentity === null || !sameFileIdentity(createdIdentity, currentIdentity))
+      ) {
+        throw new UnsafeFileError(`snapshot ${file} was replaced before verification`);
+      }
       const realFile = await realpathFn(file);
       if (path.dirname(realFile) !== realDir || path.basename(realFile) !== filename) {
         throw new UnsafeFileError(`snapshot path escapes snapshot directory: ${filename}`);
       }
-      const back = await readRegularFileUtf8NoFollow(file, MAX_SNAPSHOT_BYTES, 'snapshot', openFn);
+      const back = await readRegularFileUtf8NoFollow(
+        file,
+        MAX_SNAPSHOT_BYTES,
+        'snapshot',
+        openFn,
+        createdIdentity
+      );
       if (back !== text) {
         throw new Error(`snapshot ${file} does not read back as written`);
       }
     } catch (verifyErr) {
       if (!(verifyErr instanceof UnsafeFileError)) {
-        await cleanupRegularFileInDir(file, realDir, 'snapshot', lstatFn, realpathFn, unlinkFn);
+        await cleanupRegularFileInDir(
+          file,
+          realDir,
+          'snapshot',
+          lstatFn,
+          realpathFn,
+          unlinkFn,
+          createdIdentity
+        );
       }
       throw verifyErr;
     }
@@ -1848,12 +2070,18 @@ export async function writePlacePhotoReportFile(
     }
   }
 
-  await writeRegularFileExclusiveNoFollow(resolvedPath, text, 'report file', openFn, {
-    expectedRealDir: realParent,
-    lstatFn,
-    realpathFn,
-    unlinkFn,
-  });
+  const createdIdentity = await writeRegularFileExclusiveNoFollow(
+    resolvedPath,
+    text,
+    'report file',
+    openFn,
+    {
+      expectedRealDir: realParent,
+      lstatFn,
+      realpathFn,
+      unlinkFn,
+    }
+  );
 
   const fileStat = await lstatFn(resolvedPath);
   if (fileStat.isSymbolicLink()) {
@@ -1861,6 +2089,13 @@ export async function writePlacePhotoReportFile(
   }
   if (!fileStat.isFile()) {
     throw new UnsafeFileError(`report file is not a regular file: ${safePath}`);
+  }
+  const currentIdentity = readFileIdentity(fileStat);
+  if (
+    createdIdentity !== null &&
+    (currentIdentity === null || !sameFileIdentity(createdIdentity, currentIdentity))
+  ) {
+    throw new UnsafeFileError(`report file was replaced before verification: ${safePath}`);
   }
   const realFile = await realpathFn(resolvedPath);
   if (path.dirname(realFile) !== realParent || path.basename(realFile) !== fileName) {
@@ -2098,6 +2333,7 @@ export interface PlacePhotoResult {
 export interface PlacePhotoRunDeps extends PlacePhotoPlanDeps {
   readonly writeSnapshot?: PlacePhotoSnapshotWriter;
   readonly announce?: (line: string) => void;
+  readonly extraSecrets?: readonly (string | undefined)[];
 }
 
 function validateOnlyArrayArg(raw: unknown, callerName: string): string[] {
@@ -2329,6 +2565,11 @@ export async function runPlacePhotos(
   if (isUnreadableProp(rawConcurrency)) {
     throw new Error('runPlacePhotos received unreadable deps.concurrency: nothing written');
   }
+  const rawExtraSecrets = readOwnStrictWithDescriptor(deps, 'extraSecrets');
+  if (isUnreadableProp(rawExtraSecrets)) {
+    throw new Error('runPlacePhotos received unreadable deps.extraSecrets: nothing written');
+  }
+  const runExtraSecrets = validateExtraSecretsArg(rawExtraSecrets, 'deps.extraSecrets');
   const planDeps: PlacePhotoPlanDeps = {
     resolvePhoto,
     ...(now !== undefined ? { now } : {}),
@@ -2355,7 +2596,13 @@ export async function runPlacePhotos(
       parsePlacePhotoSnapshot(JSON.parse(JSON.stringify(snapshot)));
       snapshotPath = await writeSnapshot(snapshot);
     } catch (err) {
-      throw new Error(`snapshot could not be written, nothing changed: ${formatErrorMessage(err)}`);
+      const prefix = 'snapshot could not be written, nothing changed: ';
+      const detail = formatErrorWithSecrets(
+        err,
+        runExtraSecrets,
+        Math.max(32, 500 - prefix.length)
+      );
+      throw new Error(`${prefix}${detail}`);
     }
     announce?.(`snapshot: ${snapshotPath}`);
   }
@@ -2366,9 +2613,14 @@ export async function runPlacePhotos(
     try {
       changed = await store.writePhoto(w);
     } catch (err) {
-      throw new Error(
-        `write failed at ${w.slug || w.modelKey}: ${formatErrorMessage(err)} (written so far: ${written}; snapshot ${snapshotPath ?? 'none'})`
+      const label = w.slug || w.modelKey;
+      const prefix = `(written so far: ${written}; snapshot ${snapshotPath ?? 'none'}) write failed at ${label}: `;
+      const detail = formatErrorWithSecrets(
+        err,
+        runExtraSecrets,
+        Math.max(32, 500 - prefix.length)
       );
+      throw new Error(`${prefix}${detail}`);
     }
     if (changed.master === 1) written += 1;
     else skipped.push(`${w.slug || w.modelKey} (the row changed since the plan)`);
@@ -2384,13 +2636,31 @@ export interface PlacePhotoRevertResult {
   readonly warnings: readonly string[];
 }
 
+export interface PlacePhotoRevertOptions {
+  readonly extraSecrets?: readonly (string | undefined)[];
+}
+
 export async function runPlacePhotoRevert(
   store: PlacePhotoStore,
   snapshot: PlacePhotoSnapshot,
-  args: PlacePhotoArgs
+  args: PlacePhotoArgs,
+  options?: PlacePhotoRevertOptions
 ): Promise<PlacePhotoRevertResult> {
   if (!isStrictPlainRecord(args)) {
     throw new Error('runPlacePhotoRevert requires a plain args object: nothing written');
+  }
+  let runExtraSecrets: readonly (string | undefined)[] = [];
+  if (options !== undefined) {
+    if (!isStrictPlainRecord(options)) {
+      throw new Error('runPlacePhotoRevert options must be a plain object: nothing written');
+    }
+    const rawExtraSecrets = readOwnStrictWithDescriptor(options, 'extraSecrets');
+    if (isUnreadableProp(rawExtraSecrets)) {
+      throw new Error(
+        'runPlacePhotoRevert received unreadable options.extraSecrets: nothing written'
+      );
+    }
+    runExtraSecrets = validateExtraSecretsArg(rawExtraSecrets, 'options.extraSecrets');
   }
   const rawApply = readOwnStrictWithDescriptor(args, 'apply');
   if (isUnreadableProp(rawApply) || typeof rawApply !== 'boolean') {
@@ -2449,9 +2719,13 @@ export async function runPlacePhotoRevert(
     try {
       changed = await store.restorePhoto(w);
     } catch (err) {
-      throw new Error(
-        `revert failed at ${label}: ${formatErrorMessage(err)} (restored so far: ${restored}; item-only restored so far: ${itemOnlyRestored})`
+      const prefix = `(restored so far: ${restored}; item-only restored so far: ${itemOnlyRestored}) revert failed at ${label}: `;
+      const detail = formatErrorWithSecrets(
+        err,
+        runExtraSecrets,
+        Math.max(32, 500 - prefix.length)
       );
+      throw new Error(`${prefix}${detail}`);
     }
     if (changed.master === 1) {
       restored += 1;
@@ -2674,28 +2948,30 @@ function formatActionError(action: string | undefined, detail: string): string {
   return action ? `${action}: ${detail}` : detail;
 }
 
-function formatPlacePhotoDbError(rawError: unknown): string {
+function formatPlacePhotoDbError(
+  rawError: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
   if (rawError === OWN_PROP_THREW) {
     return 'PostgREST response error getter threw';
   }
+  const combinedSecrets = mergeWithProcessEnvSecrets(extraSecrets);
   if (typeof rawError === 'string') {
-    const clean = rawError
-      .replace(/\p{Cc}+/gu, ' ')
-      .trim()
-      .slice(0, 500);
+    const redacted = redactSecretPatterns(rawError, combinedSecrets);
+    const clean = truncateUtf16Safe(redacted, 500).trimEnd();
     return clean || 'no error detail returned by the API';
   }
   if (typeof rawError === 'object' && rawError !== null && !safeIsArray(rawError)) {
     try {
       const described = describeDbError(rawError as Parameters<typeof describeDbError>[0]);
       if (described !== 'no error detail returned by the API') {
-        return described;
+        const redacted = redactSecretPatterns(described, combinedSecrets);
+        const clean = truncateUtf16Safe(redacted, 500).trimEnd();
+        return clean || 'no error detail returned by the API';
       }
       if (rawError instanceof Error && typeof rawError.message === 'string') {
-        const clean = rawError.message
-          .replace(/\p{Cc}+/gu, ' ')
-          .trim()
-          .slice(0, 500);
+        const redacted = redactSecretPatterns(rawError.message, combinedSecrets);
+        const clean = truncateUtf16Safe(redacted, 500).trimEnd();
         if (clean) return clean;
       }
       return described;
@@ -2739,7 +3015,8 @@ function validatePlacePhotoPostgrestStatus(
 
 function validatePlacePhotoPostgrestEnvelope(
   raw: unknown,
-  action?: string
+  action?: string,
+  extraSecrets?: readonly (string | undefined)[]
 ): { readonly data: unknown; readonly status: number | undefined } {
   if (!isPlainRecord(raw)) {
     throw new Error(formatActionError(action, 'PostgREST returned a malformed response envelope'));
@@ -2753,7 +3030,7 @@ function validatePlacePhotoPostgrestEnvelope(
   }
   const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
   if (rawError !== null && rawError !== undefined) {
-    throw new Error(formatActionError(action, formatPlacePhotoDbError(rawError)));
+    throw new Error(formatActionError(action, formatPlacePhotoDbError(rawError, extraSecrets)));
   }
   const statusResult = validatePlacePhotoPostgrestStatus(raw);
   if (!statusResult.ok) {
@@ -2777,8 +3054,12 @@ function validatePlacePhotoPostgrestEnvelope(
  * envelopes, throwing getters / revoked proxies, missing data/error, non-null errors,
  * invalid/0/1xx/204/205/3xx/4xx/5xx HTTP statuses, non-array `data`, and malformed/throwing rows.
  */
-function readPlacePhotoPostgrestArray(raw: unknown, action?: string): Record<string, unknown>[] {
-  const { data } = validatePlacePhotoPostgrestEnvelope(raw, action);
+function readPlacePhotoPostgrestArray(
+  raw: unknown,
+  action?: string,
+  extraSecrets?: readonly (string | undefined)[]
+): Record<string, unknown>[] {
+  const { data } = validatePlacePhotoPostgrestEnvelope(raw, action, extraSecrets);
   if (!safeIsArray(data)) {
     throw new Error(formatActionError(action, 'PostgREST returned non-array data'));
   }
@@ -2835,9 +3116,10 @@ function readPlacePhotoPostgrestArray(raw: unknown, action?: string): Record<str
  */
 function readPlacePhotoPostgrestMaybeSingle(
   raw: unknown,
-  action?: string
+  action?: string,
+  extraSecrets?: readonly (string | undefined)[]
 ): Record<string, unknown> | null {
-  const { data } = validatePlacePhotoPostgrestEnvelope(raw, action);
+  const { data } = validatePlacePhotoPostgrestEnvelope(raw, action, extraSecrets);
   if (data === null) {
     return null;
   }
@@ -2851,7 +3133,19 @@ function readPlacePhotoPostgrestMaybeSingle(
   return safeRow;
 }
 
-export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): PlacePhotoStore {
+export function createSupabasePlacePhotoStore(
+  supabase: RateSupabaseClient,
+  extraSecrets?: readonly (string | undefined)[]
+): PlacePhotoStore {
+  const storeSecrets = validateExtraSecretsArg(
+    extraSecrets,
+    'createSupabasePlacePhotoStore extraSecrets'
+  );
+  const readArray = (raw: unknown, action?: string): Record<string, unknown>[] =>
+    readPlacePhotoPostgrestArray(raw, action, storeSecrets);
+  const readMaybeSingle = (raw: unknown, action?: string): Record<string, unknown> | null =>
+    readPlacePhotoPostgrestMaybeSingle(raw, action, storeSecrets);
+
   return {
     async listPlaces(categorySlug?: string) {
       const categorySlugById = new Map<string, string>();
@@ -2868,7 +3162,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           .select('id, slug')
           .order('id')
           .range(from, from + PAGE_SIZE - 1);
-        const page = readPlacePhotoPostgrestArray(raw, 'read categories');
+        const page = readArray(raw, 'read categories');
         for (const c of page) {
           const id = requireRowId(c, 'id', 'read categories');
           const rawSlug = readOwnPropStrict(c, 'slug');
@@ -2911,7 +3205,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           query = query.eq('category_id', filterCategoryId);
         }
         const raw = await query;
-        const page = readPlacePhotoPostgrestArray(raw, 'read master_products');
+        const page = readArray(raw, 'read master_products');
         for (const r of page) {
           const id = requireRowId(r, 'id', 'read master_products');
           const rawSlug = readOwnPropStrict(r, 'slug');
@@ -2963,7 +3257,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           .from('place_details')
           .select('master_id, website, province_code, address, geo_lat, geo_lng')
           .in('master_id', part);
-        const detailRows = readPlacePhotoPostgrestArray(raw, 'read place_details');
+        const detailRows = readArray(raw, 'read place_details');
         for (const d of detailRows) {
           const masterId = requireRowId(d, 'master_id', 'read place_details');
           const rawWebsite = readOwnPropStrict(d, 'website');
@@ -2989,7 +3283,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
       const out = new Map<string, PlaceItemRow>();
       for (const part of chunks(ids, IN_CHUNK)) {
         const raw = await supabase.from('items').select('id, images, thumbnail').in('id', part);
-        const itemRows = readPlacePhotoPostgrestArray(raw, 'read items');
+        const itemRows = readArray(raw, 'read items');
         for (const r of itemRows) {
           const id = requireRowId(r, 'id', 'read items');
           const rawThumbnail = readOwnPropStrict(r, 'thumbnail');
@@ -3026,7 +3320,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           .select('images, thumbnail')
           .eq('id', w.itemId)
           .maybeSingle();
-        const row = readPlacePhotoPostgrestMaybeSingle(curRaw, 'read items');
+        const row = readMaybeSingle(curRaw, 'read items');
         const rawThumb = row ? readOwnPropStrict(row, 'thumbnail') : undefined;
         const rawImages = row ? readOwnPropStrict(row, 'images') : undefined;
         const curThumb = typeof rawThumb === 'string' ? rawThumb : null;
@@ -3041,7 +3335,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
               ? itemQuery.is('thumbnail', null)
               : itemQuery.eq('thumbnail', curThumb);
           const itemRaw = await itemQuery.select('id');
-          item = readPlacePhotoPostgrestArray(itemRaw, 'write items').length;
+          item = readArray(itemRaw, 'write items').length;
           if (item === 1) {
             itemRollback = { images: curImages, thumbnail: curThumb };
           }
@@ -3057,7 +3351,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
             .eq('id', w.itemId)
             .eq('thumbnail', w.photoUrl)
             .select('id');
-          readPlacePhotoPostgrestArray(rbRaw);
+          readArray(rbRaw);
           item = 0;
           return null;
         } catch (err) {
@@ -3093,7 +3387,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
             .select('thumbnail, metadata')
             .eq('id', w.masterId)
             .maybeSingle();
-          const row = readPlacePhotoPostgrestMaybeSingle(rereadRaw);
+          const row = readMaybeSingle(rereadRaw);
           if (row) {
             const rereadThumb = readOwnPropStrict(row, 'thumbnail');
             const rawMeta = readOwnPropStrict(row, 'metadata');
@@ -3136,7 +3430,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
       let masterRows: Record<string, unknown>[];
       try {
         const masterRaw = await masterQuery.select('id');
-        masterRows = readPlacePhotoPostgrestArray(masterRaw);
+        masterRows = readArray(masterRaw);
       } catch (err) {
         return await handleMasterWriteError(err instanceof Error ? err.message : String(err));
       }
@@ -3163,10 +3457,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           .select('metadata, updated_at, thumbnail, item_id')
           .eq('id', w.masterId)
           .maybeSingle();
-        return readPlacePhotoPostgrestMaybeSingle(
-          curRaw,
-          'read master_products'
-        ) as MasterRevertRow | null;
+        return readMaybeSingle(curRaw, 'read master_products') as MasterRevertRow | null;
       };
       const holdsJobPhoto = (
         r: MasterRevertRow | null
@@ -3206,7 +3497,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
             .eq('id', w.itemId)
             .eq('thumbnail', w.photoUrl)
             .select('id');
-          const itemRestored = readPlacePhotoPostgrestArray(itemRaw, 'restore items').length;
+          const itemRestored = readArray(itemRaw, 'restore items').length;
           if (itemRestored === 1) {
             return { master: 0, item: 1, itemOnlyRestore: true };
           }
@@ -3224,7 +3515,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           .eq('id', w.itemId)
           .eq('thumbnail', w.photoUrl)
           .select('id');
-        item = readPlacePhotoPostgrestArray(itemRaw, 'restore items').length;
+        item = readArray(itemRaw, 'restore items').length;
       }
 
       const MAX_MASTER_REVERT_ATTEMPTS = 3;
@@ -3264,7 +3555,7 @@ export function createSupabasePlacePhotoStore(supabase: RateSupabaseClient): Pla
           masterUpdate = masterUpdate.eq('item_id', currentItemId);
         }
         const masterRaw = await masterUpdate.select('id');
-        master = readPlacePhotoPostgrestArray(masterRaw, 'restore master_products').length;
+        master = readArray(masterRaw, 'restore master_products').length;
         if (master === 1) {
           masterStillHoldsPhoto = false;
           break;
@@ -3628,7 +3919,7 @@ export async function setFreePlacePhotos(
   }
 
   const { client, runSecrets } = await createValidatedSupabaseClient(rawEnv, createClientFn);
-  const store = createSupabasePlacePhotoStore(client);
+  const store = createSupabasePlacePhotoStore(client, runSecrets);
   const networkDeps = resolvePhotoFn ? null : createNetworkPlacePhotoDeps();
 
   try {
@@ -3650,6 +3941,7 @@ export async function setFreePlacePhotos(
         writeSnapshotFn ??
         createPlacePhotoSnapshotWriter(safeArgs.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
       announce: announceFn ?? (line => process.stdout.write(`${line}\n`)),
+      extraSecrets: runSecrets,
     });
   } catch (err) {
     throw new Error(redactSecrets(err, runSecrets));
@@ -3784,10 +4076,10 @@ if (isDirectExecution()) {
         return;
       }
       const { client, runSecrets } = await createValidatedSupabaseClient(process.env);
-      const store = createSupabasePlacePhotoStore(client);
+      const store = createSupabasePlacePhotoStore(client, runSecrets);
       let result: PlacePhotoRevertResult;
       try {
-        result = await runPlacePhotoRevert(store, snapshot, args);
+        result = await runPlacePhotoRevert(store, snapshot, args, { extraSecrets: runSecrets });
       } catch (err) {
         throw new Error(redactSecrets(err, runSecrets));
       }
