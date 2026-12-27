@@ -5185,7 +5185,7 @@ function buildBaseRateOpenApiSpec(
               name: 'slug',
               in: 'query',
               description: 'Master product slug',
-              schema: { type: 'string' },
+              schema: { type: 'string', maxLength: 120 },
             },
             {
               name: 'hideFake',
@@ -5205,7 +5205,12 @@ function buildBaseRateOpenApiSpec(
               name: 'limit',
               in: 'query',
               description: 'Maximum number of reviews per page (1-200)',
-              schema: { type: 'number', default: 50 },
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 200,
+                default: 50,
+              },
             },
             {
               name: 'cursor',
@@ -5262,7 +5267,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Neither `slug` nor a valid `masterProductId` was given, or `limit` / `cursor` is invalid.'
+              'Neither a valid `slug` (max 120 characters) nor a valid `masterProductId` was given, `star` (1-5) / `limit` (1-200) / `cursor` is invalid, or the request URL is invalid, oversized, or malformed (over 8,192 characters, over 64 query parameters, protocol-relative, non-`http:`/`https:` scheme, containing ASCII control characters or raw UTF-16 lone surrogates; `code: "INVALID_QUERY"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
             '404': publicNoStoreErrorResponse(
               'Product not found, or not published (`code: "NOT_FOUND"`).'
@@ -5274,6 +5279,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while listing product reviews.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Reviews are temporarily unavailable due to an upstream reviews or product catalog outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
           },
         },
