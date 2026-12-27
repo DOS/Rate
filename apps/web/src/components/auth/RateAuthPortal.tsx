@@ -28,7 +28,13 @@ const MAX_AUTH_EMAIL_LENGTH = 254;
 const MAX_AUTH_NAME_LENGTH = 120;
 const MAX_AUTH_OTP_LENGTH = 8;
 const MAX_AUTH_ERROR_LENGTH = 300;
+const MAX_ENVELOPE_OWN_KEYS = 64;
+const MAX_AUTH_REQUEST_TIMEOUT_MS = 60_000;
 const CANONICAL_AUTH_ORIGIN = 'https://rate.vn';
+
+export const AUTH_REQUEST_TIMEOUT_MS = 15_000;
+
+const AUTH_TIMEOUT_ERRORS = new WeakSet<object>();
 
 const CONTROL_CHARS_RE = /\p{Cc}/u;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
@@ -45,6 +51,23 @@ const DANGEROUS_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+
+function hasLoneSurrogates(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function stripLoneSurrogates(value: string): string {
   let result = '';
@@ -155,28 +178,60 @@ export function buildAuthModeHref(
   return `${basePath}?callbackUrl=${encodeURIComponent(safeTarget)}`;
 }
 
+function sanitizeAuthOrigin(rawOrigin: unknown): string {
+  if (typeof rawOrigin !== 'string') return CANONICAL_AUTH_ORIGIN;
+  if (
+    rawOrigin.length === 0 ||
+    rawOrigin.length > MAX_AUTH_REDIRECT_LENGTH ||
+    CONTROL_CHARS_RE.test(rawOrigin) ||
+    hasLoneSurrogates(rawOrigin)
+  ) {
+    return CANONICAL_AUTH_ORIGIN;
+  }
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || WHITESPACE_RE.test(trimmed)) {
+    return CANONICAL_AUTH_ORIGIN;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.origin !== 'null'
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    return CANONICAL_AUTH_ORIGIN;
+  }
+  return CANONICAL_AUTH_ORIGIN;
+}
+
 export function buildAuthEmailRedirectUrl(
   rawOrigin: unknown,
   redirectTarget: unknown
 ): string {
-  let safeOrigin = CANONICAL_AUTH_ORIGIN;
-  if (typeof rawOrigin === 'string') {
-    try {
-      const parsed = new URL(rawOrigin.trim());
-      if (
-        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
-        !parsed.username &&
-        !parsed.password &&
-        parsed.origin !== 'null'
-      ) {
-        safeOrigin = parsed.origin;
-      }
-    } catch {
-      safeOrigin = CANONICAL_AUTH_ORIGIN;
-    }
-  }
+  const safeOrigin = sanitizeAuthOrigin(rawOrigin);
   const safeTarget = sanitizeAuthRedirectTarget(redirectTarget);
   return `${safeOrigin}${safeTarget}`;
+}
+
+export function buildAuthForgotPasswordRedirectUrl(
+  rawOrigin: unknown,
+  redirectTarget: unknown
+): string {
+  const safeOrigin = sanitizeAuthOrigin(rawOrigin);
+  const safeLoginHref = buildAuthModeHref('/login', redirectTarget);
+  try {
+    const parsed = new URL(safeLoginHref, safeOrigin);
+    if (parsed.origin !== safeOrigin || parsed.pathname !== '/login') {
+      return `${safeOrigin}/login`;
+    }
+    return `${parsed.origin}${parsed.pathname}${parsed.search}`;
+  } catch {
+    return `${safeOrigin}/login`;
+  }
 }
 
 export function sanitizeAuthEmail(rawEmail: unknown): string {
@@ -286,16 +341,880 @@ function getSafeAuthOrigin(): string {
     if (typeof window === 'undefined' || !window.location) {
       return CANONICAL_AUTH_ORIGIN;
     }
-    const rawOrigin = window.location.origin;
-    if (typeof rawOrigin !== 'string') return CANONICAL_AUTH_ORIGIN;
-    const parsed = new URL(rawOrigin);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return parsed.origin;
-    }
+    return sanitizeAuthOrigin(window.location.origin);
   } catch {
     // Fall back to canonical origin when window.location is unavailable or opaque.
   }
   return CANONICAL_AUTH_ORIGIN;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function hasOwnProtoOrWriteOnlyAccessor(obj: object): boolean {
+  try {
+    if (Object.getOwnPropertyDescriptor(obj, '__proto__') !== undefined) {
+      return true;
+    }
+    const keys = Object.getOwnPropertyNames(obj);
+    if (keys.length > MAX_ENVELOPE_OWN_KEYS) {
+      return true;
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (key === undefined) continue;
+      if (key === '__proto__') return true;
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (desc && !('value' in desc) && typeof desc.get !== 'function') {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function readSafeOwnProperty(
+  obj: object,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(obj, key);
+  } catch {
+    return { ok: false };
+  }
+  if (!desc) {
+    return { ok: true, present: false, value: undefined };
+  }
+  if (!('value' in desc)) {
+    if (typeof desc.get !== 'function') {
+      return { ok: false };
+    }
+    try {
+      return { ok: true, present: true, value: desc.get.call(obj) };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, present: true, value: desc.value };
+}
+
+export function isAuthRequestTimeoutError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') return false;
+  try {
+    return AUTH_TIMEOUT_ERRORS.has(err);
+  } catch {
+    return false;
+  }
+}
+
+export async function withAuthRequestTimeout<T>(
+  request: PromiseLike<T> | (() => PromiseLike<T>),
+  timeoutMs: number = AUTH_REQUEST_TIMEOUT_MS,
+  controller?: AbortController
+): Promise<T> {
+  const effectiveTimeoutMs =
+    typeof timeoutMs === 'number' &&
+    Number.isFinite(timeoutMs) &&
+    timeoutMs > 0 &&
+    timeoutMs <= MAX_AUTH_REQUEST_TIMEOUT_MS
+      ? timeoutMs
+      : AUTH_REQUEST_TIMEOUT_MS;
+
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      timerId = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          controller?.abort();
+        } catch {
+          // Ignore abort errors from custom controllers.
+        }
+        const timeoutErr = new Error('Auth request timed out');
+        timeoutErr.name = 'AuthRequestTimeoutError';
+        AUTH_TIMEOUT_ERRORS.add(timeoutErr);
+        reject(timeoutErr);
+      }, effectiveTimeoutMs);
+
+      let pending: PromiseLike<T>;
+      try {
+        pending = typeof request === 'function' ? request() : request;
+      } catch (syncErr) {
+        settled = true;
+        reject(syncErr);
+        return;
+      }
+
+      Promise.resolve(pending).then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        }
+      );
+    });
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+export type ParsedSupabaseAuthEnvelope =
+  | {
+      readonly ok: true;
+      readonly error: unknown;
+      readonly hasSession: boolean;
+      readonly session: Record<string, unknown> | null;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | 'invalid_envelope'
+        | 'invalid_data'
+        | 'invalid_session'
+        | 'hostile_property';
+    };
+
+export function parseSupabaseAuthEnvelope(
+  rawEnvelope: unknown
+): ParsedSupabaseAuthEnvelope {
+  if (!isPlainObject(rawEnvelope)) {
+    return { ok: false, reason: 'invalid_envelope' };
+  }
+  if (hasOwnProtoOrWriteOnlyAccessor(rawEnvelope)) {
+    return { ok: false, reason: 'hostile_property' };
+  }
+
+  const errorProp = readSafeOwnProperty(rawEnvelope, 'error');
+  if (!errorProp.ok) {
+    return { ok: false, reason: 'hostile_property' };
+  }
+  const dataProp = readSafeOwnProperty(rawEnvelope, 'data');
+  if (!dataProp.ok) {
+    return { ok: false, reason: 'hostile_property' };
+  }
+  if (!dataProp.present && !errorProp.present) {
+    return { ok: false, reason: 'invalid_envelope' };
+  }
+
+  const hasError =
+    errorProp.present &&
+    errorProp.value !== null &&
+    errorProp.value !== undefined;
+
+  if (hasError) {
+    const errVal = errorProp.value;
+    if (typeof errVal === 'object' && errVal !== null) {
+      if (hasOwnProtoOrWriteOnlyAccessor(errVal)) {
+        return { ok: false, reason: 'hostile_property' };
+      }
+    } else if (typeof errVal === 'string') {
+      if (errVal.trim().length === 0) {
+        return { ok: false, reason: 'invalid_envelope' };
+      }
+    } else {
+      return { ok: false, reason: 'invalid_envelope' };
+    }
+  }
+
+  const dataVal = dataProp.value;
+  if (dataVal === null || dataVal === undefined) {
+    if (hasError) {
+      return {
+        ok: true,
+        error: errorProp.value,
+        hasSession: false,
+        session: null,
+      };
+    }
+    return { ok: false, reason: 'invalid_data' };
+  }
+
+  if (!isPlainObject(dataVal)) {
+    return { ok: false, reason: 'invalid_data' };
+  }
+  if (hasOwnProtoOrWriteOnlyAccessor(dataVal)) {
+    return { ok: false, reason: 'hostile_property' };
+  }
+
+  const sessionProp = readSafeOwnProperty(dataVal, 'session');
+  if (!sessionProp.ok) {
+    return { ok: false, reason: 'hostile_property' };
+  }
+
+  if (hasError) {
+    return {
+      ok: true,
+      error: errorProp.value,
+      hasSession: false,
+      session: null,
+    };
+  }
+
+  const sessionVal = sessionProp.value;
+  if (sessionVal === null || sessionVal === undefined) {
+    return {
+      ok: true,
+      error: null,
+      hasSession: false,
+      session: null,
+    };
+  }
+
+  if (!isPlainObject(sessionVal)) {
+    return { ok: false, reason: 'invalid_session' };
+  }
+  if (hasOwnProtoOrWriteOnlyAccessor(sessionVal)) {
+    return { ok: false, reason: 'hostile_property' };
+  }
+
+  const tokenProp = readSafeOwnProperty(sessionVal, 'access_token');
+  if (!tokenProp.ok) {
+    return { ok: false, reason: 'hostile_property' };
+  }
+  if (
+    typeof tokenProp.value !== 'string' ||
+    tokenProp.value.trim().length === 0 ||
+    CONTROL_CHARS_RE.test(tokenProp.value) ||
+    hasLoneSurrogates(tokenProp.value)
+  ) {
+    return { ok: false, reason: 'invalid_session' };
+  }
+
+  return {
+    ok: true,
+    error: null,
+    hasSession: true,
+    session: sessionVal,
+  };
+}
+
+export interface AuthPortalSupabaseClient {
+  readonly auth: {
+    signInWithPassword: (credentials: {
+      email: string;
+      password: string;
+    }) => Promise<unknown>;
+    signUp: (credentials: {
+      email: string;
+      password: string;
+      options?: {
+        emailRedirectTo?: string;
+        data?: {
+          full_name: string;
+        };
+      };
+    }) => Promise<unknown>;
+    resetPasswordForEmail: (
+      email: string,
+      options?: {
+        redirectTo?: string;
+      }
+    ) => Promise<unknown>;
+    signInWithOtp: (credentials: { email: string }) => Promise<unknown>;
+    verifyOtp: (params: {
+      email: string;
+      token: string;
+      type: 'email';
+    }) => Promise<unknown>;
+  };
+}
+
+export interface AuthPortalRequestRefs {
+  readonly mountedRef: { current: boolean };
+  readonly inFlightRef: { current: boolean };
+  readonly requestSeqRef: { current: number };
+  readonly activeControllerRef?: { current: AbortController | null };
+}
+
+export interface AuthPortalCopyMessages {
+  readonly errPasswordMismatch: string;
+  readonly errPasswordShort: string;
+  readonly errInvalidCredentials: string;
+  readonly errGeneric: string;
+  readonly okLogin: string;
+  readonly okRegister: string;
+  readonly okResetSent: string;
+  readonly okOtpSent: string;
+  readonly okOtpVerified: string;
+}
+
+export interface AuthPortalStateCallbacks {
+  readonly setLoading: (loading: boolean) => void;
+  readonly setErrorMessage: (message: string | null) => void;
+  readonly setSuccessMessage: (message: string | null) => void;
+  readonly navigateAfterAuth: (target: string, refreshAfter: boolean) => void;
+}
+
+export type AuthPortalExecutionOutcome =
+  | 'ignored_in_flight'
+  | 'ignored_empty_email'
+  | 'stale'
+  | 'validation_error'
+  | 'error'
+  | 'success';
+
+function mergeAbortSignals(
+  existing: AbortSignal | null | undefined,
+  controllerSignal: AbortSignal
+): AbortSignal {
+  if (!existing) return controllerSignal;
+  if (
+    typeof AbortSignal !== 'undefined' &&
+    typeof AbortSignal.any === 'function'
+  ) {
+    try {
+      return AbortSignal.any([existing, controllerSignal]);
+    } catch {
+      return controllerSignal;
+    }
+  }
+  return controllerSignal;
+}
+
+function canProxyPropertyValue(target: object, prop: PropertyKey): boolean {
+  const desc = Object.getOwnPropertyDescriptor(target, prop);
+  if (!desc) return true;
+  return desc.configurable === true || desc.writable === true;
+}
+
+function createScopedAuthClient(
+  auth: AuthPortalSupabaseClient['auth'],
+  controller: AbortController,
+  isStillActive: () => boolean
+): AuthPortalSupabaseClient['auth'] {
+  const isAbortedOrStale = () => controller.signal.aborted || !isStillActive();
+
+  let hasGuardedHooks = false;
+  try {
+    const rec = auth as unknown as Record<string, unknown>;
+    hasGuardedHooks =
+      typeof rec.fetch === 'function' ||
+      typeof rec._saveSession === 'function' ||
+      (typeof rec.storage === 'object' && rec.storage !== null);
+  } catch {
+    return auth;
+  }
+  if (!hasGuardedHooks) {
+    return auth;
+  }
+
+  return new Proxy(auth as unknown as Record<string, unknown>, {
+    get(target, prop, receiver) {
+      if (
+        prop === 'fetch' &&
+        typeof target.fetch === 'function' &&
+        canProxyPropertyValue(target, prop)
+      ) {
+        const baseFetch = target.fetch as (
+          input: RequestInfo | URL,
+          init?: RequestInit
+        ) => Promise<Response>;
+        return async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (isAbortedOrStale()) {
+            throw new DOMException('Auth request aborted', 'AbortError');
+          }
+          const mergedSignal = mergeAbortSignals(
+            init?.signal,
+            controller.signal
+          );
+          const response = await baseFetch.call(target, input, {
+            ...init,
+            signal: mergedSignal,
+          });
+          if (isAbortedOrStale()) {
+            try {
+              await response?.body?.cancel?.();
+            } catch {
+              // Best-effort cancellation of stale response stream.
+            }
+            throw new DOMException('Auth request aborted', 'AbortError');
+          }
+          return response;
+        };
+      }
+
+      if (
+        prop === '_saveSession' &&
+        typeof target._saveSession === 'function' &&
+        canProxyPropertyValue(target, prop)
+      ) {
+        const baseSaveSession = target._saveSession as (
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        return async (...args: unknown[]) => {
+          if (isAbortedOrStale()) {
+            throw new DOMException('Auth request aborted', 'AbortError');
+          }
+          return baseSaveSession.apply(target, args);
+        };
+      }
+
+      if (
+        prop === '_notifyAllSubscribers' &&
+        typeof target._notifyAllSubscribers === 'function' &&
+        canProxyPropertyValue(target, prop)
+      ) {
+        const baseNotify = target._notifyAllSubscribers as (
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        return async (...args: unknown[]) => {
+          if (isAbortedOrStale()) {
+            return;
+          }
+          return baseNotify.apply(target, args);
+        };
+      }
+
+      if (
+        (prop === 'storage' || prop === 'userStorage') &&
+        typeof target[prop] === 'object' &&
+        target[prop] !== null &&
+        canProxyPropertyValue(target, prop)
+      ) {
+        const baseStorage = target[prop] as Record<string, unknown>;
+        return new Proxy(baseStorage, {
+          get(storageTarget, storageProp, storageReceiver) {
+            if (
+              (storageProp === 'setItem' || storageProp === 'removeItem') &&
+              typeof storageTarget[storageProp] === 'function' &&
+              canProxyPropertyValue(storageTarget, storageProp)
+            ) {
+              const baseMethod = storageTarget[storageProp] as (
+                ...args: unknown[]
+              ) => unknown;
+              return (...args: unknown[]) => {
+                if (isAbortedOrStale()) {
+                  return;
+                }
+                return baseMethod.apply(storageTarget, args);
+              };
+            }
+            const storageVal = Reflect.get(
+              storageTarget,
+              storageProp,
+              storageReceiver
+            );
+            return typeof storageVal === 'function'
+              ? storageVal.bind(storageTarget)
+              : storageVal;
+          },
+        });
+      }
+
+      return Reflect.get(target, prop, receiver);
+    },
+    set(target, prop, value) {
+      return Reflect.set(target, prop, value, target);
+    },
+  }) as unknown as AuthPortalSupabaseClient['auth'];
+}
+
+export function invalidateAuthPortalRequests(
+  refs: AuthPortalRequestRefs,
+  options?: { readonly unmount?: boolean }
+): number {
+  if (options?.unmount) {
+    refs.mountedRef.current = false;
+  }
+  refs.requestSeqRef.current += 1;
+  refs.inFlightRef.current = false;
+  const activeCtrl = refs.activeControllerRef?.current;
+  if (refs.activeControllerRef) {
+    refs.activeControllerRef.current = null;
+  }
+  if (activeCtrl) {
+    try {
+      activeCtrl.abort();
+    } catch {
+      // Ignore abort errors from custom controllers.
+    }
+  }
+  return refs.requestSeqRef.current;
+}
+
+function isActiveAuthRequest(
+  refs: AuthPortalRequestRefs,
+  seq: number
+): boolean {
+  return refs.mountedRef.current && refs.requestSeqRef.current === seq;
+}
+
+export interface ExecuteAuthPortalSubmissionInput {
+  readonly mode: RateAuthMode;
+  readonly email: string;
+  readonly password: string;
+  readonly confirmPassword: string;
+  readonly fullName: string;
+  readonly otpToken: string;
+  readonly redirectTarget: string;
+  readonly origin: string;
+  readonly copy: AuthPortalCopyMessages;
+  readonly refs: AuthPortalRequestRefs;
+  readonly callbacks: AuthPortalStateCallbacks;
+  readonly getSupabase: () => AuthPortalSupabaseClient;
+  readonly timeoutMs?: number;
+}
+
+export async function executeAuthPortalSubmission(
+  input: ExecuteAuthPortalSubmissionInput
+): Promise<AuthPortalExecutionOutcome> {
+  const { refs, callbacks, copy } = input;
+  if (!refs.mountedRef.current || refs.inFlightRef.current) {
+    return 'ignored_in_flight';
+  }
+
+  refs.inFlightRef.current = true;
+  const seq = (refs.requestSeqRef.current += 1);
+  const controller = new AbortController();
+  if (refs.activeControllerRef) {
+    refs.activeControllerRef.current = controller;
+  }
+  const isStillActive = () => isActiveAuthRequest(refs, seq);
+
+  callbacks.setErrorMessage(null);
+  callbacks.setSuccessMessage(null);
+  callbacks.setLoading(true);
+
+  const timeoutMs = input.timeoutMs ?? AUTH_REQUEST_TIMEOUT_MS;
+  const safeRedirectTarget = sanitizeAuthRedirectTarget(input.redirectTarget);
+
+  try {
+    const trimmedEmail = sanitizeAuthEmail(input.email);
+
+    if (input.mode === 'login') {
+      if (input.password.length < PASSWORD_MIN_LENGTH) {
+        if (isStillActive()) {
+          callbacks.setErrorMessage(copy.errPasswordShort);
+        }
+        return 'validation_error';
+      }
+
+      const auth = createScopedAuthClient(
+        input.getSupabase().auth,
+        controller,
+        isStillActive
+      );
+      const raw = await withAuthRequestTimeout(
+        () =>
+          auth.signInWithPassword({
+            email: trimmedEmail,
+            password: input.password,
+          }),
+        timeoutMs,
+        controller
+      );
+
+      if (!isStillActive()) return 'stale';
+
+      const parsed = parseSupabaseAuthEnvelope(raw);
+      if (!parsed.ok || parsed.error !== null || !parsed.hasSession) {
+        callbacks.setErrorMessage(
+          parsed.ok
+            ? extractSafeAuthErrorMessage(
+                parsed.error,
+                copy.errInvalidCredentials
+              )
+            : copy.errInvalidCredentials
+        );
+        return 'error';
+      }
+
+      callbacks.setSuccessMessage(copy.okLogin);
+      if (!isStillActive()) return 'stale';
+      callbacks.navigateAfterAuth(safeRedirectTarget, true);
+      return 'success';
+    }
+
+    if (input.mode === 'register') {
+      if (input.password.length < PASSWORD_MIN_LENGTH) {
+        if (isStillActive()) {
+          callbacks.setErrorMessage(copy.errPasswordShort);
+        }
+        return 'validation_error';
+      }
+      if (input.password !== input.confirmPassword) {
+        if (isStillActive()) {
+          callbacks.setErrorMessage(copy.errPasswordMismatch);
+        }
+        return 'validation_error';
+      }
+
+      const auth = createScopedAuthClient(
+        input.getSupabase().auth,
+        controller,
+        isStillActive
+      );
+      const raw = await withAuthRequestTimeout(
+        () =>
+          auth.signUp({
+            email: trimmedEmail,
+            password: input.password,
+            options: {
+              emailRedirectTo: buildAuthEmailRedirectUrl(
+                input.origin,
+                safeRedirectTarget
+              ),
+              data: {
+                full_name: sanitizeAuthFullName(input.fullName, trimmedEmail),
+              },
+            },
+          }),
+        timeoutMs,
+        controller
+      );
+
+      if (!isStillActive()) return 'stale';
+
+      const parsed = parseSupabaseAuthEnvelope(raw);
+      if (!parsed.ok || parsed.error !== null) {
+        callbacks.setErrorMessage(
+          parsed.ok
+            ? extractSafeAuthErrorMessage(parsed.error, copy.errGeneric)
+            : copy.errGeneric
+        );
+        return 'error';
+      }
+
+      callbacks.setSuccessMessage(copy.okRegister);
+      if (parsed.hasSession && isStillActive()) {
+        callbacks.navigateAfterAuth(safeRedirectTarget, true);
+      }
+      return 'success';
+    }
+
+    if (input.mode === 'forgot-password') {
+      const auth = createScopedAuthClient(
+        input.getSupabase().auth,
+        controller,
+        isStillActive
+      );
+      const raw = await withAuthRequestTimeout(
+        () =>
+          auth.resetPasswordForEmail(trimmedEmail, {
+            redirectTo: buildAuthForgotPasswordRedirectUrl(
+              input.origin,
+              safeRedirectTarget
+            ),
+          }),
+        timeoutMs,
+        controller
+      );
+
+      if (!isStillActive()) return 'stale';
+
+      const parsed = parseSupabaseAuthEnvelope(raw);
+      if (!parsed.ok || parsed.error !== null) {
+        callbacks.setErrorMessage(
+          parsed.ok
+            ? extractSafeAuthErrorMessage(parsed.error, copy.errGeneric)
+            : copy.errGeneric
+        );
+        return 'error';
+      }
+
+      callbacks.setSuccessMessage(copy.okResetSent);
+      return 'success';
+    }
+
+    if (input.mode === 'two-factor-auth') {
+      const cleanOtp = sanitizeAuthOtp(input.otpToken);
+      const auth = createScopedAuthClient(
+        input.getSupabase().auth,
+        controller,
+        isStillActive
+      );
+
+      if (!cleanOtp) {
+        const raw = await withAuthRequestTimeout(
+          () =>
+            auth.signInWithOtp({
+              email: trimmedEmail,
+            }),
+          timeoutMs,
+          controller
+        );
+
+        if (!isStillActive()) return 'stale';
+
+        const parsed = parseSupabaseAuthEnvelope(raw);
+        if (!parsed.ok || parsed.error !== null) {
+          callbacks.setErrorMessage(
+            parsed.ok
+              ? extractSafeAuthErrorMessage(parsed.error, copy.errGeneric)
+              : copy.errGeneric
+          );
+          return 'error';
+        }
+
+        callbacks.setSuccessMessage(copy.okOtpSent);
+        return 'success';
+      }
+
+      const raw = await withAuthRequestTimeout(
+        () =>
+          auth.verifyOtp({
+            email: trimmedEmail,
+            token: cleanOtp,
+            type: 'email',
+          }),
+        timeoutMs,
+        controller
+      );
+
+      if (!isStillActive()) return 'stale';
+
+      const parsed = parseSupabaseAuthEnvelope(raw);
+      if (!parsed.ok || parsed.error !== null || !parsed.hasSession) {
+        callbacks.setErrorMessage(
+          parsed.ok
+            ? extractSafeAuthErrorMessage(parsed.error, copy.errGeneric)
+            : copy.errGeneric
+        );
+        return 'error';
+      }
+
+      callbacks.setSuccessMessage(copy.okOtpVerified);
+      if (!isStillActive()) return 'stale';
+      callbacks.navigateAfterAuth(safeRedirectTarget, true);
+      return 'success';
+    }
+
+    if (isStillActive()) {
+      callbacks.setErrorMessage(copy.errGeneric);
+    }
+    return 'error';
+  } catch (err) {
+    if (!isStillActive()) return 'stale';
+    const message = isAuthRequestTimeoutError(err)
+      ? copy.errGeneric
+      : extractSafeAuthErrorMessage(err, copy.errGeneric);
+    callbacks.setErrorMessage(message);
+    return 'error';
+  } finally {
+    if (refs.requestSeqRef.current === seq) {
+      if (
+        refs.activeControllerRef &&
+        refs.activeControllerRef.current === controller
+      ) {
+        refs.activeControllerRef.current = null;
+      }
+      refs.inFlightRef.current = false;
+      if (refs.mountedRef.current) {
+        callbacks.setLoading(false);
+      }
+    }
+  }
+}
+
+export interface ExecuteSendOtpRequestInput {
+  readonly email: string;
+  readonly copy: Pick<AuthPortalCopyMessages, 'errGeneric' | 'okOtpSent'>;
+  readonly refs: AuthPortalRequestRefs;
+  readonly callbacks: Pick<
+    AuthPortalStateCallbacks,
+    'setLoading' | 'setErrorMessage' | 'setSuccessMessage'
+  >;
+  readonly getSupabase: () => AuthPortalSupabaseClient;
+  readonly timeoutMs?: number;
+}
+
+export async function executeSendOtpRequest(
+  input: ExecuteSendOtpRequestInput
+): Promise<AuthPortalExecutionOutcome> {
+  const { refs, callbacks, copy } = input;
+  if (!refs.mountedRef.current || refs.inFlightRef.current) {
+    return 'ignored_in_flight';
+  }
+
+  const trimmedEmail = sanitizeAuthEmail(input.email);
+  if (!trimmedEmail) {
+    return 'ignored_empty_email';
+  }
+
+  refs.inFlightRef.current = true;
+  const seq = (refs.requestSeqRef.current += 1);
+  const controller = new AbortController();
+  if (refs.activeControllerRef) {
+    refs.activeControllerRef.current = controller;
+  }
+  const isStillActive = () => isActiveAuthRequest(refs, seq);
+
+  callbacks.setErrorMessage(null);
+  callbacks.setSuccessMessage(null);
+  callbacks.setLoading(true);
+
+  try {
+    const auth = createScopedAuthClient(
+      input.getSupabase().auth,
+      controller,
+      isStillActive
+    );
+    const raw = await withAuthRequestTimeout(
+      () =>
+        auth.signInWithOtp({
+          email: trimmedEmail,
+        }),
+      input.timeoutMs ?? AUTH_REQUEST_TIMEOUT_MS,
+      controller
+    );
+
+    if (!isStillActive()) return 'stale';
+
+    const parsed = parseSupabaseAuthEnvelope(raw);
+    if (!parsed.ok || parsed.error !== null) {
+      callbacks.setErrorMessage(
+        parsed.ok
+          ? extractSafeAuthErrorMessage(parsed.error, copy.errGeneric)
+          : copy.errGeneric
+      );
+      return 'error';
+    }
+
+    callbacks.setSuccessMessage(copy.okOtpSent);
+    return 'success';
+  } catch (err) {
+    if (!isStillActive()) return 'stale';
+    const message = isAuthRequestTimeoutError(err)
+      ? copy.errGeneric
+      : extractSafeAuthErrorMessage(err, copy.errGeneric);
+    callbacks.setErrorMessage(message);
+    return 'error';
+  } finally {
+    if (refs.requestSeqRef.current === seq) {
+      if (
+        refs.activeControllerRef &&
+        refs.activeControllerRef.current === controller
+      ) {
+        refs.activeControllerRef.current = null;
+      }
+      refs.inFlightRef.current = false;
+      if (refs.mountedRef.current) {
+        callbacks.setLoading(false);
+      }
+    }
+  }
 }
 
 export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
@@ -351,13 +1270,10 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const inFlightRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const prevModeRef = useRef<RateAuthMode>(mode);
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState(() =>
@@ -372,6 +1288,31 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
   );
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      invalidateAuthPortalRequests(
+        { mountedRef, inFlightRef, requestSeqRef, activeControllerRef },
+        { unmount: true }
+      );
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevModeRef.current !== mode) {
+      prevModeRef.current = mode;
+      invalidateAuthPortalRequests({
+        mountedRef,
+        inFlightRef,
+        requestSeqRef,
+        activeControllerRef,
+      });
+      setLoading(false);
+      setErrorMessage(null);
+      setSuccessMessage(null);
+    }
+  }, [mode]);
+
   const redirectTarget = resolveAuthPortalRedirectTarget(searchParams);
   const loginHref = buildAuthModeHref('/login', redirectTarget);
   const registerHref = buildAuthModeHref('/register', redirectTarget);
@@ -379,13 +1320,14 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
   const forgotHref = buildAuthModeHref('/forgot-password', redirectTarget);
 
   const navigateAfterAuth = (target: string, refreshAfter: boolean) => {
+    const activeSeq = requestSeqRef.current;
     try {
       router.push(target);
       if (refreshAfter) {
         router.refresh();
       }
     } catch {
-      if (mountedRef.current) {
+      if (mountedRef.current && requestSeqRef.current === activeSeq) {
         setErrorMessage(copy.errGeneric);
       }
     }
@@ -393,172 +1335,41 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMessage(null);
-    setSuccessMessage(null);
-    setLoading(true);
-
-    try {
-      const supabase = getBrowserSupabase();
-      const trimmedEmail = sanitizeAuthEmail(email);
-
-      if (mode === 'login') {
-        if (password.length < PASSWORD_MIN_LENGTH) {
-          if (mountedRef.current) {
-            setErrorMessage(copy.errPasswordShort);
-          }
-          return;
-        }
-
-        const { data: sbData, error: sbError } =
-          await supabase.auth.signInWithPassword({
-            email: trimmedEmail,
-            password,
-          });
-
-        if (!mountedRef.current) return;
-
-        if (sbError || !sbData?.session) {
-          setErrorMessage(
-            extractSafeAuthErrorMessage(sbError, copy.errInvalidCredentials)
-          );
-          return;
-        }
-
-        setSuccessMessage(copy.okLogin);
-        navigateAfterAuth(redirectTarget, true);
-        return;
-      }
-
-      if (mode === 'register') {
-        if (password.length < PASSWORD_MIN_LENGTH) {
-          if (mountedRef.current) {
-            setErrorMessage(copy.errPasswordShort);
-          }
-          return;
-        }
-        if (password !== confirmPassword) {
-          if (mountedRef.current) {
-            setErrorMessage(copy.errPasswordMismatch);
-          }
-          return;
-        }
-
-        const origin = getSafeAuthOrigin();
-        const { data, error } = await supabase.auth.signUp({
-          email: trimmedEmail,
-          password,
-          options: {
-            emailRedirectTo: buildAuthEmailRedirectUrl(origin, redirectTarget),
-            data: {
-              full_name: sanitizeAuthFullName(fullName, trimmedEmail),
-            },
-          },
-        });
-
-        if (!mountedRef.current) return;
-
-        if (error) {
-          setErrorMessage(extractSafeAuthErrorMessage(error, copy.errGeneric));
-          return;
-        }
-
-        setSuccessMessage(copy.okRegister);
-        if (data?.session) {
-          navigateAfterAuth(redirectTarget, true);
-        }
-        return;
-      }
-
-      if (mode === 'forgot-password') {
-        const origin = getSafeAuthOrigin();
-        const { error } = await supabase.auth.resetPasswordForEmail(
-          trimmedEmail,
-          {
-            redirectTo: `${origin}${loginHref}`,
-          }
-        );
-
-        if (!mountedRef.current) return;
-
-        if (error) {
-          setErrorMessage(extractSafeAuthErrorMessage(error, copy.errGeneric));
-          return;
-        }
-
-        setSuccessMessage(copy.okResetSent);
-        return;
-      }
-
-      if (mode === 'two-factor-auth') {
-        const cleanOtp = sanitizeAuthOtp(otpToken);
-        if (!cleanOtp) {
-          const { error } = await supabase.auth.signInWithOtp({
-            email: trimmedEmail,
-          });
-          if (!mountedRef.current) return;
-          if (error) {
-            setErrorMessage(
-              extractSafeAuthErrorMessage(error, copy.errGeneric)
-            );
-          } else {
-            setSuccessMessage(copy.okOtpSent);
-          }
-          return;
-        }
-
-        const { error } = await supabase.auth.verifyOtp({
-          email: trimmedEmail,
-          token: cleanOtp,
-          type: 'email',
-        });
-
-        if (!mountedRef.current) return;
-
-        if (error) {
-          setErrorMessage(extractSafeAuthErrorMessage(error, copy.errGeneric));
-          return;
-        }
-
-        setSuccessMessage(copy.okOtpVerified);
-        navigateAfterAuth(redirectTarget, true);
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setErrorMessage(extractSafeAuthErrorMessage(err, copy.errGeneric));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setLoading(false);
-      }
-    }
+    if (inFlightRef.current) return;
+    await executeAuthPortalSubmission({
+      mode,
+      email,
+      password,
+      confirmPassword,
+      fullName,
+      otpToken,
+      redirectTarget,
+      origin: getSafeAuthOrigin(),
+      copy,
+      refs: { mountedRef, inFlightRef, requestSeqRef, activeControllerRef },
+      callbacks: {
+        setLoading,
+        setErrorMessage,
+        setSuccessMessage,
+        navigateAfterAuth,
+      },
+      getSupabase: getBrowserSupabase,
+    });
   };
 
   const handleSendOtpCode = async () => {
-    const trimmedEmail = sanitizeAuthEmail(email);
-    if (!trimmedEmail) return;
-    setErrorMessage(null);
-    setSuccessMessage(null);
-    setLoading(true);
-    try {
-      const supabase = getBrowserSupabase();
-      const { error } = await supabase.auth.signInWithOtp({
-        email: trimmedEmail,
-      });
-      if (!mountedRef.current) return;
-      if (error) {
-        setErrorMessage(extractSafeAuthErrorMessage(error, copy.errGeneric));
-      } else {
-        setSuccessMessage(copy.okOtpSent);
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setErrorMessage(extractSafeAuthErrorMessage(err, copy.errGeneric));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setLoading(false);
-      }
-    }
+    if (inFlightRef.current) return;
+    await executeSendOtpRequest({
+      email,
+      copy,
+      refs: { mountedRef, inFlightRef, requestSeqRef, activeControllerRef },
+      callbacks: {
+        setLoading,
+        setErrorMessage,
+        setSuccessMessage,
+      },
+      getSupabase: getBrowserSupabase,
+    });
   };
 
   const headingTitle =
