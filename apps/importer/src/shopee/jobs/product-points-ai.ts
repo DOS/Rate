@@ -65,6 +65,7 @@ const DEFAULT_WAIT_MINUTES = 30;
 const MAX_WAIT_MINUTES = 1440;
 const POLL_MS = 5_000;
 const MAX_DENSE_ARRAY_ITEMS = 50_000;
+export const MAX_CATALOG_ARRAY_ITEMS = 2_000_000;
 const MAX_CLI_ARG_LENGTH = 1024;
 const MAX_POINT_BODY_CHARS = 16_384;
 const MAX_TIMESTAMP_CHARS = 128;
@@ -223,7 +224,11 @@ function ownProp(obj: unknown, key: string): unknown {
   return value === OWN_PROP_THREW ? undefined : value;
 }
 
-function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_ARRAY_ITEMS): T[] {
+export function denseArrayElements<T = unknown>(
+  value: unknown,
+  maxItems = MAX_DENSE_ARRAY_ITEMS,
+  failOnExceed = false
+): T[] {
   if (!safeIsArray(value)) {
     return [];
   }
@@ -235,8 +240,11 @@ function denseArrayElements<T = unknown>(value: unknown, maxItems = MAX_DENSE_AR
   }
   const safeMax =
     typeof maxItems === 'number' && Number.isInteger(maxItems) && maxItems >= 0
-      ? Math.min(maxItems, MAX_DENSE_ARRAY_ITEMS)
+      ? Math.min(Object.is(maxItems, -0) ? 0 : maxItems, MAX_CATALOG_ARRAY_ITEMS)
       : MAX_DENSE_ARRAY_ITEMS;
+  if (failOnExceed === true && typeof rawLength === 'number' && rawLength > safeMax) {
+    throw new Error(`Catalog array exceeds maximum length ${safeMax}`);
+  }
   if (typeof rawLength !== 'number' || !Number.isInteger(rawLength) || rawLength <= 0) {
     return [];
   }
@@ -1060,6 +1068,9 @@ async function selectIn<T>(
     if (!safeIsArray(chunkRows)) {
       throw new Error(`${table}: fetchByKey returned non-array response.`);
     }
+    if (rows.length + chunkRows.length > MAX_CATALOG_ARRAY_ITEMS) {
+      throw new Error(`Catalog array exceeds maximum length ${MAX_CATALOG_ARRAY_ITEMS}`);
+    }
     for (const row of chunkRows) {
       rows.push(row);
     }
@@ -1283,7 +1294,7 @@ export async function runProductPointsAiJob(
     string,
     Pick<StoredProductPointRow, 'id' | 'master_id' | 'method' | 'updated_at'>[]
   >();
-  for (const rawRow of denseArrayElements(stored)) {
+  for (const rawRow of denseArrayElements(stored, MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(rawRow)) continue;
     const rowId = readNonEmptyId(rawRow, 'id');
     const masterId = readNonEmptyId(rawRow, 'master_id', true);
@@ -1378,7 +1389,7 @@ export async function runProductPointsAiJob(
     dueMasterIds
   );
   const crawledListings: { id: string; cluster_id: string }[] = [];
-  for (const rawListing of denseArrayElements(listings)) {
+  for (const rawListing of denseArrayElements(listings, MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(rawListing)) continue;
     const listingId = readNonEmptyId(rawListing, 'id');
     const clusterId = readNonEmptyId(rawListing, 'cluster_id', true);
@@ -1396,7 +1407,7 @@ export async function runProductPointsAiJob(
     crawledListings.map(l => l.id)
   );
   const countedReviews: PointReviewRow[] = [];
-  for (const rawReview of denseArrayElements(reviews)) {
+  for (const rawReview of denseArrayElements(reviews, MAX_CATALOG_ARRAY_ITEMS, true)) {
     const sanitized = sanitizePointReviewRow(rawReview);
     if (sanitized) countedReviews.push(sanitized);
   }
@@ -1410,7 +1421,7 @@ export async function runProductPointsAiJob(
   );
 
   const slugByCat = new Map<string, string>();
-  for (const rawCat of denseArrayElements(categories)) {
+  for (const rawCat of denseArrayElements(categories, MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(rawCat)) continue;
     const catId = readNonEmptyId(rawCat, 'id');
     const slug = readCleanString(rawCat, 'slug');
@@ -1418,7 +1429,7 @@ export async function runProductPointsAiJob(
   }
 
   const catByMaster = new Map<string, string | null>();
-  for (const rawMaster of denseArrayElements(masters)) {
+  for (const rawMaster of denseArrayElements(masters, MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(rawMaster)) continue;
     const masterId = readNonEmptyId(rawMaster, 'id', true);
     if (!masterId) continue;
@@ -1430,7 +1441,7 @@ export async function runProductPointsAiJob(
   const reviewById = new Map(countedReviews.map(r => [r.id, r]));
   const linesByMaster = new Map<string, PointLine[]>();
 
-  for (const rawPt of denseArrayElements(reviewPoints)) {
+  for (const rawPt of denseArrayElements(reviewPoints, MAX_CATALOG_ARRAY_ITEMS, true)) {
     if (!isPlainRecord(rawPt)) continue;
     const ptId = readNonEmptyId(rawPt, 'id');
     const reviewId = readNonEmptyId(rawPt, 'review_id');
@@ -1697,7 +1708,7 @@ export async function runProductPointsAiJob(
       query => query.eq('master_id', id).eq('method', 'ai')
     );
     const currentAiIds: string[] = [];
-    for (const r of denseArrayElements(currentAiRows)) {
+    for (const r of denseArrayElements(currentAiRows, MAX_CATALOG_ARRAY_ITEMS, true)) {
       if (!isPlainRecord(r)) continue;
       const rowId = readNonEmptyId(r, 'id');
       if (rowId) currentAiIds.push(rowId);
