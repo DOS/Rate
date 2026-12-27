@@ -3332,13 +3332,13 @@ async function main() {
     'GET /api/v1/rate/deals 200 Cache-Control degradedReason must cover item-link degradation'
   );
 
-  // Verify /api/v1/rate/markdown 429 does not fabricate code: RATE_LIMIT_EXCEEDED
-  // (live route calls jsonApiError(429, ...) without a code field).
-  assert.doesNotMatch(
+  // Verify /api/v1/rate/markdown 429 documents code: RATE_LIMIT_EXCEEDED
+  // (aligned with Wave 184 hardened markdownJsonErrorResponse(429, ..., { code: 'RATE_LIMIT_EXCEEDED' })).
+  assert.match(
     spec.paths['/api/v1/rate/markdown']?.get?.responses['429']?.description ??
       '',
     /RATE_LIMIT_EXCEEDED/,
-    'GET /api/v1/rate/markdown 429 must not claim code: RATE_LIMIT_EXCEEDED'
+    'GET /api/v1/rate/markdown 429 must document code: RATE_LIMIT_EXCEEDED'
   );
 
   console.warn(

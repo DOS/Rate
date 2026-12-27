@@ -1331,7 +1331,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render dynamic PNG OpenGraph and 4:5 social truth cards for products, versus, deals, combos, and businesses',
           description:
-            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Uses strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, or query strings exceeding 512 chars (800 chars for `type=combo`) return 400. All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance).',
+            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Fail-fast validates bounded request URLs before charging the 60/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Also applies strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, lone surrogates, or query strings exceeding 512 chars (800 chars for `type=combo`) return HTTP 400 (`INVALID_QUERY`). All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance); advertises `RateLimit-Policy: 60;w=60` on 200, 400, 404, 500, and 503 responses (plus per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` on degraded `no-store` renders and post-limiter error responses), while 429 omits `RateLimit-Policy` and returns `code: "RATE_LIMIT_EXCEEDED"` with `Retry-After` and `RateLimit-*`. Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across all 5 card types (`product`, `versus`, `deals`, `combo`, `business`) when upstream data is temporarily unavailable. Every response includes `X-Content-Type-Options: nosniff`, and error responses include `X-Robots-Tag: noindex, nofollow`.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1452,7 +1452,8 @@ function buildBaseRateOpenApiSpec(
           ],
           responses: {
             '200': {
-              description: 'Rendered PNG truth card image (`image/png`).',
+              description:
+                'Rendered PNG truth card image (`image/png`) with `X-Content-Type-Options: nosniff` and `RateLimit-Policy: 60;w=60` (degraded `no-store` renders also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=3600, stale-while-revalidate=86400',
@@ -1473,8 +1474,13 @@ function buildBaseRateOpenApiSpec(
                   },
                 },
                 'X-Content-Type-Options': {
-                  description: 'Prevents MIME sniffing.',
+                  description: 'Prevents MIME sniffing (`nosniff`).',
                   schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`). Degraded `no-store` renders also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`.',
+                  schema: { type: 'string', example: '60;w=60' },
                 },
               },
               content: {
@@ -1483,32 +1489,126 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': publicNoStoreErrorResponse(
-              'Invalid or unsupported OG truth card query parameters.'
+            '400': errorResponse(
+              'Invalid or malformed request URL (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative/backslash prefix, ASCII control characters, or raw UTF-16 lone surrogates; rejected fail-fast before charging the 60/min rate limiter) or invalid/unsupported OG truth card query parameters (`code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when rejected after rate limiting).',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of error responses (`noindex, nofollow`).',
+                  schema: { type: 'string', example: 'noindex, nofollow' },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+              }
             ),
             '404': errorResponse(
-              'Catalog entity not found for OG truth card.',
+              'Catalog entity not found for OG truth card. Always returned with `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (degraded `no-store` misses also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
               {
                 'Cache-Control': {
                   description:
-                    'Short edge cache (`public, max-age=0, s-maxage=60`) on clean misses; returns `no-store` when auxiliary reads degraded.',
+                    'Short edge cache (`public, max-age=0, s-maxage=60`) on clean misses; returns `no-store` (with per-caller `RateLimit-*` headers) when auxiliary reads degraded.',
                   schema: {
                     type: 'string',
                     example: 'public, max-age=0, s-maxage=60',
                   },
                 },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of error responses (`noindex, nofollow`).',
+                  schema: { type: 'string', example: 'noindex, nofollow' },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
               }
             ),
-            '429': publicRateLimitedResponse(
-              'More than 60 OG card renders per minute from this client IP.',
-              60,
-              60
+            '429': errorResponse(
+              'More than 60 OG card renders per minute from this client IP (counted per server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` (`RateLimit-Policy` is omitted on 429).',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of rate-limited responses (`noindex, nofollow`).',
+                  schema: { type: 'string', example: 'noindex, nofollow' },
+                },
+                'Retry-After': {
+                  description: 'Seconds to wait before retrying.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active rate-limit window.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window (0 on 429).',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+              }
             ),
-            '500': publicNoStoreErrorResponse(
-              'Failed to generate OG truth card.'
+            '500': errorResponse(
+              'Failed to generate OG truth card. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when evaluated after rate limiting).',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of error responses (`noindex, nofollow`).',
+                  schema: { type: 'string', example: 'noindex, nofollow' },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+              }
             ),
-            '503': publicNoStoreErrorResponse(
-              'Business directory is temporarily unavailable while resolving a `type=business` OG truth card.'
+            '503': errorResponse(
+              'Upstream catalog, Deal Radar, versus, combo-cart, or business directory data is temporarily unavailable across any of the 5 OG truth card types (`product`, `versus`, `deals`, `combo`, `business`; `code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `RateLimit-Policy: 60;w=60`).',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of error responses (`noindex, nofollow`).',
+                  schema: { type: 'string', example: 'noindex, nofollow' },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+              }
             ),
           },
         },
@@ -1519,7 +1619,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render a clean, bounded Markdown view for negotiable public Rate routes',
           description:
-            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
+            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), plus direct API `/combo-cart` (multi-platform combo cart optimizer plan or usage guide). `/deals` renders verified genuine deals, fake-sale traps, cross-platform price spread leaders, and strict 5-star ratings (`★ X.X/5`, User rating before Expert rating). Fail-fast validates bounded request URLs before checking rate limits (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Direct API requests are limited to 120 requests/min (`RateLimit-Policy: 120;w=60` on 429), and `/combo-cart?items=...` is additionally limited to 60 requests/min (`RateLimit-Policy: 60;w=60`), returning HTTP 429 (`code: "RATE_LIMIT_EXCEEDED"`). Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across routes when upstream data is temporarily unavailable, while preserving Wave 118 degraded HTTP `200` (`Cache-Control: no-store`) when auxiliary `place_details` enrichment fails on place product routes. Every response includes `X-Content-Type-Options: nosniff`, and error plus direct Markdown responses include `X-Robots-Tag: noindex`. Backed strictly by cached server loaders and static locale catalogs, and also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1527,7 +1627,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: true,
               description:
-                'Canonical public Rate route path to render (e.g. `/`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/inspect`, `/compare`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
+                'Canonical public Rate route path or direct API Markdown view to render (e.g. `/`, `/categories`, `/chains`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/combo-cart`, `/inspect`, `/leaderboard`, `/requests`, `/reviewers/tech-reviewer`, `/compare`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
               schema: { type: 'string', maxLength: 512 },
             },
             {
@@ -1545,25 +1645,44 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Clean Markdown document (`text/markdown; charset=utf-8`) with canonical URL, `Observed At` timestamp, VND pricing, and 5-star ratings.',
+                'Clean Markdown document (`text/markdown; charset=utf-8`) with canonical URL, `Observed At` timestamp, VND pricing, 5-star ratings, `Vary: Accept, Accept-Language`, and `X-Content-Type-Options: nosniff`.',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=300, stale-while-revalidate=3600',
                   {
                     degradedReason:
-                      'primary or auxiliary DB reads degrade (covering `/`, `/categories`, `/chains`, `/combo-cart`, `/deals`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/requests`, `/merchants/{slug}`, `/compare/{a}-vs-{b}`, `/{category}`, and `/{category}/{slug}`)',
+                      'primary or auxiliary DB reads degrade (covering `/`, `/categories`, `/chains`, `/combo-cart`, `/deals`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/requests`, `/merchants/{slug}`, `/compare/{a}-vs-{b}`, `/{category}`, and `/{category}/{slug}`, including Wave 118 auxiliary `place_details` enrichment failures on place product routes)',
                     extraNotes:
                       'Static routes (`/compare`, `/developers`, `/inspect`, `/faq`, `/about-us`, `/methodology`, `/privacy-policy`, `/terms`, `/contact-us`, and `/combo-cart` without `items`) use `public, s-maxage=3600, stale-while-revalidate=86400`; `/combo-cart?items=...` uses `public, s-maxage=60, stale-while-revalidate=300` on clean reads (or `no-store` when Item slug/compare-pin resolution or auxiliary item category-slug reads degrade); cookie-customized negotiated requests return `private, no-store`.',
                   }
                 ),
                 Vary: {
                   description:
-                    'Indicates content negotiation varies on `Accept`.',
-                  schema: { type: 'string', example: 'Accept' },
+                    'Indicates content negotiation varies on `Accept` and `Accept-Language`.',
+                  schema: {
+                    type: 'string',
+                    example: 'Accept, Accept-Language',
+                  },
+                },
+                'Content-Signal': {
+                  description: 'Machine-readable AI content usage signal.',
+                  schema: {
+                    type: 'string',
+                    example: 'ai-train=yes, search=yes, ai-input=yes',
+                  },
+                },
+                'X-Markdown-Tokens': {
+                  description:
+                    'Approximate LLM token count estimate for the Markdown response body.',
+                  schema: { type: 'integer', example: 420 },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
                 },
                 'X-Robots-Tag': {
                   description:
-                    'Prevents search engines from indexing the Markdown representation directly.',
+                    'Prevents search engines from indexing direct `/api/v1/rate/markdown` responses (`noindex`).',
                   schema: { type: 'string', example: 'noindex' },
                 },
               },
@@ -1573,18 +1692,34 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': publicNoStoreErrorResponse(
-              'Invalid or non-negotiable path parameter, or invalid `/combo-cart` query parameters.'
+            '400': errorResponse(
+              'Malformed or oversized request URL (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative/backslash prefix, ASCII control characters, or raw UTF-16 lone surrogates; rejected fail-fast before rate limits with `code: "INVALID_QUERY"`), invalid or non-negotiable `path` parameter, or invalid `/combo-cart` query parameters (`code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex`.',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of error responses (`noindex`).',
+                  schema: { type: 'string', example: 'noindex' },
+                },
+              }
             ),
             '404': {
               description:
-                'Agent-friendly HTTP 404 Markdown document (`text/markdown; charset=utf-8`) when the requested product, business, comparison, or merchant entity is not found.',
+                'Agent-friendly HTTP 404 Markdown document (`text/markdown; charset=utf-8`) when the requested product, business, comparison, reviewer, or merchant entity is not found. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex`.',
               headers: {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 Vary: {
                   description:
                     'Indicates content negotiation varies on `Accept`.',
                   schema: { type: 'string', example: 'Accept' },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
                 },
                 'X-Robots-Tag': {
                   description: 'Prevents indexing of 404 Markdown responses.',
@@ -1601,16 +1736,25 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '429': errorResponse(
-              'More than 120 direct Markdown API requests per minute from this client IP (or 60 requests per minute for `/combo-cart?items=...`).',
+              'More than 120 direct Markdown API requests per minute from this client IP (`RateLimit-Policy: 120;w=60`), or 60 requests per minute for `/combo-cart?items=...` (`RateLimit-Policy: 60;w=60`). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex`.',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of rate-limited responses (`noindex`).',
+                  schema: { type: 'string', example: 'noindex' },
+                },
                 'Retry-After': {
                   description: 'Seconds to wait before retrying.',
                   schema: { type: 'integer', example: 60 },
                 },
                 'RateLimit-Limit': {
                   description:
-                    'Maximum requests permitted in the active rate-limit window.',
+                    'Maximum requests permitted in the active rate-limit window (120 for direct Markdown requests, 60 for `/combo-cart?items=...`).',
                   schema: { type: 'integer', example: 120 },
                 },
                 'RateLimit-Remaining': {
@@ -1625,16 +1769,40 @@ function buildBaseRateOpenApiSpec(
                 },
                 'RateLimit-Policy': {
                   description:
-                    'Structured RFC RateLimit-Policy header advertising quota and window duration in seconds.',
+                    'Structured RFC RateLimit-Policy header advertising quota and window duration in seconds (`120;w=60` for direct Markdown requests, `60;w=60` for `/combo-cart?items=...`).',
                   schema: { type: 'string', example: '120;w=60' },
                 },
               }
             ),
-            '500': publicNoStoreErrorResponse(
-              'Failed to render Markdown view.'
+            '500': errorResponse(
+              'Failed to render Markdown view. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex`.',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of error responses (`noindex`).',
+                  schema: { type: 'string', example: 'noindex' },
+                },
+              }
             ),
-            '503': publicNoStoreErrorResponse(
-              'Business directory is temporarily unavailable while rendering `path=/businesses/{slug}`.'
+            '503': errorResponse(
+              'Markdown view is temporarily unavailable across routes due to an upstream catalog, Deal Radar, combo-cart, leaderboard, merchant, chain, or business directory data outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex`). Auxiliary `place_details` failures on place product routes preserve Wave 118 degraded HTTP `200` with `Cache-Control: no-store`.',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents indexing of error responses (`noindex`).',
+                  schema: { type: 'string', example: 'noindex' },
+                },
+              }
             ),
           },
         },
