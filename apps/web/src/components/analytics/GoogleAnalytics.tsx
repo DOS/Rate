@@ -18,12 +18,12 @@ export const GA_INTERACTION_EVENTS = [
 
 export const GA_FALLBACK_DELAY_MS = 6000;
 
-interface AnalyticsWindow {
+export interface AnalyticsWindow {
   dataLayer?: unknown[];
   gtag?: GtagFunction;
 }
 
-interface AnalyticsSchedulerWindow extends AnalyticsWindow {
+export interface AnalyticsSchedulerWindow extends AnalyticsWindow {
   addEventListener: (
     type: string,
     listener: () => void,
@@ -34,13 +34,13 @@ interface AnalyticsSchedulerWindow extends AnalyticsWindow {
   clearTimeout: (handle: number) => void;
 }
 
-interface AnalyticsScriptElement {
+export interface AnalyticsScriptElement {
   id: string;
   async: boolean;
   src: string;
 }
 
-interface AnalyticsDocument {
+export interface AnalyticsDocument {
   readyState: string;
   getElementById: (id: string) => unknown;
   createElement: (tagName: 'script') => AnalyticsScriptElement;
@@ -48,6 +48,50 @@ interface AnalyticsDocument {
   documentElement: {
     appendChild: (node: AnalyticsScriptElement) => unknown;
   } | null;
+}
+
+function isObjectLike(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function resolveScriptContainer(
+  doc: AnalyticsDocument
+): { appendChild: (node: AnalyticsScriptElement) => unknown } | null {
+  for (const key of ['head', 'documentElement'] as const) {
+    try {
+      const candidate = doc[key];
+      if (
+        isObjectLike(candidate) &&
+        typeof candidate.appendChild === 'function'
+      ) {
+        return candidate as {
+          appendChild: (node: AnalyticsScriptElement) => unknown;
+        };
+      }
+    } catch {
+      // Try the next container candidate if this DOM getter throws.
+    }
+  }
+  return null;
+}
+
+function resolveAnalyticsGlobals(): {
+  win: AnalyticsSchedulerWindow;
+  doc: AnalyticsDocument;
+} | null {
+  try {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return null;
+    }
+    const win = window as unknown as AnalyticsSchedulerWindow;
+    const doc = document as unknown as AnalyticsDocument;
+    if (!isObjectLike(win) || !isObjectLike(doc)) {
+      return null;
+    }
+    return { win, doc };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -63,29 +107,87 @@ export function injectGoogleAnalytics(
   const safeId = sanitizeGaMeasurementId(measurementId);
   const scriptSrc = buildGaScriptSrc(safeId);
   if (!safeId || !scriptSrc) return false;
-  if (doc.getElementById(GA_SCRIPT_ELEMENT_ID)) return false;
+  if (!isObjectLike(win) || !isObjectLike(doc)) return false;
 
-  const container = doc.head ?? doc.documentElement;
+  try {
+    if (typeof doc.getElementById !== 'function') return false;
+    if (doc.getElementById(GA_SCRIPT_ELEMENT_ID)) return false;
+  } catch {
+    return false;
+  }
+
+  const container = resolveScriptContainer(doc);
   if (!container) return false;
 
-  const dataLayer = Array.isArray(win.dataLayer) ? win.dataLayer : [];
-  win.dataLayer = dataLayer;
+  let script: AnalyticsScriptElement;
+  try {
+    if (typeof doc.createElement !== 'function') return false;
+    const created = doc.createElement('script');
+    if (!isObjectLike(created)) return false;
+    created.id = GA_SCRIPT_ELEMENT_ID;
+    created.async = true;
+    created.src = scriptSrc;
+    script = created;
+  } catch {
+    return false;
+  }
+
+  let dataLayer: unknown[];
+  try {
+    const existing = win.dataLayer;
+    if (Array.isArray(existing)) {
+      if (
+        typeof existing.push !== 'function' ||
+        !Object.isExtensible(existing)
+      ) {
+        return false;
+      }
+      dataLayer = existing;
+    } else {
+      dataLayer = [];
+      win.dataLayer = dataLayer;
+    }
+  } catch {
+    return false;
+  }
+
+  const pushToDataLayer = (args: IArguments): boolean => {
+    try {
+      if (typeof dataLayer.push !== 'function') return false;
+      dataLayer.push(args);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   // gtag.js expects raw `arguments` objects pushed onto window.dataLayer.
   const gtag: GtagFunction = function gtag() {
     // eslint-disable-next-line prefer-rest-params
-    dataLayer.push(arguments);
+    pushToDataLayer(arguments);
   };
-  win.gtag = gtag;
 
-  gtag('js', new Date());
-  gtag('config', safeId, { transport_type: 'beacon' });
+  try {
+    win.gtag = gtag;
+  } catch {
+    return false;
+  }
 
-  const script = doc.createElement('script');
-  script.id = GA_SCRIPT_ELEMENT_ID;
-  script.async = true;
-  script.src = scriptSrc;
-  container.appendChild(script);
+  const enqueueSeed: (...args: unknown[]) => boolean = function enqueueSeed() {
+    // eslint-disable-next-line prefer-rest-params
+    return pushToDataLayer(arguments);
+  };
+
+  if (!enqueueSeed('js', new Date())) return false;
+  if (!enqueueSeed('config', safeId, { transport_type: 'beacon' })) {
+    return false;
+  }
+
+  try {
+    container.appendChild(script);
+  } catch {
+    return false;
+  }
   return true;
 }
 
@@ -104,48 +206,145 @@ export function scheduleGoogleAnalytics(
   doc: AnalyticsDocument
 ): () => void {
   const safeId = sanitizeGaMeasurementId(measurementId);
-  if (!safeId) return () => {};
+  if (!safeId || !isObjectLike(win) || !isObjectLike(doc)) return () => {};
 
   let timerHandle: number | null = null;
   let done = false;
+  const registeredListeners: Array<{ type: string; listener: () => void }> = [];
+
+  const removeListenerSafe = (type: string, listener: () => void) => {
+    try {
+      if (typeof win.removeEventListener === 'function') {
+        win.removeEventListener(type, listener);
+      }
+    } catch {
+      // Isolate per-listener removal errors so remaining listeners and timer still clean up.
+    }
+  };
 
   const teardown = () => {
-    win.removeEventListener('load', armFallbackTimer);
-    for (const eventName of GA_INTERACTION_EVENTS) {
-      win.removeEventListener(eventName, trigger);
+    const toRemove = registeredListeners.splice(0);
+    for (const { type, listener } of toRemove) {
+      removeListenerSafe(type, listener);
     }
     if (timerHandle !== null) {
-      win.clearTimeout(timerHandle);
+      const handle = timerHandle;
       timerHandle = null;
+      try {
+        if (typeof win.clearTimeout === 'function') {
+          win.clearTimeout(handle);
+        }
+      } catch {
+        // Ignore restricted or throwing clearTimeout implementations.
+      }
     }
   };
 
   const trigger = () => {
     if (done) return;
     done = true;
-    teardown();
-    injectGoogleAnalytics(safeId, win, doc);
+    try {
+      teardown();
+    } catch {
+      // teardown is already guarded per-call; keep trigger fail-safe.
+    }
+    try {
+      injectGoogleAnalytics(safeId, win, doc);
+    } catch {
+      // Never allow DOM or analytics errors to throw uncaught in an event or timer handler.
+    }
   };
 
   const armFallbackTimer = () => {
     if (done || timerHandle !== null) return;
-    timerHandle = win.setTimeout(trigger, GA_FALLBACK_DELAY_MS);
+    try {
+      if (typeof win.setTimeout !== 'function') return;
+      const handle = win.setTimeout(trigger, GA_FALLBACK_DELAY_MS);
+      if (done) return;
+      if (handle !== null && handle !== undefined) {
+        timerHandle = handle;
+      }
+    } catch {
+      // Ignore restricted or throwing setTimeout implementations.
+    }
   };
 
-  for (const eventName of GA_INTERACTION_EVENTS) {
-    win.addEventListener(eventName, trigger, { once: true, passive: true });
-  }
+  try {
+    for (const eventName of GA_INTERACTION_EVENTS) {
+      if (done) break;
+      if (typeof win.addEventListener !== 'function') {
+        throw new TypeError('window.addEventListener is unavailable');
+      }
+      win.addEventListener(eventName, trigger, { once: true, passive: true });
+      if (done) {
+        removeListenerSafe(eventName, trigger);
+        break;
+      }
+      registeredListeners.push({ type: eventName, listener: trigger });
+    }
 
-  if (doc.readyState === 'complete') {
-    armFallbackTimer();
-  } else {
-    win.addEventListener('load', armFallbackTimer, { once: true });
+    if (!done) {
+      if (doc.readyState === 'complete') {
+        armFallbackTimer();
+      } else {
+        if (typeof win.addEventListener !== 'function') {
+          throw new TypeError('window.addEventListener is unavailable');
+        }
+        win.addEventListener('load', armFallbackTimer, { once: true });
+        if (done) {
+          removeListenerSafe('load', armFallbackTimer);
+        } else {
+          registeredListeners.push({
+            type: 'load',
+            listener: armFallbackTimer,
+          });
+        }
+      }
+    }
+  } catch {
+    done = true;
+    teardown();
+    return () => {};
   }
 
   return () => {
     done = true;
-    teardown();
+    try {
+      teardown();
+    } catch {
+      // Never throw during effect cleanup.
+    }
   };
+}
+
+/**
+ * Safely runs the client GA4 scheduling effect against global `window` and
+ * `document`, guarding against missing or throwing globals and scheduler errors.
+ */
+export function runGoogleAnalyticsEffect(
+  measurementId: unknown,
+  scheduler: typeof scheduleGoogleAnalytics = scheduleGoogleAnalytics
+): (() => void) | undefined {
+  const safeId = sanitizeGaMeasurementId(measurementId);
+  if (!safeId) return undefined;
+
+  const globals = resolveAnalyticsGlobals();
+  if (!globals) return undefined;
+
+  try {
+    if (typeof scheduler !== 'function') return undefined;
+    const cleanup = scheduler(safeId, globals.win, globals.doc);
+    if (typeof cleanup !== 'function') return undefined;
+    return () => {
+      try {
+        cleanup();
+      } catch {
+        // Never throw during React effect cleanup.
+      }
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -156,11 +355,7 @@ export function GoogleAnalytics({ measurementId }: { measurementId: string }) {
 
   useEffect(() => {
     if (!safeId) return;
-    return scheduleGoogleAnalytics(
-      safeId,
-      window as unknown as AnalyticsSchedulerWindow,
-      document as unknown as AnalyticsDocument
-    );
+    return runGoogleAnalyticsEffect(safeId);
   }, [safeId]);
 
   return null;
