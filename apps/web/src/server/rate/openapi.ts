@@ -4720,7 +4720,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Zero-Trust Quarantine Ingestion for crowd-contributed extension snapshots',
           description:
-            'Validates opt-in Browser Extension MV3 product snapshots (`userConsentOptIn === true`), strips PII/tracking query params, verifies URL hostname matches declared `platform`, blocks accessories, checks price sanity bounds, and enqueues unindexed listings into `rate.crawl_jobs` via `enqueue_crowd_verify_signal` without directly mutating `rate.master_products`.',
+            'Validates opt-in Browser Extension MV3 product snapshots (`userConsentOptIn === true`), strips PII/tracking query params, verifies URL hostname matches declared `platform`, blocks accessories, checks price sanity bounds, and enqueues unindexed listings into `rate.crawl_jobs` via `enqueue_crowd_verify_signal` without directly mutating `rate.master_products`. Fail-fast validates bounded request URLs and query parameters before charging the per-instance 15/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative `//`, backslash `/\\`/`\\`, raw or decoded query ASCII control chars, and raw UTF-16 lone surrogates with HTTP 400 `code: "INVALID_QUERY"` and static uncharged policy headers `RateLimit-Policy: 15;w=60`, `RateLimit-Limit: 15`, `RateLimit-Remaining: 15`, `RateLimit-Reset: 60`). Enforces a 32,768-byte JSON payload cap (`413 PAYLOAD_TOO_LARGE`) and rejects malformed JSON or schema violations with HTTP 400 (`details`). Exceeding 15 signals per minute per IP on a server instance returns HTTP 429 (`code: "RATE_LIMIT_EXCEEDED"`) with `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 15;w=60`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy` (the DB-side global cap of 120 crowd jobs/min is reported as HTTP 200 with `jobState: "queue_error"`). Returns guarded HTTP 503 (`code: "SERVICE_UNAVAILABLE"`) on transient upstream outages and HTTP 500 on unexpected internal errors. Every response sets `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `RateLimit-Policy: 15;w=60`, and `Access-Control-Expose-Headers`.',
           tags: ['URL Inspector & Extension MV3'],
           requestBody: {
             required: true,
@@ -4734,7 +4734,48 @@ function buildBaseRateOpenApiSpec(
           },
           responses: {
             '200': {
-              description: 'Quarantine validation and enqueue status.',
+              description:
+                'Quarantine validation and enqueue status. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 15;w=60`, and `Access-Control-Expose-Headers`.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Never cached: extension ingest responses are non-cacheable (`no-store`).',
+                  schema: { type: 'string', example: 'no-store' },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-instance rate-limit window.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window.',
+                  schema: { type: 'integer', example: 14 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 requests per minute quota (`15;w=60`).',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -4759,10 +4800,223 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': errorResponse(
-              'Rejected by Zero-Trust Quarantine Validator. The body adds `details` (the validation issues).'
+              'Malformed or oversized request URL or query parameters (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative `//`, backslash `/\\`/`\\`, raw or decoded query ASCII control characters, or raw UTF-16 lone surrogates), rejected fail-fast before charging the 15/min rate limiter (`code: "INVALID_QUERY"`) with static uncharged policy headers (`RateLimit-Policy: 15;w=60`, `RateLimit-Limit: 15`, `RateLimit-Remaining: 15`, `RateLimit-Reset: 60`); or rejected by the Zero-Trust Quarantine Validator after rate limiting (invalid JSON or schema violation), where the body adds `details` (the validation issues) and emits active post-limit `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` headers. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `RateLimit-Policy: 15;w=60`, and `Access-Control-Expose-Headers`.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Never cached: error responses are non-cacheable (`no-store`).',
+                  schema: { type: 'string', example: 'no-store' },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-instance rate-limit window (uncharged static policy header on pre-limit `INVALID_QUERY`, active limit on post-limit payload validation failures).',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static full window quota (`15`) on pre-limit `INVALID_QUERY` rejections before charging the rate limiter, or remaining active-window requests (for example `14`) on post-limit payload validation failures.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Window duration in seconds (static `60` on pre-limit `INVALID_QUERY`, or seconds until the active rate-limit window resets on post-limit payload validation failures).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 requests per minute quota (`15;w=60`).',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+              }
             ),
-            '429': rateLimitedResponse(
-              'Rate limit exceeded: a best-effort per-IP limit of 15 signals/min, counted separately on each server instance. The global cap of 120 crowd jobs/min is reported as a 200 with `jobState: "queue_error"`.'
+            '413': errorResponse(
+              'Request body exceeds the 32,768-byte JSON payload limit (`code: "PAYLOAD_TOO_LARGE"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 15;w=60`, and `Access-Control-Expose-Headers`.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Never cached: payload-too-large responses are non-cacheable (`no-store`).',
+                  schema: { type: 'string', example: 'no-store' },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-instance rate-limit window.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window.',
+                  schema: { type: 'integer', example: 14 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 requests per minute quota (`15;w=60`).',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+              }
+            ),
+            '429': errorResponse(
+              'Rate limit exceeded: a best-effort per-IP limit of 15 signals/min, counted separately on each server instance (`code: "RATE_LIMIT_EXCEEDED"`). The global cap of 120 crowd jobs/min is reported as a 200 with `jobState: "queue_error"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 15;w=60`, and `Access-Control-Expose-Headers`.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Never cached: rate-limited responses are non-cacheable (`no-store`).',
+                  schema: { type: 'string', example: 'no-store' },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'Retry-After': {
+                  description: 'Seconds to wait before retrying.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-instance rate-limit window.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window (0 on 429).',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 requests per minute quota (`15;w=60`).',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+              }
+            ),
+            '500': errorResponse(
+              'Unexpected internal error while processing the extension crowd signal (or malformed upstream ingest payload). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `RateLimit-Policy: 15;w=60`, `Access-Control-Expose-Headers`, and `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` (active post-limit counters when reached after rate limiting, or static uncharged policy headers on pre-limit failures).',
+              {
+                'Cache-Control': {
+                  description:
+                    'Never cached: internal error responses are non-cacheable (`no-store`).',
+                  schema: { type: 'string', example: 'no-store' },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-instance rate-limit window.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window (or static `15` if an unexpected failure occurred before charging the rate limiter).',
+                  schema: { type: 'integer', example: 14 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 requests per minute quota (`15;w=60`).',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+              }
+            ),
+            '503': errorResponse(
+              'Extension ingest is temporarily unavailable due to a transient upstream or database outage (`code: "SERVICE_UNAVAILABLE"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 15;w=60`, and `Access-Control-Expose-Headers`.',
+              {
+                'Cache-Control': {
+                  description:
+                    'Never cached: service unavailable responses are non-cacheable (`no-store`).',
+                  schema: { type: 'string', example: 'no-store' },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-instance rate-limit window.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window.',
+                  schema: { type: 'integer', example: 14 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 requests per minute quota (`15;w=60`).',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+              }
             ),
           },
         },
