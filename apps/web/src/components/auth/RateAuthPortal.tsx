@@ -9,6 +9,7 @@ import {
   type RouteUiIconName,
 } from '@/components/elementary/RouteUiIcon';
 import { getBrowserSupabase } from '@/lib/supabase/browser';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { PASSWORD_MIN_LENGTH } from '@/lib/constants';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -744,11 +745,7 @@ function createScopedAuthClient(
             signal: mergedSignal,
           });
           if (isAbortedOrStale()) {
-            try {
-              await response?.body?.cancel?.();
-            } catch {
-              // Best-effort cancellation of stale response stream.
-            }
+            cancelUnreadResponseBody(response);
             throw new DOMException('Auth request aborted', 'AbortError');
           }
           return response;
