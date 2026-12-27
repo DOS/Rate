@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   RADAR_CSV_HEADERS,
@@ -10,6 +10,17 @@ import {
 } from '@/lib/deal-radar-format';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
+import {
+  CONTROL_CHARS_RE,
+  HAS_CONTROL_CHAR_RE,
+  isPlainRecord,
+  normalizeZero,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  safeIsArray,
+  sanitizeInlineText,
+  sanitizeLoneSurrogates,
+} from '@/lib/client-guards';
 import {
   computeEffectivePrice,
   INSTALLMENT_TERMS,
@@ -55,15 +66,71 @@ interface ProductValueCalculatorProps {
 
 export type HorizonMonths = 12 | 24 | 36;
 
+export const VALUE_CALC_OBJECT_URL_REVOKE_DELAY_MS = 1_000;
+
+export interface ValueCalcDownloadAnchorLike {
+  href: string;
+  download: string;
+  click: () => void;
+  remove?: () => void;
+}
+
+export interface ValueCalcDownloadDocumentLike {
+  readonly createElement: (tag: 'a') => ValueCalcDownloadAnchorLike;
+  readonly body?: {
+    readonly appendChild?: (node: ValueCalcDownloadAnchorLike) => unknown;
+  } | null;
+}
+
+export interface DeferredObjectUrlRevoker {
+  readonly schedule: (objectUrl: string) => void;
+  readonly flushAll: () => void;
+  readonly pendingCount: () => number;
+}
+
+export interface BoundOfferSourceMeta {
+  readonly merchantName: string | null;
+  readonly platformLabel: string;
+}
+
+export function normalizeHorizonMonths(value: unknown): HorizonMonths {
+  return value === 12 || value === 24 || value === 36 ? value : 24;
+}
+
+export function parseStrictFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && !Object.is(value, -0) ? value : null;
+  }
+  if (typeof value !== 'string') return null;
+  const parsed = parseSafeDecimalNumber(value);
+  if (parsed === null) return null;
+  if (parsed === 0 && value.trim().startsWith('-')) return null;
+  return normalizeZero(parsed);
+}
+
+export function parseEffectivePriceInputNumber(value: unknown): number {
+  const parsed = parseStrictFiniteNumber(value);
+  return parsed !== null && parsed > 0 ? parsed : 0;
+}
+
+export function parseOptionalEffectivePriceCap(value: unknown): number | null {
+  const parsed = parseStrictFiniteNumber(value);
+  return parsed !== null && parsed > 0 ? parsed : null;
+}
+
 export function sanitizeValueCriterionScore5(value: unknown): number {
-  const num = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Number(Math.min(5, num).toFixed(1));
+  const num = parseStrictFiniteNumber(value);
+  if (num === null || num <= 0) return 0;
+  return normalizeZero(Math.round(Math.min(5, num) * 10) / 10);
 }
 
 export function sanitizeValueCalcFileToken(value: unknown): string {
   if (typeof value !== 'string') return 'devices';
-  const normalized = value
+  const withoutSurrogates = sanitizeLoneSurrogates(value);
+  const withoutControlChars = HAS_CONTROL_CHAR_RE.test(withoutSurrogates)
+    ? withoutSurrogates.replace(CONTROL_CHARS_RE, '')
+    : withoutSurrogates;
+  const normalized = withoutControlChars
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
@@ -80,21 +147,23 @@ export function estimateResaleRetentionRatio(
   categorySlug: string,
   months: HorizonMonths
 ): number {
-  const b = typeof brand === 'string' ? brand.toLowerCase() : '';
+  const safeMonths = normalizeHorizonMonths(months);
+  const b = sanitizeInlineText(brand, 100, true).toLowerCase();
+  const safeCategory = sanitizeInlineText(categorySlug, 80, true);
   const isApple = b.includes('apple');
-  const isLaptop = categorySlug === 'laptops';
-  const isEarbuds = categorySlug === 'earbuds';
+  const isLaptop = safeCategory === 'laptops';
+  const isEarbuds = safeCategory === 'earbuds';
 
   if (isEarbuds) {
-    if (months === 12) return 0.35;
-    if (months === 24) return 0.2;
+    if (safeMonths === 12) return 0.35;
+    if (safeMonths === 24) return 0.2;
     return 0.1;
   }
 
   const base12 = isApple ? (isLaptop ? 0.66 : 0.62) : isLaptop ? 0.56 : 0.52;
-  if (months === 12) return base12;
-  if (months === 24) return Number((base12 * 0.74).toFixed(2));
-  return Number((base12 * 0.54).toFixed(2));
+  if (safeMonths === 12) return base12;
+  if (safeMonths === 24) return Math.round(base12 * 0.74 * 100) / 100;
+  return Math.round(base12 * 0.54 * 100) / 100;
 }
 
 export interface ProductValueMetricsInput {
@@ -108,34 +177,37 @@ export interface ProductValueMetricsInput {
   readonly includeResale: boolean;
 }
 
-export function computeProductValueMetrics({
-  brand,
-  categorySlug,
-  minPriceVnd,
-  maxPriceVnd,
-  userScore5,
-  expertScore10,
-  months,
-  includeResale,
-}: ProductValueMetricsInput) {
-  const rawMin = Number(minPriceVnd);
+export function computeProductValueMetrics(input: ProductValueMetricsInput) {
+  const safeBrand = sanitizeInlineText(
+    readSafeOwnProp(input, 'brand'),
+    100,
+    true
+  );
+  const safeCategorySlug = sanitizeInlineText(
+    readSafeOwnProp(input, 'categorySlug'),
+    80,
+    true
+  );
+  const rawMin = parseStrictFiniteNumber(readSafeOwnProp(input, 'minPriceVnd'));
   const safeMinPrice =
-    Number.isFinite(rawMin) && rawMin > 0 && rawMin <= MAX_VALID_VND_PRICE
-      ? Math.round(rawMin)
+    rawMin !== null && rawMin > 0 && rawMin <= MAX_VALID_VND_PRICE
+      ? normalizeZero(Math.round(rawMin))
       : 0;
-  const rawMax = Number(maxPriceVnd);
+  const rawMax = parseStrictFiniteNumber(readSafeOwnProp(input, 'maxPriceVnd'));
   const safeMaxPrice =
-    Number.isFinite(rawMax) &&
-    rawMax >= safeMinPrice &&
-    rawMax <= MAX_VALID_VND_PRICE
-      ? Math.round(rawMax)
+    rawMax !== null && rawMax >= safeMinPrice && rawMax <= MAX_VALID_VND_PRICE
+      ? normalizeZero(Math.round(rawMax))
       : safeMinPrice;
-  const rawUser5 = Number(userScore5);
+  const rawUser5 = parseStrictFiniteNumber(
+    readSafeOwnProp(input, 'userScore5')
+  );
   const safeUser5 =
-    Number.isFinite(rawUser5) && rawUser5 > 0 ? Math.min(5, rawUser5) : 0;
-  const rawExpert = expertScore10 != null ? Number(expertScore10) : 0;
+    rawUser5 !== null && rawUser5 > 0 ? Math.min(5, rawUser5) : 0;
+  const rawExpert = parseStrictFiniteNumber(
+    readSafeOwnProp(input, 'expertScore10')
+  );
   const safeExpert10 =
-    Number.isFinite(rawExpert) && rawExpert > 0
+    rawExpert !== null && rawExpert > 0
       ? Math.min(10, rawExpert <= 5 ? rawExpert * 2 : rawExpert)
       : null;
 
@@ -145,40 +217,360 @@ export function computeProductValueMetrics({
       : safeUser5 > 0
         ? safeUser5 * 2
         : (safeExpert10 ?? 0);
-  const combined10 = rawCombined10 > 0 ? Number(rawCombined10.toFixed(2)) : 0;
+  const combined10 =
+    rawCombined10 > 0
+      ? normalizeZero(Math.round(rawCombined10 * 100) / 100)
+      : 0;
   // Price per star: the page shows stars on a 5-star scale, so the cost is per
   // 1.0 star (combined10 / 2), never per point of the stored 0-10 value.
   const costPerStar =
     safeMinPrice > 0 && combined10 > 0
-      ? Math.round(safeMinPrice / (combined10 / 2))
+      ? normalizeZero(Math.round(safeMinPrice / (combined10 / 2)))
       : 0;
 
-  const safeMonths: HorizonMonths =
-    months === 12 || months === 24 || months === 36 ? months : 24;
+  const safeMonths = normalizeHorizonMonths(readSafeOwnProp(input, 'months'));
+  const includeResale = readSafeOwnProp(input, 'includeResale') === true;
   const retentionRatio = includeResale
-    ? estimateResaleRetentionRatio(brand, categorySlug, safeMonths)
+    ? estimateResaleRetentionRatio(safeBrand, safeCategorySlug, safeMonths)
     : 0;
-  const estimatedResaleVnd = Math.round(safeMinPrice * retentionRatio);
-  const netOwnershipCostVnd = Math.max(0, safeMinPrice - estimatedResaleVnd);
+  const estimatedResaleVnd = normalizeZero(
+    Math.round(safeMinPrice * retentionRatio)
+  );
+  const netOwnershipCostVnd = normalizeZero(
+    Math.max(0, safeMinPrice - estimatedResaleVnd)
+  );
   const totalDays = safeMonths * 30.4;
   const dailyCostVnd =
-    safeMinPrice > 0 ? Math.round(netOwnershipCostVnd / totalDays) : 0;
+    safeMinPrice > 0
+      ? normalizeZero(Math.round(netOwnershipCostVnd / totalDays))
+      : 0;
   const monthlyCostVnd =
-    safeMinPrice > 0 ? Math.round(netOwnershipCostVnd / safeMonths) : 0;
-  const maxSpreadSavingsVnd = Math.max(0, safeMaxPrice - safeMinPrice);
+    safeMinPrice > 0
+      ? normalizeZero(Math.round(netOwnershipCostVnd / safeMonths))
+      : 0;
+  const maxSpreadSavingsVnd = normalizeZero(
+    Math.max(0, safeMaxPrice - safeMinPrice)
+  );
 
   return {
     safeMinPrice,
     safeMaxPrice,
     combined10,
     costPerStar,
-    retentionPct: Math.round(retentionRatio * 100),
+    retentionPct: normalizeZero(Math.round(retentionRatio * 100)),
     estimatedResaleVnd,
     netOwnershipCostVnd,
     dailyCostVnd,
     monthlyCostVnd,
     maxSpreadSavingsVnd,
   };
+}
+
+export function resolveBoundOfferSourceMeta(
+  boundOffer: unknown,
+  radarSignal: unknown
+): BoundOfferSourceMeta | null {
+  if (isPlainRecord(boundOffer)) {
+    const offer = readSafeOwnProp(boundOffer, 'offer');
+    if (isPlainRecord(offer)) {
+      const merchant = readSafeOwnProp(offer, 'merchant');
+      const merchantName =
+        sanitizeInlineText(readSafeOwnProp(merchant, 'name'), 160, true) ||
+        null;
+      const platformLabel = sanitizeInlineText(
+        readSafeOwnProp(offer, 'platform'),
+        64,
+        true
+      ).toUpperCase();
+      if (merchantName || platformLabel) {
+        return { merchantName, platformLabel };
+      }
+    }
+  }
+
+  const genuineDeal = readSafeOwnProp(radarSignal, 'genuineDeal');
+  if (isPlainRecord(genuineDeal)) {
+    const merchantName =
+      sanitizeInlineText(
+        readSafeOwnProp(genuineDeal, 'merchantName'),
+        160,
+        true
+      ) || null;
+    const platformLabel = sanitizeInlineText(
+      readSafeOwnProp(genuineDeal, 'platform'),
+      64,
+      true
+    ).toUpperCase();
+    if (merchantName) {
+      return { merchantName, platformLabel };
+    }
+  }
+
+  return null;
+}
+
+export function buildProductValueDownloadFilename(
+  categorySlug: unknown,
+  months: unknown,
+  ext: 'csv' | 'json'
+): string {
+  const safeCategoryFileToken = sanitizeValueCalcFileToken(categorySlug);
+  const safeMonths = normalizeHorizonMonths(months);
+  return `rate-tco-${safeCategoryFileToken}-${safeMonths}m.${ext}`;
+}
+
+export function buildProductValueCsvContent(input: {
+  readonly headers: readonly string[];
+  readonly brand: unknown;
+  readonly categorySlug: unknown;
+  readonly safeMinPrice: number;
+  readonly includeResale: boolean;
+  readonly radarSignal?: unknown;
+}): string {
+  const safeRadarSignal = isPlainRecord(input.radarSignal)
+    ? (input.radarSignal as unknown as RadarSignal)
+    : null;
+  const rawMin = parseStrictFiniteNumber(input.safeMinPrice);
+  const safeMinPrice =
+    rawMin !== null && rawMin > 0 && rawMin <= MAX_VALID_VND_PRICE
+      ? normalizeZero(Math.round(rawMin))
+      : 0;
+  const includeResale = input.includeResale === true;
+  const safeBrand = sanitizeInlineText(input.brand, 100, true);
+  const safeCategorySlug = sanitizeInlineText(input.categorySlug, 80, true);
+
+  const sanitizedHeaders: string[] = [];
+  if (safeIsArray(input.headers)) {
+    for (let i = 0; i < input.headers.length; i += 1) {
+      if (!Object.hasOwn(input.headers, i)) continue;
+      sanitizedHeaders.push(sanitizeInlineText(input.headers[i], 120, true));
+    }
+  }
+
+  const headers = [
+    ...sanitizedHeaders,
+    ...(safeRadarSignal ? RADAR_CSV_HEADERS : []),
+  ];
+  const radarCells = safeRadarSignal ? radarCsvCells(safeRadarSignal) : [];
+  const horizons: readonly HorizonMonths[] = [12, 24, 36];
+  const rows = horizons.map((h) => {
+    const ratio = includeResale
+      ? estimateResaleRetentionRatio(safeBrand, safeCategorySlug, h)
+      : 0;
+    const resale = normalizeZero(Math.round(safeMinPrice * ratio));
+    const net = normalizeZero(Math.max(0, safeMinPrice - resale));
+    return [
+      h,
+      safeMinPrice,
+      normalizeZero(Math.round(ratio * 100)),
+      resale,
+      net,
+      normalizeZero(Math.round(net / h)),
+      normalizeZero(Math.round(net / (h * 30.4))),
+      ...radarCells,
+    ];
+  });
+
+  return `\uFEFF${[
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+  ].join('\n')}`;
+}
+
+export function buildProductValueJsonPayload(input: {
+  readonly productName: unknown;
+  readonly brand: unknown;
+  readonly categorySlug: unknown;
+  readonly months: unknown;
+  readonly includeResale: boolean;
+  readonly metrics: ReturnType<typeof computeProductValueMetrics>;
+  readonly radarSignal?: unknown;
+  readonly exportedAt?: string;
+}) {
+  const safeRadarSignal = isPlainRecord(input.radarSignal)
+    ? (input.radarSignal as unknown as RadarSignal)
+    : null;
+  const safeMonths = normalizeHorizonMonths(input.months);
+  const safeExportedAt =
+    sanitizeInlineText(input.exportedAt, 64, true) || new Date().toISOString();
+  return {
+    source: 'Rate Value Efficiency & TCO Calculator',
+    productName: sanitizeInlineText(input.productName, 200, true),
+    brand: sanitizeInlineText(input.brand, 100, true),
+    categorySlug: sanitizeInlineText(input.categorySlug, 80, true),
+    selectedHorizonMonths: safeMonths,
+    includeResale: input.includeResale === true,
+    minPriceVnd: input.metrics.safeMinPrice,
+    maxPriceVnd: input.metrics.safeMaxPrice,
+    metrics: input.metrics,
+    dealRadar: safeRadarSignal ? radarExportFields(safeRadarSignal) : null,
+    exportedAt: safeExportedAt,
+  };
+}
+
+export function createDeferredObjectUrlRevoker(options?: {
+  readonly delayMs?: number;
+  readonly revokeObjectURL?: (objectUrl: string) => void;
+}): DeferredObjectUrlRevoker {
+  const pending = new Map<ReturnType<typeof setTimeout>, string>();
+  const delayMs =
+    typeof options?.delayMs === 'number' &&
+    Number.isFinite(options.delayMs) &&
+    options.delayMs >= 0
+      ? Math.min(60_000, Math.floor(options.delayMs))
+      : VALUE_CALC_OBJECT_URL_REVOKE_DELAY_MS;
+
+  const revokeNow = (objectUrl: string) => {
+    try {
+      if (typeof options?.revokeObjectURL === 'function') {
+        options.revokeObjectURL(objectUrl);
+      } else if (
+        typeof URL !== 'undefined' &&
+        typeof URL.revokeObjectURL === 'function'
+      ) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch {
+      // Ignore object URL revoke failures
+    }
+  };
+
+  const schedule = (objectUrl: string) => {
+    if (typeof objectUrl !== 'string' || !objectUrl) return;
+    try {
+      let fired = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      timer = setTimeout(() => {
+        fired = true;
+        if (timer !== null) pending.delete(timer);
+        revokeNow(objectUrl);
+      }, delayMs);
+      if (!fired) {
+        pending.set(timer, objectUrl);
+      }
+    } catch {
+      revokeNow(objectUrl);
+    }
+  };
+
+  const flushAll = () => {
+    const entries = Array.from(pending.entries());
+    pending.clear();
+    for (const [timer, objectUrl] of entries) {
+      try {
+        clearTimeout(timer);
+      } catch {
+        // Ignore timer cleanup failures
+      }
+      revokeNow(objectUrl);
+    }
+  };
+
+  const pendingCount = () => pending.size;
+
+  return { schedule, flushAll, pendingCount };
+}
+
+export function triggerValueCalcBlobDownload(
+  blob: Blob,
+  filename: string,
+  options?: {
+    readonly document?: ValueCalcDownloadDocumentLike;
+    readonly createObjectURL?: (blob: Blob) => string;
+    readonly revokeObjectURL?: (objectUrl: string) => void;
+    readonly revoker?: DeferredObjectUrlRevoker;
+  }
+): boolean {
+  if (typeof filename !== 'string' || !filename.trim()) {
+    return false;
+  }
+
+  let doc: ValueCalcDownloadDocumentLike | undefined;
+  try {
+    doc =
+      options?.document ??
+      (typeof document !== 'undefined'
+        ? (document as unknown as ValueCalcDownloadDocumentLike)
+        : undefined);
+  } catch {
+    return false;
+  }
+  if (!doc || typeof doc.createElement !== 'function') {
+    return false;
+  }
+
+  let createUrl: ((b: Blob) => string) | null = null;
+  let revokeUrl: ((u: string) => void) | null = null;
+  try {
+    const hasGlobalUrl = typeof URL !== 'undefined' && URL !== null;
+    createUrl =
+      typeof options?.createObjectURL === 'function'
+        ? options.createObjectURL
+        : hasGlobalUrl && typeof URL.createObjectURL === 'function'
+          ? (b: Blob) => URL.createObjectURL(b)
+          : null;
+    revokeUrl =
+      typeof options?.revokeObjectURL === 'function'
+        ? options.revokeObjectURL
+        : hasGlobalUrl && typeof URL.revokeObjectURL === 'function'
+          ? (u: string) => URL.revokeObjectURL(u)
+          : null;
+  } catch {
+    return false;
+  }
+  if (!createUrl || !revokeUrl) {
+    return false;
+  }
+
+  let objectUrl: string | null = null;
+  let anchor: ValueCalcDownloadAnchorLike | null = null;
+  let appended = false;
+  let scheduledDeferredRevoke = false;
+  try {
+    objectUrl = createUrl(blob);
+    if (typeof objectUrl !== 'string' || !objectUrl) {
+      return false;
+    }
+    anchor = doc.createElement('a');
+    if (!anchor || typeof anchor.click !== 'function') {
+      return false;
+    }
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    let body: ValueCalcDownloadDocumentLike['body'] = null;
+    try {
+      body = doc.body ?? null;
+    } catch {
+      body = null;
+    }
+    if (body && typeof body.appendChild === 'function') {
+      body.appendChild(anchor);
+      appended = true;
+    }
+    anchor.click();
+    if (options?.revoker && typeof options.revoker.schedule === 'function') {
+      options.revoker.schedule(objectUrl);
+      scheduledDeferredRevoke = true;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (anchor && appended && typeof anchor.remove === 'function') {
+      try {
+        anchor.remove();
+      } catch {
+        // Ignore anchor cleanup failures
+      }
+    }
+    if (objectUrl && !scheduledDeferredRevoke) {
+      try {
+        revokeUrl(objectUrl);
+      } catch {
+        // Ignore immediate revoke failures
+      }
+    }
+  }
 }
 
 export default function ProductValueCalculator({
@@ -209,10 +601,11 @@ export default function ProductValueCalculator({
   const installmentFeeInputId = `${baseId}-installment-fee`;
 
   const [months, setMonths] = useState<HorizonMonths>(24);
-  const [includeResale, setIncludeResale] =
-    useState<boolean>(initialIncludeResale);
+  const [includeResale, setIncludeResale] = useState<boolean>(
+    initialIncludeResale !== false
+  );
   const [isEffectiveOpen, setIsEffectiveOpen] = useState<boolean>(
-    initialEffectivePanelOpen
+    initialEffectivePanelOpen === true
   );
   const [offerTier, setOfferTier] = useState<'lowest' | 'vna'>('lowest');
   const [customBasePriceInput, setCustomBasePriceInput] = useState<
@@ -224,7 +617,7 @@ export default function ProductValueCalculator({
   const [discountPercentInput, setDiscountPercentInput] = useState<string>('');
   const [discountCapInput, setDiscountCapInput] = useState<string>('');
   const [tradeInEnabled, setTradeInEnabled] = useState<boolean>(
-    initialTradeInEnabled
+    initialTradeInEnabled === true
   );
   const [oldBenchmarkInput, setOldBenchmarkInput] = useState<string>('');
   const [conditionTier, setConditionTier] =
@@ -234,26 +627,49 @@ export default function ProductValueCalculator({
     useState<InstallmentTerm>('cash');
   const [installmentFeeInput, setInstallmentFeeInput] = useState<string>('0');
 
+  const objectUrlRevokerRef = useRef<DeferredObjectUrlRevoker | null>(null);
+  const getObjectUrlRevoker = () => {
+    if (objectUrlRevokerRef.current === null) {
+      objectUrlRevokerRef.current = createDeferredObjectUrlRevoker();
+    }
+    return objectUrlRevokerRef.current;
+  };
+
+  useEffect(
+    () => () => {
+      objectUrlRevokerRef.current?.flushAll();
+    },
+    []
+  );
+
+  const safeMonths = normalizeHorizonMonths(months);
+  const safeProductName = sanitizeInlineText(productName, 200, true);
+  const safeBrand = sanitizeInlineText(brand, 100, true);
+  const safeCategorySlug = sanitizeInlineText(categorySlug, 80, true);
+  const safeRadarSignal = isPlainRecord(radarSignal)
+    ? (radarSignal as RadarSignal)
+    : null;
+
   const metrics = useMemo(
     () =>
       computeProductValueMetrics({
-        brand,
-        categorySlug,
+        brand: safeBrand,
+        categorySlug: safeCategorySlug,
         minPriceVnd,
         maxPriceVnd,
         userScore5,
         expertScore10,
-        months,
+        months: safeMonths,
         includeResale,
       }),
     [
-      brand,
-      categorySlug,
+      safeBrand,
+      safeCategorySlug,
       expertScore10,
       includeResale,
       maxPriceVnd,
       minPriceVnd,
-      months,
+      safeMonths,
       userScore5,
     ]
   );
@@ -286,15 +702,17 @@ export default function ProductValueCalculator({
       computeEffectivePrice({
         basePriceVnd: activeBasePriceVnd,
         discountMode,
-        discountAmountVnd: Number(discountAmountInput),
-        discountPercent: Number(discountPercentInput),
-        discountMaxCapVnd: discountCapInput ? Number(discountCapInput) : null,
+        discountAmountVnd: parseEffectivePriceInputNumber(discountAmountInput),
+        discountPercent: parseEffectivePriceInputNumber(discountPercentInput),
+        discountMaxCapVnd: parseOptionalEffectivePriceCap(discountCapInput),
         tradeInEnabled,
-        oldDeviceResaleBenchmarkVnd: Number(oldBenchmarkInput),
+        oldDeviceResaleBenchmarkVnd:
+          parseEffectivePriceInputNumber(oldBenchmarkInput),
         tradeInConditionTier: conditionTier,
-        tradeInBonusVnd: Number(tradeInBonusInput),
+        tradeInBonusVnd: parseEffectivePriceInputNumber(tradeInBonusInput),
         installmentTerm,
-        installmentFeePercent: Number(installmentFeeInput),
+        installmentFeePercent:
+          parseEffectivePriceInputNumber(installmentFeeInput),
       }),
     [
       activeBasePriceVnd,
@@ -311,17 +729,10 @@ export default function ProductValueCalculator({
     ]
   );
 
-  const boundOfferSourceMeta = boundOffer
-    ? {
-        merchantName: boundOffer.offer.merchant?.name?.trim() || null,
-        platformLabel: boundOffer.offer.platform.toUpperCase(),
-      }
-    : radarSignal?.genuineDeal?.merchantName
-      ? {
-          merchantName: radarSignal.genuineDeal.merchantName.trim() || null,
-          platformLabel: radarSignal.genuineDeal.platform.toUpperCase(),
-        }
-      : null;
+  const boundOfferSourceMeta = resolveBoundOfferSourceMeta(
+    boundOffer,
+    safeRadarSignal
+  );
 
   if (metrics.safeMinPrice <= 0) {
     return null;
@@ -329,76 +740,62 @@ export default function ProductValueCalculator({
 
   const safeValueCriterionScore5 =
     sanitizeValueCriterionScore5(valueCriterionScore5);
-  const safeCategoryFileToken = sanitizeValueCalcFileToken(categorySlug);
 
   const handleDownloadValueCsv = () => {
-    if (typeof window === 'undefined') return;
-    const escapeCsv = escapeCsvCell;
-    const headers = [
-      t('valueCalcCsvColHorizon'),
-      t('valueCalcCsvColMinPrice'),
-      t('valueCalcCsvColRetentionPct'),
-      t('valueCalcCsvColResaleVnd'),
-      t('valueCalcCsvColNetCostVnd'),
-      t('valueCalcCsvColMonthlyCostVnd'),
-      t('valueCalcCsvColDailyCostVnd'),
-      ...(radarSignal ? RADAR_CSV_HEADERS : []),
-    ];
-    const horizons: HorizonMonths[] = [12, 24, 36];
-    const rows = horizons.map((h) => {
-      const ratio = includeResale
-        ? estimateResaleRetentionRatio(brand, categorySlug, h)
-        : 0;
-      const resale = Math.round(metrics.safeMinPrice * ratio);
-      const net = Math.max(0, metrics.safeMinPrice - resale);
-      return [
-        h,
-        metrics.safeMinPrice,
-        Math.round(ratio * 100),
-        resale,
-        net,
-        Math.round(net / h),
-        Math.round(net / (h * 30.4)),
-        ...(radarSignal ? radarCsvCells(radarSignal) : []),
-      ];
-    });
-    const csvContent = `\uFEFF${[
-      headers.map(escapeCsv).join(','),
-      ...rows.map((r) => r.map(escapeCsv).join(',')),
-    ].join('\n')}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-tco-${safeCategoryFileToken}-${months}m.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (typeof window === 'undefined' || typeof Blob !== 'function') return;
+    try {
+      const csvContent = buildProductValueCsvContent({
+        headers: [
+          t('valueCalcCsvColHorizon'),
+          t('valueCalcCsvColMinPrice'),
+          t('valueCalcCsvColRetentionPct'),
+          t('valueCalcCsvColResaleVnd'),
+          t('valueCalcCsvColNetCostVnd'),
+          t('valueCalcCsvColMonthlyCostVnd'),
+          t('valueCalcCsvColDailyCostVnd'),
+        ],
+        brand: safeBrand,
+        categorySlug: safeCategorySlug,
+        safeMinPrice: metrics.safeMinPrice,
+        includeResale,
+        radarSignal: safeRadarSignal,
+      });
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      triggerValueCalcBlobDownload(
+        blob,
+        buildProductValueDownloadFilename(categorySlug, safeMonths, 'csv'),
+        { revoker: getObjectUrlRevoker() }
+      );
+    } catch {
+      // Ignore export errors in restricted browser contexts
+    }
   };
 
   const handleDownloadValueJson = () => {
-    if (typeof window === 'undefined') return;
-    const payload = {
-      source: 'Rate Value Efficiency & TCO Calculator',
-      productName,
-      brand,
-      categorySlug,
-      selectedHorizonMonths: months,
-      includeResale,
-      minPriceVnd: metrics.safeMinPrice,
-      maxPriceVnd: metrics.safeMaxPrice,
-      metrics,
-      dealRadar: radarSignal ? radarExportFields(radarSignal) : null,
-      exportedAt: new Date().toISOString(),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-tco-${safeCategoryFileToken}-${months}m.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (typeof window === 'undefined' || typeof Blob !== 'function') return;
+    try {
+      const payload = buildProductValueJsonPayload({
+        productName: safeProductName,
+        brand: safeBrand,
+        categorySlug: safeCategorySlug,
+        months: safeMonths,
+        includeResale,
+        metrics,
+        radarSignal: safeRadarSignal,
+      });
+      const serialized = JSON.stringify(payload, null, 2);
+      if (typeof serialized !== 'string') return;
+      const blob = new Blob([serialized], {
+        type: 'application/json;charset=utf-8;',
+      });
+      triggerValueCalcBlobDownload(
+        blob,
+        buildProductValueDownloadFilename(categorySlug, safeMonths, 'json'),
+        { revoker: getObjectUrlRevoker() }
+      );
+    } catch {
+      // Ignore export errors in restricted browser contexts
+    }
   };
 
   return (
@@ -409,7 +806,7 @@ export default function ProductValueCalculator({
             {t('valueCalcEyebrow')}
           </span>
           <h3 className="mt-[0px]! mb-[4px]! text-lg! leading-[1.3]! font-bold! text-fg-primary!">
-            {t('valueCalcHeading', { name: productName })}
+            {t('valueCalcHeading', { name: safeProductName })}
           </h3>
           <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
             {t('valueCalcSubtitle', {
@@ -432,9 +829,9 @@ export default function ProductValueCalculator({
               <Button
                 key={m}
                 type="button"
-                variant={months === m ? 'primary' : 'outline'}
+                variant={safeMonths === m ? 'primary' : 'outline'}
                 size="sm"
-                aria-pressed={months === m}
+                aria-pressed={safeMonths === m}
                 onClick={() => setMonths(m)}
               >
                 {t('valueCalcMonthsBtn', { months: m })}
@@ -497,7 +894,7 @@ export default function ProductValueCalculator({
 
         <Card tone="elevated" className="h-full p-[12px] text-fg-secondary">
           <div className="mb-[4px]">
-            {t('valueCalcCardDailyCostTitle', { months })}
+            {t('valueCalcCardDailyCostTitle', { months: safeMonths })}
           </div>
           <div className="rate-tabular mb-[4px] text-lg font-bold text-ink-danger">
             {formatPriceVnd(metrics.dailyCostVnd, locale, {
@@ -514,7 +911,7 @@ export default function ProductValueCalculator({
 
         <Card tone="elevated" className="h-full p-[12px] text-fg-secondary">
           <div className="mb-[4px]">
-            {t('valueCalcCardResaleTitle', { months })}
+            {t('valueCalcCardResaleTitle', { months: safeMonths })}
           </div>
           <div
             className={`rate-tabular mb-[4px] text-lg font-bold ${
@@ -529,7 +926,7 @@ export default function ProductValueCalculator({
             {includeResale
               ? t('valueCalcCardResaleSubOn', {
                   pct: formatPlainPercent(metrics.retentionPct, locale),
-                  brand,
+                  brand: safeBrand,
                 })
               : t('valueCalcCardResaleSubOff')}
           </div>
@@ -585,8 +982,10 @@ export default function ProductValueCalculator({
                         <ContentText
                           text={boundOfferSourceMeta.merchantName}
                           locale={locale}
-                        />{' '}
-                        ({boundOfferSourceMeta.platformLabel})
+                        />
+                        {boundOfferSourceMeta.platformLabel
+                          ? ` (${boundOfferSourceMeta.platformLabel})`
+                          : null}
                       </>
                     ) : (
                       boundOfferSourceMeta.platformLabel
