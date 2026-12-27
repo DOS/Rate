@@ -1653,7 +1653,7 @@ function buildBaseRateOpenApiSpec(
               required: true,
               description:
                 'Published `chains` or `banks` Item slug (e.g. `highlands-coffee`, `vietcombank`).',
-              schema: { type: 'string' },
+              schema: { type: 'string', maxLength: 512 },
             },
             {
               name: 'province',
@@ -1743,13 +1743,16 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': publicNoStoreErrorResponse(
-              'Invalid chain or bank slug or query parameter.'
+              'Invalid or oversized (> 512 characters) chain or bank slug, invalid query parameter, or oversized/malformed request URL (over 8,192 characters, over 64 query parameters, protocol-relative, non-`http:`/`https:` scheme, containing control characters or lone UTF-16 surrogates; `code: "INVALID_QUERY"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
             '404': publicNoStoreErrorResponse(
               'Chain or bank not found (`code: "NOT_FOUND"`).'
             ),
             '500': publicNoStoreErrorResponse(
               'Unexpected server or database error while loading chain or bank branches.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Chain or bank branches are temporarily unavailable due to an upstream chain or branch data outage (`code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`).'
             ),
           },
         },

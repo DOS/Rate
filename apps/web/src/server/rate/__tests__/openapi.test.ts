@@ -2994,7 +2994,7 @@ async function main() {
       '/api/v1/rate/chains/{slug}/branches': {
         healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '404', '500'],
+        expectedStatuses: ['200', '400', '404', '500', '503'],
         cacheSourceFile: 'server/rate/chain-branches-api.ts',
       },
       '/api/v1/rate/compare': {
