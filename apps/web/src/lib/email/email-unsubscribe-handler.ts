@@ -30,7 +30,11 @@ import {
   verifyEmailUnsubscribeToken,
   type EmailUnsubscribeTokenPayload,
 } from './email-unsubscribe-token';
-import { isPlainRecord } from '../client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  isPlainRecord,
+  safeIsArray,
+} from '../client-guards';
 
 const log = createLogger('api.email.unsubscribe');
 
@@ -53,6 +57,13 @@ const NEWLINE_GLOBAL_RE = /\n/g;
 const VERCEL_PREVIEW_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.vercel\.app$/;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const ISO_UTC_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+const WEBHOOK_FETCH_TIMED_OUT = Symbol('email_unsubscribe_webhook_timed_out');
+const TYPED_ARRAY_BYTE_LENGTH_GETTER = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  'byteLength'
+)?.get;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
@@ -77,6 +88,7 @@ export interface EmailUnsubscribeDeps {
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
   dnsLookup?: WebhookDnsLookupAllFn;
+  validateWebhookUrl?: typeof validatePublicWebhookUrl;
   rateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'> &
     Partial<Pick<BoundedSlidingWindowRateLimiter, 'peek'>>;
   uidRateLimiter?: Pick<BoundedSlidingWindowRateLimiter, 'allow'> &
@@ -84,33 +96,452 @@ export interface EmailUnsubscribeDeps {
   nowIso?: () => string;
 }
 
+type SafePropRead =
+  | { readonly ok: true; readonly present: false; readonly value: undefined }
+  | { readonly ok: true; readonly present: true; readonly value: unknown }
+  | { readonly ok: false };
+
+interface ResolvedRateLimiter {
+  allow: (key: string) => unknown;
+  peek?: (key: string) => unknown;
+}
+
+interface ResolvedEmailUnsubscribeDeps {
+  env: Record<string, string | undefined>;
+  fetchImpl: typeof fetch;
+  dnsLookup: WebhookDnsLookupAllFn | undefined;
+  validateWebhookUrl: typeof validatePublicWebhookUrl;
+  rateLimiter: ResolvedRateLimiter;
+  uidRateLimiter: ResolvedRateLimiter;
+  nowIso: (() => string) | undefined;
+}
+
+function noop(): void {}
+
+function safeLogError(message: string, meta?: Record<string, unknown>): void {
+  try {
+    log.error(message, meta);
+  } catch {
+    // Ignore logger failures on adversarial error payloads.
+  }
+}
+
+function safeHasOwnProto(value: object): boolean {
+  try {
+    return Object.hasOwn(value, '__proto__');
+  } catch {
+    return true;
+  }
+}
+
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  return !safeHasOwnProto(value);
+}
+
+function isAllowedEnvSource(
+  value: unknown
+): value is Record<string, string | undefined> {
+  if (value === process.env) {
+    return !safeHasOwnProto(value);
+  }
+  return isStrictPlainRecord(value);
+}
+
+function safeIsResponse(value: unknown): value is Response {
+  if (typeof Response !== 'function') return false;
+  try {
+    return value instanceof Response;
+  } catch {
+    return false;
+  }
+}
+
+function safeIsRateLimiterInstance(
+  value: unknown
+): value is BoundedSlidingWindowRateLimiter {
+  try {
+    return value instanceof BoundedSlidingWindowRateLimiter;
+  } catch {
+    return false;
+  }
+}
+
+function readSafeOwnProperty(target: unknown, key: string): SafePropRead {
+  if (
+    target === null ||
+    typeof target !== 'object' ||
+    safeIsArray(target) ||
+    UNSAFE_KEYS.has(key)
+  ) {
+    return { ok: false };
+  }
+  try {
+    if (!Object.hasOwn(target, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (!desc) {
+      return { ok: false };
+    }
+    if (Object.hasOwn(desc, 'value')) {
+      return { ok: true, present: true, value: desc.value };
+    }
+    if (Object.hasOwn(desc, 'get') && typeof desc.get === 'function') {
+      return { ok: true, present: true, value: desc.get.call(target) };
+    }
+    // Reject write-only accessors (setter without getter).
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function readOwnOrNativeProtoProp(
+  target: unknown,
+  key: string,
+  isNativeInstance: boolean,
+  nativeProto: object | undefined
+): SafePropRead {
+  const own = readSafeOwnProperty(target, key);
+  if (!own.ok || own.present) {
+    return own;
+  }
+  if (!isNativeInstance || !nativeProto) {
+    return { ok: true, present: false, value: undefined };
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(nativeProto, key);
+    if (!desc) {
+      return { ok: true, present: false, value: undefined };
+    }
+    if (Object.hasOwn(desc, 'value')) {
+      return { ok: true, present: true, value: desc.value };
+    }
+    if (Object.hasOwn(desc, 'get') && typeof desc.get === 'function') {
+      return { ok: true, present: true, value: desc.get.call(target) };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function resolveRateLimiter(rawLimiter: unknown): ResolvedRateLimiter | null {
+  if (
+    rawLimiter === null ||
+    typeof rawLimiter !== 'object' ||
+    safeIsArray(rawLimiter)
+  ) {
+    return null;
+  }
+  try {
+    Object.getPrototypeOf(rawLimiter);
+  } catch {
+    return null;
+  }
+  if (safeHasOwnProto(rawLimiter)) {
+    return null;
+  }
+
+  const isNativeLimiter = safeIsRateLimiterInstance(rawLimiter);
+  if (!isNativeLimiter && !isPlainRecord(rawLimiter)) {
+    return null;
+  }
+
+  const limiterProto = BoundedSlidingWindowRateLimiter.prototype;
+  const allowProp = readOwnOrNativeProtoProp(
+    rawLimiter,
+    'allow',
+    isNativeLimiter,
+    limiterProto
+  );
+  if (
+    !allowProp.ok ||
+    !allowProp.present ||
+    typeof allowProp.value !== 'function'
+  ) {
+    return null;
+  }
+
+  const peekProp = readOwnOrNativeProtoProp(
+    rawLimiter,
+    'peek',
+    isNativeLimiter,
+    limiterProto
+  );
+  if (!peekProp.ok) {
+    return null;
+  }
+  let peekFn: ((key: string) => unknown) | undefined;
+  if (peekProp.present && peekProp.value !== undefined) {
+    if (typeof peekProp.value !== 'function') {
+      return null;
+    }
+    const rawPeekFn = peekProp.value as (key: string) => unknown;
+    peekFn = (key: string) => rawPeekFn.call(rawLimiter, key);
+  }
+
+  const rawAllowFn = allowProp.value as (key: string) => unknown;
+  return {
+    allow: (key: string) => rawAllowFn.call(rawLimiter, key),
+    peek: peekFn,
+  };
+}
+
+function resolveEmailUnsubscribeDeps(
+  deps: unknown
+): ResolvedEmailUnsubscribeDeps | null {
+  const defaultPostLimiter = resolveRateLimiter(
+    emailUnsubscribePostRateLimiter
+  );
+  const defaultUidLimiter = resolveRateLimiter(emailUnsubscribeUidRateLimiter);
+  if (!defaultPostLimiter || !defaultUidLimiter) {
+    return null;
+  }
+
+  if (deps === undefined) {
+    return {
+      env: process.env,
+      fetchImpl: fetch,
+      dnsLookup: undefined,
+      validateWebhookUrl: validatePublicWebhookUrl,
+      rateLimiter: defaultPostLimiter,
+      uidRateLimiter: defaultUidLimiter,
+      nowIso: undefined,
+    };
+  }
+
+  if (!isStrictPlainRecord(deps)) {
+    return null;
+  }
+
+  const envProp = readSafeOwnProperty(deps, 'env');
+  if (!envProp.ok) return null;
+  let env: Record<string, string | undefined> = process.env;
+  if (envProp.present && envProp.value !== undefined) {
+    if (!isAllowedEnvSource(envProp.value)) return null;
+    env = envProp.value;
+  }
+
+  const fetchProp = readSafeOwnProperty(deps, 'fetchImpl');
+  if (!fetchProp.ok) return null;
+  let fetchImpl: typeof fetch = fetch;
+  if (fetchProp.present && fetchProp.value !== undefined) {
+    if (typeof fetchProp.value !== 'function') return null;
+    fetchImpl = fetchProp.value as typeof fetch;
+  }
+
+  const dnsProp = readSafeOwnProperty(deps, 'dnsLookup');
+  if (!dnsProp.ok) return null;
+  let dnsLookup: WebhookDnsLookupAllFn | undefined;
+  if (dnsProp.present && dnsProp.value !== undefined) {
+    if (typeof dnsProp.value !== 'function') return null;
+    dnsLookup = dnsProp.value as WebhookDnsLookupAllFn;
+  }
+
+  const validateWebhookProp = readSafeOwnProperty(deps, 'validateWebhookUrl');
+  if (!validateWebhookProp.ok) return null;
+  let validateWebhookUrl: typeof validatePublicWebhookUrl =
+    validatePublicWebhookUrl;
+  if (validateWebhookProp.present && validateWebhookProp.value !== undefined) {
+    if (typeof validateWebhookProp.value !== 'function') return null;
+    validateWebhookUrl =
+      validateWebhookProp.value as typeof validatePublicWebhookUrl;
+  }
+
+  const rateLimiterProp = readSafeOwnProperty(deps, 'rateLimiter');
+  if (!rateLimiterProp.ok) return null;
+  let rateLimiter: ResolvedRateLimiter = defaultPostLimiter;
+  if (rateLimiterProp.present && rateLimiterProp.value !== undefined) {
+    const resolved = resolveRateLimiter(rateLimiterProp.value);
+    if (!resolved) return null;
+    rateLimiter = resolved;
+  }
+
+  const uidRateLimiterProp = readSafeOwnProperty(deps, 'uidRateLimiter');
+  if (!uidRateLimiterProp.ok) return null;
+  let uidRateLimiter: ResolvedRateLimiter = defaultUidLimiter;
+  if (uidRateLimiterProp.present && uidRateLimiterProp.value !== undefined) {
+    const resolved = resolveRateLimiter(uidRateLimiterProp.value);
+    if (!resolved) return null;
+    uidRateLimiter = resolved;
+  }
+
+  const nowIsoProp = readSafeOwnProperty(deps, 'nowIso');
+  if (!nowIsoProp.ok) return null;
+  let nowIso: (() => string) | undefined;
+  if (nowIsoProp.present && nowIsoProp.value !== undefined) {
+    if (typeof nowIsoProp.value !== 'function') return null;
+    nowIso = nowIsoProp.value as () => string;
+  }
+
+  return {
+    env,
+    fetchImpl,
+    dnsLookup,
+    validateWebhookUrl,
+    rateLimiter,
+    uidRateLimiter,
+    nowIso,
+  };
+}
+
+function safeLimiterAllow(limiter: ResolvedRateLimiter, key: string): boolean {
+  try {
+    return limiter.allow(key) === true;
+  } catch {
+    return false;
+  }
+}
+
+function safeLimiterPeekAllowed(
+  limiter: ResolvedRateLimiter,
+  key: string
+): boolean {
+  if (!limiter.peek) {
+    return true;
+  }
+  try {
+    const result: unknown = limiter.peek(key);
+    if (!isStrictPlainRecord(result)) {
+      return false;
+    }
+    const allowedProp = readSafeOwnProperty(result, 'allowed');
+    return allowedProp.ok && allowedProp.present && allowedProp.value === true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidStrictIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (
+    value.length === 0 ||
+    value.length > 64 ||
+    value !== value.trim() ||
+    HAS_CONTROL_CHAR_RE.test(value) ||
+    HAS_LONE_SURROGATE_RE.test(value)
+  ) {
+    return false;
+  }
+  const match = ISO_UTC_TIMESTAMP_RE.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [
+    31,
+    isLeapYear ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ];
+  const maxDay = daysInMonth[month - 1]!;
+  if (day < 1 || day > maxDay) {
+    return false;
+  }
+  if (match[7] !== undefined) {
+    const offsetHour = Number(match[8]);
+    const offsetMinute = Number(match[9]);
+    if (offsetHour > 23 || offsetMinute > 59) {
+      return false;
+    }
+  }
+  const parsedMs = Date.parse(value);
+  return Number.isFinite(parsedMs);
+}
+
 function readEnvString(
   envSource: Record<string, string | undefined>,
   key: string
 ): string {
-  const raw = Object.hasOwn(envSource, key) ? envSource[key] : undefined;
-  return typeof raw === 'string' ? raw : '';
+  if (!isAllowedEnvSource(envSource)) return '';
+  const prop = readSafeOwnProperty(envSource, key);
+  return prop.ok && prop.present && typeof prop.value === 'string'
+    ? prop.value
+    : '';
+}
+
+function safeRequestHeaders(request: Request): Pick<Headers, 'get'> | null {
+  try {
+    const headers: unknown = request?.headers;
+    if (
+      headers === null ||
+      typeof headers !== 'object' ||
+      safeIsArray(headers)
+    ) {
+      return null;
+    }
+    return headers as Pick<Headers, 'get'>;
+  } catch {
+    return null;
+  }
 }
 
 function safeHeaderGet(request: Request, name: string): string | null {
   try {
-    const val = request.headers.get(name);
+    const headers = safeRequestHeaders(request);
+    if (!headers || typeof headers.get !== 'function') {
+      return null;
+    }
+    const val: unknown = headers.get(name);
     return typeof val === 'string' ? val : null;
   } catch {
     return null;
   }
 }
 
-function readOwnProperty(
-  record: Record<string, unknown>,
-  key: string
-): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+function safeClientRateLimitKey(request: Request): string {
   try {
-    return Object.hasOwn(record, key) ? record[key] : undefined;
+    const headers = safeRequestHeaders(request);
+    if (!headers) return 'anon';
+    const key = extractClientRateLimitKey(headers);
+    return typeof key === 'string' && key.length > 0 ? key : 'anon';
   } catch {
-    return undefined;
+    return 'anon';
   }
+}
+
+function safeRequestUrl(request: Request): string | null {
+  try {
+    const url: unknown = request?.url;
+    if (
+      typeof url !== 'string' ||
+      url.length === 0 ||
+      HAS_LONE_SURROGATE_RE.test(url) ||
+      HAS_CONTROL_CHAR_RE.test(url)
+    ) {
+      return null;
+    }
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function hasHttpHeaderControlChar(value: string): boolean {
+  return HAS_CONTROL_CHAR_RE.test(value.replaceAll('\t', ' '));
+}
+
+function readOwnProperty(record: unknown, key: string): unknown {
+  if (!isStrictPlainRecord(record)) return undefined;
+  const prop = readSafeOwnProperty(record, key);
+  return prop.ok && prop.present ? prop.value : undefined;
 }
 
 function jsonNoStore(
@@ -153,8 +584,12 @@ function resolveSafeRedirectOrigin(
   const configuredOrigin = normalizeOpenApiServerOrigin(
     readEnvString(envSource, 'APP_PUBLIC_URL') || 'https://rate.vn'
   );
+  const rawUrl = safeRequestUrl(request);
+  if (!rawUrl) {
+    return configuredOrigin;
+  }
   try {
-    const reqUrl = new URL(request.url);
+    const reqUrl = new URL(rawUrl);
     if (
       isLoopbackUrlHostname(reqUrl.hostname) &&
       (reqUrl.protocol === 'http:' || reqUrl.protocol === 'https:') &&
@@ -211,7 +646,11 @@ function isTrustedSameOriginPost(
   envSource: Record<string, string | undefined>
 ): boolean {
   const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
-  if (rawSecFetchSite !== null && HAS_LONE_SURROGATE_RE.test(rawSecFetchSite)) {
+  if (
+    rawSecFetchSite !== null &&
+    (HAS_LONE_SURROGATE_RE.test(rawSecFetchSite) ||
+      hasHttpHeaderControlChar(rawSecFetchSite))
+  ) {
     return false;
   }
   const secFetchSite = rawSecFetchSite?.trim().toLowerCase() ?? '';
@@ -230,11 +669,16 @@ function isTrustedSameOriginPost(
     return false;
   }
 
+  const rawRequestUrl = safeRequestUrl(request);
+  if (!rawRequestUrl) {
+    return false;
+  }
+
   let parsedOrigin: URL;
   let reqUrl: URL;
   try {
     parsedOrigin = new URL(rawOrigin);
-    reqUrl = new URL(request.url);
+    reqUrl = new URL(rawRequestUrl);
   } catch {
     return false;
   }
@@ -292,7 +736,12 @@ function isTrustedSameOriginPost(
 function isExplicitCrossSiteFetchMetadata(request: Request): boolean {
   const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
   if (rawSecFetchSite === null) return false;
-  if (HAS_LONE_SURROGATE_RE.test(rawSecFetchSite)) return true;
+  if (
+    HAS_LONE_SURROGATE_RE.test(rawSecFetchSite) ||
+    hasHttpHeaderControlChar(rawSecFetchSite)
+  ) {
+    return true;
+  }
   const values = rawSecFetchSite
     .split(',')
     .map((part) => part.trim().toLowerCase())
@@ -305,7 +754,11 @@ function isCrossSiteFetchMetadata(
   envSource: Record<string, string | undefined>
 ): boolean {
   const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
-  if (rawSecFetchSite !== null && HAS_LONE_SURROGATE_RE.test(rawSecFetchSite)) {
+  if (
+    rawSecFetchSite !== null &&
+    (HAS_LONE_SURROGATE_RE.test(rawSecFetchSite) ||
+      hasHttpHeaderControlChar(rawSecFetchSite))
+  ) {
     return true;
   }
   const secFetchSite = rawSecFetchSite?.trim().toLowerCase() ?? '';
@@ -355,26 +808,72 @@ async function readBoundedRawBody(
   | { kind: 'malformed' }
 > {
   const rawLength = safeHeaderGet(request, 'content-length');
-  if (rawLength !== null && rawLength.trim() !== '') {
+  let declaredLength: number | null = null;
+  if (rawLength !== null) {
+    if (
+      HAS_LONE_SURROGATE_RE.test(rawLength) ||
+      hasHttpHeaderControlChar(rawLength)
+    ) {
+      return { kind: 'malformed' };
+    }
     const trimmedLength = rawLength.trim();
-    if (!DIGITS_ONLY_RE.test(trimmedLength)) {
-      return { kind: 'malformed' };
-    }
-    const declared = Number.parseInt(trimmedLength, 10);
-    if (!Number.isSafeInteger(declared) || declared < 0) {
-      return { kind: 'malformed' };
-    }
-    if (declared > maxBytes) {
-      return { kind: 'too_large' };
+    if (trimmedLength !== '') {
+      if (!DIGITS_ONLY_RE.test(trimmedLength)) {
+        return { kind: 'malformed' };
+      }
+      const declared = Number.parseInt(trimmedLength, 10);
+      if (!Number.isSafeInteger(declared) || declared < 0) {
+        return { kind: 'malformed' };
+      }
+      if (declared > maxBytes) {
+        return { kind: 'too_large' };
+      }
+      declaredLength = declared;
     }
   }
-  if (!request.body) {
+
+  let body: ReadableStream<Uint8Array> | null;
+  try {
+    const rawBody: unknown = request?.body;
+    if (rawBody === null || rawBody === undefined) {
+      body = null;
+    } else if (typeof rawBody === 'object' && !safeIsArray(rawBody)) {
+      body = rawBody as ReadableStream<Uint8Array>;
+    } else {
+      return { kind: 'malformed' };
+    }
+  } catch {
+    return { kind: 'malformed' };
+  }
+
+  if (body === null) {
+    if (declaredLength !== null && declaredLength > 0) {
+      return { kind: 'malformed' };
+    }
     return { kind: 'ok', bytes: new Uint8Array(0) };
   }
 
   let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    reader = request.body.getReader();
+    if (typeof body.getReader !== 'function') {
+      return { kind: 'malformed' };
+    }
+    const candidate: unknown = body.getReader();
+    if (
+      candidate === null ||
+      typeof candidate !== 'object' ||
+      safeIsArray(candidate) ||
+      typeof (candidate as { read?: unknown }).read !== 'function'
+    ) {
+      cancelStreamReaderBestEffort(
+        candidate as { cancel?: () => unknown } | null
+      );
+      releaseStreamReaderLockBestEffort(
+        candidate as { releaseLock?: () => unknown } | null
+      );
+      return { kind: 'malformed' };
+    }
+    reader = candidate as ReadableStreamDefaultReader<Uint8Array>;
   } catch {
     return { kind: 'malformed' };
   }
@@ -400,7 +899,7 @@ async function readBoundedRawBody(
       if (timedOut) {
         return { kind: 'malformed' };
       }
-      if (step === null || typeof step !== 'object' || Array.isArray(step)) {
+      if (step === null || typeof step !== 'object' || safeIsArray(step)) {
         cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
       }
@@ -410,7 +909,10 @@ async function readBoundedRawBody(
         cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
       }
-      const chunkLen = value.byteLength;
+      const chunkLen =
+        typeof TYPED_ARRAY_BYTE_LENGTH_GETTER === 'function'
+          ? TYPED_ARRAY_BYTE_LENGTH_GETTER.call(value)
+          : value.byteLength;
       if (!Number.isSafeInteger(chunkLen) || chunkLen < 0) {
         cancelStreamReaderBestEffort(reader);
         return { kind: 'malformed' };
@@ -420,7 +922,11 @@ async function readBoundedRawBody(
         cancelStreamReaderBestEffort(reader);
         return { kind: 'too_large' };
       }
-      chunks.push(value);
+      if (chunkLen > 0) {
+        const copy = new Uint8Array(chunkLen);
+        copy.set(value);
+        chunks.push(copy);
+      }
     }
   } catch {
     if (!timedOut) {
@@ -432,13 +938,20 @@ async function readBoundedRawBody(
     releaseStreamReaderLockBestEffort(reader);
   }
 
-  const combined = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  try {
+    const combined = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if (offset !== size) {
+      return { kind: 'malformed' };
+    }
+    return { kind: 'ok', bytes: combined };
+  } catch {
+    return { kind: 'malformed' };
   }
-  return { kind: 'ok', bytes: combined };
 }
 
 function parseFormEntries(
@@ -529,7 +1042,8 @@ async function extractPostUnsubscribeToken(
   const rawContentType = safeHeaderGet(request, 'content-type') ?? '';
   if (
     rawContentType.length > MAX_CONTENT_TYPE_HEADER_LENGTH ||
-    HAS_LONE_SURROGATE_RE.test(rawContentType)
+    HAS_LONE_SURROGATE_RE.test(rawContentType) ||
+    hasHttpHeaderControlChar(rawContentType)
   ) {
     return {
       ok: false,
@@ -542,10 +1056,14 @@ async function extractPostUnsubscribeToken(
   }
   const mediaType = rawContentType.split(';')[0]?.trim().toLowerCase() ?? '';
   let queryToken = '';
-  try {
-    queryToken = new URL(request.url).searchParams.get('token')?.trim() ?? '';
-  } catch {
-    queryToken = '';
+  const rawRequestUrl = safeRequestUrl(request);
+  if (rawRequestUrl) {
+    try {
+      queryToken =
+        new URL(rawRequestUrl).searchParams.get('token')?.trim() ?? '';
+    } catch {
+      queryToken = '';
+    }
   }
   const queryTokenHasLoneSurrogate = HAS_LONE_SURROGATE_RE.test(queryToken);
 
@@ -601,7 +1119,7 @@ async function extractPostUnsubscribeToken(
       };
     }
 
-    if (sawForbiddenKey || !isPlainRecord(parsed)) {
+    if (sawForbiddenKey || !isStrictPlainRecord(parsed)) {
       return {
         ok: false,
         response: jsonNoStore(400, {
@@ -771,42 +1289,153 @@ async function forwardSignedUnsubscribeWebhook(
   webhookUrl: string,
   verified: EmailUnsubscribeTokenPayload,
   secret: string,
-  deps?: EmailUnsubscribeDeps
+  deps: ResolvedEmailUnsubscribeDeps
 ): Promise<boolean> {
-  const signed = signEmailUnsubscribeWebhook(
-    {
-      uid: verified.uid,
-      purpose: verified.purpose,
-      unsubscribedAt: deps?.nowIso ? deps.nowIso() : new Date().toISOString(),
-    },
-    secret
-  );
-  const fetchImpl = deps?.fetchImpl ?? fetch;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  let fetchWon = false;
 
   try {
-    const res = await fetchImpl(webhookUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Rate-Unsubscribe-Signature': signed.signatureHeader,
+    const rawNowIso: unknown = deps.nowIso
+      ? deps.nowIso()
+      : new Date().toISOString();
+    if (!isValidStrictIsoTimestamp(rawNowIso)) {
+      safeLogError(
+        'Email unsubscribe webhook rejected invalid nowIso timestamp'
+      );
+      return false;
+    }
+
+    const signed = signEmailUnsubscribeWebhook(
+      {
+        uid: verified.uid,
+        purpose: verified.purpose,
+        unsubscribedAt: rawNowIso,
       },
-      body: signed.body,
-      redirect: 'error',
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
-    const ok = res.ok;
-    const status = res.status;
-    cancelUnreadResponseBody(res);
-    if (!ok) {
-      log.error('Email unsubscribe webhook returned non-2xx', { status });
+      secret
+    );
+
+    const controller = new AbortController();
+    let resolveTimeout!: (value: typeof WEBHOOK_FETCH_TIMED_OUT) => void;
+    const timeoutPromise = new Promise<typeof WEBHOOK_FETCH_TIMED_OUT>(
+      (resolve) => {
+        resolveTimeout = resolve;
+      }
+    );
+
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      try {
+        const timeoutErr = new Error(
+          'Email unsubscribe webhook request timed out'
+        );
+        timeoutErr.name = 'TimeoutError';
+        controller.abort(timeoutErr);
+      } catch {
+        try {
+          controller.abort();
+        } catch {
+          // Ignore abort errors on custom environments.
+        }
+      }
+      resolveTimeout(WEBHOOK_FETCH_TIMED_OUT);
+    }, UPSTREAM_TIMEOUT_MS);
+
+    const fetchPromise = Promise.resolve(
+      deps.fetchImpl(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Unsubscribe-Signature': signed.signatureHeader,
+        },
+        body: signed.body,
+        redirect: 'error',
+        signal: controller.signal,
+      })
+    );
+    fetchPromise.then((lateRes) => {
+      if (timedOut && !fetchWon) {
+        cancelUnreadResponseBody(lateRes as Response);
+      }
+    }, noop);
+
+    const raced: unknown = await Promise.race([fetchPromise, timeoutPromise]);
+    if (raced === WEBHOOK_FETCH_TIMED_OUT || timedOut) {
+      if (raced !== WEBHOOK_FETCH_TIMED_OUT) {
+        cancelUnreadResponseBody(raced as Response);
+      }
+      safeLogError('Email unsubscribe webhook request timed out');
+      return false;
+    }
+    fetchWon = true;
+
+    let okVal: unknown;
+    let statusVal: unknown;
+    let validShape = false;
+    try {
+      if (
+        raced !== null &&
+        typeof raced === 'object' &&
+        !safeIsArray(raced) &&
+        !safeHasOwnProto(raced)
+      ) {
+        Object.getPrototypeOf(raced);
+        const responseProto =
+          typeof Response === 'function' ? Response.prototype : undefined;
+        const isNativeRes = safeIsResponse(raced);
+        const okProp = readOwnOrNativeProtoProp(
+          raced,
+          'ok',
+          isNativeRes,
+          responseProto
+        );
+        const statusProp = readOwnOrNativeProtoProp(
+          raced,
+          'status',
+          isNativeRes,
+          responseProto
+        );
+        if (
+          okProp.ok &&
+          okProp.present &&
+          statusProp.ok &&
+          statusProp.present
+        ) {
+          okVal = okProp.value;
+          statusVal = statusProp.value;
+          validShape = true;
+        }
+      }
+    } finally {
+      cancelUnreadResponseBody(raced as Response);
+    }
+
+    if (
+      !validShape ||
+      okVal !== true ||
+      typeof statusVal !== 'number' ||
+      Object.is(statusVal, -0) ||
+      !Number.isInteger(statusVal) ||
+      statusVal < 200 ||
+      statusVal > 299 ||
+      statusVal === 205
+    ) {
+      safeLogError('Email unsubscribe webhook returned non-2xx', {
+        status:
+          typeof statusVal === 'number' && Number.isInteger(statusVal)
+            ? statusVal
+            : null,
+      });
       return false;
     }
     return true;
   } catch (err: unknown) {
-    log.error('Email unsubscribe webhook request threw', {
+    safeLogError('Email unsubscribe webhook request threw', {
       error: serializeError(err),
     });
     return false;
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
   }
 }
 
@@ -818,7 +1447,16 @@ export async function handleEmailUnsubscribeGet(
   request: Request,
   deps?: EmailUnsubscribeDeps
 ): Promise<NextResponse> {
-  const envSource = deps?.env ?? process.env;
+  const resolvedDeps = resolveEmailUnsubscribeDeps(deps);
+  if (!resolvedDeps) {
+    return jsonNoStore(503, {
+      ok: false,
+      code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
+      error: 'Email unsubscribe verification is not configured',
+    });
+  }
+
+  const envSource = resolvedDeps.env;
   const secret = normalizeEmailUnsubscribeSecret(
     readEnvString(envSource, 'RATE_EMAIL_UNSUBSCRIBE_SECRET')
   );
@@ -830,9 +1468,18 @@ export async function handleEmailUnsubscribeGet(
     });
   }
 
+  const rawRequestUrl = safeRequestUrl(request);
+  if (!rawRequestUrl) {
+    return jsonNoStore(400, {
+      ok: false,
+      code: 'MALFORMED_TOKEN',
+      error: 'Malformed request URL',
+    });
+  }
+
   let searchParams: URLSearchParams;
   try {
-    searchParams = new URL(request.url).searchParams;
+    searchParams = new URL(rawRequestUrl).searchParams;
   } catch {
     return jsonNoStore(400, {
       ok: false,
@@ -884,7 +1531,16 @@ export async function handleEmailUnsubscribePost(
   request: Request,
   deps?: EmailUnsubscribeDeps
 ): Promise<NextResponse> {
-  const envSource = deps?.env ?? process.env;
+  const resolvedDeps = resolveEmailUnsubscribeDeps(deps);
+  if (!resolvedDeps) {
+    return jsonNoStore(503, {
+      ok: false,
+      code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
+      error: 'Email unsubscribe verification is not configured',
+    });
+  }
+
+  const envSource = resolvedDeps.env;
   const secret = normalizeEmailUnsubscribeSecret(
     readEnvString(envSource, 'RATE_EMAIL_UNSUBSCRIBE_SECRET')
   );
@@ -899,7 +1555,8 @@ export async function handleEmailUnsubscribePost(
   const rawContentType = safeHeaderGet(request, 'content-type') ?? '';
   const contentTypeSafe =
     rawContentType.length <= MAX_CONTENT_TYPE_HEADER_LENGTH &&
-    !HAS_LONE_SURROGATE_RE.test(rawContentType);
+    !HAS_LONE_SURROGATE_RE.test(rawContentType) &&
+    !hasHttpHeaderControlChar(rawContentType);
   const mediaType = contentTypeSafe
     ? (rawContentType.split(';')[0]?.trim().toLowerCase() ?? '')
     : '';
@@ -908,10 +1565,14 @@ export async function handleEmailUnsubscribePost(
     mediaType === 'multipart/form-data';
 
   let queryToken = '';
-  try {
-    queryToken = new URL(request.url).searchParams.get('token')?.trim() ?? '';
-  } catch {
-    queryToken = '';
+  const rawRequestUrl = safeRequestUrl(request);
+  if (rawRequestUrl) {
+    try {
+      queryToken =
+        new URL(rawRequestUrl).searchParams.get('token')?.trim() ?? '';
+    } catch {
+      queryToken = '';
+    }
   }
 
   // RFC 8058 One-Click mail-provider POSTs carry the signed token in the query
@@ -934,9 +1595,9 @@ export async function handleEmailUnsubscribePost(
       ? verifyEmailUnsubscribeToken(queryToken, secret)
       : null;
 
-  const ipLimiter = deps?.rateLimiter ?? emailUnsubscribePostRateLimiter;
-  const uidLimiter = deps?.uidRateLimiter ?? emailUnsubscribeUidRateLimiter;
-  const clientKey = extractClientRateLimitKey(request.headers);
+  const ipLimiter = resolvedDeps.rateLimiter;
+  const uidLimiter = resolvedDeps.uidRateLimiter;
+  const clientKey = safeClientRateLimitKey(request);
   const ipRateLimitExceeded = () =>
     rateLimitExceededResponse(
       'Rate limit exceeded. Maximum 120 unverified unsubscribe requests per minute per client IP.',
@@ -944,23 +1605,17 @@ export async function handleEmailUnsubscribePost(
       60
     );
   const checkIpRateLimit = (): NextResponse | null => {
-    if (!ipLimiter.allow(clientKey)) {
+    if (!safeLimiterAllow(ipLimiter, clientKey)) {
       return ipRateLimitExceeded();
     }
     return null;
   };
 
   if (preVerifiedQuery?.ok) {
-    if (
-      typeof ipLimiter.peek === 'function' &&
-      !ipLimiter.peek(clientKey).allowed
-    ) {
+    if (!safeLimiterPeekAllowed(ipLimiter, clientKey)) {
       return ipRateLimitExceeded();
     }
-    if (
-      typeof uidLimiter.peek === 'function' &&
-      !uidLimiter.peek(preVerifiedQuery.payload.uid).allowed
-    ) {
+    if (!safeLimiterPeekAllowed(uidLimiter, preVerifiedQuery.payload.uid)) {
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
         EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
@@ -1003,7 +1658,7 @@ export async function handleEmailUnsubscribePost(
     });
   }
 
-  if (!uidLimiter.allow(verified.payload.uid)) {
+  if (!safeLimiterAllow(uidLimiter, verified.payload.uid)) {
     return rateLimitExceededResponse(
       'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
       EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
@@ -1034,33 +1689,106 @@ export async function handleEmailUnsubscribePost(
     });
   }
 
-  const dnsValidated = await validatePublicWebhookUrl(
-    rawWebhook,
-    deps?.dnsLookup ? { lookup: deps.dnsLookup } : undefined
-  );
-  if (!dnsValidated.ok) {
-    log.error('Email unsubscribe webhook failed pre-flight DNS/IP check', {
-      reason: dnsValidated.reason,
+  let dnsValidated: unknown;
+  try {
+    dnsValidated = await resolvedDeps.validateWebhookUrl(
+      rawWebhook,
+      resolvedDeps.dnsLookup ? { lookup: resolvedDeps.dnsLookup } : undefined
+    );
+  } catch (err: unknown) {
+    safeLogError('Email unsubscribe webhook validation threw', {
+      error: serializeError(err),
     });
-    if (dnsValidated.reason === 'dns_error') {
-      return jsonNoStore(502, {
+    return jsonNoStore(502, {
+      ok: false,
+      code: 'PERSIST_FAILED',
+      error: 'Could not persist unsubscribe preference',
+    });
+  }
+
+  if (!isStrictPlainRecord(dnsValidated)) {
+    safeLogError(
+      'Email unsubscribe webhook validation returned invalid result'
+    );
+    return jsonNoStore(502, {
+      ok: false,
+      code: 'PERSIST_FAILED',
+      error: 'Could not persist unsubscribe preference',
+    });
+  }
+
+  const dnsOkProp = readSafeOwnProperty(dnsValidated, 'ok');
+  if (
+    !dnsOkProp.ok ||
+    !dnsOkProp.present ||
+    typeof dnsOkProp.value !== 'boolean'
+  ) {
+    safeLogError(
+      'Email unsubscribe webhook validation returned invalid ok field'
+    );
+    return jsonNoStore(502, {
+      ok: false,
+      code: 'PERSIST_FAILED',
+      error: 'Could not persist unsubscribe preference',
+    });
+  }
+
+  if (!dnsOkProp.value) {
+    const reasonProp = readSafeOwnProperty(dnsValidated, 'reason');
+    const errorProp = readSafeOwnProperty(dnsValidated, 'error');
+    const reason =
+      reasonProp.ok &&
+      reasonProp.present &&
+      typeof reasonProp.value === 'string'
+        ? reasonProp.value
+        : 'dns_error';
+    safeLogError('Email unsubscribe webhook failed pre-flight DNS/IP check', {
+      reason,
+    });
+    if (reason === 'invalid_url' || reason === 'private_ip') {
+      const safeError =
+        errorProp.ok &&
+        errorProp.present &&
+        typeof errorProp.value === 'string' &&
+        errorProp.value.trim().length > 0 &&
+        !HAS_CONTROL_CHAR_RE.test(errorProp.value) &&
+        !HAS_LONE_SURROGATE_RE.test(errorProp.value)
+          ? errorProp.value
+          : 'Unsubscribe webhook URL must be a public https:// endpoint';
+      return jsonNoStore(503, {
         ok: false,
-        code: 'PERSIST_FAILED',
-        error: 'Could not persist unsubscribe preference',
+        code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
+        error: safeError,
       });
     }
-    return jsonNoStore(503, {
+    return jsonNoStore(502, {
       ok: false,
-      code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
-      error: dnsValidated.error,
+      code: 'PERSIST_FAILED',
+      error: 'Could not persist unsubscribe preference',
+    });
+  }
+
+  const validatedUrlProp = readSafeOwnProperty(dnsValidated, 'url');
+  if (
+    !validatedUrlProp.ok ||
+    !validatedUrlProp.present ||
+    typeof validatedUrlProp.value !== 'string' ||
+    HAS_LONE_SURROGATE_RE.test(validatedUrlProp.value) ||
+    !isSafeUnsubscribeWebhookUrl(validatedUrlProp.value)
+  ) {
+    safeLogError('Email unsubscribe webhook validation returned unsafe url');
+    return jsonNoStore(502, {
+      ok: false,
+      code: 'PERSIST_FAILED',
+      error: 'Could not persist unsubscribe preference',
     });
   }
 
   const persisted = await forwardSignedUnsubscribeWebhook(
-    dnsValidated.url,
+    validatedUrlProp.value,
     verified.payload,
     secret,
-    deps
+    resolvedDeps
   );
   if (!persisted) {
     return jsonNoStore(502, {
