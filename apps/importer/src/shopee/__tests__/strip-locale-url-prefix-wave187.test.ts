@@ -17,6 +17,7 @@ import {
   mkdtemp,
   open,
   readFile,
+  rename,
   rm,
   stat,
   symlink,
@@ -29,15 +30,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   MAX_SNAPSHOT_FILE_BYTES,
   createStripSnapshotWriter,
+  createSupabaseStripStore,
   formatErrorMessage,
   isDirectExecution,
   loadDotenv,
   loadStripSnapshotFile,
   redactSecretPatterns,
   resolveDotenvPaths,
+  revertLocaleUrlPrefix,
   runRevert,
   runStrip,
   stripLocaleUrlPrefix,
+  URL_TARGETS,
   type StripArgs,
   type StripSnapshot,
   type StripStore,
@@ -1000,4 +1004,421 @@ test('#5888 loadDotenv is anchored to import.meta.url, resilient to throwing con
   assert.equal(/[\u2013\u2014]/.test(src), false, 'source must contain zero Unicode en/em-dashes');
   assert.match(src, /process\.exitCode\s*=\s*1;/);
   assert.doesNotMatch(src, /process\.exit\s*\(\s*1\s*\)/);
+});
+
+/* ------------------------------------------------------------------------------------------ */
+/* DOS/Rate#5912: pre-promote P1/P2 fixes                                                     */
+/* ------------------------------------------------------------------------------------------ */
+
+test('#5912 revertLocaleUrlPrefix and createSupabaseStripStore redact opaque credentials straddling char 500 before truncation', async () => {
+  const opaqueSecret = 'opaque-revert-token-9876543210';
+  const opaqueUrl = 'https://revert-secret-tenant.supabase.co';
+  const snap = makeSnapshot();
+
+  let urlReads = 0;
+  let secretReads = 0;
+  const toctouEnv: Record<string, string | undefined> = {};
+  Object.defineProperty(toctouEnv, 'SUPABASE_URL', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      urlReads += 1;
+      if (urlReads > 1) throw new Error('TOCTOU: SUPABASE_URL read twice on revert');
+      return opaqueUrl;
+    },
+  });
+  Object.defineProperty(toctouEnv, 'SUPABASE_SECRET_KEY', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      secretReads += 1;
+      if (secretReads > 1) throw new Error('TOCTOU: SUPABASE_SECRET_KEY read twice on revert');
+      return opaqueSecret;
+    },
+  });
+
+  // 1. Straddling 500-char opaque credential on --revert PostgREST readUrl error
+  const paddedPrefix = 'e'.repeat(492);
+  await assert.rejects(
+    () =>
+      revertLocaleUrlPrefix({ apply: false, revert: 'purge-backup/snap.json' }, toctouEnv, {
+        loadSnapshotFn: async () => snap,
+        createClientFn: async () =>
+          makeFakeSupabaseClient(() => ({
+            data: null,
+            error: {
+              message: `${paddedPrefix}${opaqueSecret} host=${opaqueUrl}`,
+            },
+            status: 500,
+          })),
+      }),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.equal('cause' in err && err.cause !== undefined, false);
+      assert.doesNotMatch(err.message, /opaque-revert/);
+      assert.doesNotMatch(err.message, /revert-secret-tenant/);
+      return true;
+    }
+  );
+  assert.equal(urlReads, 1);
+  assert.equal(secretReads, 1);
+
+  // 2. Straddling 500-char opaque credential on --revert updateUrl apply failure
+  await assert.rejects(
+    () =>
+      revertLocaleUrlPrefix(
+        { apply: true, expect: 1, revert: 'purge-backup/snap.json' },
+        { SUPABASE_URL: opaqueUrl, SUPABASE_SECRET_KEY: opaqueSecret },
+        {
+          loadSnapshotFn: async () => snap,
+          announce: () => {},
+          createClientFn: async () => {
+            const client = {
+              from() {
+                let isUpdate = false;
+                const chain: Record<string, unknown> = {};
+                for (const name of ['select', 'eq', 'ilike', 'gt', 'order', 'limit']) {
+                  chain[name] = () => chain;
+                }
+                chain.update = () => {
+                  isUpdate = true;
+                  return chain;
+                };
+                chain.then = (resolve: (v: unknown) => unknown) => {
+                  if (isUpdate) {
+                    resolve({
+                      data: null,
+                      error: { message: `${'w'.repeat(490)}${opaqueSecret}` },
+                      status: 500,
+                    });
+                    return;
+                  }
+                  resolve({
+                    data: [{ source_url: own('/chains/starbucks') }],
+                    error: null,
+                    status: 200,
+                  });
+                };
+                return chain;
+              },
+            };
+            return client as unknown as RateSupabaseClient;
+          },
+        }
+      ),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.doesNotMatch(err.message, /opaque-revert/);
+      assert.match(err.message, /restored so far: 0/);
+      return true;
+    }
+  );
+
+  // 3. Direct createSupabaseStripStore (without extraSecrets) still redacts process.env secret before 500-char truncation
+  const prevSecret = process.env.SUPABASE_SECRET_KEY;
+  process.env.SUPABASE_SECRET_KEY = opaqueSecret;
+  try {
+    const store = createSupabaseStripStore(
+      makeFakeSupabaseClient(() => ({
+        data: null,
+        error: { message: `${'p'.repeat(492)}${opaqueSecret}` },
+        status: 500,
+      }))
+    );
+    await assert.rejects(
+      () => store.readUrl(URL_TARGETS[1], ID(1)),
+      err => {
+        assert.ok(err instanceof Error);
+        assert.doesNotMatch(err.message, /opaque-revert/);
+        return true;
+      }
+    );
+  } finally {
+    if (prevSecret === undefined) {
+      delete process.env.SUPABASE_SECRET_KEY;
+    } else {
+      process.env.SUPABASE_SECRET_KEY = prevSecret;
+    }
+  }
+});
+
+test('#5912 cleanupRegularFileInDir checks (dev, ino) and never unlinks an atomically renamed replacement file or unverifiable identity', async () => {
+  const tmpRoot = await mkdtemp(path.join(os.tmpdir(), 'rate-5912-devino-'));
+  try {
+    const snap = makeSnapshot();
+    const snapFilename = 'strip-locale-url-prefix-2026-12-27T14-00-00-000Z.json';
+
+    // 1. Atomic rename replacement during write failure must NOT be deleted by cleanup
+    const swapWriteDir = path.join(tmpRoot, 'swap-write-dir');
+    const replacementSrc = path.join(tmpRoot, 'replacement-write.json');
+    await writeFile(replacementSrc, 'do-not-delete-write-replacement', 'utf8');
+    let unlinkCalledOnSwap = false;
+    await assert.rejects(
+      () =>
+        createStripSnapshotWriter(swapWriteDir, {
+          openFn: (async (filePath: Parameters<typeof open>[0], flags?: number, mode?: number) => {
+            const realHandle = await open(filePath, flags, mode);
+            return {
+              stat: () => realHandle.stat(),
+              async write() {
+                // Another process atomically replaces the snapshot path with a different inode
+                await rename(replacementSrc, String(filePath));
+                throw new Error('simulated mid-write failure after swap');
+              },
+              close: () => realHandle.close(),
+            } as unknown as Awaited<ReturnType<typeof open>>;
+          }) as typeof open,
+          unlinkFn: (async () => {
+            unlinkCalledOnSwap = true;
+          }) as unknown as typeof import('node:fs/promises').unlink,
+        })(snap),
+      /simulated mid-write failure after swap/
+    );
+    assert.equal(unlinkCalledOnSwap, false, 'cleanup must NOT unlink replaced (dev, ino) file');
+    assert.equal(
+      await readFile(path.join(swapWriteDir, snapFilename), 'utf8'),
+      'do-not-delete-write-replacement'
+    );
+
+    // 2. Atomic rename replacement right before verification fails closed and preserves replacement
+    const swapVerifyDir = path.join(tmpRoot, 'swap-verify-dir');
+    const verifyReplacement = path.join(tmpRoot, 'replacement-verify.json');
+    await writeFile(verifyReplacement, 'do-not-delete-verify-replacement', 'utf8');
+    let openStep = 0;
+    await assert.rejects(
+      () =>
+        createStripSnapshotWriter(swapVerifyDir, {
+          openFn: (async (filePath: Parameters<typeof open>[0], flags?: number, mode?: number) => {
+            openStep += 1;
+            const realHandle = await open(filePath, flags, mode);
+            if (openStep === 1) {
+              return {
+                stat: () => realHandle.stat(),
+                write: (...args: Parameters<typeof realHandle.write>) => realHandle.write(...args),
+                async close() {
+                  await realHandle.close();
+                  // Another process replaces the file after write completes, before verification
+                  await rename(verifyReplacement, String(filePath));
+                },
+              } as unknown as Awaited<ReturnType<typeof open>>;
+            }
+            return realHandle;
+          }) as typeof open,
+        })(snap),
+      /was replaced before verification/
+    );
+    assert.equal(
+      await readFile(path.join(swapVerifyDir, snapFilename), 'utf8'),
+      'do-not-delete-verify-replacement'
+    );
+
+    // 2b. Atomic rename replacement AFTER lstatFn and BEFORE read-back openFn exercises readRegularFileUtf8NoFollow identity guard
+    const swapReadbackDir = path.join(tmpRoot, 'swap-readback-dir');
+    const readbackReplacement = path.join(tmpRoot, 'replacement-readback.json');
+    await writeFile(readbackReplacement, 'do-not-delete-readback-replacement', 'utf8');
+    let readbackOpenStep = 0;
+    await assert.rejects(
+      () =>
+        createStripSnapshotWriter(swapReadbackDir, {
+          openFn: (async (filePath: Parameters<typeof open>[0], flags?: number, mode?: number) => {
+            readbackOpenStep += 1;
+            if (readbackOpenStep === 2) {
+              // Swap right after lstatFn passed, immediately before read-back open
+              await rename(readbackReplacement, String(filePath));
+            }
+            return open(filePath, flags, mode);
+          }) as typeof open,
+        })(snap),
+      /was replaced before read-back verification/
+    );
+    assert.equal(
+      await readFile(path.join(swapReadbackDir, snapFilename), 'utf8'),
+      'do-not-delete-readback-replacement'
+    );
+
+    // 3. Unverifiable (dev, ino) from handle.stat() refuses to unlink
+    const noIdDir = path.join(tmpRoot, 'noid-dir');
+    let unlinkCalledWithoutId = false;
+    await assert.rejects(
+      () =>
+        createStripSnapshotWriter(noIdDir, {
+          openFn: (async (filePath: Parameters<typeof open>[0], flags?: number, mode?: number) => {
+            const realHandle = await open(filePath, flags, mode);
+            return {
+              async stat() {
+                return { isFile: () => true, isSymbolicLink: () => false, size: 0 };
+              },
+              async write() {
+                throw new Error('simulated failure with missing dev/ino');
+              },
+              close: () => realHandle.close(),
+            } as unknown as Awaited<ReturnType<typeof open>>;
+          }) as typeof open,
+          unlinkFn: (async () => {
+            unlinkCalledWithoutId = true;
+          }) as unknown as typeof import('node:fs/promises').unlink,
+        })(snap),
+      /simulated failure with missing dev\/ino/
+    );
+    assert.equal(unlinkCalledWithoutId, false, 'cleanup must skip unlink when dev/ino missing');
+  } finally {
+    await rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('#5912 600-char DB error preserves changed so far, restored so far, and bounded snapshot path through formatErrorMessage within 500 chars', async () => {
+  const longDbErr = `DB_ERROR_${'q'.repeat(600)}`;
+  const deepSnapshotPath = `/very/deep/nested/${'segment/'.repeat(20)}strip-locale-url-prefix-2026-12-27T14-00-00-000Z.json`;
+
+  // 1. runStrip partial-apply failure with 600-char DB error + deep snapshot path
+  let stripUpdateCalls = 0;
+  const stripStore: StripStore = {
+    async listCandidateRows(target) {
+      return target.table === 'item_relations'
+        ? [
+            { table: 'item_relations', id: ID(1), url: own('/vi/a') },
+            { table: 'item_relations', id: ID(2), url: own('/vi/b') },
+          ]
+        : [];
+    },
+    async findIdByUrl() {
+      return null;
+    },
+    async readUrl() {
+      return null;
+    },
+    async updateUrl() {
+      stripUpdateCalls += 1;
+      if (stripUpdateCalls === 1) return true;
+      throw new Error(longDbErr);
+    },
+  };
+
+  let stripErr: unknown;
+  try {
+    await runStrip(
+      stripStore,
+      { apply: true, expect: 2 },
+      { writeSnapshot: async () => deepSnapshotPath }
+    );
+  } catch (err) {
+    stripErr = err;
+  }
+  assert.ok(stripErr instanceof Error);
+  const stripCliFormatted = formatErrorMessage(stripErr, {});
+  assert.ok(
+    stripCliFormatted.length <= 500,
+    `expected <= 500 chars, got ${stripCliFormatted.length}`
+  );
+  assert.match(stripCliFormatted, /changed so far: 1/);
+  assert.match(
+    stripCliFormatted,
+    /snapshot \.\.\.\/strip-locale-url-prefix-2026-12-27T14-00-00-000Z\.json/
+  );
+  assert.match(stripCliFormatted, /re-run to re-plan/);
+
+  // 2. runRevert partial failure with 600-char DB error
+  const revertSnap = makeSnapshot({
+    rows: [
+      {
+        table: 'item_relations',
+        column: 'source_url',
+        id: ID(1),
+        old_url: own('/vi/a'),
+        new_url: own('/a'),
+      },
+      {
+        table: 'item_relations',
+        column: 'source_url',
+        id: ID(2),
+        old_url: own('/vi/b'),
+        new_url: own('/b'),
+      },
+    ],
+  });
+  let revertUpdateCalls = 0;
+  const revertStore: StripStore = {
+    async listCandidateRows() {
+      return [];
+    },
+    async findIdByUrl() {
+      return null;
+    },
+    async readUrl(_t, id) {
+      return id === ID(1) ? own('/a') : own('/b');
+    },
+    async updateUrl() {
+      revertUpdateCalls += 1;
+      if (revertUpdateCalls === 1) return true;
+      throw new Error(longDbErr);
+    },
+  };
+
+  let revertErr: unknown;
+  try {
+    await runRevert(revertStore, revertSnap, { apply: true, expect: 2 });
+  } catch (err) {
+    revertErr = err;
+  }
+  assert.ok(revertErr instanceof Error);
+  const revertCliFormatted = formatErrorMessage(revertErr, {});
+  assert.ok(
+    revertCliFormatted.length <= 500,
+    `expected <= 500 chars, got ${revertCliFormatted.length}`
+  );
+  assert.match(revertCliFormatted, /restored so far: 1/);
+  assert.match(revertCliFormatted, /re-run to re-plan/);
+});
+
+test('#5912 redactSecretPatterns handles leading newlines, 20KiB Bearer tokens, 16KiB boundary, >256KiB unsafe tail drop, and linear-time URL userinfo scanning', () => {
+  const secret = 'ultra-opaque-secret-value-5912';
+
+  // 1. Leading control chars (16,360 newlines) before secret never push secret past scan cap
+  const leadingNewlines = `${'\n'.repeat(16_360)}${secret}`;
+  assert.equal(redactSecretPatterns(leadingNewlines, [secret]), '[REDACTED]');
+  assert.equal(
+    formatErrorMessage(new Error(leadingNewlines), { SUPABASE_SECRET_KEY: secret }),
+    '[REDACTED]'
+  );
+
+  // 2. 20KiB Bearer token followed by opaque secret redacts both cleanly
+  const hugeBearer = `Bearer ${'1'.repeat(20_456)} ${secret}`;
+  assert.equal(redactSecretPatterns(hugeBearer, [secret]), 'Bearer [REDACTED] [REDACTED]');
+
+  // 3. Secret straddling 16,384-char output cap never leaks prefix
+  const straddle16k = `${'a'.repeat(16_380)} ${secret}`;
+  const redacted16k = redactSecretPatterns(straddle16k, [secret]);
+  assert.doesNotMatch(redacted16k, /ultra-opaque/);
+
+  // 4. Extreme >256KiB input drops unsafe tail and never leaks secret prefix
+  const extremeInput = `${'w '.repeat(135_000)}${secret}`;
+  const redactedExtreme = redactSecretPatterns(extremeInput, [secret]);
+  assert.doesNotMatch(redactedExtreme, /ultra-opaque/);
+  assert.match(redactedExtreme, /\[truncated\]$/);
+
+  // 5. Linear-time URL userinfo scanner handles large alphanumeric prefix, '@' inside password,
+  // punctuation-prefixed schemes, and adjacent pathless URLs
+  const hugeAlnumUrl = `${'a'.repeat(100_000)} https://user:p@ssword@db.example.com/path`;
+  const redactedUrl = redactSecretPatterns(hugeAlnumUrl);
+  assert.doesNotMatch(redactedUrl, /p@ssword/);
+  assert.equal(
+    redactSecretPatterns('https://user:p@ssword@db.example.com/path'),
+    'https://[REDACTED]:[REDACTED]@db.example.com/path'
+  );
+  for (const edgeCase of [
+    '...https://user:secretpass@db.example.com/path',
+    '--https://user:secretpass@db.example.com/path',
+    '+https://user:secretpass@db.example.com/path',
+    '1.https://user:secretpass@db.example.com/path',
+    `${'1'.repeat(40)}https://user:secretpass@db.example.com/path`,
+    'url=https://a.com&next=https://user:secretpass@b.com',
+    '<https://a.com><https://user:secretpass@db.example.com/path>',
+    '[https://a.com][https://user:secretpass@db.example.com/path]',
+    'https://a.com(https://user:secretpass@b.com)',
+    'https://u1:secretpass@a.com&next=https://u2:secretpass@b.com',
+  ]) {
+    const out = redactSecretPatterns(edgeCase);
+    assert.doesNotMatch(out, /secretpass/, `must redact ${edgeCase}`);
+    assert.match(out, /\[REDACTED\]:\[REDACTED\]@/, `must redact userinfo in ${edgeCase}`);
+  }
 });
