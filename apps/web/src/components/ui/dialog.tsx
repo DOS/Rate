@@ -11,19 +11,396 @@ interface DialogContextValue {
   readonly onClose: () => void;
 }
 
+export interface DialogRectLike {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface DialogPointerEventLike {
+  readonly target: EventTarget | null;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly pointerType?: string;
+  readonly button?: number;
+}
+
+export interface NativeModalDialogLike {
+  readonly open: boolean;
+  readonly isConnected: boolean;
+  returnValue: string;
+  showModal: () => void;
+  close: () => void;
+  getBoundingClientRect: () => DialogRectLike;
+  addEventListener: (type: string, listener: EventListener) => void;
+  removeEventListener: (type: string, listener: EventListener) => void;
+}
+
+export interface AttachNativeModalDialogListenersOptions {
+  readonly onOpenChangeRef: { readonly current: unknown };
+  readonly dismissible: boolean;
+  readonly supportsClosedBy?: boolean;
+}
+
 const DialogContext = React.createContext<DialogContextValue | null>(null);
 
-function isPointerOutsideDialog(
-  event: PointerEvent,
-  dialog: HTMLDialogElement
+export function invokeDialogOpenChange(
+  onOpenChange: unknown,
+  nextOpen: boolean
 ): boolean {
-  const rect = dialog.getBoundingClientRect();
-  return (
-    event.clientX < rect.left ||
-    event.clientX > rect.right ||
-    event.clientY < rect.top ||
-    event.clientY > rect.bottom
-  );
+  if (typeof onOpenChange !== 'function') {
+    return false;
+  }
+  try {
+    (onOpenChange as (open: boolean) => void)(nextOpen);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function supportsNativeDialogClosedBy(dialogProto?: unknown): boolean {
+  try {
+    if (dialogProto === undefined) {
+      return (
+        typeof HTMLDialogElement !== 'undefined' &&
+        HTMLDialogElement !== null &&
+        typeof HTMLDialogElement.prototype === 'object' &&
+        HTMLDialogElement.prototype !== null &&
+        'closedBy' in HTMLDialogElement.prototype
+      );
+    }
+    if (typeof dialogProto !== 'object' || dialogProto === null) {
+      return false;
+    }
+    return 'closedBy' in dialogProto;
+  } catch {
+    return false;
+  }
+}
+
+function isNonPrimaryMousePointerEvent(
+  event: DialogPointerEventLike | null | undefined
+): boolean {
+  if (!event) return false;
+  try {
+    return event.pointerType === 'mouse' && event.button !== 0;
+  } catch {
+    return true;
+  }
+}
+
+export function isPointerOutsideDialog(
+  event: DialogPointerEventLike | null | undefined,
+  dialog:
+    Pick<NativeModalDialogLike, 'getBoundingClientRect'> | null | undefined
+): boolean {
+  if (!event || !dialog) return false;
+
+  let target: EventTarget | null;
+  let clientX: number;
+  let clientY: number;
+  try {
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return false;
+    }
+    target = event.target;
+    clientX = event.clientX;
+    clientY = event.clientY;
+  } catch {
+    return false;
+  }
+
+  if (target !== (dialog as unknown)) {
+    return false;
+  }
+
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+    return false;
+  }
+
+  let rect: DialogRectLike | null | undefined;
+  try {
+    if (typeof dialog.getBoundingClientRect !== 'function') {
+      return false;
+    }
+    rect = dialog.getBoundingClientRect();
+  } catch {
+    return false;
+  }
+
+  if (!rect || typeof rect !== 'object') {
+    return false;
+  }
+
+  let left: number;
+  let right: number;
+  let top: number;
+  let bottom: number;
+  let width: number;
+  let height: number;
+  try {
+    left = rect.left;
+    right = rect.right;
+    top = rect.top;
+    bottom = rect.bottom;
+    width = rect.width;
+    height = rect.height;
+  } catch {
+    return false;
+  }
+
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(right) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(bottom) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    right <= left ||
+    bottom <= top
+  ) {
+    return false;
+  }
+
+  return clientX < left || clientX > right || clientY < top || clientY > bottom;
+}
+
+export function safeCloseNativeModalDialog(
+  dialog:
+    | Pick<NativeModalDialogLike, 'isConnected' | 'open' | 'close'>
+    | null
+    | undefined
+): boolean {
+  if (!dialog) return false;
+
+  let isConnected = false;
+  try {
+    isConnected = dialog.isConnected === true;
+  } catch {
+    return false;
+  }
+  if (!isConnected) return false;
+
+  let isOpen = false;
+  try {
+    isOpen = dialog.open === true;
+  } catch {
+    return false;
+  }
+  if (!isOpen) return false;
+
+  try {
+    if (typeof dialog.close !== 'function') {
+      return false;
+    }
+    dialog.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function syncNativeModalDialogOpen(
+  dialog:
+    | Pick<
+        NativeModalDialogLike,
+        'isConnected' | 'open' | 'showModal' | 'close'
+      >
+    | null
+    | undefined,
+  open: boolean
+): void {
+  if (!dialog) return;
+
+  if (!open) {
+    safeCloseNativeModalDialog(dialog);
+    return;
+  }
+
+  let isConnected = false;
+  try {
+    isConnected = dialog.isConnected === true;
+  } catch {
+    return;
+  }
+  if (!isConnected) return;
+
+  let isOpen = false;
+  try {
+    isOpen = dialog.open === true;
+  } catch {
+    return;
+  }
+
+  if (!isOpen) {
+    try {
+      if (typeof dialog.showModal === 'function') {
+        dialog.showModal();
+      }
+    } catch {
+      // Ignore InvalidStateError / restricted WebView showModal() failures.
+    }
+  }
+}
+
+function safeAddEventListener(
+  dialog: NativeModalDialogLike,
+  type: string,
+  listener: EventListener
+): boolean {
+  try {
+    if (typeof dialog.addEventListener !== 'function') {
+      return false;
+    }
+    dialog.addEventListener(type, listener);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeRemoveEventListener(
+  dialog: NativeModalDialogLike,
+  type: string,
+  listener: EventListener
+): void {
+  try {
+    if (typeof dialog.removeEventListener !== 'function') {
+      return;
+    }
+    dialog.removeEventListener(type, listener);
+  } catch {
+    // Ignore teardown failures on detached or restricted DOM nodes.
+  }
+}
+
+export function attachNativeModalDialogListeners(
+  dialog: NativeModalDialogLike | null | undefined,
+  options: AttachNativeModalDialogListenersOptions
+): () => void {
+  if (!dialog) {
+    return () => {};
+  }
+
+  const { onOpenChangeRef, dismissible } = options;
+  let pressedOutside = false;
+
+  const handleClose: EventListener = () => {
+    pressedOutside = false;
+    try {
+      dialog.returnValue = '';
+    } catch {
+      // Ignore read-only or hostile returnValue setter errors.
+    }
+
+    let callback: unknown;
+    try {
+      callback = onOpenChangeRef.current;
+    } catch {
+      callback = undefined;
+    }
+    invokeDialogOpenChange(callback, false);
+  };
+
+  const handleCancel: EventListener = (event: Event) => {
+    if (dismissible) return;
+    try {
+      if (
+        event &&
+        event.cancelable &&
+        typeof event.preventDefault === 'function'
+      ) {
+        event.preventDefault();
+      }
+    } catch {
+      // Ignore hostile or non-cancelable cancel event errors.
+    }
+  };
+
+  const addedClose = safeAddEventListener(dialog, 'close', handleClose);
+  const addedCancel = safeAddEventListener(dialog, 'cancel', handleCancel);
+
+  let cleanupFallback: (() => void) | undefined;
+  const supportsClosedBy =
+    typeof options.supportsClosedBy === 'boolean'
+      ? options.supportsClosedBy
+      : supportsNativeDialogClosedBy();
+
+  if (!supportsClosedBy && dismissible) {
+    const handlePointerDown: EventListener = (event: Event) => {
+      const pointerEvent = event as unknown as DialogPointerEventLike;
+      if (isNonPrimaryMousePointerEvent(pointerEvent)) {
+        return;
+      }
+      pressedOutside = isPointerOutsideDialog(pointerEvent, dialog);
+    };
+
+    const handlePointerUp: EventListener = (event: Event) => {
+      const pointerEvent = event as unknown as DialogPointerEventLike;
+      if (isNonPrimaryMousePointerEvent(pointerEvent)) {
+        return;
+      }
+      const shouldClose =
+        pressedOutside && isPointerOutsideDialog(pointerEvent, dialog);
+      pressedOutside = false;
+      if (shouldClose) {
+        safeCloseNativeModalDialog(dialog);
+      }
+    };
+
+    const handlePointerCancel: EventListener = () => {
+      pressedOutside = false;
+    };
+
+    const addedPointerDown = safeAddEventListener(
+      dialog,
+      'pointerdown',
+      handlePointerDown
+    );
+    const addedPointerUp = safeAddEventListener(
+      dialog,
+      'pointerup',
+      handlePointerUp
+    );
+    const addedPointerCancel = safeAddEventListener(
+      dialog,
+      'pointercancel',
+      handlePointerCancel
+    );
+
+    cleanupFallback = () => {
+      pressedOutside = false;
+      if (addedPointerDown) {
+        safeRemoveEventListener(dialog, 'pointerdown', handlePointerDown);
+      }
+      if (addedPointerUp) {
+        safeRemoveEventListener(dialog, 'pointerup', handlePointerUp);
+      }
+      if (addedPointerCancel) {
+        safeRemoveEventListener(dialog, 'pointercancel', handlePointerCancel);
+      }
+    };
+  }
+
+  let cleanedUp = false;
+  return () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    pressedOutside = false;
+    if (addedClose) {
+      safeRemoveEventListener(dialog, 'close', handleClose);
+    }
+    if (addedCancel) {
+      safeRemoveEventListener(dialog, 'cancel', handleCancel);
+    }
+    cleanupFallback?.();
+  };
 }
 
 /**
@@ -41,81 +418,43 @@ export function useNativeModalDialog(
   onOpenChangeRef.current = onOpenChange;
 
   React.useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (open) {
-      if (!dialog.open && typeof dialog.showModal === 'function') {
-        dialog.showModal();
-      }
-    } else if (dialog.open && typeof dialog.close === 'function') {
-      dialog.close();
-    }
+    syncNativeModalDialogOpen(dialogRef.current, open);
   }, [dialogRef, open]);
 
   React.useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
-    const handleClose = () => {
-      dialog.returnValue = '';
-      onOpenChangeRef.current(false);
-    };
-
-    const handleCancel = (event: Event) => {
-      if (!dismissible && event.cancelable) {
-        event.preventDefault();
-      }
-    };
-
-    dialog.addEventListener('close', handleClose);
-    dialog.addEventListener('cancel', handleCancel);
-
-    let cleanupFallback: (() => void) | undefined;
-    const supportsClosedBy =
-      typeof HTMLDialogElement !== 'undefined' &&
-      'closedBy' in HTMLDialogElement.prototype;
-
-    if (!supportsClosedBy && dismissible) {
-      let pressedOutside = false;
-
-      const handlePointerDown = (event: PointerEvent) => {
-        pressedOutside = isPointerOutsideDialog(event, dialog);
-      };
-
-      const handlePointerUp = (event: PointerEvent) => {
-        const shouldClose =
-          pressedOutside && isPointerOutsideDialog(event, dialog);
-        pressedOutside = false;
-        if (shouldClose && dialog.open) {
-          dialog.close();
-        }
-      };
-
-      dialog.addEventListener('pointerdown', handlePointerDown);
-      dialog.addEventListener('pointerup', handlePointerUp);
-      cleanupFallback = () => {
-        dialog.removeEventListener('pointerdown', handlePointerDown);
-        dialog.removeEventListener('pointerup', handlePointerUp);
-      };
-    }
-
-    return () => {
-      dialog.removeEventListener('close', handleClose);
-      dialog.removeEventListener('cancel', handleCancel);
-      cleanupFallback?.();
-    };
+    return attachNativeModalDialogListeners(dialog, {
+      onOpenChangeRef,
+      dismissible,
+    });
   }, [dialogRef, dismissible]);
 }
 
 export type DialogProps = Omit<
   React.ComponentProps<'dialog'>,
-  'open' | 'role' | 'aria-modal'
+  'open' | 'role' | 'aria-modal' | 'closedby' | 'closedBy'
 > & {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   dismissible?: boolean;
 };
+
+function omitControlledDialogProps(
+  props: Record<string, unknown>
+): Record<string, unknown> {
+  if (!('closedby' in props) && !('closedBy' in props)) {
+    return props;
+  }
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(props)) {
+    if (key !== 'closedby' && key !== 'closedBy') {
+      next[key] = value;
+    }
+  }
+  return next;
+}
 
 function Dialog({
   open,
@@ -137,7 +476,9 @@ function Dialog({
     () => ({
       titleId,
       descriptionId,
-      onClose: () => onOpenChange(false),
+      onClose: () => {
+        invokeDialogOpenChange(onOpenChange, false);
+      },
     }),
     [titleId, descriptionId, onOpenChange]
   );
@@ -146,18 +487,22 @@ function Dialog({
     ? ariaLabelledBy
     : (ariaLabelledBy ?? titleId);
 
+  const safeProps = omitControlledDialogProps(
+    props as Record<string, unknown>
+  ) as React.ComponentProps<'dialog'>;
+
   return (
     <DialogContext.Provider value={contextValue}>
       <dialog
+        {...safeProps}
         ref={dialogRef}
         data-slot="dialog"
         aria-label={ariaLabel}
         aria-labelledby={resolvedAriaLabelledBy}
+        className={cn(styles.surface, styles.dialog, className)}
         {...({
           closedby: dismissible ? 'any' : 'none',
         } as Record<string, string>)}
-        className={cn(styles.surface, styles.dialog, className)}
-        {...props}
       >
         {children}
       </dialog>

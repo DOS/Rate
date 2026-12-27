@@ -186,6 +186,7 @@ function makeMockAdminClient(
       return {
         from(table: string) {
           let isInsert = false;
+          let isDelete = false;
           let isHead = false;
           let isOwnQuery = false;
           const builder: Record<string, unknown> = {
@@ -195,6 +196,10 @@ function makeMockAdminClient(
             },
             insert() {
               isInsert = true;
+              return builder;
+            },
+            delete() {
+              isDelete = true;
               return builder;
             },
             eq(col: string) {
@@ -238,6 +243,9 @@ function makeMockAdminClient(
               reject?: (err: unknown) => unknown
             ) {
               const run = async () => {
+                if (table === 'place_photos' && isDelete) {
+                  return { data: null, error: null, status: 200 };
+                }
                 if (table === 'place_photos' && isHead) {
                   return (
                     opts.countEnvelope ?? {
@@ -1774,9 +1782,9 @@ describe('Wave 168: /api/v1/rate/places/[id]/photos hardening (DOS/Rate#5635)', 
             assert.equal(
               removed.length,
               1,
-              'must clean up uploaded main photo when thumb upload is malformed'
+              'must clean up main and thumbnail paths when thumb upload is malformed'
             );
-            assert.equal(removed[0]?.length, 1);
+            assert.equal(removed[0]?.length, 2);
           }
         );
       }

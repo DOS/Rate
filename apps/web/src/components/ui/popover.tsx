@@ -3,12 +3,11 @@
 import * as React from 'react';
 import { Slot } from '@radix-ui/react-slot';
 
+import { normalizeZero } from '@/lib/client-guards';
 import { cn } from '@/lib/utils';
 import styles from './popover-menu.module.css';
 
 export type PopoverAlign = 'start' | 'end';
-
-type PopoverToggleEvent = Event & { newState?: string };
 
 interface PopoverContextValue {
   contentId: string;
@@ -21,6 +20,211 @@ interface PopoverContextValue {
 
 const PopoverContext = React.createContext<PopoverContextValue | null>(null);
 
+function isObjectLike(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object';
+}
+
+function readFiniteNumber(source: unknown, key: string): number | null {
+  if (!isObjectLike(source)) return null;
+  try {
+    const value = source[key];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return normalizeZero(value);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readPositiveFiniteNumber(source: unknown, key: string): number | null {
+  const value = readFiniteNumber(source, key);
+  return value !== null && value > 0 ? value : null;
+}
+
+function readRectPositiveDimension(
+  rect: Record<string, unknown>,
+  key: 'width' | 'height',
+  fallbackDiff: number
+): number | null {
+  let raw: unknown;
+  try {
+    raw = rect[key];
+  } catch {
+    return null;
+  }
+  if (raw !== undefined) {
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+      ? normalizeZero(raw)
+      : null;
+  }
+  return Number.isFinite(fallbackDiff) && fallbackDiff > 0
+    ? normalizeZero(fallbackDiff)
+    : null;
+}
+
+function readContentDimension(
+  contentRect: Record<string, unknown>,
+  content: HTMLElement,
+  rectKey: 'width' | 'height',
+  offsetKey: 'offsetWidth' | 'offsetHeight'
+): number | null {
+  let rawRect: unknown;
+  try {
+    rawRect = contentRect[rectKey];
+  } catch {
+    return null;
+  }
+  if (rawRect !== undefined) {
+    if (
+      typeof rawRect !== 'number' ||
+      !Number.isFinite(rawRect) ||
+      rawRect < 0
+    ) {
+      return null;
+    }
+    if (rawRect > 0) {
+      return normalizeZero(rawRect);
+    }
+  }
+  return readPositiveFiniteNumber(content, offsetKey);
+}
+
+function supportsAnchorPositionArea(): boolean {
+  try {
+    return (
+      typeof CSS !== 'undefined' &&
+      CSS !== null &&
+      typeof CSS.supports === 'function' &&
+      Boolean(CSS.supports('position-area: block-end'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readRefCurrent<T>(
+  ref: React.RefObject<T | null> | null | undefined
+): T | null {
+  if (!isObjectLike(ref)) return null;
+  try {
+    return (ref as React.RefObject<T | null>).current ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function probePopoverOpen(content: unknown): 'open' | 'closed' | 'unsupported' {
+  if (!isObjectLike(content)) return 'unsupported';
+  try {
+    const matches = content.matches;
+    if (typeof matches !== 'function') return 'unsupported';
+    return (matches as (selector: string) => boolean).call(
+      content,
+      ':popover-open'
+    )
+      ? 'open'
+      : 'closed';
+  } catch {
+    return 'unsupported';
+  }
+}
+
+export function isPopoverOpenSafe(content: unknown): boolean {
+  return probePopoverOpen(content) === 'open';
+}
+
+export function resolvePopoverToggleOpen(
+  event: unknown,
+  content: unknown
+): boolean {
+  let newState: unknown;
+  let readSucceeded = false;
+  if (isObjectLike(event)) {
+    try {
+      newState = event.newState;
+      readSucceeded = true;
+    } catch {
+      readSucceeded = false;
+    }
+  }
+  if (readSucceeded && newState === 'open') {
+    return true;
+  }
+  if (readSucceeded && newState !== undefined) {
+    return false;
+  }
+  return isPopoverOpenSafe(content);
+}
+
+export function focusElementSafely(element: unknown): boolean {
+  if (!isObjectLike(element)) return false;
+  try {
+    const candidate = element as {
+      isConnected?: unknown;
+      disabled?: unknown;
+      getAttribute?: (name: string) => string | null;
+      focus?: () => void;
+    };
+    if ('isConnected' in candidate && candidate.isConnected === false) {
+      return false;
+    }
+    if (candidate.disabled === true) {
+      return false;
+    }
+    if (typeof candidate.getAttribute === 'function') {
+      if (
+        candidate.getAttribute('disabled') !== null ||
+        candidate.getAttribute('aria-disabled') === 'true'
+      ) {
+        return false;
+      }
+    }
+    if (typeof candidate.focus !== 'function') {
+      return false;
+    }
+    candidate.focus();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function shouldRestorePopoverTriggerFocus(
+  content: unknown,
+  doc?: Pick<Document, 'activeElement' | 'body'> | null
+): boolean {
+  if (!isObjectLike(doc)) return false;
+
+  let active: Element | null | undefined;
+  try {
+    active = doc.activeElement;
+  } catch {
+    return false;
+  }
+
+  if (!active) return true;
+
+  try {
+    if (active === doc.body) return true;
+  } catch {
+    // Fall through to content.contains check if document.body getter throws.
+  }
+
+  if (!isObjectLike(content)) return false;
+  try {
+    const contains = content.contains;
+    return (
+      typeof contains === 'function' &&
+      Boolean(
+        (contains as (node: Node | null) => boolean).call(content, active)
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 function usePopoverContext(componentName: string): PopoverContextValue {
   const ctx = React.useContext(PopoverContext);
   if (!ctx) {
@@ -29,17 +233,38 @@ function usePopoverContext(componentName: string): PopoverContextValue {
   return ctx;
 }
 
+function assignElementRef<T>(
+  ref: React.Ref<T> | undefined,
+  node: T | null
+): void {
+  if (ref === null || ref === undefined) return;
+  try {
+    if (typeof ref === 'function') {
+      ref(node);
+      return;
+    }
+    if (typeof ref !== 'object' || Array.isArray(ref) || Object.isFrozen(ref)) {
+      return;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(ref, 'current');
+    if (descriptor && !descriptor.set && descriptor.writable === false) {
+      return;
+    }
+    if (!descriptor && !Object.isExtensible(ref)) {
+      return;
+    }
+    (ref as React.MutableRefObject<T | null>).current = node;
+  } catch {
+    // Ignore throwing or immutable refs so sibling refs still receive node.
+  }
+}
+
 export function mergeElementRefs<T>(
   ...refs: Array<React.Ref<T> | undefined>
 ): React.RefCallback<T> {
   return (node) => {
     for (const ref of refs) {
-      if (!ref) continue;
-      if (typeof ref === 'function') {
-        ref(node);
-      } else {
-        (ref as React.MutableRefObject<T | null>).current = node;
-      }
+      assignElementRef(ref, node);
     }
   };
 }
@@ -49,46 +274,270 @@ export function positionPopoverFallback(
   content: HTMLElement | null,
   align: PopoverAlign = 'start'
 ): void {
-  if (!trigger || !content || typeof window === 'undefined') return;
+  if (!isObjectLike(trigger) || !isObjectLike(content)) return;
+  if (typeof window === 'undefined' || !isObjectLike(window)) return;
+  if (supportsAnchorPositionArea()) return;
+
+  const viewportW = readPositiveFiniteNumber(window, 'innerWidth');
+  const viewportH = readPositiveFiniteNumber(window, 'innerHeight');
+  if (viewportW === null || viewportH === null) return;
+
+  let triggerRect: unknown;
+  let contentRect: unknown;
+  try {
+    if (typeof trigger.getBoundingClientRect !== 'function') return;
+    triggerRect = trigger.getBoundingClientRect();
+  } catch {
+    return;
+  }
+  try {
+    if (typeof content.getBoundingClientRect !== 'function') return;
+    contentRect = content.getBoundingClientRect();
+  } catch {
+    return;
+  }
+  if (!isObjectLike(triggerRect) || !isObjectLike(contentRect)) return;
+
+  const triggerTop = readFiniteNumber(triggerRect, 'top');
+  const triggerBottom = readFiniteNumber(triggerRect, 'bottom');
+  const triggerLeft = readFiniteNumber(triggerRect, 'left');
+  const triggerRight = readFiniteNumber(triggerRect, 'right');
   if (
-    typeof CSS !== 'undefined' &&
-    typeof CSS.supports === 'function' &&
-    CSS.supports('position-area: block-end')
+    triggerTop === null ||
+    triggerBottom === null ||
+    triggerLeft === null ||
+    triggerRight === null
   ) {
     return;
   }
+
+  const triggerWidth = readRectPositiveDimension(
+    triggerRect,
+    'width',
+    triggerRight - triggerLeft
+  );
+  const triggerHeight = readRectPositiveDimension(
+    triggerRect,
+    'height',
+    triggerBottom - triggerTop
+  );
+  if (triggerWidth === null || triggerHeight === null) return;
+
+  const width = readContentDimension(
+    contentRect,
+    content,
+    'width',
+    'offsetWidth'
+  );
+  const height = readContentDimension(
+    contentRect,
+    content,
+    'height',
+    'offsetHeight'
+  );
+  if (width === null || height === null) return;
+
   const gap = 6;
   const margin = 8;
-  const triggerRect = trigger.getBoundingClientRect();
-  const contentRect = content.getBoundingClientRect();
-  const viewportW = window.innerWidth;
-  const viewportH = window.innerHeight;
-  const width = contentRect.width || content.offsetWidth;
-  const height = contentRect.height || content.offsetHeight;
 
-  const spaceBelow = viewportH - triggerRect.bottom - margin;
-  const spaceAbove = triggerRect.top - margin;
-  let top =
+  const spaceBelow = viewportH - triggerBottom - margin;
+  const spaceAbove = triggerTop - margin;
+  if (!Number.isFinite(spaceBelow) || !Number.isFinite(spaceAbove)) return;
+
+  const rawTop =
     spaceBelow >= height + gap || spaceBelow >= spaceAbove
-      ? triggerRect.bottom + gap
-      : triggerRect.top - height - gap;
-  top = Math.max(margin, Math.min(top, viewportH - height - margin));
+      ? triggerBottom + gap
+      : triggerTop - height - gap;
+  const maxTop = viewportH - height - margin;
+  if (!Number.isFinite(rawTop) || !Number.isFinite(maxTop)) return;
+  const top = Math.max(margin, Math.min(rawTop, maxTop));
 
-  let left = align === 'end' ? triggerRect.right - width : triggerRect.left;
-  left = Math.max(margin, Math.min(left, viewportW - width - margin));
+  const rawLeft = align === 'end' ? triggerRight - width : triggerLeft;
+  const maxLeft = viewportW - width - margin;
+  if (!Number.isFinite(rawLeft) || !Number.isFinite(maxLeft)) return;
+  const left = Math.max(margin, Math.min(rawLeft, maxLeft));
 
-  content.dataset.positioned = 'true';
-  content.style.left = `${Math.round(left)}px`;
-  content.style.top = `${Math.round(top)}px`;
+  const roundedLeft = normalizeZero(Math.round(left));
+  const roundedTop = normalizeZero(Math.round(top));
+  if (!Number.isFinite(roundedLeft) || !Number.isFinite(roundedTop)) return;
+
+  try {
+    const style = content.style;
+    const dataset = content.dataset;
+    if (!isObjectLike(style) || !isObjectLike(dataset)) return;
+    style.left = `${roundedLeft}px`;
+    style.top = `${roundedTop}px`;
+    dataset.positioned = 'true';
+  } catch {
+    clearPopoverFallbackPosition(content);
+  }
 }
 
 export function clearPopoverFallbackPosition(
   content: HTMLElement | null
 ): void {
-  if (!content) return;
-  delete content.dataset.positioned;
-  content.style.removeProperty('left');
-  content.style.removeProperty('top');
+  if (!isObjectLike(content)) return;
+
+  try {
+    const dataset = content.dataset;
+    if (isObjectLike(dataset) && 'positioned' in dataset) {
+      delete dataset.positioned;
+    }
+  } catch {
+    // Ignore dataset cleanup errors on detached or restricted nodes.
+  }
+
+  try {
+    const style = content.style;
+    if (isObjectLike(style)) {
+      if (typeof style.removeProperty === 'function') {
+        try {
+          style.removeProperty('left');
+        } catch {
+          // Ignore individual style cleanup failures.
+        }
+        try {
+          style.removeProperty('top');
+        } catch {
+          // Ignore individual style cleanup failures.
+        }
+      } else {
+        try {
+          style.left = '';
+        } catch {
+          // Ignore fallback style reset failures.
+        }
+        try {
+          style.top = '';
+        } catch {
+          // Ignore fallback style reset failures.
+        }
+      }
+    }
+  } catch {
+    // Ignore style cleanup errors on detached or restricted nodes.
+  }
+}
+
+export function closePopoverElement(options: {
+  readonly content: HTMLElement | null;
+  readonly trigger: HTMLElement | null;
+  readonly setOpen: (next: boolean) => void;
+  readonly restoreFocus?: boolean;
+}): void {
+  const { content, trigger, setOpen, restoreFocus = false } = options;
+
+  let hidNatively = false;
+  if (isObjectLike(content)) {
+    let hidePopover: unknown;
+    try {
+      hidePopover = content.hidePopover;
+    } catch {
+      hidePopover = undefined;
+    }
+
+    if (typeof hidePopover === 'function') {
+      const state = probePopoverOpen(content);
+      if (state === 'open') {
+        try {
+          (hidePopover as () => void).call(content);
+          hidNatively = true;
+        } catch {
+          hidNatively = false;
+        }
+      } else if (state === 'unsupported') {
+        try {
+          (hidePopover as () => void).call(content);
+        } catch {
+          // Ignore if popover is already closed or unsupported.
+        }
+        hidNatively = false;
+      }
+    }
+  }
+
+  if (!hidNatively) {
+    clearPopoverFallbackPosition(content);
+    try {
+      if (typeof setOpen === 'function') {
+        setOpen(false);
+      }
+    } catch {
+      // Ignore state update failures during teardown.
+    }
+  }
+
+  if (restoreFocus && trigger) {
+    focusElementSafely(trigger);
+  }
+}
+
+export function bindPopoverContentToggle(options: {
+  readonly content: HTMLElement | null;
+  readonly triggerRef: React.RefObject<HTMLElement | null>;
+  readonly align: PopoverAlign;
+  readonly setOpen: (next: boolean) => void;
+  readonly doc?: Pick<Document, 'activeElement' | 'body'> | null;
+}): () => void {
+  const { content, triggerRef, align, setOpen, doc } = options;
+  if (!isObjectLike(content)) return () => {};
+
+  const handleToggle = (event: Event) => {
+    const isOpen = resolvePopoverToggleOpen(event, content);
+    try {
+      if (typeof setOpen === 'function') {
+        setOpen(isOpen);
+      }
+    } catch {
+      // Ignore state update failures.
+    }
+
+    if (isOpen) {
+      positionPopoverFallback(readRefCurrent(triggerRef), content, align);
+    } else {
+      clearPopoverFallbackPosition(content);
+      const trigger = readRefCurrent(triggerRef);
+      const activeDoc =
+        doc !== undefined
+          ? doc
+          : typeof document !== 'undefined'
+            ? document
+            : null;
+      if (trigger && shouldRestorePopoverTriggerFocus(content, activeDoc)) {
+        focusElementSafely(trigger);
+      }
+    }
+  };
+
+  let attached = false;
+  try {
+    if (typeof content.addEventListener === 'function') {
+      content.addEventListener('toggle', handleToggle);
+      attached = true;
+    }
+  } catch {
+    attached = false;
+  }
+
+  // Re-apply fallback positioning if the effect re-runs (for example when
+  // `align` changes or StrictMode re-binds) while the popover is already open.
+  if (isPopoverOpenSafe(content)) {
+    positionPopoverFallback(readRefCurrent(triggerRef), content, align);
+  }
+
+  return () => {
+    if (attached) {
+      attached = false;
+      try {
+        if (typeof content.removeEventListener === 'function') {
+          content.removeEventListener('toggle', handleToggle);
+        }
+      } catch {
+        // Ignore listener removal failures on detached or restricted nodes.
+      }
+    }
+    clearPopoverFallbackPosition(content);
+  };
 }
 
 export type PopoverProps = React.ComponentProps<'div'>;
@@ -101,19 +550,12 @@ function Popover({ className, children, ...props }: PopoverProps) {
   const contentRef = React.useRef<HTMLDivElement | null>(null);
 
   const closePopover = React.useCallback((restoreFocus = false) => {
-    const el = contentRef.current;
-    if (el && typeof el.hidePopover === 'function') {
-      try {
-        if (el.matches(':popover-open')) {
-          el.hidePopover();
-        }
-      } catch {
-        // Ignore if popover is already closed or unsupported.
-      }
-    }
-    if (restoreFocus && triggerRef.current) {
-      triggerRef.current.focus();
-    }
+    closePopoverElement({
+      content: contentRef.current,
+      trigger: triggerRef.current,
+      setOpen,
+      restoreFocus,
+    });
   }, []);
 
   const value = React.useMemo<PopoverContextValue>(
@@ -207,35 +649,12 @@ function PopoverContent({
   const mergedRef = mergeElementRefs<HTMLDivElement>(contentRef, ref);
 
   React.useEffect(() => {
-    const content = contentRef.current;
-    if (!content) return;
-
-    const handleToggle = (event: Event) => {
-      const toggleEvent = event as PopoverToggleEvent;
-      const isOpen =
-        toggleEvent.newState === 'open' ||
-        (toggleEvent.newState === undefined &&
-          content.matches(':popover-open'));
-      setOpen(isOpen);
-
-      if (isOpen) {
-        positionPopoverFallback(triggerRef.current, content, align);
-      } else {
-        clearPopoverFallbackPosition(content);
-        const active = document.activeElement;
-        if (
-          triggerRef.current &&
-          (!active || active === document.body || content.contains(active))
-        ) {
-          triggerRef.current.focus();
-        }
-      }
-    };
-
-    content.addEventListener('toggle', handleToggle);
-    return () => {
-      content.removeEventListener('toggle', handleToggle);
-    };
+    return bindPopoverContentToggle({
+      content: contentRef.current,
+      triggerRef,
+      align,
+      setOpen,
+    });
   }, [align, contentRef, setOpen, triggerRef]);
 
   return (

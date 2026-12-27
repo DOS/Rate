@@ -13,10 +13,17 @@
  * plan. A value already stored is never replaced, a key the product page does not show for
  * the category is never added, and nothing is invented: a key with no source stays out.
  */
-import { sanitizeCustomFields, type CustomFields } from '@repo/shared-data/rules';
+import {
+  MAX_CUSTOM_FIELDS,
+  MAX_CUSTOM_FIELD_STRING_LENGTH,
+  sanitizeCustomFieldValue,
+  sanitizeCustomFields,
+  type CustomFields,
+} from '@repo/shared-data/rules';
 import {
   extractMarketplaceAttributeCustomFieldsDetailed,
   parseTvScreenSizeFromKeySpec,
+  type MarketplaceAttributeExtractionResult,
 } from './marketplace-attribute-custom-fields.js';
 import {
   type CanonicalCategorySlug,
@@ -146,29 +153,142 @@ export interface GapPlan {
   readonly sources: Readonly<Record<string, GapSource>>;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+export interface MarketplaceConsensusResult {
+  readonly agreed: CustomFields;
+  readonly conflictedKeys: ReadonlySet<string>;
+}
+
+export interface PlanCustomFieldGapFillOptions {
+  readonly extractMarketplaceAttributes?: (
+    categorySlug: string,
+    attributes: unknown
+  ) => MarketplaceAttributeExtractionResult;
+}
+
+const MAX_ATTRIBUTES = 200;
+const MAX_CUSTOM_ATTR_NAME_LEN = 128;
+const MAX_STORED_KEYS = 500;
+const MAX_STORED_RAW_KEY_LEN = 256;
+const MAX_LISTINGS = 2000;
+const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
+]);
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
+function safeIsArray(v: unknown): v is readonly unknown[] {
+  try {
+    return Array.isArray(v);
+  } catch {
+    return false;
+  }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  if (typeof v !== 'object' || v === null || safeIsArray(v)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(v);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function readOwnPropStrict(obj: Record<string, unknown>, key: string): unknown {
+  if (isUnsafeKey(key)) return undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnProp(obj: Record<string, unknown>, key: string): unknown {
+  const value = readOwnPropStrict(obj, key);
+  return value === OWN_PROP_THREW ? undefined : value;
+}
+
+function setOwnProperty<T extends object>(target: T, key: PropertyKey, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeOwnKeys(obj: Record<string, unknown>): string[] {
+  try {
+    return Object.keys(obj);
+  } catch {
+    return [];
+  }
+}
+
+function safeArrayLength(arr: readonly unknown[]): number {
+  try {
+    const len = arr.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len > 0 ? len : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function safeReadArrayElement(
+  arr: readonly unknown[],
+  index: number
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  try {
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return { ok: false };
+    }
+    return { ok: true, value: arr[index] };
+  } catch {
+    return { ok: false };
+  }
+}
 
 /** A `custom:*` attribute value (always text) as the typed value the key stores. */
 export function coerceAttributeValue(
   key: string,
   raw: unknown
 ): string | number | boolean | undefined {
+  if (typeof key !== 'string' || !key || isUnsafeKey(key)) return undefined;
   if (typeof raw !== 'string') return undefined;
-  const text = raw.trim();
-  if (!text) return undefined;
   const names = keyNames(key);
   if (names.some(name => BOOLEAN_KEYS.has(name))) {
+    if (raw.length > MAX_CUSTOM_FIELD_STRING_LENGTH) return undefined;
+    const text = raw.trim();
+    if (!text) return undefined;
     if (/^true$/i.test(text)) return true;
     if (/^false$/i.test(text)) return false;
     return undefined;
   }
   if (names.some(name => NUMBER_KEYS.has(name))) {
+    if (raw.length > MAX_CUSTOM_FIELD_STRING_LENGTH) return undefined;
+    const text = raw.trim();
+    if (!text) return undefined;
     if (!/^\d{1,9}(?:\.\d{1,3})?$/.test(text)) return undefined;
     const n = Number(text);
-    return Number.isFinite(n) ? n : undefined;
+    return Number.isFinite(n) ? (n === 0 ? 0 : n) : undefined;
   }
-  return text;
+  const sanitized = sanitizeCustomFieldValue(raw);
+  return typeof sanitized === 'string' ? sanitized : undefined;
 }
 
 /**
@@ -194,17 +314,30 @@ export const GAP_KEY_ALIASES: Readonly<Record<string, string>> = {
   has_cdm: 'cdm_deposit',
 };
 
+function canonicalGapKey(key: string): string {
+  return Object.hasOwn(GAP_KEY_ALIASES, key) ? GAP_KEY_ALIASES[key]! : key;
+}
+
 /** Every name of the same fact as `key`, `key` first. */
 function keyNames(key: string): string[] {
   const names = [key];
+  const seen = new Set<string>([key]);
+  const canon = canonicalGapKey(key);
+  if (!seen.has(canon)) {
+    seen.add(canon);
+    names.push(canon);
+  }
   for (const [from, to] of Object.entries(GAP_KEY_ALIASES)) {
-    if (to === key) names.push(from);
-    else if (from === key) names.push(to);
+    if (to === canon && !seen.has(from)) {
+      seen.add(from);
+      names.push(from);
+    }
   }
   return names;
 }
 
 function ownCustomFields(value: unknown): CustomFields {
+  if (!isRecord(value)) return {};
   return sanitizeCustomFields(value) ?? {};
 }
 
@@ -216,31 +349,57 @@ function ownCustomFields(value: unknown): CustomFields {
 export function storedCustomFieldKeys(stored: unknown): Set<string> {
   const keys = new Set<string>();
   if (!isRecord(stored)) return keys;
-  for (const rawKey of Object.keys(stored).slice(0, 500)) {
-    keys.add(rawKey);
-    keys.add(
-      rawKey
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-    );
+  for (const rawKey of safeOwnKeys(stored).slice(0, MAX_STORED_KEYS)) {
+    if (rawKey.trim().length > 0 && !isUnsafeKey(rawKey)) {
+      keys.add(rawKey);
+    }
+    const normalized = rawKey
+      .slice(0, MAX_STORED_RAW_KEY_LEN)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (normalized.length > 0 && !isUnsafeKey(normalized)) {
+      keys.add(normalized);
+    }
   }
-  for (const key of Object.keys(ownCustomFields(stored))) keys.add(key);
-  for (const key of [...keys]) for (const name of keyNames(key)) keys.add(name);
+  for (const key of safeOwnKeys(ownCustomFields(stored))) {
+    if (key.length > 0 && !isUnsafeKey(key)) {
+      keys.add(key);
+    }
+  }
+  for (const key of [...keys]) {
+    for (const name of keyNames(key)) {
+      if (name.length > 0 && !isUnsafeKey(name)) {
+        keys.add(name);
+      }
+    }
+  }
   return keys;
 }
 
-function attributeCustomFields(attributes: unknown): CustomFields {
+export function attributeCustomFields(attributes: unknown): CustomFields {
   const out: Record<string, string | number | boolean> = {};
-  if (!Array.isArray(attributes)) return out;
-  for (const attr of attributes.slice(0, 200)) {
-    if (!isRecord(attr) || typeof attr.name !== 'string') continue;
-    if (!attr.name.startsWith('custom:')) continue;
-    const key = attr.name.slice('custom:'.length);
-    if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || Object.hasOwn(out, key)) continue;
-    const value = coerceAttributeValue(key, attr.value);
-    if (value !== undefined) out[key] = value;
+  if (!safeIsArray(attributes)) return out;
+  const limit = Math.min(safeArrayLength(attributes), MAX_ATTRIBUTES);
+  let count = 0;
+  for (let i = 0; i < limit; i += 1) {
+    if (count >= MAX_CUSTOM_FIELDS) break;
+    const elem = safeReadArrayElement(attributes, i);
+    if (!elem.ok || !isRecord(elem.value)) continue;
+    const rawName = readOwnProp(elem.value, 'name');
+    if (typeof rawName !== 'string' || rawName.length > MAX_CUSTOM_ATTR_NAME_LEN) continue;
+    if (!rawName.startsWith('custom:')) continue;
+    const key = rawName.slice('custom:'.length);
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(key) || isUnsafeKey(key) || Object.hasOwn(out, key)) {
+      continue;
+    }
+    const rawValue = readOwnProp(elem.value, 'value');
+    const value = coerceAttributeValue(key, rawValue);
+    if (value !== undefined) {
+      setOwnProperty(out, key, value);
+      count += 1;
+    }
   }
   return out;
 }
@@ -259,15 +418,117 @@ function titleCustomFields(categorySlug: string, title: string): CustomFields {
 
 function masterKeySpecsCustomFields(categorySlug: string, keySpecs: unknown): CustomFields {
   if (categorySlug !== 'tvs' || !isRecord(keySpecs)) return {};
-  let rawScreen: unknown;
-  try {
-    rawScreen = Object.hasOwn(keySpecs, 'screen') ? keySpecs.screen : undefined;
-  } catch {
-    return {};
-  }
+  const rawScreen = readOwnProp(keySpecs, 'screen');
   const size = parseTvScreenSizeFromKeySpec(rawScreen);
   if (size === undefined) return {};
   return ownCustomFields({ screen_size_inch: size });
+}
+
+function customFieldValuesEqual(a: CustomFields[string], b: CustomFields[string]): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (!Object.is(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return Object.is(a, b);
+}
+
+/**
+ * Aggregates per-listing marketplace attribute extractions into agreed and conflicted keys,
+ * canonicalizing `GAP_KEY_ALIASES` before consensus comparison so disagreements across alias
+ * names (e.g., `btu` vs `capacity_btu`) mark conflicted and block fallback for both names.
+ */
+export function resolveMarketplaceConsensus(
+  results: readonly MarketplaceAttributeExtractionResult[]
+): MarketplaceConsensusResult {
+  const consensus = new Map<
+    string,
+    { value: CustomFields[string] | undefined; conflicted: boolean }
+  >();
+  if (safeIsArray(results)) {
+    const limit = Math.min(safeArrayLength(results), MAX_LISTINGS);
+    for (let i = 0; i < limit; i += 1) {
+      const elem = safeReadArrayElement(results, i);
+      if (!elem.ok || !isRecord(elem.value)) continue;
+      const rawConflicted = readOwnProp(elem.value, 'conflictedKeys');
+      try {
+        if (rawConflicted instanceof Set) {
+          for (const rawKey of rawConflicted) {
+            if (typeof rawKey !== 'string' || !rawKey || isUnsafeKey(rawKey)) continue;
+            const canon = canonicalGapKey(rawKey);
+            if (isUnsafeKey(canon)) continue;
+            consensus.set(canon, { value: undefined, conflicted: true });
+          }
+        }
+      } catch {
+        // Ignore hostile conflictedKeys sets.
+      }
+      const rawFields = readOwnProp(elem.value, 'fields');
+      const extracted = ownCustomFields(rawFields);
+      for (const key of safeOwnKeys(extracted)) {
+        if (isUnsafeKey(key)) continue;
+        const value = extracted[key];
+        if (value === undefined) continue;
+        const canon = canonicalGapKey(key);
+        if (isUnsafeKey(canon)) continue;
+        const prev = consensus.get(canon);
+        if (!prev) {
+          consensus.set(canon, { value, conflicted: false });
+        } else if (
+          !prev.conflicted &&
+          (prev.value === undefined || !customFieldValuesEqual(prev.value, value))
+        ) {
+          prev.conflicted = true;
+        }
+      }
+    }
+  }
+  const agreed: Record<string, CustomFields[string]> = {};
+  const conflictedKeys = new Set<string>();
+  for (const [canon, slot] of consensus.entries()) {
+    if (slot.conflicted) {
+      for (const name of keyNames(canon)) {
+        if (name.length > 0 && !isUnsafeKey(name)) {
+          conflictedKeys.add(name);
+        }
+      }
+    } else if (slot.value !== undefined) {
+      setOwnProperty(agreed, canon, slot.value);
+    }
+  }
+  return { agreed, conflictedKeys };
+}
+
+interface SafeListingSnapshot {
+  readonly title: string | undefined;
+  readonly metadataCustomFields: unknown;
+  readonly attributes: unknown;
+}
+
+function readSafeListings(rawListings: unknown): SafeListingSnapshot[] {
+  if (!safeIsArray(rawListings)) return [];
+  const limit = Math.min(safeArrayLength(rawListings), MAX_LISTINGS);
+  const out: SafeListingSnapshot[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    const elem = safeReadArrayElement(rawListings, i);
+    if (!elem.ok || !isRecord(elem.value)) continue;
+    const rawMeta = readOwnProp(elem.value, 'metadata');
+    const metadataCustomFields = isRecord(rawMeta)
+      ? readOwnProp(rawMeta, 'custom_fields')
+      : undefined;
+    const attributes = readOwnProp(elem.value, 'attributes');
+    const rawTitle = readOwnProp(elem.value, 'title');
+    out.push({
+      title: typeof rawTitle === 'string' ? rawTitle : undefined,
+      metadataCustomFields,
+      attributes,
+    });
+  }
+  return out;
 }
 
 /**
@@ -278,10 +539,26 @@ function masterKeySpecsCustomFields(categorySlug: string, keySpecs: unknown): Cu
  * are planned, under the name the source states (`coverage_m2` for the page's `room_area_m2`);
  * a stored alias counts as stored.
  */
-export function planCustomFieldGapFill(master: GapMaster): GapPlan {
-  const allowed = GAP_FILL_KEYS_BY_CATEGORY[master.categorySlug];
-  if (!allowed) return { add: {}, sources: {} };
-  const stored = storedCustomFieldKeys(master.storedCustomFields);
+export function planCustomFieldGapFill(
+  master: GapMaster,
+  options?: PlanCustomFieldGapFillOptions
+): GapPlan {
+  if (!isRecord(master)) return { add: {}, sources: {} };
+  const categorySlug = readOwnProp(master, 'categorySlug');
+  if (
+    typeof categorySlug !== 'string' ||
+    !categorySlug ||
+    isUnsafeKey(categorySlug) ||
+    !Object.hasOwn(GAP_FILL_KEYS_BY_CATEGORY, categorySlug)
+  ) {
+    return { add: {}, sources: {} };
+  }
+  const allowed = GAP_FILL_KEYS_BY_CATEGORY[categorySlug]!;
+  const rawStored = readOwnPropStrict(master, 'storedCustomFields');
+  if (rawStored === OWN_PROP_THREW) {
+    return { add: {}, sources: {} };
+  }
+  const stored = storedCustomFieldKeys(rawStored);
   const add: Record<string, CustomFields[string]> = {};
   const sources: Record<string, GapSource> = {};
   const offer = (
@@ -295,69 +572,63 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
         continue;
       }
       const found = names.find(name => Object.hasOwn(fields, name));
-      if (found === undefined) continue;
-      add[found] = fields[found]!;
-      sources[found] = source;
+      if (found === undefined || isUnsafeKey(found)) continue;
+      const val = readOwnProp(fields, found);
+      if (val === undefined) continue;
+      setOwnProperty(add, found, val as CustomFields[string]);
+      setOwnProperty(sources, found, source);
     }
   };
-  const listings = master.listings ?? [];
-  offer(ownCustomFields(master.metadataCustomFields), 'master-metadata');
-  for (const l of listings) {
-    const meta = isRecord(l.metadata) ? l.metadata.custom_fields : undefined;
-    offer(ownCustomFields(meta), 'listing-metadata');
+  const rawMetaCustom = readOwnProp(master, 'metadataCustomFields');
+  offer(ownCustomFields(rawMetaCustom), 'master-metadata');
+
+  const safeListings = readSafeListings(readOwnProp(master, 'listings'));
+  for (const listing of safeListings) {
+    offer(ownCustomFields(listing.metadataCustomFields), 'listing-metadata');
   }
-  for (const l of listings) offer(attributeCustomFields(l.attributes), 'listing-attribute');
-  const marketplaceConsensus = new Map<
-    string,
-    { value: CustomFields[string] | undefined; conflicted: boolean }
-  >();
-  for (let i = 0; i < listings.length; i += 1) {
-    if (!Object.hasOwn(listings, i)) continue;
-    let l: unknown;
+  for (const listing of safeListings) {
+    offer(attributeCustomFields(listing.attributes), 'listing-attribute');
+  }
+
+  const rawExtractFn = isRecord(options)
+    ? readOwnProp(options, 'extractMarketplaceAttributes')
+    : undefined;
+  const extractMarketplaceAttributes =
+    typeof rawExtractFn === 'function'
+      ? (rawExtractFn as (
+          slug: string,
+          attributes: unknown
+        ) => MarketplaceAttributeExtractionResult)
+      : extractMarketplaceAttributeCustomFieldsDetailed;
+
+  const marketplaceResults: MarketplaceAttributeExtractionResult[] = [];
+  for (const listing of safeListings) {
     try {
-      l = listings[i];
+      marketplaceResults.push(extractMarketplaceAttributes(categorySlug, listing.attributes));
     } catch {
-      continue;
-    }
-    if (!isRecord(l)) continue;
-    let rawAttrs: unknown;
-    try {
-      rawAttrs = Object.hasOwn(l, 'attributes') ? l.attributes : undefined;
-    } catch {
-      continue;
-    }
-    const detailed = extractMarketplaceAttributeCustomFieldsDetailed(master.categorySlug, rawAttrs);
-    for (const key of detailed.conflictedKeys) {
-      marketplaceConsensus.set(key, { value: undefined, conflicted: true });
-    }
-    const extracted = ownCustomFields(detailed.fields);
-    for (const [key, value] of Object.entries(extracted)) {
-      const prev = marketplaceConsensus.get(key);
-      if (!prev) {
-        marketplaceConsensus.set(key, { value, conflicted: false });
-      } else if (!prev.conflicted && !Object.is(prev.value, value)) {
-        prev.conflicted = true;
-      }
+      // Skip throwing extractor invocation for a single malformed listing.
     }
   }
-  const agreedMarketplaceFields: Record<string, CustomFields[string]> = {};
-  const conflictedMarketplaceKeys = new Set<string>();
-  for (const [key, slot] of marketplaceConsensus.entries()) {
-    if (slot.conflicted) {
-      for (const name of keyNames(key)) conflictedMarketplaceKeys.add(name);
-    } else if (slot.value !== undefined) {
-      agreedMarketplaceFields[key] = slot.value;
+  const { agreed: agreedMarketplaceFields, conflictedKeys: conflictedMarketplaceKeys } =
+    resolveMarketplaceConsensus(marketplaceResults);
+  offer(agreedMarketplaceFields, 'marketplace-attribute', conflictedMarketplaceKeys);
+
+  const titles: string[] = [];
+  const rawName = readOwnProp(master, 'name');
+  if (typeof rawName === 'string' && rawName.trim().length > 0) {
+    titles.push(rawName);
+  }
+  for (const listing of safeListings) {
+    if (typeof listing.title === 'string' && listing.title.trim().length > 0) {
+      titles.push(listing.title);
     }
   }
-  offer(agreedMarketplaceFields, 'marketplace-attribute');
-  const titles = [master.name, ...listings.map(l => l.title ?? '')].filter(
-    (t): t is string => typeof t === 'string' && t.trim().length > 0
-  );
   for (const title of titles) {
-    offer(titleCustomFields(master.categorySlug, title), 'title', conflictedMarketplaceKeys);
+    offer(titleCustomFields(categorySlug, title), 'title', conflictedMarketplaceKeys);
   }
+  const rawKeySpecs = readOwnProp(master, 'keySpecs');
   offer(
-    masterKeySpecsCustomFields(master.categorySlug, master.keySpecs),
+    masterKeySpecsCustomFields(categorySlug, rawKeySpecs),
     'master-key-specs',
     conflictedMarketplaceKeys
   );
