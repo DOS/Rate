@@ -185,8 +185,8 @@ async function runPart11() {
     );
     assert.equal(zeroExpertMetrics.maxSpreadSavingsVnd, 2_000_000);
 
-    // 118b. computeProductValueMetrics: 5-point expertScore10 normalized to 10-point scale and out-of-range prices guarded
-    const fivePointExpertMetrics = computeProductValueMetrics({
+    // 118b. computeProductValueMetrics: low 10-point expertScore10 stays unscaled and out-of-range prices guarded
+    const lowTenPointExpertMetrics = computeProductValueMetrics({
       brand: 'Samsung',
       categorySlug: 'smartphones',
       minPriceVnd: 20_000_000,
@@ -197,12 +197,12 @@ async function runPart11() {
       includeResale: false,
     });
     assert.equal(
-      fivePointExpertMetrics.combined10,
-      9,
-      'computeProductValueMetrics must normalize 5-point expertScore10 (<= 5) to 10-point scale'
+      lowTenPointExpertMetrics.combined10,
+      7.2,
+      'computeProductValueMetrics must keep low 10-point expertScore10 (<= 5) unscaled (4.5 * 2 * 0.6 + 4.5 * 0.4 = 7.2)'
     );
     assert.equal(
-      fivePointExpertMetrics.safeMaxPrice,
+      lowTenPointExpertMetrics.safeMaxPrice,
       20_000_000,
       'computeProductValueMetrics must clamp maxPriceVnd > MAX_VALID_VND_PRICE back to safeMinPrice'
     );
@@ -548,7 +548,9 @@ async function runPart11() {
     assert.equal(mockSpreadAudit.spreadPct, 10);
     assert.equal(mockSpreadAudit.platformCount, 2);
 
-    // 119c. normalizeShareAuditFields normalizes expertScore10 (<= 0 unscored, <= 5 doubled to /10) and filename token
+    // 119c. normalizeShareAuditFields keeps low 10-point expertScore10 unscaled (<= 0 unscored) and normalizes filename token
+    const { expertScore10ToStars5 } =
+      await import('../../../lib/rating-display');
     const shareNorm = normalizeShareAuditFields({
       modelKey: 'apple/iphone:18..pro',
       userScore5: 4.85,
@@ -564,7 +566,7 @@ async function runPart11() {
     assert.equal(shareNorm.safeOfferCount, 8);
     assert.equal(shareNorm.safeModelKeyToken, 'apple-iphone-18-pro');
 
-    const shareNorm5Pt = normalizeShareAuditFields({
+    const shareNormLowTenPt = normalizeShareAuditFields({
       modelKey: '',
       userScore5: 9,
       expertScore10: 4.6,
@@ -572,10 +574,14 @@ async function runPart11() {
       minPriceVnd: 28_990_000,
       offerCount: 5,
     });
-    assert.equal(shareNorm5Pt.safeUserScore5, 5);
-    assert.equal(shareNorm5Pt.safeExpertScore10, 9.2);
-    assert.equal(shareNorm5Pt.safeMinPriceVnd, 28_990_000);
-    assert.equal(shareNorm5Pt.safeModelKeyToken, 'audit');
+    assert.equal(shareNormLowTenPt.safeUserScore5, 5);
+    assert.equal(shareNormLowTenPt.safeExpertScore10, 4.6);
+    assert.equal(
+      expertScore10ToStars5(shareNormLowTenPt.safeExpertScore10),
+      2.3
+    );
+    assert.equal(shareNormLowTenPt.safeMinPriceVnd, 28_990_000);
+    assert.equal(shareNormLowTenPt.safeModelKeyToken, 'audit');
 
     console.log(
       '  ✅ [119/120] WatchlistWorkspace, ProductOffersExplorer & ProductShareAuditButton Bounds (#965) passed'

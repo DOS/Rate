@@ -482,13 +482,24 @@ void (async () => {
   const shareFields = normalizeShareAuditFields({
     modelKey: 'brand:model',
     userScore5: 4.345,
-    expertScore10: 4.175,
+    expertScore10: 8.35,
     authenticReviews: 5,
     minPriceVnd: 10_000_000,
     offerCount: 2,
   });
   assert.equal(formatScoreFixed(shareFields.safeUserScore5, 2), '4.35');
   assert.equal(shareFields.safeExpertScore10, 8.4);
+  assert.equal(
+    normalizeShareAuditFields({
+      modelKey: 'brand:model',
+      userScore5: 4.345,
+      expertScore10: 4.175,
+      authenticReviews: 5,
+      minPriceVnd: 10_000_000,
+      offerCount: 2,
+    }).safeExpertScore10,
+    4.2
+  );
 
   const { EMPTY_RADAR_SIGNAL } = await import('../deal-radar');
   const emptyRadar = EMPTY_RADAR_SIGNAL;

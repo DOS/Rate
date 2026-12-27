@@ -207,9 +207,7 @@ export function computeProductValueMetrics(input: ProductValueMetricsInput) {
     readSafeOwnProp(input, 'expertScore10')
   );
   const safeExpert10 =
-    rawExpert !== null && rawExpert > 0
-      ? Math.min(10, rawExpert <= 5 ? rawExpert * 2 : rawExpert)
-      : null;
+    rawExpert !== null && rawExpert > 0 ? Math.min(10, rawExpert) : null;
 
   const rawCombined10 =
     safeUser5 > 0 && safeExpert10 != null
