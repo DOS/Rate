@@ -191,6 +191,7 @@ test('#5665 CAS rolls back master_products.status when place_details update thro
   assert.deepEqual(conditions, [
     'master_products:m1:id=m1,status=published',
     'place_details:m1:master_id=m1,province_code=vn',
+    'place_details:m1:master_id=m1,province_code=hcm',
     'master_products:m1:id=m1,status=draft',
   ]);
 });

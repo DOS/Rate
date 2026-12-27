@@ -1709,7 +1709,10 @@ export async function setMasterStatusWith(
   const snapshotPath = await snapshotWriter(buildStatusSnapshot(plan, validArgs));
   logger.info('status.snapshot', `Snapshot written: ${snapshotPath}`);
 
-  const rollbackMasterStatus = async (r: StatusPlanRow): Promise<string> => {
+  const rollbackMasterStatus = async (
+    r: StatusPlanRow,
+    reason = 'province update failure'
+  ): Promise<string> => {
     try {
       const rolledBackRows = await updateRows(
         supabase,
@@ -1724,7 +1727,7 @@ export async function setMasterStatusWith(
       if (rolledBackRows === 1) {
         logger.warn(
           'status.rollback',
-          `${r.slug}: rolled back master status ${r.newStatus} -> ${r.masterStatus} after province update failure`,
+          `${r.slug}: rolled back master status ${r.newStatus} -> ${r.masterStatus} after ${reason}`,
           { masterId: r.masterId }
         );
         return `master status rolled back to ${r.masterStatus}`;
@@ -1735,6 +1738,110 @@ export async function setMasterStatusWith(
     } catch (rollbackErr) {
       const detail = `master status rollback failed: ${formatErrorMessage(rollbackErr)}`;
       logger.error('status.rollback_failed', `${r.slug}: ${detail}`, { masterId: r.masterId });
+      return detail;
+    }
+  };
+
+  const rollbackPlaceProvince = async (r: StatusPlanRow): Promise<string> => {
+    if (r.newProvince === null || r.provinceCode === null) {
+      return 'province revert not applicable (no province change planned)';
+    }
+    try {
+      const revertedRows = await updateRows(
+        supabase,
+        'place_details',
+        { province_code: r.provinceCode },
+        [
+          ['master_id', r.masterId],
+          ['province_code', r.newProvince],
+        ],
+        'master_id'
+      );
+      if (revertedRows === 1) {
+        logger.warn(
+          'status.rollback_province',
+          `${r.slug}: reverted province_code ${r.newProvince} -> ${r.provinceCode} after post-commit province update error`,
+          { masterId: r.masterId }
+        );
+        return `province reverted to ${r.provinceCode}`;
+      }
+      if (revertedRows === 0) {
+        const detail = `province not mutated / no province revert needed (0 row(s) at ${r.newProvince})`;
+        logger.info('status.rollback_province', `${r.slug}: ${detail}`, { masterId: r.masterId });
+        return detail;
+      }
+      const detail = `province rollback unexpected count (${revertedRows} row(s) updated, expected 0 or 1)`;
+      logger.error('status.rollback_province_failed', `${r.slug}: ${detail}`, {
+        masterId: r.masterId,
+      });
+      return detail;
+    } catch (rollbackErr) {
+      const detail = `province rollback failed: ${formatErrorMessage(rollbackErr)}`;
+      logger.error('status.rollback_province_failed', `${r.slug}: ${detail}`, {
+        masterId: r.masterId,
+      });
+      return detail;
+    }
+  };
+
+  const reconcileMasterUpdateError = async (r: StatusPlanRow): Promise<string> => {
+    try {
+      const rows = await readChunked(
+        supabase,
+        'master_products',
+        'master_products',
+        'id, status',
+        'id',
+        [r.masterId]
+      );
+      if (rows.length !== 1) {
+        const detail = `master status read-back returned ${rows.length} row(s), expected 1`;
+        logger.warn('status.reconcile', `${r.slug}: ${detail}`, { masterId: r.masterId });
+        return detail;
+      }
+      const row = rows[0]!;
+      const hasRowId = hasOwnStrict(row, 'id');
+      if (hasRowId === true && ownProp(row, 'id') !== undefined) {
+        const rowId = readOwnString(row, 'id');
+        if (rowId !== r.masterId) {
+          const detail = 'master status read-back returned mismatched master id';
+          logger.warn('status.reconcile', `${r.slug}: ${detail}`, { masterId: r.masterId });
+          return detail;
+        }
+      }
+      const currentStatus = readOwnString(row, 'status');
+      if (currentStatus === null || currentStatus.trim() === '') {
+        const detail = 'master status read-back returned unreadable status';
+        logger.warn('status.reconcile', `${r.slug}: ${detail}`, { masterId: r.masterId });
+        return detail;
+      }
+      if (currentStatus === r.newStatus) {
+        const rollbackStatus = await rollbackMasterStatus(r, 'post-commit master update error');
+        const detail = `master write had committed; ${rollbackStatus}`;
+        logger.warn('status.reconcile', `${r.slug}: ${detail}`, {
+          masterId: r.masterId,
+          observedStatus: currentStatus,
+        });
+        return detail;
+      }
+      if (currentStatus === r.masterStatus) {
+        const detail = `master status unchanged (${r.masterStatus})`;
+        logger.info('status.reconcile', `${r.slug}: ${detail}`, {
+          masterId: r.masterId,
+          observedStatus: currentStatus,
+        });
+        return detail;
+      }
+      const safeStatus = sanitizeErrorText(currentStatus, 100) || 'unreadable';
+      const detail = `master status observed as ${safeStatus} (expected ${r.masterStatus} or ${r.newStatus})`;
+      logger.warn('status.reconcile', `${r.slug}: ${detail}`, {
+        masterId: r.masterId,
+        observedStatus: safeStatus,
+      });
+      return detail;
+    } catch (readErr) {
+      const detail = `master status read-back failed: ${formatErrorMessage(readErr)}`;
+      logger.error('status.reconcile_failed', `${r.slug}: ${detail}`, { masterId: r.masterId });
       return detail;
     }
   };
@@ -1756,7 +1863,10 @@ export async function setMasterStatusWith(
         'id'
       );
     } catch (err) {
-      throw new Error(`Updating master ${r.slug} failed: ${formatErrorMessage(err)} (${before})`);
+      const reconcileStatus = await reconcileMasterUpdateError(r);
+      throw new Error(
+        `Updating master ${r.slug} failed: ${formatErrorMessage(err)} (${before}); ${reconcileStatus}`
+      );
     }
     if (masterRows !== 1) {
       throw new Error(
@@ -1777,9 +1887,10 @@ export async function setMasterStatusWith(
           'master_id'
         );
       } catch (err) {
+        const provinceRollbackStatus = await rollbackPlaceProvince(r);
         const rollbackStatus = await rollbackMasterStatus(r);
         throw new Error(
-          `Updating province of ${r.slug} failed: ${formatErrorMessage(err)} (master written, ${before}); ${rollbackStatus}`
+          `Updating province of ${r.slug} failed: ${formatErrorMessage(err)} (master written, ${before}); ${rollbackStatus}; ${provinceRollbackStatus}`
         );
       }
       if (placeRows !== 1) {
