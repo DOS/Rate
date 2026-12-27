@@ -5,6 +5,9 @@ import { cn } from '@/lib/utils';
 
 const MAX_REF_PROTO_DEPTH = 32;
 const MAX_CLASS_VALUE_DEPTH = 16;
+const MAX_CLASS_VALUE_NODES = 128;
+const MAX_CLASS_VALUE_PARTS = 64;
+const MAX_ARRAY_INDEX = 0xfffffffe;
 
 const FORBIDDEN_CARD_PROP_KEYS = new Set<string>([
   '__proto__',
@@ -124,35 +127,94 @@ export function resolveCardClassName(className: unknown): string | undefined {
   return typeof className === 'string' ? className : undefined;
 }
 
-function sanitizeCardClassValue(value: unknown, depth = 0): string | undefined {
+type CardClassSanitizeState = {
+  readonly active: Set<object>;
+  visitedNodes: number;
+  emittedParts: number;
+};
+
+function parseArrayIndexKey(key: string): number | null {
+  if (key.length === 0 || key.length > 10) return null;
+  if (key.length > 1 && key.charCodeAt(0) === 48) return null;
+  for (let i = 0; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return null;
+  }
+  const index = Number(key);
+  return index <= MAX_ARRAY_INDEX ? index : null;
+}
+
+function sanitizeCardClassValue(
+  value: unknown,
+  depth = 0,
+  state: CardClassSanitizeState = {
+    active: new Set<object>(),
+    visitedNodes: 0,
+    emittedParts: 0,
+  }
+): string | undefined {
   if (
     depth > MAX_CLASS_VALUE_DEPTH ||
-    value === null ||
-    value === undefined ||
-    typeof value === 'boolean'
+    state.visitedNodes >= MAX_CLASS_VALUE_NODES ||
+    state.emittedParts >= MAX_CLASS_VALUE_PARTS
   ) {
     return undefined;
   }
+  state.visitedNodes += 1;
+
+  if (value === null || value === undefined || typeof value === 'boolean') {
+    return undefined;
+  }
   if (typeof value === 'string') {
-    return value.length > 0 ? value : undefined;
+    if (value.length === 0) return undefined;
+    state.emittedParts += 1;
+    return value;
   }
   if (typeof value === 'number') {
-    return Number.isFinite(value) && value !== 0 ? String(value) : undefined;
+    if (!Number.isFinite(value) || value === 0) return undefined;
+    state.emittedParts += 1;
+    return String(value);
   }
   if (typeof value !== 'object') {
     return undefined;
   }
+  if (state.active.has(value)) {
+    return undefined;
+  }
 
+  state.active.add(value);
   try {
     if (Array.isArray(value)) {
-      const parts: string[] = [];
-      for (let i = 0; i < value.length; i += 1) {
-        try {
-          const nested = sanitizeCardClassValue(value[i], depth + 1);
-          if (nested) parts.push(nested);
-        } catch {
-          // Skip hostile throwing array element getters.
+      if (depth >= MAX_CLASS_VALUE_DEPTH) {
+        return undefined;
+      }
+      const indices: number[] = [];
+      for (const key of Object.getOwnPropertyNames(value)) {
+        const index = parseArrayIndexKey(key);
+        if (index !== null) {
+          indices.push(index);
         }
+      }
+      indices.sort((a, b) => a - b);
+
+      const parts: string[] = [];
+      for (const index of indices) {
+        if (
+          state.visitedNodes >= MAX_CLASS_VALUE_NODES ||
+          state.emittedParts >= MAX_CLASS_VALUE_PARTS
+        ) {
+          break;
+        }
+        let item: unknown;
+        try {
+          item = value[index];
+        } catch {
+          // Skip hostile throwing array element getters and charge budget.
+          state.visitedNodes += 1;
+          continue;
+        }
+        const nested = sanitizeCardClassValue(item, depth + 1, state);
+        if (nested) parts.push(nested);
       }
       return parts.length > 0 ? parts.join(' ') : undefined;
     }
@@ -161,12 +223,20 @@ function sanitizeCardClassValue(value: unknown, depth = 0): string | undefined {
     const keys = Object.keys(record);
     const parts: string[] = [];
     for (const key of keys) {
-      if (FORBIDDEN_CARD_PROP_KEYS.has(key)) {
+      if (
+        state.visitedNodes >= MAX_CLASS_VALUE_NODES ||
+        state.emittedParts >= MAX_CLASS_VALUE_PARTS
+      ) {
+        break;
+      }
+      state.visitedNodes += 1;
+      if (key.length === 0 || FORBIDDEN_CARD_PROP_KEYS.has(key)) {
         continue;
       }
       try {
         if (record[key]) {
           parts.push(key);
+          state.emittedParts += 1;
         }
       } catch {
         // Skip hostile throwing dictionary getters.
@@ -175,6 +245,8 @@ function sanitizeCardClassValue(value: unknown, depth = 0): string | undefined {
     return parts.length > 0 ? parts.join(' ') : undefined;
   } catch {
     return undefined;
+  } finally {
+    state.active.delete(value);
   }
 }
 
