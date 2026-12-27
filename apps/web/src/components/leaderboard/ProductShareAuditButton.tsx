@@ -1184,7 +1184,7 @@ export function normalizeShareAuditFields(input: {
   const rawExpert = toSafeFiniteNonNeg(readSafeOwnProp(input, 'expertScore10'));
   const safeExpertScore10 =
     rawExpert !== null && rawExpert > 0
-      ? roundScore(Math.min(10, rawExpert <= 5 ? rawExpert * 2 : rawExpert), 1)
+      ? roundScore(Math.min(10, rawExpert), 1)
       : null;
   const rawReviews = toSafeFiniteNonNeg(
     readSafeOwnProp(input, 'authenticReviews')

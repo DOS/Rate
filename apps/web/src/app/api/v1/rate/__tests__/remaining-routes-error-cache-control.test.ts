@@ -218,30 +218,46 @@ async function testBehavioralErrorCacheControl() {
     'public, s-maxage=3600, stale-while-revalidate=86400'
   );
 
-  // 3. deals/route.ts: OPTIONS, 500 (bad URL + db failure), 200
+  // 3. deals/route.ts: OPTIONS, 400 (bad URL), 500 (throwing getter), 503 (db outage), 200
   assertOptionsCorsUnchanged(await dealsRoute.OPTIONS(), 'deals OPTIONS');
 
-  const dealsInvalidUrl500 = await dealsRoute.GET({
+  const dealsInvalidUrl400 = await dealsRoute.GET({
     url: 'not-a-valid-url',
     headers: new Headers(),
   } as unknown as Request);
-  assertNoStoreErrorResponse(dealsInvalidUrl500, 500, 'deals 500 invalid URL');
-  assert.deepEqual(await dealsInvalidUrl500.json(), {
+  assertNoStoreErrorResponse(dealsInvalidUrl400, 400, 'deals 400 invalid URL');
+  assert.deepEqual(await dealsInvalidUrl400.json(), {
+    ok: false,
+    error: 'Invalid request URL',
+  });
+
+  const dealsThrowingUrl500 = await dealsRoute.GET({
+    get url() {
+      throw new Error('Synthetic url access failure');
+    },
+    headers: new Headers(),
+  } as unknown as Request);
+  assertNoStoreErrorResponse(
+    dealsThrowingUrl500,
+    500,
+    'deals 500 throwing url getter'
+  );
+  assert.deepEqual(await dealsThrowingUrl500.json(), {
     ok: false,
     error: 'Failed to load Cross-Platform Deal Radar',
   });
 
   failDatabaseReads = true;
   try {
-    const dealsDb500 = await dealsRoute.GET(
+    const dealsDb503 = await dealsRoute.GET(
       new Request(
         'https://rate.vn/api/v1/rate/deals?category=laptops&platform=shopee&limit=5'
       )
     );
-    assertNoStoreErrorResponse(dealsDb500, 500, 'deals 500 db failure');
-    assert.deepEqual(await dealsDb500.json(), {
+    assertNoStoreErrorResponse(dealsDb503, 503, 'deals 503 db outage');
+    assert.deepEqual(await dealsDb503.json(), {
       ok: false,
-      error: 'Failed to load Cross-Platform Deal Radar',
+      error: 'Deal radar is temporarily unavailable',
     });
   } finally {
     failDatabaseReads = false;
