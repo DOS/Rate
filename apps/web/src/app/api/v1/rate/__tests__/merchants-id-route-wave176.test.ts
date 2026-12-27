@@ -266,7 +266,7 @@ describe('GET/OPTIONS /api/v1/rate/merchants/[id] Wave 176 hardening (#5737)', (
       );
     });
 
-    it('emits nosniff on 200, 400, 404, 500, and 503 responses while preserving Cache-Control and CORS', async () => {
+    it('emits nosniff on 200, 400, and 404 responses while preserving Cache-Control and CORS', async () => {
       await withStubbedMerchantsByIdRoute({}, async (route) => {
         const res200 = await route.GET(
           new NextRequest(`${BASE_URL}/${MERCHANT_ID}`),
@@ -856,9 +856,22 @@ describe('GET/OPTIONS /api/v1/rate/merchants/[id] Wave 176 hardening (#5737)', (
   });
 
   describe('5. Guarded helpers and throwing listing/review row isolation', () => {
-    it('recovers safely when withPublicReviewRisk throws without leaking dosafe_risk_known or raw risk scores', async () => {
+    it('recovers safely when withPublicReviewRisk throws without leaking dosafe_risk_known, pricing risk, or legacy breakdown dosafe_risk_score', async () => {
       await withStubbedMerchantsByIdRoute(
         {
+          serverRate: {
+            getCachedMerchantProfileById: async () =>
+              makeDefaultProfile({
+                pricing_risk_score: 42,
+                pricing_risk: { level: 'high' },
+                review_risk_breakdown: {
+                  total_reviews: 40,
+                  dosafe_risk_score: 77,
+                },
+                ['__pro\uD800to__']: { polluted: true },
+                ['constru\uDC00ctor']: 'smuggled',
+              }),
+          },
           apiHandler: {
             withPublicReviewRisk: () => {
               throw new Error('risk helper boom');
@@ -872,17 +885,28 @@ describe('GET/OPTIONS /api/v1/rate/merchants/[id] Wave 176 hardening (#5737)', (
           );
           assert.equal(res.status, 200);
           assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
-          const body = (await res.json()) as {
+          const rawJson = await res.text();
+          assert.equal(rawJson.includes('"__proto__"'), false);
+          assert.equal(rawJson.includes('"constructor"'), false);
+          const body = JSON.parse(rawJson) as {
             ok: boolean;
             data: Record<string, unknown> & {
+              review_risk_breakdown?: Record<string, unknown>;
               listings: unknown[];
               recent_reviews: unknown[];
             };
           };
           assert.equal(body.ok, true);
           assert.equal('dosafe_risk_known' in body.data, false);
+          assert.equal('pricing_risk_score' in body.data, false);
+          assert.equal('pricing_risk' in body.data, false);
           assert.equal(body.data.dosafe_risk_score, null);
           assert.equal(body.data.review_risk_score, null);
+          assert.equal(body.data.review_risk_breakdown?.total_reviews, 40);
+          assert.equal(
+            'dosafe_risk_score' in (body.data.review_risk_breakdown ?? {}),
+            false
+          );
           assert.equal(body.data.listings.length, 25);
           assert.equal(body.data.recent_reviews.length, 2);
         }

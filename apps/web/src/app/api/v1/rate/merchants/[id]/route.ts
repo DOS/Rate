@@ -33,6 +33,12 @@ const PUBLIC_RISK_FALLBACK_OMIT_KEYS: ReadonlySet<string> = new Set([
   'dosafe_risk_known',
   'dosafe_risk_score',
   'review_risk_score',
+  'pricing_risk_score',
+  'pricing_risk',
+]);
+const BASE_PROFILE_DEFERRED_KEYS: ReadonlySet<string> = new Set([
+  'listings',
+  'recent_reviews',
 ]);
 const SAFE_MERCHANT_ID_RE = /^[a-zA-Z0-9._-]+$/;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
@@ -164,7 +170,11 @@ function cloneOwnPlainRecordStrict(
   return out;
 }
 
-function sanitizeJsonValue(value: unknown, depth = 0): unknown {
+function sanitizeJsonValue(
+  value: unknown,
+  depth = 0,
+  omitTopLevelKeys?: ReadonlySet<string>
+): unknown {
   if (depth > MAX_SANITIZE_DEPTH) return undefined;
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') return sanitizeLoneSurrogates(value);
@@ -189,9 +199,13 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i];
       if (!key) continue;
+      if (depth === 0 && omitTopLevelKeys?.has(key)) continue;
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+      if (depth === 0 && omitTopLevelKeys?.has(cleanKey)) continue;
       const sanitized = sanitizeJsonValue(safeGetOwn(value, key), depth + 1);
       if (sanitized !== undefined) {
-        setOwnProperty(out, sanitizeLoneSurrogates(key), sanitized);
+        setOwnProperty(out, cleanKey, sanitized);
       }
     }
     return out;
@@ -489,10 +503,39 @@ function safeWithPublicReviewRisk(
   const keys = safeOwnRecordKeys(profile);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    if (!key || PUBLIC_RISK_FALLBACK_OMIT_KEYS.has(key)) continue;
+    if (!key) continue;
+    const cleanKey = sanitizeLoneSurrogates(key);
+    if (
+      !cleanKey ||
+      UNSAFE_KEYS.has(cleanKey) ||
+      PUBLIC_RISK_FALLBACK_OMIT_KEYS.has(cleanKey)
+    ) {
+      continue;
+    }
     const val = safeGetOwn(profile, key);
-    if (val !== undefined) {
-      setOwnProperty(fallback, key, val);
+    if (val === undefined) continue;
+    if (cleanKey === 'review_risk_breakdown' && isPlainRecord(val)) {
+      const cleanBreakdown = Object.create(null) as Record<string, unknown>;
+      const breakdownKeys = safeOwnRecordKeys(val);
+      for (let j = 0; j < breakdownKeys.length; j += 1) {
+        const bk = breakdownKeys[j];
+        if (!bk) continue;
+        const cleanBk = sanitizeLoneSurrogates(bk);
+        if (
+          !cleanBk ||
+          UNSAFE_KEYS.has(cleanBk) ||
+          cleanBk === 'dosafe_risk_score'
+        ) {
+          continue;
+        }
+        const bv = safeGetOwn(val, bk);
+        if (bv !== undefined) {
+          setOwnProperty(cleanBreakdown, cleanBk, bv);
+        }
+      }
+      setOwnProperty(fallback, cleanKey, cleanBreakdown);
+    } else {
+      setOwnProperty(fallback, cleanKey, val);
     }
   }
   setOwnProperty(fallback, 'review_risk_score', null);
@@ -626,9 +669,11 @@ function localizeRecentReviews(
               for (let j = 0; j < keys.length; j += 1) {
                 const k = keys[j];
                 if (!k) continue;
+                const cleanK = sanitizeLoneSurrogates(k);
+                if (!cleanK || UNSAFE_KEYS.has(cleanK)) continue;
                 const v = safeGetOwn(rawDisplayNames, k);
                 if (typeof v === 'string') {
-                  setOwnProperty(mapObj, k, sanitizeLoneSurrogates(v));
+                  setOwnProperty(mapObj, cleanK, sanitizeLoneSurrogates(v));
                 }
               }
               return mapObj;
@@ -731,7 +776,11 @@ export async function GET(request: Request, context: RouteContext) {
     }
 
     const publicProfile = safeWithPublicReviewRisk(profile);
-    const sanitizedBase = sanitizeJsonValue(publicProfile, 0);
+    const sanitizedBase = sanitizeJsonValue(
+      publicProfile,
+      0,
+      BASE_PROFILE_DEFERRED_KEYS
+    );
     const localizedProfile: Record<string, unknown> = isPlainRecord(
       sanitizedBase
     )
