@@ -41,13 +41,14 @@ import { MODEL_KEY_PATTERN, validateRekeyPairs } from './rekey-previous-slugs.js
 const defaultLogger = createImporterLogger('PlanPlaceMergesJob');
 
 export const MAX_PAIRS_PER_RUN = 100;
+export const MAX_PLACE_ROWS = 50_000;
 export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 export const MAX_FETCH_TIMEOUT_MS = 120_000;
 
 const MAX_CLI_ARGS = 64;
 const MAX_CLI_ARG_LENGTH = 1024;
-const MAX_PLACE_ROWS = 500_000;
 const MAX_PLAN_ITEMS = 500_000;
+const NULL_BODY_HTTP_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 const MAX_KEY_LENGTH = 200;
 const MAX_FIELD_LENGTH = 4096;
 const MAX_PATH_LENGTH = 4096;
@@ -712,13 +713,13 @@ function readOptionalCoordinateProp(
   key: 'lat' | 'lng',
   limit: number,
   label: string
-): { present: boolean; value: number | null | undefined } {
+): { present: boolean; value: number | null | undefined; outOfRange: boolean } {
   const present = hasOwnStrict(obj, key);
   if (present === OWN_PROP_THREW) {
     throw new Error(`${label}.${key} could not be inspected.`);
   }
   if (!present) {
-    return { present: false, value: undefined };
+    return { present: false, value: undefined, outOfRange: false };
   }
   const value = readOwnPropStrict(obj, key);
   if (value === OWN_PROP_THREW) {
@@ -728,12 +729,15 @@ function readOptionalCoordinateProp(
     throw new Error(`${label}.${key} is a write-only accessor.`);
   }
   if (value === undefined || value === null) {
-    return { present: true, value };
+    return { present: true, value, outOfRange: false };
   }
-  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > limit) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new Error(`${label}.${key} must be a finite coordinate or null.`);
   }
-  return { present: true, value: Object.is(value, -0) ? 0 : value };
+  if (Math.abs(value) > limit) {
+    return { present: true, value: null, outOfRange: true };
+  }
+  return { present: true, value: Object.is(value, -0) ? 0 : value, outOfRange: false };
 }
 
 function readOptionalSourceIdProp(
@@ -763,7 +767,11 @@ function readOptionalSourceIdProp(
   return { present: true, value };
 }
 
-function validatePlaceIdentityRow(raw: unknown, label: string): PlaceIdentityRow {
+function validatePlaceIdentityRow(
+  raw: unknown,
+  label: string,
+  logWarn?: (event: string, message: string, meta?: Record<string, unknown>) => unknown
+): PlaceIdentityRow {
   if (!isPlainEnvelope(raw)) {
     throw new Error(`${label} must be a plain object.`);
   }
@@ -780,6 +788,17 @@ function validatePlaceIdentityRow(raw: unknown, label: string): PlaceIdentityRow
   const lng = readOptionalCoordinateProp(raw, 'lng', 180, label);
   const sourceId = readOptionalSourceIdProp(raw, label);
 
+  const coordOutOfRange = lat.outOfRange || lng.outOfRange;
+  if (coordOutOfRange && logWarn) {
+    logWarn(
+      'place_merge.invalid_coordinate',
+      `normalised out-of-range coordinates to null for ${sanitizeLogField(slug, 256) || sanitizeLogField(id, 256)}`,
+      { id: sanitizeLogField(id, 256) }
+    );
+  }
+  const safeLat = coordOutOfRange ? null : lat.value;
+  const safeLng = coordOutOfRange ? null : lng.value;
+
   const materialized: PlaceIdentityRow = {
     id,
     modelKey,
@@ -790,14 +809,17 @@ function validatePlaceIdentityRow(raw: unknown, label: string): PlaceIdentityRow
     address,
     geohash7,
     createdAt,
-    ...(lat.present ? { lat: lat.value } : {}),
-    ...(lng.present ? { lng: lng.value } : {}),
+    ...(lat.present ? { lat: safeLat } : {}),
+    ...(lng.present ? { lng: safeLng } : {}),
     ...(sourceId.present ? { sourceId: sourceId.value } : {}),
   };
   return materialized;
 }
 
-function validatePlaceMergePlan(rawPlan: unknown): {
+function validatePlaceMergePlan(
+  rawPlan: unknown,
+  logWarn?: (event: string, message: string, meta?: Record<string, unknown>) => unknown
+): {
   groups: PlaceDuplicateGroup[];
   pairs: PlaceMergePair[];
   skipped: SkippedPlaceGroup[];
@@ -835,7 +857,7 @@ function validatePlaceMergePlan(rawPlan: unknown): {
     if (rawSurvivor === OWN_PROP_THREW || rawSurvivor === OWN_PROP_WRITE_ONLY) {
       throw new Error(`${label}.survivor could not be read.`);
     }
-    const survivor = validatePlaceIdentityRow(rawSurvivor, `${label}.survivor`);
+    const survivor = validatePlaceIdentityRow(rawSurvivor, `${label}.survivor`, logWarn);
     const rawDuplicatesProp = readOwnPropStrict(rawGroup, 'duplicates');
     if (rawDuplicatesProp === OWN_PROP_THREW || rawDuplicatesProp === OWN_PROP_WRITE_ONLY) {
       throw new Error(`${label}.duplicates could not be read.`);
@@ -849,7 +871,7 @@ function validatePlaceMergePlan(rawPlan: unknown): {
     for (let j = 0; j < rawDuplicates.length; j += 1) {
       appendArrayElement(
         duplicates,
-        validatePlaceIdentityRow(rawDuplicates[j], `${label}.duplicates[${j}]`)
+        validatePlaceIdentityRow(rawDuplicates[j], `${label}.duplicates[${j}]`, logWarn)
       );
     }
     appendArrayElement(groups, { identity, survivor, duplicates });
@@ -1054,10 +1076,10 @@ export async function planPlaceMergesWith(
   const denseRows = readDensePlainArray(rawRows, 'rows', MAX_PLACE_ROWS);
   const rows: PlaceIdentityRow[] = [];
   for (let i = 0; i < denseRows.length; i += 1) {
-    appendArrayElement(rows, validatePlaceIdentityRow(denseRows[i], `rows[${i}]`));
+    appendArrayElement(rows, validatePlaceIdentityRow(denseRows[i], `rows[${i}]`, logWarn));
   }
 
-  const plan = validatePlaceMergePlan(planMerges(rows));
+  const plan = validatePlaceMergePlan(planMerges(rows), logWarn);
 
   // Single O(N) partition pass over validated pairs (eliminates O(N^2) usable.includes()).
   const rekeyPairs: Array<{ oldKey: string; newKey: string }> = [];
@@ -1317,6 +1339,19 @@ export function createBoundedFetch(
     }
 
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let onAbortDuringBody: (() => void) | undefined;
+    const cancelActiveReader = (reason: unknown) => {
+      if (activeReader) {
+        const reader = activeReader;
+        activeReader = null;
+        try {
+          void reader.cancel(reason).catch(() => {});
+        } catch {
+          // Ignore cancel errors on already-closed streams.
+        }
+      }
+    };
     const cleanup = () => {
       if (timer !== undefined) {
         clearTimeout(timer);
@@ -1325,6 +1360,10 @@ export function createBoundedFetch(
       if (callerSignal && onCallerAbort) {
         callerSignal.removeEventListener('abort', onCallerAbort);
         onCallerAbort = undefined;
+      }
+      if (onAbortDuringBody) {
+        controller.signal.removeEventListener('abort', onAbortDuringBody);
+        onAbortDuringBody = undefined;
       }
     };
 
@@ -1336,12 +1375,14 @@ export function createBoundedFetch(
       const finish = (response: Response) => {
         if (settled) return;
         settled = true;
+        activeReader = null;
         cleanup();
         resolve(response);
       };
       const fail = (err: unknown) => {
         if (settled) return;
         settled = true;
+        cancelActiveReader(err);
         cleanup();
         reject(err);
       };
@@ -1359,8 +1400,81 @@ export function createBoundedFetch(
         (timer as NodeJS.Timeout).unref();
       }
 
+      const consumeResponse = (response: Response) => {
+        if (settled) {
+          if (response && typeof response === 'object' && response.body) {
+            try {
+              void response.body.cancel().catch(() => {});
+            } catch {
+              // Ignore cleanup error after timeout/abort.
+            }
+          }
+          return;
+        }
+        if (
+          typeof response !== 'object' ||
+          response === null ||
+          response.body === null ||
+          response.body === undefined ||
+          typeof response.body.getReader !== 'function'
+        ) {
+          finish(response);
+          return;
+        }
+        let reader: ReadableStreamDefaultReader<Uint8Array>;
+        try {
+          reader = response.body.getReader();
+        } catch (err) {
+          fail(err);
+          return;
+        }
+        activeReader = reader;
+        onAbortDuringBody = () => {
+          const reason =
+            controller.signal.reason instanceof Error
+              ? controller.signal.reason
+              : new Error('Supabase HTTP request aborted');
+          fail(reason);
+        };
+        if (controller.signal.aborted) {
+          onAbortDuringBody();
+          return;
+        }
+        controller.signal.addEventListener('abort', onAbortDuringBody, { once: true });
+
+        void (async () => {
+          const chunks: Uint8Array[] = [];
+          let totalBytes = 0;
+          while (!settled) {
+            const step = await reader.read();
+            if (step.done) break;
+            if (step.value instanceof Uint8Array) {
+              totalBytes += step.value.byteLength;
+              appendArrayElement(chunks, step.value);
+            }
+          }
+          if (settled) return;
+          const merged = new Uint8Array(totalBytes);
+          let offset = 0;
+          for (let i = 0; i < chunks.length; i += 1) {
+            const chunk = chunks[i]!;
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          const status = typeof response.status === 'number' ? response.status : 200;
+          const body = NULL_BODY_HTTP_STATUSES.has(status) ? null : merged;
+          finish(
+            new Response(body, {
+              status,
+              statusText: typeof response.statusText === 'string' ? response.statusText : '',
+              headers: response.headers,
+            })
+          );
+        })().catch(fail);
+      };
+
       try {
-        Promise.resolve(baseFetch(input, nextInit)).then(finish, fail);
+        Promise.resolve(baseFetch(input, nextInit)).then(consumeResponse, fail);
       } catch (err) {
         fail(err);
       }
@@ -1507,6 +1621,39 @@ export function isDirectExecution(...args: [argv?: unknown, moduleUrl?: unknown]
   }
 }
 
+/**
+ * Emits validated re-key CLI commands directly to stdout (bypassing logger's 8,000-character
+ * truncation and `sk-` API-key redaction, which would otherwise silently chop or rewrite valid
+ * model keys such as `place:sk-hotel-nha-trang:...`).
+ */
+export function emitRekeyCommands(
+  rekeyArgs: readonly string[],
+  writeStdout: (chunk: string) => void = chunk => {
+    process.stdout.write(chunk);
+  }
+): void {
+  if (typeof writeStdout !== 'function') {
+    throw new Error('emitRekeyCommands requires a valid writeStdout function.');
+  }
+  const chunks = readDensePlainArray(rekeyArgs, 'rekeyArgs', MAX_PLAN_ITEMS);
+  for (let i = 0; i < chunks.length; i += 1) {
+    const pairs = chunks[i];
+    if (typeof pairs !== 'string' || pairs.length === 0) {
+      throw new Error(`rekeyArgs[${i}] must be a non-empty string.`);
+    }
+    const items = pairs.split(',');
+    for (let j = 0; j < items.length; j += 1) {
+      const parts = items[j]!.split('=');
+      if (parts.length !== 2 || !isUsableModelKey(parts[0]) || !isUsableModelKey(parts[1])) {
+        throw new Error(`rekeyArgs[${i}] contains an invalid re-key pair at position ${j}.`);
+      }
+    }
+    writeStdout(
+      `chunk ${i + 1}/${chunks.length}: pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts --place-duplicates --pairs ${pairs}\n`
+    );
+  }
+}
+
 if (isDirectExecution()) {
   void (async () => {
     dotenv.config({ quiet: true });
@@ -1514,12 +1661,7 @@ if (isDirectExecution()) {
     const rawArgv = typeof process !== 'undefined' && safeIsArray(process.argv) ? process.argv : [];
     assertNoArgs(rawArgv.slice(2));
     const report = await planPlaceMergesWith(await createRateSupabaseClientFromEnv(process.env));
-    report.rekeyArgs.forEach((pairs, i) => {
-      defaultLogger.info(
-        'place_merge.rekey_command',
-        `chunk ${i + 1}/${report.rekeyArgs.length}: pnpm exec tsx src/shopee/jobs/rekey-previous-slugs.ts --place-duplicates --pairs ${sanitizeLogField(pairs, MAX_PAIRS_PER_RUN * (MAX_KEY_LENGTH * 2 + 2))}`
-      );
-    });
+    emitRekeyCommands(report.rekeyArgs);
   })().catch((err: unknown) => {
     try {
       const env = typeof process !== 'undefined' ? process.env : undefined;

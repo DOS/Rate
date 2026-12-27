@@ -24,15 +24,18 @@ import {
   createBoundedFetch,
   createRateSupabaseClientFromEnv,
   DEFAULT_FETCH_TIMEOUT_MS,
+  emitRekeyCommands,
   formatFatalErrorMessage,
   isDirectExecution,
   MAX_FETCH_TIMEOUT_MS,
   MAX_PAIRS_PER_RUN,
+  MAX_PLACE_ROWS,
   planPlaceMergesWith,
   redactSecrets,
   resolvePlanPlaceMergesEnv,
   validateGlobalRekeyPairs,
 } from '../jobs/plan-place-merges.js';
+import { parseRekeyArgs } from '../jobs/rekey-previous-slugs.js';
 import type { PlaceIdentityRow, PlaceMergePair, PlaceMergePlan } from '../place-identity.js';
 import type { RateSupabaseClient } from '../types.js';
 
@@ -170,6 +173,64 @@ describe('global pair validation before 100-pair chunking and linear unkeyable p
     assert.equal(report.rekeyArgs[1]!.split(',').length, 100);
     assert.equal(report.rekeyArgs[2]!.split(',').length, 5);
     assert.equal(report.pairs.length, 205);
+  });
+
+  it('emits 100 realistic keys (>10k chars, including sk-*) to stdout without truncation or redaction and round-trips through parseRekeyArgs', async () => {
+    const pairs: PlaceMergePair[] = [];
+    for (let i = 0; i < MAX_PAIRS_PER_RUN; i += 1) {
+      const idx = String(i).padStart(3, '0');
+      const oldKey =
+        i === 0
+          ? 'place:sk-hotel-nha-trang-premium-resort:vn-9d81167737a9'
+          : `place:nha-khoa-peace-dentistry-branch-${idx}:vn-9d8116773${idx}`;
+      const newKey =
+        i === 0
+          ? 'place:sk-hotel-nha-trang-premium-resort:hcm-q3-9d81167737a9'
+          : `place:nha-khoa-peace-dentistry-branch-${idx}:hcm-q3-9d8116773${idx}`;
+      pairs.push(makePair(oldKey, newKey, i));
+    }
+
+    const report = await planPlaceMergesWith(makeMinimalClient(), {
+      readRows: async () => [],
+      planMerges: () => ({ groups: [], pairs, skipped: [] }),
+      logger: makeSilentLogger().logger,
+    });
+
+    assert.equal(report.rekeyArgs.length, 1);
+    assert.ok(
+      report.rekeyArgs[0]!.length > 10_000,
+      `expected >10,000 char chunk, got ${report.rekeyArgs[0]!.length}`
+    );
+
+    const emitted: string[] = [];
+    emitRekeyCommands(report.rekeyArgs, chunk => {
+      emitted.push(chunk);
+    });
+    assert.equal(emitted.length, 1);
+    const line = emitted[0]!;
+    assert.ok(line.includes('place:sk-hotel-nha-trang-premium-resort:vn-9d81167737a9'));
+    assert.ok(!line.includes('[REDACTED'));
+
+    const marker = '--pairs ';
+    const pairsStart = line.indexOf(marker);
+    assert.ok(pairsStart !== -1);
+    const pairsArg = line.slice(pairsStart + marker.length).trimEnd();
+    const parsed = parseRekeyArgs(['--place-duplicates', '--pairs', pairsArg]);
+    assert.equal(parsed.pairs.length, MAX_PAIRS_PER_RUN);
+    assert.deepEqual(parsed.pairs[0], {
+      oldKey: 'place:sk-hotel-nha-trang-premium-resort:vn-9d81167737a9',
+      newKey: 'place:sk-hotel-nha-trang-premium-resort:hcm-q3-9d81167737a9',
+    });
+    assert.deepEqual(parsed.pairs[MAX_PAIRS_PER_RUN - 1], {
+      oldKey: 'place:nha-khoa-peace-dentistry-branch-099:vn-9d8116773099',
+      newKey: 'place:nha-khoa-peace-dentistry-branch-099:hcm-q3-9d8116773099',
+    });
+
+    assert.throws(() => emitRekeyCommands(['not-a-valid-pair'], () => {}));
+    assert.throws(() => emitRekeyCommands(['place:a:1=place:b:1\nFAKE'], () => {}));
+    assert.throws(() =>
+      emitRekeyCommands(report.rekeyArgs, null as unknown as (chunk: string) => void)
+    );
   });
 
   it('catches cross-chunk duplicate oldKey, conflicting targets, cross-chunk chains, 2-cycles, and self-rekeys', async () => {
@@ -410,8 +471,8 @@ describe('defensive supabase, rows, plan, pair validation and log sanitization',
       [{ ...makePlaceRow({ id: 'r4' }), modelKey: undefined }],
       [{ ...makePlaceRow({ id: 'r5' }), address: 123 }],
       [{ ...makePlaceRow({ id: 'r6' }), lat: Number.NaN }],
-      [{ ...makePlaceRow({ id: 'r7' }), lat: 95 }],
-      [{ ...makePlaceRow({ id: 'r8' }), lng: 185 }],
+      [{ ...makePlaceRow({ id: 'r7' }), lat: Number.POSITIVE_INFINITY }],
+      [{ ...makePlaceRow({ id: 'r8' }), lng: '106.7' }],
       [{ ...makePlaceRow({ id: 'r9' }), sourceId: 42 }],
       [throwingRow],
       [writeOnlyRow],
@@ -425,6 +486,50 @@ describe('defensive supabase, rows, plan, pair validation and log sanitization',
         })
       );
     }
+  });
+
+  it('normalizes out-of-range coordinates to null with a warning and enforces MAX_PLACE_ROWS ceiling', async () => {
+    assert.equal(MAX_PLACE_ROWS, 50_000);
+    const { logger, warns } = makeSilentLogger();
+    const survivor = makePlaceRow({
+      id: 'coord-1',
+      name: 'Coord Hotel',
+      address: '15 Dong Khoi, Quan 1, Ho Chi Minh',
+      provinceCode: 'hcm',
+      lat: 95,
+      lng: 185,
+    });
+    const dup = makePlaceRow({
+      id: 'coord-2',
+      name: 'Coord Hotel',
+      address: '15 Dong Khoi, Quan 1, Ho Chi Minh',
+      provinceCode: 'vn',
+      lat: 10.77,
+      lng: 106.7,
+    });
+
+    const report = await planPlaceMergesWith(makeMinimalClient(), {
+      readRows: async () => [survivor, dup],
+      logger,
+    });
+
+    assert.equal(report.scanned, 2);
+    assert.equal(report.groups.length, 1);
+    assert.equal(report.groups[0]!.survivor.lat, null);
+    assert.equal(report.groups[0]!.survivor.lng, null);
+    assert.ok(warns.some(w => w.event === 'place_merge.invalid_coordinate'));
+
+    // Exceeding MAX_PLACE_ROWS fails closed instead of silently truncating in planPlaceDuplicateMerges.
+    const oversizedRows = Array.from({ length: MAX_PLACE_ROWS + 1 }, (_, i) =>
+      makePlaceRow({ id: `row-${i}` })
+    );
+    await assert.rejects(
+      planPlaceMergesWith(makeMinimalClient(), {
+        readRows: async () => oversizedRows,
+        logger: makeSilentLogger().logger,
+      }),
+      /exceeds maximum length \(50000\)/
+    );
   });
 
   it('rejects malformed plan and pair shapes including undefined keys (no RegExp.test(undefined))', async () => {
@@ -819,30 +924,83 @@ describe('resolvePlanPlaceMergesEnv, createBoundedFetch, and createRateSupabaseC
       globalThis.setTimeout = originalSetTimeout;
     }
 
-    // Timeout aborts a hanging fetch.
-    let abortedOnTimeout = false;
-    const hangingFetch = createBoundedFetch(
-      (_input, init) =>
-        new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            abortedOnTimeout = true;
-            reject(init.signal?.reason ?? new Error('aborted'));
-          });
-        }),
-      25
-    );
-    await assert.rejects(
-      hangingFetch('https://example.supabase.co/rest/v1/master_products'),
-      /timed out after 25ms/
-    );
-    assert.equal(abortedOnTimeout, true);
+    // Hold a ref'd interval during .unref()'d timeout assertions so Node 22's test runner
+    // cannot observe an empty event loop while fake fetches hold no active handles.
+    const keepAlive = setInterval(() => {}, 1000);
+    try {
+      // Timeout aborts a hanging fetch.
+      let abortedOnTimeout = false;
+      const hangingFetch = createBoundedFetch(
+        (_input, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              abortedOnTimeout = true;
+              reject(init.signal?.reason ?? new Error('aborted'));
+            });
+          }),
+        25
+      );
+      await assert.rejects(
+        hangingFetch('https://example.supabase.co/rest/v1/master_products'),
+        /timed out after 25ms/
+      );
+      assert.equal(abortedOnTimeout, true);
 
-    // Timeout still triggers even if baseFetch ignores init.signal.
-    const ignoringFetch = createBoundedFetch(() => new Promise(() => {}), 25);
-    await assert.rejects(
-      ignoringFetch('https://example.supabase.co/rest/v1/master_products'),
-      /timed out after 25ms/
-    );
+      // Timeout still triggers even if baseFetch ignores init.signal.
+      const ignoringFetch = createBoundedFetch(() => new Promise(() => {}), 25);
+      await assert.rejects(
+        ignoringFetch('https://example.supabase.co/rest/v1/master_products'),
+        /timed out after 25ms/
+      );
+
+      // Timeout also covers a stalled response body after headers have already resolved.
+      let bodyCancelled = false;
+      const stalledBodyFetch = createBoundedFetch(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('partial'));
+              },
+              cancel() {
+                bodyCancelled = true;
+              },
+            }),
+            { status: 200 }
+          ),
+        25
+      );
+      await assert.rejects(
+        stalledBodyFetch('https://example.supabase.co/rest/v1/master_products'),
+        /timed out after 25ms/
+      );
+      assert.equal(bodyCancelled, true);
+
+      // Caller abort while response body is streaming cancels the stream and rejects.
+      const bodyAbortController = new AbortController();
+      let streamAbortedByCaller = false;
+      const streamingFetch = createBoundedFetch(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              cancel() {
+                streamAbortedByCaller = true;
+              },
+            }),
+            { status: 200 }
+          ),
+        5000
+      );
+      const streamPromise = streamingFetch('https://example.supabase.co/rest/v1/master_products', {
+        signal: bodyAbortController.signal,
+      });
+      await new Promise(resolve => setTimeout(resolve, 10));
+      bodyAbortController.abort(new Error('caller stopped body'));
+      await assert.rejects(streamPromise, /caller stopped body/);
+      assert.equal(streamAbortedByCaller, true);
+    } finally {
+      clearInterval(keepAlive);
+    }
 
     // Caller AbortSignal propagates cleanly.
     const callerController = new AbortController();
