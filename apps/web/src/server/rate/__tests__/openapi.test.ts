@@ -2998,7 +2998,7 @@ async function main() {
       '/api/v1/rate/compare': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '500'],
+        expectedStatuses: ['200', '400', '500', '503'],
       },
       '/api/v1/rate/versus': {
         healthyCacheControl: 'public, s-maxage=300, stale-while-revalidate=600',
@@ -3018,7 +3018,7 @@ async function main() {
       '/api/v1/rate/lookup': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '429', '500'],
+        expectedStatuses: ['200', '400', '429', '500', '503'],
       },
       '/api/v1/rate/origin-evidence/{uid}': {
         healthyCacheControl: 'public, max-age=31536000, immutable',
@@ -3034,7 +3034,7 @@ async function main() {
       '/api/v1/rate/inspect': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '429', '500'],
+        expectedStatuses: ['200', '400', '429', '500', '503'],
       },
       '/api/v1/rate/extension/lookup': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
@@ -3044,7 +3044,7 @@ async function main() {
       '/api/v1/rate/merchants': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
         degraded200NoStore: false,
-        expectedStatuses: ['200', '400', '500'],
+        expectedStatuses: ['200', '400', '500', '503'],
       },
       '/api/v1/rate/merchants/directory': {
         healthyCacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
