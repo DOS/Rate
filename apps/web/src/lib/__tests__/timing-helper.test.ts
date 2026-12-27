@@ -1,6 +1,11 @@
 // DOS/Rate#3117: the ratio helper tells linear from polynomial work regardless of runner speed.
 import assert from 'node:assert/strict';
-import { assertLinearTime, measureLinearTime } from './timing';
+import {
+  assertLinearTime,
+  assertLinearTimeAsync,
+  measureLinearTime,
+  measureLinearTimeAsync,
+} from './timing';
 
 /** Blocks for `ms`, so a run's cost is set by the test instead of by the machine. */
 function busy(ms: number): void {
@@ -8,7 +13,7 @@ function busy(ms: number): void {
   while (performance.now() < end);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   // A linear scan passes.
   const linear = assertLinearTime(
     'linear scan',
@@ -91,7 +96,112 @@ function main(): void {
     () => measureLinearTime(() => () => 0, 3),
     /n must be an integer >= 4/
   );
-  console.log('✅ timing helper suite passed (DOS/Rate#3117)');
+
+  // DOS/Rate#5781: async mirror (`measureLinearTimeAsync` / `assertLinearTimeAsync`).
+  const asyncLinear = await assertLinearTimeAsync(
+    'async linear scan',
+    (count) => {
+      const s = 'a'.repeat(count) + 'x';
+      return async () => {
+        await Promise.resolve();
+        return s.split('').reverse().join('');
+      };
+    },
+    200_000
+  );
+  assert.ok(asyncLinear.ratio < 10, `async linear ratio ${asyncLinear.ratio}`);
+
+  await assert.rejects(
+    () =>
+      assertLinearTimeAsync(
+        'async quadratic loop',
+        (count) => {
+          const arr = new Array<number>(count).fill(1);
+          return async () => {
+            await Promise.resolve();
+            let sum = 0;
+            for (let i = 0; i < arr.length; i += 1) {
+              for (let j = 0; j < arr.length; j += 1) sum += arr[i]! & arr[j]!;
+            }
+            return sum;
+          };
+        },
+        8_000
+      ),
+    /async quadratic loop: not linear.*ratio/
+  );
+
+  let asyncLargeRuns = 0;
+  const asyncNoisy = (count: number) => async () => {
+    await Promise.resolve();
+    if (count < 40) return busy(1);
+    asyncLargeRuns += 1;
+    return busy(asyncLargeRuns <= 8 ? 30 : 4);
+  };
+  await assert.rejects(
+    () =>
+      assertLinearTimeAsync('async one round', asyncNoisy, 40, {
+        extraRounds: 0,
+      }),
+    /async one round: not linear/
+  );
+  asyncLargeRuns = 0;
+  const asyncRecovered = await assertLinearTimeAsync(
+    'async noisy round',
+    asyncNoisy,
+    40
+  );
+  assert.ok(
+    asyncRecovered.ratio <= 10,
+    `async recovered ratio ${asyncRecovered.ratio}`
+  );
+  assert.ok(asyncLargeRuns > 8, 'an over-limit async ratio is measured again');
+
+  await assert.rejects(
+    () =>
+      assertLinearTimeAsync(
+        'async steady blow-up',
+        (count) => async () => {
+          await Promise.resolve();
+          busy(count < 40 ? 1 : 30);
+        },
+        40
+      ),
+    /async steady blow-up: not linear/
+  );
+
+  const asyncTiny = await measureLinearTimeAsync(
+    () => async () => {
+      await Promise.resolve();
+      return 1 + 1;
+    },
+    40
+  );
+  assert.equal(asyncTiny.judged, false);
+
+  const asyncTinyAsserted = await assertLinearTimeAsync(
+    'async tiny work',
+    () => async () => {
+      await Promise.resolve();
+      return 1 + 1;
+    },
+    40
+  );
+  assert.equal(asyncTinyAsserted.judged, false);
+
+  await assert.rejects(
+    () => measureLinearTimeAsync(() => async () => 0, 3),
+    /n must be an integer >= 4/
+  );
+  await assert.rejects(
+    () => assertLinearTimeAsync('async invalid n', () => async () => 0, 3),
+    /n must be an integer >= 4/
+  );
+
+  console.log('✅ timing helper suite passed (DOS/Rate#3117, #5781)');
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
