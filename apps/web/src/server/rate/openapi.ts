@@ -6506,8 +6506,14 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
+            '400': publicNoStoreErrorResponse(
+              'Invalid request URL (malformed URL, oversized URL/query string, or too many query parameters).'
+            ),
             '500': publicNoStoreErrorResponse(
               'Failed to load Cross-Platform Deal Radar.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Deal radar is temporarily unavailable because the primary catalog or offer read failed or the Supabase client is unavailable.'
             ),
           },
         },

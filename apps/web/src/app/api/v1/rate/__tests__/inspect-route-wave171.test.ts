@@ -3,9 +3,16 @@ import Module from 'node:module';
 import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
+import { DATA_FRESHNESS_HEADER } from '@/server/rate/agent-telemetry';
 import * as inspectRoute from '../inspect/route';
 
 const BASE_URL = 'https://rate.vn/api/v1/rate/inspect';
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+function relativeIsoAgo(offsetMs: number): string {
+  return new Date(Date.now() - offsetMs).toISOString();
+}
 
 let ipCounter = 1;
 function nextTestIp(): string {
@@ -30,7 +37,7 @@ function makeMasterProduct(
     merchant_count: 300,
     rating_score: 4.7,
     authentic_review_count: 24,
-    updated_at: '2026-12-26T10:00:00.000Z',
+    updated_at: relativeIsoAgo(DAY_MS),
     specifications: {
       category_slug: 'tvs',
       custom_fields: {
@@ -61,7 +68,7 @@ function makeOffer(
     in_stock: true,
     availability: 'in_stock',
     url: `https://${platform}.vn/product/8821/${567400 + index}`,
-    observed_at: '2026-12-27T08:30:00.000Z',
+    observed_at: relativeIsoAgo(HOUR_MS),
     merchant: {
       id: `merchant-5674-${index}`,
       name: `Store ${index}`,
@@ -582,6 +589,203 @@ describe('GET /api/v1/rate/inspect full-offers verdict and radar before 250-item
         assert.equal(body.ok, true);
         assert.equal(body.data.allOffers.length, 250);
         assert.equal(body.data.priceVerdict.marketMaxPrice, 25_000_000);
+      }
+    );
+  });
+
+  it('keeps masterProduct.updated_at in X-Rate-Data-Freshness when 250+ offers are older (DOS/Rate#5700)', async () => {
+    const olderOfferIso = relativeIsoAgo(48 * HOUR_MS);
+    const newerMasterIso = relativeIsoAgo(5 * 60 * 1000);
+    const olderMerchantIso = relativeIsoAgo(36 * HOUR_MS);
+    const offers = make300SortedOffers().map((offer) => ({
+      ...offer,
+      observed_at: olderOfferIso,
+    }));
+
+    await withStubbedRouteDeps(
+      {
+        rate: {
+          getCachedInspectProductOrShopUrl: async () => ({
+            matchedType: 'product',
+            masterProduct: makeMasterProduct({
+              updated_at: newerMasterIso,
+            }),
+            matchedOffer: offers[0]!,
+            merchantProfile: {
+              id: 'merchant-profile-5700-master',
+              name: 'Official Flagship',
+              platform: 'shopee',
+              updated_at: olderMerchantIso,
+              dosafe_risk_score: 5,
+              dosafe_risk_known: true,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 20 },
+            },
+            allOffers: offers,
+            suggestions: [],
+            priceHistory: null,
+          }),
+        },
+      },
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?q=freshness-master-priority`, {
+            headers: { 'x-forwarded-for': nextTestIp() },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get(DATA_FRESHNESS_HEADER), newerMasterIso);
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: { allOffers: unknown[] };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.allOffers.length, 250);
+      }
+    );
+  });
+
+  it('keeps merchantProfile.updated_at in X-Rate-Data-Freshness when 250+ offers are older (DOS/Rate#5700)', async () => {
+    const olderOfferIso = relativeIsoAgo(48 * HOUR_MS);
+    const olderMasterIso = relativeIsoAgo(24 * HOUR_MS);
+    const newerMerchantIso = relativeIsoAgo(2 * 60 * 1000);
+    const offers = make300SortedOffers().map((offer) => ({
+      ...offer,
+      observed_at: olderOfferIso,
+    }));
+
+    await withStubbedRouteDeps(
+      {
+        rate: {
+          getCachedInspectProductOrShopUrl: async () => ({
+            matchedType: 'product',
+            masterProduct: makeMasterProduct({
+              updated_at: olderMasterIso,
+            }),
+            matchedOffer: offers[0]!,
+            merchantProfile: {
+              id: 'merchant-profile-5700-merchant',
+              name: 'Official Flagship',
+              platform: 'shopee',
+              updated_at: newerMerchantIso,
+              dosafe_risk_score: 5,
+              dosafe_risk_known: true,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 20 },
+            },
+            allOffers: offers,
+            suggestions: [],
+            priceHistory: null,
+          }),
+        },
+      },
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?q=freshness-merchant-priority`, {
+            headers: { 'x-forwarded-for': nextTestIp() },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get(DATA_FRESHNESS_HEADER), newerMerchantIso);
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: { allOffers: unknown[] };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.allOffers.length, 250);
+      }
+    );
+  });
+
+  it('keeps matchedOffer and earlier publicAllOffers eligible for newest X-Rate-Data-Freshness (DOS/Rate#5700)', async () => {
+    const olderOfferIso = relativeIsoAgo(48 * HOUR_MS);
+    const olderMasterIso = relativeIsoAgo(36 * HOUR_MS);
+    const olderMerchantIso = relativeIsoAgo(30 * HOUR_MS);
+    const newerMatchedOfferIso = relativeIsoAgo(10 * 60 * 1000);
+    const newestOfferIso = relativeIsoAgo(60 * 1000);
+
+    const offersForMatchedCase = make300SortedOffers().map((offer) => ({
+      ...offer,
+      observed_at: olderOfferIso,
+    }));
+    const matchedTailOffer = {
+      ...offersForMatchedCase[280]!,
+      observed_at: newerMatchedOfferIso,
+    };
+
+    await withStubbedRouteDeps(
+      {
+        rate: {
+          getCachedInspectProductOrShopUrl: async () => ({
+            matchedType: 'product',
+            masterProduct: makeMasterProduct({ updated_at: olderMasterIso }),
+            matchedOffer: matchedTailOffer,
+            merchantProfile: {
+              id: 'merchant-profile-5700-matched',
+              name: 'Official Flagship',
+              platform: 'shopee',
+              updated_at: olderMerchantIso,
+              dosafe_risk_score: 5,
+              dosafe_risk_known: true,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 20 },
+            },
+            allOffers: offersForMatchedCase,
+            suggestions: [],
+            priceHistory: null,
+          }),
+        },
+      },
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?q=freshness-matched-priority`, {
+            headers: { 'x-forwarded-for': nextTestIp() },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get(DATA_FRESHNESS_HEADER),
+          newerMatchedOfferIso
+        );
+      }
+    );
+
+    const offersWithNewestFirst = make300SortedOffers().map((offer, idx) => ({
+      ...offer,
+      observed_at: idx === 10 ? newestOfferIso : olderOfferIso,
+    }));
+
+    await withStubbedRouteDeps(
+      {
+        rate: {
+          getCachedInspectProductOrShopUrl: async () => ({
+            matchedType: 'product',
+            masterProduct: makeMasterProduct({ updated_at: olderMasterIso }),
+            matchedOffer: offersWithNewestFirst[0]!,
+            merchantProfile: {
+              id: 'merchant-profile-5700-offer',
+              name: 'Official Flagship',
+              platform: 'shopee',
+              updated_at: olderMerchantIso,
+              dosafe_risk_score: 5,
+              dosafe_risk_known: true,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 20 },
+            },
+            allOffers: offersWithNewestFirst,
+            suggestions: [],
+            priceHistory: null,
+          }),
+        },
+      },
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?q=freshness-offer-still-scanned`, {
+            headers: { 'x-forwarded-for': nextTestIp() },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get(DATA_FRESHNESS_HEADER), newestOfferIso);
       }
     );
   });

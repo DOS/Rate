@@ -565,13 +565,13 @@ async function handleInspectGet(
     setOwnProperty(data, 'radarSignal', radarSignal);
 
     const freshnessCandidates: unknown[] = [];
-    if (publicMatchedOffer) appendItem(freshnessCandidates, publicMatchedOffer);
-    for (let i = 0; i < publicAllOffers.length; i += 1) {
-      appendItem(freshnessCandidates, publicAllOffers[i]);
-    }
     if (rawMasterProduct) appendItem(freshnessCandidates, rawMasterProduct);
     if (publicMerchantProfile) {
       appendItem(freshnessCandidates, publicMerchantProfile);
+    }
+    if (publicMatchedOffer) appendItem(freshnessCandidates, publicMatchedOffer);
+    for (let i = 0; i < publicAllOffers.length; i += 1) {
+      appendItem(freshnessCandidates, publicAllOffers[i]);
     }
 
     return NextResponse.json(
