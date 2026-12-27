@@ -1528,10 +1528,12 @@ async function rollbackFailedPlacePhotoUpload(options: {
   readonly bucket: StorageBucketClient | null;
   readonly paths: readonly string[];
   readonly insertAttempted: boolean;
+  readonly requireDbRollback?: boolean;
   readonly placeId: string;
   readonly photoId: string;
 }): Promise<void> {
-  if (options.insertAttempted) {
+  const shouldRollbackDb = options.requireDbRollback ?? options.insertAttempted;
+  if (shouldRollbackDb) {
     const dbDeleted = await rollbackPlacePhotoRow(options.adminClient, {
       placeId: options.placeId,
       photoId: options.photoId,
@@ -1544,6 +1546,89 @@ async function rollbackFailedPlacePhotoUpload(options: {
     placeId: options.placeId,
     photoId: options.photoId,
   });
+}
+
+function isDefinitivePlacePhotoInsertRejection(
+  insertEnvelope: unknown,
+  insertOk: boolean | null
+): boolean {
+  if (insertOk !== false || !isStrictPlainRecord(insertEnvelope)) {
+    return false;
+  }
+
+  const malformedProp = safeOwnProp(insertEnvelope, 'malformed');
+  if (
+    !malformedProp.ok ||
+    (malformedProp.present && malformedProp.value !== false)
+  ) {
+    return false;
+  }
+
+  const errorLessProp = safeOwnProp(insertEnvelope, 'errorLessNon2xx');
+  if (
+    !errorLessProp.ok ||
+    (errorLessProp.present && errorLessProp.value !== false)
+  ) {
+    return false;
+  }
+
+  const errorProp = safeOwnProp(insertEnvelope, 'error');
+  if (
+    !errorProp.ok ||
+    !errorProp.present ||
+    errorProp.value === null ||
+    errorProp.value === undefined
+  ) {
+    return false;
+  }
+
+  if (isNonArrayObject(errorProp.value)) {
+    const errCodeProp = safeOwnProp(errorProp.value, 'code');
+    if (!errCodeProp.ok) {
+      return false;
+    }
+    if (
+      errCodeProp.present &&
+      typeof errCodeProp.value === 'string' &&
+      errCodeProp.value.trim() === '23505'
+    ) {
+      return false;
+    }
+    const errStatusProp = safeOwnProp(errorProp.value, 'status');
+    if (!errStatusProp.ok) {
+      return false;
+    }
+    if (errStatusProp.present) {
+      const rawErrStatus = errStatusProp.value;
+      if (
+        rawErrStatus === 408 ||
+        rawErrStatus === 429 ||
+        (typeof rawErrStatus === 'string' &&
+          (rawErrStatus.trim() === '408' || rawErrStatus.trim() === '429'))
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const status = readPostgrestEnvelopeStatus(insertEnvelope);
+  if (status === 408 || status === 429) {
+    return false;
+  }
+
+  const failedInsert = insertEnvelope as Extract<
+    ReturnType<typeof validatePlacePhotoPostgrestEnvelope>,
+    { readonly ok: false }
+  >;
+  if (safeIsSchemaUnavailableEnvelope(failedInsert)) {
+    return true;
+  }
+
+  if (status === null || status < 400 || status > 499) {
+    return false;
+  }
+
+  return safePostgrestFailureStatus(failedInsert) !== 503;
 }
 
 function safeIsSchemaUnavailableEnvelope(
@@ -1574,6 +1659,7 @@ function readPostgrestEnvelopeStatus(envelope: unknown): number | null {
     !statusProp.ok ||
     !statusProp.present ||
     typeof statusProp.value !== 'number' ||
+    Object.is(statusProp.value, -0) ||
     !Number.isSafeInteger(statusProp.value)
   ) {
     return null;
@@ -2664,11 +2750,16 @@ export async function POST(
 
     const insertOk = readPostgrestEnvelopeOk(insertEnvelope);
     if (insertOk !== true) {
+      const definitiveRejection = isDefinitivePlacePhotoInsertRejection(
+        insertEnvelope,
+        insertOk
+      );
       await rollbackFailedPlacePhotoUpload({
         adminClient,
         bucket: storageBucket,
         paths: uploadedPaths,
         insertAttempted,
+        requireDbRollback: insertAttempted && !definitiveRejection,
         placeId,
         photoId,
       });
