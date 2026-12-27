@@ -34,7 +34,9 @@
  * refusal (401, 403) or persistent 429 stops it at once and nothing is written. Unknown, repeated or
  * `--flag=value` arguments fail.
  */
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
 import {
@@ -63,7 +65,14 @@ const PAGE_SIZE = 1000;
 /** Hard upper bound on offset pages per query chunk to prevent runaway overlapping pagination. */
 export const MAX_REFRESH_PAGES = 100;
 const DB_IN_CHUNK_SIZE = 100;
-const MAX_CLI_ARG_LENGTH = 4096;
+const MAX_CLI_ARG_LENGTH = 65_536;
+export const MAX_CLI_ARGS = 256;
+export const MAX_ONLY_KEYS = 500;
+const MAX_PATH_ARG_LENGTH = 1024;
+const MAX_MODULE_URL_LENGTH = 4096;
+const MAX_ENV_CREDENTIAL_LENGTH = 4096;
+const MAX_REDACT_INPUT_LENGTH = 16_384;
+const MAX_AUDIT_LINE_LENGTH = 1024;
 const MAX_ID_LENGTH = 128;
 const MAX_MODEL_KEY_LENGTH = 256;
 const MAX_NAME_LENGTH = 1000;
@@ -71,12 +80,15 @@ const MAX_ADDRESS_LENGTH = 4096;
 const MAX_GOOGLE_PLACE_ID_LENGTH = 512;
 const MAX_SAMPLES = 10;
 const DEFAULT_MAX_CALLS = 4000;
+export const ONLY_MODEL_KEY_PATTERN = /^[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*){0,2}$/;
 const DETAILS_URL = 'https://places.googleapis.com/v1/places/';
 const DETAILS_TIMEOUT_MS = 10_000;
 export const MAX_GOOGLE_PLACE_DETAILS_BYTES = 256 * 1024;
 const CONCURRENCY = 4;
 const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
+const OWN_PROP_WRITE_ONLY = Symbol('OWN_PROP_WRITE_ONLY');
 const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
+const UNSAFE_OWN_KEYS = ['__proto__', 'constructor', 'prototype'] as const;
 const objectHasOwn = Object.hasOwn;
 
 /* ------------------------------------------------------------------------------------------ */
@@ -96,22 +108,54 @@ const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map(key => key.toLowerCase()),
 ]);
 
-const toWellFormedUtf16 = (value: string): string =>
-  typeof (value as string & { toWellFormed?: () => string }).toWellFormed === 'function'
-    ? (value as string & { toWellFormed(): string }).toWellFormed()
-    : value;
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      } else {
+        return true;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeUtf16(value: string): string {
+  if (!hasLoneSurrogate(value)) return value;
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += value.slice(i, i + 2);
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += value[i]!;
+    }
+  }
+  return out;
+}
 
 function sliceUtf16WellFormed(value: string, maxUnits: number): string {
-  if (value.length <= maxUnits) return toWellFormedUtf16(value);
+  const safe = sanitizeUtf16(value);
+  if (maxUnits <= 0 || safe.length === 0) return '';
+  if (safe.length <= maxUnits) return safe;
   let end = maxUnits;
   if (end > 0) {
-    const prev = value.charCodeAt(end - 1);
-    const next = value.charCodeAt(end);
+    const prev = safe.charCodeAt(end - 1);
+    const next = safe.charCodeAt(end);
     if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
       end -= 1;
     }
   }
-  return toWellFormedUtf16(value.slice(0, end));
+  return safe.slice(0, end);
 }
 
 function safeIsArray(value: unknown): value is unknown[] {
@@ -143,6 +187,19 @@ function hasOwnStrict(record: object, key: string): boolean | typeof OWN_PROP_TH
   }
 }
 
+function hasUnsafeOwnKey(record: object): boolean | typeof OWN_PROP_THREW {
+  for (const key of UNSAFE_OWN_KEYS) {
+    const has = hasOwnStrict(record, key);
+    if (has === OWN_PROP_THREW) return OWN_PROP_THREW;
+    if (has) return true;
+  }
+  return false;
+}
+
+function isUnreadableProp(value: unknown): boolean {
+  return value === OWN_PROP_THREW || value === OWN_PROP_WRITE_ONLY;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || safeIsArray(value)) return false;
   try {
@@ -154,6 +211,18 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   } catch {
     return false;
   }
+}
+
+function isEnvRecord(value: unknown): value is Record<string, string | undefined> {
+  if (typeof process !== 'undefined' && value === process.env) {
+    try {
+      Reflect.ownKeys(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return isPlainRecord(value);
 }
 
 function isPlainArray(value: unknown): value is unknown[] {
@@ -171,7 +240,42 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
     return undefined;
   }
   try {
-    return objectHasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+    if (!objectHasOwn(obj, key)) {
+      return undefined;
+    }
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (!desc) {
+      return OWN_PROP_THREW;
+    }
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return OWN_PROP_WRITE_ONLY;
+    }
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return OWN_PROP_THREW;
+  }
+}
+
+function readOwnArrayElementStrict(arr: unknown[], index: number): unknown {
+  const indexKey = String(index);
+  try {
+    if (!objectHasOwn(arr, indexKey)) {
+      return undefined;
+    }
+    const desc = Object.getOwnPropertyDescriptor(arr, indexKey);
+    if (!desc) {
+      return OWN_PROP_THREW;
+    }
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return OWN_PROP_WRITE_ONLY;
+    }
+    return arr[index];
   } catch {
     return OWN_PROP_THREW;
   }
@@ -179,21 +283,23 @@ function readOwnPropStrict(obj: unknown, key: string): unknown {
 
 function ownProp(obj: unknown, key: string): unknown {
   const value = readOwnPropStrict(obj, key);
-  return value === OWN_PROP_THREW ? undefined : value;
+  return isUnreadableProp(value) ? undefined : value;
+}
+
+function isSafeStringValue(value: unknown, maxLength: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= maxLength &&
+    value.trim().length > 0 &&
+    !/\p{Cc}/u.test(value) &&
+    !hasLoneSurrogate(value)
+  );
 }
 
 function readOwnSafeString(obj: unknown, key: string, maxLength: number): string | null {
   const value = ownProp(obj, key);
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > maxLength ||
-    value.trim().length === 0 ||
-    /\p{Cc}/u.test(value)
-  ) {
-    return null;
-  }
-  return value;
+  return isSafeStringValue(value, maxLength) ? value : null;
 }
 
 function snapshotPlainRow(row: Record<string, unknown>): Record<string, unknown> | null {
@@ -279,14 +385,255 @@ async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown
   return { raw: resolved };
 }
 
+function redactSecretPatterns(
+  text: string,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  let out = sliceUtf16WellFormed(text, MAX_REDACT_INPUT_LENGTH)
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim();
+
+  if (safeIsArray(extraSecrets)) {
+    let secretsLen = 0;
+    try {
+      secretsLen = Math.min(extraSecrets.length, 64);
+    } catch {
+      secretsLen = 0;
+    }
+    const candidates: string[] = [];
+    for (let i = 0; i < secretsLen; i += 1) {
+      let secret: unknown;
+      try {
+        secret = objectHasOwn(extraSecrets, i) ? extraSecrets[i] : undefined;
+      } catch {
+        secret = undefined;
+      }
+      if (typeof secret === 'string') {
+        const sanitizedRaw = sanitizeUtf16(secret).replace(/\p{Cc}+/gu, ' ');
+        const trimmed = sanitizedRaw.trim();
+        if (sanitizedRaw.length >= 6 && sanitizedRaw !== trimmed) {
+          candidates.push(sanitizedRaw);
+        }
+        if (trimmed.length >= 6) {
+          candidates.push(trimmed);
+        }
+      }
+    }
+    candidates.sort((a, b) => b.length - a.length);
+    for (const secret of candidates) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+
+  return out
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi, '$1[REDACTED]@')
+    .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
+      '[REDACTED]'
+    )
+    .replace(/\bAIza[0-9A-Za-z_-]{10,}(?![A-Za-z0-9_-])/g, '[REDACTED]')
+    .replace(
+      /\b(?:sb_secret|sb_publishable|sbp|dos_sk|sk_live|sk_test|pk_live|pk_test)_[A-Za-z0-9_-]+/gi,
+      '[REDACTED]'
+    )
+    .replace(
+      /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(\b(?:x-goog-api-key|google_places_server_key|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(
+      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    );
+}
+
+function collectEnvSecrets(env?: unknown): Array<string | undefined> {
+  const extraSecrets: Array<string | undefined> = [];
+  if (isEnvRecord(env)) {
+    for (const key of [
+      'GOOGLE_PLACES_SERVER_KEY',
+      'SUPABASE_SECRET_KEY',
+      'SUPABASE_KEY',
+      'SUPABASE_SERVICE_ROLE_KEY',
+      'SUPABASE_PUBLISHABLE_KEY',
+      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+    ]) {
+      const value = ownProp(env, key);
+      if (typeof value === 'string') {
+        extraSecrets.push(value);
+      }
+    }
+  }
+  return extraSecrets;
+}
+
+export function redactSecrets(
+  raw: unknown,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  let text = '';
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (typeof raw === 'symbol') {
+    try {
+      text = Symbol.prototype.toString.call(raw);
+    } catch {
+      text = 'unknown error';
+    }
+  } else {
+    let isErr = false;
+    try {
+      isErr = raw instanceof Error;
+    } catch {
+      isErr = false;
+    }
+    if (isErr) {
+      let msg: unknown;
+      try {
+        const desc = Object.getOwnPropertyDescriptor(raw as object, 'message');
+        if (
+          desc &&
+          (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+          typeof desc.get !== 'function'
+        ) {
+          msg = undefined;
+        } else {
+          msg = (raw as Error).message;
+        }
+      } catch {
+        msg = undefined;
+      }
+      text = typeof msg === 'string' && msg.length > 0 ? msg : 'unknown error';
+    } else if (typeof raw === 'object' && raw !== null) {
+      const ownMsg = ownProp(raw, 'message');
+      if (typeof ownMsg === 'string' && ownMsg.length > 0) {
+        text = ownMsg;
+      } else {
+        try {
+          text = String(raw);
+        } catch {
+          text = 'unknown error';
+        }
+      }
+    } else {
+      try {
+        text = String(raw);
+      } catch {
+        text = 'unknown error';
+      }
+    }
+  }
+
+  const redacted = redactSecretPatterns(text, extraSecrets);
+  return sliceUtf16WellFormed(redacted, 500).trimEnd() || 'unknown error';
+}
+
+export class PartialRefreshApplyError extends Error {
+  readonly summary: string;
+  readonly writtenSoFar: readonly string[];
+
+  constructor(summary: string, writtenSoFar: readonly string[], options?: ErrorOptions) {
+    super(
+      writtenSoFar.length > 0
+        ? `${summary}\nwritten so far:\n  ${writtenSoFar.join('\n  ')}`
+        : summary,
+      options
+    );
+    this.name = 'PartialRefreshApplyError';
+    this.summary = summary;
+    this.writtenSoFar = Object.freeze([...writtenSoFar]);
+  }
+}
+
+function redactAuditLine(line: string, extraSecrets?: readonly (string | undefined)[]): string {
+  const redacted = redactSecretPatterns(line, extraSecrets);
+  return sliceUtf16WellFormed(redacted, MAX_AUDIT_LINE_LENGTH).trimEnd();
+}
+
+export function extractPartialApplyAudit(
+  err: unknown,
+  env: unknown = typeof process !== 'undefined' ? process.env : undefined
+): { readonly summary: string; readonly writtenSoFar: readonly string[] } | null {
+  let isPartialApply = false;
+  try {
+    isPartialApply = err instanceof PartialRefreshApplyError;
+  } catch {
+    isPartialApply = false;
+  }
+  if (!isPartialApply) return null;
+  const secrets = collectEnvSecrets(env);
+  const partial = err as PartialRefreshApplyError;
+  const rawSummary = readOwnPropStrict(partial, 'summary');
+  const summary = redactSecrets(
+    typeof rawSummary === 'string' && rawSummary.length > 0 ? rawSummary : partial,
+    secrets
+  );
+  const rawWritten = readOwnPropStrict(partial, 'writtenSoFar');
+  const writtenSoFar: string[] = [];
+  if (isPlainArray(rawWritten)) {
+    let len = 0;
+    try {
+      len =
+        Number.isSafeInteger(rawWritten.length) && rawWritten.length > 0 ? rawWritten.length : 0;
+    } catch {
+      len = 0;
+    }
+    for (let i = 0; i < len; i += 1) {
+      const entry = readOwnArrayElementStrict(rawWritten, i);
+      if (typeof entry === 'string' && entry.length > 0) {
+        const cleaned = redactAuditLine(entry, secrets);
+        if (cleaned.length > 0) {
+          writtenSoFar.push(cleaned);
+        }
+      }
+    }
+  }
+  return { summary, writtenSoFar };
+}
+
+export function formatErrorMessage(
+  err: unknown,
+  env: unknown = typeof process !== 'undefined' ? process.env : undefined
+): string {
+  const partialAudit = extractPartialApplyAudit(err, env);
+  if (partialAudit !== null) {
+    return partialAudit.writtenSoFar.length > 0
+      ? `${partialAudit.summary}\nwritten so far:\n  ${partialAudit.writtenSoFar.join('\n  ')}`
+      : partialAudit.summary;
+  }
+  return redactSecrets(err, collectEnvSecrets(env));
+}
+
 function sanitizeErrorText(value: unknown, maxUnits = 500): string {
   if (typeof value !== 'string') return '';
-  return sliceUtf16WellFormed(value.replace(/\p{Cc}+/gu, ' ').trim(), maxUnits).trimEnd();
+  const env = typeof process !== 'undefined' ? process.env : undefined;
+  const redacted = redactSecretPatterns(value, collectEnvSecrets(env));
+  return sliceUtf16WellFormed(redacted, maxUnits).trimEnd();
+}
+
+function safeThrownErrorMessage(err: unknown): string {
+  try {
+    if (err instanceof Error) {
+      return sanitizeErrorText(err.message) || 'unknown error';
+    }
+    if (typeof err === 'string') {
+      return sanitizeErrorText(err) || 'unknown error';
+    }
+    return sanitizeErrorText(String(err)) || 'unknown error';
+  } catch {
+    return 'unknown error';
+  }
 }
 
 function readSupabaseErrorMessage(rawError: unknown): string | null {
   if (rawError === undefined || rawError === null) return null;
   if (rawError === OWN_PROP_THREW) return 'PostgREST response error getter threw';
+  if (rawError === OWN_PROP_WRITE_ONLY) return 'PostgREST response error is a write-only accessor';
   if (typeof rawError === 'string') {
     return sanitizeErrorText(rawError) || 'unknown error';
   }
@@ -332,7 +679,7 @@ function validatePostgrestStatus(envelope: Record<string, unknown>): PostgrestSt
   if (rawStatus === undefined) {
     return { ok: true, status: undefined };
   }
-  if (rawStatus === OWN_PROP_THREW) {
+  if (isUnreadableProp(rawStatus)) {
     return { ok: false, problem: 'PostgREST response status getter threw' };
   }
   if (typeof rawStatus !== 'number' || !Number.isInteger(rawStatus) || Object.is(rawStatus, -0)) {
@@ -380,8 +727,23 @@ function readSupabaseResponse(
   const rawError = hasError ? readOwnPropStrict(raw, 'error') : undefined;
   const errorMessage = readSupabaseErrorMessage(rawError);
   if (errorMessage !== null) {
+    const hasStatus = hasOwnStrict(raw, 'status');
+    const rawStatus =
+      hasStatus === OWN_PROP_THREW
+        ? OWN_PROP_THREW
+        : hasStatus
+          ? readOwnPropStrict(raw, 'status')
+          : undefined;
+    if (isUnreadableProp(rawStatus)) {
+      return {
+        rows: null,
+        errorMessage: 'PostgREST response status getter threw',
+      };
+    }
+    const isNonOutageStatus = rawStatus === undefined || rawStatus === 400;
     const isMissingPlaceIdColumn =
-      rawError !== OWN_PROP_THREW &&
+      !isUnreadableProp(rawError) &&
+      isNonOutageStatus &&
       /google_place_id/.test(errorMessage) &&
       /exist|column/i.test(errorMessage);
     return { rows: null, errorMessage, isMissingPlaceIdColumn };
@@ -400,7 +762,7 @@ function readSupabaseResponse(
   }
 
   const rawData = hasData ? readOwnPropStrict(raw, 'data') : undefined;
-  if (rawData === OWN_PROP_THREW) {
+  if (isUnreadableProp(rawData)) {
     return {
       rows: null,
       errorMessage: 'PostgREST response data getter threw',
@@ -696,21 +1058,173 @@ export interface RefreshArgs {
   readonly maxCalls: number;
 }
 
+function validateOnlyModelKey(rawKey: unknown, sourceLabel: string): string {
+  if (typeof rawKey !== 'string') {
+    throw new Error(`${sourceLabel} contains a non-string model_key`);
+  }
+  if (
+    rawKey.length === 0 ||
+    rawKey.length > MAX_MODEL_KEY_LENGTH ||
+    /\p{Cc}/u.test(rawKey) ||
+    hasLoneSurrogate(rawKey) ||
+    isUnsafeObjectKey(rawKey) ||
+    !ONLY_MODEL_KEY_PATTERN.test(rawKey)
+  ) {
+    throw new Error(`${sourceLabel} contains a malformed model_key`);
+  }
+  return rawKey;
+}
+
+function validateRefreshArgs(args: unknown): RefreshArgs {
+  if (!isPlainRecord(args)) {
+    throw new Error('refreshGooglePlaceIds requires a plain args object');
+  }
+  const unsafeArgsKey = hasUnsafeOwnKey(args);
+  if (unsafeArgsKey === OWN_PROP_THREW || unsafeArgsKey) {
+    throw new Error('refreshGooglePlaceIds args contains an unsafe property key');
+  }
+
+  const rawApply = readOwnPropStrict(args, 'apply');
+  if (isUnreadableProp(rawApply) || typeof rawApply !== 'boolean') {
+    throw new Error('refreshGooglePlaceIds requires args.apply to be a boolean');
+  }
+
+  const rawExpect = readOwnPropStrict(args, 'expect');
+  if (isUnreadableProp(rawExpect)) {
+    throw new Error('refreshGooglePlaceIds received unreadable args.expect');
+  }
+  if (
+    rawExpect !== undefined &&
+    (typeof rawExpect !== 'number' ||
+      Object.is(rawExpect, -0) ||
+      !Number.isSafeInteger(rawExpect) ||
+      rawExpect < 0)
+  ) {
+    throw new Error('refreshGooglePlaceIds requires args.expect to be a non-negative safe integer');
+  }
+  if (rawApply && rawExpect === undefined) {
+    throw new Error('--apply needs --expect <ids to change>');
+  }
+  if (!rawApply && rawExpect !== undefined) {
+    throw new Error('--expect only goes with --apply');
+  }
+
+  const rawMaxCalls = readOwnPropStrict(args, 'maxCalls');
+  if (isUnreadableProp(rawMaxCalls)) {
+    throw new Error('refreshGooglePlaceIds received unreadable args.maxCalls');
+  }
+  if (
+    typeof rawMaxCalls !== 'number' ||
+    Object.is(rawMaxCalls, -0) ||
+    !Number.isSafeInteger(rawMaxCalls) ||
+    rawMaxCalls < 1
+  ) {
+    throw new Error('refreshGooglePlaceIds requires args.maxCalls to be a positive safe integer');
+  }
+
+  const rawOnly = readOwnPropStrict(args, 'only');
+  if (isUnreadableProp(rawOnly)) {
+    throw new Error('refreshGooglePlaceIds received unreadable args.only');
+  }
+  let validatedOnly: string[] | undefined;
+  if (rawOnly !== undefined) {
+    if (!isPlainArray(rawOnly)) {
+      throw new Error('refreshGooglePlaceIds requires args.only to be a plain array of model keys');
+    }
+    let onlyLen: unknown;
+    try {
+      onlyLen = rawOnly.length;
+    } catch {
+      throw new Error('refreshGooglePlaceIds received unreadable args.only length');
+    }
+    if (
+      typeof onlyLen !== 'number' ||
+      Object.is(onlyLen, -0) ||
+      !Number.isSafeInteger(onlyLen) ||
+      onlyLen < 0 ||
+      onlyLen > MAX_ONLY_KEYS
+    ) {
+      throw new Error(`--only length is invalid or exceeds limit (${MAX_ONLY_KEYS})`);
+    }
+    if (onlyLen === 0) {
+      throw new Error('--only names no place');
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (let i = 0; i < onlyLen; i += 1) {
+      const present = hasOwnStrict(rawOnly, String(i));
+      if (present === OWN_PROP_THREW || !present) {
+        throw new Error(`--only contains a missing or unreadable entry at index ${i}`);
+      }
+      const entry = readOwnArrayElementStrict(rawOnly, i);
+      if (isUnreadableProp(entry)) {
+        throw new Error(`--only entry at index ${i} could not be read`);
+      }
+      const safeKey = validateOnlyModelKey(entry, '--only');
+      if (!seen.has(safeKey)) {
+        seen.add(safeKey);
+        out.push(safeKey);
+      }
+    }
+    validatedOnly = out;
+  }
+
+  return {
+    apply: rawApply,
+    maxCalls: rawMaxCalls,
+    ...(rawExpect !== undefined ? { expect: rawExpect } : {}),
+    ...(validatedOnly !== undefined ? { only: validatedOnly } : {}),
+  };
+}
+
 export function parseRefreshArgs(argv: readonly string[]): RefreshArgs {
+  if (!isPlainArray(argv)) {
+    throw new Error('argv must be a plain array of strings');
+  }
+  let argvLen: unknown;
+  try {
+    argvLen = argv.length;
+  } catch {
+    throw new Error('argv length is unreadable');
+  }
+  if (
+    typeof argvLen !== 'number' ||
+    Object.is(argvLen, -0) ||
+    !Number.isSafeInteger(argvLen) ||
+    argvLen < 0 ||
+    argvLen > MAX_CLI_ARGS
+  ) {
+    throw new Error(`argv length is invalid or exceeds limit (${MAX_CLI_ARGS})`);
+  }
+  const safeArgv: string[] = [];
+  for (let i = 0; i < argvLen; i += 1) {
+    const present = hasOwnStrict(argv, String(i));
+    if (present === OWN_PROP_THREW || !present) {
+      throw new Error(`argv contains a missing or unreadable element at index ${i}`);
+    }
+    const item = readOwnArrayElementStrict(argv, i);
+    if (isUnreadableProp(item) || typeof item !== 'string') {
+      throw new Error(`argv element at index ${i} must be a string`);
+    }
+    if (item.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(item) || hasLoneSurrogate(item)) {
+      throw new Error(
+        `argv element at index ${i} is too long or holds a control character or lone surrogate`
+      );
+    }
+    safeArgv.push(item);
+  }
+
   const flags = new Set<string>();
   const values = new Map<string, string>();
   const valued = new Set(['--expect', '--only', '--max-calls']);
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
+  for (let i = 0; i < safeArgv.length; i++) {
+    const arg = safeArgv[i]!;
     if (arg === '--apply') {
       if (flags.has(arg)) throw new Error(`${arg} is repeated`);
       flags.add(arg);
     } else if (valued.has(arg)) {
-      const value = argv[i + 1];
+      const value = safeArgv[i + 1];
       if (value === undefined || value.startsWith('--')) throw new Error(`${arg} needs a value`);
-      if (value.length > MAX_CLI_ARG_LENGTH || /\p{Cc}/u.test(value)) {
-        throw new Error(`${arg} has a value that is too long or holds a control character`);
-      }
       if (values.has(arg)) throw new Error(`${arg} is repeated`);
       values.set(arg, value);
       i++;
@@ -719,10 +1233,14 @@ export function parseRefreshArgs(argv: readonly string[]): RefreshArgs {
     }
   }
   const whole = (flag: string, raw: string): number => {
-    if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(Number(raw))) {
+    if (!/^\d+$/.test(raw)) {
       throw new Error(`${flag} needs a whole number, got ${JSON.stringify(raw)}`);
     }
-    return Number(raw);
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed < 0 || Object.is(parsed, -0)) {
+      throw new Error(`${flag} needs a whole number, got ${JSON.stringify(raw)}`);
+    }
+    return parsed;
   };
   const apply = flags.has('--apply');
   const expect = values.has('--expect') ? whole('--expect', values.get('--expect')!) : undefined;
@@ -733,18 +1251,27 @@ export function parseRefreshArgs(argv: readonly string[]): RefreshArgs {
     : DEFAULT_MAX_CALLS;
   if (maxCalls < 1) throw new Error('--max-calls needs at least 1');
   const onlyRaw = values.get('--only');
-  const only =
-    onlyRaw === undefined
-      ? undefined
-      : [
-          ...new Set(
-            onlyRaw
-              .split(',')
-              .map(key => key.trim())
-              .filter(Boolean)
-          ),
-        ];
-  if (only !== undefined && only.length === 0) throw new Error('--only names no place');
+  let only: string[] | undefined;
+  if (onlyRaw !== undefined) {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const part of onlyRaw.split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const safeKey = validateOnlyModelKey(trimmed, '--only');
+      if (!seen.has(safeKey)) {
+        seen.add(safeKey);
+        if (seen.size > MAX_ONLY_KEYS) {
+          throw new Error(
+            `--only names more than ${MAX_ONLY_KEYS} places; at most ${MAX_ONLY_KEYS} per run`
+          );
+        }
+        out.push(safeKey);
+      }
+    }
+    if (out.length === 0) throw new Error('--only names no place');
+    only = out;
+  }
   return {
     apply,
     maxCalls,
@@ -770,12 +1297,50 @@ export type CheckFn = (googlePlaceId: string) => Promise<IdCheck>;
 
 export type GoogleIdCheckOptions = GoogleSearchOptions;
 
+function validateGooglePlacesApiKey(rawKey: unknown): string {
+  if (typeof rawKey !== 'string') {
+    throw new Error(
+      'GOOGLE_PLACES_SERVER_KEY must be a non-empty string without control characters or lone surrogates.'
+    );
+  }
+  if (
+    rawKey.length > MAX_ENV_CREDENTIAL_LENGTH ||
+    /\p{Cc}/u.test(rawKey) ||
+    hasLoneSurrogate(rawKey)
+  ) {
+    throw new Error(
+      'GOOGLE_PLACES_SERVER_KEY must be a non-empty string without control characters or lone surrogates.'
+    );
+  }
+  const trimmed = rawKey.trim();
+  if (trimmed.length === 0 || /\s/u.test(trimmed) || /[^\x21-\x7e]/.test(trimmed)) {
+    throw new Error(
+      'GOOGLE_PLACES_SERVER_KEY must be a non-empty printable ASCII key without whitespace.'
+    );
+  }
+  return trimmed;
+}
+
+function validateGooglePlaceId(rawId: unknown): string {
+  if (
+    typeof rawId !== 'string' ||
+    rawId.length === 0 ||
+    rawId.length > MAX_GOOGLE_PLACE_ID_LENGTH ||
+    hasLoneSurrogate(rawId) ||
+    !PLACE_ID_RE.test(rawId)
+  ) {
+    throw new Error('Google Place Details requires a valid googlePlaceId');
+  }
+  return rawId;
+}
+
 /** A Place Details call that asks for the `id` field only, the free IDs-only tier. */
 export function createGoogleIdCheck(
   key: string,
   fetchImpl: typeof fetch = fetch,
   options: GoogleIdCheckOptions = {}
 ): CheckFn {
+  const safeKey = validateGooglePlacesApiKey(key);
   const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_REQUEST_INTERVAL_MS;
   const retry429DelaysMs = options.retry429DelaysMs ?? DEFAULT_RETRY_429_DELAYS_MS;
   const timeoutMs =
@@ -800,7 +1365,8 @@ export function createGoogleIdCheck(
   };
 
   return async googlePlaceId => {
-    const url = `${DETAILS_URL}${encodeURIComponent(googlePlaceId)}`;
+    const safePlaceId = validateGooglePlaceId(googlePlaceId);
+    const url = `${DETAILS_URL}${encodeURIComponent(safePlaceId)}`;
     for (let attempt = 0; ; attempt++) {
       if (attempt === 0) {
         await waitForSlot();
@@ -811,7 +1377,7 @@ export function createGoogleIdCheck(
       try {
         const response = await fetchImpl(url, {
           method: 'GET',
-          headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'id' },
+          headers: { 'X-Goog-Api-Key': safeKey, 'X-Goog-FieldMask': 'id' },
           redirect: 'error',
           signal: controller.signal,
         });
@@ -870,7 +1436,7 @@ export function createGoogleIdCheck(
           if (typeof rawId !== 'string' || !PLACE_ID_RE.test(rawId)) {
             throw new Error('Google answered without a usable id');
           }
-          return rawId === googlePlaceId ? { kind: 'same' } : { kind: 'moved', id: rawId };
+          return rawId === safePlaceId ? { kind: 'same' } : { kind: 'moved', id: rawId };
         }
       } finally {
         clearTimeout(timer);
@@ -973,6 +1539,28 @@ export function createSupabaseRefreshStore(client: RateSupabaseClient): PlaceIdR
       return rows;
     },
     async swapPlaceId(masterId, previous, next) {
+      if (!isSafeStringValue(masterId, MAX_ID_LENGTH)) {
+        throw new Error('place id write failed: invalid masterId');
+      }
+      if (
+        typeof previous !== 'string' ||
+        previous.length === 0 ||
+        previous.length > MAX_GOOGLE_PLACE_ID_LENGTH ||
+        hasLoneSurrogate(previous) ||
+        !PLACE_ID_RE.test(previous)
+      ) {
+        throw new Error('place id write failed: invalid previous googlePlaceId');
+      }
+      if (
+        next !== null &&
+        (typeof next !== 'string' ||
+          next.length === 0 ||
+          next.length > MAX_GOOGLE_PLACE_ID_LENGTH ||
+          hasLoneSurrogate(next) ||
+          !PLACE_ID_RE.test(next))
+      ) {
+        throw new Error('place id write failed: invalid next googlePlaceId');
+      }
       let query: unknown = callClientMethod(client, 'from', 'place_details');
       query = callClientMethod(query, 'update', { google_place_id: next });
       query = callClientMethod(query, 'eq', 'master_id', masterId);
@@ -1039,10 +1627,11 @@ export async function planRefresh(
   search: SearchFn,
   args: RefreshArgs
 ): Promise<RefreshPlan> {
-  const places = await store.listResolved(args.only);
-  if (args.only) {
+  const safeArgs = validateRefreshArgs(args);
+  const places = await store.listResolved(safeArgs.only);
+  if (safeArgs.only) {
     const found = new Set(places.map(p => p.modelKey));
-    const unknown = args.only.filter(key => !found.has(key));
+    const unknown = safeArgs.only.filter(key => !found.has(key));
     if (unknown.length > 0) {
       throw new Error(
         `--only names no published place with a Google place id: ${unknown.join(', ')}`
@@ -1059,8 +1648,8 @@ export async function planRefresh(
   /** Counts one Google call, or stops the run when the cap is spent. */
   const spend = (): boolean => {
     if (stoppedEarly !== null) return false;
-    if (calls >= args.maxCalls) {
-      stoppedEarly = `--max-calls ${args.maxCalls} reached`;
+    if (calls >= safeArgs.maxCalls) {
+      stoppedEarly = `--max-calls ${safeArgs.maxCalls} reached`;
       return false;
     }
     calls++;
@@ -1095,7 +1684,7 @@ export async function planRefresh(
           stoppedEarly = err.message;
           return;
         }
-        failed.push({ place, reason: err instanceof Error ? err.message : String(err) });
+        failed.push({ place, reason: safeThrownErrorMessage(err) });
       }
     }
   };
@@ -1119,14 +1708,15 @@ export async function runRefresh(
   search: SearchFn,
   args: RefreshArgs
 ): Promise<RefreshResult> {
-  const plan = await planRefresh(store, check, search, args);
-  if (!args.apply) return { dryRun: true, plan, written: 0, skipped: [] };
+  const safeArgs = validateRefreshArgs(args);
+  const plan = await planRefresh(store, check, search, safeArgs);
+  if (!safeArgs.apply) return { dryRun: true, plan, written: 0, skipped: [] };
   if (plan.stoppedEarly) {
     throw new Error(`the run stopped early (${plan.stoppedEarly}): nothing written`);
   }
-  if (args.expect !== plan.changes.length) {
+  if (safeArgs.expect !== plan.changes.length) {
     throw new Error(
-      `--expect ${args.expect} does not match the ${plan.changes.length} id(s) this run would change: nothing written`
+      `--expect ${safeArgs.expect} does not match the ${plan.changes.length} id(s) this run would change: nothing written`
     );
   }
   let written = 0;
@@ -1140,10 +1730,9 @@ export async function runRefresh(
       } else skipped.push(`${c.place.modelKey} (changed since the plan)`);
     } catch (err) {
       // The old ids of the rows already written exist nowhere else: keep them in the error.
-      throw new Error(
-        `${err instanceof Error ? err.message : String(err)} (after ${written} id(s) written; stopped at ${c.place.modelKey})` +
-          (done.length > 0 ? `\nwritten so far:\n  ${done.join('\n  ')}` : '')
-      );
+      const base = safeThrownErrorMessage(err);
+      const summary = `${base} (after ${written} id(s) written; stopped at ${c.place.modelKey})`;
+      throw new PartialRefreshApplyError(summary, done, { cause: err });
     }
   }
   return { dryRun: false, plan, written, skipped };
@@ -1181,24 +1770,438 @@ export function formatRefreshPlan(plan: RefreshPlan): string {
   return lines.join('\n');
 }
 
-export async function refreshGooglePlaceIds(args: RefreshArgs): Promise<RefreshResult> {
-  const key = (process.env.GOOGLE_PLACES_SERVER_KEY ?? '').trim();
-  if (!key) throw new Error('GOOGLE_PLACES_SERVER_KEY is not set in the environment.');
-  const store = createSupabaseRefreshStore(await createRateSupabaseClientFromEnv());
-  return runRefresh(store, createGoogleIdCheck(key), createGoogleSearch(key), args);
+export interface RefreshGooglePlaceIdsOptions {
+  readonly createClientFn?: (
+    env: Record<string, string | undefined>
+  ) => Promise<RateSupabaseClient>;
+  readonly createCheckFn?: (key: string) => CheckFn;
+  readonly createSearchFn?: (key: string) => SearchFn;
 }
 
-const isDirectExecution =
-  typeof process !== 'undefined' &&
-  Array.isArray(process.argv) &&
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(process.argv[1]!).href;
+function readOptionalOwnFunction<T extends (...args: never[]) => unknown>(
+  record: Record<string, unknown>,
+  key: string,
+  label: string
+): T | undefined {
+  const value = readOwnPropStrict(record, key);
+  if (isUnreadableProp(value)) {
+    throw new Error(`${label} could not be read.`);
+  }
+  if (value === undefined) return undefined;
+  if (typeof value !== 'function') {
+    throw new Error(`${label} must be a function.`);
+  }
+  return value as T;
+}
 
-if (isDirectExecution) {
-  (async () => {
-    dotenv.config({ quiet: true });
-    dotenv.config({ path: '../../.env', quiet: true });
-    const args = parseRefreshArgs(process.argv.slice(2));
+function validateEnvObject(env: unknown): Record<string, string | undefined> {
+  if (!isEnvRecord(env)) {
+    throw new Error('Environment must be a plain object.');
+  }
+  if (typeof process === 'undefined' || env !== process.env) {
+    const unsafeKey = hasUnsafeOwnKey(env);
+    if (unsafeKey === OWN_PROP_THREW || unsafeKey) {
+      throw new Error('Environment contains an unsafe property key.');
+    }
+  }
+  return env;
+}
+
+function readEnvVarStrict(
+  env: Record<string, string | undefined>,
+  key: string,
+  options: {
+    readonly maxLength: number;
+    readonly requirePrintableAscii?: boolean;
+    readonly invalidMessage?: string;
+  }
+): string {
+  const value = readOwnPropStrict(env, key);
+  if (value === OWN_PROP_THREW) {
+    throw new Error(`Environment variable "${key}" could not be read.`);
+  }
+  if (value === OWN_PROP_WRITE_ONLY) {
+    throw new Error(`Environment variable "${key}" is a write-only accessor.`);
+  }
+  if (value === undefined) {
+    return '';
+  }
+  const invalidMsg =
+    options.invalidMessage ??
+    `Environment variable "${key}" is invalid (non-string, too long, control character, or lone surrogate).`;
+  if (typeof value !== 'string') {
+    throw new Error(invalidMsg);
+  }
+  if (value.length > options.maxLength || /\p{Cc}/u.test(value) || hasLoneSurrogate(value)) {
+    throw new Error(invalidMsg);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > 0 && /\s/u.test(trimmed)) {
+    throw new Error(invalidMsg);
+  }
+  if (options.requirePrintableAscii && trimmed.length > 0 && /[^\x21-\x7e]/.test(trimmed)) {
+    throw new Error(invalidMsg);
+  }
+  return trimmed;
+}
+
+function readGooglePlacesApiKey(env: Record<string, string | undefined>): string {
+  const raw = readOwnPropStrict(env, 'GOOGLE_PLACES_SERVER_KEY');
+  if (raw === OWN_PROP_THREW) {
+    throw new Error('Environment variable "GOOGLE_PLACES_SERVER_KEY" could not be read.');
+  }
+  if (raw === OWN_PROP_WRITE_ONLY) {
+    throw new Error('Environment variable "GOOGLE_PLACES_SERVER_KEY" is a write-only accessor.');
+  }
+  if (raw === undefined) {
+    throw new Error('GOOGLE_PLACES_SERVER_KEY is not set in the environment.');
+  }
+  if (
+    typeof raw === 'string' &&
+    raw.length <= MAX_ENV_CREDENTIAL_LENGTH &&
+    !/\p{Cc}/u.test(raw) &&
+    !hasLoneSurrogate(raw) &&
+    raw.trim().length === 0
+  ) {
+    throw new Error('GOOGLE_PLACES_SERVER_KEY is not set in the environment.');
+  }
+  return validateGooglePlacesApiKey(raw);
+}
+
+export async function refreshGooglePlaceIds(
+  args: RefreshArgs,
+  env: NodeJS.ProcessEnv = process.env,
+  options?: RefreshGooglePlaceIdsOptions
+): Promise<RefreshResult> {
+  const safeArgs = validateRefreshArgs(args);
+
+  let createClientFn: RefreshGooglePlaceIdsOptions['createClientFn'];
+  let createCheckFn: RefreshGooglePlaceIdsOptions['createCheckFn'];
+  let createSearchFn: RefreshGooglePlaceIdsOptions['createSearchFn'];
+  if (options !== undefined) {
+    if (!isPlainRecord(options)) {
+      throw new Error('refreshGooglePlaceIds options must be a plain object.');
+    }
+    const unsafeOptKey = hasUnsafeOwnKey(options);
+    if (unsafeOptKey === OWN_PROP_THREW || unsafeOptKey) {
+      throw new Error('refreshGooglePlaceIds options contains an unsafe property key.');
+    }
+    createClientFn = readOptionalOwnFunction<
+      NonNullable<RefreshGooglePlaceIdsOptions['createClientFn']>
+    >(options, 'createClientFn', 'options.createClientFn');
+    createCheckFn = readOptionalOwnFunction<
+      NonNullable<RefreshGooglePlaceIdsOptions['createCheckFn']>
+    >(options, 'createCheckFn', 'options.createCheckFn');
+    createSearchFn = readOptionalOwnFunction<
+      NonNullable<RefreshGooglePlaceIdsOptions['createSearchFn']>
+    >(options, 'createSearchFn', 'options.createSearchFn');
+  }
+
+  const safeEnv = validateEnvObject(env);
+  const key = readGooglePlacesApiKey(safeEnv);
+  const rawUrl =
+    readEnvVarStrict(safeEnv, 'SUPABASE_URL', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
+    readEnvVarStrict(safeEnv, 'NEXT_PUBLIC_SUPABASE_URL', {
+      maxLength: MAX_ENV_CREDENTIAL_LENGTH,
+    });
+  const secretKey =
+    readEnvVarStrict(safeEnv, 'SUPABASE_SECRET_KEY', {
+      maxLength: MAX_ENV_CREDENTIAL_LENGTH,
+      requirePrintableAscii: true,
+    }) ||
+    readEnvVarStrict(safeEnv, 'SUPABASE_KEY', {
+      maxLength: MAX_ENV_CREDENTIAL_LENGTH,
+      requirePrintableAscii: true,
+    });
+  if (!rawUrl || !secretKey) {
+    throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
+  }
+
+  const secretEnv: Record<string, string | undefined> = {
+    SUPABASE_URL: rawUrl,
+    SUPABASE_SECRET_KEY: secretKey,
+  };
+  const clientFactory = createClientFn ?? createRateSupabaseClientFromEnv;
+  let client: RateSupabaseClient;
+  try {
+    client = await clientFactory(secretEnv);
+  } catch (err) {
+    throw new Error(redactSecrets(err, [rawUrl, secretKey, key]));
+  }
+  if (!resolveMethod(client, 'from')) {
+    throw new Error('Supabase client method "from" is not available');
+  }
+
+  const store = createSupabaseRefreshStore(client);
+  const check = (createCheckFn ?? createGoogleIdCheck)(key);
+  const search = (createSearchFn ?? createGoogleSearch)(key);
+  try {
+    return await runRefresh(store, check, search, safeArgs);
+  } catch (err) {
+    let isPartialApply = false;
+    try {
+      isPartialApply = err instanceof PartialRefreshApplyError;
+    } catch {
+      isPartialApply = false;
+    }
+    if (isPartialApply) {
+      const partial = err as PartialRefreshApplyError;
+      const runSecrets: readonly string[] = [rawUrl, secretKey, key];
+      const redactedSummary = redactSecrets(partial.summary, runSecrets);
+      const redactedAudit = partial.writtenSoFar.map(line => redactAuditLine(line, runSecrets));
+      throw new PartialRefreshApplyError(redactedSummary, redactedAudit, { cause: err });
+    }
+    throw err;
+  }
+}
+
+function readEntryArgv1(argv: unknown): string | null {
+  if (!isPlainArray(argv)) return null;
+  try {
+    if (!objectHasOwn(argv, 1)) return null;
+    const desc = Object.getOwnPropertyDescriptor(argv, 1);
+    if (!desc) return null;
+    if (
+      (objectHasOwn(desc, 'get') || objectHasOwn(desc, 'set')) &&
+      typeof desc.get !== 'function'
+    ) {
+      return null;
+    }
+    const value = (argv as unknown[])[1];
+    if (
+      typeof value !== 'string' ||
+      value.length === 0 ||
+      value.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(value) ||
+      hasLoneSurrogate(value)
+    ) {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+export function isDirectExecution(...args: [argv?: unknown, moduleUrl?: unknown]): boolean {
+  const argv =
+    args.length >= 1 ? args[0] : typeof process !== 'undefined' ? process.argv : undefined;
+  const moduleUrl = args.length >= 2 ? args[1] : import.meta.url;
+  const entryArg = readEntryArgv1(argv);
+  if (entryArg === null) return false;
+  if (
+    typeof moduleUrl !== 'string' ||
+    !moduleUrl.startsWith('file://') ||
+    moduleUrl.length > MAX_MODULE_URL_LENGTH ||
+    /\p{Cc}/u.test(moduleUrl) ||
+    hasLoneSurrogate(moduleUrl)
+  ) {
+    return false;
+  }
+  try {
+    const resolved = path.resolve(entryArg);
+    const realEntry = realpathSync(resolved);
+    const realModule = realpathSync(fileURLToPath(moduleUrl));
+    return realEntry === realModule;
+  } catch {
+    return false;
+  }
+}
+
+export function loadDotenv(
+  configFn: (options?: { path?: string; quiet?: boolean }) => unknown = dotenv.config
+): void {
+  if (typeof configFn !== 'function') return;
+  for (const options of [{ quiet: true }, { path: '../../.env', quiet: true }]) {
+    try {
+      configFn(options);
+    } catch {
+      // Ignore dotenv errors so already-populated process.env values can still be used.
+    }
+  }
+}
+
+export interface AuditWritableStream {
+  write(chunk: string, cb?: (err?: Error | null) => void): boolean;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  once(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+export async function writeAuditLinesToStderr(
+  lines: readonly string[],
+  stream: AuditWritableStream = process.stderr
+): Promise<void> {
+  if (!isPlainArray(lines) || lines.length === 0) return;
+
+  const validLines: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = readOwnArrayElementStrict(lines, i);
+    if (typeof line === 'string' && line.length > 0) {
+      validLines.push(`  ${line}\n`);
+    }
+  }
+  if (validLines.length === 0) return;
+
+  const detach = (event: string, listener: (...args: unknown[]) => void) => {
+    try {
+      if (typeof stream.off === 'function') {
+        stream.off(event, listener);
+      } else if (typeof stream.removeListener === 'function') {
+        stream.removeListener(event, listener);
+      }
+    } catch {
+      // Best-effort listener cleanup.
+    }
+  };
+
+  let streamError: Error | null = null;
+  let streamClosed = false;
+  const onStreamError = (err: unknown) => {
+    streamError = err instanceof Error ? err : new Error(String(err));
+  };
+  const onStreamClose = () => {
+    streamClosed = true;
+  };
+  if (typeof stream.on === 'function') {
+    stream.on('error', onStreamError);
+  } else {
+    stream.once('error', onStreamError);
+  }
+  stream.once('close', onStreamClose);
+
+  const waitForDrain = (): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (streamError) {
+        reject(streamError);
+        return;
+      }
+      if (streamClosed) {
+        resolve();
+        return;
+      }
+      const cleanup = () => {
+        detach('drain', onDrain);
+        detach('error', onErr);
+        detach('close', onClose);
+      };
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onErr = (err: unknown) => {
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+      const onClose = () => {
+        cleanup();
+        resolve();
+      };
+      stream.once('drain', onDrain);
+      stream.once('error', onErr);
+      stream.once('close', onClose);
+    });
+
+  const flushChunk = (chunk: string): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (streamError) {
+        reject(streamError);
+        return;
+      }
+      if (streamClosed) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      let writeReturned = false;
+      let waitingDrain = false;
+      let writeCallbackDone = false;
+
+      const finish = (err?: Error | null) => {
+        if (settled) return;
+        settled = true;
+        detach('drain', onDrain);
+        detach('error', onErr);
+        detach('close', onClose);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const maybeResolve = () => {
+        if (writeReturned && writeCallbackDone && !waitingDrain) {
+          finish();
+        }
+      };
+
+      const onDrain = () => {
+        waitingDrain = false;
+        maybeResolve();
+      };
+      const onErr = (err: unknown) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      };
+      const onClose = () => {
+        finish();
+      };
+
+      stream.once('error', onErr);
+      stream.once('close', onClose);
+
+      try {
+        const ok = stream.write(chunk, (err?: Error | null) => {
+          if (err) {
+            finish(err);
+            return;
+          }
+          writeCallbackDone = true;
+          maybeResolve();
+        });
+        if (!ok) {
+          waitingDrain = true;
+          stream.once('drain', onDrain);
+        }
+        writeReturned = true;
+        maybeResolve();
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+
+  try {
+    const chunks = ['written so far:\n', ...validLines];
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (streamError || streamClosed) break;
+      const chunk = chunks[i]!;
+      const isLast = i === chunks.length - 1;
+      if (isLast) {
+        // Wait for the final write callback (and drain if backpressured) so all buffered
+        // bytes are guaranteed flushed to the OS pipe/fd before returning.
+        await flushChunk(chunk);
+      } else {
+        const ok = stream.write(chunk);
+        if (!ok) {
+          await waitForDrain();
+        }
+      }
+    }
+  } catch {
+    // Best-effort flush (ignore EPIPE or stream errors if downstream closed stderr).
+  } finally {
+    // Yield a turn before removing the outer error listener so deferred stream 'error'
+    // events from EPIPE / write failures cannot become uncaught exceptions.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    detach('error', onStreamError);
+    detach('close', onStreamClose);
+  }
+}
+
+if (isDirectExecution()) {
+  void (async () => {
+    loadDotenv();
+    const rawArgv =
+      typeof process !== 'undefined' && isPlainArray(process.argv) ? process.argv : [];
+    const args = parseRefreshArgs(rawArgv.slice(2));
     const result = await refreshGooglePlaceIds(args);
     process.stdout.write(`${formatRefreshPlan(result.plan)}\n`);
     if (result.dryRun && result.plan.stoppedEarly) {
@@ -1216,11 +2219,24 @@ if (isDirectExecution) {
         `applied: ${result.written} id(s) changed${result.skipped.length ? `; skipped ${result.skipped.join('; ')}` : ''}\n`
       );
     }
-  })().catch((err: unknown) => {
-    logger.error(
-      'refresh-google-place-ids.fatal',
-      `Run failed: ${err instanceof Error ? err.message : String(err)}`
-    );
-    process.exit(1);
+  })().catch(async (err: unknown) => {
+    try {
+      const env = typeof process !== 'undefined' ? process.env : undefined;
+      const partialAudit = extractPartialApplyAudit(err, env);
+      if (partialAudit !== null && partialAudit.writtenSoFar.length > 0) {
+        // Flush every completed old -> new id record to stderr with backpressure
+        // handling so piped log collectors never lose recovery records on exit.
+        await writeAuditLinesToStderr(partialAudit.writtenSoFar);
+        logger.error('refresh-google-place-ids.fatal', `Run failed: ${partialAudit.summary}`);
+      } else {
+        logger.error(
+          'refresh-google-place-ids.fatal',
+          `Run failed: ${formatErrorMessage(err, env)}`
+        );
+      }
+    } catch {
+      // Never allow fatal error logging failure to trigger an unhandled rejection.
+    }
+    process.exitCode = 1;
   });
 }
