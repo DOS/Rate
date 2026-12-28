@@ -5256,6 +5256,8 @@ export interface MerchantProductListing {
     market_min_price: number;
     market_max_price: number;
     merchant_count: number;
+    /** Last update timestamp (`rate.master_products.updated_at`). */
+    updated_at?: string | null;
   } | null;
   discount_analysis: OfferDiscountAnalysis | null;
 }
@@ -6991,7 +6993,7 @@ export async function getMerchantProfileBase(
       supabase
         .from('master_products')
         .select(
-          'id, slug, name, model, brand, category_id, metadata, specifications, min_price, max_price, merchant_count'
+          'id, slug, name, model, brand, category_id, metadata, specifications, min_price, max_price, merchant_count, updated_at'
         )
         .in('id', chunk)
         .eq('status', 'published')
@@ -7059,6 +7061,7 @@ export async function getMerchantProfileBase(
     min_price: number | string;
     max_price: number | string;
     merchant_count: number | null;
+    updated_at?: string | null;
   }>) {
     const categorySlug = getMasterProductCategorySlug(m, catSlugById);
     const displayNames = buildLocalizedDisplayNames(m, { categorySlug });
@@ -7074,6 +7077,7 @@ export async function getMerchantProfileBase(
       market_min_price: Number(m.min_price || 0),
       market_max_price: Number(m.max_price || 0),
       merchant_count: Number(m.merchant_count || 0),
+      updated_at: toOptionalOfferIsoTimestamp(m.updated_at),
     });
   }
 

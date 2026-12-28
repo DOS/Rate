@@ -752,9 +752,25 @@ function safeExtractMerchantProfileFreshness(
     if (profileFreshness !== DATA_FRESHNESS_UNKNOWN) {
       appendItem(candidates, profileFreshness);
     }
-    const listingsFreshness = safeExtractRecordsFreshness(listings, undefined, {
-      chunked: true,
-    });
+    const listingRecords: unknown[] = [];
+    const denseListings = denseArrayItems<unknown>(
+      listings,
+      MAX_PROFILE_ARRAY_ITEMS
+    );
+    for (let i = 0; i < denseListings.length; i += 1) {
+      const listing = denseListings[i];
+      if (!isPlainRecord(listing)) continue;
+      appendItem(listingRecords, listing);
+      const masterProduct = safeGetOwn(listing, 'master_product');
+      if (isPlainRecord(masterProduct)) {
+        appendItem(listingRecords, masterProduct);
+      }
+    }
+    const listingsFreshness = safeExtractRecordsFreshness(
+      listingRecords,
+      undefined,
+      { chunked: true }
+    );
     if (listingsFreshness !== DATA_FRESHNESS_UNKNOWN) {
       appendItem(candidates, listingsFreshness);
     }
