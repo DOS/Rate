@@ -3,11 +3,20 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
+  normalizeZero,
   safeIsError,
   sanitizeLoneSurrogates,
   setOwnProperty,
 } from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+} from '@/server/rate/agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
@@ -46,7 +55,22 @@ const NO_STORE_CORS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
+
+function safeResolveBuyOrWaitFreshness(data: unknown): string {
+  try {
+    if (isPlainRecord(data) && Object.hasOwn(data, 'observedAt')) {
+      const freshness = resolveNewestFreshnessIso([data.observedAt]);
+      if (typeof freshness === 'string' && freshness.trim().length > 0) {
+        return freshness.trim();
+      }
+    }
+  } catch {
+    // Fall back to unknown when freshness resolution throws.
+  }
+  return DATA_FRESHNESS_UNKNOWN;
+}
 
 type ExtractedSearchParams =
   | { readonly kind: 'ok'; readonly params: URLSearchParams }
@@ -151,7 +175,9 @@ export async function OPTIONS() {
  * prior floor, 90-day cycle percentile, genuine-deal audit, review trust,
  * and verified stock coverage.
  */
-export async function GET(request: NextRequest | Request) {
+async function handleBuyOrWaitGet(
+  request: NextRequest | Request
+): Promise<NextResponse> {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     const clientIp = extractClientRateLimitKey(safeRequestHeaders(request));
@@ -256,6 +282,7 @@ export async function GET(request: NextRequest | Request) {
         'Cache-Control': result.degraded
           ? 'no-store'
           : 'public, s-maxage=120, stale-while-revalidate=300',
+        [DATA_FRESHNESS_HEADER]: safeResolveBuyOrWaitFreshness(result.data),
       },
     });
   } catch (error) {
@@ -281,4 +308,86 @@ export async function GET(request: NextRequest | Request) {
       errorHeaders
     );
   }
+}
+
+export async function GET(request: NextRequest | Request) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
+  }
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleBuyOrWaitGet(request);
+  } catch (error) {
+    if (
+      isRateDataUnavailableError(error) ||
+      isBuyOrWaitTransientOutageError(error)
+    ) {
+      response = buildErrorResponse(
+        503,
+        'Buy-or-wait advisor is temporarily unavailable',
+        'SERVICE_UNAVAILABLE',
+        null
+      );
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to compute buy-or-wait advice',
+        safeIsError(error) ? error : undefined,
+        NO_STORE_CORS_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement reject a built response.
+  }
+
+  try {
+    const existingNosniff = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existingNosniff !== 'string' ||
+      existingNosniff.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Never let nosniff header enforcement reject a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/buy-or-wait',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }

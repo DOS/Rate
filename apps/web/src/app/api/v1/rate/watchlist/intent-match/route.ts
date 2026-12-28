@@ -5,6 +5,7 @@ import {
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
   isPlainRecord,
+  normalizeZero,
   safeIsError,
   setSafeOwnProperty,
 } from '@/lib/client-guards';
@@ -12,6 +13,9 @@ import { RateDataUnavailableError } from '@/lib/rate-api';
 import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
 } from '@/server/rate/agent-telemetry';
 import {
   PublicApiError,
@@ -355,7 +359,9 @@ export async function OPTIONS(request?: NextRequest) {
  * if a configured quota store fails), validates typed `ShoppingIntentCriteria`,
  * and executes zero-token live catalog matching under a bounded cached read budget.
  */
-export async function POST(request: NextRequest) {
+async function handleIntentMatchPost(
+  request: NextRequest
+): Promise<NextResponse> {
   let rateLimitCheck: IntentMatchQuotaCheckResult | null = null;
   let baseNoStoreHeaders: Record<string, string> = {
     ...FALLBACK_NO_STORE_HEADERS,
@@ -577,4 +583,78 @@ export async function POST(request: NextRequest) {
       )
     );
   }
+}
+
+export async function POST(request: NextRequest) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
+  }
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleIntentMatchPost(request);
+  } catch (error) {
+    const fallbackHeaders: Record<string, string> = {
+      ...FALLBACK_NO_STORE_HEADERS,
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    };
+    response = ensureFreshnessHeader(
+      safeIsRateDataUnavailableError(error)
+        ? jsonApiError(
+            503,
+            'Catalog or live offer data temporarily unavailable',
+            undefined,
+            {
+              ...fallbackHeaders,
+              'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
+            }
+          )
+        : jsonApiError(
+            500,
+            'Failed to match shopping intent against catalog',
+            undefined,
+            fallbackHeaders
+          )
+    );
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement reject a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/watchlist/intent-match',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }

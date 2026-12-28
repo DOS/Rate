@@ -287,12 +287,96 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
 
     // Exhaustively verify tag helper allowlists.
     assert.ok(MCP_METHOD_TAGS.includes(normalizeMcpMethodTag('__proto__')));
+    assert.equal(
+      normalizeMcpMethodTag('completion/complete'),
+      'completion/complete'
+    );
+    assert.ok(MCP_METHOD_TAGS.includes('completion/complete'));
     assert.ok(
       MCP_TOOL_TAGS.includes(normalizeMcpToolTag('constructor', 'tools/call'))
     );
+    const all21Tools = [
+      'search_verified_catalog',
+      'get_22_store_offers_and_price_truth',
+      'compare_devices_by_use_case',
+      'audit_listing_url',
+      'get_genuine_deals',
+      'optimize_combo_cart',
+      'calculate_effective_price',
+      'get_chain_branches',
+      'get_place_location_facets',
+      'get_item_relations',
+      'get_bank_type_facets',
+      'search_verified_businesses',
+      'get_business_profile',
+      'get_merchant_trust_profile',
+      'get_category_leaderboard',
+      'get_reviewer_profile',
+      'get_price_history_summary',
+      'get_item_review_highlights',
+      'verify_product_origin',
+      'match_shopping_intent',
+      'advise_buy_or_wait',
+    ] as const;
+    assert.equal(all21Tools.length, 21);
+    assert.equal(MCP_TOOL_TAGS.length, 23);
+    for (const toolName of all21Tools) {
+      assert.equal(
+        normalizeMcpToolTag(toolName, 'tools/call'),
+        toolName,
+        `expected exact tool tag for ${toolName}`
+      );
+    }
+
+    // Wave 192-196 MCP method & tool telemetry emit exact bounded tags.
+    for (const [method, tool] of [
+      ['completion/complete', undefined],
+      ['tools/call', 'match_shopping_intent'],
+      ['tools/call', 'advise_buy_or_wait'],
+    ] as const) {
+      captured.length = 0;
+      recordMcpCallMetric({
+        method,
+        tool,
+        userAgent: 'ClaudeBot/1.0',
+        outcome: 'success',
+        durationMs: 14.2,
+        emit: sink,
+      });
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        method,
+        tool: tool ?? 'none',
+        client_group: 'claude',
+        outcome: 'success',
+      });
+    }
+
     assert.equal(TELEMETRY_OUTCOMES.length, 4);
-    assert.equal(PUBLIC_API_ENDPOINTS.length, 6);
-    assert.ok(PUBLIC_API_ENDPOINTS.includes('/api/v1/rate/versus'));
+    assert.equal(PUBLIC_API_ENDPOINTS.length, 10);
+    for (const endpoint of [
+      '/api/v1/rate/versus',
+      '/api/v1/rate/ai-digest',
+      '/api/v1/rate/buy-or-wait',
+      '/api/v1/rate/watchlist/intent-parse',
+      '/api/v1/rate/watchlist/intent-match',
+    ] as const) {
+      assert.ok(PUBLIC_API_ENDPOINTS.includes(endpoint));
+      captured.length = 0;
+      recordPublicApiCallMetric({
+        endpoint,
+        userAgent: 'ChatGPT-User/1.0',
+        outcome: 'success',
+        durationMs: 9.8,
+        emit: sink,
+      });
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        endpoint,
+        client_group: 'chatgpt',
+        outcome: 'success',
+      });
+    }
   });
 
   test('freshness timestamp helpers normalize valid ISO-8601 UTC, reject corrupt dates, and avoid sparse-array holes', () => {

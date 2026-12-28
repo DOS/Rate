@@ -11,6 +11,7 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
+  normalizeZero,
   safeIsArray,
   safeIsError,
   sanitizeLoneSurrogates,
@@ -20,7 +21,10 @@ import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
   extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
 } from '@/server/rate/agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -348,7 +352,9 @@ export async function OPTIONS() {
  * fake-sale traps, cross-platform price spreads, and category counts for RAG
  * pipelines and AI agents.
  */
-export async function GET(request: NextRequest | Request) {
+async function handleAiDigestGet(
+  request: NextRequest | Request
+): Promise<NextResponse> {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     const clientIp = extractClientRateLimitKey(safeRequestHeaders(request));
@@ -525,4 +531,83 @@ export async function GET(request: NextRequest | Request) {
       errorHeaders
     );
   }
+}
+
+export async function GET(request: NextRequest | Request) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
+  }
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleAiDigestGet(request);
+  } catch (error) {
+    if (isTransientOutageError(error)) {
+      response = buildErrorResponse(
+        503,
+        'AI deal digest is temporarily unavailable',
+        'SERVICE_UNAVAILABLE',
+        null
+      );
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to load AI deal digest',
+        safeIsError(error) ? error : undefined,
+        NO_STORE_CORS_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement reject a built response.
+  }
+
+  try {
+    const existingNosniff = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existingNosniff !== 'string' ||
+      existingNosniff.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Never let nosniff header enforcement reject a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/ai-digest',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }
