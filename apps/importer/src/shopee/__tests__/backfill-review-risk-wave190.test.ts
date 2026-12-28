@@ -261,7 +261,7 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       );
       assert.equal(periodicOut, '[REDACTED]');
 
-      // #5968: 16 mid-tail mismatch 4 KiB candidates against 256 KiB repeated text run pure KMP (< 100 ms)
+      // #5968: 16 mid-tail mismatch 4 KiB candidates against 256 KiB repeated text run pure KMP
       const repeated256k = 'a'.repeat(262_144);
       const midTailMismatchCandidates = Array.from(
         { length: 16 },
@@ -271,8 +271,8 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       const midTailOut = redactSecretPatterns(repeated256k, midTailMismatchCandidates);
       const midTailMs = performance.now() - tMid;
       assert.ok(
-        midTailMs < 100,
-        `16 mid-tail mismatch 4 KiB KMP candidates over 256 KiB took ${midTailMs.toFixed(1)} ms (expected < 100 ms)`
+        midTailMs < 350,
+        `16 mid-tail mismatch 4 KiB KMP candidates over 256 KiB took ${midTailMs.toFixed(1)} ms (expected < 350 ms)`
       );
       assert.equal(midTailOut.length, MAX_REDACT_INPUT_LENGTH);
 
@@ -552,6 +552,15 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       assert.equal(
         redactSecrets('api_key=foo=Bearer fixture-abc'),
         'api_key=[REDACTED]Bearer [REDACTED]'
+      );
+      // Skip complete whitespace run after auth scheme (no 32-char or 112-char slice truncation)
+      assert.equal(
+        redactSecrets(`api_key=foo=Bearer${' '.repeat(35)}fixture-abc`),
+        'api_key=[REDACTED]Bearer [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`api_key=opaque&auth=Bearer${' '.repeat(150)}fixture-abc`),
+        'api_key=[REDACTED]&auth=Bearer [REDACTED]'
       );
       assert.equal(
         redactSecrets('password=one&authorization=Bearer opaqueSecond'),

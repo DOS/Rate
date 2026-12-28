@@ -766,9 +766,28 @@ const NEXT_SENSITIVE_AFTER_ESCAPED_WS_RE =
   /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*[^\s,;}]|(?:bearer|basic)\s+\S|auth\s*[:=]\s*token\s+\S)/i;
 
 const AMPERSAND_NEXT_SENSITIVE_FIELD_RE =
-  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]|(?:access_token|token|secret|key)=[^&\s"'`,;)}]|(?:[a-z0-9_.-]{1,64}\s*[:=]\s*)?(?:bearer|basic)\s+\S|auth\s*[:=]\s*token\s+\S)/i;
+  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]|(?:access_token|token|secret|key)=[^&\s"'`,;)}])/i;
 
-const AUTH_SCHEME_AFTER_DELIM_RE = /^(?:bearer|basic)\s+\S/i;
+const AMPERSAND_AUTH_SCHEME_PREFIX_RE =
+  /^(?:(?:[a-z0-9_.-]{1,64}\s*[:=]\s*)?(?:bearer|basic)|auth\s*[:=]\s*token)\s/i;
+
+const AUTH_SCHEME_AFTER_DELIM_RE = /^(?:bearer|basic)\s/i;
+
+function isWhitespaceAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  if (code <= 0x7f) {
+    return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  }
+  return /\s/u.test(text[index]!);
+}
+
+function hasNonWhitespaceAfter(text: string, start: number): boolean {
+  let pos = start;
+  while (pos < text.length && isWhitespaceAt(text, pos)) {
+    pos += 1;
+  }
+  return pos < text.length;
+}
 
 function isEmptyHeaderBoundary(
   fullMatch: string,
@@ -806,14 +825,20 @@ function getEscapedWhitespaceEnd(text: string, index: number): number {
 
 function startsWithAmpersandSensitiveField(input: string, index: number): boolean {
   if (index >= input.length) return false;
-  return AMPERSAND_NEXT_SENSITIVE_FIELD_RE.test(input.slice(index, index + 112));
+  const ahead = input.slice(index, index + 112);
+  if (AMPERSAND_NEXT_SENSITIVE_FIELD_RE.test(ahead)) {
+    return true;
+  }
+  const schemeMatch = AMPERSAND_AUTH_SCHEME_PREFIX_RE.exec(ahead);
+  return schemeMatch !== null && hasNonWhitespaceAfter(input, index + schemeMatch[0].length);
 }
 
 function startsWithAuthSchemeAfterDelim(input: string, index: number): boolean {
   if (index >= input.length) return false;
   const code = input.charCodeAt(index);
   if (code !== 0x42 && code !== 0x62) return false;
-  return AUTH_SCHEME_AFTER_DELIM_RE.test(input.slice(index, index + 32));
+  const schemeMatch = AUTH_SCHEME_AFTER_DELIM_RE.exec(input.slice(index, index + 8));
+  return schemeMatch !== null && hasNonWhitespaceAfter(input, index + schemeMatch[0].length);
 }
 
 function isKvUnquotedStopChar(text: string, index: number): boolean {
