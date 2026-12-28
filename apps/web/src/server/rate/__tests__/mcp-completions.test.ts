@@ -1,0 +1,952 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { MasterProduct } from '@/lib/rate-api';
+import type { PublicBusinessProfile } from '@/lib/business-directory';
+import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+} from '@/lib/rate-domain';
+import { BoundedSlidingWindowRateLimiter } from '../api-handler';
+import {
+  MCP_PROMPT_DEFINITIONS,
+  MCP_RESOURCE_DEFINITIONS,
+  MCP_RESOURCE_TEMPLATE_DEFINITIONS,
+  MCP_SERVER_INSTRUCTIONS,
+  MCP_TOOL_DEFINITIONS,
+  buildRateLlmsFullTxt,
+  buildRateLlmsTxt,
+  buildRateWellKnownMcpDescriptor,
+  handleMcpHttpPost,
+  type McpDataReaders,
+} from '../mcp';
+import {
+  DEAL_RADAR_CATEGORY_SLUGS,
+  MAX_MCP_COMPLETION_VALUE_LENGTH,
+  MAX_MCP_COMPLETION_VALUES,
+  MCP_COMPLETION_LOCALES,
+  MCP_COMPLETION_PERSONAS,
+  resolveMcpCompletion,
+} from '../mcp-completions';
+
+Object.assign(globalThis, { AsyncLocalStorage });
+
+const EM_EN_DASH_RE = /[\u2013\u2014]/;
+const TEN_SCALE_FORBIDDEN_RE =
+  /(?<![\w/.,-])\d+(?:[.,]\d+)?\s?\/\s?10(?:\.0)?(?![\w/])|\bout of 10\b|\b10[- ]point\b/i;
+
+function makeLimiter(maxRequests = 100): BoundedSlidingWindowRateLimiter {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests,
+    maxBuckets: 100,
+  });
+}
+
+function makeMcpRequest(body: unknown, rawBody?: string): Request {
+  return new Request('https://rate.vn/api/mcp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'x-forwarded-for': '203.0.113.57',
+    },
+    body: rawBody ?? JSON.stringify(body),
+  });
+}
+
+type FakeProduct = MasterProduct & { categorySlug: string };
+
+function fakeProduct(
+  slug: string,
+  categorySlug = 'smartphones',
+  meta?: { brand?: string; name?: string; model?: string; model_key?: string }
+): FakeProduct {
+  return {
+    id: `mp-${slug}`,
+    slug,
+    name: meta?.name ?? slug.replace(/-/g, ' '),
+    brand: meta?.brand ?? 'Apple',
+    model: meta?.model ?? slug.replace(/-/g, ' '),
+    model_key: meta?.model_key ?? slug.replace(/-/g, ':'),
+    categorySlug,
+  } as unknown as FakeProduct;
+}
+
+function fakeBusiness(
+  slug: string,
+  meta?: { name?: string; primary_domain?: string }
+): PublicBusinessProfile {
+  return {
+    id: `biz-${slug}`,
+    slug,
+    name: meta?.name ?? slug,
+    primary_domain: meta?.primary_domain ?? `${slug}.vn`,
+  } as unknown as PublicBusinessProfile;
+}
+
+interface CompletionRpcResponse {
+  result?: {
+    completion: {
+      values: string[];
+      total?: number;
+      hasMore: boolean;
+    };
+  };
+  error?: {
+    code: number;
+    message: string;
+  };
+}
+
+async function callComplete(
+  params: unknown,
+  options: {
+    readers?: Partial<McpDataReaders>;
+    rateLimiter?: BoundedSlidingWindowRateLimiter;
+    rawBody?: string;
+    id?: string | number;
+  } = {}
+): Promise<{ status: number; json: CompletionRpcResponse; headers: Headers }> {
+  const res = await handleMcpHttpPost(
+    makeMcpRequest(
+      {
+        jsonrpc: '2.0',
+        id: options.id ?? 'cmp-1',
+        method: 'completion/complete',
+        params,
+      },
+      options.rawBody
+    ),
+    {
+      readers: options.readers,
+      rateLimiter: options.rateLimiter ?? makeLimiter(),
+      auditUrlRateLimiter: makeLimiter(),
+    }
+  );
+  const json = (await res.json()) as CompletionRpcResponse;
+  return { status: res.status, json, headers: res.headers };
+}
+
+describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', () => {
+  it('advertises capabilities.completions: {} in initialize and well-known server card while keeping 21/4/8/5 counts', async () => {
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
+    assert.equal(MCP_RESOURCE_DEFINITIONS.length, 4);
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 8);
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 5);
+    assert.equal(DEAL_RADAR_CATEGORY_SLUGS.length, 19);
+
+    for (const version of ['2025-06-18', '2025-03-26', '2024-11-05'] as const) {
+      const res = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `init-${version}`,
+          method: 'initialize',
+          params: { protocolVersion: version, capabilities: {} },
+        }),
+        {
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        result: {
+          protocolVersion: string;
+          capabilities: Record<string, unknown>;
+        };
+      };
+      assert.equal(body.result.protocolVersion, version);
+      assert.deepEqual(body.result.capabilities.completions, {});
+    }
+
+    const descriptor = buildRateWellKnownMcpDescriptor() as {
+      capabilities: Record<string, unknown>;
+      tools: unknown[];
+      resources: unknown[];
+      resourceTemplates: unknown[];
+      prompts: unknown[];
+    };
+    assert.deepEqual(descriptor.capabilities.completions, {});
+    assert.equal(descriptor.tools.length, 21);
+    assert.equal(descriptor.resources.length, 4);
+    assert.equal(descriptor.resourceTemplates.length, 8);
+    assert.equal(descriptor.prompts.length, 5);
+  });
+
+  it('documents completion/complete in MCP_SERVER_INSTRUCTIONS, llms.txt (<= 20 KB), and llms-full.txt (<= 30 KB)', () => {
+    assert.ok(MCP_SERVER_INSTRUCTIONS.includes('completion/complete'));
+    assert.equal(EM_EN_DASH_RE.test(MCP_SERVER_INSTRUCTIONS), false);
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(MCP_SERVER_INSTRUCTIONS), false);
+
+    const llmsTxt = buildRateLlmsTxt();
+    assert.ok(llmsTxt.includes('completion/complete'));
+    assert.ok(
+      Buffer.byteLength(llmsTxt, 'utf8') <= 20 * 1024,
+      `llms.txt exceeded 20 KB: ${Buffer.byteLength(llmsTxt, 'utf8')} bytes`
+    );
+    assert.equal(EM_EN_DASH_RE.test(llmsTxt), false);
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(llmsTxt), false);
+
+    const llmsFullTxt = buildRateLlmsFullTxt();
+    assert.ok(llmsFullTxt.includes('completion/complete'));
+    assert.ok(
+      Buffer.byteLength(llmsFullTxt, 'utf8') <= 30 * 1024,
+      `llms-full.txt exceeded 30 KB: ${Buffer.byteLength(llmsFullTxt, 'utf8')} bytes`
+    );
+    assert.equal(EM_EN_DASH_RE.test(llmsFullTxt), false);
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(llmsFullTxt), false);
+  });
+
+  it('completes all 5 workflow prompt arguments including persona, Deal Radar categories, budgets, goals, and live slugs', async () => {
+    // Mimic production search_master_products: matches brand/name/model/model_key
+    // (never slug) and honors params.limit.
+    const productReaders: Partial<McpDataReaders> = {
+      getCachedMasterProducts: async (params) => {
+        const all = [
+          fakeProduct('apple-iphone-16-pro-max-256gb', 'smartphones', {
+            brand: 'Apple',
+            name: 'Apple iPhone 16 Pro Max 256GB',
+            model: 'iPhone 16 Pro Max',
+            model_key: 'apple:iphone-16-pro-max:256gb',
+          }),
+          fakeProduct('samsung-galaxy-s25-ultra-256gb', 'smartphones', {
+            brand: 'Samsung',
+            name: 'Samsung Galaxy S25 Ultra 256GB',
+            model: 'Galaxy S25 Ultra',
+            model_key: 'samsung:galaxy-s25-ultra:256gb',
+          }),
+          fakeProduct('samsung-galaxy-s25-plus-256gb', 'smartphones', {
+            brand: 'Samsung',
+            name: 'Samsung Galaxy S25 Plus 256GB',
+            model: 'Galaxy S25 Plus',
+            model_key: 'samsung:galaxy-s25-plus:256gb',
+          }),
+          fakeProduct('apple-macbook-air-m4-16gb', 'laptops', {
+            brand: 'Apple',
+            name: 'Apple MacBook Air M4 16GB',
+            model: 'MacBook Air M4',
+            model_key: 'apple:macbook-air-m4:16gb',
+          }),
+        ];
+        const needle = params?.search?.trim().toLowerCase() ?? '';
+        const filtered = all.filter((item) => {
+          if (
+            params?.categorySlug &&
+            item.categorySlug !== params.categorySlug
+          ) {
+            return false;
+          }
+          if (needle.length > 0) {
+            const haystack =
+              `${item.brand} ${item.name} ${item.model} ${item.model_key}`.toLowerCase();
+            return haystack.includes(needle);
+          }
+          return true;
+        });
+        return typeof params?.limit === 'number'
+          ? filtered.slice(0, params.limit)
+          : filtered;
+      },
+    };
+
+    // 1. compare-products: use_case, locale, query_or_slugs (single + multi)
+    const useCaseRes = await callComplete({
+      ref: { type: 'ref/prompt', name: 'compare-products' },
+      argument: { name: 'use_case', value: '' },
+    });
+    assert.equal(useCaseRes.status, 200);
+    assert.deepEqual(useCaseRes.json.result?.completion.values, [
+      ...MCP_COMPLETION_PERSONAS,
+    ]);
+    assert.equal(useCaseRes.json.result?.completion.hasMore, false);
+
+    const useCaseFiltered = await callComplete({
+      ref: { type: 'ref/prompt', name: 'compare-products' },
+      argument: { name: 'use_case', value: 'c' },
+    });
+    assert.deepEqual(useCaseFiltered.json.result?.completion.values, [
+      'camera',
+      'creator',
+      'commute_anc',
+      'calls_work',
+    ]);
+
+    const compareSingle = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'compare-products' },
+        argument: { name: 'query_or_slugs', value: 'apple-i' },
+        context: { arguments: { category: 'smartphones' } },
+      },
+      { readers: productReaders }
+    );
+    assert.deepEqual(compareSingle.json.result?.completion.values, [
+      'apple-iphone-16-pro-max-256gb',
+    ]);
+
+    const comparePartialTrailing = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'compare-products' },
+        argument: { name: 'query_or_slugs', value: 'samsung-galaxy-s25-u' },
+        context: { arguments: { category: 'smartphones' } },
+      },
+      { readers: productReaders }
+    );
+    assert.deepEqual(comparePartialTrailing.json.result?.completion.values, [
+      'samsung-galaxy-s25-ultra-256gb',
+    ]);
+
+    const compareMulti = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'compare-products' },
+        argument: {
+          name: 'query_or_slugs',
+          value: 'apple-iphone-16-pro-max-256gb, sam',
+        },
+      },
+      { readers: productReaders }
+    );
+    assert.deepEqual(compareMulti.json.result?.completion.values, [
+      'apple-iphone-16-pro-max-256gb, samsung-galaxy-s25-ultra-256gb',
+      'apple-iphone-16-pro-max-256gb, samsung-galaxy-s25-plus-256gb',
+    ]);
+
+    const compareMaxed = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'compare-products' },
+        argument: {
+          name: 'query_or_slugs',
+          value: 'a, b, c, d, sam',
+        },
+      },
+      { readers: productReaders }
+    );
+    assert.deepEqual(compareMaxed.json.result?.completion, {
+      values: [],
+      total: 0,
+      hasMore: false,
+    });
+
+    // 2. find-real-deals: category (all + 19 Deal Radar categories), budget_vnd, locale
+    const dealsCat = await callComplete({
+      ref: { type: 'ref/prompt', name: 'find-real-deals' },
+      argument: { name: 'category', value: '' },
+    });
+    const dealValues = dealsCat.json.result?.completion.values ?? [];
+    assert.equal(dealValues.length, 20);
+    assert.equal(dealsCat.json.result?.completion.total, 20);
+    assert.ok(dealValues.includes('all'));
+    for (const slug of dealValues) {
+      if (slug === 'all') continue;
+      assert.equal(
+        isPlaceCategorySlug(slug),
+        false,
+        `unexpected place: ${slug}`
+      );
+      assert.equal(
+        isOrganizationCategorySlug(slug),
+        false,
+        `unexpected org: ${slug}`
+      );
+    }
+
+    const dealsBudget = await callComplete({
+      ref: { type: 'ref/prompt', name: 'find-real-deals' },
+      argument: { name: 'budget_vnd', value: '1' },
+    });
+    assert.deepEqual(dealsBudget.json.result?.completion.values, [
+      '10000000',
+      '15000000',
+      '100000000',
+    ]);
+
+    // 3. audit-merchant-trust: merchant_query + locale
+    const merchantPrompt = await callComplete({
+      ref: { type: 'ref/prompt', name: 'audit-merchant-trust' },
+      argument: { name: 'merchant_query', value: 'cell' },
+    });
+    assert.deepEqual(merchantPrompt.json.result?.completion.values, [
+      'cellphones',
+    ]);
+
+    const merchantAll = await callComplete({
+      ref: { type: 'ref/prompt', name: 'audit-merchant-trust' },
+      argument: { name: 'merchant_query', value: '' },
+    });
+    assert.equal(merchantAll.json.result?.completion.total, 22);
+
+    // 4. build-shopping-plan: goal (vi/en), budget_vnd, locale
+    const goalVi = await callComplete({
+      ref: { type: 'ref/prompt', name: 'build-shopping-plan' },
+      argument: { name: 'goal', value: 'laptop' },
+      context: { arguments: { locale: 'vi' } },
+    });
+    assert.ok(
+      goalVi.json.result?.completion.values.some((v) => v.includes('duoi 25tr'))
+    );
+
+    const goalEn = await callComplete({
+      ref: { type: 'ref/prompt', name: 'build-shopping-plan' },
+      argument: { name: 'goal', value: 'laptop' },
+      context: { arguments: { locale: 'en' } },
+    });
+    assert.ok(
+      goalEn.json.result?.completion.values.some((v) =>
+        v.includes('genuine deal')
+      )
+    );
+
+    const localeRes = await callComplete({
+      ref: { type: 'ref/prompt', name: 'build-shopping-plan' },
+      argument: { name: 'locale', value: '' },
+    });
+    assert.deepEqual(localeRes.json.result?.completion.values, [
+      ...MCP_COMPLETION_LOCALES,
+    ]);
+
+    // 5. advise-buy-or-wait: slug + locale
+    const adviseRes = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+        argument: { name: 'slug', value: 'apple-m' },
+      },
+      { readers: productReaders }
+    );
+    assert.deepEqual(adviseRes.json.result?.completion.values, [
+      'apple-macbook-air-m4-16gb',
+    ]);
+  });
+
+  it('completes all 8 resource templates and restricts rate://digest/deals/{category} to strictly 19 retail/service categories', async () => {
+    const templateReaders: Partial<McpDataReaders> = {
+      getCachedMasterProducts: async (params) => {
+        if (params?.categorySlug === 'chains') {
+          return [fakeProduct('highlands-coffee', 'chains')];
+        }
+        if (params?.categorySlug === 'banks') {
+          return [
+            fakeProduct('vietcombank', 'banks'),
+            fakeProduct('highlands-coffee', 'chains'),
+          ];
+        }
+        const catalog = [
+          fakeProduct('apple-iphone-16-pro-max-256gb', 'smartphones'),
+          fakeProduct('samsung-galaxy-s25-ultra-256gb', 'smartphones'),
+          fakeProduct('lg-oled-c4-55', 'tvs'),
+        ];
+        return catalog.filter(
+          (item) =>
+            !params?.categorySlug || item.categorySlug === params.categorySlug
+        );
+      },
+      listPublicBusinesses: async (options) => {
+        const all = [
+          fakeBusiness('fpt-retail', {
+            name: 'FPT Retail',
+            primary_domain: 'fptshop.com.vn',
+          }),
+          fakeBusiness('cellphones', {
+            name: 'CellphoneS',
+            primary_domain: 'cellphones.com.vn',
+          }),
+          fakeBusiness('example-com-vn', {
+            name: 'Cong ty TNHH Mau',
+            primary_domain: 'example.com.vn',
+          }),
+          fakeBusiness('invalid@email.com'),
+          fakeBusiness('__proto__'),
+        ];
+        const needle = options?.q?.trim().toLowerCase() ?? '';
+        const matched = all.filter((biz) => {
+          if (!needle) return true;
+          const haystack =
+            `${biz.slug} ${biz.name} ${biz.primary_domain ?? ''}`.toLowerCase();
+          return haystack.includes(needle);
+        });
+        return {
+          businesses: matched,
+          total: matched.length,
+        };
+      },
+    };
+
+    // 1. rate://product/{category}/{slug}
+    const prodCat = await callComplete({
+      ref: { type: 'ref/resource', uri: 'rate://product/{category}/{slug}' },
+      argument: { name: 'category', value: '' },
+    });
+    assert.equal(prodCat.json.result?.completion.total, 38);
+    assert.equal(prodCat.json.result?.completion.values.includes('all'), false);
+
+    const prodSlug = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://product/{category}/{slug}' },
+        argument: { name: 'slug', value: '' },
+        context: { arguments: { category: 'tvs' } },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(prodSlug.json.result?.completion.values, [
+      'lg-oled-c4-55',
+    ]);
+
+    // 2. rate://merchant/{id}
+    const merch = await callComplete({
+      ref: { type: 'ref/resource', uri: 'rate://merchant/{id}' },
+      argument: { name: 'id', value: 'sh' },
+    });
+    assert.ok(merch.json.result?.completion.values.includes('shopee'));
+    assert.ok(merch.json.result?.completion.values.includes('shopdunk'));
+
+    // 3. rate://business/{slug} (empty, hyphenated prefix, and exact slug)
+    const biz = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: '' },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(biz.json.result?.completion.values, [
+      'fpt-retail',
+      'cellphones',
+      'example-com-vn',
+    ]);
+
+    const bizHyphenPrefix = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'example-c' },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(bizHyphenPrefix.json.result?.completion.values, [
+      'example-com-vn',
+    ]);
+
+    const bizExact = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'example-com-vn' },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(bizExact.json.result?.completion.values, [
+      'example-com-vn',
+    ]);
+
+    // 4. rate://versus/{slugA}-vs-{slugB}
+    const versusB = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://versus/{slugA}-vs-{slugB}' },
+        argument: { name: 'slugB', value: '' },
+        context: {
+          arguments: {
+            category: 'smartphones',
+            slugA: 'apple-iphone-16-pro-max-256gb',
+          },
+        },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(versusB.json.result?.completion.values, [
+      'samsung-galaxy-s25-ultra-256gb',
+    ]);
+
+    // 5. rate://categories/{slug}
+    const catSlug = await callComplete({
+      ref: { type: 'ref/resource', uri: 'rate://categories/{slug}' },
+      argument: { name: 'slug', value: '' },
+    });
+    assert.equal(catSlug.json.result?.completion.total, 38);
+    assert.deepEqual(catSlug.json.result?.completion.values, [
+      ...ALL_CANONICAL_CATEGORY_SLUGS,
+    ]);
+
+    // 6. rate://chains/{slug}/branches
+    const chains = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://chains/{slug}/branches' },
+        argument: { name: 'slug', value: '' },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(chains.json.result?.completion.values, [
+      'highlands-coffee',
+      'vietcombank',
+    ]);
+
+    // 7. rate://reviewers/{slug}
+    const reviewers = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://reviewers/{slug}' },
+        argument: { name: 'slug', value: 'tech' },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(reviewers.json.result?.completion, {
+      values: [],
+      total: 0,
+      hasMore: false,
+    });
+
+    // 8. rate://digest/deals/{category} -> strictly 19 retail/service categories
+    const digestCat = await callComplete({
+      ref: { type: 'ref/resource', uri: 'rate://digest/deals/{category}' },
+      argument: { name: 'category', value: '' },
+    });
+    assert.equal(digestCat.json.result?.completion.total, 19);
+    assert.equal(digestCat.json.result?.completion.values.length, 19);
+    assert.equal(digestCat.json.result?.completion.hasMore, false);
+    assert.equal(
+      digestCat.json.result?.completion.values.includes('all'),
+      false
+    );
+    assert.equal(
+      digestCat.json.result?.completion.values.includes('restaurants'),
+      false
+    );
+    assert.equal(
+      digestCat.json.result?.completion.values.includes('chains'),
+      false
+    );
+    assert.equal(
+      digestCat.json.result?.completion.values.includes('banks'),
+      false
+    );
+    assert.equal(
+      digestCat.json.result?.completion.values.includes('schools'),
+      false
+    );
+    assert.deepEqual(digestCat.json.result?.completion.values, [
+      ...DEAL_RADAR_CATEGORY_SLUGS,
+    ]);
+  });
+
+  it('caps completions at 100 values, omits total on truncated live reads, and drops PII, IMEI, emails, UUIDs, and unsafe slugs', async () => {
+    const many = Array.from({ length: 125 }, (_, i) =>
+      fakeProduct(`phone-model-${String(i).padStart(3, '0')}`)
+    );
+    const dirty = [
+      fakeProduct('buyer@example.com'),
+      fakeProduct('356938035643809'), // 15-digit IMEI
+      fakeProduct('0901234567'), // VN phone
+      fakeProduct('550e8400-e29b-41d4-a716-446655440000'), // UUID internal ID
+      fakeProduct('__proto__'),
+      fakeProduct('constructor'),
+      fakeProduct('bad\u2014dash-slug'),
+      fakeProduct('bad\u0000ctrl'),
+    ];
+    const outcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+        argument: { name: 'slug', value: '' },
+      },
+      {
+        getCachedMasterProducts: async (params) => {
+          const all = [...dirty, ...many];
+          return typeof params?.limit === 'number'
+            ? all.slice(0, params.limit)
+            : all;
+        },
+      }
+    );
+    assert.equal(outcome.kind, 'ok');
+    if (outcome.kind === 'ok') {
+      assert.equal(outcome.result.completion.values.length, 93);
+      assert.ok(
+        outcome.result.completion.values.length <= MAX_MCP_COMPLETION_VALUES
+      );
+      assert.equal(outcome.result.completion.total, undefined);
+      assert.equal(outcome.result.completion.hasMore, true);
+      assert.ok(
+        outcome.result.completion.values.every((v) =>
+          v.startsWith('phone-model-')
+        )
+      );
+    }
+
+    // Truncated business directory page also sets hasMore: true and omits total.
+    const bizOutcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: '' },
+      },
+      {
+        listPublicBusinesses: async () => ({
+          businesses: Array.from({ length: 50 }, (_, i) =>
+            fakeBusiness(`verified-biz-${String(i).padStart(2, '0')}`)
+          ),
+          total: 80,
+        }),
+      }
+    );
+    assert.equal(bizOutcome.kind, 'ok');
+    if (bizOutcome.kind === 'ok') {
+      assert.equal(bizOutcome.result.completion.values.length, 50);
+      assert.equal(bizOutcome.result.completion.total, undefined);
+      assert.equal(bizOutcome.result.completion.hasMore, true);
+    }
+
+    // Allows MCP _meta (e.g. progressToken) over HTTP JSON-RPC.
+    const metaRes = await callComplete({
+      ref: { type: 'ref/prompt', name: 'find-real-deals' },
+      argument: { name: 'locale', value: '' },
+      _meta: { progressToken: 1 },
+    });
+    assert.equal(metaRes.status, 200);
+    assert.deepEqual(metaRes.json.result?.completion.values, ['vi', 'en']);
+
+    // Supports longer compare-products query_or_slugs lists (> 160 chars, <= 200 chars to match prompts/get).
+    const longPrev = `${'a'.repeat(70)}, ${'b'.repeat(70)}`;
+    const longCompareRes = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'compare-products' },
+        argument: { name: 'query_or_slugs', value: `${longPrev}, sam` },
+      },
+      {
+        readers: {
+          getCachedMasterProducts: async () => [
+            fakeProduct('samsung-galaxy-s25-ultra-256gb', 'smartphones', {
+              brand: 'Samsung',
+              name: 'Samsung Galaxy S25 Ultra',
+            }),
+          ],
+        },
+      }
+    );
+    assert.equal(longCompareRes.status, 200);
+    assert.deepEqual(longCompareRes.json.result?.completion.values, [
+      `${longPrev}, samsung-galaxy-s25-ultra-256gb`,
+    ]);
+    assert.ok(
+      (longCompareRes.json.result?.completion.values[0]?.length ?? 0) >
+        MAX_MCP_COMPLETION_VALUE_LENGTH
+    );
+  });
+
+  it('fails closed to empty results on live reader error or timeout without leaking error details', async () => {
+    const errRes = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+        argument: { name: 'slug', value: 'iphone' },
+      },
+      {
+        readers: {
+          getCachedMasterProducts: async () => {
+            throw new Error('PGRST500 secret_internal_table');
+          },
+        },
+      }
+    );
+    assert.equal(errRes.status, 200);
+    assert.deepEqual(errRes.json.result?.completion, {
+      values: [],
+      total: 0,
+      hasMore: false,
+    });
+
+    const timeoutOutcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+        argument: { name: 'slug', value: 'iphone' },
+      },
+      {
+        timeoutMs: 25,
+        getCachedMasterProducts: () =>
+          new Promise<MasterProduct[]>((resolve) => {
+            const t = setTimeout(
+              () => resolve([fakeProduct('late-slug')]),
+              250
+            );
+            t.unref();
+          }),
+      }
+    );
+    assert.equal(timeoutOutcome.kind, 'ok');
+    if (timeoutOutcome.kind === 'ok') {
+      assert.deepEqual(timeoutOutcome.result.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+  });
+
+  it('rejects unknown refs, unknown args, oversized/control/surrogate inputs, and prototype keys with -32602', async () => {
+    const invalidCases: Array<{ label: string; params: unknown }> = [
+      { label: 'missing params', params: undefined },
+      { label: 'array params', params: [] },
+      {
+        label: 'unknown prompt',
+        params: {
+          ref: { type: 'ref/prompt', name: 'non-existent-prompt' },
+          argument: { name: 'slug', value: '' },
+        },
+      },
+      {
+        label: 'unknown prompt arg',
+        params: {
+          ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+          argument: { name: 'unknown_arg', value: '' },
+        },
+      },
+      {
+        label: 'unknown resource template',
+        params: {
+          ref: { type: 'ref/resource', uri: 'rate://llms.txt' },
+          argument: { name: 'slug', value: '' },
+        },
+      },
+      {
+        label: 'unknown resource template arg',
+        params: {
+          ref: { type: 'ref/resource', uri: 'rate://digest/deals/{category}' },
+          argument: { name: 'slug', value: '' },
+        },
+      },
+      {
+        label: 'oversized value',
+        params: {
+          ref: { type: 'ref/prompt', name: 'find-real-deals' },
+          argument: {
+            name: 'category',
+            value: 'a'.repeat(MAX_MCP_COMPLETION_VALUE_LENGTH + 1),
+          },
+        },
+      },
+      {
+        label: 'control char in value',
+        params: {
+          ref: { type: 'ref/prompt', name: 'find-real-deals' },
+          argument: { name: 'category', value: 'smart\u0000phones' },
+        },
+      },
+      {
+        label: 'newline in value',
+        params: {
+          ref: { type: 'ref/prompt', name: 'find-real-deals' },
+          argument: { name: 'category', value: 'smart\nphones' },
+        },
+      },
+      {
+        label: 'bidi char in value',
+        params: {
+          ref: { type: 'ref/prompt', name: 'find-real-deals' },
+          argument: { name: 'category', value: 'smart\u202Ephones' },
+        },
+      },
+      {
+        label: 'lone surrogate in value',
+        params: {
+          ref: { type: 'ref/prompt', name: 'find-real-deals' },
+          argument: { name: 'category', value: 'smart\uD800phones' },
+        },
+      },
+      {
+        label: 'extra top-level key',
+        params: {
+          ref: { type: 'ref/prompt', name: 'find-real-deals' },
+          argument: { name: 'category', value: '' },
+          extra: true,
+        },
+      },
+      {
+        label: 'constructor key in context.arguments',
+        params: {
+          ref: { type: 'ref/prompt', name: 'find-real-deals' },
+          argument: { name: 'category', value: '' },
+          context: { arguments: { constructor: 'polluted' } },
+        },
+      },
+      {
+        label: 'prototype key in ref',
+        params: {
+          ref: {
+            type: 'ref/prompt',
+            name: 'find-real-deals',
+            prototype: 'bad',
+          },
+          argument: { name: 'category', value: '' },
+        },
+      },
+      {
+        label: 'toString key in argument',
+        params: {
+          ref: { type: 'ref/prompt', name: 'find-real-deals' },
+          argument: { name: 'category', value: '', toString: 'bad' },
+        },
+      },
+    ];
+
+    for (const tc of invalidCases) {
+      const outcome = await resolveMcpCompletion(tc.params);
+      assert.equal(
+        outcome.kind,
+        'invalid_params',
+        `expected invalid_params for ${tc.label}`
+      );
+      if (tc.params !== undefined && !tc.label.includes('lone surrogate')) {
+        const res = await callComplete(tc.params);
+        const isProtoGuardCase =
+          tc.label.includes('constructor key') ||
+          tc.label.includes('prototype key');
+        if (isProtoGuardCase) {
+          assert.ok(
+            res.status === 200 || res.status === 400,
+            `expected HTTP 200/400 for ${tc.label}`
+          );
+          assert.ok(
+            res.json.error?.code === -32602 || res.json.error?.code === -32600,
+            `expected -32602/-32600 for ${tc.label}`
+          );
+        } else if (tc.label.includes('toString key')) {
+          // mcp.ts sanitizeJsonValueOrThrow strips Object.prototype keys like
+          // toString before dispatch while resolveMcpCompletion rejects them directly.
+          assert.equal(res.status, 200);
+          assert.equal(res.json.error, undefined);
+          assert.ok(res.json.result?.completion.values.includes('smartphones'));
+        } else {
+          assert.equal(res.status, 200, `expected HTTP 200 for ${tc.label}`);
+          assert.equal(
+            res.json.error?.code,
+            -32602,
+            `expected -32602 for ${tc.label}`
+          );
+        }
+      }
+    }
+
+    // Raw JSON body with literal "__proto__" key is rejected before execution
+    const protoRes = await callComplete(null, {
+      rawBody:
+        '{"jsonrpc":"2.0","id":"proto-1","method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"find-real-deals"},"argument":{"name":"category","value":""},"__proto__":{"admin":true}}}',
+    });
+    assert.ok(
+      protoRes.json.error?.code === -32602 ||
+        protoRes.json.error?.code === -32600
+    );
+  });
+
+  it('enforces shared MCP rate limiting on completion/complete', async () => {
+    const tightLimiter = makeLimiter(1);
+    const first = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'find-real-deals' },
+        argument: { name: 'locale', value: '' },
+      },
+      { rateLimiter: tightLimiter }
+    );
+    assert.equal(first.status, 200);
+
+    const second = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'find-real-deals' },
+        argument: { name: 'locale', value: '' },
+      },
+      { rateLimiter: tightLimiter }
+    );
+    assert.equal(second.status, 429);
+    assert.ok(second.headers.get('Retry-After'));
+  });
+});

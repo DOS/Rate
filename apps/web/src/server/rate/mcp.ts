@@ -356,6 +356,10 @@ import {
   executeAdviseBuyOrWait,
 } from './mcp-buy-or-wait';
 import {
+  MCP_COMPLETION_PERSONAS,
+  resolveMcpCompletion,
+} from './mcp-completions';
+import {
   INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
   checkIntentMatchDeploymentQuota,
   type IntentMatchQuotaCheckResult,
@@ -710,7 +714,7 @@ const MCP_CATEGORY_COVERAGE_TEXT = `${MCP_SUPPORTED_CATEGORY_COUNT} categories: 
 const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
   'For category-filtered tools (search_verified_catalog, get_genuine_deals), a category with no published items yet returns empty results; compare_devices_by_use_case returns its insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.';
 
-export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), zero-PII product origin/barcode/regulatory certification and DOS Chain attestation verification (verify_product_origin), and 8 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}, rate://digest/deals/{category}). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, origin/certification evidence, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
+export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), zero-PII product origin/barcode/regulatory certification and DOS Chain attestation verification (verify_product_origin), 8 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}, rate://digest/deals/{category}), and completion/complete autocomplete for all 5 workflow prompts and 8 resource templates (bounded <= 100 values). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, origin/certification evidence, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -1074,26 +1078,7 @@ const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
   locale: MCP_LOCALE_FIELD,
 });
 
-const COMPARE_PERSONA_VALUES = [
-  'balanced',
-  'default',
-  'photography',
-  'camera',
-  'gaming',
-  'endurance',
-  'business',
-  'office',
-  'creator',
-  'fitness',
-  'smart_daily',
-  'audiophile',
-  'commute_anc',
-  'calls_work',
-  'study_work',
-  'media',
-  'value_hunter',
-  'value',
-] as const;
+const COMPARE_PERSONA_VALUES = MCP_COMPLETION_PERSONAS;
 
 type ComparePersonaValue = (typeof COMPARE_PERSONA_VALUES)[number];
 
@@ -14909,6 +14894,7 @@ export async function handleMcpHttpPost(
               prompts: {
                 listChanged: false,
               },
+              completions: {},
             },
             serverInfo: MCP_SERVER_INFO,
             instructions: MCP_SERVER_INSTRUCTIONS,
@@ -15123,6 +15109,29 @@ export async function handleMcpHttpPost(
         return jsonRpcResultResponse(
           requestId,
           promptOutcome.result as unknown as Record<string, unknown>,
+          activeProtocolVersion
+        );
+      }
+
+      if (method === 'completion/complete') {
+        const completionOutcome = await resolveMcpCompletion(rawParams, {
+          getCachedMasterProducts: readers.getCachedMasterProducts,
+          listPublicBusinesses: readers.listPublicBusinesses,
+        });
+        if (completionOutcome.kind === 'invalid_params') {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            completionOutcome.message,
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        return jsonRpcResultResponse(
+          requestId,
+          completionOutcome.result as unknown as Record<string, unknown>,
           activeProtocolVersion
         );
       }
@@ -15954,6 +15963,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
       prompts: {
         listChanged: false,
       },
+      completions: {},
     },
     tools: MCP_TOOL_DEFINITIONS.map((tool) => ({
       name: tool.name,
@@ -16153,13 +16163,14 @@ export function buildRateLlmsTxt(): string {
       `- \`${MCP_RESOURCE_TEMPLATE_URI_REVIEWER}\` (\`text/markdown\`): Public reviewer or expert publication profile by \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY}\` (\`text/markdown\`): Category-scoped deal digest for any canonical category (5-star ratings, fake-sale traps).`,
       '',
-      '### MCP Workflow Prompts (`prompts/list`, `prompts/get`)',
+      '### MCP Workflow Prompts (`prompts/list`, `prompts/get`, `completion/complete`)',
       '',
       '- `compare-products` (`query_or_slugs`; optional `use_case`, `locale`): 2-to-4 item comparison citing verified floor prices, 5-star ratings, and DOSafe checks.',
       '- `find-real-deals` (optional `category`, `budget_vnd`, `locale`): Anti-fake-discount deals backed by 30-day baselines and DOSafe filters.',
       '- `audit-merchant-trust` (`merchant_query`; optional `locale`): Storefront/listing audit combining DOSafe scam risk and Review Trust Model v2.',
       '- `build-shopping-plan` (`goal`; optional `budget_vnd`, `locale`): End-to-end verified shopping plan orchestrating intent match -> compare -> merchant trust -> combo cart.',
       '- `advise-buy-or-wait` (`slug`; optional `locale`): Buy-or-wait timing check citing 30d/90d floor, fake-sale risks, and 5-star ratings.',
+      '- Interactive autocomplete (`completion/complete`): Bounded (`<= 100`) suggestions for all 5 prompts and 8 resource templates (19 Deal Radar categories on `rate://digest/deals/{category}`).',
       '',
       '## 22 Tracked Vietnamese Retail Platforms',
       '',
@@ -16258,7 +16269,7 @@ export function buildRateLlmsFullTxt(): string {
       `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
       `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
-      `- Surface Counts: ${MCP_TOOL_DEFINITIONS.length} tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} dynamic templates, ${MCP_PROMPT_DEFINITIONS.length} workflow prompts.`,
+      `- Surface Counts: ${MCP_TOOL_DEFINITIONS.length} tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} dynamic templates, ${MCP_PROMPT_DEFINITIONS.length} workflow prompts. Interactive autocomplete is available via \`completion/complete\`.`,
       '- Localization: The 16 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`); catalog/item tools add localized `display_name` while preserving raw `name`, while `advise_buy_or_wait` localizes `reasons` and `summary_markdown`.',
       '',
       ...toolDetails,
@@ -16277,7 +16288,7 @@ export function buildRateLlmsFullTxt(): string {
           `- \`${template.uriTemplate}\` (\`${template.mimeType}\`) - ${template.title}: ${template.description}`
       ),
       '',
-      '### MCP Workflow Prompts (`prompts/list`, `prompts/get`)',
+      '### MCP Workflow Prompts (`prompts/list`, `prompts/get`, `completion/complete`)',
       '',
       ...MCP_PROMPT_DEFINITIONS.map((prompt) => {
         const argList = prompt.arguments
