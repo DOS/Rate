@@ -995,9 +995,13 @@ export async function runBoundedDealsTriageBatch(
           redirect: 'error',
           signal: controller.signal,
         });
-        if (signal?.aborted || controller.signal.aborted) {
+        if (signal?.aborted) {
           cancelUnreadResponseBody(response);
           return { kind: 'aborted' };
+        }
+        if (controller.signal.aborted) {
+          cancelUnreadResponseBody(response);
+          return { kind: 'error', message: copy.errorNetwork };
         }
         if (!response.ok) {
           cancelUnreadResponseBody(response);
@@ -1033,8 +1037,11 @@ export async function runBoundedDealsTriageBatch(
         if (parsed.kind !== 'ok') {
           return { kind: 'error', message: copy.errorInvalidResponse };
         }
-        if (signal?.aborted || controller.signal.aborted) {
+        if (signal?.aborted) {
           return { kind: 'aborted' };
+        }
+        if (controller.signal.aborted) {
+          return { kind: 'error', message: copy.errorNetwork };
         }
         cache.set(cacheKey, parsed.data);
         return { kind: 'ok', data: parsed.data };

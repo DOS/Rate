@@ -485,7 +485,7 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     assert.equal(abortedRes.aborted, true);
     assert.equal(calledAfterAbort, false);
 
-    // Timeout safety.
+    // Timeout safety (including a fetchImpl that ignores abort signal and resolves late).
     const timeoutRes = await runBoundedDealsTriageBatch({
       items: [makeRadarDeal('slow-deal')],
       locale: 'en',
@@ -502,6 +502,45 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     assert.equal(
       timeoutRes.errors['slow-deal'],
       resolveDealsAiTriageCopy('en').errorNetwork
+    );
+
+    const lateCache = new Map<string, BuyOrWaitResult>();
+    const lateTimeoutRes = await runBoundedDealsTriageBatch({
+      items: [makeRadarDeal('late-deal'), makeRadarDeal('after-late-deal')],
+      locale: 'en',
+      cache: lateCache,
+      maxConcurrency: 1,
+      timeoutMs: 15,
+      fetchImpl: async (input) => {
+        const slug = new URL(
+          typeof input === 'string' ? input : input.toString(),
+          'https://rate.vn'
+        ).searchParams.get('slug');
+        if (slug === 'late-deal') {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return new Response(
+            JSON.stringify({ ok: true, data: makeAdvice(slug, 'buy_now') }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: makeAdvice('after-late-deal', 'good_price'),
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    assert.equal(lateTimeoutRes.aborted, false);
+    assert.equal(
+      lateTimeoutRes.errors['late-deal'],
+      resolveDealsAiTriageCopy('en').errorNetwork
+    );
+    assert.equal(lateCache.has('late-deal:en'), false);
+    assert.equal(
+      lateTimeoutRes.results['after-late-deal']?.verdict,
+      'good_price'
     );
 
     // Payload parser rejects invalid confidence / verdict / oversized target.
