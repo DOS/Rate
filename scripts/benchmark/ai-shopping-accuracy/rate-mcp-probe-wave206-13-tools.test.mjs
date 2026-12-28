@@ -793,7 +793,7 @@ test('Extended probe catches PII leakage, /10 text, em-dash, stale timestamps, a
   assert.equal(report.summary.allPassed, false);
 });
 
-test('Record-edit timestamps accept 30-day-old records but reject future skew', async () => {
+test('Record-edit timestamps accept 30-day-old records but reject future skew and stale price_observed_at', async () => {
   const base = getBaseExtended();
   const thirtyDaysAgo = '2026-11-28T06:00:00.000Z';
   const futureIso = '2026-12-29T06:00:00.000Z';
@@ -804,6 +804,27 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew', 
     evaluatedAt: NOW_ISO,
     fetchImpl: createMockFetch({
       extendedOverrides: {
+        compare_devices_by_use_case: {
+          ...base.compare_devices_by_use_case,
+          devices: base.compare_devices_by_use_case.devices.map((d) => ({
+            ...d,
+            observed_at: thirtyDaysAgo,
+            price_observed_at: NOW_ISO,
+          })),
+        },
+        calculate_effective_price: {
+          ...base.calculate_effective_price,
+          observed_at: thirtyDaysAgo,
+          price_observed_at: NOW_ISO,
+          product: {
+            ...base.calculate_effective_price.product,
+            observed_at: thirtyDaysAgo,
+          },
+        },
+        get_item_review_highlights: {
+          ...base.get_item_review_highlights,
+          observed_at: thirtyDaysAgo,
+        },
         get_merchant_trust_profile: {
           ...base.get_merchant_trust_profile,
           observed_at: thirtyDaysAgo,
@@ -839,6 +860,9 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew', 
   });
 
   for (const toolName of [
+    'compare_devices_by_use_case',
+    'calculate_effective_price',
+    'get_item_review_highlights',
     'get_merchant_trust_profile',
     'get_item_relations',
     'search_verified_businesses',
@@ -854,6 +878,25 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew', 
     evaluatedAt: NOW_ISO,
     fetchImpl: createMockFetch({
       extendedOverrides: {
+        compare_devices_by_use_case: {
+          ...base.compare_devices_by_use_case,
+          devices: base.compare_devices_by_use_case.devices.map((d) => ({
+            ...d,
+            observed_at: futureIso,
+          })),
+        },
+        calculate_effective_price: {
+          ...base.calculate_effective_price,
+          observed_at: futureIso,
+          product: {
+            ...base.calculate_effective_price.product,
+            observed_at: futureIso,
+          },
+        },
+        get_item_review_highlights: {
+          ...base.get_item_review_highlights,
+          observed_at: futureIso,
+        },
         get_merchant_trust_profile: {
           ...base.get_merchant_trust_profile,
           observed_at: futureIso,
@@ -889,6 +932,9 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew', 
   });
 
   for (const toolName of [
+    'compare_devices_by_use_case',
+    'calculate_effective_price',
+    'get_item_review_highlights',
     'get_merchant_trust_profile',
     'get_item_relations',
     'search_verified_businesses',
@@ -897,9 +943,34 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew', 
     assert.equal(futureReport.tools[toolName].status, 'fail', `${toolName} should reject future skew`);
     assert.equal(futureReport.tools[toolName].scored.freshnessValid, false);
   }
+
+  // Fresh record-edit observed_at with stale price_observed_at must still fail.
+  const stalePriceReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    maxFreshnessHours: 24,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        compare_devices_by_use_case: {
+          ...base.compare_devices_by_use_case,
+          devices: base.compare_devices_by_use_case.devices.map((d) => ({
+            ...d,
+            price_observed_at: thirtyDaysAgo,
+          })),
+        },
+        calculate_effective_price: {
+          ...base.calculate_effective_price,
+          price_observed_at: thirtyDaysAgo,
+        },
+      },
+    }),
+  });
+
+  assert.equal(stalePriceReport.tools.compare_devices_by_use_case.status, 'fail');
+  assert.equal(stalePriceReport.tools.calculate_effective_price.status, 'fail');
 });
 
-test('Third-party titles/names allow dashes while preserving PII scan, and branch phone allows mobile format only', async () => {
+test('Third-party titles/unclustered display_name allow dashes while preserving PII scan, and branch phone allows VN phone formats only', async () => {
   const base = getBaseExtended();
 
   const passReport = await runExtendedMcpToolsProbe({
@@ -927,7 +998,9 @@ test('Third-party titles/names allow dashes while preserving PII scan, and branc
           listings: [
             {
               ...base.get_merchant_trust_profile.listings[0],
+              master_slug: null,
               title: 'iPhone 16 Pro Max \u2013 256GB',
+              display_name: 'iPhone 16 Pro Max \u2013 256GB',
             },
           ],
         },
@@ -948,6 +1021,29 @@ test('Third-party titles/names allow dashes while preserving PII scan, and branc
   assert.equal(passReport.tools.get_merchant_trust_profile.status, 'pass');
   assert.equal(passReport.tools.get_chain_branches.status, 'pass');
 
+  // Clustered listing display_name with dash must still fail Rate hygiene.
+  const clusteredDashReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        get_merchant_trust_profile: {
+          ...base.get_merchant_trust_profile,
+          listings: [
+            {
+              ...base.get_merchant_trust_profile.listings[0],
+              master_slug: 'apple-iphone-16-pro-max-256gb',
+              display_name: 'iPhone 16 Pro Max \u2013 256GB',
+            },
+          ],
+        },
+      },
+    }),
+  });
+  assert.equal(clusteredDashReport.tools.get_merchant_trust_profile.status, 'fail');
+  assert.equal(clusteredDashReport.tools.get_merchant_trust_profile.scored.hygiene.hasDashViolation, true);
+
+  // Email in offer title, email in phone, and 15-digit IMEI in phone must fail PII scan.
   const piiReport = await runExtendedMcpToolsProbe({
     delayMs: 0,
     evaluatedAt: NOW_ISO,
@@ -965,7 +1061,7 @@ test('Third-party titles/names allow dashes while preserving PII scan, and branc
           branches: [
             {
               ...base.get_chain_branches.branches[0],
-              phone: 'manager@example.com',
+              phone: '123456789012345',
             },
           ],
         },
@@ -977,6 +1073,47 @@ test('Third-party titles/names allow dashes while preserving PII scan, and branc
   assert.equal(piiReport.tools.calculate_effective_price.scored.piiFree, false);
   assert.equal(piiReport.tools.get_chain_branches.status, 'fail');
   assert.equal(piiReport.tools.get_chain_branches.scored.piiFree, false);
+
+  // Entity slug mismatches must fail for merchant, chain, relations, business, and reviewer.
+  const mismatchReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        get_merchant_trust_profile: {
+          ...base.get_merchant_trust_profile,
+          query: { id: null, slug: 'other-merchant' },
+        },
+        get_chain_branches: {
+          ...base.get_chain_branches,
+          slug: 'other-chain',
+        },
+        get_item_relations: {
+          ...base.get_item_relations,
+          slug: 'other-item',
+        },
+        get_business_profile: {
+          ...base.get_business_profile,
+          slug: 'other-business',
+        },
+        get_reviewer_profile: {
+          ...base.get_reviewer_profile,
+          slug: 'other-reviewer',
+        },
+      },
+    }),
+  });
+
+  for (const toolName of [
+    'get_merchant_trust_profile',
+    'get_chain_branches',
+    'get_item_relations',
+    'get_business_profile',
+    'get_reviewer_profile',
+  ]) {
+    assert.equal(mismatchReport.tools[toolName].status, 'fail', `${toolName} should fail slug mismatch`);
+    assert.ok(mismatchReport.tools[toolName].scored.errors.includes('slug_mismatch'));
+  }
 });
 
 test('Wave 206 touched files contain zero Unicode em-dashes, en-dashes, or HTML dash entities', () => {

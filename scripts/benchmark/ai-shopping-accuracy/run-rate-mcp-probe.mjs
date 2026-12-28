@@ -1743,7 +1743,14 @@ function checkRecordTimestamp(rawIso, options = {}) {
   return base;
 }
 
-const PUBLIC_BRANCH_PHONE_RE = /^\+?[\d\s().-]{7,20}$/;
+const PUBLIC_BRANCH_PHONE_COMPACT_RE =
+  /^(?:(?:\+?84|0)\d{8,10}|1[89]00\d{4,6})$/;
+
+function isPublicBranchPhoneString(value) {
+  if (typeof value !== 'string') return false;
+  const compact = value.trim().replace(/[\s().-]/g, '');
+  return PUBLIC_BRANCH_PHONE_COMPACT_RE.test(compact);
+}
 
 function omitPaths(node, pathSegments, predicate = null) {
   if (node === null || node === undefined || typeof node !== 'object') {
@@ -1758,7 +1765,7 @@ function omitPaths(node, pathSegments, predicate = null) {
     return node;
   }
   if (rest.length === 0) {
-    if (predicate && !predicate(node[head])) return node;
+    if (predicate && !predicate(node[head], node)) return node;
     const copy = { ...node };
     delete copy[head];
     return copy;
@@ -1766,6 +1773,18 @@ function omitPaths(node, pathSegments, predicate = null) {
   const nextVal = omitPaths(node[head], rest, predicate);
   if (nextVal === node[head]) return node;
   return { ...node, [head]: nextVal };
+}
+
+function applyPathExemptions(root, entries) {
+  let target = root;
+  for (const entry of entries) {
+    if (Array.isArray(entry)) {
+      target = omitPaths(target, entry);
+    } else if (entry && Array.isArray(entry.path)) {
+      target = omitPaths(target, entry.path, entry.predicate ?? null);
+    }
+  }
+  return target;
 }
 
 function checkExtendedEnvelope(
@@ -1792,18 +1811,8 @@ function applyExtendedHygieneAndPii(
   errors,
   { hygieneExemptPaths = [], piiExemptPaths = [] } = {}
 ) {
-  let hygieneTarget = data;
-  for (const p of hygieneExemptPaths) {
-    hygieneTarget = omitPaths(hygieneTarget, p);
-  }
-  let piiTarget = data;
-  for (const entry of piiExemptPaths) {
-    if (Array.isArray(entry)) {
-      piiTarget = omitPaths(piiTarget, entry);
-    } else if (entry && Array.isArray(entry.path)) {
-      piiTarget = omitPaths(piiTarget, entry.path, entry.predicate ?? null);
-    }
-  }
+  const hygieneTarget = applyPathExemptions(data, hygieneExemptPaths);
+  const piiTarget = applyPathExemptions(data, piiExemptPaths);
   const hygiene = checkStructuredHygiene(hygieneTarget).hygiene;
   const pii = checkStructuredHygiene(piiTarget).pii;
   if (!hygiene.pass) {
@@ -1889,7 +1898,7 @@ function scoreCompareDevicesResponse(data, options = {}) {
         citationsValid = false;
         errors.push(`device_${i}_missing_or_foreign_citation_url`);
       }
-      const devObs = checkFreshnessTimestamp(dev.observed_at, options);
+      const devObs = checkRecordTimestamp(dev.observed_at, options);
       if (!devObs.valid) {
         freshnessValid = false;
         errors.push(`device_${i}_observed_at_${devObs.reason}`);
@@ -1979,7 +1988,8 @@ function scoreEffectivePriceResponse(data, options = {}) {
     data,
     'calculate_effective_price',
     options,
-    errors
+    errors,
+    { recordEditTimestamp: true }
   );
   if (data.is_reference_estimate !== true) {
     errors.push('is_reference_estimate_must_be_true');
@@ -2014,7 +2024,7 @@ function scoreEffectivePriceResponse(data, options = {}) {
       citationsValid = false;
       errors.push('product_missing_or_foreign_citation_url');
     }
-    const prodObs = checkFreshnessTimestamp(data.product.observed_at, options);
+    const prodObs = checkRecordTimestamp(data.product.observed_at, options);
     if (!prodObs.valid) {
       freshnessValid = false;
       errors.push(`product_observed_at_${prodObs.reason}`);
@@ -2105,7 +2115,15 @@ function scoreMerchantTrustProfileResponse(data, options = {}) {
     { recordEditTimestamp: true }
   );
   if (typeof data.found !== 'boolean') errors.push('found_must_be_boolean');
-  if (!isPlainObject(data.query)) errors.push('missing_query_object');
+  if (!isPlainObject(data.query)) {
+    errors.push('missing_query_object');
+  } else if (
+    isNonEmptyString(options.expectedSlug) &&
+    String(data.query.slug ?? '').trim().toLowerCase() !==
+      options.expectedSlug.trim().toLowerCase()
+  ) {
+    errors.push('slug_mismatch');
+  }
   if (!isNonNegInt(data.listing_count)) errors.push('invalid_listing_count');
   const listings = Array.isArray(data.listings) ? data.listings : null;
   if (!listings) errors.push('listings_must_be_array');
@@ -2182,6 +2200,11 @@ function scoreMerchantTrustProfileResponse(data, options = {}) {
     hygieneExemptPaths: [
       ['merchant', 'name'],
       ['listings', '*', 'title'],
+      {
+        path: ['listings', '*', 'display_name'],
+        predicate: (_val, listing) =>
+          listing?.master_slug === null || listing?.master_slug === undefined,
+      },
     ],
   });
   return buildExtendedResult('get_merchant_trust_profile', errors, {
@@ -2444,7 +2467,8 @@ function scoreItemReviewHighlightsResponse(data, options = {}) {
     data,
     'get_item_review_highlights',
     options,
-    errors
+    errors,
+    { recordEditTimestamp: true }
   );
   const maxLimit = options.maxLimit ?? DEFAULT_EXTENDED_RESULT_LIMIT;
   if (!isNonEmptyString(data.freshness_source)) errors.push('missing_freshness_source');
@@ -2578,6 +2602,12 @@ function scoreChainBranchesResponse(data, options = {}) {
   const maxLimit = options.maxLimit ?? DEFAULT_EXTENDED_RESULT_LIMIT;
   if (typeof data.found !== 'boolean') errors.push('found_must_be_boolean');
   if (!isNonEmptyString(data.slug)) errors.push('missing_slug');
+  else if (
+    isNonEmptyString(options.expectedSlug) &&
+    data.slug.trim().toLowerCase() !== options.expectedSlug.trim().toLowerCase()
+  ) {
+    errors.push('slug_mismatch');
+  }
   if (!isPlainObject(data.facets)) {
     errors.push('missing_facets_object');
   } else {
@@ -2659,8 +2689,7 @@ function scoreChainBranchesResponse(data, options = {}) {
     piiExemptPaths: [
       {
         path: ['branches', '*', 'phone'],
-        predicate: (val) =>
-          typeof val === 'string' && PUBLIC_BRANCH_PHONE_RE.test(val.trim()),
+        predicate: isPublicBranchPhoneString,
       },
     ],
   });
@@ -2760,6 +2789,12 @@ function scoreItemRelationsResponse(data, options = {}) {
   );
   if (typeof data.found !== 'boolean') errors.push('found_must_be_boolean');
   if (!isNonEmptyString(data.slug)) errors.push('missing_slug');
+  else if (
+    isNonEmptyString(options.expectedSlug) &&
+    data.slug.trim().toLowerCase() !== options.expectedSlug.trim().toLowerCase()
+  ) {
+    errors.push('slug_mismatch');
+  }
   const outgoing = Array.isArray(data.outgoing_relations) ? data.outgoing_relations : null;
   const incoming = Array.isArray(data.incoming_relations) ? data.incoming_relations : null;
   const stats = Array.isArray(data.incoming_stats) ? data.incoming_stats : null;
@@ -2998,6 +3033,12 @@ function scoreBusinessProfileResponse(data, options = {}) {
   );
   if (typeof data.found !== 'boolean') errors.push('found_must_be_boolean');
   if (!isNonEmptyString(data.slug)) errors.push('missing_slug');
+  else if (
+    isNonEmptyString(options.expectedSlug) &&
+    data.slug.trim().toLowerCase() !== options.expectedSlug.trim().toLowerCase()
+  ) {
+    errors.push('slug_mismatch');
+  }
   if (!isNonNegInt(data.approved_listing_count)) errors.push('invalid_approved_listing_count');
   const listings = Array.isArray(data.approved_listings) ? data.approved_listings : null;
   if (!listings) errors.push('approved_listings_must_be_array');
@@ -3093,6 +3134,12 @@ function scoreReviewerProfileResponse(data, options = {}) {
   );
   if (typeof data.found !== 'boolean') errors.push('found_must_be_boolean');
   if (!isNonEmptyString(data.slug)) errors.push('missing_slug');
+  else if (
+    isNonEmptyString(options.expectedSlug) &&
+    data.slug.trim().toLowerCase() !== options.expectedSlug.trim().toLowerCase()
+  ) {
+    errors.push('slug_mismatch');
+  }
 
   if (data.found === false) {
     if (data.reviewer !== null) errors.push('not_found_reviewer_must_be_null');
@@ -4072,7 +4119,9 @@ export async function runExtendedMcpToolsProbe({
           }),
         };
       },
-      (scored) => scored.deviceCount === 0
+      // Contract: compare_devices_by_use_case returns ok: false, isError: true
+      // when fewer than 2 slugs resolve, so ok: true with < 2 devices is a fail.
+      () => false
     ),
     calculate_effective_price: await runCheck(
       'calculate_effective_price',
@@ -4104,7 +4153,10 @@ export async function runExtendedMcpToolsProbe({
         return {
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
-          scored: scoreMerchantTrustProfileResponse(res.data, baseEvalOpts()),
+          scored: scoreMerchantTrustProfileResponse(res.data, {
+            ...baseEvalOpts(),
+            expectedSlug: merchantSlug,
+          }),
         };
       },
       (scored) => scored.found === false
@@ -4186,6 +4238,7 @@ export async function runExtendedMcpToolsProbe({
           latencyMs: res.latencyMs,
           scored: scoreChainBranchesResponse(res.data, {
             ...baseEvalOpts(),
+            expectedSlug: chainSlug,
             maxLimit: DEFAULT_EXTENDED_RESULT_LIMIT,
           }),
         };
@@ -4220,7 +4273,10 @@ export async function runExtendedMcpToolsProbe({
         return {
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
-          scored: scoreItemRelationsResponse(res.data, baseEvalOpts()),
+          scored: scoreItemRelationsResponse(res.data, {
+            ...baseEvalOpts(),
+            expectedSlug: relationSlug,
+          }),
         };
       },
       (scored) =>
@@ -4266,7 +4322,10 @@ export async function runExtendedMcpToolsProbe({
         return {
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
-          scored: scoreBusinessProfileResponse(res.data, baseEvalOpts()),
+          scored: scoreBusinessProfileResponse(res.data, {
+            ...baseEvalOpts(),
+            expectedSlug: businessSlug,
+          }),
         };
       },
       (scored) => scored.found === false
@@ -4280,7 +4339,10 @@ export async function runExtendedMcpToolsProbe({
         return {
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
-          scored: scoreReviewerProfileResponse(res.data, baseEvalOpts()),
+          scored: scoreReviewerProfileResponse(res.data, {
+            ...baseEvalOpts(),
+            expectedSlug: reviewerSlug,
+          }),
         };
       },
       (scored) => scored.found === false
