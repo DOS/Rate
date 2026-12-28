@@ -464,43 +464,241 @@ function normalizeForRedaction(
   return { text: out.trimEnd(), truncated };
 }
 
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isUrlSchemeNonAlphaChar(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b || // '+'
+    code === 0x2d || // '-'
+    code === 0x2e // '.'
+  );
+}
+
+function hasValidUrlSchemeBefore(text: string, sepIndex: number): boolean {
+  for (let i = sepIndex - 1; i >= 0; i -= 1) {
+    const code = text.charCodeAt(i);
+    if (isAsciiAlpha(code)) {
+      return true;
+    }
+    if (!isUrlSchemeNonAlphaChar(code)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isJsWhitespaceAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  if (code <= 0x7f) {
+    return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  }
+  return /\s/.test(text[index]!);
+}
+
+function isUrlAuthorityTerminatorAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return (
+    code === 0x2f || // '/'
+    code === 0x3f || // '?'
+    code === 0x23 || // '#'
+    code === 0x22 || // '"'
+    code === 0x60 || // '`'
+    code === 0x3c || // '<'
+    code === 0x3e || // '>'
+    code === 0x5c || // '\'
+    isJsWhitespaceAt(text, index)
+  );
+}
+
+function redactUrlUserinfo(input: string): string {
+  let searchFrom = 0;
+  let emitPos = 0;
+  let out = '';
+
+  while (searchFrom < input.length) {
+    const sep = input.indexOf('://', searchFrom);
+    if (sep === -1) break;
+    const afterScheme = sep + 3;
+    if (!hasValidUrlSchemeBefore(input, sep)) {
+      searchFrom = afterScheme;
+      continue;
+    }
+
+    let i = afterScheme;
+    let colonIdx = -1;
+    let atIdx = -1;
+    while (i < input.length) {
+      const code = input.charCodeAt(i);
+      if (isUrlAuthorityTerminatorAt(input, i)) {
+        break;
+      }
+      if (code === 0x40) {
+        atIdx = i;
+      } else if (code === 0x3a && colonIdx === -1) {
+        colonIdx = i;
+      }
+      i += 1;
+    }
+
+    if (atIdx > afterScheme) {
+      out += input.slice(emitPos, afterScheme);
+      if (colonIdx > afterScheme && colonIdx + 1 < atIdx) {
+        out += '[REDACTED]:[REDACTED]@';
+      } else {
+        out += '[REDACTED]@';
+      }
+      emitPos = atIdx + 1;
+      searchFrom = atIdx + 1;
+    } else {
+      searchFrom = afterScheme;
+    }
+  }
+
+  if (emitPos === 0) return input;
+  return `${out}${input.slice(emitPos)}`;
+}
+
+function buildKmpTable(pattern: string): Int32Array {
+  const lps = new Int32Array(pattern.length);
+  let len = 0;
+  for (let i = 1; i < pattern.length;) {
+    if (pattern.charCodeAt(i) === pattern.charCodeAt(len)) {
+      len += 1;
+      lps[i] = len;
+      i += 1;
+    } else if (len > 0) {
+      len = lps[len - 1]!;
+    } else {
+      lps[i] = 0;
+      i += 1;
+    }
+  }
+  return lps;
+}
+
+function appendCandidateSpans(
+  input: string,
+  secret: string,
+  spans: Array<{ start: number; end: number }>
+): void {
+  const m = secret.length;
+  if (m === 0 || m > input.length) return;
+  const firstIdx = input.indexOf(secret);
+  if (firstIdx === -1) return;
+
+  let curStart = firstIdx;
+  let curEnd = firstIdx + m;
+
+  if (curEnd < input.length) {
+    const lps = buildKmpTable(secret);
+    if (lps[m - 1]! === 0) {
+      let pos = curEnd;
+      while (pos <= input.length - m) {
+        const idx = input.indexOf(secret, pos);
+        if (idx === -1) break;
+        appendArrayElement(spans, { start: curStart, end: curEnd });
+        curStart = idx;
+        curEnd = idx + m;
+        pos = curEnd;
+      }
+    } else {
+      let j = lps[m - 1]!;
+      for (let i = curEnd; i < input.length; i += 1) {
+        const code = input.charCodeAt(i);
+        while (j > 0 && code !== secret.charCodeAt(j)) {
+          j = lps[j - 1]!;
+        }
+        if (code === secret.charCodeAt(j)) {
+          j += 1;
+          if (j === m) {
+            const matchStart = i - m + 1;
+            const matchEnd = i + 1;
+            if (matchStart < curEnd) {
+              if (matchEnd > curEnd) curEnd = matchEnd;
+            } else {
+              appendArrayElement(spans, { start: curStart, end: curEnd });
+              curStart = matchStart;
+              curEnd = matchEnd;
+            }
+            j = lps[m - 1]!;
+          }
+        }
+      }
+    }
+  }
+
+  appendArrayElement(spans, { start: curStart, end: curEnd });
+}
+
 function redactCandidatesWithLimit(
   input: string,
   candidates: readonly string[],
   safeLimit: number | null
 ): { readonly text: string; readonly limit: number } {
-  let current = input;
-  let limit = safeLimit ?? current.length;
-  for (const secret of candidates) {
-    if (!secret) continue;
-    let pos = 0;
-    let next = '';
-    let nextLimit = limit;
-    let found = false;
-    while (pos < current.length) {
-      const idx = current.indexOf(secret, pos);
-      if (idx === -1) {
-        next += current.slice(pos);
-        break;
-      }
-      found = true;
-      next += `${current.slice(pos, idx)}[REDACTED]`;
-      const matchEnd = idx + secret.length;
-      if (safeLimit !== null) {
-        if (matchEnd <= limit) {
-          nextLimit += '[REDACTED]'.length - secret.length;
-        } else if (idx < limit) {
-          nextLimit = next.length;
-        }
-      }
-      pos = matchEnd;
-    }
-    if (found) {
-      current = next;
-      limit = safeLimit !== null ? Math.max(0, nextLimit) : current.length;
+  const fallbackLimit = safeLimit ?? input.length;
+  if (input.length === 0 || candidates.length === 0) {
+    return { text: input, limit: fallbackLimit };
+  }
+
+  const seen = new Set<string>();
+  const spans: Array<{ start: number; end: number }> = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const secret = candidates[i];
+    if (!secret || seen.has(secret)) continue;
+    seen.add(secret);
+    appendCandidateSpans(input, secret, spans);
+  }
+
+  if (spans.length === 0) {
+    return { text: input, limit: fallbackLimit };
+  }
+
+  spans.sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const merged: Array<{ start: number; end: number }> = [];
+  let curStart = spans[0]!.start;
+  let curEnd = spans[0]!.end;
+  for (let i = 1; i < spans.length; i += 1) {
+    const span = spans[i]!;
+    if (span.start < curEnd) {
+      if (span.end > curEnd) curEnd = span.end;
+    } else {
+      appendArrayElement(merged, { start: curStart, end: curEnd });
+      curStart = span.start;
+      curEnd = span.end;
     }
   }
-  return { text: current, limit };
+  appendArrayElement(merged, { start: curStart, end: curEnd });
+
+  let out = '';
+  let pos = 0;
+  let mappedLimit = safeLimit ?? 0;
+  for (let i = 0; i < merged.length; i += 1) {
+    const span = merged[i]!;
+    if (span.start > pos) {
+      out += input.slice(pos, span.start);
+    }
+    out += '[REDACTED]';
+    if (safeLimit !== null) {
+      if (span.end <= safeLimit) {
+        mappedLimit += '[REDACTED]'.length - (span.end - span.start);
+      } else if (span.start < safeLimit) {
+        mappedLimit = out.length;
+      }
+    }
+    pos = span.end;
+  }
+  if (pos < input.length) {
+    out += input.slice(pos);
+  }
+
+  return {
+    text: out,
+    limit: safeLimit !== null ? Math.max(0, mappedLimit) : out.length,
+  };
 }
 
 function redactSecretPatterns(
@@ -569,9 +767,11 @@ function redactSecretPatterns(
     out = redactCandidatesWithLimit(normalized.text, candidates, null).text;
   }
 
-  const redacted = out
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi, '$1[REDACTED]@')
+  const redacted = redactUrlUserinfo(out)
+    .replace(
+      /(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)(?:\\?"|\\?')?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|\\"(?:[^"\\]|\\\\\\\\|\\\\\\"|\\{1,3}[^"\\])*(?:\\*"|\\*$)|\\'(?:[^'\\]|\\\\\\\\|\\\\\\'|\\{1,3}[^'\\])*(?:\\*'|\\*$)|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
+    )
     .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
     .replace(
       /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
@@ -584,14 +784,6 @@ function redactSecretPatterns(
     )
     .replace(
       /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\s,;}"']+)/gi,
       '$1[REDACTED]'
     );
 
@@ -703,11 +895,13 @@ function mergeWithProcessEnvSecrets(
   return combined;
 }
 
-function formatBoundedSnapshotPath(snapshotPath: string | undefined): string {
+function formatBoundedSnapshotPath(
+  snapshotPath: string | undefined,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
   if (!snapshotPath) return 'none';
-  const clean = stripLoneSurrogates(snapshotPath)
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim();
+  const combined = mergeWithProcessEnvSecrets(extraSecrets);
+  const clean = redactSecretPatterns(snapshotPath, combined);
   if (!clean) return 'none';
   if (clean.length <= MAX_RECOVERY_SNAPSHOT_LABEL_LENGTH) return clean;
   const base = path.basename(clean);
@@ -718,10 +912,12 @@ function formatBoundedSnapshotPath(snapshotPath: string | undefined): string {
   return `...${truncateUtf16Safe(stripLoneSurrogates(clean.slice(-tailBudget)), tailBudget)}`;
 }
 
-function formatBoundedPlaceLabel(label: string): string {
-  const clean = stripLoneSurrogates(label)
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim();
+function formatBoundedPlaceLabel(
+  label: string,
+  extraSecrets?: readonly (string | undefined)[]
+): string {
+  const combined = mergeWithProcessEnvSecrets(extraSecrets);
+  const clean = redactSecretPatterns(label, combined);
   if (!clean) return 'unknown';
   if (clean.length <= MAX_RECOVERY_PLACE_LABEL_LENGTH) return clean;
   return `${truncateUtf16Safe(clean, MAX_RECOVERY_PLACE_LABEL_LENGTH - 3)}...`;
@@ -2778,8 +2974,8 @@ export async function runPlacePhotos(
     try {
       changed = await store.writePhoto(w);
     } catch (err) {
-      const label = formatBoundedPlaceLabel(w.slug || w.modelKey);
-      const safeSnapshot = formatBoundedSnapshotPath(snapshotPath);
+      const label = formatBoundedPlaceLabel(w.slug || w.modelKey, runExtraSecrets);
+      const safeSnapshot = formatBoundedSnapshotPath(snapshotPath, runExtraSecrets);
       const prefix = `(written so far: ${written}; snapshot ${safeSnapshot}) write failed at ${label}: `;
       const detail = formatBoundedWriteErrorDetail(
         err,
@@ -2885,7 +3081,7 @@ export async function runPlacePhotoRevert(
     try {
       changed = await store.restorePhoto(w);
     } catch (err) {
-      const safeLabel = formatBoundedPlaceLabel(label);
+      const safeLabel = formatBoundedPlaceLabel(label, runExtraSecrets);
       const prefix = `(restored so far: ${restored}; item-only restored so far: ${itemOnlyRestored}) revert failed at ${safeLabel}: `;
       const detail = formatErrorWithSecrets(
         err,
