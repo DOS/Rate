@@ -1286,7 +1286,7 @@ export function parseBuyOrWaitEnvelope(
       : normalizeAssistantActionLocale(fallbackLocale);
 
   const rawCurrency = readSafeOwnProp(data, 'currency');
-  if (rawCurrency !== 'VND' && rawCurrency !== 'PCT') return null;
+  if (rawCurrency !== 'VND') return null;
 
   const rawVerdict = readSafeOwnProp(data, 'verdict');
   if (
@@ -1323,7 +1323,7 @@ export function parseBuyOrWaitEnvelope(
     readSafeOwnProp(data, 'suggestedTargetPriceVnd')
   );
   const suggestedTargetPriceVnd =
-    rawCurrency === 'VND' &&
+    !insufficientData &&
     rawTarget !== null &&
     rawTarget > 0 &&
     rawTarget <= MAX_VALID_VND_PRICE
@@ -1336,10 +1336,7 @@ export function parseBuyOrWaitEnvelope(
     ? parseSafeDecimalNumber(readSafeOwnProp(signals, 'lowestInStockPriceVnd'))
     : null;
   const lowestInStockPriceVnd =
-    rawCurrency === 'VND' &&
-    rawLowest !== null &&
-    rawLowest > 0 &&
-    rawLowest <= MAX_VALID_VND_PRICE
+    rawLowest !== null && rawLowest > 0 && rawLowest <= MAX_VALID_VND_PRICE
       ? Math.round(rawLowest)
       : null;
 

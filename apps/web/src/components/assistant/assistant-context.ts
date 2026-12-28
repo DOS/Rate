@@ -401,9 +401,9 @@ const QUICK_PROMPTS: Readonly<
       'Lọc nhanh các deal từ gian hàng chính hãng uy tín',
     ],
     watchlist: [
-      'Món nào trong danh sách theo dõi nên mua ngay hay chờ?',
-      'Gợi ý mức giá mục tiêu hợp lý để săn deal thật',
-      'Kiểm tra có biến động tăng giá ảo nào gần đây không',
+      'Làm sao quyết định nên mua ngay hay chờ giảm giá?',
+      'Nên đặt mức giá mục tiêu thế nào để săn deal thật?',
+      'Cách nhận biết bẫy tăng giá ảo trước đợt sale?',
     ],
     mcp: [
       'Hướng dẫn kết nối Rate MCP server với trợ lý AI',
@@ -468,9 +468,9 @@ const QUICK_PROMPTS: Readonly<
       'Highlight deals from verified official stores',
     ],
     watchlist: [
-      'Which watched items are buy-now vs wait for a drop?',
-      'Suggest realistic target prices for genuine deals',
-      'Flag any recent fake-sale price spikes on my list',
+      'How to decide buy-now vs wait for a price drop?',
+      'How should I set realistic target prices for real deals?',
+      'How to spot fake-sale price spikes before a sale?',
     ],
     mcp: [
       'How do I connect the Rate MCP server to my AI agent?',
