@@ -71,7 +71,8 @@ export const MAX_ONLY_KEYS = 500;
 const MAX_PATH_ARG_LENGTH = 1024;
 const MAX_MODULE_URL_LENGTH = 4096;
 const MAX_ENV_CREDENTIAL_LENGTH = 4096;
-const MAX_REDACT_INPUT_LENGTH = 16_384;
+export const MAX_REDACT_INPUT_LENGTH = 16_384;
+export const MAX_REDACT_SCAN_LENGTH = 256 * 1024;
 const MAX_AUDIT_LINE_LENGTH = 1024;
 const MAX_AUDIT_ENTRIES = MAX_REFRESH_PAGES * PAGE_SIZE + 1;
 const MAX_ID_LENGTH = 128;
@@ -90,7 +91,35 @@ const OWN_PROP_THREW = Symbol('OWN_PROP_THREW');
 const OWN_PROP_WRITE_ONLY = Symbol('OWN_PROP_WRITE_ONLY');
 const MALFORMED_ENVELOPE = Symbol('MALFORMED_ENVELOPE');
 const UNSAFE_OWN_KEYS = ['__proto__', 'constructor', 'prototype'] as const;
+const REFRESH_ENV_SNAPSHOTS = new WeakSet<object>();
+const PROCESS_ENV_SNAPSHOTS = new WeakSet<object>();
+const EMPTY_ENV_SNAPSHOT: Readonly<Record<string, string | undefined>> = Object.freeze(
+  Object.create(null) as Record<string, string | undefined>
+);
 const objectHasOwn = Object.hasOwn;
+
+const REFRESH_ENV_SECRET_KEYS = [
+  'GOOGLE_PLACES_SERVER_KEY',
+  'GOOGLE_PLACES_API_KEY',
+  'SUPABASE_URL',
+  'NEXT_PUBLIC_SUPABASE_URL',
+  'SUPABASE_SECRET_KEY',
+  'SUPABASE_KEY',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'SUPABASE_PUBLISHABLE_KEY',
+  'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+] as const;
+
+const REFRESH_ENV_SNAPSHOT_KEYS = [...REFRESH_ENV_SECRET_KEYS] as const;
+
+function appendArrayElement<T>(arr: T[], value: T): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.configurable = true;
+  desc.enumerable = true;
+  desc.writable = true;
+  Object.defineProperty(arr, arr.length, desc);
+}
 
 /* ------------------------------------------------------------------------------------------ */
 /* Envelope & Row Validation Guards                                                           */
@@ -386,22 +415,713 @@ async function awaitQueryResult(value: unknown): Promise<{ readonly raw: unknown
   return { raw: resolved };
 }
 
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isUrlSchemeChar(code: number): boolean {
+  return (
+    isAsciiLetter(code) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b || // '+'
+    code === 0x2d || // '-'
+    code === 0x2e // '.'
+  );
+}
+
+function isUrlAuthorityTerminator(input: string, index: number): boolean {
+  const code = input.charCodeAt(index);
+  if (
+    code <= 0x20 ||
+    code === 0x2f || // '/'
+    code === 0x3f || // '?'
+    code === 0x23 || // '#'
+    code === 0x22 || // '"'
+    code === 0x60 || // '`'
+    code === 0x3c || // '<'
+    code === 0x3e || // '>'
+    code === 0x5c || // '\'
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0xa0
+  ) {
+    return true;
+  }
+  return code > 0x7f && /\s/u.test(input[index]!);
+}
+
+interface RedactSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly replacement: string;
+}
+
+function collectUrlUserinfoSpans(input: string, spans: RedactSpan[]): void {
+  if (!input.includes('://')) return;
+  const redactedTag = '[REDACTED]';
+  let searchFrom = 0;
+  let prevAuthStart = 0;
+
+  while (searchFrom < input.length) {
+    const sep = input.indexOf('://', searchFrom);
+    if (sep === -1) break;
+
+    let schemeStart = sep;
+    while (schemeStart > prevAuthStart && isUrlSchemeChar(input.charCodeAt(schemeStart - 1))) {
+      schemeStart -= 1;
+    }
+    while (schemeStart < sep && !isAsciiLetter(input.charCodeAt(schemeStart))) {
+      schemeStart += 1;
+    }
+
+    const authStart = sep + 3;
+    prevAuthStart = authStart;
+    if (schemeStart >= sep || authStart >= input.length) {
+      searchFrom = authStart;
+      continue;
+    }
+
+    let pos = authStart;
+    let lastAt = -1;
+    while (pos < input.length) {
+      const code = input.charCodeAt(pos);
+      if (code === 0x5b && input.startsWith(redactedTag, pos)) {
+        pos += redactedTag.length;
+        continue;
+      }
+      if (
+        code === 0x3a &&
+        pos + 2 < input.length &&
+        input.charCodeAt(pos + 1) === 0x2f &&
+        input.charCodeAt(pos + 2) === 0x2f
+      ) {
+        break;
+      }
+      if (isUrlAuthorityTerminator(input, pos)) {
+        break;
+      }
+      if (code === 0x40) {
+        lastAt = pos;
+      }
+      pos += 1;
+    }
+
+    if (lastAt > authStart) {
+      const userinfo = input.slice(authStart, lastAt);
+      const replacement = userinfo.includes(':') ? '[REDACTED]:[REDACTED]' : '[REDACTED]';
+      appendArrayElement(spans, { start: authStart, end: lastAt, replacement });
+    }
+
+    searchFrom = Math.max(authStart, pos);
+  }
+}
+
+/**
+ * Linear-time O(n) URL userinfo redactor using `indexOf('://')`.
+ * Preserves RFC 3986 userinfo sub-delim punctuation (`, ; ( ) '`), skips `[REDACTED]`
+ * markers cleanly without backtracking, and stops only on true authority terminators
+ * or a nested `://` separator.
+ */
+export function redactUrlUserinfo(input: string): string {
+  if (typeof input !== 'string') return '';
+  if (!input.includes('://')) return input;
+  const spans: RedactSpan[] = [];
+  collectUrlUserinfoSpans(input, spans);
+  if (spans.length === 0) return input;
+  let out = '';
+  let copyFrom = 0;
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i]!;
+    out += input.slice(copyFrom, span.start);
+    out += span.replacement;
+    copyFrom = span.end;
+  }
+  return `${out}${input.slice(copyFrom)}`;
+}
+
+function normalizeForRedaction(
+  text: string,
+  maxNormalizedUnits: number
+): { readonly text: string; readonly truncated: boolean } {
+  let out = '';
+  let prevWasControl = false;
+  let started = false;
+  let truncated = false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (out.length >= maxNormalizedUnits) {
+      truncated = true;
+      break;
+    }
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          if (out.length + 2 > maxNormalizedUnits) {
+            truncated = true;
+            break;
+          }
+          if (prevWasControl && started) {
+            out += ' ';
+            if (out.length + 2 > maxNormalizedUnits) {
+              truncated = true;
+              break;
+            }
+          }
+          prevWasControl = false;
+          started = true;
+          out += text[i]! + text[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      prevWasControl = true;
+      continue;
+    }
+    if (!started && (code === 0x20 || (code > 0x7f && /\s/u.test(text[i]!)))) {
+      continue;
+    }
+    if (prevWasControl && started) {
+      out += ' ';
+      if (out.length >= maxNormalizedUnits) {
+        truncated = true;
+        break;
+      }
+    }
+    prevWasControl = false;
+    started = true;
+    out += text[i]!;
+  }
+  return { text: out.trimEnd(), truncated };
+}
+
+function buildKmpTable(pattern: string): Int32Array {
+  const lps = new Int32Array(pattern.length);
+  let len = 0;
+  for (let i = 1; i < pattern.length;) {
+    if (pattern.charCodeAt(i) === pattern.charCodeAt(len)) {
+      len += 1;
+      lps[i] = len;
+      i += 1;
+    } else if (len > 0) {
+      len = lps[len - 1]!;
+    } else {
+      lps[i] = 0;
+      i += 1;
+    }
+  }
+  return lps;
+}
+
+function appendCandidateSpans(input: string, secret: string, spans: RedactSpan[]): void {
+  const m = secret.length;
+  if (m === 0 || m > input.length) return;
+  const firstIdx = input.indexOf(secret);
+  if (firstIdx === -1) return;
+
+  let curStart = firstIdx;
+  let curEnd = firstIdx + m;
+
+  if (curEnd < input.length) {
+    const lps = buildKmpTable(secret);
+    if (lps[m - 1]! === 0) {
+      let pos = curEnd;
+      while (pos <= input.length - m) {
+        const idx = input.indexOf(secret, pos);
+        if (idx === -1) break;
+        appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
+        curStart = idx;
+        curEnd = idx + m;
+        pos = curEnd;
+      }
+    } else {
+      let j = lps[m - 1]!;
+      for (let i = curEnd; i < input.length; i += 1) {
+        const code = input.charCodeAt(i);
+        while (j > 0 && code !== secret.charCodeAt(j)) {
+          j = lps[j - 1]!;
+        }
+        if (code === secret.charCodeAt(j)) {
+          j += 1;
+          if (j === m) {
+            const matchStart = i - m + 1;
+            const matchEnd = i + 1;
+            if (matchStart < curEnd) {
+              if (matchEnd > curEnd) curEnd = matchEnd;
+            } else {
+              appendArrayElement(spans, {
+                start: curStart,
+                end: curEnd,
+                replacement: '[REDACTED]',
+              });
+              curStart = matchStart;
+              curEnd = matchEnd;
+            }
+            j = lps[m - 1]!;
+          }
+        }
+      }
+    }
+  }
+
+  appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
+}
+
+/**
+ * Unions KMP literal-secret spans and linear URL-userinfo spans against the original
+ * normalized text in a single merged pass so URL-origin candidates can never strip a
+ * scheme before URL userinfo is detected, and overlapping secrets never leak fragments.
+ */
+function redactCandidatesAndUrlsWithLimit(
+  input: string,
+  candidates: readonly string[],
+  oversizedPrefixes: readonly string[],
+  safeLimit: number | null
+): { readonly text: string; readonly limit: number } {
+  const fallbackLimit = safeLimit ?? input.length;
+  if (input.length === 0) {
+    return { text: input, limit: fallbackLimit };
+  }
+
+  const seen = new Set<string>();
+  const spans: RedactSpan[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const secret = candidates[i];
+    if (!secret || seen.has(secret)) continue;
+    seen.add(secret);
+    appendCandidateSpans(input, secret, spans);
+  }
+  for (let i = 0; i < oversizedPrefixes.length; i += 1) {
+    const prefix = oversizedPrefixes[i];
+    if (!prefix) continue;
+    const idx = input.indexOf(prefix);
+    if (idx !== -1) {
+      // Oversized secret (> MAX_REDACT_SCAN_LENGTH) matched: fail closed from match start to end.
+      appendArrayElement(spans, { start: idx, end: input.length, replacement: '[REDACTED]' });
+    }
+  }
+  collectUrlUserinfoSpans(input, spans);
+
+  if (spans.length === 0) {
+    return { text: input, limit: fallbackLimit };
+  }
+
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+
+  const merged: RedactSpan[] = [];
+  let curStart = spans[0]!.start;
+  let curEnd = spans[0]!.end;
+  let curReplacement = spans[0]!.replacement;
+  for (let i = 1; i < spans.length; i += 1) {
+    const span = spans[i]!;
+    if (span.start < curEnd) {
+      if (span.end > curEnd) {
+        curEnd = span.end;
+        curReplacement = '[REDACTED]';
+      }
+    } else {
+      appendArrayElement(merged, { start: curStart, end: curEnd, replacement: curReplacement });
+      curStart = span.start;
+      curEnd = span.end;
+      curReplacement = span.replacement;
+    }
+  }
+  appendArrayElement(merged, { start: curStart, end: curEnd, replacement: curReplacement });
+
+  let out = '';
+  let pos = 0;
+  let mappedLimit = safeLimit ?? 0;
+  for (let i = 0; i < merged.length; i += 1) {
+    const span = merged[i]!;
+    if (span.start > pos) {
+      out += input.slice(pos, span.start);
+    }
+    out += span.replacement;
+    if (safeLimit !== null) {
+      if (span.end <= safeLimit) {
+        mappedLimit += span.replacement.length - (span.end - span.start);
+      } else if (span.start < safeLimit) {
+        mappedLimit = out.length;
+      }
+    }
+    pos = span.end;
+  }
+  if (pos < input.length) {
+    out += input.slice(pos);
+  }
+
+  return {
+    text: out,
+    limit: safeLimit !== null ? Math.max(0, mappedLimit) : out.length,
+  };
+}
+
+function isWhitespaceAt(input: string, index: number): boolean {
+  const code = input.charCodeAt(index);
+  if (code <= 0x7f) {
+    return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  }
+  return /\s/u.test(input[index]!);
+}
+
+function scanUnquotedEnd(input: string, start: number, unquotedStopChars: string): number {
+  let i = start;
+  while (i < input.length && !isWhitespaceAt(input, i) && !unquotedStopChars.includes(input[i]!)) {
+    i += 1;
+  }
+  return i;
+}
+
+/**
+ * Scans a quoted (`"..."`, `'...'`), JSON-escaped-quoted (`\"...\"`, `\'...\'`),
+ * or unquoted secret value starting at `start` in strictly O(n) time without regex
+ * backtracking, handling multi-backslash escapes and trailing lone/even backslashes at EOF.
+ */
+function scanSecretValueEnd(input: string, start: number, unquotedStopChars: string): number {
+  if (start >= input.length) return start;
+  const ch = input[start]!;
+
+  // JSON-escaped quoted string: \"...\" or \'...\'
+  if (
+    ch === '\\' &&
+    start + 1 < input.length &&
+    (input[start + 1] === '"' || input[start + 1] === "'")
+  ) {
+    const quote = input[start + 1]!;
+    let i = start + 2;
+    while (i < input.length) {
+      if (input[i] === '\\') {
+        const bsStart = i;
+        while (i < input.length && input[i] === '\\') {
+          i += 1;
+        }
+        const bsCount = i - bsStart;
+        if (i < input.length && input[i] === quote) {
+          if (bsCount % 2 === 0) {
+            // Even backslashes before quote: outer quote closes the enclosing string.
+            return i;
+          }
+          if (bsCount % 4 === 1) {
+            // 1, 5, 9... backslashes before quote: closing escaped quote of inner string.
+            return i + 1;
+          }
+          // 3, 7, 11... backslashes before quote: escaped quote inside inner string.
+          i += 1;
+        }
+        continue;
+      }
+      if (input[i] === quote) {
+        // Unescaped outer quote closes enclosing string; stop before it.
+        return i;
+      }
+      i += 1;
+    }
+    return input.length;
+  }
+
+  // Standard quoted string: "..." or '...'
+  if (ch === '"' || ch === "'") {
+    const quote = ch;
+    let i = start + 1;
+    while (i < input.length) {
+      if (input[i] === '\\') {
+        i += i + 1 < input.length ? 2 : 1;
+        continue;
+      }
+      if (input[i] === quote) {
+        return i + 1;
+      }
+      i += 1;
+    }
+    return input.length;
+  }
+
+  // Unquoted token
+  return scanUnquotedEnd(input, start, unquotedStopChars);
+}
+
+const AUTH_OR_KV_PREFIX_RE =
+  /\b(?:(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]\s*|(Bearer|Basic)\s+)/gi;
+
+const AUTH_OR_KV_LOOKAHEAD_RE =
+  /\b(?:(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]\s*|(Bearer|Basic)\s+)/gi;
+
+const KEY_VALUE_SECRET_PREFIX_STICKY_RE =
+  /(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]/iy;
+
+const AUTH_SCHEME_PREFIX_STICKY_RE = /(?:bearer|basic)\s+/iy;
+
+function startsWithSecretHeaderKey(input: string, index: number): boolean {
+  if (index >= input.length) return false;
+  const ch = input[index]!;
+  if (ch === '"' || ch === "'" || ch === '\\') return false;
+  KEY_VALUE_SECRET_PREFIX_STICKY_RE.lastIndex = index;
+  return KEY_VALUE_SECRET_PREFIX_STICKY_RE.test(input);
+}
+
+function matchAuthSchemePrefixEnd(input: string, index: number): number {
+  if (index >= input.length) return -1;
+  AUTH_SCHEME_PREFIX_STICKY_RE.lastIndex = index;
+  const match = AUTH_SCHEME_PREFIX_STICKY_RE.exec(input);
+  return match ? index + match[0].length : -1;
+}
+
+/**
+ * Single-pass O(n) redactor for both credential key-value pairs and standalone
+ * `Bearer`/`Basic` tokens. Matching whichever prefix starts first prevents inner
+ * key-value tokens inside quoted or JSON-escaped `Bearer`/`Basic` values from
+ * corrupting enclosing quotes, while an amortized O(n) lookahead cursor extends
+ * any token that overlaps a credential key or standalone `Bearer`/`Basic` scheme
+ * whose value continues past the token boundary.
+ */
+function redactAuthAndKeyValueSecrets(input: string): string {
+  AUTH_OR_KV_PREFIX_RE.lastIndex = 0;
+  let lookaheadInitialized = false;
+  let nextLookahead: RegExpExecArray | null = null;
+  const peekAuthOrKvAtOrAfter = (pos: number): RegExpExecArray | null => {
+    if (!lookaheadInitialized) {
+      lookaheadInitialized = true;
+      AUTH_OR_KV_LOOKAHEAD_RE.lastIndex = pos;
+      nextLookahead = AUTH_OR_KV_LOOKAHEAD_RE.exec(input);
+      return nextLookahead;
+    }
+    if (nextLookahead === null) return null;
+    if (nextLookahead.index < pos) {
+      AUTH_OR_KV_LOOKAHEAD_RE.lastIndex = pos;
+      nextLookahead = AUTH_OR_KV_LOOKAHEAD_RE.exec(input);
+    }
+    return nextLookahead;
+  };
+
+  const isQuotedTokenAt = (idx: number): boolean => {
+    if (idx >= input.length) return false;
+    const ch = input[idx]!;
+    return (
+      ch === '"' ||
+      ch === "'" ||
+      (ch === '\\' && idx + 1 < input.length && (input[idx + 1] === '"' || input[idx + 1] === "'"))
+    );
+  };
+
+  const closingDelimStartOf = (openStart: number, tokenEnd: number): number => {
+    if (openStart >= tokenEnd || openStart >= input.length) return tokenEnd;
+    const ch = input[openStart]!;
+    if (
+      ch === '\\' &&
+      openStart + 1 < input.length &&
+      (input[openStart + 1] === '"' || input[openStart + 1] === "'")
+    ) {
+      const quote = input[openStart + 1]!;
+      if (
+        tokenEnd >= openStart + 4 &&
+        input[tokenEnd - 1] === quote &&
+        input[tokenEnd - 2] === '\\'
+      ) {
+        let bs = 0;
+        for (let k = tokenEnd - 2; k >= openStart + 2 && input[k] === '\\'; k -= 1) {
+          bs += 1;
+        }
+        if (bs % 4 === 1) {
+          return tokenEnd - 2;
+        }
+      }
+      return tokenEnd;
+    }
+    if (ch === '"' || ch === "'") {
+      if (tokenEnd >= openStart + 2 && input[tokenEnd - 1] === ch) {
+        let bs = 0;
+        for (let k = tokenEnd - 2; k >= openStart + 1 && input[k] === '\\'; k -= 1) {
+          bs += 1;
+        }
+        if (bs % 2 === 0) {
+          return tokenEnd - 1;
+        }
+      }
+      return tokenEnd;
+    }
+    return tokenEnd;
+  };
+
+  const extendForOverlappingSecrets = (start: number, initialEnd: number): number => {
+    const isInitiallyQuoted = isQuotedTokenAt(start);
+    let end = initialEnd;
+    let scanFrom = start;
+    // Active enclosing quoted token boundary [protectedContentEnd, protectedQuoteEnd):
+    // prefixes ending strictly before protectedContentEnd sit inside the quoted value and
+    // must not break out past its closing quote; prefixes ending right at protectedContentEnd
+    // only extend when non-whitespace/non-delimiter payload immediately follows the closing quote.
+    let protectedContentEnd = isInitiallyQuoted ? closingDelimStartOf(start, initialEnd) : -1;
+    let protectedQuoteEnd = isInitiallyQuoted ? initialEnd : -1;
+    // Invariant: every character in [unquotedRunStart, unquotedRunEnd) is non-whitespace and
+    // not in ',;}"\'', so an unquoted value starting inside that range can resume directly
+    // at unquotedRunEnd with unquoted scanning semantics (never treating a terminating quote
+    // at unquotedRunEnd as a new opening quote, and keeping `&`-chained params strictly O(n)).
+    let unquotedRunStart = isInitiallyQuoted ? -1 : start;
+    let unquotedRunEnd = isInitiallyQuoted ? -1 : initialEnd;
+
+    const scanExtendedValueEnd = (valStart: number, isStandaloneBearer: boolean): number => {
+      const stopChars = isStandaloneBearer ? '"`\',;)}' : ',;}"\'';
+      if (isQuotedTokenAt(valStart)) {
+        const quotedEnd = scanSecretValueEnd(input, valStart, stopChars);
+        if (quotedEnd > protectedQuoteEnd) {
+          protectedContentEnd = closingDelimStartOf(valStart, quotedEnd);
+          protectedQuoteEnd = quotedEnd;
+        }
+        if (quotedEnd > unquotedRunEnd) {
+          unquotedRunStart = -1;
+          unquotedRunEnd = -1;
+        }
+        return quotedEnd;
+      }
+      if (unquotedRunStart !== -1 && valStart >= unquotedRunStart && valStart < unquotedRunEnd) {
+        if (isStandaloneBearer) {
+          // Bearer stop chars are a superset of KV stop chars, so an unquoted Bearer value
+          // starting inside an already-scanned unquoted run cannot extend past unquotedRunEnd.
+          return unquotedRunEnd;
+        }
+        const extended = scanUnquotedEnd(input, unquotedRunEnd, stopChars);
+        unquotedRunEnd = extended;
+        return extended;
+      }
+      const scanned = scanUnquotedEnd(input, valStart, stopChars);
+      unquotedRunStart = valStart;
+      unquotedRunEnd = scanned;
+      return scanned;
+    };
+
+    while (scanFrom < end) {
+      const inner = peekAuthOrKvAtOrAfter(scanFrom);
+      if (!inner || inner.index >= end) {
+        break;
+      }
+      const innerPrefixEnd = inner.index + inner[0].length;
+      if (protectedContentEnd !== -1) {
+        if (innerPrefixEnd < protectedContentEnd) {
+          // Prefix sits wholly inside an enclosing quoted token; do not break out past its closing quote.
+          scanFrom = innerPrefixEnd;
+          continue;
+        }
+        if (innerPrefixEnd === protectedContentEnd) {
+          // Prefix ends right at the closing quote delimiter: only extend if a credential payload
+          // immediately follows that quote (e.g. Bearer "api_key="secret"), not normal spacing/text.
+          const hasImmediatePayload =
+            protectedQuoteEnd < input.length &&
+            !isWhitespaceAt(input, protectedQuoteEnd) &&
+            !',;)}]'.includes(input[protectedQuoteEnd]!);
+          if (!hasImmediatePayload) {
+            scanFrom = innerPrefixEnd;
+            continue;
+          }
+        }
+      }
+      if (startsWithSecretHeaderKey(input, innerPrefixEnd)) {
+        scanFrom = innerPrefixEnd;
+        continue;
+      }
+      if (inner[1] !== undefined) {
+        // Overlapping standalone Bearer/Basic scheme inside the consumed span: extend across its token.
+        const innerValEnd = scanExtendedValueEnd(innerPrefixEnd, true);
+        if (innerValEnd > end) {
+          end = innerValEnd;
+        }
+        scanFrom = innerPrefixEnd;
+        continue;
+      }
+      let innerValStart = innerPrefixEnd;
+      const innerAfterScheme = matchAuthSchemePrefixEnd(input, innerPrefixEnd);
+      if (innerAfterScheme !== -1) {
+        if (startsWithSecretHeaderKey(input, innerAfterScheme)) {
+          scanFrom = innerAfterScheme;
+          continue;
+        }
+        if (scanExtendedValueEnd(innerAfterScheme, false) > innerAfterScheme) {
+          innerValStart = innerAfterScheme;
+        }
+      }
+      const innerValEnd = scanExtendedValueEnd(innerValStart, false);
+      if (innerValEnd > end) {
+        end = innerValEnd;
+      }
+      scanFrom = innerPrefixEnd;
+    }
+    return end;
+  };
+
+  let out = '';
+  let cursor = 0;
+  let matched = false;
+  let m: RegExpExecArray | null;
+  while ((m = AUTH_OR_KV_PREFIX_RE.exec(input)) !== null) {
+    const standaloneScheme = m[1];
+    if (standaloneScheme !== undefined) {
+      const valueStart = m.index + m[0].length;
+      if (startsWithSecretHeaderKey(input, valueStart)) {
+        continue;
+      }
+      const rawEnd = scanSecretValueEnd(input, valueStart, '"`\',;)}');
+      if (rawEnd <= valueStart) {
+        continue;
+      }
+      const valueEnd = extendForOverlappingSecrets(valueStart, rawEnd);
+      matched = true;
+      out += input.slice(cursor, m.index);
+      out += `${standaloneScheme} [REDACTED]`;
+      cursor = valueEnd;
+      AUTH_OR_KV_PREFIX_RE.lastIndex = valueEnd;
+      continue;
+    }
+
+    const prefixEnd = m.index + m[0].length;
+    if (startsWithSecretHeaderKey(input, prefixEnd)) {
+      // Empty header (e.g. "Authorization:\r\nX-Api-Key: secret" normalized to spaces):
+      // do not swallow the next credential header name as this header's value.
+      continue;
+    }
+    let valueStart = prefixEnd;
+    const afterScheme = matchAuthSchemePrefixEnd(input, prefixEnd);
+    if (afterScheme !== -1) {
+      if (startsWithSecretHeaderKey(input, afterScheme)) {
+        AUTH_OR_KV_PREFIX_RE.lastIndex = afterScheme;
+        continue;
+      }
+      if (scanSecretValueEnd(input, afterScheme, ',;}"\'') > afterScheme) {
+        valueStart = afterScheme;
+      }
+    }
+    const rawEnd = scanSecretValueEnd(input, valueStart, ',;}"\'');
+    if (rawEnd <= valueStart) {
+      continue;
+    }
+    const valueEnd = extendForOverlappingSecrets(valueStart, rawEnd);
+    matched = true;
+    out += input.slice(cursor, prefixEnd);
+    out += '[REDACTED]';
+    cursor = valueEnd;
+    AUTH_OR_KV_PREFIX_RE.lastIndex = valueEnd;
+  }
+  if (!matched) return input;
+  return `${out}${input.slice(cursor)}`;
+}
+
 function redactSecretPatterns(
   text: string,
   extraSecrets?: readonly (string | undefined)[]
 ): string {
-  let out = sliceUtf16WellFormed(text, MAX_REDACT_INPUT_LENGTH)
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim();
-
+  const candidates: string[] = [];
+  const oversizedPrefixes: string[] = [];
+  let maxCandidateLength = 0;
   if (safeIsArray(extraSecrets)) {
     let secretsLen = 0;
     try {
-      secretsLen = Math.min(extraSecrets.length, 64);
+      secretsLen = Math.min(extraSecrets.length, 128);
     } catch {
       secretsLen = 0;
     }
-    const candidates: string[] = [];
     for (let i = 0; i < secretsLen; i += 1) {
       let secret: unknown;
       try {
@@ -410,26 +1130,78 @@ function redactSecretPatterns(
         secret = undefined;
       }
       if (typeof secret === 'string') {
-        const sanitizedRaw = sanitizeUtf16(secret).replace(/\p{Cc}+/gu, ' ');
+        const isOversized = secret.length > MAX_REDACT_SCAN_LENGTH;
+        const boundedRaw = isOversized
+          ? sliceUtf16WellFormed(
+              secret.slice(0, MAX_REDACT_SCAN_LENGTH + 2),
+              MAX_REDACT_SCAN_LENGTH
+            )
+          : sanitizeUtf16(secret);
+        const sanitizedRaw = boundedRaw.replace(/\p{Cc}+/gu, ' ');
         const trimmed = sanitizedRaw.trim();
-        if (sanitizedRaw.length >= 6 && sanitizedRaw !== trimmed) {
-          candidates.push(sanitizedRaw);
-        }
         if (trimmed.length >= 6) {
-          candidates.push(trimmed);
+          if (isOversized) {
+            appendArrayElement(oversizedPrefixes, trimmed);
+            if (sanitizedRaw !== trimmed) {
+              appendArrayElement(oversizedPrefixes, sanitizedRaw);
+            }
+          } else {
+            if (sanitizedRaw !== trimmed) {
+              appendArrayElement(candidates, sanitizedRaw);
+              if (sanitizedRaw.length > maxCandidateLength) {
+                maxCandidateLength = sanitizedRaw.length;
+              }
+            }
+            appendArrayElement(candidates, trimmed);
+            if (trimmed.length > maxCandidateLength) {
+              maxCandidateLength = trimmed.length;
+            }
+          }
         }
       }
     }
     candidates.sort((a, b) => b.length - a.length);
-    for (const secret of candidates) {
-      out = out.split(secret).join('[REDACTED]');
-    }
   }
 
-  return out
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]:\[REDACTED\]@)([^@\s/]+)@/gi, '$1[REDACTED]@')
-    .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
+  // Normalize control chars and leading whitespace over a bounded 256 KiB scan window
+  // so secrets appearing past 16 KiB (e.g. after a long token) are redacted before capping.
+  // For >256 KiB payloads, redact overlapping candidates and URL userinfo across the full
+  // buffer first, then drop the lookahead margin and any partial trailing token.
+  const dropMargin = Math.min(
+    Math.max(MAX_ENV_CREDENTIAL_LENGTH, maxCandidateLength, 64),
+    MAX_REDACT_SCAN_LENGTH
+  );
+  const scanLimit = MAX_REDACT_SCAN_LENGTH + dropMargin;
+  const normalized = normalizeForRedaction(text, scanLimit);
+
+  let out: string;
+  if (normalized.truncated) {
+    const safeLimit = Math.max(0, normalized.text.length - dropMargin);
+    const mapped = redactCandidatesAndUrlsWithLimit(
+      normalized.text,
+      candidates,
+      oversizedPrefixes,
+      safeLimit
+    );
+    let cutAt = Math.min(mapped.limit, mapped.text.length);
+    if (cutAt > 0 && cutAt < mapped.text.length && !/\s/u.test(mapped.text[cutAt - 1]!)) {
+      let wsCut = cutAt;
+      while (wsCut > 0 && !/\s/u.test(mapped.text[wsCut - 1]!)) {
+        wsCut -= 1;
+      }
+      cutAt = wsCut;
+    }
+    out = sliceUtf16WellFormed(mapped.text, cutAt).trimEnd();
+  } else {
+    out = redactCandidatesAndUrlsWithLimit(
+      normalized.text,
+      candidates,
+      oversizedPrefixes,
+      null
+    ).text;
+  }
+
+  const redacted = redactAuthAndKeyValueSecrets(out)
     .replace(
       /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
       '[REDACTED]'
@@ -442,38 +1214,134 @@ function redactSecretPatterns(
     .replace(
       /([?&](?:apikey|api_key|access_token|token|secret|key|password)=)[^&\s"'`,;)}]+/gi,
       '$1[REDACTED]'
-    )
-    .replace(
-      /(\b(?:x-goog-api-key|google_places_server_key|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
     );
+
+  if (normalized.truncated) {
+    const suffix = ' [truncated]';
+    const trimmed = sliceUtf16WellFormed(
+      redacted,
+      MAX_REDACT_INPUT_LENGTH - suffix.length
+    ).trimEnd();
+    return trimmed ? `${trimmed}${suffix}` : '[truncated]';
+  }
+  return sliceUtf16WellFormed(redacted, MAX_REDACT_INPUT_LENGTH).trimEnd();
+}
+
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) {
+    end -= 1;
+  }
+  return end < value.length ? value.slice(0, end) : value;
+}
+
+function appendEnvSecretVariants(
+  target: Array<string | undefined>,
+  key: string,
+  value: string
+): void {
+  appendArrayElement(target, value);
+  if (key === 'SUPABASE_URL' || key === 'NEXT_PUBLIC_SUPABASE_URL') {
+    const trimmed = value.trim();
+    const withoutTrailingSlash = stripTrailingSlashes(trimmed);
+    if (withoutTrailingSlash.length >= 6 && withoutTrailingSlash !== value) {
+      appendArrayElement(target, withoutTrailingSlash);
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.origin && parsed.origin !== 'null' && parsed.origin.length >= 6) {
+        appendArrayElement(target, parsed.origin);
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (host.length >= 6 && host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]') {
+        appendArrayElement(target, host);
+      }
+    } catch {
+      // Malformed URL strings are still covered by raw and trimmed entries above.
+    }
+  }
 }
 
 function collectEnvSecrets(env?: unknown): Array<string | undefined> {
   const extraSecrets: Array<string | undefined> = [];
   if (isEnvRecord(env)) {
-    for (const key of [
-      'GOOGLE_PLACES_SERVER_KEY',
-      'GOOGLE_PLACES_API_KEY',
-      'SUPABASE_URL',
-      'NEXT_PUBLIC_SUPABASE_URL',
-      'SUPABASE_SECRET_KEY',
-      'SUPABASE_KEY',
-      'SUPABASE_SERVICE_ROLE_KEY',
-      'SUPABASE_PUBLISHABLE_KEY',
-      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
-    ]) {
+    for (const key of REFRESH_ENV_SECRET_KEYS) {
       const value = ownProp(env, key);
       if (typeof value === 'string') {
-        extraSecrets.push(value);
+        appendEnvSecretVariants(extraSecrets, key, value);
       }
     }
   }
   return extraSecrets;
+}
+
+export function snapshotRefreshEnv(env: unknown): Readonly<Record<string, string | undefined>> {
+  const safeEnv = validateEnvObject(env);
+  if (REFRESH_ENV_SNAPSHOTS.has(safeEnv)) {
+    return safeEnv;
+  }
+  const snapshot = Object.create(null) as Record<string, string | undefined>;
+  for (const key of REFRESH_ENV_SNAPSHOT_KEYS) {
+    const value = readOwnPropStrict(safeEnv, key);
+    if (value === OWN_PROP_THREW) {
+      throw new Error(`Environment variable "${key}" could not be read.`);
+    }
+    if (value === OWN_PROP_WRITE_ONLY) {
+      throw new Error(`Environment variable "${key}" is a write-only accessor.`);
+    }
+    if (value !== undefined) {
+      snapshot[key] = value as string;
+    }
+  }
+  const frozen = Object.freeze(snapshot);
+  REFRESH_ENV_SNAPSHOTS.add(frozen);
+  if (typeof process !== 'undefined' && safeEnv === process.env) {
+    PROCESS_ENV_SNAPSHOTS.add(frozen);
+  }
+  return frozen;
+}
+
+function captureCliEnvSnapshot(env: unknown): {
+  readonly snapshot: Readonly<Record<string, string | undefined>>;
+  readonly error: unknown;
+} {
+  let safeEnv: Record<string, string | undefined>;
+  try {
+    safeEnv = validateEnvObject(env);
+  } catch (err) {
+    return { snapshot: EMPTY_ENV_SNAPSHOT, error: err };
+  }
+  if (REFRESH_ENV_SNAPSHOTS.has(safeEnv)) {
+    return { snapshot: safeEnv, error: undefined };
+  }
+  const snapshot = Object.create(null) as Record<string, string | undefined>;
+  let firstError: unknown;
+  for (const key of REFRESH_ENV_SNAPSHOT_KEYS) {
+    const value = readOwnPropStrict(safeEnv, key);
+    if (value === OWN_PROP_THREW) {
+      if (firstError === undefined) {
+        firstError = new Error(`Environment variable "${key}" could not be read.`);
+      }
+      continue;
+    }
+    if (value === OWN_PROP_WRITE_ONLY) {
+      if (firstError === undefined) {
+        firstError = new Error(`Environment variable "${key}" is a write-only accessor.`);
+      }
+      continue;
+    }
+    if (value !== undefined) {
+      snapshot[key] = value as string;
+    }
+  }
+  const frozen = Object.freeze(snapshot);
+  if (firstError === undefined) {
+    REFRESH_ENV_SNAPSHOTS.add(frozen);
+    if (typeof process !== 'undefined' && safeEnv === process.env) {
+      PROCESS_ENV_SNAPSHOTS.add(frozen);
+    }
+  }
+  return { snapshot: frozen, error: firstError };
 }
 
 export function redactSecrets(
@@ -629,10 +1497,10 @@ function sanitizeErrorText(
   extraSecrets?: readonly (string | undefined)[]
 ): string {
   if (typeof value !== 'string') return '';
-  const env = typeof process !== 'undefined' ? process.env : undefined;
-  const secrets = extraSecrets
-    ? [...extraSecrets, ...collectEnvSecrets(env)]
-    : collectEnvSecrets(env);
+  const secrets =
+    extraSecrets !== undefined
+      ? extraSecrets
+      : collectEnvSecrets(typeof process !== 'undefined' ? process.env : undefined);
   const redacted = redactSecretPatterns(value, secrets);
   return sliceUtf16WellFormed(redacted, maxUnits).trimEnd();
 }
@@ -641,10 +1509,10 @@ function safeThrownErrorMessage(
   err: unknown,
   extraSecrets?: readonly (string | undefined)[]
 ): string {
-  const env = typeof process !== 'undefined' ? process.env : undefined;
-  const secrets = extraSecrets
-    ? [...extraSecrets, ...collectEnvSecrets(env)]
-    : collectEnvSecrets(env);
+  const secrets =
+    extraSecrets !== undefined
+      ? extraSecrets
+      : collectEnvSecrets(typeof process !== 'undefined' ? process.env : undefined);
   return redactSecrets(err, secrets);
 }
 
@@ -1952,19 +2820,19 @@ export async function refreshGooglePlaceIds(
     >(options, 'createSearchFn', 'options.createSearchFn');
   }
 
-  const safeEnv = validateEnvObject(env);
-  const key = readGooglePlacesApiKey(safeEnv);
+  const envSnapshot = snapshotRefreshEnv(env);
+  const key = readGooglePlacesApiKey(envSnapshot);
   const rawUrl =
-    readEnvVarStrict(safeEnv, 'SUPABASE_URL', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
-    readEnvVarStrict(safeEnv, 'NEXT_PUBLIC_SUPABASE_URL', {
+    readEnvVarStrict(envSnapshot, 'SUPABASE_URL', { maxLength: MAX_ENV_CREDENTIAL_LENGTH }) ||
+    readEnvVarStrict(envSnapshot, 'NEXT_PUBLIC_SUPABASE_URL', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     });
   const secretKey =
-    readEnvVarStrict(safeEnv, 'SUPABASE_SECRET_KEY', {
+    readEnvVarStrict(envSnapshot, 'SUPABASE_SECRET_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
       requirePrintableAscii: true,
     }) ||
-    readEnvVarStrict(safeEnv, 'SUPABASE_KEY', {
+    readEnvVarStrict(envSnapshot, 'SUPABASE_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
       requirePrintableAscii: true,
     });
@@ -1972,22 +2840,33 @@ export async function refreshGooglePlaceIds(
     throw new Error('Missing SUPABASE_URL or SUPABASE_SECRET_KEY in environment.');
   }
 
-  const rawApiKeyAlias = ownProp(safeEnv, 'GOOGLE_PLACES_API_KEY');
-  const runSecrets: readonly string[] = [
-    rawUrl,
-    secretKey,
-    key,
-    ...(typeof rawApiKeyAlias === 'string' && rawApiKeyAlias.length > 0 ? [rawApiKeyAlias] : []),
-  ];
+  const runSecrets = collectEnvSecrets(envSnapshot);
+  for (const extra of [rawUrl, secretKey, key]) {
+    if (!runSecrets.includes(extra)) {
+      appendArrayElement(runSecrets, extra);
+    }
+  }
+  if (
+    typeof process !== 'undefined' &&
+    env !== process.env &&
+    !PROCESS_ENV_SNAPSHOTS.has(envSnapshot)
+  ) {
+    for (const ambient of collectEnvSecrets(process.env)) {
+      if (typeof ambient === 'string' && !runSecrets.includes(ambient)) {
+        appendArrayElement(runSecrets, ambient);
+      }
+    }
+  }
 
-  const secretEnv: Record<string, string | undefined> = {
-    SUPABASE_URL: rawUrl,
-    SUPABASE_SECRET_KEY: secretKey,
-  };
+  const clientEnv = Object.create(null) as Record<string, string | undefined>;
+  clientEnv.SUPABASE_URL = rawUrl;
+  clientEnv.SUPABASE_SECRET_KEY = secretKey;
+  Object.freeze(clientEnv);
+
   const clientFactory = createClientFn ?? createRateSupabaseClientFromEnv;
   let client: RateSupabaseClient;
   try {
-    client = await clientFactory(secretEnv);
+    client = await clientFactory(clientEnv);
   } catch (err) {
     throw new Error(redactSecrets(err, runSecrets));
   }
@@ -2081,13 +2960,51 @@ export function isDirectExecution(...args: [argv?: unknown, moduleUrl?: unknown]
   }
 }
 
+export function resolveDotenvPaths(moduleUrl: unknown = import.meta.url): readonly string[] {
+  if (
+    typeof moduleUrl !== 'string' ||
+    !moduleUrl.startsWith('file://') ||
+    moduleUrl.length > MAX_MODULE_URL_LENGTH ||
+    /\p{Cc}/u.test(moduleUrl) ||
+    hasLoneSurrogate(moduleUrl)
+  ) {
+    return [];
+  }
+  try {
+    let modulePath = fileURLToPath(moduleUrl);
+    if (
+      modulePath.length === 0 ||
+      modulePath.length > MAX_PATH_ARG_LENGTH ||
+      /\p{Cc}/u.test(modulePath) ||
+      hasLoneSurrogate(modulePath)
+    ) {
+      return [];
+    }
+    try {
+      modulePath = realpathSync(modulePath);
+    } catch {
+      // Keep resolved fileURLToPath when testing with non-existent virtual paths.
+    }
+    if (/\p{Cc}/u.test(modulePath) || hasLoneSurrogate(modulePath)) {
+      return [];
+    }
+    const moduleDir = path.dirname(modulePath);
+    const packageEnv = path.resolve(moduleDir, '..', '..', '..', '.env');
+    const repoEnv = path.resolve(moduleDir, '..', '..', '..', '..', '..', '.env');
+    return packageEnv === repoEnv ? [packageEnv] : [packageEnv, repoEnv];
+  } catch {
+    return [];
+  }
+}
+
 export function loadDotenv(
-  configFn: (options?: { path?: string; quiet?: boolean }) => unknown = dotenv.config
+  configFn: (options?: { path?: string; quiet?: boolean }) => unknown = dotenv.config,
+  moduleUrl: unknown = import.meta.url
 ): void {
   if (typeof configFn !== 'function') return;
-  for (const options of [{ quiet: true }, { path: '../../.env', quiet: true }]) {
+  for (const envPath of resolveDotenvPaths(moduleUrl)) {
     try {
-      configFn(options);
+      configFn({ path: envPath, quiet: true });
     } catch {
       // Ignore dotenv errors so already-populated process.env values can still be used.
     }
@@ -2270,12 +3187,22 @@ export async function writeAuditLinesToStderr(
 }
 
 if (isDirectExecution()) {
+  let cliEnvSnapshot: Readonly<Record<string, string | undefined>> = EMPTY_ENV_SNAPSHOT;
+  let cliEnvSnapshotError: unknown;
   void (async () => {
     loadDotenv();
+    if (typeof process !== 'undefined') {
+      const captured = captureCliEnvSnapshot(process.env);
+      cliEnvSnapshot = captured.snapshot;
+      cliEnvSnapshotError = captured.error;
+    }
     const rawArgv =
       typeof process !== 'undefined' && isPlainArray(process.argv) ? process.argv : [];
     const args = parseRefreshArgs(rawArgv.slice(2));
-    const result = await refreshGooglePlaceIds(args);
+    if (cliEnvSnapshotError !== undefined) {
+      throw cliEnvSnapshotError;
+    }
+    const result = await refreshGooglePlaceIds(args, cliEnvSnapshot);
     process.stdout.write(`${formatRefreshPlan(result.plan)}\n`);
     if (result.dryRun && result.plan.stoppedEarly) {
       process.stdout.write('dry run stopped early: not a complete plan, nothing to apply\n');
@@ -2294,8 +3221,7 @@ if (isDirectExecution()) {
     }
   })().catch(async (err: unknown) => {
     try {
-      const env = typeof process !== 'undefined' ? process.env : undefined;
-      const partialAudit = extractPartialApplyAudit(err, env);
+      const partialAudit = extractPartialApplyAudit(err, cliEnvSnapshot);
       if (partialAudit !== null && partialAudit.writtenSoFar.length > 0) {
         // Flush every completed old -> new id record (and the unconfirmed in-flight row,
         // even when written === 0) to stderr with backpressure handling so piped log
@@ -2305,7 +3231,7 @@ if (isDirectExecution()) {
       } else {
         logger.error(
           'refresh-google-place-ids.fatal',
-          `Run failed: ${formatErrorMessage(err, env)}`
+          `Run failed: ${formatErrorMessage(err, cliEnvSnapshot)}`
         );
       }
     } catch {
