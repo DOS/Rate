@@ -3380,6 +3380,35 @@ function normalizeBusinessSlugPrefix(raw) {
     .replace(/[\s\-_.]+/g, '-');
 }
 
+const EMBEDDED_UUID_RE =
+  /(?:^|[^0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:$|[^0-9a-f])/i;
+
+function findSensitiveIdentifierInQuery(raw, prefix) {
+  const strippedPrefix = prefix.replace(/^-+|-+$/g, '');
+  const directKind =
+    classifyPiiOrInternalId(raw) ??
+    classifyPiiOrInternalId(prefix) ??
+    classifyPiiOrInternalId(strippedPrefix);
+  if (directKind !== null) return directKind;
+  if (EMBEDDED_UUID_RE.test(raw) || EMBEDDED_UUID_RE.test(prefix)) return 'uuid';
+  for (const run of raw.match(/\d(?:[^\p{L}\d]*\d){8,}/gu) ?? []) {
+    const runKind = classifyPiiOrInternalId(run.replace(/\D/g, ''));
+    if (runKind !== null) return runKind;
+  }
+  return null;
+}
+
+function assertSafeBusinessQueryOverride(raw) {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return '';
+  const prefix = normalizeBusinessSlugPrefix(trimmed);
+  const kind = findSensitiveIdentifierInQuery(trimmed, prefix);
+  if (kind !== null) {
+    throw new Error(`Invalid business query override: sensitive identifier rejected (${kind}).`);
+  }
+  return prefix;
+}
+
 function evaluateUtf16LengthList(values, maxValueUtf16Length) {
   let maxObservedUtf16Length = 0;
   let violatingEntry = null;
@@ -4209,9 +4238,11 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
           const remainder = v.slice(requiredPrefix.length);
           const appendedBaseTokens = remainder
             .split(',')
-            .map((segment) => segment.trim().split('@')[0].trim().toLowerCase())
-            .filter(Boolean);
-          if (appendedBaseTokens.length === 0) {
+            .map((segment) => segment.trim().split('@')[0].trim().toLowerCase());
+          if (
+            appendedBaseTokens.length === 0 ||
+            appendedBaseTokens.some((token) => token.length === 0)
+          ) {
             missingAppendedSegment = missingAppendedSegment ?? v;
           } else if (excludeSet.size > 0) {
             const matchedExcluded = appendedBaseTokens.find((token) => excludeSet.has(token));
@@ -4958,20 +4989,29 @@ export function buildDryRunFixtures({
     appendSuffixForCustom
   ) => {
     const trimmed = typeof query === 'string' ? query.trim() : '';
-    const prefix = normalizeBusinessSlugPrefix(trimmed);
+    const prefix = assertSafeBusinessQueryOverride(trimmed);
     if (!prefix) {
       return trimmed.length > 0 ? [] : [defaultSlug];
     }
     if (prefix === defaultPrefix) {
       return [defaultSlug];
     }
+    if (prefix.length > MAX_MCP_BUSINESS_SLUG_LENGTH) {
+      return [];
+    }
     if (prefix.endsWith('-')) {
-      const candidate = `${prefix}${suffix}`;
-      return [candidate.length <= MAX_MCP_BUSINESS_SLUG_LENGTH ? candidate : prefix];
+      if (prefix.length >= MAX_MCP_BUSINESS_SLUG_LENGTH) {
+        return [];
+      }
+      const available = MAX_MCP_BUSINESS_SLUG_LENGTH - prefix.length;
+      return [`${prefix}${suffix.slice(0, available)}`];
     }
     if (appendSuffixForCustom) {
-      const candidate = `${prefix}-${suffix}`;
-      return [candidate.length <= MAX_MCP_BUSINESS_SLUG_LENGTH ? candidate : prefix];
+      const available = MAX_MCP_BUSINESS_SLUG_LENGTH - prefix.length;
+      if (available >= 2) {
+        return [`${prefix}-${suffix.slice(0, available - 1)}`];
+      }
+      return [prefix];
     }
     return [prefix];
   };
@@ -6197,6 +6237,8 @@ export async function runAgentContractProbe(options = {}) {
   if (!Number.isFinite(delayMs) || delayMs < 0) {
     throw new Error(`Invalid delayMs "${delayMs}".`);
   }
+  assertSafeBusinessQueryOverride(businessSpaceQuery);
+  assertSafeBusinessQueryOverride(businessViQuery);
 
   const validatedOrigin = validateBaseUrl(baseUrl, {
     allowedHosts,
