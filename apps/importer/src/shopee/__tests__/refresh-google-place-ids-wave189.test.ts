@@ -537,6 +537,22 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
         redactSecrets('"Bearer abc&api_key=value" HTTP 403 permission denied'),
         '"Bearer [REDACTED]" HTTP 403 permission denied'
       );
+      // Quote boundaries introduced during extension protect trailing diagnostic text
+      assert.equal(
+        redactSecrets('Bearer abc&api_key="Bearer " HTTP 403 permission denied'),
+        'Bearer [REDACTED] HTTP 403 permission denied'
+      );
+      assert.equal(
+        redactSecrets('Bearer abc&password="foo api_key=\'unclosed" visible=ok'),
+        'Bearer [REDACTED] visible=ok'
+      );
+      // Credential values starting immediately at a closing quote must still be redacted
+      const closingQuoteOut = redactSecrets(`Bearer "api_key="${overlapFixture}" HTTP 403`);
+      assert.equal(closingQuoteOut, 'Bearer [REDACTED] HTTP 403');
+      assert.equal(closingQuoteOut.includes(overlapFixture), false);
+      const escapedClosingQuoteOut = redactSecrets(`Bearer \\"api_key=\\"${overlapFixture}\\"`);
+      assert.equal(escapedClosingQuoteOut, 'Bearer [REDACTED]');
+      assert.equal(escapedClosingQuoteOut.includes(overlapFixture), false);
       // Periodic 16-candidate KMP scan over 256 KiB stays strictly linear (< 200 ms)
       const periodicCandidates = Array.from({ length: 16 }, (_, i) => `${'ab'.repeat(20)}${i}`);
       const kmpStart = performance.now();

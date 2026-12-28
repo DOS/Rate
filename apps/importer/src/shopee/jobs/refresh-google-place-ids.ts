@@ -908,21 +908,70 @@ function redactAuthAndKeyValueSecrets(input: string): string {
     );
   };
 
+  const closingDelimStartOf = (openStart: number, tokenEnd: number): number => {
+    if (openStart >= tokenEnd || openStart >= input.length) return tokenEnd;
+    const ch = input[openStart]!;
+    if (
+      ch === '\\' &&
+      openStart + 1 < input.length &&
+      (input[openStart + 1] === '"' || input[openStart + 1] === "'")
+    ) {
+      const quote = input[openStart + 1]!;
+      if (
+        tokenEnd >= openStart + 4 &&
+        input[tokenEnd - 1] === quote &&
+        input[tokenEnd - 2] === '\\'
+      ) {
+        let bs = 0;
+        for (let k = tokenEnd - 2; k >= openStart + 2 && input[k] === '\\'; k -= 1) {
+          bs += 1;
+        }
+        if (bs % 4 === 1) {
+          return tokenEnd - 2;
+        }
+      }
+      return tokenEnd;
+    }
+    if (ch === '"' || ch === "'") {
+      if (tokenEnd >= openStart + 2 && input[tokenEnd - 1] === ch) {
+        let bs = 0;
+        for (let k = tokenEnd - 2; k >= openStart + 1 && input[k] === '\\'; k -= 1) {
+          bs += 1;
+        }
+        if (bs % 2 === 0) {
+          return tokenEnd - 1;
+        }
+      }
+      return tokenEnd;
+    }
+    return tokenEnd;
+  };
+
   const extendForOverlappingSecrets = (start: number, initialEnd: number): number => {
-    const isQuoted = isQuotedTokenAt(start);
+    const isInitiallyQuoted = isQuotedTokenAt(start);
     let end = initialEnd;
     let scanFrom = start;
+    // Active enclosing quoted token boundary [protectedContentEnd, protectedQuoteEnd):
+    // prefixes ending strictly before protectedContentEnd sit inside the quoted value and
+    // must not break out past its closing quote; prefixes ending right at protectedContentEnd
+    // only extend when non-whitespace/non-delimiter payload immediately follows the closing quote.
+    let protectedContentEnd = isInitiallyQuoted ? closingDelimStartOf(start, initialEnd) : -1;
+    let protectedQuoteEnd = isInitiallyQuoted ? initialEnd : -1;
     // Invariant: every character in [unquotedRunStart, unquotedRunEnd) is non-whitespace and
     // not in ',;}"\'', so an unquoted value starting inside that range can resume directly
     // at unquotedRunEnd with unquoted scanning semantics (never treating a terminating quote
     // at unquotedRunEnd as a new opening quote, and keeping `&`-chained params strictly O(n)).
-    let unquotedRunStart = isQuoted ? -1 : start;
-    let unquotedRunEnd = isQuoted ? -1 : initialEnd;
+    let unquotedRunStart = isInitiallyQuoted ? -1 : start;
+    let unquotedRunEnd = isInitiallyQuoted ? -1 : initialEnd;
 
     const scanExtendedValueEnd = (valStart: number, isStandaloneBearer: boolean): number => {
       const stopChars = isStandaloneBearer ? '"`\',;)}' : ',;}"\'';
       if (isQuotedTokenAt(valStart)) {
         const quotedEnd = scanSecretValueEnd(input, valStart, stopChars);
+        if (quotedEnd > protectedQuoteEnd) {
+          protectedContentEnd = closingDelimStartOf(valStart, quotedEnd);
+          protectedQuoteEnd = quotedEnd;
+        }
         if (quotedEnd > unquotedRunEnd) {
           unquotedRunStart = -1;
           unquotedRunEnd = -1;
@@ -951,10 +1000,24 @@ function redactAuthAndKeyValueSecrets(input: string): string {
         break;
       }
       const innerPrefixEnd = inner.index + inner[0].length;
-      if (isQuoted && innerPrefixEnd <= initialEnd) {
-        // Prefix sits wholly inside the enclosing quoted token; do not break out past its closing quote.
-        scanFrom = innerPrefixEnd;
-        continue;
+      if (protectedContentEnd !== -1) {
+        if (innerPrefixEnd < protectedContentEnd) {
+          // Prefix sits wholly inside an enclosing quoted token; do not break out past its closing quote.
+          scanFrom = innerPrefixEnd;
+          continue;
+        }
+        if (innerPrefixEnd === protectedContentEnd) {
+          // Prefix ends right at the closing quote delimiter: only extend if a credential payload
+          // immediately follows that quote (e.g. Bearer "api_key="secret"), not normal spacing/text.
+          const hasImmediatePayload =
+            protectedQuoteEnd < input.length &&
+            !isWhitespaceAt(input, protectedQuoteEnd) &&
+            !',;)}]'.includes(input[protectedQuoteEnd]!);
+          if (!hasImmediatePayload) {
+            scanFrom = innerPrefixEnd;
+            continue;
+          }
+        }
       }
       if (startsWithSecretHeaderKey(input, innerPrefixEnd)) {
         scanFrom = innerPrefixEnd;
