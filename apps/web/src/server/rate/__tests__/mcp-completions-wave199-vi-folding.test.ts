@@ -688,6 +688,34 @@ describe('DOS/Rate#6114 Wave 199 Vietnamese diacritic-insensitive MCP completion
       });
     }
 
+    // Degraded empty envelope from listPublicBusinesses stops immediately after 1 call.
+    let bizDegradedCalls = 0;
+    const bizDegradedOutcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'công ty-mẫu' },
+      },
+      {
+        listPublicBusinesses: async () => {
+          bizDegradedCalls += 1;
+          return {
+            businesses: [],
+            total: 0,
+            degraded: true,
+          };
+        },
+      }
+    );
+    assert.equal(bizDegradedCalls, 1);
+    assert.equal(bizDegradedOutcome.kind, 'ok');
+    if (bizDegradedOutcome.kind === 'ok') {
+      assert.deepEqual(bizDegradedOutcome.result.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+
     let bizTimeoutCalls = 0;
     const bizTimers: Array<ReturnType<typeof setTimeout>> = [];
     const bizResolvers: Array<

@@ -1055,6 +1055,13 @@ async function readLiveBusinessSlugs(
     }
     const businesses = result.businesses;
     if (!safeIsArray(businesses)) break;
+    if (
+      Object.hasOwn(result, 'degraded') &&
+      result.degraded === true &&
+      businesses.length === 0
+    ) {
+      break;
+    }
     const reportedTotal =
       typeof result.total === 'number' && Number.isFinite(result.total)
         ? result.total
