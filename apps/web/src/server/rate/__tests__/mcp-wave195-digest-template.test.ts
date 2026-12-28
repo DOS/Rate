@@ -480,7 +480,39 @@ describe('DOS/Rate#6041 Wave 195 rate://digest/deals/{category} template & AI di
         totalClustersAnalyzed: 0,
         totalOffersAnalyzed: 0,
         totalMerchantsAnalyzed: 0,
-        genuineDeals: [Object.create(null)],
+        genuineDeals: [
+          {
+            id: 'proto-polluted-deal',
+            verdict: 'best_market_deal',
+            verdictBadgeVi: 'Deal tot',
+            productSlug: 'proto-leaked-phone',
+            productName: 'Proto Leaked Phone',
+            brand: 'Test',
+            productHref: '/smartphones/proto-leaked-phone',
+            imageUrl: null,
+            platform: 'shopee',
+            merchantId: 'm-proto',
+            merchantName: 'Proto Seller',
+            isOfficialMall: false,
+            merchantRiskScore: 10,
+            offerUrl: 'https://shopee.vn/proto-leaked-phone',
+            currency: 'VND',
+            priceCurrent: 10_000_000,
+            priceOriginal: 12_000_000,
+            marketMedianPrice: 11_000_000,
+            marketMinPrice: 10_000_000,
+            marketMaxPrice: 12_000_000,
+            savingsVsMedianVnd: 1_000_000,
+            savingsVsMedianPct: 9.1,
+            marketOfferCount: 3,
+            claimedDiscountPct: 16.7,
+            fakeMarkupPct: 0,
+            jreviewsScore10: 8.6,
+            ratingSource: 'expert',
+            explanationVi: 'Prototype pollution test fixture',
+            observed_at: '2026-12-28T05:50:00.000Z',
+          },
+        ],
         fakeSaleTraps: [],
         priceSpreadLeaders: [],
       } as unknown as CrossPlatformDealRadarResponse;
@@ -502,6 +534,7 @@ describe('DOS/Rate#6041 Wave 195 rate://digest/deals/{category} template & AI di
           result: { contents: Array<{ text: string }> };
         }
       ).result.contents[0]!.text;
+      assert.equal(emptyText.includes('Proto Leaked Phone'), false);
       assert.ok(
         emptyText.includes('No verified genuine deals match this filter.')
       );
