@@ -52,6 +52,7 @@ const MOCK_RADAR: CrossPlatformDealRadarResponse = {
       claimedDiscountPct: 15.2,
       fakeMarkupPct: 0,
       jreviewsScore10: 8.4,
+      ratingSource: 'expert',
       explanationVi: 'Deal',
       observed_at: '2026-12-28T01:55:00.000Z',
     },
@@ -85,6 +86,7 @@ const MOCK_RADAR: CrossPlatformDealRadarResponse = {
       claimedDiscountPct: 27.3,
       fakeMarkupPct: 24.1,
       jreviewsScore10: 8.8,
+      ratingSource: 'buyer',
       explanationVi: 'Trap',
       observed_at: '2026-12-28T01:50:00.000Z',
     },
@@ -183,7 +185,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     );
   });
 
-  it('answers 200 JSON by default with freshness, CORS, rate-limit, and cache headers', async () => {
+  it('answers 200 JSON by default with freshness, CORS, static policy rate-limit, and cache headers', async () => {
     let seenOpts:
       { categorySlug?: string; platform?: string; limit?: number } | undefined;
     await withStubbedRoute(
@@ -206,8 +208,10 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           res.headers.get('cache-control'),
           'public, s-maxage=300, stale-while-revalidate=600'
         );
+        // Cacheable responses MUST emit static policy headers, never per-client counters.
         assert.equal(res.headers.get('ratelimit-limit'), '60');
-        assert.equal(res.headers.get('ratelimit-remaining'), '59');
+        assert.equal(res.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res.headers.get('ratelimit-reset'), '60');
         assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
         assert.ok(res.headers.get('x-rate-data-freshness'));
         assert.deepEqual(seenOpts, {
@@ -219,25 +223,58 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         const text = await res.text();
         assert.equal(EM_EN_DASH_RE.test(text), false);
         assert.equal(TEN_POINT_RE.test(text), false);
+        assert.equal(text.includes('genuine_all_time_low'), false);
         const body = JSON.parse(text) as {
           ok: boolean;
           data: {
             ratingScale: string;
+            comparisonScope: string;
             canonicalUrl: string;
             genuineDeals: Array<{
+              verdict: string;
+              comparisonScope: string;
+              ratingSource: string;
               expertRatingStars5: number | null;
               expertRatingStarsText: string | null;
+            }>;
+            fakeSaleTraps: Array<{
+              ratingSource: string;
+              ratingStars5: number | null;
+              expertRatingStars5: number | null;
             }>;
           };
         };
         assert.equal(body.ok, true);
         assert.equal(body.data.ratingScale, '5-star');
+        assert.equal(body.data.comparisonScope, 'current_market_offers');
         assert.equal(
           body.data.canonicalUrl,
           'https://rate.vn/deals?cat=smartphones'
         );
+        assert.equal(
+          body.data.genuineDeals[0]?.verdict,
+          'lowest_current_price'
+        );
+        assert.equal(
+          body.data.genuineDeals[0]?.comparisonScope,
+          'current_market_offers'
+        );
+        assert.equal(body.data.genuineDeals[0]?.ratingSource, 'expert');
         assert.equal(body.data.genuineDeals[0]?.expertRatingStars5, 4.2);
         assert.equal(body.data.genuineDeals[0]?.expertRatingStarsText, '★ 4.2');
+        assert.equal(body.data.fakeSaleTraps[0]?.ratingSource, 'buyer');
+        assert.equal(body.data.fakeSaleTraps[0]?.ratingStars5, 4.4);
+        assert.equal(body.data.fakeSaleTraps[0]?.expertRatingStars5, null);
+
+        // Second request from same IP still returns static policy counters when cacheable
+        const res2 = await route.GET(
+          new NextRequest(`${BASE_URL}?locale=en`, {
+            headers: { 'x-forwarded-for': '203.0.113.50' },
+          })
+        );
+        assert.equal(res2.status, 200);
+        assert.equal(res2.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res2.headers.get('ratelimit-reset'), '60');
       }
     );
   });
@@ -270,7 +307,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     );
   });
 
-  it('emits Cache-Control: no-store when deal radar is degraded', async () => {
+  it('emits Cache-Control: no-store and active per-client rate-limit headers when deal radar is degraded', async () => {
     await withStubbedRoute(
       async () => ({
         ...HEALTHY_RESULT,
@@ -285,6 +322,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         );
         assert.equal(res.status, 200);
         assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('ratelimit-remaining'), '59');
       }
     );
   });
@@ -343,10 +381,29 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     );
   });
 
-  it('answers 503 with no-store on transient outages', async () => {
+  it('answers 503 with no-store on transient outages including nested causes, 57P0x, socket errors, and gateway statuses', async () => {
+    const cyclicError: { message: string; cause?: unknown } = {
+      message: 'non-transient cyclic',
+    };
+    cyclicError.cause = cyclicError;
+
     const errors: unknown[] = [
       new RateDataUnavailableError('outage', null),
       Object.assign(new Error('pgrst002'), { code: 'PGRST002' }),
+      Object.assign(new Error('admin shutdown'), { code: '57P01' }),
+      Object.assign(new Error('crash shutdown'), { code: '57P02' }),
+      Object.assign(new Error('cannot connect now'), { code: '57P03' }),
+      new Error('outer', {
+        cause: new Error('mid', {
+          cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
+        }),
+      }),
+      new Error('outer', {
+        cause: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }),
+      }),
+      Object.assign(new Error('bad gateway'), { status: 502 }),
+      Object.assign(new Error('service unavailable'), { statusCode: 503 }),
+      Object.assign(new Error('gateway timeout'), { status: 504 }),
     ];
     for (const err of errors) {
       await withStubbedRoute(
@@ -363,9 +420,34 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           assert.equal(res.headers.get('cache-control'), 'no-store');
           assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
           assert.equal(res.headers.get('x-rate-data-freshness'), 'unknown');
+          assert.equal(res.headers.get('ratelimit-remaining'), '59');
           const body = (await res.json()) as { ok: boolean; code: string };
           assert.equal(body.ok, false);
           assert.equal(body.code, 'SERVICE_UNAVAILABLE');
+        }
+      );
+    }
+
+    const nonTransientErrors: unknown[] = [
+      Object.assign(new Error('bad request'), {
+        status: 400,
+        code: 'ECONNRESET',
+      }),
+      cyclicError,
+    ];
+    for (const err of nonTransientErrors) {
+      await withStubbedRoute(
+        async () => {
+          throw err;
+        },
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(`${BASE_URL}`, {
+              headers: { 'x-forwarded-for': '203.0.113.55' },
+            })
+          );
+          assert.equal(res.status, 500);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
         }
       );
     }
@@ -389,6 +471,28 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     assert.ok(op.responses['200']?.headers?.['X-Rate-Data-Freshness']);
     assert.ok(op.responses['200']?.headers?.['X-Content-Type-Options']);
 
+    const dealSchema = spec.components.schemas.AiDigestDealItem as {
+      properties: {
+        verdict: { enum: string[] };
+        comparisonScope: { enum: string[] };
+        ratingSource: { enum: string[] };
+      };
+    };
+    assert.deepEqual(dealSchema.properties.verdict.enum, [
+      'lowest_current_price',
+      'best_market_deal',
+      'inflated_fake_sale',
+    ]);
+    assert.deepEqual(dealSchema.properties.comparisonScope.enum, [
+      'current_market_offers',
+    ]);
+    assert.deepEqual(dealSchema.properties.ratingSource.enum, [
+      'expert',
+      'buyer',
+      'marketplace',
+      'none',
+    ]);
+
     const serialized = JSON.stringify({
       op,
       schemas: {
@@ -400,5 +504,6 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     });
     assert.equal(EM_EN_DASH_RE.test(serialized), false);
     assert.equal(TEN_POINT_RE.test(serialized), false);
+    assert.equal(serialized.includes('genuine_all_time_low'), false);
   });
 });
