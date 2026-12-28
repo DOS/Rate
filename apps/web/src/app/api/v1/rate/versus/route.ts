@@ -157,8 +157,12 @@ function collectDenseArrayItems<T>(value: unknown, maxItems?: number): T[] {
   return out;
 }
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function readOwnProperty(record: unknown, key: string): unknown {
-  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainRecord(record) || isUnsafeKey(key)) return undefined;
   try {
     if (!Object.hasOwn(record, key)) return undefined;
     return record[key];
@@ -187,7 +191,7 @@ function sanitizeFilteredReviewCounts(raw: unknown): Record<string, number> {
   }
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (isUnsafeKey(key)) continue;
     try {
       if (!Object.hasOwn(raw, key)) continue;
       const val = raw[key];
@@ -212,7 +216,7 @@ function sanitizeSpecRecord(raw: unknown): Record<string, unknown> {
   }
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (isUnsafeKey(key)) continue;
     try {
       if (!Object.hasOwn(raw, key)) continue;
       const val = raw[key];
@@ -344,7 +348,7 @@ function copyBoundedSearchParams(
         return { kind: 'invalid_url' };
       }
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {

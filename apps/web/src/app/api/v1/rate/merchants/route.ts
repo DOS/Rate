@@ -99,8 +99,12 @@ function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
   }
 }
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (isUnsafeKey(key) || obj === null || typeof obj !== 'object') {
     return undefined;
   }
   try {
@@ -123,7 +127,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const limit = Math.min(rawKeys.length, MAX_SANITIZE_KEYS);
   for (let i = 0; i < limit; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -377,7 +381,7 @@ function copyBoundedSearchParams(
         return { kind: 'invalid_url' };
       }
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
@@ -575,8 +579,7 @@ async function handleMerchantsGet(
     // value (DOS/Rate#1308).
     if (
       rawPlatform &&
-      (UNSAFE_KEYS.has(rawPlatform) ||
-        !SUPPORTED_PLATFORM_SLUGS.has(rawPlatform))
+      (isUnsafeKey(rawPlatform) || !SUPPORTED_PLATFORM_SLUGS.has(rawPlatform))
     ) {
       return jsonApiError(
         400,
