@@ -5,6 +5,7 @@ import {
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
   safeIsArray,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 import { isValidPublicBusinessSlug } from '@/lib/business-directory';
 import {
@@ -202,10 +203,12 @@ function isSafeCompletionString(
 }
 
 function sanitizeErrorToken(raw: string, maxLen = 64): string {
-  return toWellFormedString(raw)
-    .replace(/[\p{Cc}\p{Cf}\uFEFF]/gu, '')
-    .replace(/[\u2013\u2014]/g, '-')
-    .slice(0, maxLen);
+  return sliceUtf16Safe(
+    toWellFormedString(raw)
+      .replace(/[\p{Cc}\p{Cf}\uFEFF]/gu, '')
+      .replace(/[\u2013\u2014]/g, '-'),
+    maxLen
+  );
 }
 
 function hasUnsafeOwnKeys(
