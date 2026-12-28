@@ -1279,6 +1279,21 @@ export async function GET(request: NextRequest) {
     if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
       response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
     }
+    const expose = response.headers.get('Access-Control-Expose-Headers');
+    if (!expose) {
+      response.headers.set(
+        'Access-Control-Expose-Headers',
+        DATA_FRESHNESS_HEADER
+      );
+    } else {
+      const tokens = expose.split(',').map((t) => t.trim().toLowerCase());
+      if (!tokens.includes(DATA_FRESHNESS_HEADER.toLowerCase())) {
+        response.headers.set(
+          'Access-Control-Expose-Headers',
+          `${expose}, ${DATA_FRESHNESS_HEADER}`
+        );
+      }
+    }
   } catch {
     // Never let freshness header enforcement break a built response.
   }

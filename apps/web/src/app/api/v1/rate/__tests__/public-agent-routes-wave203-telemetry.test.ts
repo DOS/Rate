@@ -161,6 +161,8 @@ function makeComboResult(
     degraded: false,
     offerObservedAtByAllocationKey: {
       'alpha-phone::offer-1': FRESH_OFFER_ISO,
+      // Newer rejected bait offer timestamp must not spoof freshness header.
+      'alpha-phone::bait-offer': '2026-12-28T12:00:00.000Z',
     },
     itemOfferPriceObservedAtBySlug: {
       'alpha-phone': FRESH_OFFER_ISO,
@@ -900,6 +902,10 @@ describe('Wave 203 public agent routes telemetry (DOS/Rate#6172)', () => {
             res200.headers.get(DATA_FRESHNESS_HEADER),
             FRESH_BUSINESS_ISO
           );
+          assert.match(
+            res200.headers.get('access-control-expose-headers') ?? '',
+            /X-Rate-Data-Freshness/
+          );
           assert.equal(res200.headers.get('x-content-type-options'), 'nosniff');
           assert.equal(res200.headers.get('vary'), 'Origin');
           assertBoundedTwoMetrics(captured, {
@@ -920,6 +926,10 @@ describe('Wave 203 public agent routes telemetry (DOS/Rate#6172)', () => {
           assert.equal(
             res400.headers.get(DATA_FRESHNESS_HEADER),
             DATA_FRESHNESS_UNKNOWN
+          );
+          assert.match(
+            res400.headers.get('access-control-expose-headers') ?? '',
+            /X-Rate-Data-Freshness/
           );
           assert.equal(res400.headers.get('cache-control'), 'no-store');
           assertBoundedTwoMetrics(captured, {

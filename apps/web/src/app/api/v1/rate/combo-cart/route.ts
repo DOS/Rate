@@ -652,10 +652,9 @@ function safeExtractComboCartFreshness(
       }
       return values;
     };
-    const offerValues = [
-      ...collectValues(safeGetOwn(result, 'offerObservedAtByAllocationKey')),
-      ...collectValues(safeGetOwn(result, 'itemOfferPriceObservedAtBySlug')),
-    ];
+    const offerValues = collectValues(
+      safeGetOwn(result, 'itemOfferPriceObservedAtBySlug')
+    );
     const newestOffer = resolveNewestFreshnessIso(offerValues);
     if (newestOffer !== DATA_FRESHNESS_UNKNOWN) {
       return newestOffer;
