@@ -877,6 +877,128 @@ function firstNonEmptyString(
   return null;
 }
 
+function formatMarkdownItemLine(
+  item: unknown,
+  fallbackKey: string,
+  locale: McpPlaygroundLocale
+): string {
+  const expertLabel = locale === 'vi' ? 'Chuyên gia' : 'Expert';
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    return `- ${formatScalarForMarkdown(fallbackKey, item, locale)}`;
+  }
+
+  const rec = item as Record<string, unknown>;
+  const title =
+    firstNonEmptyString(rec, [
+      'display_name',
+      'product_name',
+      'item_name',
+      'offer_title',
+      'name',
+      'title',
+      'slug',
+      'item_slug',
+      'product_slug',
+      'store_name',
+      'merchant_name',
+      'store_key',
+    ]) ?? 'item';
+  const parts: string[] = [`**${title}**`];
+
+  const merchant = firstNonEmptyString(rec, ['merchant_name', 'store_name']);
+  if (merchant && merchant !== title) {
+    parts.push(merchant);
+  }
+  const platform = firstNonEmptyString(rec, ['platform']);
+  if (platform && !merchant) {
+    parts.push(platform);
+  }
+
+  const price = firstFiniteNumber(rec, [
+    'verified_min_price_vnd',
+    'verified_floor_price_vnd',
+    'price_current_vnd',
+    'current_price_vnd',
+    'store_total_vnd',
+    'items_subtotal_vnd',
+    'price_vnd',
+    'floor_price_vnd',
+    'min_price_vnd',
+  ]);
+  if (price !== null) {
+    parts.push(`${formatNumber(Math.round(price), locale)} VND`);
+  }
+
+  const stars = firstFiniteNumber(rec, [
+    'bayesian_rating_5',
+    'rating_5',
+    'average_rating_5',
+    'user_rating_5',
+  ]);
+  if (stars !== null && stars > 0) {
+    parts.push(formatStarsText(stars, locale, 1));
+  }
+
+  const expertRaw = firstFiniteNumber(rec, [
+    'expert_rating_10',
+    'expert_score_10',
+    'jreviews_score_10',
+  ]);
+  if (expertRaw !== null && expertRaw > 0) {
+    const expertStars = formatExpertStarsText(expertRaw, locale);
+    if (expertStars) {
+      parts.push(`${expertLabel}: ${expertStars}`);
+    }
+  }
+
+  const url = firstNonEmptyString(rec, [
+    'offer_url',
+    'canonical_citation_url',
+    'citation_url',
+    'inspect_citation_url',
+    'url',
+  ]);
+  if (url) {
+    parts.push(url);
+  }
+
+  const lines = [`- ${parts.join(' | ')}`];
+
+  // Preserve nested items inside combo-cart store_groups (bounded to 8 entries).
+  const nestedItems = rec.items;
+  if (Array.isArray(nestedItems) && nestedItems.length > 0) {
+    for (const nested of nestedItems.slice(0, 8)) {
+      lines.push(`  ${formatMarkdownItemLine(nested, 'items', locale)}`);
+    }
+    if (nestedItems.length > 8) {
+      lines.push(`  - ... (+${nestedItems.length - 8} more)`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function appendMarkdownArraySection(
+  lines: string[],
+  headingPrefix: string,
+  key: string,
+  items: readonly unknown[],
+  locale: McpPlaygroundLocale
+): void {
+  lines.push(`${headingPrefix} ${key} (${items.length})`);
+  if (items.length === 0) {
+    lines.push('- (empty)');
+  } else {
+    for (const item of items.slice(0, 8)) {
+      lines.push(formatMarkdownItemLine(item, key, locale));
+    }
+    if (items.length > 8) {
+      lines.push(`- ... (+${items.length - 8} more)`);
+    }
+  }
+  lines.push('');
+}
+
 function formatJsonObjectAsMarkdown(
   value: Record<string, unknown>,
   heading: string,
@@ -917,7 +1039,9 @@ function formatJsonObjectAsMarkdown(
 
   for (const section of objectSections.slice(0, 6)) {
     lines.push(`#### ${section.key}`);
-    const subKeys = Object.keys(section.obj).slice(0, 12);
+    const subKeys = Object.keys(section.obj);
+    const subArrays: Array<{ key: string; items: unknown[] }> = [];
+    let scalarCount = 0;
     for (const sk of subKeys) {
       if (MCP_PLAYGROUND_FORBIDDEN_KEYS.has(sk)) continue;
       const sv = section.obj[sk];
@@ -928,87 +1052,40 @@ function formatJsonObjectAsMarkdown(
         typeof sv === 'number' ||
         typeof sv === 'boolean'
       ) {
-        lines.push(
-          `- **${formatMarkdownKeyLabel(sk, locale)}**: ${formatScalarForMarkdown(sk, sv, locale)}`
+        if (scalarCount < 12) {
+          lines.push(
+            `- **${formatMarkdownKeyLabel(sk, locale)}**: ${formatScalarForMarkdown(sk, sv, locale)}`
+          );
+          scalarCount += 1;
+        }
+      } else if (Array.isArray(sv)) {
+        subArrays.push({ key: sk, items: sv });
+      }
+    }
+    if (subArrays.length > 0) {
+      lines.push('');
+      for (const subArr of subArrays.slice(0, 4)) {
+        appendMarkdownArraySection(
+          lines,
+          '#####',
+          subArr.key,
+          subArr.items,
+          locale
         );
       }
+    } else {
+      lines.push('');
     }
-    lines.push('');
   }
 
-  const expertLabel = locale === 'vi' ? 'Chuyên gia' : 'Expert';
-
   for (const section of arraySections.slice(0, 6)) {
-    lines.push(`#### ${section.key} (${section.items.length})`);
-    if (section.items.length === 0) {
-      lines.push('- (empty)');
-    } else {
-      for (const item of section.items.slice(0, 8)) {
-        if (item && typeof item === 'object' && !Array.isArray(item)) {
-          const rec = item as Record<string, unknown>;
-          const title =
-            firstNonEmptyString(rec, [
-              'display_name',
-              'product_name',
-              'name',
-              'title',
-              'slug',
-              'product_slug',
-              'store_name',
-              'merchant_name',
-            ]) ?? 'item';
-          const parts: string[] = [`**${title}**`];
-          const price = firstFiniteNumber(rec, [
-            'verified_min_price_vnd',
-            'verified_floor_price_vnd',
-            'price_current_vnd',
-            'current_price_vnd',
-            'price_vnd',
-            'floor_price_vnd',
-            'min_price_vnd',
-          ]);
-          if (price !== null) {
-            parts.push(`${formatNumber(Math.round(price), locale)} VND`);
-          }
-          const stars = firstFiniteNumber(rec, [
-            'bayesian_rating_5',
-            'rating_5',
-            'average_rating_5',
-            'user_rating_5',
-          ]);
-          if (stars !== null && stars > 0) {
-            parts.push(formatStarsText(stars, locale, 1));
-          }
-          const expertRaw = firstFiniteNumber(rec, [
-            'expert_rating_10',
-            'expert_score_10',
-            'jreviews_score_10',
-          ]);
-          if (expertRaw !== null && expertRaw > 0) {
-            const expertStars = formatExpertStarsText(expertRaw, locale);
-            if (expertStars) {
-              parts.push(`${expertLabel}: ${expertStars}`);
-            }
-          }
-          const url = firstNonEmptyString(rec, [
-            'canonical_citation_url',
-            'citation_url',
-            'inspect_citation_url',
-            'url',
-          ]);
-          if (url) {
-            parts.push(url);
-          }
-          lines.push(`- ${parts.join(' | ')}`);
-        } else {
-          lines.push(`- ${formatScalarForMarkdown(section.key, item, locale)}`);
-        }
-      }
-      if (section.items.length > 8) {
-        lines.push(`- ... (+${section.items.length - 8} more)`);
-      }
-    }
-    lines.push('');
+    appendMarkdownArraySection(
+      lines,
+      '####',
+      section.key,
+      section.items,
+      locale
+    );
   }
 
   return lines.join('\n').trim();

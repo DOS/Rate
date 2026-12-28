@@ -379,6 +379,91 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
       /https:\/\/rate\.vn\/smartphones\/samsung-galaxy-s25-ultra/
     );
 
+    // Verify optimize_combo_cart preserves nested allocations & store_groups in Markdown
+    const comboPayload = {
+      jsonrpc: '2.0',
+      id: 5,
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              single_store_best: {
+                kind: 'single_store',
+                distinct_store_count: 1,
+                total_vnd: 25980000,
+                allocations: [
+                  {
+                    item_slug: 'apple-iphone-16-128gb',
+                    display_name: 'iPhone 16 128GB',
+                    merchant_name: 'CellphoneS',
+                    price_vnd: 20490000,
+                    offer_url: 'https://cellphones.com.vn/iphone-16-128gb.html',
+                  },
+                ],
+                store_groups: [
+                  {
+                    merchant_name: 'CellphoneS',
+                    store_total_vnd: 25980000,
+                    canonical_citation_url:
+                      'https://rate.vn/merchants/cellphones',
+                    items: [
+                      {
+                        display_name: 'iPhone 16 128GB',
+                        price_vnd: 20490000,
+                        offer_url:
+                          'https://cellphones.com.vn/iphone-16-128gb.html',
+                      },
+                    ],
+                  },
+                ],
+              },
+              multi_store_optimal: {
+                kind: 'multi_store',
+                distinct_store_count: 2,
+                total_vnd: 25100000,
+                allocations: [
+                  {
+                    item_slug: 'apple-airpods-pro-2-usb-c',
+                    display_name: 'AirPods Pro 2 USB-C',
+                    merchant_name: 'Shopee Mall',
+                    price_vnd: 4990000,
+                    offer_url: 'https://shopee.vn/airpods-pro-2',
+                  },
+                ],
+                store_groups: [],
+              },
+            }),
+          },
+        ],
+      },
+    };
+    const parsedCombo = parseMcpRpcResponse(
+      JSON.stringify(comboPayload),
+      200,
+      92,
+      { locale: 'en', toolName: 'optimize_combo_cart' }
+    );
+    assert.match(parsedCombo.markdown, /##### allocations \(1\)/);
+    assert.match(
+      parsedCombo.markdown,
+      /\*\*iPhone 16 128GB\*\* \| CellphoneS \| 20,490,000 VND/
+    );
+    assert.match(
+      parsedCombo.markdown,
+      /https:\/\/cellphones\.com\.vn\/iphone-16-128gb\.html/
+    );
+    assert.match(parsedCombo.markdown, /##### store_groups \(1\)/);
+    assert.match(
+      parsedCombo.markdown,
+      /https:\/\/rate\.vn\/merchants\/cellphones/
+    );
+    assert.match(
+      parsedCombo.markdown,
+      /\*\*AirPods Pro 2 USB-C\*\* \| Shopee Mall \| 4,990,000 VND/
+    );
+    assert.match(parsedCombo.markdown, /https:\/\/shopee\.vn\/airpods-pro-2/);
+
     assert.match(
       extractMcpMarkdown({ error: { code: -32602, message: 'Bad params' } }),
       /JSON-RPC Error \(-32602\)/
