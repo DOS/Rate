@@ -1118,6 +1118,36 @@ async function postJsonWithTimeout(
   throw new Error(`LLM request exhausted retries for ${hostLabel}`);
 }
 
+const REDACT_EMAIL_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g;
+const REDACT_JWT_RE =
+  /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/g;
+const REDACT_CCCD_RE = /\b(?:cccd|cmnd)\b[\s:="'\\-]*\d{9,12}\b/gi;
+const REDACT_IMEI_LABEL_RE = /\bimei(?:sv)?\b[\s:="'\\-]*\d{15,16}\b/gi;
+const REDACT_IMEI_BARE_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/g;
+const REDACT_VN_PHONE_RE =
+  /(?<![\da-fA-F])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/g;
+export const MAX_ERROR_DETAIL_LENGTH = 200;
+
+export function redactAndBoundErrorText(
+  rawText,
+  maxLen = MAX_ERROR_DETAIL_LENGTH
+) {
+  const collapsed = String(rawText ?? '')
+    .replace(/\\+[nrt]/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const redacted = collapsed
+    .replace(REDACT_JWT_RE, '[redacted-jwt]')
+    .replace(REDACT_EMAIL_RE, '[redacted-email]')
+    .replace(REDACT_IMEI_LABEL_RE, '[redacted-imei]')
+    .replace(REDACT_CCCD_RE, '[redacted-id]')
+    .replace(REDACT_VN_PHONE_RE, '[redacted-phone]')
+    .replace(REDACT_IMEI_BARE_RE, '[redacted-imei]');
+  if (redacted.length <= maxLen) return redacted;
+  return `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
 export function safeFormatErrorValue(value) {
   if (typeof value === 'string') return value;
   if (
@@ -1175,7 +1205,7 @@ export async function executeSafeMcpToolCall(mcpClient, toolName, rawArgs, mcpSt
 
   if (transportFailed) {
     throw new Error(
-      `MCP tool "${toolName}" transport/RPC failure (HTTP ${callRes.httpStatus}): ${safeFormatErrorValue(callRes.rpcError || 'invalid_or_missing_mcp_payload')}`
+      `MCP tool "${toolName}" transport/RPC failure (HTTP ${callRes.httpStatus}): ${redactAndBoundErrorText(safeFormatErrorValue(callRes.rpcError || 'invalid_or_missing_mcp_payload'))}`
     );
   }
 
@@ -1643,7 +1673,7 @@ export async function prefetchMcpContextForCase(mcpClient, benchmarkCase) {
     mcpState.toolTrace[mcpState.toolTrace.length - 1]?.isError
   ) {
     throw new Error(
-      `MCP search_verified_catalog failed on "${benchmarkCase.id}": ${safeFormatErrorValue(searchPayload)}`
+      `MCP search_verified_catalog failed on "${benchmarkCase.id}": ${redactAndBoundErrorText(safeFormatErrorValue(searchPayload))}`
     );
   }
 
@@ -1668,7 +1698,7 @@ export async function prefetchMcpContextForCase(mcpClient, benchmarkCase) {
         mcpState.toolTrace[mcpState.toolTrace.length - 1]?.isError
       ) {
         throw new Error(
-          `MCP fallback search_verified_catalog failed on "${benchmarkCase.id}": ${safeFormatErrorValue(searchPayload)}`
+          `MCP fallback search_verified_catalog failed on "${benchmarkCase.id}": ${redactAndBoundErrorText(safeFormatErrorValue(searchPayload))}`
         );
       }
       items = Array.isArray(searchPayload?.items) ? searchPayload.items : [];
@@ -1926,7 +1956,7 @@ export async function runHeadToHeadBenchmark({
   });
   if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
     throw new Error(
-      `MCP initialize failed (HTTP ${initRes.httpStatus}): ${safeFormatErrorValue(initRes.rpcError)}`
+      `MCP initialize failed (HTTP ${initRes.httpStatus}): ${redactAndBoundErrorText(safeFormatErrorValue(initRes.rpcError))}`
     );
   }
 

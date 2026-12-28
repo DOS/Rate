@@ -22,11 +22,13 @@ import {
   renderPilotReportHtml,
 } from './render-report.mjs';
 import {
+  MAX_ERROR_DETAIL_LENGTH,
   assertSafeOutputPath,
   enforceGroundTruthFreshness,
   evaluateGroundTruthFreshness,
   executeSafeMcpToolCall,
   prefetchMcpContextForCase,
+  redactAndBoundErrorText,
   resolveProviderEnv,
   runHeadToHeadBenchmark,
   runHeadToHeadDryRun,
@@ -1828,5 +1830,242 @@ test('MCP error paths preserve original error messages for circular rpcError, Bi
     }
   } finally {
     RateMcpProbeClient.prototype.rpc = originalRpc;
+  }
+});
+
+test('redactAndBoundErrorText redacts JWT, email, IMEI, CCCD, VN phones (including bare 84), collapses whitespace, and bounds length', () => {
+  const sampleJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const sampleEmail = 'buyer.test@example.com';
+  const sampleImei = '356938035643809';
+  const sampleCccd = '079090001234';
+  const samplePhones = [
+    '+84901234567',
+    '(+84) 912 345 678',
+    '84901234567',
+    '84 912 345 678',
+    '(84) 987-654-321',
+    '840901234567',
+    '0901234567',
+  ];
+
+  assert.equal(
+    redactAndBoundErrorText(`token=${sampleJwt}\nemail=${sampleEmail}\tIMEI:${sampleImei}`),
+    'token=[redacted-jwt] email=[redacted-email] [redacted-imei]'
+  );
+  assert.equal(
+    redactAndBoundErrorText(`bare=${sampleImei} cccd:${sampleCccd} CMND=123456789`),
+    'bare=[redacted-imei] [redacted-id] [redacted-id]'
+  );
+  for (const phone of samplePhones) {
+    assert.equal(
+      redactAndBoundErrorText(`contact ${phone} failed`),
+      'contact [redacted-phone] failed',
+      `expected phone to be redacted: ${phone}`
+    );
+  }
+
+  // Non-PII ISO dates and error codes remain intact.
+  assert.equal(
+    redactAndBoundErrorText('error -32001 captured 2026-12-28T21:42:58Z'),
+    'error -32001 captured 2026-12-28T21:42:58Z'
+  );
+
+  // Redaction happens before truncation so PII straddling the 200-char limit never leaks.
+  const boundaryPayload = `${'x'.repeat(185)} phone 84901234567 tail`;
+  const bounded = redactAndBoundErrorText(boundaryPayload);
+  assert.equal(bounded.length, MAX_ERROR_DETAIL_LENGTH);
+  assert.ok(bounded.endsWith('...'));
+  assert.equal(bounded.includes('84901234567'), false);
+  assert.equal(bounded.includes('8490'), false);
+});
+
+test('all 4 MCP error paths redact PII/tokens and bound formatted error details to 200 chars', async () => {
+  const sampleJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const sampleEmail = 'ops@example.com';
+  const sampleImei = '356938035643809';
+  const sampleCccd = '079090001234';
+  const bareVnPhone = '84901234567';
+  const piiObject = {
+    code: -32005,
+    message: `jwt=${sampleJwt} email=${sampleEmail} imei=${sampleImei} cccd=${sampleCccd} phone=${bareVnPhone}`,
+  };
+  const longMessage = { code: -32006, message: `${'a'.repeat(260)} ${bareVnPhone}` };
+
+  const assertRedacted = (message, prefix) => {
+    assert.ok(message.startsWith(prefix), `expected prefix "${prefix}", got "${message}"`);
+    const detail = message.slice(prefix.length);
+    assert.ok(
+      detail.length <= MAX_ERROR_DETAIL_LENGTH,
+      `expected detail <= ${MAX_ERROR_DETAIL_LENGTH}, got ${detail.length}: ${detail}`
+    );
+    for (const secret of [sampleJwt, sampleEmail, sampleImei, sampleCccd, bareVnPhone, 'eyJhbGci']) {
+      assert.equal(detail.includes(secret), false, `secret leaked in "${detail}"`);
+    }
+    assert.ok(detail.includes('[redacted-jwt]'), `missing [redacted-jwt] in "${detail}"`);
+    assert.ok(detail.includes('[redacted-email]'), `missing [redacted-email] in "${detail}"`);
+    assert.ok(detail.includes('[redacted-imei]'), `missing [redacted-imei] in "${detail}"`);
+    assert.ok(detail.includes('[redacted-id]'), `missing [redacted-id] in "${detail}"`);
+    assert.ok(detail.includes('[redacted-phone]'), `missing [redacted-phone] in "${detail}"`);
+  };
+
+  const assertBounded = (message, prefix) => {
+    assert.ok(message.startsWith(prefix), `expected prefix "${prefix}", got "${message}"`);
+    const detail = message.slice(prefix.length);
+    assert.equal(detail.length, MAX_ERROR_DETAIL_LENGTH);
+    assert.ok(detail.endsWith('...'));
+    assert.equal(detail.includes(bareVnPhone), false);
+  };
+
+  // Site 1: executeSafeMcpToolCall
+  const executePrefix = 'MCP tool "search_verified_catalog" transport/RPC failure (HTTP 502): ';
+  for (const [label, rpcError, check] of [
+    ['redaction', piiObject, assertRedacted],
+    ['truncation', longMessage, assertBounded],
+  ]) {
+    const mcpState = {
+      toolCallCount: 0,
+      rpcLatencyMs: 0,
+      bayesianRating5: null,
+      inStockOfferCount: null,
+      toolTrace: [],
+    };
+    const stubClient = {
+      async callTool() {
+        return { httpStatus: 502, latencyMs: 5, rpcError, data: null, isError: true };
+      },
+    };
+    await assert.rejects(
+      () => executeSafeMcpToolCall(stubClient, 'search_verified_catalog', { query: 'test' }, mcpState),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        check(err.message, executePrefix);
+        return true;
+      }
+    );
+  }
+
+  // Site 2: prefetchMcpContextForCase (primary)
+  const primaryPrefix = `MCP search_verified_catalog failed on "${FIXTURE_CASES[0].id}": `;
+  for (const [label, payload, check] of [
+    ['redaction', { ok: false, ...piiObject }, assertRedacted],
+    ['truncation', { ok: false, ...longMessage }, assertBounded],
+  ]) {
+    const stubClient = {
+      async callTool() {
+        return { httpStatus: 200, latencyMs: 5, rpcError: null, data: payload, isError: true };
+      },
+    };
+    await assert.rejects(
+      () => prefetchMcpContextForCase(stubClient, FIXTURE_CASES[0]),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        check(err.message, primaryPrefix);
+        return true;
+      }
+    );
+  }
+
+  // Site 3: prefetchMcpContextForCase (fallback)
+  const fallbackPrefix = `MCP fallback search_verified_catalog failed on "${FIXTURE_CASES[0].id}": `;
+  for (const [label, payload, check] of [
+    ['redaction', { ok: false, ...piiObject }, assertRedacted],
+    ['truncation', { ok: false, ...longMessage }, assertBounded],
+  ]) {
+    let idx = 0;
+    const sequence = [{ ok: true, items: [] }, payload];
+    const stubClient = {
+      async callTool() {
+        const data = sequence[idx++];
+        const isFailure = data.ok === false;
+        return { httpStatus: 200, latencyMs: 5, rpcError: null, data, isError: isFailure };
+      },
+    };
+    await assert.rejects(
+      () => prefetchMcpContextForCase(stubClient, FIXTURE_CASES[0]),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        check(err.message, fallbackPrefix);
+        return true;
+      }
+    );
+  }
+
+  // Site 4: runHeadToHeadBenchmark (initialize)
+  const initPrefix = 'MCP initialize failed (HTTP 503): ';
+  const originalRpc = RateMcpProbeClient.prototype.rpc;
+  try {
+    for (const [label, rpcError, check] of [
+      ['redaction', piiObject, assertRedacted],
+      ['truncation', longMessage, assertBounded],
+    ]) {
+      RateMcpProbeClient.prototype.rpc = async () => ({
+        httpStatus: 503,
+        rpcError,
+        result: null,
+      });
+      await assert.rejects(
+        () =>
+          runHeadToHeadBenchmark({
+            dataset: {
+              cases: [
+                {
+                  ...FIXTURE_CASES[0],
+                  groundTruth: {
+                    ...FIXTURE_CASES[0].groundTruth,
+                    capturedAt: new Date().toISOString(),
+                  },
+                },
+              ],
+            },
+            provider: 'openai',
+            mcpMode: 'prefetch',
+            mcpDelayMs: 0,
+            env: { OPENAI_API_KEY: 'test-ephemeral-key' },
+          }),
+        (err) => {
+          assert.equal(err instanceof Error, true, label);
+          check(err.message, initPrefix);
+          return true;
+        }
+      );
+    }
+  } finally {
+    RateMcpProbeClient.prototype.rpc = originalRpc;
+  }
+
+  // Structured JSON keys and escaped \n/\t boundaries after JSON.stringify.
+  const structuredLeakCases = [
+    ['structured cccd key', { cccd: sampleCccd }, [sampleCccd], '[redacted-id]'],
+    ['structured numeric cccd key', { cccd: 79090001234 }, ['79090001234'], '[redacted-id]'],
+    ['nested json cccd key', { error: JSON.stringify({ cmnd: sampleCccd }) }, [sampleCccd], '[redacted-id]'],
+    ['structured imei key', { imei: sampleImei }, [sampleImei], '[redacted-imei]'],
+    ['escaped newline before jwt', { message: `token:\n${sampleJwt}` }, [sampleJwt, 'eyJhbGci'], '[redacted-jwt]'],
+    ['escaped newline before cccd', { message: `failed\ncccd: ${sampleCccd}` }, [sampleCccd], '[redacted-id]'],
+    ['escaped tab before email', { message: `contact\t${sampleEmail}` }, [sampleEmail], '[redacted-email]'],
+  ];
+  for (const [label, rpcError, forbidden, expectedToken] of structuredLeakCases) {
+    const mcpState = {
+      toolCallCount: 0,
+      rpcLatencyMs: 0,
+      bayesianRating5: null,
+      inStockOfferCount: null,
+      toolTrace: [],
+    };
+    const stubClient = {
+      async callTool() {
+        return { httpStatus: 502, latencyMs: 5, rpcError, data: null, isError: true };
+      },
+    };
+    await assert.rejects(
+      () => executeSafeMcpToolCall(stubClient, 'search_verified_catalog', { query: 'test' }, mcpState),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        for (const secret of forbidden) {
+          assert.equal(err.message.includes(secret), false, `${label}: leaked "${secret}" in "${err.message}"`);
+        }
+        assert.ok(err.message.includes(expectedToken), `${label}: missing "${expectedToken}" in "${err.message}"`);
+        return true;
+      }
+    );
   }
 });
