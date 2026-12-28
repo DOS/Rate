@@ -1446,28 +1446,49 @@ export async function runAiToolsProbe({
         },
       });
       if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
-        throw new Error(
-          `MCP initialize failed for AI tools probe (HTTP ${initRes.httpStatus}): ${JSON.stringify(initRes.rpcError)}`
-        );
+        const { message } = summarizeProbeToolError('initialize', {
+          httpStatus: initRes.httpStatus,
+          rpcError: initRes.rpcError,
+          data: null,
+        });
+        throw new Error(message);
       }
     }
   }
 
-  const buildFailedEntry = (toolOrResource, errorMessage, httpStatus = null, latencyMs = 0) => ({
-    httpStatus,
-    latencyMs,
-    status: 'fail',
-    scored: {
-      pass: false,
-      score: 0,
-      tool: toolOrResource,
-      citationsValid: false,
-      freshnessValid: false,
-      piiFree: true,
-      hygiene: checkHygieneCompliance(''),
-      errors: [errorMessage],
-    },
-  });
+  const buildFailedEntry = (
+    toolOrResource,
+    errorMessage,
+    httpStatus = null,
+    latencyMs = 0,
+    pii = null
+  ) => {
+    const finalPii =
+      pii &&
+      typeof pii.piiFree === 'boolean' &&
+      Array.isArray(pii.findings)
+        ? pii
+        : checkStructuredHygiene({ error: errorMessage }).pii;
+    const errors = [errorMessage];
+    if (!finalPii.piiFree) {
+      errors.push(`pii_detected:${finalPii.findings.join(',')}`);
+    }
+    return {
+      httpStatus,
+      latencyMs,
+      status: 'fail',
+      scored: {
+        pass: false,
+        score: 0,
+        tool: toolOrResource,
+        citationsValid: false,
+        freshnessValid: false,
+        piiFree: finalPii.piiFree,
+        hygiene: checkHygieneCompliance(''),
+        errors,
+      },
+    };
+  };
 
   const invokeTool = async (name, args) => {
     if (dryRun) {
@@ -1481,9 +1502,15 @@ export async function runAiToolsProbe({
     }
     const res = await activeClient.callTool(name, args);
     if ((res.httpStatus !== 200 || res.isError) && !allowRpcErrors) {
-      throw new Error(
-        `MCP ${name} failed (HTTP ${res.httpStatus}): ${JSON.stringify(res.rpcError || res.data)}`
-      );
+      const { message, pii } = summarizeProbeToolError(name, res);
+      const err = new Error(message);
+      err.httpStatus = res.httpStatus ?? null;
+      err.latencyMs =
+        typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)
+          ? res.latencyMs
+          : 0;
+      err.pii = pii;
+      throw err;
     }
     return res;
   };
@@ -1500,9 +1527,27 @@ export async function runAiToolsProbe({
     }
     const res = await activeClient.readResource(uri);
     if ((res.httpStatus !== 200 || res.isError) && !allowRpcErrors) {
-      throw new Error(
-        `MCP resources/read failed for ${uri} (HTTP ${res.httpStatus}): ${JSON.stringify(res.rpcError)}`
-      );
+      const resourceLabel = `resources/read ${redactAndBoundErrorText(uri, 100)}`;
+      const { message, pii } = summarizeProbeToolError(resourceLabel, {
+        httpStatus: res.httpStatus,
+        rpcError: res.rpcError,
+        data: res.contents.length > 0 ? { contents: res.contents } : null,
+      });
+      const uriPii = checkStructuredHygiene({ uri }).pii;
+      const mergedPii = {
+        piiFree: pii.piiFree && uriPii.piiFree,
+        findings: Array.from(
+          new Set([...(pii.findings ?? []), ...(uriPii.findings ?? [])])
+        ),
+      };
+      const err = new Error(message);
+      err.httpStatus = res.httpStatus ?? null;
+      err.latencyMs =
+        typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)
+          ? res.latencyMs
+          : 0;
+      err.pii = mergedPii;
+      throw err;
     }
     return res;
   };
@@ -1517,8 +1562,28 @@ export async function runAiToolsProbe({
           : 'pass';
       return { httpStatus, latencyMs, status, scored };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return buildFailedEntry(name, `probe_error:${msg}`);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const msg = redactAndBoundErrorText(rawMsg, MAX_PROBE_ERROR_DETAIL_LENGTH);
+      const httpStatus =
+        err && typeof err === 'object' && typeof err.httpStatus === 'number'
+          ? err.httpStatus
+          : null;
+      const latencyMs =
+        err &&
+        typeof err === 'object' &&
+        typeof err.latencyMs === 'number' &&
+        Number.isFinite(err.latencyMs)
+          ? err.latencyMs
+          : 0;
+      const pii =
+        err &&
+        typeof err === 'object' &&
+        err.pii &&
+        typeof err.pii.piiFree === 'boolean' &&
+        Array.isArray(err.pii.findings)
+          ? err.pii
+          : checkStructuredHygiene({ error: rawMsg }).pii;
+      return buildFailedEntry(name, `probe_error:${msg}`, httpStatus, latencyMs, pii);
     }
   };
 
@@ -2255,6 +2320,16 @@ function scoreEffectivePriceResponse(data, options = {}) {
     ) {
       errors.push(`${label}_discount_mode_mismatch`);
     }
+    const isCash =
+      (isPlainObject(data.inputs) && data.inputs.installment_term === 'cash') ||
+      calc.installment_term === 'cash';
+    if (
+      isCash &&
+      calc.conversion_fee_vnd !== undefined &&
+      calc.conversion_fee_vnd !== 0
+    ) {
+      errors.push(`${label}_unexpected_conversion_fee_for_cash`);
+    }
     if (
       expectedFixedDiscountVnd !== null &&
       typeof calc.base_price_vnd === 'number' &&
@@ -2263,16 +2338,14 @@ function scoreEffectivePriceResponse(data, options = {}) {
     ) {
       const expectedSavings = Math.min(calc.base_price_vnd, expectedFixedDiscountVnd);
       const expectedAfterVoucher = Math.max(0, calc.base_price_vnd - expectedSavings);
-      if (
-        calc.voucher_savings_vnd !== undefined &&
-        calc.voucher_savings_vnd !== expectedSavings
-      ) {
+      if (calc.voucher_savings_vnd === undefined) {
+        errors.push(`${label}_missing_voucher_savings_vnd`);
+      } else if (calc.voucher_savings_vnd !== expectedSavings) {
         errors.push(`${label}_voucher_savings_mismatch`);
       }
-      if (
-        calc.price_after_voucher_vnd !== undefined &&
-        calc.price_after_voucher_vnd !== expectedAfterVoucher
-      ) {
+      if (calc.price_after_voucher_vnd === undefined) {
+        errors.push(`${label}_missing_price_after_voucher_vnd`);
+      } else if (calc.price_after_voucher_vnd !== expectedAfterVoucher) {
         errors.push(`${label}_price_after_voucher_mismatch`);
       }
       const noTradeIn =
@@ -2286,9 +2359,6 @@ function scoreEffectivePriceResponse(data, options = {}) {
       ) {
         errors.push(`${label}_net_cash_payable_mismatch`);
       }
-      const isCash =
-        (isPlainObject(data.inputs) && data.inputs.installment_term === 'cash') ||
-        calc.installment_term === 'cash';
       if (
         noTradeIn &&
         isCash &&
@@ -2986,6 +3056,11 @@ function scoreItemReviewHighlightsResponse(data, options = {}) {
           entry.authenticity_score < threshold
         ) {
           errors.push(`highlight_${i}_below_high_trust_threshold`);
+        } else if (
+          rh.selection_tier === 'verified_fallback' &&
+          entry.authenticity_score >= threshold
+        ) {
+          errors.push(`highlight_${i}_meets_high_trust_threshold_in_fallback`);
         }
         if (!isCanonicalRateCitation(entry.canonical_citation_url)) {
           citationsValid = false;
