@@ -506,12 +506,16 @@ function isUrlAuthorityTerminator(text: string, index: number): boolean {
   return /\s/u.test(text[index]!);
 }
 
-function redactUrlUserinfo(input: string): string {
-  if (!input.includes('://')) return input;
+interface RedactSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly replacement: string;
+}
+
+function collectUrlUserinfoSpans(input: string, spans: RedactSpan[]): void {
+  if (!input.includes('://')) return;
   let searchFrom = 0;
   let schemeFloor = 0;
-  let emitPos = 0;
-  let out = '';
 
   while (searchFrom < input.length) {
     const sep = input.indexOf('://', searchFrom);
@@ -553,21 +557,16 @@ function redactUrlUserinfo(input: string): string {
     }
 
     if (lastAt > afterScheme) {
-      out += input.slice(emitPos, afterScheme);
-      if (firstColon > afterScheme && firstColon + 1 < lastAt) {
-        out += '[REDACTED]:[REDACTED]@';
-      } else {
-        out += '[REDACTED]@';
-      }
-      emitPos = lastAt + 1;
+      const replacement =
+        firstColon > afterScheme && firstColon + 1 < lastAt
+          ? '[REDACTED]:[REDACTED]'
+          : '[REDACTED]';
+      appendArrayElement(spans, { start: afterScheme, end: lastAt, replacement });
       searchFrom = Math.max(lastAt + 1, pos);
     } else {
       searchFrom = Math.max(afterScheme, pos);
     }
   }
-
-  if (emitPos === 0) return input;
-  return `${out}${input.slice(emitPos)}`;
 }
 
 function buildKmpTable(pattern: string): Int32Array {
@@ -588,11 +587,7 @@ function buildKmpTable(pattern: string): Int32Array {
   return lps;
 }
 
-function appendCandidateSpans(
-  input: string,
-  secret: string,
-  spans: Array<{ start: number; end: number }>
-): void {
+function appendCandidateSpans(input: string, secret: string, spans: RedactSpan[]): void {
   const m = secret.length;
   if (m === 0 || m > input.length) return;
   const firstIdx = input.indexOf(secret);
@@ -608,7 +603,7 @@ function appendCandidateSpans(
       while (pos <= input.length - m) {
         const idx = input.indexOf(secret, pos);
         if (idx === -1) break;
-        appendArrayElement(spans, { start: curStart, end: curEnd });
+        appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
         curStart = idx;
         curEnd = idx + m;
         pos = curEnd;
@@ -628,7 +623,11 @@ function appendCandidateSpans(
             if (matchStart < curEnd) {
               if (matchEnd > curEnd) curEnd = matchEnd;
             } else {
-              appendArrayElement(spans, { start: curStart, end: curEnd });
+              appendArrayElement(spans, {
+                start: curStart,
+                end: curEnd,
+                replacement: '[REDACTED]',
+              });
               curStart = matchStart;
               curEnd = matchEnd;
             }
@@ -639,48 +638,68 @@ function appendCandidateSpans(
     }
   }
 
-  appendArrayElement(spans, { start: curStart, end: curEnd });
+  appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
 }
 
-function redactCandidatesWithLimit(
+/**
+ * Unions KMP literal-secret spans and linear URL-userinfo spans against the original
+ * normalized text in a single merged pass so URL-prefix candidates can never strip `://`
+ * before URL userinfo is detected, and overlapping secrets never leak fragments.
+ */
+function redactCandidatesAndUrlsWithLimit(
   input: string,
   candidates: readonly string[],
+  oversizedPrefixes: readonly string[],
   safeLimit: number | null
 ): { readonly text: string; readonly limit: number } {
   const fallbackLimit = safeLimit ?? input.length;
-  if (input.length === 0 || candidates.length === 0) {
+  if (input.length === 0) {
     return { text: input, limit: fallbackLimit };
   }
 
   const seen = new Set<string>();
-  const spans: Array<{ start: number; end: number }> = [];
+  const spans: RedactSpan[] = [];
   for (let i = 0; i < candidates.length; i += 1) {
     const secret = candidates[i];
     if (!secret || seen.has(secret)) continue;
     seen.add(secret);
     appendCandidateSpans(input, secret, spans);
   }
+  for (let i = 0; i < oversizedPrefixes.length; i += 1) {
+    const prefix = oversizedPrefixes[i];
+    if (!prefix) continue;
+    const idx = input.indexOf(prefix);
+    if (idx !== -1) {
+      appendArrayElement(spans, { start: idx, end: input.length, replacement: '[REDACTED]' });
+    }
+  }
+  collectUrlUserinfoSpans(input, spans);
 
   if (spans.length === 0) {
     return { text: input, limit: fallbackLimit };
   }
 
-  spans.sort((a, b) => a.start - b.start || a.end - b.end);
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
 
-  const merged: Array<{ start: number; end: number }> = [];
+  const merged: RedactSpan[] = [];
   let curStart = spans[0]!.start;
   let curEnd = spans[0]!.end;
+  let curReplacement = spans[0]!.replacement;
   for (let i = 1; i < spans.length; i += 1) {
     const span = spans[i]!;
     if (span.start < curEnd) {
-      if (span.end > curEnd) curEnd = span.end;
+      if (span.end > curEnd) {
+        curEnd = span.end;
+        curReplacement = '[REDACTED]';
+      }
     } else {
-      appendArrayElement(merged, { start: curStart, end: curEnd });
+      appendArrayElement(merged, { start: curStart, end: curEnd, replacement: curReplacement });
       curStart = span.start;
       curEnd = span.end;
+      curReplacement = span.replacement;
     }
   }
-  appendArrayElement(merged, { start: curStart, end: curEnd });
+  appendArrayElement(merged, { start: curStart, end: curEnd, replacement: curReplacement });
 
   let out = '';
   let pos = 0;
@@ -690,10 +709,10 @@ function redactCandidatesWithLimit(
     if (span.start > pos) {
       out += input.slice(pos, span.start);
     }
-    out += '[REDACTED]';
+    out += span.replacement;
     if (safeLimit !== null) {
       if (span.end <= safeLimit) {
-        mappedLimit += '[REDACTED]'.length - (span.end - span.start);
+        mappedLimit += span.replacement.length - (span.end - span.start);
       } else if (span.start < safeLimit) {
         mappedLimit = out.length;
       }
@@ -711,7 +730,15 @@ function redactCandidatesWithLimit(
 }
 
 const AUTH_OR_KV_PREFIX_RE =
-  /(?:(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?|\b(Bearer|Basic)\s+)/gi;
+  /(?:(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?|\b(Bearer|Basic)\s+)/gi;
+
+const SECRET_HEADER_KEY_ANCHORED_RE =
+  /^(?:(?:"(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)"|'(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)'|(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?)\s*[:=]|(?:bearer|basic)\s+)/i;
+
+function startsWithSecretHeaderKey(input: string, index: number): boolean {
+  if (index >= input.length) return false;
+  return SECRET_HEADER_KEY_ANCHORED_RE.test(input.slice(index, index + 112));
+}
 
 function isKvUnquotedStopChar(text: string, index: number): boolean {
   const code = text.charCodeAt(index);
@@ -764,6 +791,11 @@ function redactAuthAndKvSecrets(input: string): string {
     const valStart = m.index + m[0].length;
     if (valStart >= input.length) {
       break;
+    }
+    if (startsWithSecretHeaderKey(input, valStart)) {
+      // Empty/multiline credential header (e.g. "Authorization:\r\nX-Api-Key: secret"):
+      // skip so the following header name is not swallowed and its secret is redacted next.
+      continue;
     }
 
     const firstChar = input[valStart]!;
@@ -860,6 +892,7 @@ export function redactSecretPatterns(
 ): string {
   const input = typeof text === 'string' ? text : '';
   const candidates: string[] = [];
+  const oversizedPrefixes: string[] = [];
   let maxCandidateLength = 0;
   if (safeIsArray(extraSecrets)) {
     let secretsLen = 0;
@@ -876,18 +909,38 @@ export function redactSecretPatterns(
         secret = undefined;
       }
       if (typeof secret === 'string') {
-        const sanitizedRaw = sanitizeUtf16(secret).replace(/\p{Cc}+/gu, ' ');
+        const isOversized = secret.length > MAX_REDACT_SCAN_LENGTH;
+        const boundedRaw = isOversized
+          ? sliceUtf16WellFormed(
+              secret.slice(0, MAX_REDACT_SCAN_LENGTH + 2),
+              MAX_REDACT_SCAN_LENGTH
+            )
+          : sanitizeUtf16(secret);
+        const sanitizedRaw = boundedRaw.replace(/\p{Cc}+/gu, ' ');
         const trimmed = sanitizedRaw.trim();
         if (trimmed.length >= 6) {
-          if (sanitizedRaw !== trimmed) {
-            appendArrayElement(candidates, sanitizedRaw);
-            if (sanitizedRaw.length > maxCandidateLength) {
-              maxCandidateLength = sanitizedRaw.length;
+          if (isOversized) {
+            appendArrayElement(oversizedPrefixes, trimmed);
+            if (trimmed.length > maxCandidateLength) {
+              maxCandidateLength = trimmed.length;
             }
-          }
-          appendArrayElement(candidates, trimmed);
-          if (trimmed.length > maxCandidateLength) {
-            maxCandidateLength = trimmed.length;
+            if (sanitizedRaw !== trimmed) {
+              appendArrayElement(oversizedPrefixes, sanitizedRaw);
+              if (sanitizedRaw.length > maxCandidateLength) {
+                maxCandidateLength = sanitizedRaw.length;
+              }
+            }
+          } else {
+            if (sanitizedRaw !== trimmed) {
+              appendArrayElement(candidates, sanitizedRaw);
+              if (sanitizedRaw.length > maxCandidateLength) {
+                maxCandidateLength = sanitizedRaw.length;
+              }
+            }
+            appendArrayElement(candidates, trimmed);
+            if (trimmed.length > maxCandidateLength) {
+              maxCandidateLength = trimmed.length;
+            }
           }
         }
       }
@@ -902,7 +955,12 @@ export function redactSecretPatterns(
   let out: string;
   if (normalized.truncated) {
     const safeLimit = Math.max(0, normalized.text.length - dropMargin);
-    const mapped = redactCandidatesWithLimit(normalized.text, candidates, safeLimit);
+    const mapped = redactCandidatesAndUrlsWithLimit(
+      normalized.text,
+      candidates,
+      oversizedPrefixes,
+      safeLimit
+    );
     let cutAt = Math.min(mapped.limit, mapped.text.length);
     if (cutAt > 0 && cutAt < mapped.text.length && !/\s/u.test(mapped.text[cutAt - 1]!)) {
       let wsCut = cutAt;
@@ -913,10 +971,15 @@ export function redactSecretPatterns(
     }
     out = sliceUtf16WellFormed(mapped.text, cutAt).trimEnd();
   } else {
-    out = redactCandidatesWithLimit(normalized.text, candidates, null).text;
+    out = redactCandidatesAndUrlsWithLimit(
+      normalized.text,
+      candidates,
+      oversizedPrefixes,
+      null
+    ).text;
   }
 
-  const redacted = redactAuthAndKvSecrets(redactUrlUserinfo(out))
+  const redacted = redactAuthAndKvSecrets(out)
     .replace(
       /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
       '[REDACTED]'
