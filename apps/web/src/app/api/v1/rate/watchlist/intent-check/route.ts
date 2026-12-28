@@ -6,7 +6,6 @@ import {
   UNSAFE_OBJECT_KEYS,
   appendItem,
   isPlainRecord,
-  normalizeZero,
   safeIsArray,
   safeIsError,
   setSafeOwnProperty,
@@ -18,6 +17,7 @@ import {
   classifyHttpOutcome,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -856,12 +856,7 @@ async function handleIntentCheckPost(
 }
 
 export async function POST(request: NextRequest) {
-  let startedAt = 0;
-  try {
-    startedAt = Date.now();
-  } catch {
-    startedAt = 0;
-  }
+  const readElapsedMs = startMonotonicTimer();
 
   let userAgent: string | null = null;
   try {
@@ -909,18 +904,11 @@ export async function POST(request: NextRequest) {
 
   try {
     const status = typeof response.status === 'number' ? response.status : 500;
-    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
-    const durationMs =
-      typeof rawDuration === 'number' &&
-      Number.isFinite(rawDuration) &&
-      rawDuration > 0
-        ? normalizeZero(rawDuration)
-        : 0;
     recordPublicApiCallMetric({
       endpoint: '/api/v1/rate/watchlist/intent-check',
       userAgent,
       outcome: classifyHttpOutcome(status),
-      durationMs,
+      durationMs: readElapsedMs(),
     });
   } catch {
     // Telemetry failures must never reject API responses.
