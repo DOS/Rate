@@ -785,6 +785,7 @@ function safeExtractLookupFreshness(
   merchantProfile: unknown,
   matchedOffer: unknown,
   offers: unknown,
+  matchedType?: unknown,
   suggestions?: unknown
 ): string {
   try {
@@ -807,19 +808,17 @@ function safeExtractLookupFreshness(
         appendItem(candidates, offersFreshness);
       }
     }
-    if (safeIsArray(suggestions)) {
-      const suggestionsFreshness = safeExtractRecordsFreshness(
-        suggestions,
-        undefined,
-        { chunked: true }
-      );
-      if (suggestionsFreshness !== DATA_FRESHNESS_UNKNOWN) {
-        appendItem(candidates, suggestionsFreshness);
-      }
+    if (candidates.length > 0) {
+      return resolveNewestFreshnessIso(candidates);
     }
-    return candidates.length > 0
-      ? resolveNewestFreshnessIso(candidates)
-      : DATA_FRESHNESS_UNKNOWN;
+    // Only fall back to suggestions on search_suggestions lookups; not_found
+    // and merchant matches may carry unrelated generic fallback products.
+    if (matchedType === 'search_suggestions' && safeIsArray(suggestions)) {
+      return safeExtractRecordsFreshness(suggestions, undefined, {
+        chunked: true,
+      });
+    }
+    return DATA_FRESHNESS_UNKNOWN;
   } catch {
     return DATA_FRESHNESS_UNKNOWN;
   }
@@ -983,6 +982,7 @@ async function handleLookupGet(
             publicMerchantProfile,
             rawMatchedOffer,
             boundedOffersForFreshness,
+            safeGetOwn(result, 'matchedType'),
             rawSuggestions
           ),
           'Content-Type': OPENSEARCH_CONTENT_TYPE,
@@ -1058,6 +1058,7 @@ async function handleLookupGet(
             publicMerchantProfile,
             publicMatchedOffer,
             publicAllOffers,
+            safeGetOwn(result, 'matchedType'),
             rawSuggestions
           ),
           'X-Content-Type-Options': 'nosniff',

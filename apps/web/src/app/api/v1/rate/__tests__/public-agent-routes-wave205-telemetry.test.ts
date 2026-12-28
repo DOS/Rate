@@ -1079,6 +1079,133 @@ describe('Wave 205 public agent routes telemetry (DOS/Rate#6196)', () => {
             outcome: 'success',
           });
 
+          // 200 not_found with timestamped fallback suggestions -> unknown
+          captured.length = 0;
+          lookupResult = {
+            matchedType: 'not_found',
+            masterProduct: null,
+            suggestions: [
+              {
+                id: '22222222-2222-4222-8222-222222226196',
+                slug: 'unrelated-phone',
+                name: 'Unrelated Phone',
+                brand: 'Other',
+                updated_at: NEWEST_ISO,
+                specifications: { category_slug: 'smartphones' },
+              },
+            ],
+            matchedOffer: null,
+            allOffers: [],
+            merchantProfile: null,
+          };
+          const resNotFound = await route.GET(
+            new NextRequest('https://rate.vn/api/v1/rate/lookup?q=no-match', {
+              headers: {
+                'User-Agent': 'Cursor/0.49.6',
+                'x-forwarded-for': nextTestIp(),
+              },
+            })
+          );
+          assert.equal(resNotFound.status, 200);
+          assert.equal(
+            resNotFound.headers.get(DATA_FRESHNESS_HEADER),
+            DATA_FRESHNESS_UNKNOWN
+          );
+          assertBoundedTwoMetrics(captured, {
+            endpoint: LOOKUP_ENDPOINT,
+            client_group: 'mcp-client',
+            outcome: 'success',
+          });
+
+          // 200 search_suggestions with no primary/offer timestamps -> uses suggestion timestamp
+          captured.length = 0;
+          lookupResult = {
+            matchedType: 'search_suggestions',
+            masterProduct: null,
+            suggestions: [
+              {
+                id: '22222222-2222-4222-8222-222222226196',
+                slug: 'suggested-phone',
+                name: 'Suggested Phone',
+                brand: 'Other',
+                updated_at: NEWER_ISO,
+                specifications: { category_slug: 'smartphones' },
+              },
+            ],
+            matchedOffer: null,
+            allOffers: [],
+            merchantProfile: null,
+          };
+          const resSuggestions = await route.GET(
+            new NextRequest('https://rate.vn/api/v1/rate/lookup?q=suggested', {
+              headers: {
+                'User-Agent': 'Cursor/0.49.6',
+                'x-forwarded-for': nextTestIp(),
+              },
+            })
+          );
+          assert.equal(resSuggestions.status, 200);
+          assert.equal(
+            resSuggestions.headers.get(DATA_FRESHNESS_HEADER),
+            NEWER_ISO
+          );
+          assertBoundedTwoMetrics(captured, {
+            endpoint: LOOKUP_ENDPOINT,
+            client_group: 'mcp-client',
+            outcome: 'success',
+          });
+
+          // 200 search_suggestions with older masterProduct -> keeps masterProduct timestamp
+          captured.length = 0;
+          lookupResult = {
+            matchedType: 'search_suggestions',
+            masterProduct: {
+              id: '11111111-1111-4111-8111-111111116196',
+              slug: 'samsung-qa65qn70h',
+              name: 'Samsung QA65QN70H',
+              brand: 'Samsung',
+              model: 'QA65QN70H',
+              status: 'published',
+              min_price: 22_000_000,
+              max_price: 32_000_000,
+              merchant_count: 1,
+              updated_at: OLDER_ISO,
+              specifications: { category_slug: 'tvs', custom_fields: {} },
+              key_specs: {},
+            },
+            suggestions: [
+              {
+                id: '22222222-2222-4222-8222-222222226196',
+                slug: 'newer-sibling',
+                name: 'Newer Sibling',
+                brand: 'Samsung',
+                updated_at: NEWEST_ISO,
+                specifications: { category_slug: 'tvs' },
+              },
+            ],
+            matchedOffer: null,
+            allOffers: [],
+            merchantProfile: null,
+          };
+          const resMasterWins = await route.GET(
+            new NextRequest('https://rate.vn/api/v1/rate/lookup?q=samsung', {
+              headers: {
+                'User-Agent': 'Cursor/0.49.6',
+                'x-forwarded-for': nextTestIp(),
+              },
+            })
+          );
+          assert.equal(resMasterWins.status, 200);
+          assert.equal(
+            resMasterWins.headers.get(DATA_FRESHNESS_HEADER),
+            OLDER_ISO
+          );
+          assertBoundedTwoMetrics(captured, {
+            endpoint: LOOKUP_ENDPOINT,
+            client_group: 'mcp-client',
+            outcome: 'success',
+          });
+
           // 400 missing query
           captured.length = 0;
           const res400 = await route.GET(
@@ -1195,5 +1322,63 @@ describe('Wave 205 public agent routes telemetry (DOS/Rate#6196)', () => {
         }
       )
     );
+  });
+
+  it('resolvePublishedChainItemBySlug selects and returns items.updated_at when present', async () => {
+    const selectedColumns: string[] = [];
+    const chainId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const catId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const stubClient = {
+      from(table: string) {
+        const filters = new Map<string, string>();
+        const builder = {
+          select(cols: string) {
+            if (table === 'items') {
+              selectedColumns.push(cols);
+            }
+            return builder;
+          },
+          eq(col: string, val: string) {
+            filters.set(col, val);
+            return builder;
+          },
+          in() {
+            return Promise.resolve({
+              data: [{ id: catId, slug: 'chains' }],
+              error: null,
+            });
+          },
+          maybeSingle() {
+            return Promise.resolve({
+              data:
+                table === 'items' && filters.get('slug') === 'highlands-coffee'
+                  ? {
+                      id: chainId,
+                      slug: 'highlands-coffee',
+                      name: 'Highlands Coffee',
+                      category_id: catId,
+                      updated_at: NEWER_ISO,
+                    }
+                  : null,
+              error: null,
+            });
+          },
+        };
+        return builder;
+      },
+    } as unknown as realChainBranches.ChainBranchesClient;
+
+    const resolved = await realChainBranches.resolvePublishedChainItemBySlug(
+      'highlands-coffee',
+      { client: stubClient }
+    );
+    assert.ok(selectedColumns.some((c) => c.includes('updated_at')));
+    assert.deepEqual(resolved, {
+      id: chainId,
+      slug: 'highlands-coffee',
+      name: 'Highlands Coffee',
+      categorySlug: 'chains',
+      updated_at: NEWER_ISO,
+    });
   });
 });
