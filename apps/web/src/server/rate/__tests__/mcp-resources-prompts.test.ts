@@ -16,6 +16,7 @@ import {
   MCP_RESOURCE_DEFINITIONS,
   MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_RESOURCE_URI_CATALOG_CATEGORIES,
+  MCP_RESOURCE_URI_DIGEST_DEALS,
   MCP_RESOURCE_URI_LLMS_TXT,
   MCP_RESOURCE_URI_TRUST_MODEL,
   MCP_SUPPORTED_CATEGORY_GROUPS,
@@ -111,13 +112,14 @@ async function main() {
       }>;
     };
   };
-  assert.equal(listJson.result.resources.length, 3);
+  assert.equal(listJson.result.resources.length, 4);
   assert.deepEqual(
     listJson.result.resources.map((r) => [r.uri, r.mimeType]),
     [
       [MCP_RESOURCE_URI_LLMS_TXT, 'text/markdown'],
       [MCP_RESOURCE_URI_CATALOG_CATEGORIES, 'application/json'],
       [MCP_RESOURCE_URI_TRUST_MODEL, 'text/markdown'],
+      [MCP_RESOURCE_URI_DIGEST_DEALS, 'text/markdown'],
     ]
   );
   for (const r of listJson.result.resources) {
@@ -478,7 +480,7 @@ async function main() {
       }>;
     };
   };
-  assert.equal(promptsListJson.result.prompts.length, 4);
+  assert.equal(promptsListJson.result.prompts.length, 5);
   assert.deepEqual(
     promptsListJson.result.prompts.map((p) => p.name),
     [
@@ -486,6 +488,7 @@ async function main() {
       'find-real-deals',
       'audit-merchant-trust',
       'build-shopping-plan',
+      'advise-buy-or-wait',
     ]
   );
   assert.deepEqual(
