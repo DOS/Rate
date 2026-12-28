@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+} from '@/server/rate/agent-telemetry';
+import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
   buildPublicPolicyRateLimitHeaders,
@@ -517,12 +525,155 @@ export async function OPTIONS() {
   return response;
 }
 
+export async function GET(request: NextRequest) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleComboCartGet(request);
+  } catch (error) {
+    const fallbackHeaders: Record<string, string> = {
+      ...NO_STORE_CORS_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(60, 60),
+    };
+    if (safeIsRateDataUnavailableError(error)) {
+      const outageBody = Object.create(null) as Record<string, unknown>;
+      setOwnProperty(outageBody, 'ok', false);
+      setOwnProperty(
+        outageBody,
+        'error',
+        'Combo cart optimization is temporarily unavailable'
+      );
+      setOwnProperty(outageBody, 'code', 'SERVICE_UNAVAILABLE');
+      response = NextResponse.json(outageBody, {
+        status: 503,
+        headers: fallbackHeaders,
+      });
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to optimize combo cart',
+        safeIsError(error) ? error : undefined,
+        fallbackHeaders
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/combo-cart',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
+}
+
+function startMonotonicTimer(): () => number {
+  try {
+    if (typeof globalThis.performance?.now === 'function') {
+      const start = globalThis.performance.now();
+      if (typeof start === 'number' && Number.isFinite(start)) {
+        return () => {
+          try {
+            const end = globalThis.performance.now();
+            if (typeof end === 'number' && Number.isFinite(end)) {
+              const delta = end - start;
+              return delta > 0 ? normalizeZero(delta) : 0;
+            }
+          } catch {
+            // Ignore clock read failure.
+          }
+          return 0;
+        };
+      }
+    }
+  } catch {
+    // Fall through to Date.now fallback.
+  }
+  try {
+    const start = Date.now();
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return () => {
+        try {
+          const end = Date.now();
+          if (typeof end === 'number' && Number.isFinite(end)) {
+            const delta = end - start;
+            return delta > 0 ? normalizeZero(delta) : 0;
+          }
+        } catch {
+          // Ignore clock read failure.
+        }
+        return 0;
+      };
+    }
+  } catch {
+    // Ignore clock read failure.
+  }
+  return () => 0;
+}
+
+function safeExtractComboCartFreshness(
+  result: Record<string, unknown>
+): string {
+  try {
+    const collectValues = (raw: unknown): unknown[] => {
+      if (!isPlainRecord(raw)) return [];
+      const values: unknown[] = [];
+      const keys = safeOwnRecordKeys(raw);
+      for (let i = 0; i < keys.length && i < 256; i += 1) {
+        const key = keys[i];
+        if (key === undefined) continue;
+        const val = safeGetOwn(raw, key);
+        if (typeof val === 'string') {
+          appendItem(values, val);
+        }
+      }
+      return values;
+    };
+    const offerValues = collectValues(
+      safeGetOwn(result, 'itemOfferPriceObservedAtBySlug')
+    );
+    const newestOffer = resolveNewestFreshnessIso(offerValues);
+    if (newestOffer !== DATA_FRESHNESS_UNKNOWN) {
+      return newestOffer;
+    }
+    const masterValues = collectValues(
+      safeGetOwn(result, 'masterUpdatedAtById')
+    );
+    return resolveNewestFreshnessIso(masterValues);
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
 /**
  * GET /api/v1/rate/combo-cart?items=slug1,slug2,...&officialOnly=0|1&minTrust=80&maxStores=3&shippingVnd=0&locale=vi|en
  * Resolves 2 to 5 master product or Item slugs, runs single-store and bounded
  * multi-store combo cart optimization, and evaluates live verified safe merchant badges.
  */
-export async function GET(request: NextRequest) {
+async function handleComboCartGet(request: NextRequest) {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     const clientIp = extractClientRateLimitKey(safeRequestHeaders(request));
@@ -628,6 +779,7 @@ export async function GET(request: NextRequest) {
       headers: {
         ...PUBLIC_API_NOSNIFF_HEADERS,
         ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+        [DATA_FRESHNESS_HEADER]: safeExtractComboCartFreshness(result),
         'Cache-Control': isDegraded
           ? 'no-store'
           : 'public, s-maxage=60, stale-while-revalidate=300',
