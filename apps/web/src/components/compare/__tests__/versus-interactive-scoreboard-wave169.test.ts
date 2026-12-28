@@ -142,9 +142,12 @@ describe('VersusInteractiveScoreboard Wave 169 hardening (DOS/Rate#5649)', () =>
       assert.match(componentSrc, /writeVersusTextToClipboard\(/);
       assert.match(componentSrc, /runGuardedVersusCopy\(/);
       assert.match(componentSrc, /clearVersusCopyTimer\(copyTimerRef\)/);
-      assert.match(componentSrc, /downloadRevokerRef\.current\?\.flushAll\(\)/);
-      assert.match(componentSrc, /serializeVersusJsonExport\(payload\)/);
-      assert.match(componentSrc, /triggerVersusBlobDownload\(/);
+      assert.doesNotMatch(componentSrc, /versus-export-csv-btn/);
+      assert.doesNotMatch(componentSrc, /versus-export-json-btn/);
+      assert.doesNotMatch(componentSrc, /handleDownloadVersusCsv/);
+      assert.doesNotMatch(componentSrc, /handleDownloadVersusJson/);
+      assert.match(componentSrc, /export function serializeVersusJsonExport\(/);
+      assert.match(componentSrc, /export function triggerVersusBlobDownload\(/);
 
       // Ensure raw unguarded legacy patterns were removed from component handlers.
       assert.doesNotMatch(
@@ -1272,8 +1275,14 @@ describe('VersusInteractiveScoreboard Wave 169 hardening (DOS/Rate#5649)', () =>
         }
         assert.equal(errors.length, 0, `${locale}: expected 0 console errors`);
         assert.ok(html.includes('data-testid="versus-verdict"'));
-        assert.ok(html.includes('data-testid="versus-export-csv-btn"'));
-        assert.ok(html.includes('data-testid="versus-export-json-btn"'));
+        assert.equal(
+          html.includes('data-testid="versus-export-csv-btn"'),
+          false
+        );
+        assert.equal(
+          html.includes('data-testid="versus-export-json-btn"'),
+          false
+        );
       }
     });
   });

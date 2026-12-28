@@ -100,14 +100,7 @@ const TARGET_MODULES = [
         symbols: ['resolveListingPriceCurrency'],
       },
     ],
-    expectedRadarClientSymbols: [
-      'RADAR_CSV_HEADERS',
-      'getRadarSignal',
-      'radarCsvCells',
-      'radarExportFields',
-      'radarLabel',
-      'radarMarkdownCell',
-    ],
+    expectedRadarClientSymbols: ['getRadarSignal', 'radarMarkdownCell'],
     expectedCompareSpecSymbols: [] as readonly string[],
   },
   {
