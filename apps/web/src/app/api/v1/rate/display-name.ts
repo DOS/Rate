@@ -21,8 +21,17 @@ const CTRL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
 const MAX_LOCALE_INPUT_LENGTH = 64;
 const MAX_URL_INPUT_LENGTH = 8192;
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (
+    isUnsafeKey(key) ||
+    isUnsafeKey(sanitizeLoneSurrogates(key)) ||
+    obj === null ||
+    typeof obj !== 'object'
+  ) {
     return undefined;
   }
   try {
@@ -44,7 +53,11 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (
+      typeof key === 'string' &&
+      !isUnsafeKey(key) &&
+      !isUnsafeKey(sanitizeLoneSurrogates(key))
+    ) {
       appendItem(out, key);
     }
   }

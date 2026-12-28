@@ -55,8 +55,14 @@ function safeIsRequest(value: unknown): value is Request {
   }
 }
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+  if (isUnsafeKey(key) || isUnsafeKey(sanitizeLoneSurrogates(key))) {
+    return undefined;
+  }
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -74,7 +80,11 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (
+      typeof key === 'string' &&
+      !isUnsafeKey(key) &&
+      !isUnsafeKey(sanitizeLoneSurrogates(key))
+    ) {
       appendItem(out, key);
     }
   }
@@ -148,7 +158,7 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
       const key = keys[i];
       if (key === undefined) continue;
       const cleanKey = sanitizeLoneSurrogates(key);
-      if (UNSAFE_KEYS.has(cleanKey)) continue;
+      if (isUnsafeKey(cleanKey)) continue;
       let prop: unknown;
       try {
         prop = value[key];
