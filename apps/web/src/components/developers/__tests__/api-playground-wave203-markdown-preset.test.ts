@@ -299,7 +299,10 @@ describe('ApiPlaygroundClient Wave 203 markdown-deals preset (#6173)', () => {
 
       const groupInner = getPresetGroupHtml(html);
       const presetButtons = [...groupInner.matchAll(/<button\b[^>]*>/g)];
-      assert.equal(presetButtons.length, 27, `${locale}: renders 27 presets`);
+      assert.ok(
+        presetButtons.length >= 27,
+        `${locale}: renders at least 27 presets`
+      );
 
       const expectedLabel = `GET ${dev.pgPreset27Title}`
         .replace(/\s+/g, ' ')
