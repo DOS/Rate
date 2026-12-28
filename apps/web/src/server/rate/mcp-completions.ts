@@ -383,7 +383,15 @@ function sanitizeLiveBusinessSlug(raw: unknown): string | null {
   return trimmed;
 }
 
-function buildCompletionPayload(
+function foldVietnameseCompletionText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+export function buildCompletionPayload(
   candidates: readonly string[],
   rawQuery: string,
   matchMode: 'prefix' | 'substring' = 'prefix',
@@ -393,8 +401,11 @@ function buildCompletionPayload(
 ): McpCompletionPayload {
   const query = rawQuery.trim();
   const queryLower = query.toLowerCase();
+  const queryLowerNfc = queryLower.normalize('NFC');
+  const queryFolded = foldVietnameseCompletionText(query);
   const exactMatches: string[] = [];
   const ciMatches: string[] = [];
+  const foldedMatches: string[] = [];
   const seen = new Set<string>();
 
   for (let i = 0; i < candidates.length; i += 1) {
@@ -424,23 +435,43 @@ function buildCompletionPayload(
       if (candidate.startsWith(query)) {
         seen.add(lower);
         exactMatches.push(candidate);
-      } else if (lower.startsWith(queryLower)) {
+      } else if (
+        lower.startsWith(queryLower) ||
+        lower.normalize('NFC').startsWith(queryLowerNfc)
+      ) {
         seen.add(lower);
         ciMatches.push(candidate);
+      } else if (
+        queryFolded.length > 0 &&
+        foldVietnameseCompletionText(candidate).startsWith(queryFolded)
+      ) {
+        seen.add(lower);
+        foldedMatches.push(candidate);
       }
     } else {
       if (candidate.includes(query)) {
         seen.add(lower);
         exactMatches.push(candidate);
-      } else if (lower.includes(queryLower)) {
+      } else if (
+        lower.includes(queryLower) ||
+        lower.normalize('NFC').includes(queryLowerNfc)
+      ) {
         seen.add(lower);
         ciMatches.push(candidate);
+      } else if (
+        queryFolded.length > 0 &&
+        foldVietnameseCompletionText(candidate).includes(queryFolded)
+      ) {
+        seen.add(lower);
+        foldedMatches.push(candidate);
       }
     }
   }
 
   const merged =
-    ciMatches.length > 0 ? exactMatches.concat(ciMatches) : exactMatches;
+    ciMatches.length > 0 || foldedMatches.length > 0
+      ? exactMatches.concat(ciMatches, foldedMatches)
+      : exactMatches;
   const total = merged.length;
   const values = merged.slice(0, MAX_MCP_COMPLETION_VALUES);
   if (sourceTruncated) {
@@ -524,7 +555,7 @@ interface LiveSlugReadResult {
   truncated: boolean;
 }
 
-function buildProductSearchQueries(
+export function buildProductSearchQueries(
   rawPrefix: string,
   hasCategoryScope: boolean
 ): Array<string | undefined> {
@@ -546,12 +577,35 @@ function buildProductSearchQueries(
 
   // Production search_master_products runs ILIKE over brand/name/model/model_key
   // rather than slug, so convert slug separators to spaces and fall back to
-  // broader prefixes when a partial trailing token misses.
+  // folded ASCII (for accented Vietnamese queries) and broader prefixes when a
+  // partial trailing token misses.
+  const foldedSpaceQuery = foldVietnameseCompletionText(spaceQuery);
+  const hasDiacritics =
+    foldedSpaceQuery.length > 0 &&
+    foldedSpaceQuery !== spaceQuery.toLowerCase();
+
   add(spaceQuery);
+  if (hasDiacritics) {
+    add(foldedSpaceQuery);
+  }
   const tokens = spaceQuery.split(' ').filter(Boolean);
   if (tokens.length >= 2) {
-    add(tokens.slice(0, -1).join(' '));
-    add(tokens[0]!);
+    const shorter = tokens.slice(0, -1).join(' ');
+    add(shorter);
+    if (hasDiacritics) {
+      const foldedShorter = foldVietnameseCompletionText(shorter);
+      if (foldedShorter.length > 0 && foldedShorter !== shorter.toLowerCase()) {
+        add(foldedShorter);
+      }
+    }
+    const first = tokens[0]!;
+    add(first);
+    if (hasDiacritics) {
+      const foldedFirst = foldVietnameseCompletionText(first);
+      if (foldedFirst.length > 0 && foldedFirst !== first.toLowerCase()) {
+        add(foldedFirst);
+      }
+    }
   }
   if (hasCategoryScope) {
     add(undefined);
@@ -571,6 +625,7 @@ async function readLiveProductSlugs(
   const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
   const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
   const prefixLower = options.prefix.trim().toLowerCase();
+  const prefixFolded = foldVietnameseCompletionText(options.prefix.trim());
   const searchQueries = buildProductSearchQueries(
     options.prefix,
     options.categorySlug !== undefined
@@ -597,7 +652,11 @@ async function readLiveProductSlugs(
       const clean = sanitizeLiveCatalogSlug(row.slug);
       if (!clean) continue;
       slugs.push(clean);
-      if (prefixLower.length === 0 || clean.startsWith(prefixLower)) {
+      if (
+        prefixLower.length === 0 ||
+        clean.startsWith(prefixLower) ||
+        (prefixFolded.length > 0 && clean.startsWith(prefixFolded))
+      ) {
         hasPrefixMatch = true;
       }
     }
@@ -848,6 +907,7 @@ async function resolveVersusCompletion(
 
   const targetCategory = sibling?.categorySlug ?? contextCategory;
   const prefixLower = rawValue.trim().toLowerCase();
+  const prefixFolded = foldVietnameseCompletionText(rawValue.trim());
   const searchQueries = buildProductSearchQueries(
     rawValue,
     targetCategory !== undefined
@@ -889,7 +949,11 @@ async function resolveVersusCompletion(
         continue;
       }
       slugs.push(clean);
-      if (prefixLower.length === 0 || clean.startsWith(prefixLower)) {
+      if (
+        prefixLower.length === 0 ||
+        clean.startsWith(prefixLower) ||
+        (prefixFolded.length > 0 && clean.startsWith(prefixFolded))
+      ) {
         hasPrefixMatch = true;
       }
     }
