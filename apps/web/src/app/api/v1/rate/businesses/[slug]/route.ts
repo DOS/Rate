@@ -11,6 +11,15 @@ import {
 } from '@/lib/client-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+} from '@/server/rate/agent-telemetry';
+import {
   buildBusinessApiResponseHeaders,
   getPublicBusinessDetailResult,
 } from '@/server/rate/businesses';
@@ -821,7 +830,95 @@ export async function OPTIONS(request: NextRequest) {
   }
 }
 
-export async function GET(
+function startMonotonicTimer(): () => number {
+  try {
+    if (typeof globalThis.performance?.now === 'function') {
+      const start = globalThis.performance.now();
+      if (typeof start === 'number' && Number.isFinite(start)) {
+        return () => {
+          try {
+            const end = globalThis.performance.now();
+            if (typeof end === 'number' && Number.isFinite(end)) {
+              const delta = end - start;
+              return delta > 0 ? normalizeZero(delta) : 0;
+            }
+          } catch {
+            // Ignore clock read failure.
+          }
+          return 0;
+        };
+      }
+    }
+  } catch {
+    // Fall through to Date.now fallback.
+  }
+  try {
+    const start = Date.now();
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return () => {
+        try {
+          const end = Date.now();
+          if (typeof end === 'number' && Number.isFinite(end)) {
+            const delta = end - start;
+            return delta > 0 ? normalizeZero(delta) : 0;
+          }
+        } catch {
+          // Ignore clock read failure.
+        }
+        return 0;
+      };
+    }
+  } catch {
+    // Ignore clock read failure.
+  }
+  return () => 0;
+}
+
+function safeExtractBusinessDetailFreshness(
+  detail: Record<string, unknown>
+): string {
+  try {
+    const candidates: string[] = [];
+    const businessProp = safeOwnProp(detail, 'business');
+    if (businessProp.ok && businessProp.present) {
+      const bizFreshness = extractRecordsFreshness(businessProp.value);
+      if (
+        typeof bizFreshness === 'string' &&
+        bizFreshness.length > 0 &&
+        bizFreshness !== DATA_FRESHNESS_UNKNOWN
+      ) {
+        appendItem(candidates, bizFreshness);
+      }
+    }
+    const listingsProp = safeOwnProp(detail, 'listings');
+    if (
+      listingsProp.ok &&
+      listingsProp.present &&
+      safeIsArray(listingsProp.value)
+    ) {
+      const listings = listingsProp.value;
+      for (let i = 0; i < listings.length; i += 200) {
+        const chunkFreshness = extractRecordsFreshness(
+          listings.slice(i, i + 200)
+        );
+        if (
+          typeof chunkFreshness === 'string' &&
+          chunkFreshness.length > 0 &&
+          chunkFreshness !== DATA_FRESHNESS_UNKNOWN
+        ) {
+          appendItem(candidates, chunkFreshness);
+        }
+      }
+    }
+    return candidates.length > 0
+      ? resolveNewestFreshnessIso(candidates)
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+async function handleBusinessDetailGet(
   request: NextRequest,
   context: { params: Promise<{ slug: string }> }
 ) {
@@ -928,7 +1025,15 @@ export async function GET(
         ok: true,
         data: validated.detail,
       },
-      { status: 200, headers: { ...responseHeaders } }
+      {
+        status: 200,
+        headers: {
+          ...responseHeaders,
+          [DATA_FRESHNESS_HEADER]: safeExtractBusinessDetailFreshness(
+            validated.detail
+          ),
+        },
+      }
     );
   } catch (error) {
     safeLogError(
@@ -938,4 +1043,68 @@ export async function GET(
     );
     return internalErrorResponse(errorHeaders, allowOriginEcho, expectedOrigin);
   }
+}
+
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ slug: string }> }
+) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleBusinessDetailGet(request, context);
+  } catch (error) {
+    safeLogError(
+      'unexpected error loading public business detail',
+      undefined,
+      error
+    );
+    response = internalErrorResponse();
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+    const expose = response.headers.get('Access-Control-Expose-Headers');
+    if (!expose) {
+      response.headers.set(
+        'Access-Control-Expose-Headers',
+        DATA_FRESHNESS_HEADER
+      );
+    } else {
+      const tokens = expose.split(',').map((t) => t.trim().toLowerCase());
+      if (!tokens.includes(DATA_FRESHNESS_HEADER.toLowerCase())) {
+        response.headers.set(
+          'Access-Control-Expose-Headers',
+          `${expose}, ${DATA_FRESHNESS_HEADER}`
+        );
+      }
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/businesses/[slug]',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }

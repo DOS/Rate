@@ -353,7 +353,7 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
     }
 
     assert.equal(TELEMETRY_OUTCOMES.length, 4);
-    assert.equal(PUBLIC_API_ENDPOINTS.length, 17);
+    assert.equal(PUBLIC_API_ENDPOINTS.length, 21);
     for (const endpoint of [
       '/api/v1/rate/versus',
       '/api/v1/rate/ai-digest',
@@ -367,6 +367,10 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
       '/api/v1/rate/combo-cart',
       '/api/v1/rate/leaderboard',
       '/api/v1/rate/businesses',
+      '/api/v1/rate/merchants/directory',
+      '/api/v1/rate/businesses/[slug]',
+      '/api/v1/rate/products/[slug]',
+      '/api/v1/rate/merchants/[id]',
     ] as const) {
       assert.ok(PUBLIC_API_ENDPOINTS.includes(endpoint));
       captured.length = 0;
