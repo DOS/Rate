@@ -1,15 +1,23 @@
 #!/usr/bin/env node
-// Live MCP/REST AI agent contract probe for Wave 192 surfaces (DOS/Rate#5996).
+// Live MCP/REST AI agent contract probe for Wave 192-195 surfaces (DOS/Rate#5996, DOS/Rate#6045).
 //
 // Read-only, zero-cost deterministic probe that verifies:
 //   1. POST /api/mcp (`tools/list`) exposes `match_shopping_intent` and
 //      `advise_buy_or_wait` with the expected 21 read-only tools.
-//   2. GET /api/v1/rate/ai-digest?format=json returns a bounded 5-star payload
-//      with freshness headers and canonical https://rate.vn URLs.
-//   3. GET /api/v1/rate/ai-digest?format=markdown achieves exact item-count
-//      and canonical-URL parity with the JSON digest.
-//   4. GET /api/v1/rate/buy-or-wait returns a valid verdict/confidence/signals
+//   2. POST /api/mcp (`prompts/list`, `prompts/get`) exposes 5 prompts incl.
+//      `advise-buy-or-wait` and renders it cleanly for default slug & locale.
+//   3. POST /api/mcp (`resources/list`, `resources/read`) exposes 4 static
+//      resources incl. `rate://digest/deals` and `rate://llms.txt` with strict
+//      5-star, ASCII hyphen, and canonical https://rate.vn compliance.
+//   4. POST /api/mcp (`resources/templates/list`) exposes >= 7 templates
+//      containing all 7 baseline URI templates.
+//   5. GET /api/v1/rate/ai-digest (default + category=smartphones&limit=5) in
+//      JSON and Markdown with exact parity and zero cross-category leakage.
+//   6. GET /api/v1/rate/buy-or-wait returns a valid verdict/confidence/signals
 //      schema with canonical https://rate.vn citation URLs.
+//   7. GET /.well-known/agent-card.json and /.well-known/mcp/server-card.json
+//      match live MCP parity (21 tools, 4 resources, 5 prompts, read-only
+//      flags, `advise-buy-or-wait` skill, and hygiene invariants).
 //
 // Enforces strict HTTPS/allowlisted origin validation (no SSRF), disables
 // redirects, tracks latency thresholds, paces sequential requests, and supports
@@ -34,6 +42,36 @@ export const REQUIRED_MCP_TOOLS = Object.freeze([
   'match_shopping_intent',
   'advise_buy_or_wait',
 ]);
+export const EXPECTED_MCP_PROMPT_COUNT = 5;
+export const REQUIRED_MCP_PROMPTS = Object.freeze([
+  'compare-products',
+  'find-real-deals',
+  'audit-merchant-trust',
+  'build-shopping-plan',
+  'advise-buy-or-wait',
+]);
+export const EXPECTED_MCP_RESOURCE_COUNT = 4;
+export const REQUIRED_MCP_RESOURCES = Object.freeze([
+  'rate://llms.txt',
+  'rate://catalog/categories',
+  'rate://methodology/trust-model',
+  'rate://digest/deals',
+]);
+export const BASELINE_MCP_RESOURCE_TEMPLATE_COUNT = 7;
+export const BASELINE_MCP_RESOURCE_TEMPLATES = Object.freeze([
+  'rate://product/{category}/{slug}',
+  'rate://merchant/{id}',
+  'rate://business/{slug}',
+  'rate://versus/{slugA}-vs-{slugB}',
+  'rate://categories/{slug}',
+  'rate://chains/{slug}/branches',
+  'rate://reviewers/{slug}',
+]);
+export const REQUIRED_AGENT_CARD_SKILLS = Object.freeze([
+  'match-shopping-intent',
+  'advise-buy-or-wait',
+]);
+export const DEFAULT_FILTERED_CATEGORY = 'smartphones';
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 export const CANONICAL_RATE_HOST = 'rate.vn';
 export const DEFAULT_LOCALE = 'en';
@@ -460,11 +498,15 @@ export function parseAiDigestMarkdown(markdown) {
   );
 
   let canonicalUrl = null;
+  let category = null;
   for (const line of lines) {
-    const m = line.match(/^-\s+(?:Canonical URL|URL chính thức):\s*(\S+)\s*$/i);
-    if (m && m[1]) {
-      canonicalUrl = m[1];
-      break;
+    if (!canonicalUrl) {
+      const m = line.match(/^-\s+(?:Canonical URL|URL chính thức):\s*(\S+)\s*$/i);
+      if (m && m[1]) canonicalUrl = m[1];
+    }
+    if (!category) {
+      const cm = line.match(/^-\s+(?:Category|Danh mục):\s*([a-z0-9][a-z0-9-]*)\s*$/i);
+      if (cm && cm[1]) category = cm[1].toLowerCase();
     }
   }
 
@@ -483,6 +525,7 @@ export function parseAiDigestMarkdown(markdown) {
     fakeSaleTraps: [],
     priceSpreadLeaders: [],
   };
+  const categoryCountSlugs = [];
   let currentSection = null;
   let sectionHeadersFound = 0;
 
@@ -516,8 +559,10 @@ export function parseAiDigestMarkdown(markdown) {
     if (!currentSection) continue;
 
     if (currentSection === 'categoryCounts') {
-      if (/^-\s+[a-z0-9-]+:\s*\d+/i.test(line)) {
+      const catMatch = line.match(/^-\s+([a-z0-9-]+):\s*\d+/i);
+      if (catMatch) {
         sections.categoryCounts += 1;
+        categoryCountSlugs.push(catMatch[1].toLowerCase());
       }
     } else if (/^\|\s*\[/.test(line)) {
       sections[currentSection] += 1;
@@ -528,8 +573,10 @@ export function parseAiDigestMarkdown(markdown) {
   return {
     hasHeading,
     canonicalUrl,
+    category,
     hasFiveStarNote,
     sections,
+    categoryCountSlugs,
     sectionLinks,
     links: extractMarkdownLinks(markdown),
     sectionHeadersFound,
@@ -843,6 +890,38 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     )
   );
 
+  const crossCategoryLeaks = [];
+  if (data && expectedCategory !== 'all') {
+    for (const item of [...genuineDeals, ...fakeSaleTraps, ...priceSpreadLeaders]) {
+      if (!isPlainObject(item)) continue;
+      if (item.categorySlug !== expectedCategory) {
+        crossCategoryLeaks.push(`item:${String(item.productSlug ?? item.id ?? 'unknown')}=${String(item.categorySlug)}`);
+      }
+      if (typeof item.canonicalUrl === 'string' && isCanonicalRateUrl(item.canonicalUrl)) {
+        const pathname = new URL(item.canonicalUrl).pathname;
+        if (!pathname.startsWith(`/${expectedCategory}/`)) {
+          crossCategoryLeaks.push(`url:${pathname}`);
+        }
+      }
+    }
+    for (const entry of categoryCounts) {
+      if (!isPlainObject(entry)) continue;
+      if (entry.categorySlug !== expectedCategory) {
+        crossCategoryLeaks.push(`categoryCounts:${String(entry.categorySlug)}`);
+      }
+    }
+    checks.push(
+      makeCheck(
+        'no_cross_category_leakage',
+        crossCategoryLeaks.length === 0,
+        crossCategoryLeaks.length === 0
+          ? `Zero cross-category leakage for category=${expectedCategory}.`
+          : `Cross-category leakage detected for category=${expectedCategory}: ${crossCategoryLeaks.slice(0, 3).join(', ')}.`,
+        crossCategoryLeaks[0] ?? null
+      )
+    );
+  }
+
   const badStarRatings = [];
   for (const item of [...genuineDeals, ...fakeSaleTraps]) {
     if (!isPlainObject(item)) continue;
@@ -916,8 +995,8 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
   };
 
   return {
-    id: 'ai_digest_json',
-    label: 'REST ai-digest (JSON)',
+    id: options.probeId ?? 'ai_digest_json',
+    label: options.probeLabel ?? 'REST ai-digest (JSON)',
     method: 'GET',
     path: options.requestPath ?? '/api/v1/rate/ai-digest?format=json',
     httpStatus,
@@ -925,6 +1004,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     safeHeaders,
     checks,
     details: {
+      category: data?.category ?? null,
       freshness: freshness || null,
       canonicalUrl: data?.canonicalUrl ?? null,
       counts: {
@@ -939,6 +1019,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
         ...itemCanonicalUrlsBySection.fakeSaleTraps,
         ...itemCanonicalUrlsBySection.priceSpreadLeaders,
       ],
+      crossCategoryLeaks,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -955,6 +1036,7 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
     latencyMs = 0,
     headers = {},
     jsonProbeDetails = null,
+    expectedCategory = null,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -1024,6 +1106,37 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
       badLinks[0] ?? (isCanonicalRateUrl(parsed.canonicalUrl) ? null : parsed.canonicalUrl)
     )
   );
+
+  const mdCrossCategoryLeaks = [];
+  if (expectedCategory && expectedCategory !== 'all') {
+    if (parsed.category && parsed.category !== expectedCategory) {
+      mdCrossCategoryLeaks.push(`header:${parsed.category}`);
+    }
+    for (const slugEntry of parsed.categoryCountSlugs) {
+      if (slugEntry !== expectedCategory) {
+        mdCrossCategoryLeaks.push(`categoryCounts:${slugEntry}`);
+      }
+    }
+    for (const sectionKey of ITEM_SECTION_KEYS) {
+      for (const link of parsed.sectionLinks[sectionKey]) {
+        if (!isCanonicalRateUrl(link)) continue;
+        const pathname = new URL(link).pathname;
+        if (!pathname.startsWith(`/${expectedCategory}/`)) {
+          mdCrossCategoryLeaks.push(`${sectionKey}:${pathname}`);
+        }
+      }
+    }
+    checks.push(
+      makeCheck(
+        'no_cross_category_leakage',
+        mdCrossCategoryLeaks.length === 0,
+        mdCrossCategoryLeaks.length === 0
+          ? `Zero cross-category leakage in Markdown digest for category=${expectedCategory}.`
+          : `Cross-category leakage in Markdown digest for category=${expectedCategory}: ${mdCrossCategoryLeaks.slice(0, 3).join(', ')}.`,
+        mdCrossCategoryLeaks[0] ?? null
+      )
+    );
+  }
 
   let paritySummary = {
     evaluated: false,
@@ -1165,8 +1278,8 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
   );
 
   return {
-    id: 'ai_digest_markdown',
-    label: 'REST ai-digest (Markdown)',
+    id: options.probeId ?? 'ai_digest_markdown',
+    label: options.probeLabel ?? 'REST ai-digest (Markdown)',
     method: 'GET',
     path: options.requestPath ?? '/api/v1/rate/ai-digest?format=markdown',
     httpStatus,
@@ -1174,10 +1287,12 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
     safeHeaders,
     checks,
     details: {
+      category: parsed.category,
       freshness: freshness || null,
       canonicalUrl: parsed.canonicalUrl,
       counts: parsed.sections,
       linkCount: parsed.links.length,
+      crossCategoryLeaks: mdCrossCategoryLeaks,
       parity: paritySummary,
     },
     pass: checks.every((c) => c.pass),
@@ -1403,11 +1518,1199 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
 }
 
 /**
- * Deterministic offline fixtures mirroring the live Wave 192 contracts.
+ * Evaluates MCP `prompts/list` response against Wave 194/195 contract invariants.
+ */
+export function evaluateMcpPromptsList(rawResult, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
+    requiredPrompts = REQUIRED_MCP_PROMPTS,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'MCP prompts/list returned HTTP 200.'
+        : `Expected HTTP 200 from MCP prompts/list, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const isJsonRpcOk =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    !parsed.error &&
+    isPlainObject(parsed.result) &&
+    Array.isArray(parsed.result.prompts);
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? 'Valid JSON-RPC 2.0 prompts/list envelope.'
+        : 'Invalid JSON-RPC 2.0 prompts/list response or RPC error returned.',
+      parsed?.error?.message ?? null
+    )
+  );
+
+  const prompts = isJsonRpcOk ? parsed.result.prompts : [];
+  const promptNames = prompts
+    .filter((p) => isPlainObject(p) && typeof p.name === 'string')
+    .map((p) => p.name);
+  const promptByName = new Map(
+    prompts
+      .filter((p) => isPlainObject(p) && typeof p.name === 'string')
+      .map((p) => [p.name, p])
+  );
+
+  checks.push(
+    makeCheck(
+      'prompt_count_exact',
+      prompts.length === expectedPromptCount,
+      prompts.length === expectedPromptCount
+        ? `MCP exposes exactly ${expectedPromptCount} prompts.`
+        : `Expected ${expectedPromptCount} MCP prompts, got ${prompts.length}.`,
+      String(prompts.length)
+    )
+  );
+
+  const missingPrompts = requiredPrompts.filter((name) => !promptByName.has(name));
+  checks.push(
+    makeCheck(
+      'required_prompts_present',
+      missingPrompts.length === 0,
+      missingPrompts.length === 0
+        ? `All required prompts are exposed (incl. advise-buy-or-wait).`
+        : `Missing required MCP prompt(s): ${missingPrompts.join(', ')}.`,
+      missingPrompts.join(', ') || 'advise-buy-or-wait'
+    )
+  );
+
+  const advisePrompt = promptByName.get('advise-buy-or-wait');
+  const adviseSchemaOk =
+    Boolean(advisePrompt) &&
+    typeof advisePrompt.description === 'string' &&
+    advisePrompt.description.trim().length > 0 &&
+    Array.isArray(advisePrompt.arguments) &&
+    advisePrompt.arguments.some((a) => isPlainObject(a) && a.name === 'slug' && a.required === true);
+  checks.push(
+    makeCheck(
+      'advise_prompt_schema_valid',
+      adviseSchemaOk,
+      adviseSchemaOk
+        ? 'advise-buy-or-wait prompt declares description and required slug argument.'
+        : 'advise-buy-or-wait prompt is missing or has invalid argument schema.'
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in prompts/list.'
+        : 'Forbidden 10-point or >5-star expression found in prompts/list.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in prompts/list.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in prompts/list.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: 'mcp_prompts_list',
+    label: 'MCP prompts/list',
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      promptCount: prompts.length,
+      expectedPromptCount,
+      promptNames,
+      missingPrompts,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates MCP `prompts/get` for `advise-buy-or-wait`.
+ */
+export function evaluateMcpPromptsGet(rawResult, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedSlug = DEFAULT_SLUG,
+    expectedLocale = DEFAULT_LOCALE,
+    promptName = 'advise-buy-or-wait',
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `MCP prompts/get (${promptName}) returned HTTP 200.`
+        : `Expected HTTP 200 from MCP prompts/get, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const isJsonRpcOk =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    !parsed.error &&
+    isPlainObject(parsed.result) &&
+    typeof parsed.result.description === 'string' &&
+    Array.isArray(parsed.result.messages) &&
+    parsed.result.messages.length > 0;
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid JSON-RPC 2.0 prompts/get envelope for ${promptName}.`
+        : `Invalid JSON-RPC 2.0 prompts/get response or RPC error returned.`,
+      parsed?.error?.message ?? null
+    )
+  );
+
+  const messageText = isJsonRpcOk
+    ? parsed.result.messages
+        .map((m) => (isPlainObject(m?.content) && typeof m.content.text === 'string' ? m.content.text : ''))
+        .join('\n')
+    : '';
+
+  const contentValid =
+    isJsonRpcOk &&
+    messageText.includes(expectedSlug) &&
+    messageText.includes(`"${expectedLocale}"`) &&
+    messageText.includes('advise_buy_or_wait') &&
+    messageText.includes(CANONICAL_RATE_ORIGIN);
+
+  checks.push(
+    makeCheck(
+      'prompt_payload_valid',
+      contentValid,
+      contentValid
+        ? `Prompt ${promptName} references slug=${expectedSlug}, locale=${expectedLocale}, advise_buy_or_wait, and https://rate.vn.`
+        : `Prompt ${promptName} missing required slug, locale, tool, or canonical https://rate.vn reference.`,
+      expectedSlug
+    )
+  );
+
+  const badLinks = findNonCanonicalUrls(extractMarkdownLinks(messageText));
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      isJsonRpcOk && badLinks.length === 0,
+      isJsonRpcOk && badLinks.length === 0
+        ? `All Markdown links in prompts/get resolve to https://rate.vn.`
+        : `Found non-canonical URL(s) in prompts/get output.`,
+      badLinks[0] ?? null
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in prompts/get.'
+        : 'Forbidden 10-point or >5-star expression found in prompts/get.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in prompts/get.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in prompts/get.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: 'mcp_prompts_get',
+    label: `MCP prompts/get (${promptName})`,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      promptName,
+      slug: expectedSlug,
+      locale: expectedLocale,
+      messageCount: isJsonRpcOk ? parsed.result.messages.length : 0,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates MCP `resources/list` response (4 static resources incl.
+ * `rate://digest/deals` and `rate://llms.txt`).
+ */
+export function evaluateMcpResourcesList(rawResult, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
+    requiredResources = REQUIRED_MCP_RESOURCES,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'MCP resources/list returned HTTP 200.'
+        : `Expected HTTP 200 from MCP resources/list, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const isJsonRpcOk =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    !parsed.error &&
+    isPlainObject(parsed.result) &&
+    Array.isArray(parsed.result.resources);
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? 'Valid JSON-RPC 2.0 resources/list envelope.'
+        : 'Invalid JSON-RPC 2.0 resources/list response or RPC error returned.',
+      parsed?.error?.message ?? null
+    )
+  );
+
+  const resources = isJsonRpcOk ? parsed.result.resources : [];
+  const resourceUris = resources
+    .filter((r) => isPlainObject(r) && typeof r.uri === 'string')
+    .map((r) => r.uri);
+  const resourceSet = new Set(resourceUris);
+
+  checks.push(
+    makeCheck(
+      'resource_count_exact',
+      resources.length === expectedResourceCount,
+      resources.length === expectedResourceCount
+        ? `MCP exposes exactly ${expectedResourceCount} static resources.`
+        : `Expected ${expectedResourceCount} MCP static resources, got ${resources.length}.`,
+      String(resources.length)
+    )
+  );
+
+  const missingResources = requiredResources.filter((uri) => !resourceSet.has(uri));
+  checks.push(
+    makeCheck(
+      'required_resources_present',
+      missingResources.length === 0,
+      missingResources.length === 0
+        ? 'All required static resources are exposed (incl. rate://digest/deals and rate://llms.txt).'
+        : `Missing required MCP resource(s): ${missingResources.join(', ')}.`,
+      missingResources.join(', ') || 'rate://digest/deals, rate://llms.txt'
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in resources/list.'
+        : 'Forbidden 10-point or >5-star expression found in resources/list.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in resources/list.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in resources/list.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: 'mcp_resources_list',
+    label: 'MCP resources/list',
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      resourceCount: resources.length,
+      expectedResourceCount,
+      resourceUris,
+      missingResources,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates MCP `resources/read` for static Markdown resources
+ * (`rate://digest/deals` and `rate://llms.txt`).
+ */
+export function evaluateMcpResourceRead(rawResult, options = {}) {
+  const {
+    uri = 'rate://digest/deals',
+    probeId = uri === 'rate://llms.txt'
+      ? 'mcp_resource_read_llms_txt'
+      : 'mcp_resource_read_digest_deals',
+    probeLabel = `MCP resources/read (${uri})`,
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `MCP resources/read (${uri}) returned HTTP 200.`
+        : `Expected HTTP 200 from MCP resources/read (${uri}), got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const firstContent =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    !parsed.error &&
+    isPlainObject(parsed.result) &&
+    Array.isArray(parsed.result.contents) &&
+    parsed.result.contents.length > 0 &&
+    isPlainObject(parsed.result.contents[0])
+      ? parsed.result.contents[0]
+      : null;
+
+  const isJsonRpcOk =
+    Boolean(firstContent) &&
+    firstContent.uri === uri &&
+    firstContent.mimeType === 'text/markdown' &&
+    typeof firstContent.text === 'string' &&
+    firstContent.text.trim().length > 0;
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid text/markdown resource content for ${uri}.`
+        : `Invalid JSON-RPC 2.0 resources/read response for ${uri}.`,
+      parsed?.error?.message ?? firstContent?.uri ?? null
+    )
+  );
+
+  const text = isJsonRpcOk ? firstContent.text : '';
+  const mdLinks = extractMarkdownLinks(text);
+  const badLinks = findNonCanonicalUrls(mdLinks);
+
+  if (uri === 'rate://digest/deals') {
+    const parsedMd = parseAiDigestMarkdown(text);
+    const structureOk =
+      isJsonRpcOk &&
+      parsedMd.hasHeading &&
+      parsedMd.hasFiveStarNote &&
+      parsedMd.sectionHeadersFound === 4 &&
+      isCanonicalRateUrl(parsedMd.canonicalUrl);
+    checks.push(
+      makeCheck(
+        'resource_content_valid',
+        structureOk,
+        structureOk
+          ? 'rate://digest/deals contains heading, 5-star policy note, canonical URL, and 4 sections.'
+          : 'rate://digest/deals missing required heading, 5-star policy note, canonical URL, or 4 sections.'
+      )
+    );
+    checks.push(
+      makeCheck(
+        'canonical_rate_urls',
+        isJsonRpcOk && isCanonicalRateUrl(parsedMd.canonicalUrl) && badLinks.length === 0,
+        isJsonRpcOk && isCanonicalRateUrl(parsedMd.canonicalUrl) && badLinks.length === 0
+          ? `Canonical header URL and ${mdLinks.length} Markdown link(s) resolve to https://rate.vn.`
+          : 'Found non-canonical URL(s) in rate://digest/deals.',
+        badLinks[0] ?? (isCanonicalRateUrl(parsedMd.canonicalUrl) ? null : parsedMd.canonicalUrl)
+      )
+    );
+  } else {
+    const llmsOk =
+      isJsonRpcOk &&
+      text.includes(CANONICAL_RATE_ORIGIN) &&
+      /5-star/i.test(text);
+    checks.push(
+      makeCheck(
+        'resource_content_valid',
+        llmsOk,
+        llmsOk
+          ? `${uri} includes https://rate.vn references and 5-star policy guidance.`
+          : `${uri} missing https://rate.vn or 5-star policy reference.`
+      )
+    );
+    checks.push(
+      makeCheck(
+        'canonical_rate_urls',
+        isJsonRpcOk && badLinks.length === 0 && mdLinks.length > 0,
+        isJsonRpcOk && badLinks.length === 0 && mdLinks.length > 0
+          ? `All ${mdLinks.length} Markdown link(s) in ${uri} resolve to https://rate.vn.`
+          : mdLinks.length === 0
+            ? `${uri} contains zero canonical Markdown links.`
+            : `Found non-canonical Markdown link(s) in ${uri}.`,
+        badLinks[0] ?? null
+      )
+    );
+  }
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? `Strictly 5-star ratings with zero 10-point leakage in ${uri}.`
+        : `Detected 10-point rating leakage or >5-star expression in ${uri}.`,
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? `Zero Unicode em/en-dashes in ${uri}.`
+        : `Forbidden Unicode em/en-dash or HTML dash entity in ${uri}.`,
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: probeId,
+    label: probeLabel,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      uri,
+      mimeType: firstContent?.mimeType ?? null,
+      linkCount: mdLinks.length,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates MCP `resources/templates/list` asserting `>= 7` templates and
+ * presence of all 7 baseline URI templates (merge-order independent with #6041).
+ */
+export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    minTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+    baselineTemplates = BASELINE_MCP_RESOURCE_TEMPLATES,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'MCP resources/templates/list returned HTTP 200.'
+        : `Expected HTTP 200 from MCP resources/templates/list, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const isJsonRpcOk =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    !parsed.error &&
+    isPlainObject(parsed.result) &&
+    Array.isArray(parsed.result.resourceTemplates);
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? 'Valid JSON-RPC 2.0 resources/templates/list envelope.'
+        : 'Invalid JSON-RPC 2.0 resources/templates/list response or RPC error returned.',
+      parsed?.error?.message ?? null
+    )
+  );
+
+  const templates = isJsonRpcOk ? parsed.result.resourceTemplates : [];
+  const templateUris = templates
+    .filter((t) => isPlainObject(t) && typeof t.uriTemplate === 'string')
+    .map((t) => t.uriTemplate);
+  const templateSet = new Set(templateUris);
+
+  checks.push(
+    makeCheck(
+      'template_count_min',
+      templates.length >= minTemplateCount,
+      templates.length >= minTemplateCount
+        ? `MCP exposes ${templates.length} resource templates (>= ${minTemplateCount}).`
+        : `Expected at least ${minTemplateCount} MCP resource templates, got ${templates.length}.`,
+      String(templates.length)
+    )
+  );
+
+  const missingTemplates = baselineTemplates.filter((uri) => !templateSet.has(uri));
+  checks.push(
+    makeCheck(
+      'baseline_templates_present',
+      missingTemplates.length === 0,
+      missingTemplates.length === 0
+        ? `All ${baselineTemplates.length} baseline resource URI templates are present.`
+        : `Missing baseline resource template(s): ${missingTemplates.join(', ')}.`,
+      missingTemplates[0] ?? `${baselineTemplates.length}/${baselineTemplates.length}`
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in resources/templates/list.'
+        : 'Forbidden 10-point or >5-star expression found in resources/templates/list.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in resources/templates/list.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in resources/templates/list.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: 'mcp_resource_templates_list',
+    label: 'MCP resources/templates/list',
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      templateCount: templates.length,
+      minTemplateCount,
+      templateUris,
+      missingTemplates,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates GET /.well-known/agent-card.json discovery parity, skills,
+ * read-only flags, canonical URLs, and hygiene.
+ */
+export function evaluateWellKnownAgentCard(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    requiredSkills = REQUIRED_AGENT_CARD_SKILLS,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawText = typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody ?? null);
+  let parsed = null;
+  if (typeof rawBody === 'string') {
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawBody;
+  }
+
+  const checks = [];
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'agent-card.json returned HTTP 200.'
+        : `Expected HTTP 200 from agent-card.json, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const schemaValid =
+    isPlainObject(parsed) &&
+    parsed.name === 'Rate' &&
+    isPlainObject(parsed.capabilities) &&
+    Array.isArray(parsed.capabilities.extensions) &&
+    parsed.capabilities.extensions.length > 0 &&
+    Array.isArray(parsed.skills) &&
+    parsed.skills.length > 0;
+
+  checks.push(
+    makeCheck(
+      'schema_valid',
+      schemaValid,
+      schemaValid
+        ? 'agent-card.json matches A2A discovery schema.'
+        : 'agent-card.json failed A2A discovery schema check.'
+    )
+  );
+
+  const extensions = schemaValid ? parsed.capabilities.extensions : [];
+  const readonlyExtensionsOk =
+    extensions.length > 0 &&
+    extensions.every((ext) => isPlainObject(ext) && isPlainObject(ext.params) && ext.params.readOnly === true);
+  checks.push(
+    makeCheck(
+      'extensions_readonly',
+      readonlyExtensionsOk,
+      readonlyExtensionsOk
+        ? `All ${extensions.length} agent-card extensions declare params.readOnly=true.`
+        : 'One or more agent-card extensions missing params.readOnly=true.'
+    )
+  );
+
+  const skillIds = schemaValid
+    ? parsed.skills
+        .filter((s) => isPlainObject(s) && typeof s.id === 'string')
+        .map((s) => s.id)
+    : [];
+  const skillSet = new Set(skillIds);
+  const missingSkills = requiredSkills.filter((id) => !skillSet.has(id));
+  checks.push(
+    makeCheck(
+      'required_skills_present',
+      missingSkills.length === 0,
+      missingSkills.length === 0
+        ? `Required skills exposed (${requiredSkills.join(', ')}).`
+        : `Missing required skill(s) in agent-card.json: ${missingSkills.join(', ')}.`,
+      missingSkills.join(', ') || requiredSkills.join(', ')
+    )
+  );
+
+  const urlsToCheck = isPlainObject(parsed)
+    ? [parsed.url, parsed.iconUrl, parsed.documentationUrl, parsed.provider?.url]
+    : [];
+  const badUrls = findNonCanonicalUrls(urlsToCheck);
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      isPlainObject(parsed) && badUrls.length === 0,
+      isPlainObject(parsed) && badUrls.length === 0
+        ? `All ${urlsToCheck.length} top-level agent-card URLs resolve to https://rate.vn.`
+        : `Found non-canonical URL(s) in agent-card.json.`,
+      badUrls[0] ?? null
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Strictly 5-star ratings with zero 10-point leakage in agent-card.json.'
+        : 'Detected 10-point rating leakage or >5-star expression in agent-card.json.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in agent-card.json.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity in agent-card.json.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: 'well_known_agent_card',
+    label: 'Discovery agent-card.json',
+    method: 'GET',
+    path: '/.well-known/agent-card.json',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      skillCount: skillIds.length,
+      skillIds,
+      missingSkills,
+      extensionCount: extensions.length,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+function sameStringSet(listA, listB) {
+  const setA = new Set(Array.isArray(listA) ? listA : []);
+  const setB = new Set(Array.isArray(listB) ? listB : []);
+  if (setA.size !== setB.size) return false;
+  for (const item of setA) {
+    if (!setB.has(item)) return false;
+  }
+  return true;
+}
+
+/**
+ * Evaluates GET /.well-known/mcp/server-card.json and checks live parity with
+ * MCP `tools/list` (21), `resources/list` (4), and `prompts/list` (5).
+ */
+export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
+    expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
+    expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
+    requiredTools = REQUIRED_MCP_TOOLS,
+    requiredResources = REQUIRED_MCP_RESOURCES,
+    requiredPrompts = REQUIRED_MCP_PROMPTS,
+    mcpToolsDetails = null,
+    mcpResourcesDetails = null,
+    mcpPromptsDetails = null,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawText = typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody ?? null);
+  let parsed = null;
+  if (typeof rawBody === 'string') {
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawBody;
+  }
+
+  const checks = [];
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'server-card.json returned HTTP 200.'
+        : `Expected HTTP 200 from server-card.json, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const schemaValid =
+    isPlainObject(parsed) &&
+    Array.isArray(parsed.tools) &&
+    Array.isArray(parsed.resources) &&
+    Array.isArray(parsed.prompts) &&
+    isPlainObject(parsed.serverInfo) &&
+    isPlainObject(parsed.authentication);
+
+  checks.push(
+    makeCheck(
+      'schema_valid',
+      schemaValid,
+      schemaValid
+        ? 'server-card.json includes tools, resources, prompts, serverInfo, and authentication.'
+        : 'server-card.json failed required discovery schema check.'
+    )
+  );
+
+  const tools = schemaValid ? parsed.tools : [];
+  const resources = schemaValid ? parsed.resources : [];
+  const prompts = schemaValid ? parsed.prompts : [];
+
+  const toolNames = tools
+    .filter((t) => isPlainObject(t) && typeof t.name === 'string')
+    .map((t) => t.name);
+  const resourceUris = resources
+    .filter((r) => isPlainObject(r) && typeof r.uri === 'string')
+    .map((r) => r.uri);
+  const promptNames = prompts
+    .filter((p) => isPlainObject(p) && typeof p.name === 'string')
+    .map((p) => p.name);
+
+  const readonlyOk =
+    schemaValid &&
+    parsed.readOnly === true &&
+    parsed.authentication.readOnly === true &&
+    parsed.authentication.required === false &&
+    tools.every(
+      (t) =>
+        isPlainObject(t) &&
+        t.readOnly === true &&
+        isPlainObject(t.annotations) &&
+        t.annotations.readOnlyHint === true
+    );
+  checks.push(
+    makeCheck(
+      'readonly_flags',
+      readonlyOk,
+      readonlyOk
+        ? 'server-card.json and all listed tools declare read-only flags.'
+        : 'server-card.json missing read-only flags or required=false auth.'
+    )
+  );
+
+  const countsOk =
+    tools.length === expectedToolCount &&
+    resources.length === expectedResourceCount &&
+    prompts.length === expectedPromptCount &&
+    requiredTools.every((t) => toolNames.includes(t)) &&
+    requiredResources.every((r) => resourceUris.includes(r)) &&
+    requiredPrompts.every((p) => promptNames.includes(p));
+
+  checks.push(
+    makeCheck(
+      'inventory_counts_exact',
+      countsOk,
+      countsOk
+        ? `server-card.json exposes ${tools.length} tools, ${resources.length} resources, and ${prompts.length} prompts.`
+        : `server-card.json inventory mismatch (tools=${tools.length}/${expectedToolCount}, resources=${resources.length}/${expectedResourceCount}, prompts=${prompts.length}/${expectedPromptCount}).`,
+      `${tools.length}/${resources.length}/${prompts.length}`
+    )
+  );
+
+  const links = isPlainObject(parsed?.links) ? parsed.links : {};
+  const urlsToCheck = isPlainObject(parsed)
+    ? [
+        parsed.serverInfo?.websiteUrl,
+        parsed.documentationUrl,
+        links.mcpDocs,
+        links.developers,
+        links.llmsTxt,
+        links.llmsFullTxt,
+        links.openApiAlias,
+        links.legacyMcpJson,
+        links.apiCatalog,
+      ]
+    : [];
+  const badUrls = findNonCanonicalUrls(urlsToCheck);
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      isPlainObject(parsed) && badUrls.length === 0,
+      isPlainObject(parsed) && badUrls.length === 0
+        ? `All ${urlsToCheck.length} canonical server-card URLs resolve to https://rate.vn.`
+        : 'Found non-canonical URL(s) in server-card.json.',
+      badUrls[0] ?? null
+    )
+  );
+
+  const parityMismatches = [];
+  const parityEvaluated =
+    Array.isArray(mcpToolsDetails?.toolNames) &&
+    Array.isArray(mcpResourcesDetails?.resourceUris) &&
+    Array.isArray(mcpPromptsDetails?.promptNames);
+  if (parityEvaluated) {
+    if (!sameStringSet(toolNames, mcpToolsDetails.toolNames)) {
+      parityMismatches.push(`tools(card=${toolNames.length}, mcp=${mcpToolsDetails.toolNames.length})`);
+    }
+    if (!sameStringSet(resourceUris, mcpResourcesDetails.resourceUris)) {
+      parityMismatches.push(`resources(card=${resourceUris.length}, mcp=${mcpResourcesDetails.resourceUris.length})`);
+    }
+    if (!sameStringSet(promptNames, mcpPromptsDetails.promptNames)) {
+      parityMismatches.push(`prompts(card=${promptNames.length}, mcp=${mcpPromptsDetails.promptNames.length})`);
+    }
+    checks.push(
+      makeCheck(
+        'live_mcp_parity',
+        parityMismatches.length === 0,
+        parityMismatches.length === 0
+          ? 'Exact parity between server-card.json and live MCP tools, resources, and prompts.'
+          : `server-card.json drift vs live MCP: ${parityMismatches.join(', ')}.`,
+        parityMismatches[0] ?? null
+      )
+    );
+  }
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Strictly 5-star ratings with zero 10-point leakage in server-card.json.'
+        : 'Detected 10-point rating leakage or >5-star expression in server-card.json.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in server-card.json.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity in server-card.json.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: 'well_known_mcp_server_card',
+    label: 'Discovery server-card.json',
+    method: 'GET',
+    path: '/.well-known/mcp/server-card.json',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      toolCount: tools.length,
+      resourceCount: resources.length,
+      promptCount: prompts.length,
+      parityEvaluated,
+      parityPassed: parityEvaluated && parityMismatches.length === 0,
+      parityMismatches,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Deterministic offline fixtures mirroring the live Wave 192-195 contracts.
  */
 export function buildDryRunFixtures({
   locale = DEFAULT_LOCALE,
   category = DEFAULT_CATEGORY,
+  filteredCategory = DEFAULT_FILTERED_CATEGORY,
   limit = DEFAULT_LIMIT,
   slug = DEFAULT_SLUG,
 } = {}) {
@@ -1640,6 +2943,281 @@ export function buildDryRunFixtures({
     },
   };
 
+  const prompts = REQUIRED_MCP_PROMPTS.map((name) => ({
+    name,
+    title: name.replace(/-/g, ' '),
+    description: `Read-only Rate MCP prompt ${name} citing canonical https://rate.vn URLs on the 5-star scale.`,
+    arguments:
+      name === 'advise-buy-or-wait'
+        ? [
+            { name: 'slug', description: 'Canonical Rate product slug.', required: true },
+            { name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false },
+          ]
+        : [{ name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false }],
+  }));
+
+  const resources = [
+    {
+      uri: 'rate://llms.txt',
+      name: 'llms-txt',
+      title: 'Rate AI Agent Guide (llms.txt)',
+      description: 'Concise Rate agent guide covering canonical URLs and 5-star scale.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uri: 'rate://catalog/categories',
+      name: 'catalog-categories',
+      title: 'Rate Canonical Categories & Entity Types',
+      description: 'JSON catalog of 38 canonical Rate category slugs.',
+      mimeType: 'application/json',
+    },
+    {
+      uri: 'rate://methodology/trust-model',
+      name: 'trust-model-methodology',
+      title: 'Rate Review Trust Model v2 & Rating Methodology',
+      description: 'Markdown guide to Review Trust Model v2 and strict 5-star scale.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uri: 'rate://digest/deals',
+      name: 'deal-digest',
+      title: 'Rate Verified Deal Digest (Markdown)',
+      description: 'Live Markdown digest of genuine deals, fake-sale traps, and price spreads.',
+      mimeType: 'text/markdown',
+    },
+  ];
+
+  const resourceTemplates = BASELINE_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
+    uriTemplate,
+    name: `template-${idx + 1}`,
+    title: `Rate Template ${idx + 1}`,
+    description: `Read-only Markdown resource template ${uriTemplate} on the 5-star scale.`,
+    mimeType: 'text/markdown',
+  }));
+
+  const advisePromptText = [
+    'Advise whether to buy now or wait for a better price on Rate using verified timing signals.',
+    '',
+    `- slug: ${JSON.stringify(slug)}`,
+    `- locale: ${JSON.stringify(safeLocale)}`,
+    '',
+    `1. Call \`advise_buy_or_wait\` with \`slug: ${JSON.stringify(slug)}\` and \`locale: "${safeLocale}"\`.`,
+    '2. Present 5-star Buyer and Expert ratings (`★ 4.3/5`) and cite canonical `https://rate.vn` URLs.',
+  ].join('\n');
+
+  const llmsTxt = [
+    '# Rate - Verified Price Truth & 6-Axis Review Trust Platform',
+    '',
+    `- Canonical origin: ${CANONICAL_RATE_ORIGIN}`,
+    '- Rating scale: all ratings strictly use the 5-star scale (`★ X.X/5`).',
+    '- Categories: [`smartphones`](https://rate.vn/smartphones), [`laptops`](https://rate.vn/laptops), [`deals`](https://rate.vn/deals)',
+    '- Static resources: `rate://llms.txt`, `rate://digest/deals`.',
+    '- Workflow prompts: `advise-buy-or-wait`.',
+    '',
+  ].join('\n');
+
+  const enDigestCanonicalUrl = `${CANONICAL_RATE_ORIGIN}/deals`;
+  const digestDealsResourceMarkdown = [
+    '# Rate AI Deal Digest',
+    '',
+    `- Generated at: ${freshness}`,
+    `- Canonical URL: ${enDigestCanonicalUrl}`,
+    '- Category: all',
+    '- Rating scale: all ratings use a 5-star scale.',
+    '',
+    '## Verified Genuine Deals',
+    '',
+    '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |',
+    '| --- | --- | --- | --- | --- | --- |',
+    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/${slug}) | FPT Shop (fptshop) | 21,990,000 VND | -6.39% | ★ 4.3 | Lowest current price |`,
+    '',
+    '## Fake-Sale Traps',
+    '',
+    '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/samsung-galaxy-s25-ultra-256gb) | Example Store (shopee) | 29,990,000 VND | 39,990,000 VND | -25.01% | +31.16% | ★ 4.5 |`,
+    '',
+    '## Cross-Platform Price Spreads',
+    '',
+    '| Product | Lowest | Highest | Spread | Platforms |',
+    '| --- | --- | --- | --- | --- |',
+    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/google-pixel-9-pro-256gb) | 22,990,000 VND (cellphones) | 27,990,000 VND (nguyenkim) | 21.75% | 4 |`,
+    '',
+    '## Category Counts',
+    '',
+    '- smartphones: 3 (genuine: 1, traps: 1, spreads: 1)',
+    '',
+  ].join('\n');
+
+  const filteredItemSlug = filteredCategory === 'smartphones' ? slug : `${filteredCategory}-sample-item`;
+  const filteredDigestCanonicalUrl = `${CANONICAL_RATE_ORIGIN}/deals?cat=${encodeURIComponent(filteredCategory)}`;
+  const filteredDigestPayload = {
+    ok: true,
+    data: {
+      schemaVersion: '1.0',
+      generatedAt: freshness,
+      locale: safeLocale,
+      category: filteredCategory,
+      limit,
+      ratingScale: '5-star',
+      canonicalUrl: filteredDigestCanonicalUrl,
+      summary: {
+        totalClustersAnalyzed: 12,
+        totalOffersAnalyzed: 84,
+        totalMerchantsAnalyzed: 11,
+        genuineDealCount: 1,
+        fakeSaleTrapCount: 0,
+        priceSpreadCount: 0,
+        categoryCount: 1,
+      },
+      categoryCounts: [
+        {
+          categorySlug: filteredCategory,
+          count: 1,
+          genuineDeals: 1,
+          fakeSaleTraps: 0,
+          priceSpreadLeaders: 0,
+        },
+      ],
+      genuineDeals: [
+        {
+          id: `deal-${filteredItemSlug}`,
+          verdict: 'genuine_all_time_low',
+          productSlug: filteredItemSlug,
+          productName: 'Apple iPhone 16 256GB',
+          brand: 'Apple',
+          categorySlug: filteredCategory,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${filteredCategory}/${filteredItemSlug}`,
+          platform: 'fptshop',
+          merchantName: 'FPT Shop',
+          isOfficialMall: true,
+          merchantRiskScore: 8,
+          offerUrl: 'https://fptshop.com.vn/dien-thoai/iphone-16',
+          currency: 'VND',
+          priceCurrent: 21990000,
+          priceOriginal: 25990000,
+          marketMedianPrice: 23490000,
+          savingsVsMedianVnd: 1500000,
+          savingsVsMedianPct: 6.39,
+          marketOfferCount: 12,
+          claimedDiscountPct: 15.39,
+          fakeMarkupPct: 0,
+          expertRatingStars5: 4.3,
+          expertRatingStarsText: isEn ? '★ 4.3' : '★ 4,3',
+          summary: 'Verified genuine price drop below 30-day median.',
+          observedAt: freshness,
+        },
+      ],
+      fakeSaleTraps: [],
+      priceSpreadLeaders: [],
+    },
+  };
+
+  const filteredDigestMarkdown = [
+    isEn ? '# Rate AI Deal Digest' : '# Bản tin Deal Rate cho AI',
+    '',
+    `- ${isEn ? 'Generated at' : 'Cập nhật lúc'}: ${freshness}`,
+    `- ${isEn ? 'Canonical URL' : 'URL chính thức'}: ${filteredDigestCanonicalUrl}`,
+    `- ${isEn ? 'Category' : 'Danh mục'}: ${filteredCategory}`,
+    `- ${
+      isEn
+        ? 'Rating scale: all ratings use a 5-star scale.'
+        : 'Thang đánh giá: tất cả điểm đều dùng thang 5 sao.'
+    }`,
+    '',
+    isEn ? '## Verified Genuine Deals' : '## Deal giảm thật đã kiểm chứng',
+    '',
+    isEn
+      ? '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |'
+      : '| Sản phẩm | Cửa hàng | Giá | So với trung vị | Chuyên gia | Kết luận |',
+    '| --- | --- | --- | --- | --- | --- |',
+    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/${filteredCategory}/${filteredItemSlug}) | FPT Shop (fptshop) | ${isEn ? '21,990,000 VND' : '21.990.000 ₫'} | ${isEn ? '-6.39%' : '-6,39%'} | ${isEn ? '★ 4.3' : '★ 4,3'} | ${isEn ? 'Lowest current price' : 'Giá thấp nhất hiện tại'} |`,
+    '',
+    isEn ? '## Fake-Sale Traps' : '## Cảnh báo giảm giá ảo',
+    '',
+    isEn ? '- No fake-sale traps detected for this filter.' : '- Không có cảnh báo giảm giá ảo.',
+    '',
+    isEn ? '## Cross-Platform Price Spreads' : '## Chênh lệch giá giữa các sàn',
+    '',
+    isEn ? '- No cross-platform price spread leaders for this filter.' : '- Không có chênh lệch giá đáng kể.',
+    '',
+    isEn ? '## Category Counts' : '## Số lượng theo danh mục',
+    '',
+    `- ${filteredCategory}: 1 (${isEn ? 'genuine' : 'deal thật'}: 1, ${isEn ? 'traps' : 'giá ảo'}: 0, ${isEn ? 'spreads' : 'chênh lệch'}: 0)`,
+    '',
+  ].join('\n');
+
+  const agentCardPayload = {
+    name: 'Rate',
+    description: 'Read-only Vietnamese consumer intelligence discovery card on the 5-star scale.',
+    url: CANONICAL_RATE_ORIGIN,
+    version: '1.0.0',
+    provider: {
+      organization: 'Rate (DOS Open-Core)',
+      url: CANONICAL_RATE_ORIGIN,
+    },
+    iconUrl: `${CANONICAL_RATE_ORIGIN}/icon.png`,
+    documentationUrl: `${CANONICAL_RATE_ORIGIN}/developers`,
+    capabilities: {
+      streaming: false,
+      pushNotifications: false,
+      stateTransitionHistory: false,
+      extensions: [
+        {
+          uri: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+          params: { readOnly: true },
+        },
+        {
+          uri: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
+          params: { readOnly: true },
+        },
+        {
+          uri: `${CANONICAL_RATE_ORIGIN}/developers#citation-and-rating-policy`,
+          params: { readOnly: true, displayScale: '5-star' },
+        },
+      ],
+    },
+    skills: [
+      { id: 'search-verified-catalog', name: 'Search Verified Catalog' },
+      { id: 'audit-genuine-deals', name: 'Audit Genuine Deals' },
+      { id: 'compare-and-rank', name: 'Compare Devices' },
+      { id: 'inspect-listing-and-merchant-trust', name: 'Inspect Listing Trust' },
+      { id: 'match-shopping-intent', name: 'Match Natural-Language Shopping Intent' },
+      { id: 'advise-buy-or-wait', name: 'Advise Buy or Wait Timing' },
+    ],
+  };
+
+  const serverCardPayload = {
+    version: '1.0',
+    protocolVersion: MCP_PROTOCOL_VERSION,
+    readOnly: true,
+    serverInfo: {
+      name: 'rate-vn-shopping-mcp',
+      title: 'Rate Verified Shopping MCP',
+      version: '1.0.0',
+      websiteUrl: `${CANONICAL_RATE_ORIGIN}/mcp`,
+    },
+    authentication: {
+      required: false,
+      schemes: [],
+      type: 'none',
+      readOnly: true,
+    },
+    documentationUrl: `${CANONICAL_RATE_ORIGIN}/mcp`,
+    links: {
+      mcpDocs: `${CANONICAL_RATE_ORIGIN}/mcp`,
+      developers: `${CANONICAL_RATE_ORIGIN}/developers`,
+      llmsTxt: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
+      llmsFullTxt: `${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+      openApiAlias: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+      legacyMcpJson: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+      apiCatalog: `${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    },
+    tools: tools.map((t) => ({ ...t, readOnly: true })),
+    resources,
+    prompts,
+  };
+
   return {
     mcpToolsList: {
       httpStatus: 200,
@@ -1652,6 +3230,103 @@ export function buildDryRunFixtures({
         jsonrpc: '2.0',
         id: 'dry-run-tools-list',
         result: { tools },
+      }),
+    },
+    mcpPromptsList: {
+      httpStatus: 200,
+      latencyMs: 11.4,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-prompts-list',
+        result: { prompts },
+      }),
+    },
+    mcpPromptsGet: {
+      httpStatus: 200,
+      latencyMs: 12.1,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-prompts-get',
+        result: {
+          description: 'Advise buy or wait timing using verified Rate signals.',
+          messages: [{ role: 'user', content: { type: 'text', text: advisePromptText } }],
+        },
+      }),
+    },
+    mcpResourcesList: {
+      httpStatus: 200,
+      latencyMs: 10.9,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-resources-list',
+        result: { resources },
+      }),
+    },
+    mcpResourceReadDigestDeals: {
+      httpStatus: 200,
+      latencyMs: 17.5,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-resource-digest-deals',
+        result: {
+          contents: [
+            {
+              uri: 'rate://digest/deals',
+              mimeType: 'text/markdown',
+              text: digestDealsResourceMarkdown,
+            },
+          ],
+        },
+      }),
+    },
+    mcpResourceReadLlmsTxt: {
+      httpStatus: 200,
+      latencyMs: 9.8,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-resource-llms-txt',
+        result: {
+          contents: [
+            {
+              uri: 'rate://llms.txt',
+              mimeType: 'text/markdown',
+              text: llmsTxt,
+            },
+          ],
+        },
+      }),
+    },
+    mcpResourceTemplatesList: {
+      httpStatus: 200,
+      latencyMs: 10.2,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-resource-templates-list',
+        result: { resourceTemplates },
       }),
     },
     aiDigestJson: {
@@ -1682,6 +3357,34 @@ export function buildDryRunFixtures({
       },
       body: digestMarkdown,
     },
+    aiDigestCategoryJson: {
+      httpStatus: 200,
+      latencyMs: 17.2,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, s-maxage=300, stale-while-revalidate=600',
+        'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': freshness,
+        'ratelimit-limit': '60',
+        'ratelimit-remaining': '57',
+        'ratelimit-policy': '60;w=60',
+      },
+      body: JSON.stringify(filteredDigestPayload),
+    },
+    aiDigestCategoryMarkdown: {
+      httpStatus: 200,
+      latencyMs: 15.8,
+      headers: {
+        'content-type': 'text/markdown; charset=utf-8',
+        'cache-control': 'public, s-maxage=300, stale-while-revalidate=600',
+        'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': freshness,
+        'ratelimit-limit': '60',
+        'ratelimit-remaining': '56',
+        'ratelimit-policy': '60;w=60',
+      },
+      body: filteredDigestMarkdown,
+    },
     buyOrWait: {
       httpStatus: 200,
       latencyMs: 21.8,
@@ -1694,6 +3397,26 @@ export function buildDryRunFixtures({
         'ratelimit-policy': '60;w=60',
       },
       body: JSON.stringify(buyOrWaitPayload),
+    },
+    wellKnownAgentCard: {
+      httpStatus: 200,
+      latencyMs: 11.1,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+        'x-content-type-options': 'nosniff',
+      },
+      body: JSON.stringify(agentCardPayload),
+    },
+    wellKnownMcpServerCard: {
+      httpStatus: 200,
+      latencyMs: 12.6,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400',
+        'x-content-type-options': 'nosniff',
+      },
+      body: JSON.stringify(serverCardPayload),
     },
   };
 }
@@ -1833,8 +3556,8 @@ async function performPacedFetch(
 }
 
 /**
- * Runs the 4-surface Wave 192 AI agent contract probe in either `--dry-run`
- * offline fixture mode or live HTTPS mode.
+ * Runs the 14-surface Wave 192-195 AI agent contract probe in either
+ * `--dry-run` offline fixture mode or live HTTPS mode.
  */
 export async function runAgentContractProbe(options = {}) {
   const {
@@ -1844,9 +3567,13 @@ export async function runAgentContractProbe(options = {}) {
     allowLocalhost = false,
     locale = DEFAULT_LOCALE,
     category = DEFAULT_CATEGORY,
+    filteredCategory = DEFAULT_FILTERED_CATEGORY,
     limit = DEFAULT_LIMIT,
     slug = DEFAULT_SLUG,
     expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
+    expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
+    expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
+    minResourceTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
     delayMs = DEFAULT_DELAY_MS,
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -1861,6 +3588,9 @@ export async function runAgentContractProbe(options = {}) {
   if (category !== 'all' && !CATEGORY_SLUG_RE.test(category)) {
     throw new Error(`Invalid category slug "${category}".`);
   }
+  if (typeof filteredCategory !== 'string' || !CATEGORY_SLUG_RE.test(filteredCategory)) {
+    throw new Error(`Invalid filteredCategory slug "${filteredCategory}".`);
+  }
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
     throw new Error(`Invalid limit "${limit}". Expected integer 1..20.`);
   }
@@ -1869,6 +3599,15 @@ export async function runAgentContractProbe(options = {}) {
   }
   if (!Number.isInteger(expectedToolCount) || expectedToolCount < 1) {
     throw new Error(`Invalid expectedToolCount "${expectedToolCount}".`);
+  }
+  if (!Number.isInteger(expectedPromptCount) || expectedPromptCount < 1) {
+    throw new Error(`Invalid expectedPromptCount "${expectedPromptCount}".`);
+  }
+  if (!Number.isInteger(expectedResourceCount) || expectedResourceCount < 1) {
+    throw new Error(`Invalid expectedResourceCount "${expectedResourceCount}".`);
+  }
+  if (!Number.isInteger(minResourceTemplateCount) || minResourceTemplateCount < 1) {
+    throw new Error(`Invalid minResourceTemplateCount "${minResourceTemplateCount}".`);
   }
   if (!Number.isFinite(maxLatencyMs) || maxLatencyMs <= 0) {
     throw new Error(`Invalid maxLatencyMs "${maxLatencyMs}".`);
@@ -1897,50 +3636,64 @@ export async function runAgentContractProbe(options = {}) {
     digestParamsMd.set('category', category);
   }
 
+  const filteredDigestParamsJson = new URLSearchParams({
+    format: 'json',
+    category: filteredCategory,
+    limit: String(limit),
+    locale,
+  });
+  const filteredDigestParamsMd = new URLSearchParams({
+    format: 'markdown',
+    category: filteredCategory,
+    limit: String(limit),
+    locale,
+  });
+
   const digestJsonPath = `/api/v1/rate/ai-digest?${digestParamsJson.toString()}`;
   const digestMdPath = `/api/v1/rate/ai-digest?${digestParamsMd.toString()}`;
+  const filteredDigestJsonPath = `/api/v1/rate/ai-digest?${filteredDigestParamsJson.toString()}`;
+  const filteredDigestMdPath = `/api/v1/rate/ai-digest?${filteredDigestParamsMd.toString()}`;
   const buyOrWaitPath = `/api/v1/rate/buy-or-wait?${new URLSearchParams({ slug, locale }).toString()}`;
   const mcpPath = '/api/mcp';
+  const agentCardPath = '/.well-known/agent-card.json';
+  const serverCardPath = '/.well-known/mcp/server-card.json';
 
   const fixtures = dryRun
-    ? buildDryRunFixtures({ locale, category, limit, slug })
+    ? buildDryRunFixtures({ locale, category, filteredCategory, limit, slug })
     : null;
   const paceState = { lastRequestAtMs: 0 };
   const probes = [];
 
+  const postMcp = (id, method, params = {}) =>
+    performPacedFetch(`${validatedOrigin}${mcpPath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      timeoutMs,
+      maxRetries,
+      maxRetryAfterMs,
+      fetchImpl,
+      state: paceState,
+      delayMs,
+    });
+
   // 1. MCP tools/list
+  let mcpToolsDetails = null;
   try {
-    const res = dryRun
-      ? fixtures.mcpToolsList
-      : await performPacedFetch(`${validatedOrigin}${mcpPath}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
-          },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: 'probe-tools-list-1',
-            method: 'tools/list',
-            params: {},
-          }),
-          timeoutMs,
-          maxRetries,
-          maxRetryAfterMs,
-          fetchImpl,
-          state: paceState,
-          delayMs,
-        });
-    probes.push(
-      evaluateMcpToolsList(res.body, {
-        httpStatus: res.httpStatus,
-        latencyMs: res.latencyMs,
-        headers: res.headers,
-        expectedToolCount,
-        maxLatencyMs,
-      })
-    );
+    const res = dryRun ? fixtures.mcpToolsList : await postMcp('probe-tools-list-1', 'tools/list', {});
+    const probe = evaluateMcpToolsList(res.body, {
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      expectedToolCount,
+      maxLatencyMs,
+    });
+    mcpToolsDetails = probe.details;
+    probes.push(probe);
   } catch (error) {
     probes.push(
       buildErrorProbeRecord({
@@ -1953,7 +3706,174 @@ export async function runAgentContractProbe(options = {}) {
     );
   }
 
-  // 2. REST ai-digest (JSON)
+  // 2. MCP prompts/list
+  let mcpPromptsDetails = null;
+  try {
+    const res = dryRun ? fixtures.mcpPromptsList : await postMcp('probe-prompts-list-1', 'prompts/list', {});
+    const probe = evaluateMcpPromptsList(res.body, {
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      expectedPromptCount,
+      maxLatencyMs,
+    });
+    mcpPromptsDetails = probe.details;
+    probes.push(probe);
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_prompts_list',
+        label: 'MCP prompts/list',
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 3. MCP prompts/get (advise-buy-or-wait)
+  try {
+    const res = dryRun
+      ? fixtures.mcpPromptsGet
+      : await postMcp('probe-prompts-get-1', 'prompts/get', {
+          name: 'advise-buy-or-wait',
+          arguments: { slug, locale },
+        });
+    probes.push(
+      evaluateMcpPromptsGet(res.body, {
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        expectedSlug: slug,
+        expectedLocale: locale,
+        promptName: 'advise-buy-or-wait',
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_prompts_get',
+        label: 'MCP prompts/get (advise-buy-or-wait)',
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 4. MCP resources/list
+  let mcpResourcesDetails = null;
+  try {
+    const res = dryRun ? fixtures.mcpResourcesList : await postMcp('probe-resources-list-1', 'resources/list', {});
+    const probe = evaluateMcpResourcesList(res.body, {
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      expectedResourceCount,
+      maxLatencyMs,
+    });
+    mcpResourcesDetails = probe.details;
+    probes.push(probe);
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_resources_list',
+        label: 'MCP resources/list',
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 5. MCP resources/read (rate://digest/deals)
+  try {
+    const res = dryRun
+      ? fixtures.mcpResourceReadDigestDeals
+      : await postMcp('probe-resource-digest-deals-1', 'resources/read', {
+          uri: 'rate://digest/deals',
+        });
+    probes.push(
+      evaluateMcpResourceRead(res.body, {
+        uri: 'rate://digest/deals',
+        probeId: 'mcp_resource_read_digest_deals',
+        probeLabel: 'MCP resources/read (rate://digest/deals)',
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_resource_read_digest_deals',
+        label: 'MCP resources/read (rate://digest/deals)',
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 6. MCP resources/read (rate://llms.txt)
+  try {
+    const res = dryRun
+      ? fixtures.mcpResourceReadLlmsTxt
+      : await postMcp('probe-resource-llms-txt-1', 'resources/read', {
+          uri: 'rate://llms.txt',
+        });
+    probes.push(
+      evaluateMcpResourceRead(res.body, {
+        uri: 'rate://llms.txt',
+        probeId: 'mcp_resource_read_llms_txt',
+        probeLabel: 'MCP resources/read (rate://llms.txt)',
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_resource_read_llms_txt',
+        label: 'MCP resources/read (rate://llms.txt)',
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 7. MCP resources/templates/list (>= 7 templates, merge-order independent)
+  try {
+    const res = dryRun
+      ? fixtures.mcpResourceTemplatesList
+      : await postMcp('probe-resource-templates-list-1', 'resources/templates/list', {});
+    probes.push(
+      evaluateMcpResourceTemplatesList(res.body, {
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        minTemplateCount: minResourceTemplateCount,
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_resource_templates_list',
+        label: 'MCP resources/templates/list',
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 8. REST ai-digest (JSON)
   let jsonProbeDetails = null;
   try {
     const res = dryRun
@@ -1992,7 +3912,7 @@ export async function runAgentContractProbe(options = {}) {
     );
   }
 
-  // 3. REST ai-digest (Markdown) + parity
+  // 9. REST ai-digest (Markdown) + parity
   let parity = {
     evaluated: false,
     countsMatch: false,
@@ -2019,6 +3939,7 @@ export async function runAgentContractProbe(options = {}) {
       latencyMs: res.latencyMs,
       headers: res.headers,
       jsonProbeDetails,
+      expectedCategory: category,
       maxLatencyMs,
       requestPath: digestMdPath,
     });
@@ -2036,7 +3957,95 @@ export async function runAgentContractProbe(options = {}) {
     );
   }
 
-  // 4. REST buy-or-wait
+  // 10. REST ai-digest category=smartphones (JSON)
+  let filteredJsonDetails = null;
+  try {
+    const res = dryRun
+      ? fixtures.aiDigestCategoryJson
+      : await performPacedFetch(`${validatedOrigin}${filteredDigestJsonPath}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          timeoutMs,
+          maxRetries,
+          maxRetryAfterMs,
+          fetchImpl,
+          state: paceState,
+          delayMs,
+        });
+    const probe = evaluateAiDigestJson(res.body, {
+      probeId: 'ai_digest_category_json',
+      probeLabel: `REST ai-digest category=${filteredCategory} (JSON)`,
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      expectedLocale: locale,
+      expectedCategory: filteredCategory,
+      expectedLimit: limit,
+      maxLatencyMs,
+      requestPath: filteredDigestJsonPath,
+    });
+    filteredJsonDetails = probe.details;
+    probes.push(probe);
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'ai_digest_category_json',
+        label: `REST ai-digest category=${filteredCategory} (JSON)`,
+        method: 'GET',
+        requestPath: filteredDigestJsonPath,
+        error,
+      })
+    );
+  }
+
+  // 11. REST ai-digest category=smartphones (Markdown) + parity + zero cross-category leakage
+  let categoryParity = {
+    evaluated: false,
+    countsMatch: false,
+    canonicalHeaderMatch: false,
+    linksMatch: false,
+    freshnessMatch: false,
+    mismatches: [],
+  };
+  try {
+    const res = dryRun
+      ? fixtures.aiDigestCategoryMarkdown
+      : await performPacedFetch(`${validatedOrigin}${filteredDigestMdPath}`, {
+          method: 'GET',
+          headers: { Accept: 'text/markdown, text/plain' },
+          timeoutMs,
+          maxRetries,
+          maxRetryAfterMs,
+          fetchImpl,
+          state: paceState,
+          delayMs,
+        });
+    const probe = evaluateAiDigestMarkdown(res.body, {
+      probeId: 'ai_digest_category_markdown',
+      probeLabel: `REST ai-digest category=${filteredCategory} (Markdown)`,
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      jsonProbeDetails: filteredJsonDetails,
+      expectedCategory: filteredCategory,
+      maxLatencyMs,
+      requestPath: filteredDigestMdPath,
+    });
+    categoryParity = probe.details.parity;
+    probes.push(probe);
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'ai_digest_category_markdown',
+        label: `REST ai-digest category=${filteredCategory} (Markdown)`,
+        method: 'GET',
+        requestPath: filteredDigestMdPath,
+        error,
+      })
+    );
+  }
+
+  // 12. REST buy-or-wait
   try {
     const res = dryRun
       ? fixtures.buyOrWait
@@ -2073,6 +4082,81 @@ export async function runAgentContractProbe(options = {}) {
     );
   }
 
+  // 13. Discovery /.well-known/agent-card.json
+  try {
+    const res = dryRun
+      ? fixtures.wellKnownAgentCard
+      : await performPacedFetch(`${validatedOrigin}${agentCardPath}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          timeoutMs,
+          maxRetries,
+          maxRetryAfterMs,
+          fetchImpl,
+          state: paceState,
+          delayMs,
+        });
+    probes.push(
+      evaluateWellKnownAgentCard(res.body, {
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'well_known_agent_card',
+        label: 'Discovery agent-card.json',
+        method: 'GET',
+        requestPath: agentCardPath,
+        error,
+      })
+    );
+  }
+
+  // 14. Discovery /.well-known/mcp/server-card.json + live MCP parity
+  let serverCardParityPassed = false;
+  try {
+    const res = dryRun
+      ? fixtures.wellKnownMcpServerCard
+      : await performPacedFetch(`${validatedOrigin}${serverCardPath}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          timeoutMs,
+          maxRetries,
+          maxRetryAfterMs,
+          fetchImpl,
+          state: paceState,
+          delayMs,
+        });
+    const probe = evaluateWellKnownMcpServerCard(res.body, {
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      expectedToolCount,
+      expectedResourceCount,
+      expectedPromptCount,
+      mcpToolsDetails,
+      mcpResourcesDetails,
+      mcpPromptsDetails,
+      maxLatencyMs,
+    });
+    serverCardParityPassed = Boolean(probe.details.parityPassed);
+    probes.push(probe);
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'well_known_mcp_server_card',
+        label: 'Discovery server-card.json',
+        method: 'GET',
+        requestPath: serverCardPath,
+        error,
+      })
+    );
+  }
+
   const allChecks = probes.flatMap((probe) =>
     probe.checks.map((check) => ({ probeId: probe.id, probeLabel: probe.label, ...check }))
   );
@@ -2100,43 +4184,83 @@ export async function runAgentContractProbe(options = {}) {
   const hygienePassed =
     probeChecksAllPassed(probes, {
       mcp_tools_list: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_prompts_list: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_prompts_get: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_resources_list: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_resource_read_digest_deals: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_resource_read_llms_txt: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_resource_templates_list: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
       ai_digest_json: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
       ai_digest_markdown: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      ai_digest_category_json: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      ai_digest_category_markdown: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
       buy_or_wait: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      well_known_agent_card: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      well_known_mcp_server_card: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
     }) && allChecks.filter((c) => c.id.startsWith('hygiene_')).every((c) => c.pass);
+
   const canonicalUrlsPassed =
     probeChecksAllPassed(probes, {
+      mcp_prompts_get: ['canonical_rate_urls'],
+      mcp_resource_read_digest_deals: ['canonical_rate_urls'],
+      mcp_resource_read_llms_txt: ['canonical_rate_urls'],
       ai_digest_json: ['canonical_rate_urls'],
       ai_digest_markdown: ['canonical_rate_urls'],
+      ai_digest_category_json: ['canonical_rate_urls'],
+      ai_digest_category_markdown: ['canonical_rate_urls'],
       buy_or_wait: ['canonical_rate_url'],
+      well_known_agent_card: ['canonical_rate_urls'],
+      well_known_mcp_server_card: ['canonical_rate_urls'],
     }) &&
     allChecks
       .filter((c) => c.id.startsWith('canonical_rate_url'))
       .every((c) => c.pass);
+
   const latencyWithinThreshold =
     probeChecksAllPassed(probes, {
       mcp_tools_list: ['latency_within_threshold'],
+      mcp_prompts_list: ['latency_within_threshold'],
+      mcp_prompts_get: ['latency_within_threshold'],
+      mcp_resources_list: ['latency_within_threshold'],
+      mcp_resource_read_digest_deals: ['latency_within_threshold'],
+      mcp_resource_read_llms_txt: ['latency_within_threshold'],
+      mcp_resource_templates_list: ['latency_within_threshold'],
       ai_digest_json: ['latency_within_threshold'],
       ai_digest_markdown: ['latency_within_threshold'],
+      ai_digest_category_json: ['latency_within_threshold'],
+      ai_digest_category_markdown: ['latency_within_threshold'],
       buy_or_wait: ['latency_within_threshold'],
+      well_known_agent_card: ['latency_within_threshold'],
+      well_known_mcp_server_card: ['latency_within_threshold'],
     }) &&
     allChecks
       .filter((c) => c.id === 'latency_within_threshold')
       .every((c) => c.pass);
+
   const parityPassed = Boolean(parity.evaluated) && (parity.mismatches?.length ?? 0) === 0;
+  const categoryParityPassed =
+    Boolean(categoryParity.evaluated) && (categoryParity.mismatches?.length ?? 0) === 0;
+  const noCrossCategoryLeakage = probeChecksAllPassed(probes, {
+    ai_digest_category_json: ['no_cross_category_leakage'],
+    ai_digest_category_markdown: ['no_cross_category_leakage'],
+  });
 
   return {
-    schemaVersion: '1.0',
+    schemaVersion: '1.1',
     probeType: 'rate-ai-agent-contract-probe',
     generatedAt: new Date().toISOString(),
     mode: dryRun ? 'dry-run' : 'live',
     baseUrl: validatedOrigin,
     locale,
     category,
+    filteredCategory,
     limit,
     slug,
     thresholds: {
       expectedToolCount,
+      expectedPromptCount,
+      expectedResourceCount,
+      minResourceTemplateCount,
       maxLatencyMs,
       delayMs,
     },
@@ -2151,6 +4275,9 @@ export async function runAgentContractProbe(options = {}) {
       hygienePassed,
       canonicalUrlsPassed,
       parityPassed,
+      categoryParityPassed,
+      noCrossCategoryLeakage,
+      serverCardParityPassed,
       latencyWithinThreshold,
       latencyMs: {
         min: latencies.length > 0 ? roundMs(latencies[0]) : null,
@@ -2161,6 +4288,7 @@ export async function runAgentContractProbe(options = {}) {
       },
     },
     parity,
+    categoryParity,
     probes,
     violations,
   };
@@ -2202,9 +4330,13 @@ async function main() {
       'allow-localhost': { type: 'boolean', default: false },
       locale: { type: 'string', default: DEFAULT_LOCALE },
       category: { type: 'string', default: DEFAULT_CATEGORY },
+      'filtered-category': { type: 'string', default: DEFAULT_FILTERED_CATEGORY },
       limit: { type: 'string', default: String(DEFAULT_LIMIT) },
       slug: { type: 'string', default: DEFAULT_SLUG },
       'expected-tools': { type: 'string', default: String(EXPECTED_MCP_TOOL_COUNT) },
+      'expected-prompts': { type: 'string', default: String(EXPECTED_MCP_PROMPT_COUNT) },
+      'expected-resources': { type: 'string', default: String(EXPECTED_MCP_RESOURCE_COUNT) },
+      'min-templates': { type: 'string', default: String(BASELINE_MCP_RESOURCE_TEMPLATE_COUNT) },
       'max-latency-ms': { type: 'string', default: String(DEFAULT_MAX_LATENCY_MS) },
       'delay-ms': { type: 'string', default: String(DEFAULT_DELAY_MS) },
       'timeout-ms': { type: 'string', default: String(DEFAULT_TIMEOUT_MS) },
@@ -2226,10 +4358,14 @@ async function main() {
         '  --allow-host <host>      Additional allowed HTTPS hostname (repeatable)',
         '  --allow-localhost        Allow http://127.0.0.1 / localhost for local testing',
         '  --locale <vi|en>         Locale for digest and buy-or-wait (default: en)',
-        '  --category <slug|all>    Category filter for ai-digest (default: all)',
+        '  --category <slug|all>    Category filter for primary ai-digest (default: all)',
+        `  --filtered-category <c>  Category filter for leakage probe (default: ${DEFAULT_FILTERED_CATEGORY})`,
         '  --limit <1..20>          Item limit for ai-digest (default: 5)',
-        `  --slug <slug>            Product slug for buy-or-wait (default: ${DEFAULT_SLUG})`,
+        `  --slug <slug>            Product slug for buy-or-wait and prompt (default: ${DEFAULT_SLUG})`,
         `  --expected-tools <int>   Expected MCP tool count (default: ${EXPECTED_MCP_TOOL_COUNT})`,
+        `  --expected-prompts <int> Expected MCP prompt count (default: ${EXPECTED_MCP_PROMPT_COUNT})`,
+        `  --expected-resources <n> Expected MCP static resource count (default: ${EXPECTED_MCP_RESOURCE_COUNT})`,
+        `  --min-templates <int>    Minimum MCP resource template count (default: ${BASELINE_MCP_RESOURCE_TEMPLATE_COUNT})`,
         `  --max-latency-ms <ms>    Latency threshold per endpoint (default: ${DEFAULT_MAX_LATENCY_MS})`,
         `  --delay-ms <ms>          Pacing delay between live requests (default: ${DEFAULT_DELAY_MS})`,
         `  --timeout-ms <ms>        Per-request timeout (default: ${DEFAULT_TIMEOUT_MS})`,
@@ -2248,12 +4384,28 @@ async function main() {
     allowLocalhost: values['allow-localhost'],
     locale: values.locale,
     category: values.category,
+    filteredCategory: values['filtered-category'],
     limit: parsePositiveInt(values.limit, '--limit', DEFAULT_LIMIT),
     slug: values.slug,
     expectedToolCount: parsePositiveInt(
       values['expected-tools'],
       '--expected-tools',
       EXPECTED_MCP_TOOL_COUNT
+    ),
+    expectedPromptCount: parsePositiveInt(
+      values['expected-prompts'],
+      '--expected-prompts',
+      EXPECTED_MCP_PROMPT_COUNT
+    ),
+    expectedResourceCount: parsePositiveInt(
+      values['expected-resources'],
+      '--expected-resources',
+      EXPECTED_MCP_RESOURCE_COUNT
+    ),
+    minResourceTemplateCount: parsePositiveInt(
+      values['min-templates'],
+      '--min-templates',
+      BASELINE_MCP_RESOURCE_TEMPLATE_COUNT
     ),
     maxLatencyMs: parseNonNegativeNumber(
       values['max-latency-ms'],

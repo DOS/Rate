@@ -9,12 +9,22 @@ import { fileURLToPath } from 'node:url';
 
 import { renderAgentContractReportHtml } from './render-agent-contract-report.mjs';
 import {
+  BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+  EXPECTED_MCP_PROMPT_COUNT,
+  EXPECTED_MCP_RESOURCE_COUNT,
   EXPECTED_MCP_TOOL_COUNT,
   buildDryRunFixtures,
   evaluateAiDigestJson,
   evaluateAiDigestMarkdown,
   evaluateBuyOrWait,
+  evaluateMcpPromptsGet,
+  evaluateMcpPromptsList,
+  evaluateMcpResourceRead,
+  evaluateMcpResourceTemplatesList,
+  evaluateMcpResourcesList,
   evaluateMcpToolsList,
+  evaluateWellKnownAgentCard,
+  evaluateWellKnownMcpServerCard,
   isCanonicalRateUrl,
   parseAiDigestMarkdown,
   runAgentContractProbe,
@@ -46,7 +56,58 @@ function startMockServer(handler) {
   });
 }
 
-test('dry-run mode executes offline with zero network calls and passes all 4 probes', async () => {
+function respondMcpFixture(reqBody, fixtures, res) {
+  let parsed = {};
+  try {
+    parsed = JSON.parse(reqBody || '{}');
+  } catch {
+    parsed = {};
+  }
+  if (parsed.method === 'prompts/list') {
+    res.writeHead(200, fixtures.mcpPromptsList.headers);
+    res.end(fixtures.mcpPromptsList.body);
+    return true;
+  }
+  if (parsed.method === 'prompts/get') {
+    res.writeHead(200, fixtures.mcpPromptsGet.headers);
+    res.end(fixtures.mcpPromptsGet.body);
+    return true;
+  }
+  if (parsed.method === 'resources/list') {
+    res.writeHead(200, fixtures.mcpResourcesList.headers);
+    res.end(fixtures.mcpResourcesList.body);
+    return true;
+  }
+  if (parsed.method === 'resources/read') {
+    const fixture =
+      parsed.params?.uri === 'rate://llms.txt'
+        ? fixtures.mcpResourceReadLlmsTxt
+        : fixtures.mcpResourceReadDigestDeals;
+    res.writeHead(200, fixture.headers);
+    res.end(fixture.body);
+    return true;
+  }
+  if (parsed.method === 'resources/templates/list') {
+    res.writeHead(200, fixtures.mcpResourceTemplatesList.headers);
+    res.end(fixtures.mcpResourceTemplatesList.body);
+    return true;
+  }
+  res.writeHead(200, fixtures.mcpToolsList.headers);
+  res.end(fixtures.mcpToolsList.body);
+  return true;
+}
+
+function readReqBody(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (chunk) => {
+      data += chunk;
+    });
+    req.on('end', () => resolve(data));
+  });
+}
+
+test('dry-run mode executes offline with zero network calls and passes all 14 probes', async () => {
   const report = await runAgentContractProbe({
     dryRun: true,
     baseUrl: 'https://rate.vn',
@@ -60,12 +121,15 @@ test('dry-run mode executes offline with zero network calls and passes all 4 pro
 
   assert.equal(report.mode, 'dry-run');
   assert.equal(report.baseUrl, 'https://rate.vn');
-  assert.equal(report.summary.totalProbes, 4);
-  assert.equal(report.summary.passedProbes, 4);
+  assert.equal(report.summary.totalProbes, 14);
+  assert.equal(report.summary.passedProbes, 14);
   assert.equal(report.summary.allPassed, true);
   assert.equal(report.summary.hygienePassed, true);
   assert.equal(report.summary.canonicalUrlsPassed, true);
   assert.equal(report.summary.parityPassed, true);
+  assert.equal(report.summary.categoryParityPassed, true);
+  assert.equal(report.summary.noCrossCategoryLeakage, true);
+  assert.equal(report.summary.serverCardParityPassed, true);
   assert.equal(report.summary.latencyWithinThreshold, true);
   assert.equal(report.violations.length, 0);
 
@@ -75,6 +139,12 @@ test('dry-run mode executes offline with zero network calls and passes all 4 pro
     'match_shopping_intent',
     'advise_buy_or_wait',
   ]);
+  const promptProbe = report.probes.find((p) => p.id === 'mcp_prompts_list');
+  assert.equal(promptProbe.details.promptCount, EXPECTED_MCP_PROMPT_COUNT);
+  const resProbe = report.probes.find((p) => p.id === 'mcp_resources_list');
+  assert.equal(resProbe.details.resourceCount, EXPECTED_MCP_RESOURCE_COUNT);
+  const tplProbe = report.probes.find((p) => p.id === 'mcp_resource_templates_list');
+  assert.equal(tplProbe.details.templateCount >= BASELINE_MCP_RESOURCE_TEMPLATE_COUNT, true);
   assert.equal(report.summary.latencyMs.p95 > 0, true);
 });
 
@@ -243,20 +313,34 @@ test('all-error and partial-error runs do not report unexecuted summary checks a
   assert.ok(allErrorReport.probes.every((p) => p.latencyMs === null));
 
   const fixtures = buildDryRunFixtures({ locale: 'en' });
-  const partialMock = await startMockServer((req, res) => {
+  const partialMock = await startMockServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/api/mcp') {
-      res.writeHead(200, fixtures.mcpToolsList.headers);
-      res.end(fixtures.mcpToolsList.body);
+      const body = await readReqBody(req);
+      respondMcpFixture(body, fixtures, res);
       return;
     }
     if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
-      res.writeHead(200, fixtures.aiDigestJson.headers);
-      res.end(fixtures.aiDigestJson.body);
+      const isCat = req.url.includes('category=smartphones');
+      const f = isCat ? fixtures.aiDigestCategoryJson : fixtures.aiDigestJson;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
       return;
     }
     if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
-      res.writeHead(200, fixtures.aiDigestMarkdown.headers);
-      res.end(fixtures.aiDigestMarkdown.body);
+      const isCat = req.url.includes('category=smartphones');
+      const f = isCat ? fixtures.aiDigestCategoryMarkdown : fixtures.aiDigestMarkdown;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') {
+      res.writeHead(200, fixtures.wellKnownAgentCard.headers);
+      res.end(fixtures.wellKnownAgentCard.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/mcp/server-card.json') {
+      res.writeHead(200, fixtures.wellKnownMcpServerCard.headers);
+      res.end(fixtures.wellKnownMcpServerCard.body);
       return;
     }
     res.writeHead(302, { location: 'https://evil.example/redirect' });
@@ -297,7 +381,7 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
   const seenRequests = [];
   let buyOrWaitAttempts = 0;
 
-  const mock = await startMockServer((req, res) => {
+  const mock = await startMockServer(async (req, res) => {
     seenRequests.push({
       method: req.method,
       url: req.url,
@@ -307,18 +391,22 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
     });
 
     if (req.method === 'POST' && req.url === '/api/mcp') {
-      res.writeHead(200, fixtures.mcpToolsList.headers);
-      res.end(fixtures.mcpToolsList.body);
+      const body = await readReqBody(req);
+      respondMcpFixture(body, fixtures, res);
       return;
     }
     if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
-      res.writeHead(200, fixtures.aiDigestJson.headers);
-      res.end(fixtures.aiDigestJson.body);
+      const isCat = req.url.includes('category=smartphones');
+      const f = isCat ? fixtures.aiDigestCategoryJson : fixtures.aiDigestJson;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
       return;
     }
     if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
-      res.writeHead(200, fixtures.aiDigestMarkdown.headers);
-      res.end(fixtures.aiDigestMarkdown.body);
+      const isCat = req.url.includes('category=smartphones');
+      const f = isCat ? fixtures.aiDigestCategoryMarkdown : fixtures.aiDigestMarkdown;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
       return;
     }
     if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/buy-or-wait?')) {
@@ -330,6 +418,16 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
       }
       res.writeHead(200, fixtures.buyOrWait.headers);
       res.end(fixtures.buyOrWait.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') {
+      res.writeHead(200, fixtures.wellKnownAgentCard.headers);
+      res.end(fixtures.wellKnownAgentCard.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/mcp/server-card.json') {
+      res.writeHead(200, fixtures.wellKnownMcpServerCard.headers);
+      res.end(fixtures.wellKnownMcpServerCard.body);
       return;
     }
     res.writeHead(404);
@@ -349,10 +447,12 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
 
     assert.equal(report.mode, 'live');
     assert.equal(report.summary.allPassed, true);
+    assert.equal(report.summary.serverCardParityPassed, true);
+    assert.equal(report.summary.noCrossCategoryLeakage, true);
     assert.equal(buyOrWaitAttempts, 2);
     assert.equal(seenRequests[0].protocolVersion, '2025-06-18');
     assert.match(seenRequests[0].userAgent, /Rate-AI-Agent-Contract-Probe/);
-    assert.equal(seenRequests.length, 5);
+    assert.equal(seenRequests.length, 15);
     assert.equal(seenRequests[1].at - seenRequests[0].at >= 20, true);
   } finally {
     await mock.close();
@@ -592,6 +692,153 @@ test('dark-theme Vietnamese HTML report enforces colors, escaping, zero dashes, 
   assert.equal(UNICODE_DASH_RE.test(html), false);
   assert.equal(HTML_DASH_ENTITY_RE.test(html), false);
   assert.equal(html.includes(TEN_POINT_RATIO), false);
+});
+
+test('prompts/list and prompts/get catch missing advise-buy-or-wait and missing slug/locale', () => {
+  const fixtures = buildDryRunFixtures();
+  const parsed = JSON.parse(fixtures.mcpPromptsList.body);
+  parsed.result.prompts = parsed.result.prompts.filter((p) => p.name !== 'advise-buy-or-wait');
+
+  const listRes = evaluateMcpPromptsList(parsed, { latencyMs: 10 });
+  assert.equal(listRes.pass, false);
+  assert.equal(listRes.checks.find((c) => c.id === 'prompt_count_exact').pass, false);
+  assert.equal(listRes.checks.find((c) => c.id === 'required_prompts_present').pass, false);
+  assert.equal(listRes.checks.find((c) => c.id === 'advise_prompt_schema_valid').pass, false);
+
+  const badGet = JSON.parse(fixtures.mcpPromptsGet.body);
+  badGet.result.messages[0].content.text = 'Generic prompt without slug or tool.';
+  const getRes = evaluateMcpPromptsGet(badGet, {
+    expectedSlug: 'iphone-16-256gb',
+    expectedLocale: 'en',
+    latencyMs: 10,
+  });
+  assert.equal(getRes.pass, false);
+  assert.equal(getRes.checks.find((c) => c.id === 'prompt_payload_valid').pass, false);
+});
+
+test('resources/read catches 10-point ratio and em-dash in rate://digest/deals and rate://llms.txt', () => {
+  const fixtures = buildDryRunFixtures();
+  const badDigest = JSON.parse(fixtures.mcpResourceReadDigestDeals.body);
+  badDigest.result.contents[0].text += `\nNote: ${TEN_POINT_RATIO} ${EM_DASH} forbidden.\n`;
+
+  const digestRes = evaluateMcpResourceRead(badDigest, {
+    uri: 'rate://digest/deals',
+    latencyMs: 10,
+  });
+  assert.equal(digestRes.pass, false);
+  assert.equal(digestRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(digestRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+
+  const badLlms = JSON.parse(fixtures.mcpResourceReadLlmsTxt.body);
+  badLlms.result.contents[0].text += `\nBad link [evil](https://evil.example/x) ${EN_DASH}\n`;
+  const llmsRes = evaluateMcpResourceRead(badLlms, {
+    uri: 'rate://llms.txt',
+    latencyMs: 10,
+  });
+  assert.equal(llmsRes.pass, false);
+  assert.equal(llmsRes.checks.find((c) => c.id === 'canonical_rate_urls').pass, false);
+  assert.equal(llmsRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+
+  const missingDigestList = JSON.parse(fixtures.mcpResourcesList.body);
+  missingDigestList.result.resources = missingDigestList.result.resources.filter(
+    (r) => r.uri !== 'rate://digest/deals'
+  );
+  const resList = evaluateMcpResourcesList(missingDigestList, { latencyMs: 10 });
+  assert.equal(resList.pass, false);
+  assert.equal(resList.checks.find((c) => c.id === 'required_resources_present').pass, false);
+});
+
+test('resources/templates/list accepts 7 or 8 templates and fails when baseline template is missing', () => {
+  const fixtures = buildDryRunFixtures();
+  const parsed8 = JSON.parse(fixtures.mcpResourceTemplatesList.body);
+  parsed8.result.resourceTemplates.push({
+    uriTemplate: 'rate://digest/deals/{category}',
+    name: 'deal-digest-category',
+    title: 'Category Deal Digest',
+    description: 'Category-scoped deal digest on the 5-star scale.',
+    mimeType: 'text/markdown',
+  });
+  const ok8 = evaluateMcpResourceTemplatesList(parsed8, { latencyMs: 10 });
+  assert.equal(ok8.pass, true);
+  assert.equal(ok8.details.templateCount, 8);
+
+  const missingOne = JSON.parse(fixtures.mcpResourceTemplatesList.body);
+  missingOne.result.resourceTemplates = missingOne.result.resourceTemplates.slice(1);
+  const badRes = evaluateMcpResourceTemplatesList(missingOne, { latencyMs: 10 });
+  assert.equal(badRes.pass, false);
+  assert.equal(badRes.checks.find((c) => c.id === 'template_count_min').pass, false);
+  assert.equal(badRes.checks.find((c) => c.id === 'baseline_templates_present').pass, false);
+});
+
+test('category-filtered ai-digest detects cross-category leakage in JSON and Markdown', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones' });
+  const leakedJson = JSON.parse(fixtures.aiDigestCategoryJson.body);
+  leakedJson.data.genuineDeals[0].categorySlug = 'laptops';
+  leakedJson.data.genuineDeals[0].canonicalUrl = 'https://rate.vn/laptops/macbook-air-m4';
+  const jsonRes = evaluateAiDigestJson(leakedJson, {
+    probeId: 'ai_digest_category_json',
+    headers: fixtures.aiDigestCategoryJson.headers,
+    expectedCategory: 'smartphones',
+    latencyMs: 10,
+  });
+  assert.equal(jsonRes.pass, false);
+  assert.equal(jsonRes.checks.find((c) => c.id === 'no_cross_category_leakage').pass, false);
+
+  const leakedMd = fixtures.aiDigestCategoryMarkdown.body.replace(
+    'https://rate.vn/smartphones/iphone-16-256gb',
+    'https://rate.vn/laptops/macbook-air-m4'
+  );
+  const mdRes = evaluateAiDigestMarkdown(leakedMd, {
+    probeId: 'ai_digest_category_markdown',
+    headers: fixtures.aiDigestCategoryMarkdown.headers,
+    expectedCategory: 'smartphones',
+    latencyMs: 10,
+  });
+  assert.equal(mdRes.pass, false);
+  assert.equal(mdRes.checks.find((c) => c.id === 'no_cross_category_leakage').pass, false);
+});
+
+test('agent-card.json catches missing advise-buy-or-wait skill and server-card.json catches MCP drift', () => {
+  const fixtures = buildDryRunFixtures();
+  const badAgent = JSON.parse(fixtures.wellKnownAgentCard.body);
+  badAgent.skills = badAgent.skills.filter((s) => s.id !== 'advise-buy-or-wait');
+  const agentRes = evaluateWellKnownAgentCard(badAgent, {
+    headers: fixtures.wellKnownAgentCard.headers,
+    latencyMs: 10,
+  });
+  assert.equal(agentRes.pass, false);
+  assert.equal(agentRes.checks.find((c) => c.id === 'required_skills_present').pass, false);
+
+  const badServer = JSON.parse(fixtures.wellKnownMcpServerCard.body);
+  badServer.readOnly = false;
+  badServer.prompts = badServer.prompts.filter((p) => p.name !== 'advise-buy-or-wait');
+  const mcpTools = evaluateMcpToolsList(fixtures.mcpToolsList.body, { latencyMs: 5 }).details;
+  const mcpResources = evaluateMcpResourcesList(fixtures.mcpResourcesList.body, { latencyMs: 5 }).details;
+  const mcpPrompts = evaluateMcpPromptsList(fixtures.mcpPromptsList.body, { latencyMs: 5 }).details;
+
+  const serverRes = evaluateWellKnownMcpServerCard(badServer, {
+    headers: fixtures.wellKnownMcpServerCard.headers,
+    mcpToolsDetails: mcpTools,
+    mcpResourcesDetails: mcpResources,
+    mcpPromptsDetails: mcpPrompts,
+    latencyMs: 10,
+  });
+  assert.equal(serverRes.pass, false);
+  assert.equal(serverRes.checks.find((c) => c.id === 'readonly_flags').pass, false);
+  assert.equal(serverRes.checks.find((c) => c.id === 'inventory_counts_exact').pass, false);
+  assert.equal(serverRes.checks.find((c) => c.id === 'live_mcp_parity').pass, false);
+});
+
+test('dark-theme Vietnamese HTML report renders Wave 195 sections for passing and failing runs', async () => {
+  const passReport = await runAgentContractProbe({ dryRun: true });
+  const passHtml = renderAgentContractReportHtml(passReport);
+  assert.match(passHtml, /WAVE 195 QA CONTRACT PROBE/);
+  assert.match(passHtml, /Tổng quan 14 bề mặt kiểm tra/);
+  assert.match(passHtml, /AI Digest lọc danh mục \(smartphones\)/);
+  assert.match(passHtml, /MCP Prompts, Resources, Templates và \.well-known Parity/);
+  assert.equal(UNICODE_DASH_RE.test(passHtml), false);
+  assert.equal(HTML_DASH_ENTITY_RE.test(passHtml), false);
+  assert.equal(passHtml.includes(TEN_POINT_RATIO), false);
 });
 
 test('CLI smoke test runs --dry-run, renders dark HTML, and rejects unsafe --base-url', () => {
