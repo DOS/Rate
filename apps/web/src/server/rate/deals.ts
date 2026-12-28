@@ -1808,7 +1808,20 @@ export function computeCrossPlatformDealRadarFromData(
       master,
       safeCategorySlugById
     );
-    const itemLink = master.id ? safeItemLinks.get(master.id) : undefined;
+    const rawItemLink =
+      master.id && safeItemLinks.size > 0
+        ? safeItemLinks.get(master.id)
+        : undefined;
+    const rawItem = isPlainRecord(rawItemLink)
+      ? ownProp(rawItemLink, 'item')
+      : undefined;
+    const rawVariants = isPlainRecord(rawItemLink)
+      ? ownProp(rawItemLink, 'variants')
+      : undefined;
+    const itemLink =
+      isPlainRecord(rawItem) && safeIsArray(rawVariants)
+        ? (rawItemLink as unknown as MasterItemLink)
+        : undefined;
     const matchedVariant = itemLink
       ? (itemLink.variants.find((v) => v.id === master.id) ??
         itemLink.variants.find((v) => v.slug === safeMasterSlug))
@@ -1819,9 +1832,10 @@ export function computeCrossPlatformDealRadarFromData(
       itemSlug:
         itemLink?.item.slug ??
         (typeof master.item_slug === 'string' ? master.item_slug : null),
-      itemCategorySlug: itemLink?.item.category_id
-        ? safeCategorySlugById.get(itemLink.item.category_id)
-        : null,
+      itemCategorySlug:
+        itemLink?.item.category_id && safeCategorySlugById.size > 0
+          ? safeCategorySlugById.get(itemLink.item.category_id)
+          : null,
       variantKey:
         matchedVariant?.variant_key ??
         (typeof master.variant_key === 'string' ? master.variant_key : null),
