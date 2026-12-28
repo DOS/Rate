@@ -2885,7 +2885,7 @@
     "pgPreset24Title": "Đọc tài nguyên deal MCP (POST /api/mcp)",
     "pgPreset24Desc": "Đọc trực tiếp tài nguyên MCP rate://digest/deals qua JSON-RPC 2.0 (resources/read). Đổi method sang prompts/list để xem các prompt quy trình.",
     "pgPreset25Title": "Gợi ý tự động MCP (POST /api/mcp)",
-    "pgPreset25Desc": "Truy vấn gợi ý JSON-RPC 2.0 completion/complete cho mẫu tài nguyên rate://digest/deals/{category} trên 19 danh mục Deal Radar (giới hạn <= 100 giá trị).",
+    "pgPreset25Desc": "Truy vấn gợi ý JSON-RPC 2.0 completion/complete cho mẫu tài nguyên rate://digest/deals/{category} trên 19 danh mục deal radar (giới hạn <= 100 giá trị).",
     "authPublic": "Công khai (CORS)",
     "authOptIn": "Cần người dùng đồng ý",
     "authBearer": "Bearer token (Supabase Auth)",
