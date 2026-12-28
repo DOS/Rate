@@ -966,6 +966,7 @@ const observationClient = new ObservationClient({
 
 const MAX_BADGE_TRACKED_TABS = 200;
 const SMART_TARGET_HIT_STORAGE_KEY = 'smart_target_hit_by_tab';
+const SMART_TARGET_PINNED_PRICE_META_KEY = 'smart_target_pinned_price_meta';
 const PINNED_ALERTS_KEY = 'pinnedAlerts';
 const TAB_LOOKUP_KEY_RE = /^lookup_tab_([1-9]\d*)$/;
 const POSITIVE_INT_KEY_RE = /^[1-9]\d*$/;
@@ -977,6 +978,19 @@ const lastBadgeByTab = new Map<
 >();
 let smartTargetHitPersistChain: Promise<void> = Promise.resolve();
 let smartTargetStatusChain: Promise<void> = Promise.resolve();
+const tabSessionWriteChains = new Map<number, Promise<void>>();
+
+interface PinnedTargetEntry {
+  targetPriceVnd: number;
+  currentPriceVnd: number | null;
+  explicitlyUnavailable: boolean;
+  pinnedAt: string;
+}
+
+interface PinnedPriceMetaEntry {
+  unavailable?: true;
+  supersededByTab?: Record<string, number>;
+}
 
 function enqueueSmartTargetStatus<T>(task: () => Promise<T>): Promise<T> {
   const next = smartTargetStatusChain.then(task, task);
@@ -984,6 +998,29 @@ function enqueueSmartTargetStatus<T>(task: () => Promise<T>): Promise<T> {
     () => undefined,
     () => undefined
   );
+  return next;
+}
+
+/**
+ * Serializes per-tab session writes and stale-tab cleanup.
+ * Lock order: enqueueSmartTargetStatus (outer) -> enqueueTabSessionWrite (inner).
+ */
+function enqueueTabSessionWrite<T>(
+  tabId: number,
+  task: () => Promise<T>
+): Promise<T> {
+  const prev = tabSessionWriteChains.get(tabId) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  const marker = next.then(
+    () => undefined,
+    () => undefined
+  );
+  tabSessionWriteChains.set(tabId, marker);
+  void marker.finally(() => {
+    if (tabSessionWriteChains.get(tabId) === marker) {
+      tabSessionWriteChains.delete(tabId);
+    }
+  });
   return next;
 }
 
@@ -1071,12 +1108,137 @@ async function resolveTabBestPriceVnd(
   );
 }
 
-async function readAllPinnedTargetsFromLocal(): Promise<Map<string, number>> {
+async function readAllPinnedTargetsFromLocal(): Promise<
+  Map<string, PinnedTargetEntry>
+> {
   try {
     const rawLocal: unknown = await chrome.storage.local.get(PINNED_ALERTS_KEY);
     return buildPinnedTargetMap(safeGetOwn(rawLocal, PINNED_ALERTS_KEY));
   } catch {
     return new Map();
+  }
+}
+
+function parsePinnedPriceMeta(raw: unknown): Map<string, PinnedPriceMetaEntry> {
+  const out = new Map<string, PinnedPriceMetaEntry>();
+  if (!isPlainRecord(raw)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length && out.size < 100; i += 1) {
+    const key = keys[i]!;
+    const slug = sanitizeCompareSlug(key);
+    if (!slug) continue;
+    const entry = safeGetOwn(raw, key);
+    if (!isPlainRecord(entry)) continue;
+    const parsed: PinnedPriceMetaEntry = {};
+    if (safeGetOwn(entry, 'unavailable') === true) {
+      parsed.unavailable = true;
+    }
+    const rawSupersededByTab = safeGetOwn(entry, 'supersededByTab');
+    if (isPlainRecord(rawSupersededByTab)) {
+      let tabKeys: string[] = [];
+      try {
+        tabKeys = Object.keys(rawSupersededByTab);
+      } catch {
+        tabKeys = [];
+      }
+      const cleanByTab: Record<string, number> = {};
+      let tabCount = 0;
+      for (
+        let j = 0;
+        j < tabKeys.length && tabCount < MAX_BADGE_TRACKED_TABS;
+        j += 1
+      ) {
+        const tabKey = tabKeys[j]!;
+        if (!POSITIVE_INT_KEY_RE.test(tabKey)) continue;
+        const price = safeNonNegativeSafeNumber(
+          safeGetOwn(rawSupersededByTab, tabKey)
+        );
+        if (price !== null && price > 0) {
+          setOwnProperty(cleanByTab, tabKey, price);
+          tabCount += 1;
+        }
+      }
+      if (tabCount > 0) {
+        parsed.supersededByTab = cleanByTab;
+      }
+    }
+    if (parsed.unavailable || parsed.supersededByTab !== undefined) {
+      out.set(slug.toLowerCase(), parsed);
+    }
+  }
+  return out;
+}
+
+function serializePinnedPriceMeta(
+  meta: Map<string, PinnedPriceMetaEntry>
+): Record<string, PinnedPriceMetaEntry> {
+  const out: Record<string, PinnedPriceMetaEntry> = {};
+  for (const [slugLower, entry] of meta) {
+    const clean: PinnedPriceMetaEntry = {};
+    if (entry.unavailable === true) clean.unavailable = true;
+    if (entry.supersededByTab !== undefined) {
+      const cleanByTab: Record<string, number> = {};
+      let tabCount = 0;
+      const tabKeys = Object.keys(entry.supersededByTab);
+      for (
+        let j = 0;
+        j < tabKeys.length && tabCount < MAX_BADGE_TRACKED_TABS;
+        j += 1
+      ) {
+        const tabKey = tabKeys[j]!;
+        if (!POSITIVE_INT_KEY_RE.test(tabKey)) continue;
+        const price = safeNonNegativeSafeNumber(
+          safeGetOwn(entry.supersededByTab, tabKey)
+        );
+        if (price !== null && price > 0) {
+          setOwnProperty(cleanByTab, tabKey, price);
+          tabCount += 1;
+        }
+      }
+      if (tabCount > 0) {
+        clean.supersededByTab = cleanByTab;
+      }
+    }
+    if (clean.unavailable || clean.supersededByTab !== undefined) {
+      setOwnProperty(out, slugLower, clean);
+    }
+  }
+  return out;
+}
+
+async function readPinnedPriceMeta(): Promise<
+  Map<string, PinnedPriceMetaEntry>
+> {
+  try {
+    const rawSession: unknown = await chrome.storage.session.get(
+      SMART_TARGET_PINNED_PRICE_META_KEY
+    );
+    return parsePinnedPriceMeta(
+      safeGetOwn(rawSession, SMART_TARGET_PINNED_PRICE_META_KEY)
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+async function writePinnedPriceMeta(
+  meta: Map<string, PinnedPriceMetaEntry>
+): Promise<void> {
+  try {
+    const payload: Record<string, unknown> = {};
+    setOwnProperty(
+      payload,
+      SMART_TARGET_PINNED_PRICE_META_KEY,
+      serializePinnedPriceMeta(meta)
+    );
+    await chrome.storage.session.set(payload);
+  } catch {
+    // Ignore session storage errors during worker shutdown.
   }
 }
 
@@ -1106,8 +1268,8 @@ async function applyHitBadgeToTab(
   }
 }
 
-function buildPinnedTargetMap(raw: unknown): Map<string, number> {
-  const out = new Map<string, number>();
+function buildPinnedTargetMap(raw: unknown): Map<string, PinnedTargetEntry> {
+  const out = new Map<string, PinnedTargetEntry>();
   if (!safeIsArray(raw)) return out;
   let length = 0;
   try {
@@ -1129,16 +1291,36 @@ function buildPinnedTargetMap(raw: unknown): Map<string, number> {
     const target = safeNonNegativeSafeNumber(
       safeGetOwn(item, 'targetPriceVnd')
     );
-    if (slug && target !== null && target > 0) {
-      out.set(slug.toLowerCase(), target);
+    if (!slug || target === null || target <= 0) continue;
+    const rawCurrent = safeGetOwn(item, 'currentPriceVnd');
+    const currentNum = safeNonNegativeSafeNumber(rawCurrent);
+    const currentPriceVnd =
+      currentNum !== null && currentNum > 0 ? currentNum : null;
+    let hasCurrentPriceField = false;
+    try {
+      hasCurrentPriceField = Object.hasOwn(item, 'currentPriceVnd');
+    } catch {
+      hasCurrentPriceField = false;
     }
+    const explicitlyUnavailable = hasCurrentPriceField && rawCurrent === null;
+    const rawPinnedAt = safeGetOwn(item, 'pinnedAt');
+    const pinnedAt =
+      typeof rawPinnedAt === 'string' && rawPinnedAt.length <= 64
+        ? rawPinnedAt.trim()
+        : '';
+    out.set(slug.toLowerCase(), {
+      targetPriceVnd: target,
+      currentPriceVnd,
+      explicitlyUnavailable,
+      pinnedAt,
+    });
   }
   return out;
 }
 
-async function readPinnedTargetVndForSlug(
+async function readPinnedTargetForSlug(
   slugLower: string
-): Promise<number | null> {
+): Promise<PinnedTargetEntry | null> {
   try {
     const rawLocal: unknown = await chrome.storage.local.get(PINNED_ALERTS_KEY);
     const map = buildPinnedTargetMap(safeGetOwn(rawLocal, PINNED_ALERTS_KEY));
@@ -1154,16 +1336,23 @@ async function restoreTabBadgeAfterHit(
   defaultTitle: string
 ): Promise<{ applied: boolean; badgeText: string }> {
   try {
+    const detectSeq = latestDetectByTab.get(tabId);
     const tabLookupKey = `lookup_tab_${tabId}`;
     const tabEntryKey = `tab_${tabId}`;
     const rawSession: unknown = await chrome.storage.session.get([
       tabLookupKey,
       tabEntryKey,
     ]);
+    if (latestDetectByTab.get(tabId) !== detectSeq) {
+      return { applied: false, badgeText: '' };
+    }
     const tabEntry = safeGetOwn(rawSession, tabEntryKey);
     const onProductUrl = await isTabStillOnProductUrl(tabId, tabEntry);
     if (!onProductUrl) {
-      await removeStaleTabStateIfUnchanged(tabId, tabEntry);
+      await removeStaleTabStateIfUnchanged(tabId, tabEntry, detectSeq);
+      return { applied: false, badgeText: '' };
+    }
+    if (latestDetectByTab.get(tabId) !== detectSeq) {
       return { applied: false, badgeText: '' };
     }
     const tabLookup = safeGetOwn(rawSession, tabLookupKey);
@@ -1197,27 +1386,29 @@ async function restoreTabBadgeAfterHit(
 async function removeClosedTabState(rawTabId: number): Promise<void> {
   const tabId = resolvePositiveIntId(rawTabId);
   if (!tabId) return;
-  lastBadgeByTab.delete(tabId);
-  latestBadgeWriteByTab.delete(tabId);
-  await mutatePersistedHitMap((map) => map.delete(tabId));
-  try {
-    const sessionApi = chrome.storage
-      .session as typeof chrome.storage.session & {
-      remove?: (keys: string | string[]) => Promise<void>;
-    };
-    const keys = [`tab_${tabId}`, `lookup_tab_${tabId}`];
-    if (typeof sessionApi.remove === 'function') {
-      await sessionApi.remove(keys);
-    } else {
-      const nullPayload: Record<string, unknown> = {};
-      for (const key of keys) {
-        setOwnProperty(nullPayload, key, null);
+  await enqueueTabSessionWrite(tabId, async () => {
+    lastBadgeByTab.delete(tabId);
+    latestBadgeWriteByTab.delete(tabId);
+    await mutatePersistedHitMap((map) => map.delete(tabId));
+    try {
+      const sessionApi = chrome.storage
+        .session as typeof chrome.storage.session & {
+        remove?: (keys: string | string[]) => Promise<void>;
+      };
+      const keys = [`tab_${tabId}`, `lookup_tab_${tabId}`];
+      if (typeof sessionApi.remove === 'function') {
+        await sessionApi.remove(keys);
+      } else {
+        const nullPayload: Record<string, unknown> = {};
+        for (const key of keys) {
+          setOwnProperty(nullPayload, key, null);
+        }
+        await sessionApi.set(nullPayload);
       }
-      await sessionApi.set(nullPayload);
+    } catch {
+      // Ignore session cleanup errors during worker shutdown.
     }
-  } catch {
-    // Ignore session cleanup errors during worker shutdown.
-  }
+  });
 }
 
 function getDefaultActionTitle(): string {
@@ -1379,36 +1570,77 @@ function readTabSnapshotIdentity(tabEntry: unknown): {
 
 async function removeStaleTabStateIfUnchanged(
   rawTabId: number,
-  expectedTabEntry: unknown
+  expectedTabEntry: unknown,
+  expectedDetectSeq?: number
 ): Promise<boolean> {
   const tabId = resolvePositiveIntId(rawTabId);
   if (!tabId) return false;
+  const detectSeq =
+    expectedDetectSeq !== undefined
+      ? expectedDetectSeq
+      : latestDetectByTab.get(tabId);
+  const isSameDetection = () => latestDetectByTab.get(tabId) === detectSeq;
   const expected = readTabSnapshotIdentity(expectedTabEntry);
-  try {
-    const tabKey = `tab_${tabId}`;
-    const rawSession: unknown = await chrome.storage.session.get(tabKey);
-    const currentEntry = safeGetOwn(rawSession, tabKey);
-    const current = readTabSnapshotIdentity(currentEntry);
-    if (
-      current.updatedAt !== expected.updatedAt ||
-      current.canonicalUrl !== expected.canonicalUrl
-    ) {
+  return enqueueTabSessionWrite(tabId, async () => {
+    if (!isSameDetection()) return false;
+    try {
+      const tabKey = `tab_${tabId}`;
+      const rawSession: unknown = await chrome.storage.session.get(tabKey);
+      if (!isSameDetection()) return false;
+      const currentEntry = safeGetOwn(rawSession, tabKey);
+      const current = readTabSnapshotIdentity(currentEntry);
+      if (
+        current.updatedAt !== expected.updatedAt ||
+        current.canonicalUrl !== expected.canonicalUrl
+      ) {
+        return false;
+      }
+    } catch {
       return false;
     }
-  } catch {
-    return false;
-  }
-  await removeClosedTabState(tabId);
-  return true;
+    let aborted = false;
+    await mutatePersistedHitMap((map) => {
+      if (!isSameDetection()) {
+        aborted = true;
+        return false;
+      }
+      return map.delete(tabId);
+    });
+    if (aborted || !isSameDetection()) {
+      return false;
+    }
+    lastBadgeByTab.delete(tabId);
+    latestBadgeWriteByTab.delete(tabId);
+    try {
+      const sessionApi = chrome.storage
+        .session as typeof chrome.storage.session & {
+        remove?: (keys: string | string[]) => Promise<void>;
+      };
+      const keys = [`tab_${tabId}`, `lookup_tab_${tabId}`];
+      if (typeof sessionApi.remove === 'function') {
+        await sessionApi.remove(keys);
+      } else {
+        const nullPayload: Record<string, unknown> = {};
+        for (const key of keys) {
+          setOwnProperty(nullPayload, key, null);
+        }
+        await sessionApi.set(nullPayload);
+      }
+    } catch {
+      // Ignore session cleanup errors during worker shutdown.
+    }
+    return true;
+  });
 }
 
 async function updateActionBadge(
   rawTabId: number | undefined,
   lookup: ExtensionLookupData | null,
   isStillCurrent: () => boolean = () => true
-): Promise<void> {
+): Promise<'applied' | 'navigated' | 'skipped'> {
   const tabId = resolvePositiveIntId(rawTabId);
-  if (!tabId || !isStillCurrent()) return;
+  if (!tabId || !isStillCurrent()) return 'skipped';
+  let result: 'applied' | 'navigated' | 'skipped' = 'skipped';
   await enqueueSmartTargetStatus(async () => {
     if (!isStillCurrent()) return;
     const writeSeq = ++badgeWriteCounter;
@@ -1422,15 +1654,69 @@ async function updateActionBadge(
       const hitMap = await readPersistedHitMap();
       if (!canContinue()) return;
       const activeHitSlugLower = hitMap.get(tabId);
-      const pinnedTargetVnd = lookupSlugLower
-        ? await readPinnedTargetVndForSlug(lookupSlugLower)
+      const pinnedEntry = lookupSlugLower
+        ? await readPinnedTargetForSlug(lookupSlugLower)
         : null;
       if (!canContinue()) return;
+      const pinnedTargetVnd = pinnedEntry?.targetPriceVnd ?? null;
       const livePriceVnd =
         pinnedTargetVnd !== null
           ? await resolveTabBestPriceVnd(tabId, lookup)
           : null;
       if (!canContinue()) return;
+      if (
+        lookupSlugLower !== '' &&
+        pinnedEntry !== null &&
+        livePriceVnd !== null
+      ) {
+        const pinnedPriceMeta = await readPinnedPriceMeta();
+        if (!canContinue()) return;
+        const tabKeyStr = String(tabId);
+        const existingMeta = pinnedPriceMeta.get(lookupSlugLower);
+        const prevSuperseded = existingMeta?.supersededByTab;
+        const nextSuperseded: Record<string, number> = {};
+        if (prevSuperseded) {
+          for (const k of Object.keys(prevSuperseded)) {
+            if (k === tabKeyStr || !POSITIVE_INT_KEY_RE.test(k)) continue;
+            const v = safeNonNegativeSafeNumber(safeGetOwn(prevSuperseded, k));
+            if (v !== null && v > 0) {
+              setOwnProperty(nextSuperseded, k, v);
+            }
+          }
+        }
+        const differsFromPinned =
+          pinnedEntry.currentPriceVnd !== null &&
+          livePriceVnd !== pinnedEntry.currentPriceVnd;
+        if (differsFromPinned && pinnedEntry.currentPriceVnd !== null) {
+          setOwnProperty(
+            nextSuperseded,
+            tabKeyStr,
+            pinnedEntry.currentPriceVnd
+          );
+        }
+        const hadTabKey =
+          prevSuperseded !== undefined &&
+          safeGetOwn(prevSuperseded, tabKeyStr) !== undefined;
+        const prevTabVal = hadTabKey
+          ? safeNonNegativeSafeNumber(safeGetOwn(prevSuperseded, tabKeyStr))
+          : null;
+        const nextTabVal = differsFromPinned
+          ? pinnedEntry.currentPriceVnd
+          : null;
+        const needsWrite =
+          existingMeta?.unavailable === true || prevTabVal !== nextTabVal;
+        if (needsWrite) {
+          if (Object.keys(nextSuperseded).length > 0) {
+            pinnedPriceMeta.set(lookupSlugLower, {
+              supersededByTab: nextSuperseded,
+            });
+          } else {
+            pinnedPriceMeta.delete(lookupSlugLower);
+          }
+          await writePinnedPriceMeta(pinnedPriceMeta);
+          if (!canContinue()) return;
+        }
+      }
       const isReached =
         lookupSlugLower !== '' &&
         pinnedTargetVnd !== null &&
@@ -1440,6 +1726,35 @@ async function updateActionBadge(
           currency: readLookupCurrencyCode(lookup),
         });
       if (isReached) {
+        const tabsApi = chrome.tabs as typeof chrome.tabs & {
+          get?: (id: number) => Promise<{ id?: number; url?: string }>;
+        };
+        if (typeof tabsApi?.get === 'function') {
+          let tabEntryForUrl: unknown = undefined;
+          try {
+            const rawSession: unknown = await chrome.storage.session.get(
+              `tab_${tabId}`
+            );
+            tabEntryForUrl = safeGetOwn(rawSession, `tab_${tabId}`);
+          } catch {
+            tabEntryForUrl = undefined;
+          }
+          if (!canContinue()) return;
+          if (!(await isTabStillOnProductUrl(tabId, tabEntryForUrl))) {
+            if (!canContinue()) return;
+            if (activeHitSlugLower) {
+              await mutatePersistedHitMap((map) => map.delete(tabId));
+              if (!canContinue()) return;
+              await chrome.action.setBadgeText({ text: '', tabId });
+              if (canContinue()) {
+                await setActionTitleSafely(tabId, getDefaultActionTitle());
+              }
+            }
+            result = 'navigated';
+            return;
+          }
+          if (!canContinue()) return;
+        }
         if (activeHitSlugLower !== lookupSlugLower) {
           await mutatePersistedHitMap((map) => {
             if (map.get(tabId) === lookupSlugLower) return false;
@@ -1464,6 +1779,7 @@ async function updateActionBadge(
             getBuyOrWaitHandoffCopy().hitBadgeTitle
           );
         }
+        result = 'applied';
         return;
       }
       if (activeHitSlugLower) {
@@ -1479,10 +1795,12 @@ async function updateActionBadge(
           tabId,
         });
       }
+      result = 'applied';
     } catch {
       // Ignore badge errors if tab closed
     }
   });
+  return result;
 }
 
 if (typeof chrome !== 'undefined' && chrome.runtime) {
@@ -1504,7 +1822,88 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       // Read the latest persisted pins instead of changes.newValue so an
       // out-of-order older save event cannot clear a newer HIT badge.
       const latestPinMap = await readAllPinnedTargetsFromLocal();
+      const pinnedPriceMeta = await readPinnedPriceMeta();
+      const pinnedAlertsChange = safeGetOwn(changes, PINNED_ALERTS_KEY);
+      const oldPinMap = buildPinnedTargetMap(
+        safeGetOwn(pinnedAlertsChange, 'oldValue')
+      );
+      const newPinMap = buildPinnedTargetMap(
+        safeGetOwn(pinnedAlertsChange, 'newValue')
+      );
+      let metaChanged = false;
+      for (const slugLower of [...pinnedPriceMeta.keys()]) {
+        if (!latestPinMap.has(slugLower)) {
+          pinnedPriceMeta.delete(slugLower);
+          metaChanged = true;
+        }
+      }
+      for (const [slugLower, latestPin] of latestPinMap) {
+        const oldPin = oldPinMap.get(slugLower);
+        const newPin = newPinMap.get(slugLower);
+        const existingMeta = pinnedPriceMeta.get(slugLower);
+        const becameUnavailable =
+          latestPin.explicitlyUnavailable ||
+          (latestPin.currentPriceVnd === null &&
+            oldPin !== undefined &&
+            oldPin.currentPriceVnd !== null &&
+            newPin !== undefined &&
+            newPin.currentPriceVnd === null &&
+            newPin.pinnedAt === oldPin.pinnedAt &&
+            latestPin.pinnedAt === oldPin.pinnedAt);
+        if (latestPin.currentPriceVnd !== null) {
+          const transitionedToCurrent =
+            oldPin !== undefined &&
+            newPin !== undefined &&
+            newPin.currentPriceVnd === latestPin.currentPriceVnd &&
+            oldPin.currentPriceVnd !== latestPin.currentPriceVnd;
+          if (existingMeta?.unavailable) {
+            pinnedPriceMeta.delete(slugLower);
+            metaChanged = true;
+          } else if (existingMeta?.supersededByTab !== undefined) {
+            if (transitionedToCurrent) {
+              pinnedPriceMeta.delete(slugLower);
+              metaChanged = true;
+            } else {
+              const retained: Record<string, number> = {};
+              let droppedAny = false;
+              for (const tabKey of Object.keys(existingMeta.supersededByTab)) {
+                const supersededVal = safeNonNegativeSafeNumber(
+                  safeGetOwn(existingMeta.supersededByTab, tabKey)
+                );
+                if (supersededVal === latestPin.currentPriceVnd) {
+                  setOwnProperty(retained, tabKey, supersededVal);
+                } else {
+                  droppedAny = true;
+                }
+              }
+              if (droppedAny) {
+                if (Object.keys(retained).length > 0) {
+                  pinnedPriceMeta.set(slugLower, {
+                    supersededByTab: retained,
+                  });
+                } else {
+                  pinnedPriceMeta.delete(slugLower);
+                }
+                metaChanged = true;
+              }
+            }
+          }
+        } else if (becameUnavailable) {
+          if (
+            !existingMeta?.unavailable ||
+            existingMeta.supersededByTab !== undefined
+          ) {
+            pinnedPriceMeta.set(slugLower, { unavailable: true });
+            metaChanged = true;
+          }
+        }
+      }
+      if (metaChanged) {
+        await writePinnedPriceMeta(pinnedPriceMeta);
+      }
+
       const hitMap = await readPersistedHitMap();
+      const detectSeqByTab = new Map(latestDetectByTab);
       let rawAllSession: unknown = null;
       try {
         rawAllSession = await chrome.storage.session.get();
@@ -1515,7 +1914,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
       const toSet: Array<{ tabId: number; slugLower: string }> = [];
       const toClear: Array<{ tabId: number; slugLower: string }> = [];
-      const staleEntries: Array<{ tabId: number; tabEntry: unknown }> = [];
+      const staleEntries: Array<{
+        tabId: number;
+        tabEntry: unknown;
+        detectSeq: number | undefined;
+      }> = [];
       const seenTabs = new Set<number>();
 
       const sessionKeys = Object.keys(rawAllSession);
@@ -1536,34 +1939,56 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           }
           continue;
         }
-        const targetVnd = latestPinMap.get(slugLower);
-        if (targetVnd === undefined) {
+        const pinEntry = latestPinMap.get(slugLower);
+        if (pinEntry === undefined) {
           if (currentHitSlug) {
             toClear.push({ tabId, slugLower: currentHitSlug });
           }
           continue;
         }
-        const livePriceVnd = resolveLookupBestPriceVnd(
-          isPlainRecord(tabLookup)
-            ? (tabLookup as unknown as ExtensionLookupData)
-            : null,
-          readTabSignalFromSessionEntry(tabEntry)
+        const metaEntry = pinnedPriceMeta.get(slugLower);
+        const isPinnedUnavailable = metaEntry?.unavailable === true;
+        const tabSupersededPrice = safeNonNegativeSafeNumber(
+          safeGetOwn(metaEntry?.supersededByTab, String(tabId))
         );
+        const usePinnedCurrent =
+          pinEntry.currentPriceVnd !== null &&
+          tabSupersededPrice !== pinEntry.currentPriceVnd;
+        const livePriceVnd = isPinnedUnavailable
+          ? null
+          : usePinnedCurrent
+            ? pinEntry.currentPriceVnd
+            : resolveLookupBestPriceVnd(
+                isPlainRecord(tabLookup)
+                  ? (tabLookup as unknown as ExtensionLookupData)
+                  : null,
+                readTabSignalFromSessionEntry(tabEntry)
+              );
         if (livePriceVnd === null) {
+          if (isPinnedUnavailable && currentHitSlug) {
+            toClear.push({ tabId, slugLower: currentHitSlug });
+          }
           // Do not clear when live price cannot be determined.
           continue;
         }
         const reached = isSmartTargetReached({
           livePriceVnd,
-          pinnedTargetVnd: targetVnd,
+          pinnedTargetVnd: pinEntry.targetPriceVnd,
           currency: readLookupCurrencyCode(tabLookup),
         });
         if (reached) {
           const onProductUrl = await isTabStillOnProductUrl(tabId, tabEntry);
+          if (detectSeqByTab.get(tabId) !== latestDetectByTab.get(tabId)) {
+            continue;
+          }
           if (onProductUrl) {
             toSet.push({ tabId, slugLower });
           } else {
-            staleEntries.push({ tabId, tabEntry });
+            staleEntries.push({
+              tabId,
+              tabEntry,
+              detectSeq: detectSeqByTab.get(tabId),
+            });
             if (currentHitSlug) {
               toClear.push({ tabId, slugLower: currentHitSlug });
             }
@@ -1580,9 +2005,18 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       }
 
       const removedStaleTabIds = new Set<number>();
+      const supersededStaleTabIds = new Set<number>();
       for (const stale of staleEntries) {
-        if (await removeStaleTabStateIfUnchanged(stale.tabId, stale.tabEntry)) {
+        if (
+          await removeStaleTabStateIfUnchanged(
+            stale.tabId,
+            stale.tabEntry,
+            stale.detectSeq
+          )
+        ) {
           removedStaleTabIds.add(stale.tabId);
+        } else if (stale.detectSeq !== latestDetectByTab.get(stale.tabId)) {
+          supersededStaleTabIds.add(stale.tabId);
         }
       }
 
@@ -1591,6 +2025,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       if (toSet.length > 0) {
         const hitTitle = getBuyOrWaitHandoffCopy().hitBadgeTitle;
         for (const entry of toSet) {
+          if (
+            detectSeqByTab.get(entry.tabId) !==
+            latestDetectByTab.get(entry.tabId)
+          ) {
+            continue;
+          }
           const ok = await applyHitBadgeToTab(entry.tabId, hitTitle);
           if (ok) {
             appliedSets.push(entry);
@@ -1608,6 +2048,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         await mutatePersistedHitMap((map) => {
           let changed = false;
           for (const entry of toClear) {
+            if (supersededStaleTabIds.has(entry.tabId)) continue;
             if (map.get(entry.tabId) === entry.slugLower) {
               map.delete(entry.tabId);
               changed = true;
@@ -1931,29 +2372,34 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           );
           const cacheKey = tabId ? `tab_${tabId}` : 'tab_latest';
           const now = safeNowMs();
+          const detectedTabEntry = {
+            signal,
+            updatedAt: now,
+            source: 'page' as const,
+          };
 
           // Store latest extracted signal in session storage (ephemeral SW safe).
           // Background tabs only write their own `tab_<id>` slot so they never hijack
           // `tab_latest` or trigger sidepanel reloads on the active tab (#531).
-          const signalPayload: Record<string, unknown> = {};
+          const writeInitialSignal = async (): Promise<void> => {
+            if (!isLatest()) return;
+            const signalPayload: Record<string, unknown> = {};
+            if (tabId) {
+              setOwnProperty(signalPayload, cacheKey, detectedTabEntry);
+              setOwnProperty(signalPayload, `lookup_${cacheKey}`, null);
+            }
+            if (ownsTabLatest()) {
+              pendingQuickQueryReceipt = null;
+              setOwnProperty(signalPayload, 'tab_latest', detectedTabEntry);
+            }
+            if (Object.keys(signalPayload).length > 0) {
+              await chrome.storage.session.set(signalPayload);
+            }
+          };
           if (tabId) {
-            setOwnProperty(signalPayload, cacheKey, {
-              signal,
-              updatedAt: now,
-              source: 'page',
-            });
-            setOwnProperty(signalPayload, `lookup_${cacheKey}`, null);
-          }
-          if (ownsTabLatest()) {
-            pendingQuickQueryReceipt = null;
-            setOwnProperty(signalPayload, 'tab_latest', {
-              signal,
-              updatedAt: now,
-              source: 'page',
-            });
-          }
-          if (Object.keys(signalPayload).length > 0) {
-            await chrome.storage.session.set(signalPayload);
+            await enqueueTabSessionWrite(tabId, writeInitialSignal);
+          } else {
+            await writeInitialSignal();
           }
 
           const outcome = await fetchExtensionLookup(signal, 'pill');
@@ -1973,7 +2419,44 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             reply({ ok: outcome.ok, data: lookup, stale: true });
             return;
           }
-          await updateActionBadge(tabId, lookup, isLatest);
+          if (tabId !== undefined) {
+            const tabsApi = chrome.tabs as typeof chrome.tabs & {
+              get?: (id: number) => Promise<{ id?: number; url?: string }>;
+            };
+            const onProductUrl =
+              typeof tabsApi?.get === 'function'
+                ? await isTabStillOnProductUrl(tabId, detectedTabEntry)
+                : true;
+            if (!onProductUrl) {
+              await enqueueSmartTargetStatus(() =>
+                removeStaleTabStateIfUnchanged(
+                  tabId,
+                  detectedTabEntry,
+                  requestId
+                )
+              );
+              reply({ ok: outcome.ok, data: lookup, stale: true });
+              return;
+            }
+            if (!isLatest()) {
+              reply({ ok: outcome.ok, data: lookup, stale: true });
+              return;
+            }
+          }
+          const badgeOutcome = await updateActionBadge(tabId, lookup, isLatest);
+          if (badgeOutcome === 'navigated') {
+            if (tabId !== undefined) {
+              await enqueueSmartTargetStatus(() =>
+                removeStaleTabStateIfUnchanged(
+                  tabId,
+                  detectedTabEntry,
+                  requestId
+                )
+              );
+            }
+            reply({ ok: outcome.ok, data: lookup, stale: true });
+            return;
+          }
           if (!isLatest()) {
             reply({ ok: outcome.ok, data: lookup, stale: true });
             return;
@@ -1982,15 +2465,23 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           // while this lookup still owns `tab_latest`) so stale product state
           // never lingers after a lookup error or null/unmatched response
           // without clobbering a newer quick-query selection (DOS/Rate#1664, #1734).
-          const lookupPayload: Record<string, unknown> = {};
+          const writeLookupResult = async (): Promise<void> => {
+            if (!isLatest()) return;
+            const lookupPayload: Record<string, unknown> = {};
+            if (tabId) {
+              setOwnProperty(lookupPayload, `lookup_${cacheKey}`, lookup);
+            }
+            if (ownsTabLatest()) {
+              setOwnProperty(lookupPayload, 'lookup_tab_latest', lookup);
+            }
+            if (Object.keys(lookupPayload).length > 0) {
+              await chrome.storage.session.set(lookupPayload);
+            }
+          };
           if (tabId) {
-            setOwnProperty(lookupPayload, `lookup_${cacheKey}`, lookup);
-          }
-          if (ownsTabLatest()) {
-            setOwnProperty(lookupPayload, 'lookup_tab_latest', lookup);
-          }
-          if (Object.keys(lookupPayload).length > 0) {
-            await chrome.storage.session.set(lookupPayload);
+            await enqueueTabSessionWrite(tabId, writeLookupResult);
+          } else {
+            await writeLookupResult();
           }
           if (!isLatest()) {
             reply({ ok: outcome.ok, data: lookup, stale: true });
@@ -2012,19 +2503,27 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             await updateActionBadge(tabId, null, isLatest);
           }
           if (isLatest()) {
-            const errPayload: Record<string, unknown> = {};
-            if (tabId) {
-              setOwnProperty(errPayload, `lookup_tab_${tabId}`, null);
-            }
-            if (ownsTabLatest()) {
-              setOwnProperty(errPayload, 'lookup_tab_latest', null);
-            }
-            if (Object.keys(errPayload).length > 0) {
-              try {
-                await chrome.storage.session.set(errPayload);
-              } catch {
-                // Ignore session storage errors during worker shutdown
+            const writeErrorNull = async (): Promise<void> => {
+              if (!isLatest()) return;
+              const errPayload: Record<string, unknown> = {};
+              if (tabId) {
+                setOwnProperty(errPayload, `lookup_tab_${tabId}`, null);
               }
+              if (ownsTabLatest()) {
+                setOwnProperty(errPayload, 'lookup_tab_latest', null);
+              }
+              if (Object.keys(errPayload).length > 0) {
+                try {
+                  await chrome.storage.session.set(errPayload);
+                } catch {
+                  // Ignore session storage errors during worker shutdown
+                }
+              }
+            };
+            if (tabId) {
+              await enqueueTabSessionWrite(tabId, writeErrorNull);
+            } else {
+              await writeErrorNull();
             }
           }
           reply({
@@ -2197,6 +2696,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           }
 
           const outcome = await fetchExtensionLookup(effectiveSignal, 'full');
+          let navigatedAwayDuringBadge = false;
           if (isCurrentTabLookup() && trackedTabId !== undefined) {
             const tabsApi = chrome.tabs as typeof chrome.tabs & {
               get?: (id: number) => Promise<{ id?: number; url?: string }>;
@@ -2207,12 +2707,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
                 : true;
             if (onProductUrl && isCurrentTabLookup()) {
               const resolvedLookup = outcome.ok ? outcome.data : null;
-              await updateActionBadge(
+              const badgeOutcome = await updateActionBadge(
                 trackedTabId,
                 resolvedLookup,
                 isCurrentTabLookup
               );
-              if (isCurrentTabLookup()) {
+              if (badgeOutcome === 'navigated') {
+                navigatedAwayDuringBadge = true;
+              } else if (isCurrentTabLookup()) {
                 const lookupStorePayload: Record<string, unknown> = {};
                 setOwnProperty(
                   lookupStorePayload,
@@ -2223,9 +2725,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
               }
             }
           }
-          const stale = isActiveTabPageSignal
-            ? !isCurrentTabLookup()
-            : !isCurrentFallbackLookup();
+          const stale =
+            navigatedAwayDuringBadge ||
+            (isActiveTabPageSignal
+              ? !isCurrentTabLookup()
+              : !isCurrentFallbackLookup());
           reply(
             outcome.ok
               ? {
@@ -2428,9 +2932,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             const hitTitle = getBuyOrWaitHandoffCopy().hitBadgeTitle;
             const appliedTabIds: number[] = [];
             const failedTabIds: number[] = [];
-            const staleEntries: Array<{ tabId: number; tabEntry: unknown }> =
-              [];
+            const staleEntries: Array<{
+              tabId: number;
+              tabEntry: unknown;
+              detectSeq: number | undefined;
+            }> = [];
             for (const tabId of candidateTabIds) {
+              const detectSeq = latestDetectByTab.get(tabId);
               let tabEntry: unknown = null;
               try {
                 const rawTabSession: unknown = await chrome.storage.session.get(
@@ -2440,12 +2948,18 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
               } catch {
                 tabEntry = null;
               }
+              if (latestDetectByTab.get(tabId) !== detectSeq) {
+                continue;
+              }
               const onProductUrl = await isTabStillOnProductUrl(
                 tabId,
                 tabEntry
               );
+              if (latestDetectByTab.get(tabId) !== detectSeq) {
+                continue;
+              }
               if (!onProductUrl) {
-                staleEntries.push({ tabId, tabEntry });
+                staleEntries.push({ tabId, tabEntry, detectSeq });
                 continue;
               }
               const ok = await applyHitBadgeToTab(tabId, hitTitle);
@@ -2456,7 +2970,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
               }
             }
             for (const stale of staleEntries) {
-              await removeStaleTabStateIfUnchanged(stale.tabId, stale.tabEntry);
+              await removeStaleTabStateIfUnchanged(
+                stale.tabId,
+                stale.tabEntry,
+                stale.detectSeq
+              );
             }
             await mutatePersistedHitMap((map) => {
               let changed = false;
