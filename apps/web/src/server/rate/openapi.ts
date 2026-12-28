@@ -7271,6 +7271,129 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/ai-digest': {
+        get: {
+          operationId: 'getAiDealDigest',
+          summary:
+            'Compact JSON or Markdown deal digest for RAG pipelines and AI agents',
+          description:
+            'Returns a lightweight, cacheable snapshot of verified genuine deals, fake-sale traps, top cross-platform price spreads, and category counts in JSON (`format=json`) or Markdown (`format=markdown`). Deal verdicts compare current market listings (`comparisonScope: "current_market_offers"`), using `lowest_current_price` for the lowest current offer rather than historical all-time lows. Every rating uses a 5-star scale with explicit `ratingSource` provenance (`expertRatingStars5` / `expertRatingStarsText` are populated only when `ratingSource` is `"expert"`), every Rate link uses the canonical `https://rate.vn` origin, and all text uses ASCII hyphens only. Limited to 60 requests per minute per client IP; cacheable healthy responses return static policy rate-limit headers.',
+          tags: ['Products & Specs'],
+          parameters: [
+            {
+              name: 'format',
+              in: 'query',
+              required: false,
+              description:
+                'Response format (`json` or `markdown`; defaults to `json`).',
+              schema: {
+                type: 'string',
+                enum: ['json', 'markdown'],
+                default: 'json',
+              },
+            },
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description:
+                'Localized text language (`vi` or `en`; defaults to `vi`).',
+              schema: {
+                type: 'string',
+                enum: ['vi', 'en'],
+                default: 'vi',
+              },
+            },
+            {
+              name: 'category',
+              in: 'query',
+              required: false,
+              description:
+                'Optional canonical Rate category slug to filter the digest.',
+              schema: {
+                type: 'string',
+                enum: [...ALL_CANONICAL_CATEGORY_SLUGS],
+              },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description:
+                'Maximum items per digest section (integer from 1 to 20; defaults to 10).',
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 20,
+                default: 10,
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Compact AI deal digest in JSON (`application/json`) or Markdown (`text/markdown`) format.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=300, stale-while-revalidate=600',
+                  {
+                    degradedReason:
+                      'the auxiliary category map or item-link lookup degrades',
+                  }
+                ),
+                'X-Rate-Data-Freshness': {
+                  description:
+                    'ISO-8601 timestamp of the freshest record included in the digest, or `unknown`.',
+                  schema: {
+                    type: 'string',
+                    example: '2026-12-28T00:00:00.000Z',
+                  },
+                },
+                'X-Content-Type-Options': {
+                  description: 'Always `nosniff`.',
+                  schema: {
+                    type: 'string',
+                    example: 'nosniff',
+                  },
+                },
+              },
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: ['ok', 'data'],
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      data: { $ref: '#/components/schemas/AiDigestPayload' },
+                    },
+                  },
+                },
+                'text/markdown': {
+                  schema: {
+                    type: 'string',
+                    description:
+                      'Compact Markdown snapshot with canonical https://rate.vn links, 5-star ratings, and ASCII hyphens.',
+                  },
+                },
+              },
+            },
+            '400': publicNoStoreErrorResponse(
+              'Invalid or duplicate `format`, `locale`, `category`, or `limit` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, or `INVALID_LIMIT`).'
+            ),
+            '429': publicRateLimitedResponse(
+              'More than 60 requests per minute from this client IP.',
+              60,
+              60
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server error while building the AI deal digest.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'AI deal digest is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/deals': {
         get: {
           operationId: 'getCrossPlatformDealRadar',
@@ -12314,6 +12437,252 @@ function buildBaseRateOpenApiSpec(
             signals: { $ref: '#/components/schemas/BuyOrWaitSignals' },
             observedAt: { type: 'string', format: 'date-time' },
             canonicalUrl: { type: 'string', format: 'uri' },
+          },
+        },
+        AiDigestDealItem: {
+          type: 'object',
+          required: [
+            'id',
+            'verdict',
+            'comparisonScope',
+            'productSlug',
+            'productName',
+            'brand',
+            'categorySlug',
+            'canonicalUrl',
+            'platform',
+            'merchantName',
+            'isOfficialMall',
+            'merchantRiskScore',
+            'offerUrl',
+            'currency',
+            'priceCurrent',
+            'priceOriginal',
+            'marketMedianPrice',
+            'savingsVsMedianVnd',
+            'savingsVsMedianPct',
+            'marketOfferCount',
+            'claimedDiscountPct',
+            'fakeMarkupPct',
+            'ratingSource',
+            'ratingStars5',
+            'ratingStarsText',
+            'expertRatingStars5',
+            'expertRatingStarsText',
+            'summary',
+            'observedAt',
+          ],
+          properties: {
+            id: { type: 'string' },
+            verdict: {
+              type: 'string',
+              enum: [
+                'lowest_current_price',
+                'best_market_deal',
+                'inflated_fake_sale',
+              ],
+              description:
+                'Current-market deal verdict compared against analyzed listings (`lowest_current_price` is not a historical all-time low).',
+            },
+            comparisonScope: {
+              type: 'string',
+              enum: ['current_market_offers'],
+              description:
+                'Comparison scope for `verdict` and savings calculations.',
+            },
+            productSlug: { type: 'string' },
+            productName: { type: 'string' },
+            brand: { type: 'string' },
+            categorySlug: {
+              $ref: '#/components/schemas/CanonicalRateCategorySlug',
+            },
+            canonicalUrl: { type: 'string', format: 'uri' },
+            platform: { type: 'string' },
+            merchantName: { type: 'string' },
+            isOfficialMall: { type: 'boolean' },
+            merchantRiskScore: { type: ['number', 'null'] },
+            offerUrl: { type: ['string', 'null'], format: 'uri' },
+            currency: PRICE_CURRENCY_SCHEMA,
+            priceCurrent: { type: 'number' },
+            priceOriginal: { type: ['number', 'null'] },
+            marketMedianPrice: { type: 'number' },
+            savingsVsMedianVnd: { type: 'number' },
+            savingsVsMedianPct: { type: 'number' },
+            marketOfferCount: { type: 'integer', minimum: 0 },
+            claimedDiscountPct: { type: 'number' },
+            fakeMarkupPct: { type: 'number' },
+            ratingSource: {
+              type: 'string',
+              enum: ['expert', 'buyer', 'marketplace', 'none'],
+              description:
+                'Provenance of `ratingStars5`. `expertRatingStars5` and `expertRatingStarsText` are populated only when this is `"expert"`.',
+            },
+            ratingStars5: {
+              type: ['number', 'null'],
+              minimum: 0,
+              maximum: 5,
+            },
+            ratingStarsText: { type: ['string', 'null'] },
+            expertRatingStars5: {
+              type: ['number', 'null'],
+              minimum: 0,
+              maximum: 5,
+              description:
+                '5-star expert rating, null unless `ratingSource` is `"expert"`.',
+            },
+            expertRatingStarsText: {
+              type: ['string', 'null'],
+              description:
+                'Formatted 5-star expert rating text, null unless `ratingSource` is `"expert"`.',
+            },
+            summary: { type: 'string' },
+            observedAt: { type: ['string', 'null'], format: 'date-time' },
+          },
+        },
+        AiDigestSpreadItem: {
+          type: 'object',
+          required: [
+            'id',
+            'productSlug',
+            'productName',
+            'brand',
+            'categorySlug',
+            'canonicalUrl',
+            'currency',
+            'platformCount',
+            'offerCount',
+            'minPrice',
+            'maxPrice',
+            'medianPrice',
+            'spreadVnd',
+            'spreadPct',
+            'cheapestPlatform',
+            'cheapestMerchantName',
+            'cheapestOfferUrl',
+            'priciestPlatform',
+            'priciestMerchantName',
+            'summary',
+            'observedAt',
+          ],
+          properties: {
+            id: { type: 'string' },
+            productSlug: { type: 'string' },
+            productName: { type: 'string' },
+            brand: { type: 'string' },
+            categorySlug: {
+              $ref: '#/components/schemas/CanonicalRateCategorySlug',
+            },
+            canonicalUrl: { type: 'string', format: 'uri' },
+            currency: PRICE_CURRENCY_SCHEMA,
+            platformCount: { type: 'integer', minimum: 0 },
+            offerCount: { type: 'integer', minimum: 0 },
+            minPrice: { type: 'number' },
+            maxPrice: { type: 'number' },
+            medianPrice: { type: 'number' },
+            spreadVnd: { type: 'number' },
+            spreadPct: { type: 'number' },
+            cheapestPlatform: { type: 'string' },
+            cheapestMerchantName: { type: 'string' },
+            cheapestOfferUrl: { type: ['string', 'null'], format: 'uri' },
+            priciestPlatform: { type: 'string' },
+            priciestMerchantName: { type: 'string' },
+            summary: { type: 'string' },
+            observedAt: { type: ['string', 'null'], format: 'date-time' },
+          },
+        },
+        AiDigestCategoryCount: {
+          type: 'object',
+          required: [
+            'categorySlug',
+            'count',
+            'genuineDeals',
+            'fakeSaleTraps',
+            'priceSpreadLeaders',
+          ],
+          properties: {
+            categorySlug: {
+              $ref: '#/components/schemas/CanonicalRateCategorySlug',
+            },
+            count: { type: 'integer', minimum: 0 },
+            genuineDeals: { type: 'integer', minimum: 0 },
+            fakeSaleTraps: { type: 'integer', minimum: 0 },
+            priceSpreadLeaders: { type: 'integer', minimum: 0 },
+          },
+        },
+        AiDigestPayload: {
+          type: 'object',
+          required: [
+            'schemaVersion',
+            'generatedAt',
+            'comparisonScope',
+            'locale',
+            'category',
+            'limit',
+            'ratingScale',
+            'canonicalUrl',
+            'summary',
+            'categoryCounts',
+            'genuineDeals',
+            'fakeSaleTraps',
+            'priceSpreadLeaders',
+          ],
+          properties: {
+            schemaVersion: { type: 'string', example: '1.0' },
+            generatedAt: {
+              type: ['string', 'null'],
+              format: 'date-time',
+              description:
+                'ISO-8601 timestamp when the underlying radar snapshot was generated, or null when unavailable.',
+            },
+            comparisonScope: {
+              type: 'string',
+              enum: ['current_market_offers'],
+            },
+            locale: { type: 'string', enum: ['vi', 'en'] },
+            category: {
+              type: 'string',
+              enum: [...ALL_CANONICAL_CATEGORY_SLUGS, 'all'],
+            },
+            limit: { type: 'integer', minimum: 1, maximum: 20 },
+            ratingScale: { type: 'string', enum: ['5-star'] },
+            canonicalUrl: { type: 'string', format: 'uri' },
+            summary: {
+              type: 'object',
+              required: [
+                'totalClustersAnalyzed',
+                'totalOffersAnalyzed',
+                'totalMerchantsAnalyzed',
+                'genuineDealCount',
+                'fakeSaleTrapCount',
+                'priceSpreadCount',
+                'categoryCount',
+              ],
+              properties: {
+                totalClustersAnalyzed: { type: 'integer', minimum: 0 },
+                totalOffersAnalyzed: { type: 'integer', minimum: 0 },
+                totalMerchantsAnalyzed: { type: 'integer', minimum: 0 },
+                genuineDealCount: { type: 'integer', minimum: 0 },
+                fakeSaleTrapCount: { type: 'integer', minimum: 0 },
+                priceSpreadCount: { type: 'integer', minimum: 0 },
+                categoryCount: { type: 'integer', minimum: 0 },
+              },
+            },
+            categoryCounts: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/AiDigestCategoryCount' },
+            },
+            genuineDeals: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/AiDigestDealItem' },
+            },
+            fakeSaleTraps: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/AiDigestDealItem' },
+            },
+            priceSpreadLeaders: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/AiDigestSpreadItem' },
+            },
           },
         },
       },

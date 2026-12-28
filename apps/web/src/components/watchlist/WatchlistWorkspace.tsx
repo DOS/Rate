@@ -111,6 +111,11 @@ import type {
   ComboCartApiPayload,
   ComboCartQueryState,
 } from './WatchlistComboOptimizer';
+import LazyWatchlistAiAdvisor from './LazyWatchlistAiAdvisor';
+import type {
+  WatchlistAiAdvisorCloudSyncState,
+  WatchlistAiAdvisorItem,
+} from './WatchlistAiAdvisor';
 import {
   WATCHLIST_INTENT_HANDOFF_QUERY_KEYS,
   parseWatchlistIntentHandoffParams,
@@ -3428,6 +3433,169 @@ export async function runWatchlistTargetUpdateCloudSync({
   }
 }
 
+export async function runWatchlistAdvisorTargetUpdatesCloudSync({
+  updatedItems,
+  changedSlugs,
+  productBySlug,
+  locale,
+  isMountedRef,
+  getHeaders,
+  openSizePicker,
+  readLatestWatchlist,
+  maxConcurrency = 3,
+  timeoutMs,
+}: {
+  updatedItems: readonly WatchlistItem[];
+  changedSlugs: readonly string[];
+  productBySlug: ReadonlyMap<string, MasterProduct>;
+  locale: string;
+  isMountedRef: { current: boolean };
+  getHeaders: () => Promise<Record<string, string> | null>;
+  openSizePicker: (slug: string) => void;
+  readLatestWatchlist?: () => WatchlistItem[];
+  maxConcurrency?: number;
+  timeoutMs?: number;
+}): Promise<WatchlistAiAdvisorCloudSyncState> {
+  const changedSet = new Set(
+    changedSlugs
+      .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
+      .filter(Boolean)
+  );
+  const changedItems = updatedItems.filter(
+    (item) =>
+      item &&
+      typeof item.slug === 'string' &&
+      changedSet.has(item.slug.trim().toLowerCase())
+  );
+  if (changedItems.length === 0) {
+    return { kind: 'local_only', count: 0 };
+  }
+  let headers: Record<string, string> | null = null;
+  try {
+    headers = await getHeaders();
+  } catch {
+    headers = null;
+  }
+  if (!headers) {
+    return { kind: 'local_only', count: changedItems.length };
+  }
+  const latestReader =
+    readLatestWatchlist ??
+    (typeof window !== 'undefined' ? getWatchlist : undefined);
+  const limit = Math.max(1, Math.min(3, Math.floor(maxConcurrency)));
+  let nextIdx = 0;
+  let syncedCount = 0;
+  let unauthCount = 0;
+  let supersededCount = 0;
+
+  const worker = async () => {
+    while (nextIdx < changedItems.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      const item = changedItems[idx]!;
+      const normalizedSlug = item.slug.trim().toLowerCase();
+      const itemCurrency = resolveWatchlistItemCurrency(
+        item,
+        productBySlug.get(item.slug)
+      );
+      const cleanTarget = resolveBoundedWatchlistTargetInput(
+        item.targetPrice,
+        item.priceWhenAdded,
+        itemCurrency
+      );
+
+      // Skip queued writes if the user manually edited or removed this item
+      // while earlier requests were still in flight.
+      if (latestReader) {
+        let superseded = false;
+        try {
+          const currentEntry = latestReader().find(
+            (x) =>
+              x &&
+              typeof x.slug === 'string' &&
+              x.slug.trim().toLowerCase() === normalizedSlug
+          );
+          if (!currentEntry) {
+            superseded = true;
+          } else {
+            const currentTarget = resolveBoundedWatchlistTargetInput(
+              currentEntry.targetPrice,
+              currentEntry.priceWhenAdded,
+              itemCurrency
+            );
+            if (currentTarget !== cleanTarget) {
+              superseded = true;
+            }
+          }
+        } catch {
+          // Fail safe and skip to avoid clobbering a newer manual edit.
+          superseded = true;
+        }
+        if (superseded) {
+          supersededCount += 1;
+          continue;
+        }
+      }
+
+      let itemStatus: WatchlistCloudSyncStatus | null = null;
+      await runWatchlistCloudAlertsSync({
+        items: [item],
+        productBySlug,
+        locale: locale || 'vi',
+        syncingRef: { current: false },
+        isMountedRef: { current: true },
+        getHeaders: async () => headers,
+        setCloudSyncStatus: (status) => {
+          itemStatus = status;
+        },
+        setIsSyncingCloud: noopWatchlist,
+        openSizePicker: (slug) => {
+          if (isMountedRef.current) {
+            openSizePicker(slug);
+          }
+        },
+        messages: {
+          sizeRequiredTitle: '',
+          cloudLoginRequired: '__ADVISOR_UNAUTH__',
+          cloudSavedAll: () => '__ADVISOR_SAVED__',
+          cloudSavedPartial: () => '__ADVISOR_FAILED__',
+          cloudSaveError: '__ADVISOR_FAILED__',
+        },
+        timeoutMs,
+      });
+      const resolvedStatus = itemStatus as WatchlistCloudSyncStatus | null;
+      if (resolvedStatus?.needsLogin) {
+        unauthCount += 1;
+      } else if (
+        resolvedStatus?.ok === true &&
+        resolvedStatus.message === '__ADVISOR_SAVED__'
+      ) {
+        syncedCount += 1;
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(limit, changedItems.length) }, () => worker())
+  );
+
+  const activeTotal = Math.max(0, changedItems.length - supersededCount);
+  if (activeTotal === 0) {
+    return { kind: 'local_only', count: 0 };
+  }
+  if (unauthCount === activeTotal) {
+    return { kind: 'local_only', count: activeTotal };
+  }
+  if (syncedCount === activeTotal) {
+    return { kind: 'synced', count: syncedCount };
+  }
+  return {
+    kind: 'failed',
+    count: activeTotal,
+    syncedCount,
+  };
+}
+
 export async function runWatchlistCloudAlertsSync({
   items,
   productBySlug,
@@ -4156,6 +4324,24 @@ export default function WatchlistWorkspace({
       onFail: fail,
     });
   };
+  const openSizePickerRef = useRef(openSizePicker);
+  openSizePickerRef.current = openSizePicker;
+  const productBySlugRef = useRef(productBySlug);
+  productBySlugRef.current = productBySlug;
+
+  const handleAdvisorItemsSynced = useCallback(
+    (updatedItems: WatchlistItem[], changedSlugs: string[]) =>
+      runWatchlistAdvisorTargetUpdatesCloudSync({
+        updatedItems,
+        changedSlugs,
+        productBySlug: productBySlugRef.current,
+        locale,
+        isMountedRef,
+        getHeaders: authorizedJsonHeaders,
+        openSizePicker: (slug) => openSizePickerRef.current(slug),
+      }),
+    [locale]
+  );
 
   const chooseSize = async (
     item: WatchlistItem,
@@ -4839,6 +5025,53 @@ export default function WatchlistWorkspace({
         </Card>
       ) : (
         <>
+          <LazyWatchlistAiAdvisor
+            items={items.map((item): WatchlistAiAdvisorItem => {
+              const live = productBySlug.get(item.slug);
+              const dealInfo = safeWatchlistRecordLookup<LiveWatchlistDeal>(
+                liveDeals,
+                item.slug
+              );
+              const isOrg = isWatchlistOrganizationEntity(
+                live,
+                item.categoryPath
+              );
+              const isPlace = matchesWatchlistEntityKind(
+                'place',
+                live,
+                item.categoryPath
+              );
+              const itemCurrency = resolveWatchlistItemCurrency(item, live);
+              const { currentMin } =
+                isOrg || isPlace
+                  ? { currentMin: 0 }
+                  : resolveWatchlistItemCurrentPrices(item, dealInfo, live);
+              const isEligible = !isOrg && !isPlace && itemCurrency !== 'PCT';
+              const skipReason =
+                isOrg || isPlace
+                  ? 'non_retail'
+                  : itemCurrency === 'PCT'
+                    ? 'pct_currency'
+                    : undefined;
+              return {
+                item,
+                displayName: resolveWatchlistItemDisplayName({
+                  item,
+                  liveDeal: dealInfo,
+                  liveProduct: live,
+                  locale,
+                }),
+                detailHref: resolveWatchlistDetailHref(item, dealInfo, live),
+                currentMinPrice: currentMin,
+                currency: itemCurrency,
+                isEligible,
+                ...(skipReason ? { skipReason } : {}),
+              };
+            })}
+            locale={locale || 'vi'}
+            onItemsSynced={handleAdvisorItemsSynced}
+          />
+
           <div
             className="mb-[16px] flex min-h-[44px] flex-wrap items-center justify-between gap-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[16px] py-[8px]"
             role="region"

@@ -1,0 +1,530 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  buildAiDigestPayload,
+  formatAiDigestMarkdown,
+  parseAiDigestCategoryStrict,
+  parseAiDigestFormatStrict,
+  parseAiDigestLimitStrict,
+  parseAiDigestLocaleStrict,
+  sanitizeAiDigestMarkdownCell,
+  sanitizeAiDigestText,
+  sanitizeExternalOfferUrl,
+  toCanonicalRateUrl,
+} from '../ai-digest';
+import type { CrossPlatformDealRadarResponse } from '@/server/rate/deals';
+import { computeCrossPlatformDealRadarFromData } from '@/server/rate/deals';
+
+const EM_EN_DASH_RE = /[\u2013\u2014]/;
+const TEN_POINT_RE = /\d+(?:[.,]\d+)?\s*\/\s*10\b|thang\s+(?:điểm\s+)?10/i;
+
+function createMockRadar(): CrossPlatformDealRadarResponse {
+  return {
+    generatedAt: '2026-12-28T01:00:00.000Z',
+    categoryFilter: 'all',
+    platformFilter: 'all',
+    totalClustersAnalyzed: 42,
+    totalOffersAnalyzed: 185,
+    totalMerchantsAnalyzed: 14,
+    genuineDeals: [
+      {
+        id: 'deal-1',
+        verdict: 'genuine_all_time_low',
+        verdictBadgeVi: 'Gia tot nhat',
+        productSlug: 'iphone-16-256gb',
+        productName: 'iPhone 16 \u2014 256GB [Sale]',
+        brand: 'Apple',
+        categorySlug: 'smartphones',
+        productHref: '/smartphones/iphone-16-256gb#prices',
+        imageUrl: null,
+        platform: 'cellphones',
+        merchantId: 'm-1',
+        merchantName: 'CellphoneS | Official',
+        isOfficialMall: true,
+        merchantRiskScore: 12,
+        offerUrl: 'https://cellphones.com.vn/iphone-16-256gb',
+        currency: 'VND',
+        priceCurrent: 19_500_000,
+        priceOriginal: 22_990_000,
+        marketMedianPrice: 22_000_000,
+        marketMinPrice: 19_500_000,
+        marketMaxPrice: 23_500_000,
+        savingsVsMedianVnd: 2_500_000,
+        savingsVsMedianPct: 11.4,
+        marketOfferCount: 5,
+        claimedDiscountPct: 15.2,
+        fakeMarkupPct: 0,
+        jreviewsScore10: 8.6,
+        ratingSource: 'expert',
+        explanationVi: 'Legacy \u2013 note',
+        observed_at: '2026-12-28T00:55:00.000Z',
+      },
+      {
+        id: 'deal-2',
+        verdict: 'best_market_deal',
+        verdictBadgeVi: 'Deal tot',
+        productSlug: 'macbook-air-m3',
+        productName: 'MacBook Air M3',
+        brand: 'Apple',
+        categorySlug: 'laptops',
+        productHref: 'https://evil.example/phish',
+        imageUrl: null,
+        platform: 'tiki',
+        merchantId: 'm-2',
+        merchantName: 'Tiki Trading',
+        isOfficialMall: true,
+        merchantRiskScore: null,
+        offerUrl: 'javascript:alert(1)',
+        currency: 'VND',
+        priceCurrent: 24_990_000,
+        priceOriginal: null,
+        marketMedianPrice: 26_500_000,
+        marketMinPrice: 24_990_000,
+        marketMaxPrice: 27_990_000,
+        savingsVsMedianVnd: 1_510_000,
+        savingsVsMedianPct: 5.7,
+        marketOfferCount: 2,
+        claimedDiscountPct: 0,
+        fakeMarkupPct: 0,
+        jreviewsScore10: null,
+        ratingSource: 'none',
+        explanationVi: 'Deal',
+      },
+    ],
+    fakeSaleTraps: [
+      {
+        id: 'trap-1',
+        verdict: 'inflated_fake_sale',
+        verdictBadgeVi: 'Giam gia ao',
+        productSlug: 'sony-wh1000xm5',
+        productName: 'Sony WH-1000XM5 \u2013 Black',
+        brand: 'Sony',
+        categorySlug: 'earbuds',
+        productHref: 'https://www.rate.vn/earbuds/sony-wh1000xm5',
+        imageUrl: null,
+        platform: 'shopee',
+        merchantId: 'm-3',
+        merchantName: 'Shady Store',
+        isOfficialMall: false,
+        merchantRiskScore: 78,
+        offerUrl: 'https://user:pass@shopee.vn/item',
+        currency: 'VND',
+        priceCurrent: 8_500_000,
+        priceOriginal: 12_000_000,
+        marketMedianPrice: 6_800_000,
+        marketMinPrice: 6_500_000,
+        marketMaxPrice: 8_500_000,
+        savingsVsMedianVnd: -1_700_000,
+        savingsVsMedianPct: -25,
+        marketOfferCount: 4,
+        claimedDiscountPct: 29.2,
+        fakeMarkupPct: 25,
+        jreviewsScore10: 9.0,
+        ratingSource: 'buyer',
+        explanationVi: 'Fake sale',
+        observed_at: '2026-12-28T00:50:00.000Z',
+      },
+    ],
+    priceSpreadLeaders: [
+      {
+        id: 'spread-1',
+        productSlug: 'iphone-16-256gb',
+        productName: 'iPhone 16 \u2014 256GB',
+        brand: 'Apple',
+        categorySlug: 'smartphones',
+        productHref: '/smartphones/iphone-16-256gb',
+        imageUrl: null,
+        currency: 'VND',
+        platformCount: 4,
+        offerCount: 5,
+        minPrice: 19_500_000,
+        maxPrice: 23_500_000,
+        medianPrice: 22_000_000,
+        spreadVnd: 3_500_000,
+        spreadPct: 17.9,
+        cheapestPlatform: 'cellphones',
+        cheapestMerchantName: 'CellphoneS',
+        cheapestOfferUrl: 'https://cellphones.com.vn/iphone-16-256gb',
+        priciestPlatform: 'fptshop',
+        priciestMerchantName: 'FPT Shop',
+        explanationVi: 'Spread',
+        observed_at: '2026-12-28T00:55:00.000Z',
+      },
+    ],
+  };
+}
+
+describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
+  it('sanitizes text, Markdown cells, canonical URLs, and offer URLs', () => {
+    assert.equal(
+      sanitizeAiDigestText(
+        '  Hello \u2014 world \u2013 ok\u0007\u200B\uD800  '
+      ),
+      'Hello - world - ok'
+    );
+    assert.equal(
+      sanitizeAiDigestMarkdownCell('Phone | [Pro] (2026) *New*'),
+      'Phone \\| \\[Pro\\] \\(2026\\) \\*New\\*'
+    );
+    assert.equal(
+      toCanonicalRateUrl('/smartphones/iphone-16#tab'),
+      'https://rate.vn/smartphones/iphone-16'
+    );
+    assert.equal(
+      toCanonicalRateUrl('http://www.rate.vn/deals?cat=laptops'),
+      'https://rate.vn/deals?cat=laptops'
+    );
+    assert.equal(
+      toCanonicalRateUrl('https://evil.example/smartphones/iphone-16'),
+      'https://rate.vn/deals'
+    );
+    assert.equal(
+      toCanonicalRateUrl('//evil.example/foo'),
+      'https://rate.vn/deals'
+    );
+    assert.equal(
+      sanitizeExternalOfferUrl('https://cellphones.com.vn/iphone-16'),
+      'https://cellphones.com.vn/iphone-16'
+    );
+    assert.equal(sanitizeExternalOfferUrl('javascript:alert(1)'), null);
+    assert.equal(
+      sanitizeExternalOfferUrl('https://user:pass@example.com/item'),
+      null
+    );
+  });
+
+  it('validates query parameters strictly', () => {
+    assert.equal(parseAiDigestFormatStrict(undefined), 'json');
+    assert.equal(parseAiDigestFormatStrict('MARKDOWN'), 'markdown');
+    assert.equal(parseAiDigestFormatStrict('xml'), null);
+
+    assert.equal(parseAiDigestLocaleStrict(undefined), 'vi');
+    assert.equal(parseAiDigestLocaleStrict('en'), 'en');
+    assert.equal(parseAiDigestLocaleStrict('cs'), null);
+
+    assert.deepEqual(parseAiDigestCategoryStrict(undefined), {
+      ok: true,
+      value: 'all',
+    });
+    assert.deepEqual(parseAiDigestCategoryStrict('smartphones'), {
+      ok: true,
+      value: 'smartphones',
+    });
+    assert.deepEqual(parseAiDigestCategoryStrict('not-a-category'), {
+      ok: false,
+    });
+    assert.deepEqual(parseAiDigestCategoryStrict(''), { ok: false });
+
+    assert.equal(parseAiDigestLimitStrict(undefined), 10);
+    assert.equal(parseAiDigestLimitStrict('1'), 1);
+    assert.equal(parseAiDigestLimitStrict('20'), 20);
+    assert.equal(parseAiDigestLimitStrict('0'), null);
+    assert.equal(parseAiDigestLimitStrict('21'), null);
+    assert.equal(parseAiDigestLimitStrict('10.5'), null);
+    assert.equal(parseAiDigestLimitStrict('5abc'), null);
+  });
+
+  it('builds 5-star-only, ASCII-hyphen-only JSON payloads with deduplicated category counts', () => {
+    const payload = buildAiDigestPayload(createMockRadar(), {
+      locale: 'en',
+      limit: 10,
+    });
+
+    assert.equal(payload.ratingScale, '5-star');
+    assert.equal(payload.comparisonScope, 'current_market_offers');
+    assert.equal(payload.canonicalUrl, 'https://rate.vn/deals');
+    assert.equal(payload.genuineDeals.length, 2);
+    assert.equal(payload.fakeSaleTraps.length, 1);
+    assert.equal(payload.priceSpreadLeaders.length, 1);
+
+    // Verdict maps genuine_all_time_low -> lowest_current_price with explicit comparisonScope
+    assert.equal(payload.genuineDeals[0]?.verdict, 'lowest_current_price');
+    assert.equal(
+      payload.genuineDeals[0]?.comparisonScope,
+      'current_market_offers'
+    );
+    assert.equal(payload.genuineDeals[1]?.verdict, 'best_market_deal');
+    assert.equal(payload.fakeSaleTraps[0]?.verdict, 'inflated_fake_sale');
+
+    // Expert rating populates expertRatingStars5; buyer fallback NEVER populates expertRatingStars5
+    assert.equal(payload.genuineDeals[0]?.ratingSource, 'expert');
+    assert.equal(payload.genuineDeals[0]?.ratingStars5, 4.3);
+    assert.equal(payload.genuineDeals[0]?.ratingStarsText, '★ 4.3');
+    assert.equal(payload.genuineDeals[0]?.expertRatingStars5, 4.3);
+    assert.equal(payload.genuineDeals[0]?.expertRatingStarsText, '★ 4.3');
+
+    assert.equal(payload.genuineDeals[1]?.ratingSource, 'none');
+    assert.equal(payload.genuineDeals[1]?.ratingStars5, null);
+    assert.equal(payload.genuineDeals[1]?.expertRatingStars5, null);
+
+    assert.equal(payload.fakeSaleTraps[0]?.ratingSource, 'buyer');
+    assert.equal(payload.fakeSaleTraps[0]?.ratingStars5, 4.5);
+    assert.equal(payload.fakeSaleTraps[0]?.ratingStarsText, '★ 4.5');
+    assert.equal(payload.fakeSaleTraps[0]?.expertRatingStars5, null);
+    assert.equal(payload.fakeSaleTraps[0]?.expertRatingStarsText, null);
+    assert.equal('jreviewsScore10' in payload.genuineDeals[0]!, false);
+
+    // Foreign / unsafe URLs normalized or nulled (foreign productHref falls back to canonical item URL)
+    assert.equal(
+      payload.genuineDeals[0]?.canonicalUrl,
+      'https://rate.vn/smartphones/iphone-16-256gb'
+    );
+    assert.equal(
+      payload.genuineDeals[1]?.canonicalUrl,
+      'https://rate.vn/laptops/macbook-air-m3'
+    );
+    assert.equal(payload.genuineDeals[1]?.offerUrl, null);
+    assert.equal(payload.fakeSaleTraps[0]?.offerUrl, null);
+
+    // Smartphones appears in both genuineDeals and priceSpreadLeaders with same slug -> count = 1
+    const smartphonesCount = payload.categoryCounts.find(
+      (entry) => entry.categorySlug === 'smartphones'
+    );
+    assert.deepEqual(smartphonesCount, {
+      categorySlug: 'smartphones',
+      count: 1,
+      genuineDeals: 1,
+      fakeSaleTraps: 0,
+      priceSpreadLeaders: 1,
+    });
+
+    const serialized = JSON.stringify(payload);
+    assert.equal(EM_EN_DASH_RE.test(serialized), false);
+    assert.equal(TEN_POINT_RE.test(serialized), false);
+    assert.equal(serialized.includes('genuine_all_time_low'), false);
+  });
+
+  it('fails closed on missing or marketplace rating provenance and propagates source from deal radar', () => {
+    const radar = createMockRadar();
+    // Omitted provenance must not leak as expert or buyer rating
+    const dealWithoutSource = { ...radar.genuineDeals[0]! };
+    delete dealWithoutSource.ratingSource;
+    const marketplaceDeal = {
+      ...radar.genuineDeals[1]!,
+      jreviewsScore10: 8.8,
+      ratingSource: 'marketplace' as const,
+    };
+    const payload = buildAiDigestPayload(
+      {
+        ...radar,
+        generatedAt: 'not-a-valid-date',
+        genuineDeals: [dealWithoutSource, marketplaceDeal],
+      },
+      { locale: 'en', limit: 5 }
+    );
+
+    assert.equal(payload.generatedAt, null);
+    assert.equal(payload.genuineDeals[0]?.ratingSource, 'none');
+    assert.equal(payload.genuineDeals[0]?.ratingStars5, null);
+    assert.equal(payload.genuineDeals[0]?.expertRatingStars5, null);
+
+    assert.equal(payload.genuineDeals[1]?.ratingSource, 'marketplace');
+    assert.equal(payload.genuineDeals[1]?.ratingStars5, 4.4);
+    assert.equal(payload.genuineDeals[1]?.expertRatingStars5, null);
+    assert.equal(payload.genuineDeals[1]?.expertRatingStarsText, null);
+
+    const md = formatAiDigestMarkdown(payload);
+    assert.match(md, /Generated at: Unknown/);
+    assert.doesNotMatch(md, /1970-01-01/);
+    assert.doesNotMatch(md, /★ 4\.4/);
+
+    const makeCluster = (
+      slug: string,
+      masterOverrides: Record<string, unknown>
+    ) => ({
+      master: {
+        id: `mp-${slug}`,
+        slug,
+        name: `Product ${slug}`,
+        brand: 'Brand',
+        model: slug,
+        model_key: slug,
+        category_id: 'cat-1',
+        category_slug: 'smartphones',
+        entity_type: 'product',
+        status: 'published',
+        min_price: 10_000_000,
+        max_price: 12_000_000,
+        merchant_count: 3,
+        rating_score: null,
+        user_rating_weighted: null,
+        average_rating: null,
+        total_reviews: null,
+        authentic_review_count: null,
+        expert_rating: null,
+        ...masterOverrides,
+      },
+      offers: [
+        {
+          id: `o1-${slug}`,
+          master_product_id: `mp-${slug}`,
+          merchant_id: 'm1',
+          platform: 'cellphones',
+          url: `https://cellphones.com.vn/${slug}`,
+          price_current: 10_000_000,
+          price_original: 12_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm1',
+            platform: 'cellphones',
+            name: 'CellphoneS',
+            is_official: true,
+            risk_score: 10,
+          },
+        },
+        {
+          id: `o2-${slug}`,
+          master_product_id: `mp-${slug}`,
+          merchant_id: 'm2',
+          platform: 'fptshop',
+          url: `https://fptshop.com.vn/${slug}`,
+          price_current: 12_000_000,
+          price_original: 12_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm2',
+            platform: 'fptshop',
+            name: 'FPT Shop',
+            is_official: true,
+            risk_score: 10,
+          },
+        },
+        {
+          id: `o3-${slug}`,
+          master_product_id: `mp-${slug}`,
+          merchant_id: 'm3',
+          platform: 'tiki',
+          url: `https://tiki.vn/${slug}`,
+          price_current: 12_000_000,
+          price_original: 12_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm3',
+            platform: 'tiki',
+            name: 'Tiki',
+            is_official: true,
+            risk_score: 10,
+          },
+        },
+      ],
+    });
+
+    const computed = computeCrossPlatformDealRadarFromData(
+      [
+        makeCluster('exp', { expert_rating: 8.6, rating_score: 4.1 }),
+        makeCluster('buy', { expert_rating: null, rating_score: 4.2 }),
+        makeCluster('unr', { expert_rating: null, rating_score: null }),
+      ] as unknown as Parameters<
+        typeof computeCrossPlatformDealRadarFromData
+      >[0],
+      { limit: 10 }
+    );
+    const bySlug = new Map(
+      computed.genuineDeals.map((d) => [d.productSlug, d])
+    );
+    assert.equal(bySlug.get('exp')?.ratingSource, 'expert');
+    assert.equal(bySlug.get('buy')?.ratingSource, 'buyer');
+    assert.equal(bySlug.get('unr')?.ratingSource, 'none');
+  });
+
+  it('percent-encodes parentheses in canonical URLs inside Markdown links', () => {
+    const radar = createMockRadar();
+    radar.genuineDeals[0]!.productHref = '/smartphones/iphone-16-(256gb)-pro';
+    radar.fakeSaleTraps[0]!.productHref = '/earbuds/sony-(black)';
+    radar.priceSpreadLeaders[0]!.productHref =
+      '/smartphones/iphone-16-(256gb)-pro';
+    const payload = buildAiDigestPayload(radar, { locale: 'en', limit: 5 });
+    const md = formatAiDigestMarkdown(payload);
+    assert.match(
+      md,
+      /\(https:\/\/rate\.vn\/smartphones\/iphone-16-%28256gb%29-pro\)/
+    );
+    assert.match(md, /\(https:\/\/rate\.vn\/earbuds\/sony-%28black%29\)/);
+  });
+
+  it('respects section limits and renders clean Markdown in vi and en', () => {
+    const radar = createMockRadar();
+    const enPayload = buildAiDigestPayload(radar, {
+      locale: 'en',
+      category: 'smartphones',
+      limit: 1,
+    });
+    assert.equal(enPayload.genuineDeals.length, 1);
+    assert.equal(
+      enPayload.canonicalUrl,
+      'https://rate.vn/deals?cat=smartphones'
+    );
+
+    const enMd = formatAiDigestMarkdown(enPayload);
+    assert.match(enMd, /^# Rate AI Deal Digest/m);
+    assert.match(enMd, /https:\/\/rate\.vn\/smartphones\/iphone-16-256gb/);
+    assert.match(enMd, /★ 4\.3/);
+    assert.match(enMd, /-11\.4%/);
+    assert.match(enMd, /-29\.2%/);
+    assert.match(enMd, /\+25%/);
+    assert.match(
+      enMd,
+      /\| Original Price \| Claimed Off \| Original vs Median \|/
+    );
+    assert.match(
+      enPayload.fakeSaleTraps[0]?.summary ?? '',
+      /from original .*12,000,000/
+    );
+    assert.match(
+      enPayload.fakeSaleTraps[0]?.summary ?? '',
+      /\+25% above median/
+    );
+    assert.match(enMd, /\| 17\.9% \| 4 \|/);
+    assert.match(enMd, /Lowest current price/);
+    assert.doesNotMatch(enMd, /All-time low/i);
+    assert.match(enPayload.genuineDeals[0]?.summary ?? '', /-11\.4%/);
+    assert.match(
+      enPayload.genuineDeals[0]?.summary ?? '',
+      /Lowest current price/
+    );
+    assert.match(
+      enPayload.priceSpreadLeaders[0]?.summary ?? '',
+      /17\.9% spread/
+    );
+    assert.match(enMd, /## Fake-Sale Traps/);
+    assert.match(enMd, /## Cross-Platform Price Spreads/);
+    assert.match(enMd, /## Category Counts/);
+    assert.equal(EM_EN_DASH_RE.test(enMd), false);
+    assert.equal(TEN_POINT_RE.test(enMd), false);
+    // Escaped pipe in merchant name must not break table columns
+    assert.match(enMd, /CellphoneS \\\| Official/);
+
+    const viPayload = buildAiDigestPayload(radar, { locale: 'vi', limit: 5 });
+    const viMd = formatAiDigestMarkdown(viPayload);
+    assert.match(viMd, /^# Bản tin Deal Rate cho AI/m);
+    assert.match(viMd, /Cập nhật lúc:/);
+    assert.match(viMd, /URL chính thức:/);
+    assert.match(viMd, /Phạm vi so sánh: giá thị trường hiện tại/);
+    assert.match(viMd, /★ 4,3/);
+    assert.doesNotMatch(viMd, /★ 4,5/);
+    assert.match(viMd, /-11,4%/);
+    assert.match(viMd, /\| 17,9% \| 4 \|/);
+    assert.match(viMd, /Giá thấp nhất hiện tại/);
+    assert.match(viMd, /## Cảnh báo giảm giá ảo/);
+    assert.match(viMd, /## Chênh lệch giá giữa các sàn/);
+    assert.match(viMd, /## Số lượng theo danh mục/);
+    assert.match(
+      viPayload.genuineDeals[0]?.summary ?? '',
+      /Giá thấp nhất hiện tại.*11,4%/
+    );
+    assert.match(
+      viPayload.fakeSaleTraps[0]?.summary ?? '',
+      /^Cảnh báo:.*từ giá gốc/
+    );
+    assert.match(
+      viPayload.priceSpreadLeaders[0]?.summary ?? '',
+      /^Chênh lệch 17,9% qua 4 sàn/
+    );
+    assert.equal(EM_EN_DASH_RE.test(viMd), false);
+    assert.equal(TEN_POINT_RE.test(viMd), false);
+    assert.equal(EM_EN_DASH_RE.test(JSON.stringify(viPayload)), false);
+  });
+});

@@ -200,6 +200,25 @@ function buildRateAgentCard() {
         inputModes: ['text/plain', 'application/json'],
         outputModes: ['application/json', 'text/markdown'],
       },
+      {
+        id: 'advise-buy-or-wait',
+        name: 'Advise Buy or Wait Timing',
+        description:
+          'Evaluate a product slug using 30-day EU Omnibus price floors, 90-day cycle percentiles, review trust, and verified stock depth to return a buy_now, good_price, wait_for_drop, or avoid_inflated timing verdict with target price and canonical citation.',
+        tags: [
+          'buy-or-wait',
+          'price-timing',
+          'omnibus',
+          'price-history',
+          'vietnam',
+        ],
+        examples: [
+          'Should I buy apple-iphone-16-pro-max-256gb now or wait for a price drop?',
+          'Give a buy-or-wait verdict with confidence score and suggested target price for a Vietnamese laptop slug.',
+        ],
+        inputModes: ['text/plain', 'application/json'],
+        outputModes: ['application/json', 'text/markdown'],
+      },
     ],
   };
 }

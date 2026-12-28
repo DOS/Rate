@@ -53,6 +53,7 @@ import {
   LazyProductShareAuditButton as ProductShareAuditButton,
   LazyProductSpecsExportToolbar as ProductSpecsExportToolbar,
 } from '@/components/product/LazyProductExportActions';
+import LazyBuyOrWaitCard from '@/components/product/LazyBuyOrWaitCard';
 import { shouldLazyLoadSizes } from '@/lib/item-size-panel';
 import {
   getCachedChainBranches,
@@ -3466,19 +3467,36 @@ export async function ProductDetailView({
           Merchant Audit. The wrapper is the jump row's target: a lazy size
           panel has no #price-history-section until it loads (#1469). */}
               {!isNonRetailEntity && (
-                <div id="pdv-price-history">
-                  {isItemGroup
-                    ? renderSizePanels('history', (v) =>
-                        renderPriceHistory(variantPanelInput(v))
-                      )
-                    : renderPriceHistory({
-                        product: { name: formattedProductName },
-                        offers,
-                        priceHistory,
-                        minPrice: currentMinPrice,
-                        radarSignal,
-                      })}
-                </div>
+                <>
+                  {effectiveCurrency !== 'PCT' && (
+                    <LazyBuyOrWaitCard
+                      slug={product.slug}
+                      name={formattedProductName}
+                      brand={product.brand}
+                      categoryPath={categoryBasePath}
+                      categorySlug={categorySlug}
+                      thumbnail={productImageUrl(product)}
+                      currentMinPrice={currentMinPrice}
+                      currency={effectiveCurrency}
+                      priceUnit={effectivePriceUnit}
+                      locale={locale}
+                      {...quickActionVariantProps}
+                    />
+                  )}
+                  <div id="pdv-price-history">
+                    {isItemGroup
+                      ? renderSizePanels('history', (v) =>
+                          renderPriceHistory(variantPanelInput(v))
+                        )
+                      : renderPriceHistory({
+                          product: { name: formattedProductName },
+                          offers,
+                          priceHistory,
+                          minPrice: currentMinPrice,
+                          radarSignal,
+                        })}
+                  </div>
+                </>
               )}
 
               {/* Neutral Merchant Reference & Trust Audit Table */}

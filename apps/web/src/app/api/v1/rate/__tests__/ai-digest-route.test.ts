@@ -1,0 +1,509 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import Module from 'node:module';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { NextRequest } from 'next/server';
+import { RateDataUnavailableError } from '@/lib/rate-api';
+import { buildRateOpenApiSpec } from '@/server/rate/openapi';
+import type {
+  CrossPlatformDealRadarResponse,
+  CrossPlatformDealRadarWithStatusResult,
+} from '@/server/rate/deals';
+import type * as AiDigestRouteModule from '../ai-digest/route';
+
+const BASE_URL = 'https://rate.vn/api/v1/rate/ai-digest';
+const EM_EN_DASH_RE = /[\u2013\u2014]/;
+const TEN_POINT_RE = /\d+(?:[.,]\d+)?\s*\/\s*10\b|thang\s+(?:điểm\s+)?10/i;
+
+const MOCK_RADAR: CrossPlatformDealRadarResponse = {
+  generatedAt: '2026-12-28T02:00:00.000Z',
+  categoryFilter: 'all',
+  platformFilter: 'all',
+  totalClustersAnalyzed: 24,
+  totalOffersAnalyzed: 96,
+  totalMerchantsAnalyzed: 9,
+  genuineDeals: [
+    {
+      id: 'g-1',
+      verdict: 'genuine_all_time_low',
+      verdictBadgeVi: 'Gia tot',
+      productSlug: 'iphone-16-256gb',
+      productName: 'iPhone 16 \u2014 256GB',
+      brand: 'Apple',
+      categorySlug: 'smartphones',
+      productHref: '/smartphones/iphone-16-256gb',
+      imageUrl: null,
+      platform: 'cellphones',
+      merchantId: 'm-1',
+      merchantName: 'CellphoneS',
+      isOfficialMall: true,
+      merchantRiskScore: 10,
+      offerUrl: 'https://cellphones.com.vn/iphone-16-256gb',
+      currency: 'VND',
+      priceCurrent: 19_500_000,
+      priceOriginal: 22_990_000,
+      marketMedianPrice: 22_000_000,
+      marketMinPrice: 19_500_000,
+      marketMaxPrice: 23_000_000,
+      savingsVsMedianVnd: 2_500_000,
+      savingsVsMedianPct: 11.4,
+      marketOfferCount: 4,
+      claimedDiscountPct: 15.2,
+      fakeMarkupPct: 0,
+      jreviewsScore10: 8.4,
+      ratingSource: 'expert',
+      explanationVi: 'Deal',
+      observed_at: '2026-12-28T01:55:00.000Z',
+    },
+  ],
+  fakeSaleTraps: [
+    {
+      id: 'f-1',
+      verdict: 'inflated_fake_sale',
+      verdictBadgeVi: 'Gia ao',
+      productSlug: 'airpods-pro-2',
+      productName: 'AirPods Pro 2',
+      brand: 'Apple',
+      categorySlug: 'earbuds',
+      productHref: '/earbuds/airpods-pro-2',
+      imageUrl: null,
+      platform: 'shopee',
+      merchantId: 'm-2',
+      merchantName: 'Trap Shop',
+      isOfficialMall: false,
+      merchantRiskScore: 72,
+      offerUrl: 'https://shopee.vn/airpods-pro-2',
+      currency: 'VND',
+      priceCurrent: 7_200_000,
+      priceOriginal: 9_900_000,
+      marketMedianPrice: 5_800_000,
+      marketMinPrice: 5_500_000,
+      marketMaxPrice: 7_200_000,
+      savingsVsMedianVnd: -1_400_000,
+      savingsVsMedianPct: -24.1,
+      marketOfferCount: 3,
+      claimedDiscountPct: 27.3,
+      fakeMarkupPct: 24.1,
+      jreviewsScore10: 8.8,
+      ratingSource: 'buyer',
+      explanationVi: 'Trap',
+      observed_at: '2026-12-28T01:50:00.000Z',
+    },
+  ],
+  priceSpreadLeaders: [
+    {
+      id: 's-1',
+      productSlug: 'iphone-16-256gb',
+      productName: 'iPhone 16 \u2014 256GB',
+      brand: 'Apple',
+      categorySlug: 'smartphones',
+      productHref: '/smartphones/iphone-16-256gb',
+      imageUrl: null,
+      currency: 'VND',
+      platformCount: 3,
+      offerCount: 4,
+      minPrice: 19_500_000,
+      maxPrice: 23_000_000,
+      medianPrice: 22_000_000,
+      spreadVnd: 3_500_000,
+      spreadPct: 17.9,
+      cheapestPlatform: 'cellphones',
+      cheapestMerchantName: 'CellphoneS',
+      cheapestOfferUrl: 'https://cellphones.com.vn/iphone-16-256gb',
+      priciestPlatform: 'fptshop',
+      priciestMerchantName: 'FPT Shop',
+      explanationVi: 'Spread',
+      observed_at: '2026-12-28T01:55:00.000Z',
+    },
+  ],
+};
+
+const HEALTHY_RESULT: CrossPlatformDealRadarWithStatusResult = {
+  radar: MOCK_RADAR,
+  categoryMapDegraded: false,
+  itemLinksDegraded: false,
+  degraded: false,
+};
+
+async function withStubbedRoute(
+  radarStub: (options?: {
+    categorySlug?: string;
+    platform?: string;
+    limit?: number;
+  }) => Promise<CrossPlatformDealRadarWithStatusResult>,
+  fn: (route: typeof AiDigestRouteModule) => Promise<void>
+): Promise<void> {
+  const modInternals = Module as unknown as {
+    _load: (
+      request: string,
+      parent: NodeModule | null,
+      isMain: boolean
+    ) => unknown;
+  };
+  const origLoad = modInternals._load;
+  const routePath = require.resolve('../ai-digest/route');
+  const prevEntry = require.cache[routePath];
+  delete require.cache[routePath];
+
+  modInternals._load = function patchedLoad(
+    req: string,
+    parent: NodeModule | null,
+    isMain: boolean
+  ): unknown {
+    if (req === '@/server/rate/deals') {
+      return {
+        getCrossPlatformDealRadarWithStatus: radarStub,
+      };
+    }
+    return origLoad.call(this, req, parent, isMain);
+  };
+
+  try {
+    const isolated = require(routePath) as typeof AiDigestRouteModule;
+    await fn(isolated);
+  } finally {
+    modInternals._load = origLoad;
+    if (prevEntry) {
+      require.cache[routePath] = prevEntry;
+    } else {
+      delete require.cache[routePath];
+    }
+  }
+}
+
+describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#5967)', () => {
+  it('answers OPTIONS 204 with CORS and nosniff headers', async () => {
+    await withStubbedRoute(
+      async () => HEALTHY_RESULT,
+      async (route) => {
+        const res = await route.OPTIONS();
+        assert.equal(res.status, 204);
+        assert.equal(res.headers.get('access-control-allow-origin'), '*');
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      }
+    );
+  });
+
+  it('answers 200 JSON by default with freshness, CORS, static policy rate-limit, and cache headers', async () => {
+    let seenOpts:
+      { categorySlug?: string; platform?: string; limit?: number } | undefined;
+    await withStubbedRoute(
+      async (opts) => {
+        seenOpts = opts;
+        return HEALTHY_RESULT;
+      },
+      async (route) => {
+        const req = new NextRequest(
+          `${BASE_URL}?category=smartphones&limit=5&locale=en`,
+          {
+            headers: { 'x-forwarded-for': '203.0.113.50' },
+          }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('access-control-allow-origin'), '*');
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(
+          res.headers.get('cache-control'),
+          'public, s-maxage=300, stale-while-revalidate=600'
+        );
+        // Cacheable responses MUST emit static policy headers, never per-client counters.
+        assert.equal(res.headers.get('ratelimit-limit'), '60');
+        assert.equal(res.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res.headers.get('ratelimit-reset'), '60');
+        assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
+        assert.ok(res.headers.get('x-rate-data-freshness'));
+        assert.deepEqual(seenOpts, {
+          categorySlug: 'smartphones',
+          platform: 'all',
+          limit: 5,
+        });
+
+        const text = await res.text();
+        assert.equal(EM_EN_DASH_RE.test(text), false);
+        assert.equal(TEN_POINT_RE.test(text), false);
+        assert.equal(text.includes('genuine_all_time_low'), false);
+        const body = JSON.parse(text) as {
+          ok: boolean;
+          data: {
+            ratingScale: string;
+            comparisonScope: string;
+            canonicalUrl: string;
+            genuineDeals: Array<{
+              verdict: string;
+              comparisonScope: string;
+              ratingSource: string;
+              expertRatingStars5: number | null;
+              expertRatingStarsText: string | null;
+            }>;
+            fakeSaleTraps: Array<{
+              ratingSource: string;
+              ratingStars5: number | null;
+              expertRatingStars5: number | null;
+            }>;
+          };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.ratingScale, '5-star');
+        assert.equal(body.data.comparisonScope, 'current_market_offers');
+        assert.equal(
+          body.data.canonicalUrl,
+          'https://rate.vn/deals?cat=smartphones'
+        );
+        assert.equal(
+          body.data.genuineDeals[0]?.verdict,
+          'lowest_current_price'
+        );
+        assert.equal(
+          body.data.genuineDeals[0]?.comparisonScope,
+          'current_market_offers'
+        );
+        assert.equal(body.data.genuineDeals[0]?.ratingSource, 'expert');
+        assert.equal(body.data.genuineDeals[0]?.expertRatingStars5, 4.2);
+        assert.equal(body.data.genuineDeals[0]?.expertRatingStarsText, '★ 4.2');
+        assert.equal(body.data.fakeSaleTraps[0]?.ratingSource, 'buyer');
+        assert.equal(body.data.fakeSaleTraps[0]?.ratingStars5, 4.4);
+        assert.equal(body.data.fakeSaleTraps[0]?.expertRatingStars5, null);
+
+        // Second request from same IP still returns static policy counters when cacheable
+        const res2 = await route.GET(
+          new NextRequest(`${BASE_URL}?locale=en`, {
+            headers: { 'x-forwarded-for': '203.0.113.50' },
+          })
+        );
+        assert.equal(res2.status, 200);
+        assert.equal(res2.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res2.headers.get('ratelimit-reset'), '60');
+      }
+    );
+  });
+
+  it('answers 200 Markdown when format=markdown', async () => {
+    await withStubbedRoute(
+      async () => HEALTHY_RESULT,
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?format=markdown&locale=en`, {
+            headers: { 'x-forwarded-for': '203.0.113.51' },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.match(res.headers.get('content-type') ?? '', /^text\/markdown/i);
+        assert.equal(
+          res.headers.get('cache-control'),
+          'public, s-maxage=300, stale-while-revalidate=600'
+        );
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.ok(res.headers.get('x-rate-data-freshness'));
+
+        const md = await res.text();
+        assert.match(md, /^# Rate AI Deal Digest/m);
+        assert.match(md, /https:\/\/rate\.vn\/smartphones\/iphone-16-256gb/);
+        assert.match(md, /★ 4\.2/);
+        assert.equal(EM_EN_DASH_RE.test(md), false);
+        assert.equal(TEN_POINT_RE.test(md), false);
+      }
+    );
+  });
+
+  it('emits Cache-Control: no-store and active per-client rate-limit headers when deal radar is degraded', async () => {
+    await withStubbedRoute(
+      async () => ({
+        ...HEALTHY_RESULT,
+        categoryMapDegraded: true,
+        degraded: true,
+      }),
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}`, {
+            headers: { 'x-forwarded-for': '203.0.113.52' },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('ratelimit-remaining'), '59');
+      }
+    );
+  });
+
+  it('answers 400 on invalid or duplicate query parameters', async () => {
+    await withStubbedRoute(
+      async () => HEALTHY_RESULT,
+      async (route) => {
+        const cases = [
+          `${BASE_URL}?format=xml`,
+          `${BASE_URL}?format=json&format=markdown`,
+          `${BASE_URL}?locale=fr`,
+          `${BASE_URL}?locale=vi&locale=en`,
+          `${BASE_URL}?category=unknown-slug`,
+          `${BASE_URL}?category=smartphones&category=laptops`,
+          `${BASE_URL}?limit=0`,
+          `${BASE_URL}?limit=21`,
+          `${BASE_URL}?limit=5.5`,
+          `${BASE_URL}?limit=2&limit=3`,
+        ];
+        for (const url of cases) {
+          const res = await route.GET(
+            new NextRequest(url, {
+              headers: { 'x-forwarded-for': '203.0.113.53' },
+            })
+          );
+          assert.equal(res.status, 400, `Expected 400 for ${url}`);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+          assert.ok(res.headers.get('x-rate-data-freshness'));
+        }
+      }
+    );
+  });
+
+  it('enforces the 60 req/min rate limit with 429 and no-store', async () => {
+    await withStubbedRoute(
+      async () => HEALTHY_RESULT,
+      async (route) => {
+        let lastStatus = 0;
+        let lastRes: Response | null = null;
+        for (let i = 0; i < 61; i += 1) {
+          const res = await route.GET(
+            new NextRequest(`${BASE_URL}`, {
+              headers: { 'x-forwarded-for': '203.0.113.99' },
+            })
+          );
+          lastStatus = res.status;
+          lastRes = res;
+        }
+        assert.equal(lastStatus, 429);
+        assert.equal(lastRes?.headers.get('cache-control'), 'no-store');
+        assert.ok(lastRes?.headers.get('retry-after'));
+        assert.equal(lastRes?.headers.get('ratelimit-remaining'), '0');
+      }
+    );
+  });
+
+  it('answers 503 with no-store on transient outages including nested causes, 57P0x, socket errors, and gateway statuses', async () => {
+    const cyclicError: { message: string; cause?: unknown } = {
+      message: 'non-transient cyclic',
+    };
+    cyclicError.cause = cyclicError;
+
+    const errors: unknown[] = [
+      new RateDataUnavailableError('outage', null),
+      Object.assign(new Error('pgrst002'), { code: 'PGRST002' }),
+      Object.assign(new Error('admin shutdown'), { code: '57P01' }),
+      Object.assign(new Error('crash shutdown'), { code: '57P02' }),
+      Object.assign(new Error('cannot connect now'), { code: '57P03' }),
+      new Error('outer', {
+        cause: new Error('mid', {
+          cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
+        }),
+      }),
+      new Error('outer', {
+        cause: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }),
+      }),
+      Object.assign(new Error('bad gateway'), { status: 502 }),
+      Object.assign(new Error('service unavailable'), { statusCode: 503 }),
+      Object.assign(new Error('gateway timeout'), { status: 504 }),
+    ];
+    for (const err of errors) {
+      await withStubbedRoute(
+        async () => {
+          throw err;
+        },
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(`${BASE_URL}`, {
+              headers: { 'x-forwarded-for': '203.0.113.54' },
+            })
+          );
+          assert.equal(res.status, 503);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(res.headers.get('x-rate-data-freshness'), 'unknown');
+          assert.equal(res.headers.get('ratelimit-remaining'), '59');
+          const body = (await res.json()) as { ok: boolean; code: string };
+          assert.equal(body.ok, false);
+          assert.equal(body.code, 'SERVICE_UNAVAILABLE');
+        }
+      );
+    }
+
+    const nonTransientErrors: unknown[] = [
+      Object.assign(new Error('bad request'), {
+        status: 400,
+        code: 'ECONNRESET',
+      }),
+      cyclicError,
+    ];
+    for (const err of nonTransientErrors) {
+      await withStubbedRoute(
+        async () => {
+          throw err;
+        },
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(`${BASE_URL}`, {
+              headers: { 'x-forwarded-for': '203.0.113.55' },
+            })
+          );
+          assert.equal(res.status, 500);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+        }
+      );
+    }
+  });
+
+  it('allowlists ai-digest in proxy.ts and documents it in OpenAPI 3.1.0', () => {
+    const proxyPath = path.resolve(__dirname, '../../../../../proxy.ts');
+    const proxySource = fs.readFileSync(proxyPath, 'utf8');
+    assert.match(proxySource, /'ai-digest'/);
+
+    const spec = buildRateOpenApiSpec('https://rate.vn');
+    assert.equal(spec.openapi, '3.1.0');
+    const op = spec.paths['/api/v1/rate/ai-digest']?.get;
+    assert.ok(op, 'OpenAPI must register GET /api/v1/rate/ai-digest');
+    assert.equal(op.operationId, 'getAiDealDigest');
+    for (const status of ['200', '400', '429', '500', '503']) {
+      assert.ok(op.responses[status], `Missing OpenAPI response ${status}`);
+    }
+    assert.ok(op.responses['200']?.content?.['application/json']);
+    assert.ok(op.responses['200']?.content?.['text/markdown']);
+    assert.ok(op.responses['200']?.headers?.['X-Rate-Data-Freshness']);
+    assert.ok(op.responses['200']?.headers?.['X-Content-Type-Options']);
+
+    const dealSchema = spec.components.schemas.AiDigestDealItem as {
+      properties: {
+        verdict: { enum: string[] };
+        comparisonScope: { enum: string[] };
+        ratingSource: { enum: string[] };
+      };
+    };
+    assert.deepEqual(dealSchema.properties.verdict.enum, [
+      'lowest_current_price',
+      'best_market_deal',
+      'inflated_fake_sale',
+    ]);
+    assert.deepEqual(dealSchema.properties.comparisonScope.enum, [
+      'current_market_offers',
+    ]);
+    assert.deepEqual(dealSchema.properties.ratingSource.enum, [
+      'expert',
+      'buyer',
+      'marketplace',
+      'none',
+    ]);
+
+    const serialized = JSON.stringify({
+      op,
+      schemas: {
+        payload: spec.components.schemas.AiDigestPayload,
+        deal: spec.components.schemas.AiDigestDealItem,
+        spread: spec.components.schemas.AiDigestSpreadItem,
+        cat: spec.components.schemas.AiDigestCategoryCount,
+      },
+    });
+    assert.equal(EM_EN_DASH_RE.test(serialized), false);
+    assert.equal(TEN_POINT_RE.test(serialized), false);
+    assert.equal(serialized.includes('genuine_all_time_low'), false);
+  });
+});
