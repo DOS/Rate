@@ -22,10 +22,10 @@ import {
 import { isOriginSchemaMissingError } from '@/lib/product-origin-profile';
 import { getRateClient } from '@/lib/rate-api';
 import {
-  classifyHttpOutcome,
-  extractRequestUserAgent,
-  recordPublicApiCallMetric,
-  startMonotonicTimer,
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  resolveNewestFreshnessIso,
+  withPublicApiTelemetry,
 } from '@/server/rate/agent-telemetry';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -102,6 +102,7 @@ const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...EVIDENCE_CORS_HEADERS,
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
 
 const NOT_FOUND_CACHE_CONTROL =
@@ -232,7 +233,8 @@ function buildNullProtoRateLimitResponse(
       lower === 'ratelimit-reset' ||
       lower === 'ratelimit-policy' ||
       lower === 'retry-after' ||
-      lower === 'access-control-expose-headers'
+      lower === 'access-control-expose-headers' ||
+      lower === 'x-rate-data-freshness'
     ) {
       continue;
     }
@@ -249,10 +251,11 @@ function buildNullProtoRateLimitResponse(
   );
   setOwnProperty(headers, 'RateLimit-Reset', rlHeaders['RateLimit-Reset']);
   setOwnProperty(headers, 'Retry-After', String(effectiveResetSeconds));
+  setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   setOwnProperty(
     headers,
     'Access-Control-Expose-Headers',
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
   );
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
@@ -1041,6 +1044,7 @@ function buildNotFoundResponse(rateLimitLimit: number): NextResponse {
       ),
       'Cache-Control': NOT_FOUND_CACHE_CONTROL,
       'X-Content-Type-Options': 'nosniff',
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     })
   );
 }
@@ -1136,7 +1140,9 @@ async function handleOriginEvidenceGet(
     const client = getRateClient();
     const rawRes: unknown = await client
       .from('product_attestations')
-      .select('attestation_uid, evidence_bundle_hash, canonical_jcs_bytes')
+      .select(
+        'attestation_uid, evidence_bundle_hash, canonical_jcs_bytes, created_at, updated_at'
+      )
       .eq('chain_id', chainId)
       .eq('attestation_uid', normalizedUid)
       .maybeSingle();
@@ -1319,6 +1325,17 @@ async function handleOriginEvidenceGet(
       return buildIntegrityMismatchResponse(rateLimitCheck);
     }
 
+    const updatedAtProp = tryReadEvidenceOwnProp(data, 'updated_at');
+    const createdAtProp = tryReadEvidenceOwnProp(data, 'created_at');
+    const freshnessCandidates: unknown[] = [];
+    if (updatedAtProp.ok && updatedAtProp.present) {
+      freshnessCandidates.push(updatedAtProp.value);
+    }
+    if (createdAtProp.ok && createdAtProp.present) {
+      freshnessCandidates.push(createdAtProp.value);
+    }
+    const freshness = resolveNewestFreshnessIso(freshnessCandidates);
+
     return new NextResponse(
       rawBytes,
       buildNullProtoResponseInit(200, {
@@ -1331,6 +1348,7 @@ async function handleOriginEvidenceGet(
         'Cache-Control': IMMUTABLE_CACHE_CONTROL,
         'X-Content-SHA256': actualHash,
         'X-Content-Type-Options': 'nosniff',
+        [DATA_FRESHNESS_HEADER]: freshness,
       })
     );
   } catch (error) {
@@ -1358,29 +1376,9 @@ export async function GET(
   request: NextRequest | Request,
   context: OriginEvidenceRouteContext
 ) {
-  const readElapsedMs = startMonotonicTimer();
-
-  let userAgent: string | null = null;
-  try {
-    const rawUa = extractRequestUserAgent(request);
-    userAgent = typeof rawUa === 'string' ? rawUa : null;
-  } catch {
-    userAgent = null;
-  }
-
-  const response = await handleOriginEvidenceGet(request, context);
-
-  try {
-    const status = typeof response.status === 'number' ? response.status : 500;
-    recordPublicApiCallMetric({
-      endpoint: '/api/v1/rate/origin-evidence/[uid]',
-      userAgent,
-      outcome: classifyHttpOutcome(status),
-      durationMs: readElapsedMs(),
-    });
-  } catch {
-    // Telemetry failures must never reject API responses.
-  }
-
-  return response;
+  return withPublicApiTelemetry(
+    '/api/v1/rate/origin-evidence/[uid]',
+    request,
+    () => handleOriginEvidenceGet(request, context)
+  );
 }

@@ -12708,12 +12708,9 @@ const NON_PUBLIC_RATE_LIMIT_200_PATHS = new Set<string>([
 /**
  * Public agent GET paths listed in `PUBLIC_API_ENDPOINTS` whose route handlers
  * do not yet emit the `X-Rate-Data-Freshness` response header at runtime.
- * Keep this set in sync with route implementations so OpenAPI stays truthful.
+ * Every public agent GET route now emits `X-Rate-Data-Freshness` (DOS/Rate#6246).
  */
-const UNINSTRUMENTED_FRESHNESS_GET_PATHS = new Set<string>([
-  '/api/v1/rate/origin-lookup',
-  '/api/v1/rate/origin-evidence/{uid}',
-]);
+const UNINSTRUMENTED_FRESHNESS_GET_PATHS = new Set<string>();
 
 const FRESHNESS_HEADER_PUBLIC_GET_PATHS = new Set<string>([
   ...PUBLIC_API_ENDPOINTS.map((endpoint) =>

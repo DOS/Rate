@@ -439,13 +439,9 @@ function testSanitizeOpenApiValueGuards() {
 }
 
 async function testFreshnessHeaderOpenApiParity() {
-  // Endpoints in PUBLIC_API_ENDPOINTS whose route handlers do not yet set the
-  // X-Rate-Data-Freshness header at runtime. Self-checked below so OpenAPI
-  // stays honest and this allowlist must be updated when they are wired up.
-  const uninstrumentedGetEndpoints = new Set<string>([
-    '/api/v1/rate/origin-lookup',
-    '/api/v1/rate/origin-evidence/[uid]',
-  ]);
+  // Every public agent GET route in PUBLIC_API_ENDPOINTS now emits
+  // X-Rate-Data-Freshness at runtime (DOS/Rate#6246).
+  const uninstrumentedGetEndpoints = new Set<string>();
   const instrumentedPostEndpoints = new Set<string>([
     '/api/v1/rate/watchlist/intent-match',
     '/api/v1/rate/watchlist/intent-check',
@@ -560,7 +556,7 @@ async function testFreshnessHeaderOpenApiParity() {
     }
   }
 
-  assert.equal(verifiedGetCount, 23);
+  assert.equal(verifiedGetCount, 25);
 
   // /api/v1/rate/openapi.json alias shares openapi-route.ts and emits unknown.
   assert.deepEqual(
