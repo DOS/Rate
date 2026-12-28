@@ -1,6 +1,7 @@
 import 'server-only';
 import { NextResponse, type NextRequest } from 'next/server';
 import { buildRateOpenApiSpec } from './openapi';
+import { withPublicApiTelemetry } from './agent-telemetry';
 import { PUBLIC_API_CORS_HEADERS, jsonApiError } from './api-handler';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
@@ -35,6 +36,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CTRL_CHAR_RE = /\p{Cc}/u;
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
 
 function safeArrayLength(arr: readonly unknown[]): number {
   try {
@@ -103,7 +108,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -156,7 +161,7 @@ function sanitizeOpenApiValueInternal(
         const key = keys[i];
         if (key === undefined) continue;
         const cleanKey = sanitizeLoneSurrogates(key);
-        if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+        if (!cleanKey || isUnsafeKey(cleanKey)) continue;
         let prop: unknown;
         try {
           if (!Object.hasOwn(value, key)) continue;
@@ -187,7 +192,7 @@ function readOwnRecord(
   obj: Record<string, unknown>,
   key: string
 ): Record<string, unknown> | null {
-  if (UNSAFE_KEYS.has(key) || !Object.hasOwn(obj, key)) return null;
+  if (isUnsafeKey(key) || !Object.hasOwn(obj, key)) return null;
   const val = obj[key];
   return isPlainRecord(val) ? val : null;
 }
@@ -670,7 +675,19 @@ export async function handleOpenApiOptions(): Promise<NextResponse> {
   });
 }
 
+/**
+ * Serves `/api/v1/rate/openapi` and `/api/v1/rate/openapi.json`, which share one
+ * metric endpoint tag. The spec is static, so its data freshness is `unknown`.
+ */
 export async function handleOpenApiGet(
+  request: Request | NextRequest
+): Promise<NextResponse> {
+  return withPublicApiTelemetry('/api/v1/rate/openapi', request, () =>
+    buildOpenApiResponse(request)
+  );
+}
+
+async function buildOpenApiResponse(
   request: Request | NextRequest
 ): Promise<NextResponse> {
   try {

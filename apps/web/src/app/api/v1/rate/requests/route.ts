@@ -11,6 +11,11 @@ import {
 } from '@/lib/client-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
+  DATA_FRESHNESS_HEADER,
+  safeExtractCreatedRecordsFreshness,
+  withPublicApiTelemetry,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
@@ -1347,6 +1352,12 @@ export function OPTIONS(_request?: Request) {
 }
 
 export async function GET(request: NextRequest) {
+  return withPublicApiTelemetry('/api/v1/rate/requests', request, () =>
+    handleRequestsGet(request)
+  );
+}
+
+async function handleRequestsGet(request: NextRequest): Promise<Response> {
   let noStoreHeaders: Record<string, string> = sanitizePublicNoStoreHeaders();
   try {
     noStoreHeaders = buildRuntimeGetHeaders(false);
@@ -1391,7 +1402,12 @@ export async function GET(request: NextRequest) {
       },
       {
         status: 200,
-        headers: buildRuntimeGetHeaders(result.canCache),
+        headers: {
+          ...buildRuntimeGetHeaders(result.canCache),
+          [DATA_FRESHNESS_HEADER]: safeExtractCreatedRecordsFreshness(
+            result.requests
+          ),
+        },
       }
     );
   } catch (error) {

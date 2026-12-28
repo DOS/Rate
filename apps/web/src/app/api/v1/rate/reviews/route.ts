@@ -14,6 +14,11 @@ import {
   isCachedPublishedMasterProduct,
 } from '@/server/rate';
 import {
+  DATA_FRESHNESS_HEADER,
+  safeExtractCreatedRecordsFreshness,
+  withPublicApiTelemetry,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
   parseReviewsQueryParams,
@@ -741,6 +746,12 @@ export async function OPTIONS() {
  * Returns AI-audited user and expert reviews + JReviews summary for a master product.
  */
 export async function GET(request: NextRequest) {
+  return withPublicApiTelemetry('/api/v1/rate/reviews', request, () =>
+    handleReviewsGet(request)
+  );
+}
+
+async function handleReviewsGet(request: NextRequest): Promise<NextResponse> {
   try {
     const headers = safeRequestHeaders(request);
     const searchParamsResult = safeGetSearchParams(request);
@@ -886,6 +897,8 @@ export async function GET(request: NextRequest) {
       status: 200,
       headers: {
         ...REVIEWS_CORS_HEADERS,
+        [DATA_FRESHNESS_HEADER]:
+          safeExtractCreatedRecordsFreshness(sanitizedReviews),
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
       },
     });
