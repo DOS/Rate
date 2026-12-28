@@ -177,12 +177,24 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
       join(COMPARE_DIR, 'VersusInteractiveScoreboard.tsx'),
       'utf8'
     );
-    const radarIdx = scoreboardSrc.indexOf('data-testid="versus-radar-row"');
-    const mountIdx = scoreboardSrc.indexOf('<LazyVersusAiTimingVerdict');
-    assert.ok(radarIdx > 0, 'versus-radar-row must exist');
+    assert.equal(
+      scoreboardSrc.includes('LazyVersusAiTimingVerdict'),
+      false,
+      'VersusInteractiveScoreboard must stay decoupled from LazyVersusAiTimingVerdict'
+    );
+
+    const comparePageSrc = readFileSync(
+      join(COMPARE_DIR, '../../app/[locale]/compare/[versus]/page.tsx'),
+      'utf8'
+    );
+    const scoreboardIdx = comparePageSrc.indexOf(
+      '<VersusInteractiveScoreboard'
+    );
+    const mountIdx = comparePageSrc.indexOf('<LazyVersusAiTimingVerdict');
+    assert.ok(scoreboardIdx > 0, 'VersusInteractiveScoreboard must exist');
     assert.ok(
-      mountIdx > radarIdx,
-      'LazyVersusAiTimingVerdict must mount right below versus-radar-row'
+      mountIdx > scoreboardIdx,
+      'LazyVersusAiTimingVerdict must mount right after VersusInteractiveScoreboard'
     );
   });
 

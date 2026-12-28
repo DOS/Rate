@@ -53,7 +53,6 @@ import {
   type CategoryCriterionWeights,
 } from '@/lib/use-case-weights-core';
 import UseCaseWeightBar from './UseCaseWeightBar';
-import LazyVersusAiTimingVerdict from './LazyVersusAiTimingVerdict';
 import {
   getRadarSignal,
   RADAR_CSV_HEADERS,
@@ -2578,37 +2577,6 @@ export default function VersusInteractiveScoreboard({
           </div>
         </div>
       </Card>
-      <LazyVersusAiTimingVerdict
-        itemA={{
-          slug: scoreA.slug,
-          name: scoreA.name,
-          brand: scoreA.brand,
-          categorySlug: scoreA.categorySlug,
-          categoryPath: scoreA.categoryPath,
-          thumbnail: scoreA.thumbnail || null,
-          minPrice: safeMinPriceA,
-          entityType: scoreA.product?.entity_type,
-          currency: resolveListingPriceCurrency({
-            master: scoreA.product,
-            categorySlug: scoreA.categorySlug,
-          }),
-        }}
-        itemB={{
-          slug: scoreB.slug,
-          name: scoreB.name,
-          brand: scoreB.brand,
-          categorySlug: scoreB.categorySlug,
-          categoryPath: scoreB.categoryPath,
-          thumbnail: scoreB.thumbnail || null,
-          minPrice: safeMinPriceB,
-          entityType: scoreB.product?.entity_type,
-          currency: resolveListingPriceCurrency({
-            master: scoreB.product,
-            categorySlug: scoreB.categorySlug,
-          }),
-        }}
-        locale={locale}
-      />
     </>
   );
 }
