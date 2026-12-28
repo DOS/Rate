@@ -151,24 +151,36 @@ describe('DOS/Rate#6142 Wave 201 business-slug separator normalization in comple
       hasMore: false,
     });
 
-    const trailingDotFallbackSeen: Array<string | null | undefined> = [];
-    const trailingDotFallbackRes = await callBusinessComplete('cellphones.', {
+    const trailingDotQueriesSeen: Array<string | null | undefined> = [];
+    const trailingDotSubsetRes = await callBusinessComplete('fpt.', {
       listPublicBusinesses: async (options) => {
-        trailingDotFallbackSeen.push(options?.q);
-        if (options?.q === 'cellphones') {
+        trailingDotQueriesSeen.push(options?.q);
+        // Simulate raw query matching only fpt.vn while normalized `fpt` matches both.
+        if (options?.q === 'fpt.') {
           return {
-            businesses: [fakeBusiness('cellphones')],
+            businesses: [fakeBusiness('fpt-vn', { primary_domain: 'fpt.vn' })],
             total: 1,
+          };
+        }
+        if (options?.q === 'fpt') {
+          return {
+            businesses: [
+              fakeBusiness('fpt-vn', { primary_domain: 'fpt.vn' }),
+              fakeBusiness('fptshop-com-vn', {
+                primary_domain: 'fptshop.com.vn',
+              }),
+            ],
+            total: 2,
           };
         }
         return { businesses: [], total: 0 };
       },
     });
-    assert.equal(trailingDotFallbackRes.status, 200);
-    assert.deepEqual(trailingDotFallbackSeen, ['cellphones.', 'cellphones']);
-    assert.deepEqual(trailingDotFallbackRes.json.result?.completion, {
-      values: ['cellphones'],
-      total: 1,
+    assert.equal(trailingDotSubsetRes.status, 200);
+    assert.deepEqual(trailingDotQueriesSeen, ['fpt']);
+    assert.deepEqual(trailingDotSubsetRes.json.result?.completion, {
+      values: ['fpt-vn', 'fptshop-com-vn'],
+      total: 2,
       hasMore: false,
     });
 

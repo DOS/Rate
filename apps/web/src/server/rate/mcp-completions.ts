@@ -1046,9 +1046,14 @@ async function readLiveBusinessSlugs(
       seen.add(candidate);
       searchQueries.push(candidate);
     };
-    add(rawLower);
-    if (hasDiacritics) {
-      add(foldedRaw);
+    const hasEdgeStrippedSep =
+      BUSINESS_LEADING_SEP_RE.test(rawLower[0]!) ||
+      BUSINESS_TRAILING_NON_SLUG_SEP_RE.test(rawLower[rawLower.length - 1]!);
+    if (!hasEdgeStrippedSep) {
+      add(rawLower);
+      if (hasDiacritics) {
+        add(foldedRaw);
+      }
     }
     add(normalizedPrefix);
     if (hasDiacritics) {
