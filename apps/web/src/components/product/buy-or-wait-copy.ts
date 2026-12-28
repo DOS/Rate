@@ -37,6 +37,9 @@ export interface BuyOrWaitCopy {
   readonly autoWatchConfirmed: string;
   readonly autoWatchSaveError: string;
   readonly watchlistLink: string;
+  readonly askClawBtn: string;
+  readonly askClawPromptReady: string;
+  readonly askClawPromptEarly: string;
   readonly errorMessage: string;
   readonly notFoundMessage: string;
   readonly retryBtn: string;
@@ -93,6 +96,11 @@ const VI_COPY: BuyOrWaitCopy = {
   autoWatchSaveError:
     'Không thể lưu vào danh sách theo dõi trên trình duyệt này. Vui lòng thử lại.',
   watchlistLink: 'Xem danh sách theo dõi',
+  askClawBtn: 'Hỏi DOS Claw lý do',
+  askClawPromptReady:
+    'Giải thích lý do khuyến nghị "{verdict}" cho sản phẩm "{name}" (mã: {slug}, độ tin cậy: {confidence}%). Nên mua ngay lúc này hay chờ giảm giá thêm?',
+  askClawPromptEarly:
+    'Giải thích nhận định Mua hay Chờ cho sản phẩm "{name}" (mã: {slug}, trạng thái: {status}). Nên mua ngay hay chờ thêm, và cần lưu ý những tín hiệu giá nào?',
   errorMessage: 'Chưa thể tải tư vấn Mua hay Chờ lúc này.',
   notFoundMessage: 'Sản phẩm này chưa có dữ liệu tư vấn thời điểm mua.',
   retryBtn: 'Thử lại',
@@ -148,6 +156,11 @@ const EN_COPY: BuyOrWaitCopy = {
   autoWatchSaveError:
     'Could not save to your watchlist in this browser. Please try again.',
   watchlistLink: 'Open watchlist',
+  askClawBtn: 'Ask DOS Claw why',
+  askClawPromptReady:
+    'Explain why "{name}" (slug: {slug}) has the "{verdict}" Buy-or-Wait verdict ({confidence}% confidence). Should I buy now or wait for a better price drop?',
+  askClawPromptEarly:
+    'Explain the Buy-or-Wait outlook for "{name}" (slug: {slug}, status: {status}). Should I buy now or wait, and which price signals are missing or most important?',
   errorMessage: 'Unable to load Buy-or-Wait advice right now.',
   notFoundMessage:
     'No Buy-or-Wait timing data is available for this product yet.',

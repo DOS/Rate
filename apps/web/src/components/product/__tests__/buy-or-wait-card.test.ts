@@ -97,6 +97,7 @@ async function runTests() {
       {
         BuyOrWaitCard,
         buildBuyOrWaitApiUrl,
+        buildBuyOrWaitAssistantPrompt,
         buildBuyOrWaitWatchlistItem,
         formatBuyOrWaitTargetPrice,
         mergeBuyOrWaitWatchlistItem,
@@ -838,6 +839,145 @@ async function runTests() {
       false,
       'Must never format a VND target as a percentage'
     );
+
+    // 10. DOS Claw handoff prompt builder & button visibility (DOS/Rate#6021).
+    assert.equal(
+      buildBuyOrWaitAssistantPrompt({
+        slug: 'vcb-12m',
+        name: 'VCB 12M',
+        locale: 'en',
+        currency: 'PCT',
+        verdict: 'wait_for_drop',
+        insufficientData: false,
+        confidence: 65,
+      }),
+      null,
+      'PCT items must never generate a Buy-or-Wait discount prompt'
+    );
+
+    const readyPromptEn = buildBuyOrWaitAssistantPrompt({
+      slug: 'iphone-16-pro-max-256gb',
+      name: 'iPhone 16 Pro Max \u2014 256GB',
+      locale: 'en',
+      currency: 'VND',
+      verdict: 'buy_now',
+      insufficientData: false,
+      confidence: 82,
+    });
+    assert.ok(readyPromptEn);
+    assert.ok(readyPromptEn.includes('iPhone 16 Pro Max - 256GB'));
+    assert.ok(readyPromptEn.includes('Buy now'));
+    assert.ok(readyPromptEn.includes('82%'));
+    assert.equal(/[\u2013\u2014]/.test(readyPromptEn), false);
+
+    const earlyPromptVi = buildBuyOrWaitAssistantPrompt({
+      slug: 'new-phone',
+      name: 'Điện thoại mới',
+      locale: 'vi',
+      currency: 'VND',
+      verdict: 'buy_now',
+      insufficientData: true,
+      confidence: 35,
+      statusLabel: 'Dữ liệu đang tích lũy',
+    });
+    assert.ok(earlyPromptVi);
+    assert.ok(earlyPromptVi.includes('Dữ liệu đang tích lũy'));
+    assert.equal(
+      earlyPromptVi.includes('"Mua ngay"'),
+      false,
+      'Insufficient data prompt must not assert a firm Mua ngay verdict'
+    );
+    assert.equal(/[\u2013\u2014]/.test(earlyPromptVi), false);
+
+    const prevAssistantEnv = process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+    try {
+      delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      const disabledHtml = renderToStaticMarkup(
+        React.createElement(BuyOrWaitCard, {
+          slug: 'iphone-16-pro-max-256gb',
+          name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          categoryPath: '/smartphones',
+          categorySlug: 'smartphones',
+          thumbnail: null,
+          currentMinPrice: 28_990_000,
+          currency: 'VND',
+          locale: 'en',
+          initialData: makePayload({ locale: 'en' }),
+        })
+      );
+      assert.equal(
+        disabledHtml.includes('data-testid="buy-or-wait-ask-claw-btn"'),
+        false,
+        'Ask DOS Claw button must stay hidden when assistant flag is off'
+      );
+
+      process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = 'true';
+      const enabledVndHtml = renderToStaticMarkup(
+        React.createElement(BuyOrWaitCard, {
+          slug: 'iphone-16-pro-max-256gb',
+          name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          categoryPath: '/smartphones',
+          categorySlug: 'smartphones',
+          thumbnail: null,
+          currentMinPrice: 28_990_000,
+          currency: 'VND',
+          locale: 'en',
+          initialData: makePayload({ locale: 'en' }),
+        })
+      );
+      assert.ok(
+        enabledVndHtml.includes('data-testid="buy-or-wait-ask-claw-btn"')
+      );
+      assert.ok(enabledVndHtml.includes('Ask DOS Claw why'));
+
+      const enabledVndViHtml = renderToStaticMarkup(
+        React.createElement(BuyOrWaitCard, {
+          slug: 'iphone-16-pro-max-256gb',
+          name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          categoryPath: '/smartphones',
+          categorySlug: 'smartphones',
+          thumbnail: null,
+          currentMinPrice: 28_990_000,
+          currency: 'VND',
+          locale: 'vi',
+          initialData: makePayload({ locale: 'vi' }),
+        })
+      );
+      assert.ok(enabledVndViHtml.includes('Hỏi DOS Claw lý do'));
+
+      const enabledPctHtml = renderToStaticMarkup(
+        React.createElement(BuyOrWaitCard, {
+          slug: 'vcb-12m',
+          name: 'VCB 12M',
+          brand: 'VCB',
+          categoryPath: '/bank-savings',
+          categorySlug: 'bank-savings',
+          thumbnail: null,
+          currentMinPrice: 5.5,
+          currency: 'PCT',
+          locale: 'en',
+          initialData: makePayload({
+            slug: 'vcb-12m',
+            locale: 'en',
+            currency: 'PCT',
+          }),
+        })
+      );
+      assert.equal(
+        enabledPctHtml.includes('data-testid="buy-or-wait-ask-claw-btn"'),
+        false,
+        'Ask DOS Claw button must stay hidden on PCT/unsupported cards'
+      );
+    } finally {
+      if (prevAssistantEnv === undefined) {
+        delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      } else {
+        process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = prevAssistantEnv;
+      }
+    }
   } finally {
     restoreLink();
   }

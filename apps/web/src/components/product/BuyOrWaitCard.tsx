@@ -1,6 +1,10 @@
 'use client';
 
 import { useEffect, useId, useState } from 'react';
+import {
+  isRateAssistantEnabled,
+  openAssistantWithPrompt,
+} from '@/components/assistant/LazyAssistantHost';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge, type BadgeVariant } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -320,6 +324,55 @@ export function parseBuyOrWaitResponse(
       ...(omnibusStatus !== undefined ? { omnibusStatus } : {}),
     },
   };
+}
+
+export function buildBuyOrWaitAssistantPrompt(params: {
+  readonly slug: string;
+  readonly name: string;
+  readonly locale: BuyOrWaitCopyLocale;
+  readonly currency: 'VND' | 'PCT';
+  readonly verdict: BuyOrWaitVerdict;
+  readonly insufficientData: boolean;
+  readonly confidence: number;
+  readonly statusLabel?: string;
+}): string | null {
+  if (params.currency === 'PCT') return null;
+  const copy = getBuyOrWaitCopy(params.locale);
+  const safeSlug = sanitizeCardSlug(params.slug);
+  const cleanedName = sanitizeInlineText(params.name, 160).replace(
+    /[\u2013\u2014]/g,
+    '-'
+  );
+  const safeName =
+    cleanedName ||
+    safeSlug ||
+    (params.locale === 'en' ? 'this product' : 'sản phẩm này');
+  const safeSlugLabel = safeSlug || 'n/a';
+  const safeConfidence = Number.isFinite(params.confidence)
+    ? Math.max(0, Math.min(100, Math.round(params.confidence)))
+    : 0;
+  const safeStatus =
+    sanitizeInlineText(params.statusLabel, 80).replace(
+      /[\u2013\u2014]/g,
+      '-'
+    ) || copy.insufficientDataBadge;
+  const prompt = params.insufficientData
+    ? formatBuyOrWaitTemplate(copy.askClawPromptEarly, {
+        name: safeName,
+        slug: safeSlugLabel,
+        status: safeStatus,
+      })
+    : formatBuyOrWaitTemplate(copy.askClawPromptReady, {
+        name: safeName,
+        slug: safeSlugLabel,
+        verdict: copy.verdicts[params.verdict],
+        confidence: safeConfidence,
+      });
+  const bounded = prompt
+    .replace(/[\u2013\u2014]/g, '-')
+    .slice(0, 1_800)
+    .trim();
+  return bounded || null;
 }
 
 export function formatBuyOrWaitTargetPrice(
@@ -735,6 +788,26 @@ export function BuyOrWaitCard({
     !isSavedAtSuggested &&
     existingTarget !== null &&
     existingTarget > 0;
+  const assistantEnabled = isRateAssistantEnabled();
+  const askClawPrompt =
+    assistantEnabled && !isPct
+      ? buildBuyOrWaitAssistantPrompt({
+          slug: activeSlug || data.slug,
+          name: activeItem.name,
+          locale: resolvedLocale,
+          currency: activeCurrency,
+          verdict: data.verdict,
+          insufficientData: data.insufficientData,
+          confidence: data.confidence,
+          statusLabel: statusBadgeText,
+        })
+      : null;
+  const canAskClaw = assistantEnabled && !isPct && askClawPrompt !== null;
+
+  const handleAskClaw = () => {
+    if (!canAskClaw || !askClawPrompt) return;
+    openAssistantWithPrompt(askClawPrompt);
+  };
 
   const handleAutoWatch = () => {
     if (!canAutoWatch || !activeSlug) return;
@@ -977,6 +1050,18 @@ export function BuyOrWaitCard({
                 data-testid="buy-or-wait-autowatch-btn"
               >
                 {autoWatchBtnLabel}
+              </Button>
+            )}
+            {canAskClaw && (
+              <Button
+                type="button"
+                variant="outline"
+                wrap
+                className="min-h-[44px] w-full sm:w-auto"
+                onClick={handleAskClaw}
+                data-testid="buy-or-wait-ask-claw-btn"
+              >
+                {copy.askClawBtn}
               </Button>
             )}
             <IntentLink
