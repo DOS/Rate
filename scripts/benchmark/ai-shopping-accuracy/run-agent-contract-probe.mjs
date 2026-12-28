@@ -7966,7 +7966,7 @@ function sanitizeDiscoveryText(value, maxLength = 48) {
 }
 
 const AMBIGUOUS_AUTHORITY_USERINFO_RE =
-  /\/\/(?!\[REDACTED:credentials\]@)[^\s]*@/i;
+  /\/\/(?!\[REDACTED:credentials\]@)[\s\S]*@/i;
 const NESTED_DOUBLE_SLASH_RE = /(?:\/|%(?:25)*2f){2}/i;
 const ENCODED_OR_LITERAL_AT_RE = /@|%(?:25)*40/i;
 

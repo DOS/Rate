@@ -2632,6 +2632,29 @@ test('issue #6318: safeFormatErrorValue strips credential fields recursively and
   ]) {
     assert.equal(escapedErr.includes(secret), false, `secret leaked in escaped/extended error text: ${secret} -> ${escapedErr}`);
   }
+
+  // Long (300+ char) escaped token/cookie, unterminated escaped value, and Digest quoted params.
+  const longToken = 'L'.repeat(320);
+  const longCookie = `sid=${'C'.repeat(320)}`;
+  const longEscapedErr = redactAndBoundErrorText(
+    `{\\"access_token\\":\\"${longToken}\\"} {\\"Cookie\\":\\"${longCookie}\\"}`,
+    1000
+  );
+  assert.equal(longEscapedErr.includes('L'.repeat(20)), false, longEscapedErr);
+  assert.equal(longEscapedErr.includes('C'.repeat(20)), false, longEscapedErr);
+
+  const unterminatedErr = redactAndBoundErrorText(
+    '{\\"access_token\\":\\"unterminated-secret-value-12345',
+    500
+  );
+  assert.equal(unterminatedErr.includes('unterminated-secret-value-12345'), false, unterminatedErr);
+
+  const digestErr = redactAndBoundErrorText(
+    'Authorization: Digest username="bob-secret", realm="rate", response="digest-hash-99999"',
+    500
+  );
+  assert.equal(digestErr.includes('bob-secret'), false, digestErr);
+  assert.equal(digestErr.includes('digest-hash-99999'), false, digestErr);
 });
 
 test('issue #6318: postJsonWithTimeout strips credential fields from HTTP error JSON bodies lacking error.message', async () => {

@@ -1146,9 +1146,10 @@ const REDACT_JWT_RE = new RegExp(JWT_PII_RE.source, `${JWT_PII_RE.flags}g`);
 const REDACT_PROVIDER_KEY_RE =
   /\b(?:sk-ant-(?:api\d+-)?[A-Za-z0-9_-]{16,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b/g;
 const CREDENTIAL_QUOTED_VALUE_SRC =
-  '(?:\\\\+"(?:(?!\\\\+")[\\s\\S]){0,256}?\\\\+"|"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\')';
+  '(?:\\\\+"(?:(?!\\\\+")[\\s\\S])*?(?:\\\\+"|$)|"(?:\\\\.|[^"\\\\])*(?:"|$)|\'(?:\\\\.|[^\'\\\\])*(?:\'|$))';
+const AUTH_PARAM_SRC = `[A-Za-z0-9_-]+=(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)`;
 const REDACT_AUTH_HEADER_RE = new RegExp(
-  `(?<![a-zA-Z0-9])(?:proxy[-_]?)?authorization(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|(?:[A-Za-z][A-Za-z0-9+._-]*\\s+)?[^\\s"',;}\\\\]+(?:\\s*,\\s*[A-Za-z0-9_-]+=[^\\s"',;}\\\\]+)*)`,
+  `(?<![a-zA-Z0-9])(?:proxy[-_]?)?authorization(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|(?:[A-Za-z][A-Za-z0-9+._-]*\\s+)?(?:${AUTH_PARAM_SRC}|[^\\s"',;}\\\\]+)(?:\\s*,\\s*${AUTH_PARAM_SRC})*)`,
   'gi'
 );
 const REDACT_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
