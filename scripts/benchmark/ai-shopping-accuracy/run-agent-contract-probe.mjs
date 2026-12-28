@@ -3403,9 +3403,9 @@ const EMAIL_IN_TEXT_GLOBAL_RE =
   /[^\s"'`<>()\[\]{},;:@]+@(?:[\p{L}\p{M}\p{N}-]+\.)+[\p{L}\p{M}\p{N}]{2,}|[^\s"'`<>()\[\]{},;:@]+@[\p{L}\p{M}\p{N}-]+/gu;
 const DIGIT_RUN_GLOBAL_RE = /\+?\d(?:[^\p{L}\d]*\d){8,}/gu;
 const LEADING_DIGIT_RUN_RE = /^\+?\d(?:[^\p{L}\d]*\d){8,}/u;
-const LEADING_CONTIGUOUS_DIGIT_RUN_RE = /^(?:\+?84|0)?\d{9,}(?![\p{L}\d])/;
+const LEADING_CONTIGUOUS_DIGIT_RUN_RE = /^(?:\+?84|0)?\d{9,}(?![\p{L}\d])/u;
 const LEADING_TIMESTAMP_PREFIX_RE =
-  /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?![\p{L}\d])/;
+  /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?![\p{L}\d])/u;
 const STANDARD_TIMESTAMP_GLOBAL_RE =
   /(?<![\p{L}\d])(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?( ?[+-](?:[01]\d|2[0-3]):?[0-5]\d|Z)?(?![\p{L}\d]|\.\d)/gu;
 const IMEI_OR_SERIAL_DIGITS_RE = /^\d{14,17}$/;
