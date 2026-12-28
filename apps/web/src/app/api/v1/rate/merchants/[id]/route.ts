@@ -819,6 +819,67 @@ function safeExtractMerchantProfileFreshness(
   }
 }
 
+export async function GET(request: Request, context: RouteContext) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleMerchantProfileGet(request, context);
+  } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      const outageBody = Object.create(null) as Record<string, unknown>;
+      setOwnProperty(outageBody, 'ok', false);
+      setOwnProperty(
+        outageBody,
+        'error',
+        'Merchant profile is temporarily unavailable'
+      );
+      setOwnProperty(outageBody, 'code', 'SERVICE_UNAVAILABLE');
+      response = NextResponse.json(outageBody, {
+        status: 503,
+        headers: ERROR_HEADERS,
+      });
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to fetch merchant profile',
+        safeIsError(error) ? error : undefined,
+        ERROR_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/merchants/[id]',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
+}
+
 async function handleMerchantProfileGet(
   request: Request,
   context: RouteContext
@@ -927,65 +988,4 @@ async function handleMerchantProfileGet(
       ERROR_HEADERS
     );
   }
-}
-
-export async function GET(request: Request, context: RouteContext) {
-  const readElapsedMs = startMonotonicTimer();
-
-  let userAgent: string | null = null;
-  try {
-    const rawUa = extractRequestUserAgent(request);
-    userAgent = typeof rawUa === 'string' ? rawUa : null;
-  } catch {
-    userAgent = null;
-  }
-
-  let response: NextResponse;
-  try {
-    response = await handleMerchantProfileGet(request, context);
-  } catch (error) {
-    if (safeIsRateDataUnavailableError(error)) {
-      const outageBody = Object.create(null) as Record<string, unknown>;
-      setOwnProperty(outageBody, 'ok', false);
-      setOwnProperty(
-        outageBody,
-        'error',
-        'Merchant profile is temporarily unavailable'
-      );
-      setOwnProperty(outageBody, 'code', 'SERVICE_UNAVAILABLE');
-      response = NextResponse.json(outageBody, {
-        status: 503,
-        headers: ERROR_HEADERS,
-      });
-    } else {
-      response = jsonApiError(
-        500,
-        'Failed to fetch merchant profile',
-        safeIsError(error) ? error : undefined,
-        ERROR_HEADERS
-      );
-    }
-  }
-
-  try {
-    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
-      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
-    }
-  } catch {
-    // Never let freshness header enforcement break a built response.
-  }
-
-  try {
-    const status = typeof response.status === 'number' ? response.status : 500;
-    recordPublicApiCallMetric({
-      endpoint: '/api/v1/rate/merchants/[id]',
-      userAgent,
-      outcome: classifyHttpOutcome(status),
-      durationMs: readElapsedMs(),
-    });
-  } catch {
-    // Telemetry failures must never reject API responses.
-  }
-
-  return response;
 }
