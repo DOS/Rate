@@ -17,6 +17,7 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
 } from '@/server/rate/agent-telemetry';
+import type * as ComboCartRouteModule from '../combo-cart/route';
 import type * as LeaderboardRouteModule from '../leaderboard/route';
 import type * as MarkdownRouteModule from '../markdown/route';
 
@@ -584,10 +585,11 @@ describe('Wave 204 freshness header accuracy (DOS/Rate#6184)', () => {
         ok: true,
         degraded: false,
         offerObservedAtByAllocationKey: {
-          'alpha-phone::bait': excludedOfferIso,
+          'alpha-phone::selected-1': comboOfferIso,
+          'alpha-phone::unselected-newer': excludedOfferIso,
         },
         itemOfferPriceObservedAtBySlug: {
-          'alpha-phone': comboOfferIso,
+          'alpha-phone': excludedOfferIso,
         },
         masterUpdatedAtById: {
           [PRODUCT_ID]: comboMasterIso,
@@ -604,7 +606,9 @@ describe('Wave 204 freshness header accuracy (DOS/Rate#6184)', () => {
           ],
           missingSlugs: [],
           uncoveredSlugs: [],
-          singleStoreBest: null,
+          singleStoreBest: {
+            allocations: [{ itemSlug: 'alpha-phone', offerId: 'selected-1' }],
+          },
           multiStoreOptimal: null,
           savingsVsSingleStoreVnd: 0,
           merchantBadges: [],
@@ -948,7 +952,7 @@ describe('Wave 204 freshness header accuracy (DOS/Rate#6184)', () => {
               expectedFreshness: excludedOfferIso,
             },
             {
-              name: '/combo-cart with items threads itemOfferPriceObservedAtBySlug',
+              name: '/combo-cart with items threads selected allocation observed_at only',
               req: makeMarkdownReq(
                 '/combo-cart',
                 'items=alpha-phone,beta-buds&locale=en'
@@ -1125,6 +1129,188 @@ describe('Wave 204 freshness header accuracy (DOS/Rate#6184)', () => {
           assert.equal(resCatNull.status, 200);
           assert.equal(
             resCatNull.headers.get(DATA_FRESHNESS_HEADER),
+            DATA_FRESHNESS_UNKNOWN
+          );
+        }
+      );
+    });
+  });
+
+  describe('combo-cart route selected allocation freshness', () => {
+    it('uses selected plan allocations only, ignoring unselected newer offers and itemOfferPriceObservedAtBySlug', async () => {
+      const selectedDec26 = '2026-12-26T10:00:00.000Z';
+      const unselectedDec27 = '2026-12-27T18:00:00.000Z';
+      const masterDec20 = '2026-12-20T09:00:00.000Z';
+      const altDec26Later = '2026-12-26T15:30:00.000Z';
+
+      let comboResult: Record<string, unknown> = {
+        ok: true,
+        degraded: false,
+        offerObservedAtByAllocationKey: {
+          'alpha-phone::cheap-selected': selectedDec26,
+          'beta-buds::cheap-selected': selectedDec26,
+          'alpha-phone::expensive-unselected': unselectedDec27,
+        },
+        itemOfferPriceObservedAtBySlug: {
+          'alpha-phone': unselectedDec27,
+          'beta-buds': selectedDec26,
+        },
+        masterUpdatedAtById: {
+          [PRODUCT_ID]: masterDec20,
+        },
+        data: {
+          items: [],
+          missingSlugs: [],
+          uncoveredSlugs: [],
+          singleStoreBest: {
+            allocations: [
+              { itemSlug: 'alpha-phone', offerId: 'cheap-selected' },
+            ],
+          },
+          multiStoreOptimal: {
+            allocations: [{ itemSlug: 'beta-buds', offerId: 'cheap-selected' }],
+          },
+          savingsVsSingleStoreVnd: 0,
+          merchantBadges: [],
+        },
+      };
+
+      await withPatchedModules<typeof ComboCartRouteModule>(
+        '../combo-cart/route',
+        {
+          '@/server/rate/combo-cart': {
+            ...realComboCart,
+            executeComboCartOptimization: async () => comboResult,
+          },
+        },
+        async (route) => {
+          const resSelected = await route.GET(
+            new NextRequest(
+              'https://rate.vn/api/v1/rate/combo-cart?items=alpha-phone,beta-buds',
+              { headers: { 'x-forwarded-for': nextTestIp() } }
+            )
+          );
+          assert.equal(resSelected.status, 200);
+          assert.equal(
+            resSelected.headers.get(DATA_FRESHNESS_HEADER),
+            selectedDec26
+          );
+
+          // multiStoreBest and alternatives allocations are also included.
+          comboResult = {
+            ok: true,
+            degraded: false,
+            offerObservedAtByAllocationKey: {
+              'alpha-phone::cheap-selected': selectedDec26,
+              'alpha-phone::alt-selected': altDec26Later,
+              'alpha-phone::expensive-unselected': unselectedDec27,
+            },
+            itemOfferPriceObservedAtBySlug: {
+              'alpha-phone': unselectedDec27,
+            },
+            masterUpdatedAtById: {
+              [PRODUCT_ID]: masterDec20,
+            },
+            data: {
+              items: [],
+              missingSlugs: [],
+              uncoveredSlugs: [],
+              singleStoreBest: null,
+              multiStoreBest: {
+                allocations: [
+                  { itemSlug: 'alpha-phone', offerId: 'cheap-selected' },
+                ],
+              },
+              alternatives: [
+                {
+                  allocations: [
+                    { itemSlug: 'alpha-phone', offerId: 'alt-selected' },
+                  ],
+                },
+              ],
+              savingsVsSingleStoreVnd: 0,
+              merchantBadges: [],
+            },
+          };
+          const resAlt = await route.GET(
+            new NextRequest(
+              'https://rate.vn/api/v1/rate/combo-cart?items=alpha-phone,beta-buds',
+              { headers: { 'x-forwarded-for': nextTestIp() } }
+            )
+          );
+          assert.equal(resAlt.status, 200);
+          assert.equal(
+            resAlt.headers.get(DATA_FRESHNESS_HEADER),
+            altDec26Later
+          );
+
+          // Missing selected allocation timestamps fall back to masterUpdatedAtById (NOT itemOfferPriceObservedAtBySlug).
+          comboResult = {
+            ok: true,
+            degraded: false,
+            offerObservedAtByAllocationKey: {
+              'alpha-phone::expensive-unselected': unselectedDec27,
+            },
+            itemOfferPriceObservedAtBySlug: {
+              'alpha-phone': unselectedDec27,
+            },
+            masterUpdatedAtById: {
+              [PRODUCT_ID]: masterDec20,
+            },
+            data: {
+              items: [],
+              missingSlugs: [],
+              uncoveredSlugs: [],
+              singleStoreBest: {
+                allocations: [
+                  { itemSlug: 'alpha-phone', offerId: 'missing-key' },
+                ],
+              },
+              multiStoreOptimal: null,
+              savingsVsSingleStoreVnd: 0,
+              merchantBadges: [],
+            },
+          };
+          const resMasterFallback = await route.GET(
+            new NextRequest(
+              'https://rate.vn/api/v1/rate/combo-cart?items=alpha-phone,beta-buds',
+              { headers: { 'x-forwarded-for': nextTestIp() } }
+            )
+          );
+          assert.equal(resMasterFallback.status, 200);
+          assert.equal(
+            resMasterFallback.headers.get(DATA_FRESHNESS_HEADER),
+            masterDec20
+          );
+
+          // No selected allocation and no master timestamp yields unknown.
+          comboResult = {
+            ok: true,
+            degraded: false,
+            offerObservedAtByAllocationKey: {},
+            itemOfferPriceObservedAtBySlug: {
+              'alpha-phone': unselectedDec27,
+            },
+            masterUpdatedAtById: {},
+            data: {
+              items: [],
+              missingSlugs: [],
+              uncoveredSlugs: [],
+              singleStoreBest: null,
+              multiStoreOptimal: null,
+              savingsVsSingleStoreVnd: 0,
+              merchantBadges: [],
+            },
+          };
+          const resUnknown = await route.GET(
+            new NextRequest(
+              'https://rate.vn/api/v1/rate/combo-cart?items=alpha-phone,beta-buds',
+              { headers: { 'x-forwarded-for': nextTestIp() } }
+            )
+          );
+          assert.equal(resUnknown.status, 200);
+          assert.equal(
+            resUnknown.headers.get(DATA_FRESHNESS_HEADER),
             DATA_FRESHNESS_UNKNOWN
           );
         }

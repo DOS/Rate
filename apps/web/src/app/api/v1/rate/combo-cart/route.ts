@@ -638,30 +638,88 @@ function safeExtractComboCartFreshness(
   result: Record<string, unknown>
 ): string {
   try {
-    const collectValues = (raw: unknown): unknown[] => {
-      if (!isPlainRecord(raw)) return [];
-      const values: unknown[] = [];
-      const keys = safeOwnRecordKeys(raw);
-      for (let i = 0; i < keys.length && i < 256; i += 1) {
-        const key = keys[i];
-        if (key === undefined) continue;
-        const val = safeGetOwn(raw, key);
-        if (typeof val === 'string') {
-          appendItem(values, val);
+    const offerObservedByKey = safeGetOwn(
+      result,
+      'offerObservedAtByAllocationKey'
+    );
+    const data = safeGetOwn(result, 'data');
+    if (isPlainRecord(offerObservedByKey) && isPlainRecord(data)) {
+      const plans: unknown[] = [];
+      for (const planKey of [
+        'singleStoreBest',
+        'multiStoreOptimal',
+        'multiStoreBest',
+      ] as const) {
+        const plan = safeGetOwn(data, planKey);
+        if (isPlainRecord(plan)) {
+          appendItem(plans, plan);
         }
       }
-      return values;
-    };
-    const offerValues = collectValues(
-      safeGetOwn(result, 'itemOfferPriceObservedAtBySlug')
-    );
-    const newestOffer = resolveNewestFreshnessIso(offerValues);
-    if (newestOffer !== DATA_FRESHNESS_UNKNOWN) {
-      return newestOffer;
+      const alternatives = denseArrayItems<unknown>(
+        safeGetOwn(data, 'alternatives'),
+        32
+      );
+      for (let i = 0; i < alternatives.length; i += 1) {
+        const alt = alternatives[i];
+        if (isPlainRecord(alt)) {
+          appendItem(plans, alt);
+        }
+      }
+
+      const selectedCandidates: unknown[] = [];
+      for (let p = 0; p < plans.length; p += 1) {
+        const plan = plans[p];
+        if (!isPlainRecord(plan)) continue;
+        const allocations = denseArrayItems<unknown>(
+          safeGetOwn(plan, 'allocations'),
+          64
+        );
+        for (let a = 0; a < allocations.length; a += 1) {
+          const alloc = allocations[a];
+          if (!isPlainRecord(alloc)) continue;
+          const rawItemSlug = safeGetOwn(alloc, 'itemSlug');
+          const rawOfferId = safeGetOwn(alloc, 'offerId');
+          if (
+            typeof rawItemSlug !== 'string' ||
+            typeof rawOfferId !== 'string'
+          ) {
+            continue;
+          }
+          const itemSlug = rawItemSlug.trim().toLowerCase();
+          const offerId = rawOfferId.trim();
+          if (
+            !itemSlug ||
+            !offerId ||
+            isUnsafeKey(itemSlug) ||
+            isUnsafeKey(offerId)
+          ) {
+            continue;
+          }
+          const ts = safeGetOwn(offerObservedByKey, `${itemSlug}::${offerId}`);
+          if (typeof ts === 'string') {
+            appendItem(selectedCandidates, ts);
+          }
+        }
+      }
+
+      const newestSelected = resolveNewestFreshnessIso(selectedCandidates);
+      if (newestSelected !== DATA_FRESHNESS_UNKNOWN) {
+        return newestSelected;
+      }
     }
-    const masterValues = collectValues(
-      safeGetOwn(result, 'masterUpdatedAtById')
-    );
+
+    const masterMap = safeGetOwn(result, 'masterUpdatedAtById');
+    if (!isPlainRecord(masterMap)) return DATA_FRESHNESS_UNKNOWN;
+    const masterValues: unknown[] = [];
+    const keys = safeOwnRecordKeys(masterMap);
+    for (let i = 0; i < keys.length && i < 256; i += 1) {
+      const key = keys[i];
+      if (key === undefined) continue;
+      const val = safeGetOwn(masterMap, key);
+      if (typeof val === 'string') {
+        appendItem(masterValues, val);
+      }
+    }
     return resolveNewestFreshnessIso(masterValues);
   } catch {
     return DATA_FRESHNESS_UNKNOWN;

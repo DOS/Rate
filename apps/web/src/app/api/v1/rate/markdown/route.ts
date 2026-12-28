@@ -1372,35 +1372,96 @@ function safeExtractComboCartFreshness(
   result: Record<string, unknown>
 ): string {
   try {
-    const collectValues = (raw: unknown): unknown[] => {
-      if (!isPlainRecord(raw)) return [];
-      const values: unknown[] = [];
-      let keys: string[];
-      try {
-        keys = Object.keys(raw);
-      } catch {
-        return values;
-      }
-      for (let i = 0; i < keys.length && i < 256; i += 1) {
-        const key = keys[i];
-        if (key === undefined || UNSAFE_KEYS.has(key)) continue;
-        const val = readOwnProperty(raw, key);
-        if (typeof val === 'string') {
-          appendItem(values, val);
+    const offerObservedByKey = readOwnProperty(
+      result,
+      'offerObservedAtByAllocationKey'
+    );
+    const data = readOwnProperty(result, 'data');
+    if (isPlainRecord(offerObservedByKey) && isPlainRecord(data)) {
+      const plans: unknown[] = [];
+      for (const planKey of [
+        'singleStoreBest',
+        'multiStoreOptimal',
+        'multiStoreBest',
+      ] as const) {
+        const plan = readOwnProperty(data, planKey);
+        if (isPlainRecord(plan)) {
+          appendItem(plans, plan);
         }
       }
-      return values;
-    };
-    const offerValues = collectValues(
-      readOwnProperty(result, 'itemOfferPriceObservedAtBySlug')
-    );
-    const newestOffer = resolveNewestFreshnessIso(offerValues);
-    if (newestOffer !== DATA_FRESHNESS_UNKNOWN) {
-      return newestOffer;
+      const alternatives = collectDenseArrayItems<unknown>(
+        readOwnProperty(data, 'alternatives'),
+        32
+      );
+      for (let i = 0; i < alternatives.length; i += 1) {
+        const alt = alternatives[i];
+        if (isPlainRecord(alt)) {
+          appendItem(plans, alt);
+        }
+      }
+
+      const selectedCandidates: unknown[] = [];
+      for (let p = 0; p < plans.length; p += 1) {
+        const plan = plans[p];
+        if (!isPlainRecord(plan)) continue;
+        const allocations = collectDenseArrayItems<unknown>(
+          readOwnProperty(plan, 'allocations'),
+          64
+        );
+        for (let a = 0; a < allocations.length; a += 1) {
+          const alloc = allocations[a];
+          if (!isPlainRecord(alloc)) continue;
+          const rawItemSlug = readOwnProperty(alloc, 'itemSlug');
+          const rawOfferId = readOwnProperty(alloc, 'offerId');
+          if (
+            typeof rawItemSlug !== 'string' ||
+            typeof rawOfferId !== 'string'
+          ) {
+            continue;
+          }
+          const itemSlug = rawItemSlug.trim().toLowerCase();
+          const offerId = rawOfferId.trim();
+          if (
+            !itemSlug ||
+            !offerId ||
+            isUnsafeKey(itemSlug) ||
+            isUnsafeKey(offerId)
+          ) {
+            continue;
+          }
+          const ts = readOwnProperty(
+            offerObservedByKey,
+            `${itemSlug}::${offerId}`
+          );
+          if (typeof ts === 'string') {
+            appendItem(selectedCandidates, ts);
+          }
+        }
+      }
+
+      const newestSelected = resolveNewestFreshnessIso(selectedCandidates);
+      if (newestSelected !== DATA_FRESHNESS_UNKNOWN) {
+        return newestSelected;
+      }
     }
-    const masterValues = collectValues(
-      readOwnProperty(result, 'masterUpdatedAtById')
-    );
+
+    const masterMap = readOwnProperty(result, 'masterUpdatedAtById');
+    if (!isPlainRecord(masterMap)) return DATA_FRESHNESS_UNKNOWN;
+    const masterValues: unknown[] = [];
+    let keys: string[];
+    try {
+      keys = Object.keys(masterMap);
+    } catch {
+      return DATA_FRESHNESS_UNKNOWN;
+    }
+    for (let i = 0; i < keys.length && i < 256; i += 1) {
+      const key = keys[i];
+      if (key === undefined || UNSAFE_KEYS.has(key)) continue;
+      const val = readOwnProperty(masterMap, key);
+      if (typeof val === 'string') {
+        appendItem(masterValues, val);
+      }
+    }
     return resolveNewestFreshnessIso(masterValues);
   } catch {
     return DATA_FRESHNESS_UNKNOWN;
