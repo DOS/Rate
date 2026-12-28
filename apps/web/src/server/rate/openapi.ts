@@ -7277,7 +7277,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Compact JSON or Markdown deal digest for RAG pipelines and AI agents',
           description:
-            'Returns a lightweight, cacheable snapshot of verified genuine deals, fake-sale traps, top cross-platform price spreads, and category counts in JSON (`format=json`) or Markdown (`format=markdown`). Every rating uses a 5-star scale, every Rate link uses the canonical `https://rate.vn` origin, and all text uses ASCII hyphens only. Limited to 60 requests per minute per client IP.',
+            'Returns a lightweight, cacheable snapshot of verified genuine deals, fake-sale traps, top cross-platform price spreads, and category counts in JSON (`format=json`) or Markdown (`format=markdown`). Deal verdicts compare current market listings (`comparisonScope: "current_market_offers"`), using `lowest_current_price` for the lowest current offer rather than historical all-time lows. Every rating uses a 5-star scale with explicit `ratingSource` provenance (`expertRatingStars5` / `expertRatingStarsText` are populated only when `ratingSource` is `"expert"`), every Rate link uses the canonical `https://rate.vn` origin, and all text uses ASCII hyphens only. Limited to 60 requests per minute per client IP; cacheable healthy responses return static policy rate-limit headers.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -12444,6 +12444,7 @@ function buildBaseRateOpenApiSpec(
           required: [
             'id',
             'verdict',
+            'comparisonScope',
             'productSlug',
             'productName',
             'brand',
@@ -12463,6 +12464,9 @@ function buildBaseRateOpenApiSpec(
             'marketOfferCount',
             'claimedDiscountPct',
             'fakeMarkupPct',
+            'ratingSource',
+            'ratingStars5',
+            'ratingStarsText',
             'expertRatingStars5',
             'expertRatingStarsText',
             'summary',
@@ -12473,10 +12477,18 @@ function buildBaseRateOpenApiSpec(
             verdict: {
               type: 'string',
               enum: [
-                'genuine_all_time_low',
+                'lowest_current_price',
                 'best_market_deal',
                 'inflated_fake_sale',
               ],
+              description:
+                'Current-market deal verdict compared against analyzed listings (`lowest_current_price` is not a historical all-time low).',
+            },
+            comparisonScope: {
+              type: 'string',
+              enum: ['current_market_offers'],
+              description:
+                'Comparison scope for `verdict` and savings calculations.',
             },
             productSlug: { type: 'string' },
             productName: { type: 'string' },
@@ -12499,12 +12511,30 @@ function buildBaseRateOpenApiSpec(
             marketOfferCount: { type: 'integer', minimum: 0 },
             claimedDiscountPct: { type: 'number' },
             fakeMarkupPct: { type: 'number' },
-            expertRatingStars5: {
+            ratingSource: {
+              type: 'string',
+              enum: ['expert', 'buyer', 'marketplace', 'none'],
+              description:
+                'Provenance of `ratingStars5`. `expertRatingStars5` and `expertRatingStarsText` are populated only when this is `"expert"`.',
+            },
+            ratingStars5: {
               type: ['number', 'null'],
               minimum: 0,
               maximum: 5,
             },
-            expertRatingStarsText: { type: ['string', 'null'] },
+            ratingStarsText: { type: ['string', 'null'] },
+            expertRatingStars5: {
+              type: ['number', 'null'],
+              minimum: 0,
+              maximum: 5,
+              description:
+                '5-star expert rating, null unless `ratingSource` is `"expert"`.',
+            },
+            expertRatingStarsText: {
+              type: ['string', 'null'],
+              description:
+                'Formatted 5-star expert rating text, null unless `ratingSource` is `"expert"`.',
+            },
             summary: { type: 'string' },
             observedAt: { type: ['string', 'null'], format: 'date-time' },
           },
@@ -12584,6 +12614,7 @@ function buildBaseRateOpenApiSpec(
           required: [
             'schemaVersion',
             'generatedAt',
+            'comparisonScope',
             'locale',
             'category',
             'limit',
@@ -12597,7 +12628,16 @@ function buildBaseRateOpenApiSpec(
           ],
           properties: {
             schemaVersion: { type: 'string', example: '1.0' },
-            generatedAt: { type: 'string', format: 'date-time' },
+            generatedAt: {
+              type: ['string', 'null'],
+              format: 'date-time',
+              description:
+                'ISO-8601 timestamp when the underlying radar snapshot was generated, or null when unavailable.',
+            },
+            comparisonScope: {
+              type: 'string',
+              enum: ['current_market_offers'],
+            },
             locale: { type: 'string', enum: ['vi', 'en'] },
             category: {
               type: 'string',

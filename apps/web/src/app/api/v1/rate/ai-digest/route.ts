@@ -11,6 +11,7 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
+  safeIsArray,
   safeIsError,
   sanitizeLoneSurrogates,
   setOwnProperty,
@@ -43,6 +44,10 @@ const RATE_LIMIT_MAX_REQUESTS = 60;
 const HEALTHY_CACHE_CONTROL =
   'public, s-maxage=300, stale-while-revalidate=600';
 
+const TRANSIENT_GATEWAY_HTTP_STATUSES: ReadonlySet<number> = new Set([
+  502, 503, 504,
+]);
+
 const TRANSIENT_OUTAGE_CODES: ReadonlySet<string> = new Set([
   'PGRST000',
   'PGRST001',
@@ -50,9 +55,39 @@ const TRANSIENT_OUTAGE_CODES: ReadonlySet<string> = new Set([
   'PGRST003',
   '57014',
   '53300',
+  '57P01',
+  '57P02',
+  '57P03',
   '08000',
   '08003',
   '08006',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'ABORT_ERR',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const TRANSIENT_ERROR_NAMES: ReadonlySet<string> = new Set([
+  'AbortError',
+  'TimeoutError',
+]);
+
+const TRANSIENT_NETWORK_MESSAGE_RE =
+  /\b(?:AbortError|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|fetch failed|PGRST00[0-3]|57P0[1-3])\b/i;
+
+const MAX_ERROR_CAUSE_DEPTH = 8;
+const MAX_ERROR_CODE_LEN = 64;
+const MAX_ERROR_NAME_LEN = 64;
+const MAX_ERROR_MSG_LEN = 512;
+const UNSAFE_ERROR_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
 ]);
 
 const aiDigestRateLimiter = new BoundedSlidingWindowRateLimiter({
@@ -168,18 +203,113 @@ function safeExtractRecordsFreshness(radar: unknown): string {
   return DATA_FRESHNESS_UNKNOWN;
 }
 
-function isTransientOutageError(error: unknown): boolean {
-  if (isRateDataUnavailableError(error)) return true;
-  if (!error || typeof error !== 'object') return false;
+function safeReadErrorProp(obj: unknown, key: string): unknown {
+  if (
+    !obj ||
+    typeof obj !== 'object' ||
+    safeIsArray(obj) ||
+    UNSAFE_ERROR_KEYS.has(key)
+  ) {
+    return undefined;
+  }
   try {
-    if (Object.prototype.hasOwnProperty.call(error, 'code')) {
-      const code = (error as { code?: unknown }).code;
-      if (typeof code === 'string' && TRANSIENT_OUTAGE_CODES.has(code)) {
+    if (Object.hasOwn(obj, key)) {
+      return (obj as Record<string, unknown>)[key];
+    }
+    let cur = Object.getPrototypeOf(obj) as object | null;
+    let depth = 0;
+    while (cur !== null && cur !== Object.prototype && depth < 8) {
+      const desc = Object.getOwnPropertyDescriptor(cur, key);
+      if (desc) {
+        if ('value' in desc) return desc.value;
+        if (typeof desc.get === 'function') {
+          return Reflect.get(obj, key, obj);
+        }
+        return undefined;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+      depth += 1;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function parseHttpStatus(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.trunc(raw) : 0;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = sanitizeLoneSurrogates(raw)
+      .replace(HAS_CONTROL_CHAR_RE, '')
+      .trim();
+    if (/^\d{3}$/.test(trimmed)) {
+      return Number.parseInt(trimmed, 10);
+    }
+  }
+  return 0;
+}
+
+function isTransientOutageError(error: unknown): boolean {
+  let current: unknown = error;
+  const seen = new Set<object>();
+  for (let depth = 0; depth <= MAX_ERROR_CAUSE_DEPTH; depth += 1) {
+    if (current === null || current === undefined) return false;
+    if (isRateDataUnavailableError(current)) return true;
+    if (typeof current === 'string') {
+      const text = sanitizeLoneSurrogates(current).slice(0, MAX_ERROR_MSG_LEN);
+      return TRANSIENT_NETWORK_MESSAGE_RE.test(text);
+    }
+    if (typeof current !== 'object' || safeIsArray(current)) return false;
+    if (seen.has(current)) return false;
+    seen.add(current);
+
+    const status = parseHttpStatus(
+      safeReadErrorProp(current, 'status') ??
+        safeReadErrorProp(current, 'statusCode')
+    );
+    if (status >= 400 && status < 500) {
+      return false;
+    }
+    if (TRANSIENT_GATEWAY_HTTP_STATUSES.has(status)) {
+      return true;
+    }
+
+    const rawCode = safeReadErrorProp(current, 'code');
+    if (typeof rawCode === 'string') {
+      const code = sanitizeLoneSurrogates(rawCode)
+        .replace(HAS_CONTROL_CHAR_RE, '')
+        .trim()
+        .toUpperCase()
+        .slice(0, MAX_ERROR_CODE_LEN);
+      if (TRANSIENT_OUTAGE_CODES.has(code)) {
         return true;
       }
     }
-  } catch {
-    return false;
+
+    const rawName = safeReadErrorProp(current, 'name');
+    if (typeof rawName === 'string') {
+      const name = sanitizeLoneSurrogates(rawName)
+        .replace(HAS_CONTROL_CHAR_RE, '')
+        .trim()
+        .slice(0, MAX_ERROR_NAME_LEN);
+      if (TRANSIENT_ERROR_NAMES.has(name)) {
+        return true;
+      }
+    }
+
+    const rawMsg = safeReadErrorProp(current, 'message');
+    if (typeof rawMsg === 'string') {
+      const msg = sanitizeLoneSurrogates(rawMsg)
+        .replace(HAS_CONTROL_CHAR_RE, ' ')
+        .slice(0, MAX_ERROR_MSG_LEN);
+      if (TRANSIENT_NETWORK_MESSAGE_RE.test(msg)) {
+        return true;
+      }
+    }
+
+    current = safeReadErrorProp(current, 'cause');
   }
   return false;
 }
@@ -347,7 +477,12 @@ export async function GET(request: NextRequest | Request) {
 
     const headers: Record<string, string> = {
       ...PUBLIC_API_NOSNIFF_HEADERS,
-      ...withActiveRateLimitHeaders(rateLimitCheck),
+      ...(radarDegraded
+        ? withActiveRateLimitHeaders(rateLimitCheck)
+        : buildPublicPolicyRateLimitHeaders(
+            RATE_LIMIT_MAX_REQUESTS,
+            RATE_LIMIT_WINDOW_SECONDS
+          )),
       'Cache-Control': radarDegraded ? 'no-store' : HEALTHY_CACHE_CONTROL,
       [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(radarResult.radar),
     };

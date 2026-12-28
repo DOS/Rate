@@ -18,11 +18,16 @@ import {
   sanitizeCurrencyPriceValue,
 } from './locale-format';
 import { localizedDealProductName } from './product-display-title';
-import { expertScore10ToStars5, formatExpertStarsText } from './rating-display';
+import {
+  expertScore10ToStars5,
+  formatExpertStarsText,
+  formatStarsText,
+} from './rating-display';
 import type {
   CrossPlatformDealRadarItem,
   CrossPlatformDealRadarResponse,
   CrossPlatformPriceSpreadItem,
+  DealRadarRatingSource,
   DealRadarVerdict,
 } from '@/server/rate/deals';
 
@@ -37,6 +42,19 @@ export type AiDigestFormat = (typeof AI_DIGEST_FORMATS)[number];
 
 export const AI_DIGEST_LOCALES = ['vi', 'en'] as const;
 export type AiDigestLocale = (typeof AI_DIGEST_LOCALES)[number];
+
+export const AI_DIGEST_VERDICTS = [
+  'lowest_current_price',
+  'best_market_deal',
+  'inflated_fake_sale',
+] as const;
+export type AiDigestDealVerdict = (typeof AI_DIGEST_VERDICTS)[number];
+
+export const AI_DIGEST_COMPARISON_SCOPE = 'current_market_offers' as const;
+export type AiDigestComparisonScope = typeof AI_DIGEST_COMPARISON_SCOPE;
+
+const VALID_RATING_SOURCES: ReadonlySet<DealRadarRatingSource> =
+  new Set<DealRadarRatingSource>(['expert', 'buyer', 'marketplace', 'none']);
 
 const FORMAT_SET: ReadonlySet<string> = new Set(AI_DIGEST_FORMATS);
 const LOCALE_SET: ReadonlySet<string> = new Set(AI_DIGEST_LOCALES);
@@ -57,7 +75,8 @@ const VALID_VERDICTS: ReadonlySet<DealRadarVerdict> = new Set<DealRadarVerdict>(
 
 export interface AiDigestDealItem {
   id: string;
-  verdict: DealRadarVerdict;
+  verdict: AiDigestDealVerdict;
+  comparisonScope: AiDigestComparisonScope;
   productSlug: string;
   productName: string;
   brand: string;
@@ -77,6 +96,9 @@ export interface AiDigestDealItem {
   marketOfferCount: number;
   claimedDiscountPct: number;
   fakeMarkupPct: number;
+  ratingSource: DealRadarRatingSource;
+  ratingStars5: number | null;
+  ratingStarsText: string | null;
   expertRatingStars5: number | null;
   expertRatingStarsText: string | null;
   summary: string;
@@ -127,7 +149,8 @@ export interface AiDigestSummary {
 
 export interface AiDigestPayload {
   schemaVersion: typeof AI_DIGEST_SCHEMA_VERSION;
-  generatedAt: string;
+  generatedAt: string | null;
+  comparisonScope: AiDigestComparisonScope;
   locale: AiDigestLocale;
   category: CanonicalCategorySlug | 'all';
   limit: number;
@@ -410,9 +433,13 @@ function safeFormatMoneyOrPct(
   );
 }
 
+function encodeMarkdownLinkUrl(rawUrl: string): string {
+  return rawUrl.replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
 function buildDealSummary(
   item: {
-    verdict: DealRadarVerdict;
+    verdict: AiDigestDealVerdict;
     categorySlug: CanonicalCategorySlug;
     currency: 'VND' | 'PCT';
     priceCurrent: number;
@@ -460,23 +487,23 @@ function buildDealSummary(
       if (locale === 'en') {
         return `Warning: ${item.merchantName} (${item.platform}) lists ${priceText} with claimed -${claimedPct} off from original ${originalText} (+${markupPct} above median ${medianText}, ${item.marketOfferCount} offers).`;
       }
-      return `Canh bao: ${item.merchantName} (${item.platform}) ban ${priceText}, ghi giam ${claimedPct} tu gia goc ${originalText} (cao hon ${markupPct} so voi trung vi ${medianText}, ${item.marketOfferCount} tin ban).`;
+      return `Cảnh báo: ${item.merchantName} (${item.platform}) bán ${priceText}, ghi giảm ${claimedPct} từ giá gốc ${originalText} (cao hơn ${markupPct} so với trung vị ${medianText}, ${item.marketOfferCount} tin bán).`;
     }
     if (locale === 'en') {
       return `Warning: ${item.merchantName} (${item.platform}) lists ${priceText} with claimed -${claimedPct} off; original price inflated +${markupPct} above median ${medianText} (${item.marketOfferCount} offers).`;
     }
-    return `Canh bao: ${item.merchantName} (${item.platform}) ban ${priceText}, ghi giam ${claimedPct}; gia goc cao hon ${markupPct} so voi trung vi ${medianText} (${item.marketOfferCount} tin ban).`;
+    return `Cảnh báo: ${item.merchantName} (${item.platform}) bán ${priceText}, ghi giảm ${claimedPct}; giá gốc cao hơn ${markupPct} so với trung vị ${medianText} (${item.marketOfferCount} tin bán).`;
   }
-  if (item.verdict === 'genuine_all_time_low') {
+  if (item.verdict === 'lowest_current_price') {
     if (locale === 'en') {
       return `Lowest current price across ${item.marketOfferCount} offers: ${priceText} on ${item.merchantName} (${item.platform}), -${savingsPct} vs median ${medianText}.`;
     }
-    return `Gia thap nhat hien tai trong ${item.marketOfferCount} tin ban: ${priceText} tai ${item.merchantName} (${item.platform}), giam ${savingsPct} so voi trung vi ${medianText}.`;
+    return `Giá thấp nhất hiện tại trong ${item.marketOfferCount} tin bán: ${priceText} tại ${item.merchantName} (${item.platform}), giảm ${savingsPct} so với trung vị ${medianText}.`;
   }
   if (locale === 'en') {
     return `Strong price on ${item.merchantName} (${item.platform}): ${priceText}, -${savingsPct} vs median ${medianText} (${item.marketOfferCount} offers).`;
   }
-  return `Gia tot tai ${item.merchantName} (${item.platform}): ${priceText}, giam ${savingsPct} so voi trung vi ${medianText} (${item.marketOfferCount} tin ban).`;
+  return `Giá tốt tại ${item.merchantName} (${item.platform}): ${priceText}, giảm ${savingsPct} so với trung vị ${medianText} (${item.marketOfferCount} tin bán).`;
 }
 
 function buildSpreadSummary(
@@ -509,13 +536,75 @@ function buildSpreadSummary(
   if (locale === 'en') {
     return `${spreadPct} spread across ${item.platformCount} platforms (${item.offerCount} offers): ${minText} on ${item.cheapestPlatform} vs ${maxText} on ${item.priciestPlatform}.`;
   }
-  return `Chenh lech ${spreadPct} qua ${item.platformCount} san (${item.offerCount} tin ban): ${minText} tai ${item.cheapestPlatform} so voi ${maxText} tai ${item.priciestPlatform}.`;
+  return `Chênh lệch ${spreadPct} qua ${item.platformCount} sàn (${item.offerCount} tin bán): ${minText} tại ${item.cheapestPlatform} so với ${maxText} tại ${item.priciestPlatform}.`;
 }
 
 function safeDealVerdict(raw: unknown): DealRadarVerdict {
   return typeof raw === 'string' && VALID_VERDICTS.has(raw as DealRadarVerdict)
     ? (raw as DealRadarVerdict)
     : 'best_market_deal';
+}
+
+function mapDigestDealVerdict(raw: unknown): AiDigestDealVerdict {
+  const internal = safeDealVerdict(raw);
+  if (internal === 'genuine_all_time_low') {
+    return 'lowest_current_price';
+  }
+  return internal;
+}
+
+function resolveItemRatingProvenance(
+  item: CrossPlatformDealRadarItem,
+  locale: AiDigestLocale
+): {
+  ratingSource: DealRadarRatingSource;
+  ratingStars5: number | null;
+  ratingStarsText: string | null;
+  expertRatingStars5: number | null;
+  expertRatingStarsText: string | null;
+} {
+  const rawSource = item.ratingSource;
+  const declaredSource: DealRadarRatingSource =
+    typeof rawSource === 'string' &&
+    VALID_RATING_SOURCES.has(rawSource as DealRadarRatingSource)
+      ? (rawSource as DealRadarRatingSource)
+      : 'none';
+  if (declaredSource === 'none') {
+    return {
+      ratingSource: 'none',
+      ratingStars5: null,
+      ratingStarsText: null,
+      expertRatingStars5: null,
+      expertRatingStarsText: null,
+    };
+  }
+  const stars5 = expertScore10ToStars5(item.jreviewsScore10);
+  if (stars5 === null) {
+    return {
+      ratingSource: 'none',
+      ratingStars5: null,
+      ratingStarsText: null,
+      expertRatingStars5: null,
+      expertRatingStarsText: null,
+    };
+  }
+  if (declaredSource === 'expert') {
+    const expertText = formatExpertStarsText(item.jreviewsScore10, locale);
+    return {
+      ratingSource: 'expert',
+      ratingStars5: stars5,
+      ratingStarsText: expertText,
+      expertRatingStars5: stars5,
+      expertRatingStarsText: expertText,
+    };
+  }
+  return {
+    ratingSource: declaredSource,
+    ratingStars5: stars5,
+    ratingStarsText: formatStarsText(stars5, locale, 1),
+    expertRatingStars5: null,
+    expertRatingStarsText: null,
+  };
 }
 
 function normalizeDealItem(
@@ -547,12 +636,8 @@ function normalizeDealItem(
   const marketOfferCount = readNonNegativeInt(item.marketOfferCount);
   const claimedDiscountPct = readFiniteNumber(item.claimedDiscountPct, 0);
   const fakeMarkupPct = readFiniteNumber(item.fakeMarkupPct, 0);
-  const verdict = safeDealVerdict(item.verdict);
-  const expertRatingStars5 = expertScore10ToStars5(item.jreviewsScore10);
-  const expertRatingStarsText = formatExpertStarsText(
-    item.jreviewsScore10,
-    locale
-  );
+  const verdict = mapDigestDealVerdict(item.verdict);
+  const ratingProvenance = resolveItemRatingProvenance(item, locale);
   const id =
     sanitizeAiDigestText(item.id, 160) ||
     `${productSlug}:${platform}:${verdict}`;
@@ -560,6 +645,7 @@ function normalizeDealItem(
   const out: AiDigestDealItem = {
     id,
     verdict,
+    comparisonScope: AI_DIGEST_COMPARISON_SCOPE,
     productSlug,
     productName,
     brand,
@@ -582,8 +668,11 @@ function normalizeDealItem(
     marketOfferCount,
     claimedDiscountPct,
     fakeMarkupPct,
-    expertRatingStars5,
-    expertRatingStarsText,
+    ratingSource: ratingProvenance.ratingSource,
+    ratingStars5: ratingProvenance.ratingStars5,
+    ratingStarsText: ratingProvenance.ratingStarsText,
+    expertRatingStars5: ratingProvenance.expertRatingStars5,
+    expertRatingStarsText: ratingProvenance.expertRatingStarsText,
     summary: sanitizeAiDigestText(
       buildDealSummary(
         {
@@ -813,8 +902,7 @@ export function buildAiDigestPayload(
     priceSpreadLeaders
   );
 
-  const generatedAt =
-    normalizeIsoTimestamp(radar?.generatedAt) ?? new Date(0).toISOString();
+  const generatedAt = normalizeIsoTimestamp(radar?.generatedAt);
   const canonicalUrl =
     category === 'all'
       ? `${AI_DIGEST_CANONICAL_ORIGIN}/deals`
@@ -823,6 +911,7 @@ export function buildAiDigestPayload(
   const payload = Object.create(null) as AiDigestPayload;
   setOwnProperty(payload, 'schemaVersion', AI_DIGEST_SCHEMA_VERSION);
   setOwnProperty(payload, 'generatedAt', generatedAt);
+  setOwnProperty(payload, 'comparisonScope', AI_DIGEST_COMPARISON_SCOPE);
   setOwnProperty(payload, 'locale', locale);
   setOwnProperty(payload, 'category', category);
   setOwnProperty(payload, 'limit', limit);
@@ -845,16 +934,16 @@ export function buildAiDigestPayload(
 }
 
 function formatVerdictLabel(
-  verdict: DealRadarVerdict,
+  verdict: AiDigestDealVerdict,
   locale: AiDigestLocale
 ): string {
-  if (verdict === 'genuine_all_time_low') {
-    return locale === 'en' ? 'Lowest current price' : 'Gia thap nhat hien tai';
+  if (verdict === 'lowest_current_price') {
+    return locale === 'en' ? 'Lowest current price' : 'Giá thấp nhất hiện tại';
   }
   if (verdict === 'inflated_fake_sale') {
-    return locale === 'en' ? 'Fake sale' : 'Giam gia ao';
+    return locale === 'en' ? 'Fake sale' : 'Giảm giá ảo';
   }
-  return locale === 'en' ? 'Best deal' : 'Deal tot';
+  return locale === 'en' ? 'Best deal' : 'Deal tốt';
 }
 
 /**
@@ -866,48 +955,57 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
   const isEn = locale === 'en';
   const lines: string[] = [];
 
-  lines.push(isEn ? '# Rate AI Deal Digest' : '# Ban tin Deal Rate cho AI');
+  lines.push(isEn ? '# Rate AI Deal Digest' : '# Bản tin Deal Rate cho AI');
   lines.push('');
   lines.push(
-    `- ${isEn ? 'Generated at' : 'Cap nhat luc'}: ${payload.generatedAt}`
+    `- ${isEn ? 'Generated at' : 'Cập nhật lúc'}: ${
+      payload.generatedAt ?? (isEn ? 'Unknown' : 'Không rõ')
+    }`
   );
   lines.push(
-    `- ${isEn ? 'Canonical URL' : 'URL chinh thuc'}: ${payload.canonicalUrl}`
+    `- ${isEn ? 'Canonical URL' : 'URL chính thức'}: ${payload.canonicalUrl}`
   );
-  lines.push(`- ${isEn ? 'Category' : 'Danh muc'}: ${payload.category}`);
+  lines.push(`- ${isEn ? 'Category' : 'Danh mục'}: ${payload.category}`);
   lines.push(
-    `- ${isEn ? 'Clusters analyzed' : 'Cum san pham da phan tich'}: ${payload.summary.totalClustersAnalyzed}`
-  );
-  lines.push(
-    `- ${isEn ? 'Offers analyzed' : 'Tin ban da phan tich'}: ${payload.summary.totalOffersAnalyzed}`
+    `- ${isEn ? 'Clusters analyzed' : 'Cụm sản phẩm đã phân tích'}: ${payload.summary.totalClustersAnalyzed}`
   );
   lines.push(
-    `- ${isEn ? 'Merchants analyzed' : 'Cua hang da phan tich'}: ${payload.summary.totalMerchantsAnalyzed}`
+    `- ${isEn ? 'Offers analyzed' : 'Tin bán đã phân tích'}: ${payload.summary.totalOffersAnalyzed}`
+  );
+  lines.push(
+    `- ${isEn ? 'Merchants analyzed' : 'Cửa hàng đã phân tích'}: ${payload.summary.totalMerchantsAnalyzed}`
+  );
+  lines.push(
+    `- ${
+      isEn
+        ? 'Comparison scope: current market offers (current_market_offers).'
+        : 'Phạm vi so sánh: giá thị trường hiện tại (current_market_offers).'
+    }`
   );
   lines.push(
     `- ${
       isEn
         ? 'Rating scale: all ratings use a 5-star scale.'
-        : 'Thang danh gia: tat ca diem deu dung thang 5 sao.'
+        : 'Thang đánh giá: tất cả điểm đều dùng thang 5 sao.'
     }`
   );
   lines.push('');
 
   lines.push(
-    isEn ? '## Verified Genuine Deals' : '## Deal giam that da kiem chung'
+    isEn ? '## Verified Genuine Deals' : '## Deal giảm thật đã kiểm chứng'
   );
   lines.push('');
   if (payload.genuineDeals.length === 0) {
     lines.push(
       isEn
         ? '- No verified genuine deals match this filter.'
-        : '- Khong co deal giam that phu hop voi bo loc nay.'
+        : '- Không có deal giảm thật phù hợp với bộ lọc này.'
     );
   } else {
     lines.push(
       isEn
         ? '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |'
-        : '| San pham | Cua hang | Gia | So voi trung vi | Chuyen gia | Ket luan |'
+        : '| Sản phẩm | Cửa hàng | Giá | So với trung vị | Chuyên gia | Kết luận |'
     );
     lines.push('| --- | --- | --- | --- | --- | --- |');
     for (const deal of payload.genuineDeals) {
@@ -933,26 +1031,27 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
         formatVerdictLabel(deal.verdict, locale),
         40
       );
+      const href = encodeMarkdownLinkUrl(toCanonicalRateUrl(deal.canonicalUrl));
       lines.push(
-        `| [${name}](${deal.canonicalUrl}) | ${merchant} | ${price} | ${vsMedian} | ${rating} | ${verdict} |`
+        `| [${name}](${href}) | ${merchant} | ${price} | ${vsMedian} | ${rating} | ${verdict} |`
       );
     }
   }
   lines.push('');
 
-  lines.push(isEn ? '## Fake-Sale Traps' : '## Canh bao giam gia ao');
+  lines.push(isEn ? '## Fake-Sale Traps' : '## Cảnh báo giảm giá ảo');
   lines.push('');
   if (payload.fakeSaleTraps.length === 0) {
     lines.push(
       isEn
         ? '- No fake-sale traps detected for this filter.'
-        : '- Khong phat hien canh bao giam gia ao voi bo loc nay.'
+        : '- Không phát hiện cảnh báo giảm giá ảo với bộ lọc này.'
     );
   } else {
     lines.push(
       isEn
         ? '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |'
-        : '| San pham | Cua hang | Gia ban | Gia goc | Ghi giam | Gia goc so voi trung vi | Chuyen gia |'
+        : '| Sản phẩm | Cửa hàng | Giá bán | Giá gốc | Ghi giảm | Giá gốc so với trung vị | Chuyên gia |'
     );
     lines.push('| --- | --- | --- | --- | --- | --- | --- |');
     for (const trap of payload.fakeSaleTraps) {
@@ -987,28 +1086,29 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
       const rating = trap.expertRatingStarsText
         ? sanitizeAiDigestMarkdownCell(trap.expertRatingStarsText, 24)
         : '-';
+      const href = encodeMarkdownLinkUrl(toCanonicalRateUrl(trap.canonicalUrl));
       lines.push(
-        `| [${name}](${trap.canonicalUrl}) | ${merchant} | ${price} | ${original} | ${claimed} | ${markup} | ${rating} |`
+        `| [${name}](${href}) | ${merchant} | ${price} | ${original} | ${claimed} | ${markup} | ${rating} |`
       );
     }
   }
   lines.push('');
 
   lines.push(
-    isEn ? '## Cross-Platform Price Spreads' : '## Chenh lech gia giua cac san'
+    isEn ? '## Cross-Platform Price Spreads' : '## Chênh lệch giá giữa các sàn'
   );
   lines.push('');
   if (payload.priceSpreadLeaders.length === 0) {
     lines.push(
       isEn
         ? '- No cross-platform price spread leaders for this filter.'
-        : '- Khong co du lieu chenh lech gia voi bo loc nay.'
+        : '- Không có dữ liệu chênh lệch giá với bộ lọc này.'
     );
   } else {
     lines.push(
       isEn
         ? '| Product | Lowest | Highest | Spread | Platforms |'
-        : '| San pham | Thap nhat | Cao nhat | Chenh lech | So san |'
+        : '| Sản phẩm | Thấp nhất | Cao nhất | Chênh lệch | Số sàn |'
     );
     lines.push('| --- | --- | --- | --- | --- |');
     for (const spread of payload.priceSpreadLeaders) {
@@ -1022,23 +1122,26 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
         72
       );
       const pct = formatPercent(Math.max(0, spread.spreadPct), locale);
+      const href = encodeMarkdownLinkUrl(
+        toCanonicalRateUrl(spread.canonicalUrl)
+      );
       lines.push(
-        `| [${name}](${spread.canonicalUrl}) | ${low} | ${high} | ${pct} | ${spread.platformCount} |`
+        `| [${name}](${href}) | ${low} | ${high} | ${pct} | ${spread.platformCount} |`
       );
     }
   }
   lines.push('');
 
-  lines.push(isEn ? '## Category Counts' : '## So luong theo danh muc');
+  lines.push(isEn ? '## Category Counts' : '## Số lượng theo danh mục');
   lines.push('');
   if (payload.categoryCounts.length === 0) {
     lines.push(
-      isEn ? '- No categories in this digest.' : '- Khong co danh muc nao.'
+      isEn ? '- No categories in this digest.' : '- Không có danh mục nào.'
     );
   } else {
     for (const entry of payload.categoryCounts) {
       lines.push(
-        `- ${entry.categorySlug}: ${entry.count} (${isEn ? 'genuine' : 'deal that'}: ${entry.genuineDeals}, ${isEn ? 'traps' : 'gia ao'}: ${entry.fakeSaleTraps}, ${isEn ? 'spreads' : 'chenh lech'}: ${entry.priceSpreadLeaders})`
+        `- ${entry.categorySlug}: ${entry.count} (${isEn ? 'genuine' : 'deal thật'}: ${entry.genuineDeals}, ${isEn ? 'traps' : 'giá ảo'}: ${entry.fakeSaleTraps}, ${isEn ? 'spreads' : 'chênh lệch'}: ${entry.priceSpreadLeaders})`
       );
     }
   }

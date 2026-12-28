@@ -78,6 +78,8 @@ import {
 export type DealRadarVerdict =
   'genuine_all_time_low' | 'best_market_deal' | 'inflated_fake_sale';
 
+export type DealRadarRatingSource = 'expert' | 'buyer' | 'marketplace' | 'none';
+
 export interface CrossPlatformDealRadarItem {
   id: string;
   verdict: DealRadarVerdict;
@@ -111,6 +113,8 @@ export interface CrossPlatformDealRadarItem {
   claimedDiscountPct: number;
   fakeMarkupPct: number;
   jreviewsScore10: number | null;
+  /** True provenance of `jreviewsScore10` so consumers never label buyer/marketplace fallbacks as expert ratings. */
+  ratingSource?: DealRadarRatingSource;
   explanationVi: string;
   observed_at?: string;
 }
@@ -1920,16 +1924,27 @@ export function computeCrossPlatformDealRadarFromData(
 
     const pickPositiveRating = (val: unknown): number =>
       typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
-    const rawExpert =
-      pickPositiveRating(master.expert_rating) ||
+    const expertRatingVal = pickPositiveRating(master.expert_rating);
+    const buyerRatingVal =
       pickPositiveRating(master.rating_score) ||
-      pickPositiveRating(master.user_rating_weighted) ||
-      pickPositiveRating(resolveMarketplaceAverageRating5(master));
+      pickPositiveRating(master.user_rating_weighted);
+    const marketplaceRatingVal = pickPositiveRating(
+      resolveMarketplaceAverageRating5(master)
+    );
+    const rawExpert = expertRatingVal || buyerRatingVal || marketplaceRatingVal;
     // No expert or user rating yet: leave the score empty instead of inventing one.
     const jreviewsScore10 =
       Number.isFinite(rawExpert) && rawExpert > 0 && rawExpert <= 10
         ? roundScore(rawExpert <= 5 ? rawExpert * 2 : rawExpert, 1)
         : null;
+    const ratingSource: DealRadarRatingSource =
+      jreviewsScore10 === null
+        ? 'none'
+        : expertRatingVal > 0
+          ? 'expert'
+          : buyerRatingVal > 0
+            ? 'buyer'
+            : 'marketplace';
     const imageUrl = resolveSafeProductImageUrl(master);
     const itemLink = master.id ? safeItemLinks.get(master.id) : undefined;
     const matchedVariant = itemLink
@@ -2136,6 +2151,7 @@ export function computeCrossPlatformDealRadarFromData(
         claimedDiscountPct,
         fakeMarkupPct: 0,
         jreviewsScore10,
+        ratingSource,
         explanationVi: `Rẻ hơn giá trung vị của ${validOffers.length} tin bán ${fmtOfferPrice(savingsVsMedianVnd)} (-${formatPlainPercent(savingsVsMedianPct, 'vi')}%) tại ${bestOffer.merchant.name} (${bestOffer.platform.toUpperCase()}).`,
         ...(bestOfferObservedAt ? { observed_at: bestOfferObservedAt } : {}),
       });
@@ -2217,6 +2233,7 @@ export function computeCrossPlatformDealRadarFromData(
           claimedDiscountPct,
           fakeMarkupPct,
           jreviewsScore10,
+          ratingSource,
           explanationVi: `Gian hàng treo giá gốc gạch ngang ${fmtOfferPrice(validOrig)} (cao hơn trung vị thị trường +${formatPlainPercent(fakeMarkupPct, 'vi')}%) để tạo cảm giác giảm ${formatPlainPercent(claimedDiscountPct, 'vi')}%, nhưng giá thực bán cao hơn đáy thị trường ${fmtOfferPrice(trapOverFloor)}.`,
           ...(trapOfferObservedAt ? { observed_at: trapOfferObservedAt } : {}),
         };

@@ -13,6 +13,7 @@ import {
   toCanonicalRateUrl,
 } from '../ai-digest';
 import type { CrossPlatformDealRadarResponse } from '@/server/rate/deals';
+import { computeCrossPlatformDealRadarFromData } from '@/server/rate/deals';
 
 const EM_EN_DASH_RE = /[\u2013\u2014]/;
 const TEN_POINT_RE = /\d+(?:[.,]\d+)?\s*\/\s*10\b|thang\s+(?:điểm\s+)?10/i;
@@ -54,6 +55,7 @@ function createMockRadar(): CrossPlatformDealRadarResponse {
         claimedDiscountPct: 15.2,
         fakeMarkupPct: 0,
         jreviewsScore10: 8.6,
+        ratingSource: 'expert',
         explanationVi: 'Legacy \u2013 note',
         observed_at: '2026-12-28T00:55:00.000Z',
       },
@@ -85,6 +87,7 @@ function createMockRadar(): CrossPlatformDealRadarResponse {
         claimedDiscountPct: 0,
         fakeMarkupPct: 0,
         jreviewsScore10: null,
+        ratingSource: 'none',
         explanationVi: 'Deal',
       },
     ],
@@ -117,6 +120,7 @@ function createMockRadar(): CrossPlatformDealRadarResponse {
         claimedDiscountPct: 29.2,
         fakeMarkupPct: 25,
         jreviewsScore10: 9.0,
+        ratingSource: 'buyer',
         explanationVi: 'Fake sale',
         observed_at: '2026-12-28T00:50:00.000Z',
       },
@@ -227,17 +231,37 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
     });
 
     assert.equal(payload.ratingScale, '5-star');
+    assert.equal(payload.comparisonScope, 'current_market_offers');
     assert.equal(payload.canonicalUrl, 'https://rate.vn/deals');
     assert.equal(payload.genuineDeals.length, 2);
     assert.equal(payload.fakeSaleTraps.length, 1);
     assert.equal(payload.priceSpreadLeaders.length, 1);
 
-    // 8.6 -> 4.3 stars, 9.0 -> 4.5 stars, null -> null (never leaks 0-10 score)
+    // Verdict maps genuine_all_time_low -> lowest_current_price with explicit comparisonScope
+    assert.equal(payload.genuineDeals[0]?.verdict, 'lowest_current_price');
+    assert.equal(
+      payload.genuineDeals[0]?.comparisonScope,
+      'current_market_offers'
+    );
+    assert.equal(payload.genuineDeals[1]?.verdict, 'best_market_deal');
+    assert.equal(payload.fakeSaleTraps[0]?.verdict, 'inflated_fake_sale');
+
+    // Expert rating populates expertRatingStars5; buyer fallback NEVER populates expertRatingStars5
+    assert.equal(payload.genuineDeals[0]?.ratingSource, 'expert');
+    assert.equal(payload.genuineDeals[0]?.ratingStars5, 4.3);
+    assert.equal(payload.genuineDeals[0]?.ratingStarsText, '★ 4.3');
     assert.equal(payload.genuineDeals[0]?.expertRatingStars5, 4.3);
     assert.equal(payload.genuineDeals[0]?.expertRatingStarsText, '★ 4.3');
+
+    assert.equal(payload.genuineDeals[1]?.ratingSource, 'none');
+    assert.equal(payload.genuineDeals[1]?.ratingStars5, null);
     assert.equal(payload.genuineDeals[1]?.expertRatingStars5, null);
-    assert.equal(payload.fakeSaleTraps[0]?.expertRatingStars5, 4.5);
-    assert.equal(payload.fakeSaleTraps[0]?.expertRatingStarsText, '★ 4.5');
+
+    assert.equal(payload.fakeSaleTraps[0]?.ratingSource, 'buyer');
+    assert.equal(payload.fakeSaleTraps[0]?.ratingStars5, 4.5);
+    assert.equal(payload.fakeSaleTraps[0]?.ratingStarsText, '★ 4.5');
+    assert.equal(payload.fakeSaleTraps[0]?.expertRatingStars5, null);
+    assert.equal(payload.fakeSaleTraps[0]?.expertRatingStarsText, null);
     assert.equal('jreviewsScore10' in payload.genuineDeals[0]!, false);
 
     // Foreign / unsafe URLs normalized or nulled (foreign productHref falls back to canonical item URL)
@@ -267,6 +291,158 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
     const serialized = JSON.stringify(payload);
     assert.equal(EM_EN_DASH_RE.test(serialized), false);
     assert.equal(TEN_POINT_RE.test(serialized), false);
+    assert.equal(serialized.includes('genuine_all_time_low'), false);
+  });
+
+  it('fails closed on missing or marketplace rating provenance and propagates source from deal radar', () => {
+    const radar = createMockRadar();
+    // Omitted provenance must not leak as expert or buyer rating
+    const dealWithoutSource = { ...radar.genuineDeals[0]! };
+    delete dealWithoutSource.ratingSource;
+    const marketplaceDeal = {
+      ...radar.genuineDeals[1]!,
+      jreviewsScore10: 8.8,
+      ratingSource: 'marketplace' as const,
+    };
+    const payload = buildAiDigestPayload(
+      {
+        ...radar,
+        generatedAt: 'not-a-valid-date',
+        genuineDeals: [dealWithoutSource, marketplaceDeal],
+      },
+      { locale: 'en', limit: 5 }
+    );
+
+    assert.equal(payload.generatedAt, null);
+    assert.equal(payload.genuineDeals[0]?.ratingSource, 'none');
+    assert.equal(payload.genuineDeals[0]?.ratingStars5, null);
+    assert.equal(payload.genuineDeals[0]?.expertRatingStars5, null);
+
+    assert.equal(payload.genuineDeals[1]?.ratingSource, 'marketplace');
+    assert.equal(payload.genuineDeals[1]?.ratingStars5, 4.4);
+    assert.equal(payload.genuineDeals[1]?.expertRatingStars5, null);
+    assert.equal(payload.genuineDeals[1]?.expertRatingStarsText, null);
+
+    const md = formatAiDigestMarkdown(payload);
+    assert.match(md, /Generated at: Unknown/);
+    assert.doesNotMatch(md, /1970-01-01/);
+    assert.doesNotMatch(md, /★ 4\.4/);
+
+    const makeCluster = (
+      slug: string,
+      masterOverrides: Record<string, unknown>
+    ) => ({
+      master: {
+        id: `mp-${slug}`,
+        slug,
+        name: `Product ${slug}`,
+        brand: 'Brand',
+        model: slug,
+        model_key: slug,
+        category_id: 'cat-1',
+        category_slug: 'smartphones',
+        entity_type: 'product',
+        status: 'published',
+        min_price: 10_000_000,
+        max_price: 12_000_000,
+        merchant_count: 3,
+        rating_score: null,
+        user_rating_weighted: null,
+        average_rating: null,
+        total_reviews: null,
+        authentic_review_count: null,
+        expert_rating: null,
+        ...masterOverrides,
+      },
+      offers: [
+        {
+          id: `o1-${slug}`,
+          master_product_id: `mp-${slug}`,
+          merchant_id: 'm1',
+          platform: 'cellphones',
+          url: `https://cellphones.com.vn/${slug}`,
+          price_current: 10_000_000,
+          price_original: 12_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm1',
+            platform: 'cellphones',
+            name: 'CellphoneS',
+            is_official: true,
+            risk_score: 10,
+          },
+        },
+        {
+          id: `o2-${slug}`,
+          master_product_id: `mp-${slug}`,
+          merchant_id: 'm2',
+          platform: 'fptshop',
+          url: `https://fptshop.com.vn/${slug}`,
+          price_current: 12_000_000,
+          price_original: 12_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm2',
+            platform: 'fptshop',
+            name: 'FPT Shop',
+            is_official: true,
+            risk_score: 10,
+          },
+        },
+        {
+          id: `o3-${slug}`,
+          master_product_id: `mp-${slug}`,
+          merchant_id: 'm3',
+          platform: 'tiki',
+          url: `https://tiki.vn/${slug}`,
+          price_current: 12_000_000,
+          price_original: 12_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm3',
+            platform: 'tiki',
+            name: 'Tiki',
+            is_official: true,
+            risk_score: 10,
+          },
+        },
+      ],
+    });
+
+    const computed = computeCrossPlatformDealRadarFromData(
+      [
+        makeCluster('exp', { expert_rating: 8.6, rating_score: 4.1 }),
+        makeCluster('buy', { expert_rating: null, rating_score: 4.2 }),
+        makeCluster('unr', { expert_rating: null, rating_score: null }),
+      ] as unknown as Parameters<
+        typeof computeCrossPlatformDealRadarFromData
+      >[0],
+      { limit: 10 }
+    );
+    const bySlug = new Map(
+      computed.genuineDeals.map((d) => [d.productSlug, d])
+    );
+    assert.equal(bySlug.get('exp')?.ratingSource, 'expert');
+    assert.equal(bySlug.get('buy')?.ratingSource, 'buyer');
+    assert.equal(bySlug.get('unr')?.ratingSource, 'none');
+  });
+
+  it('percent-encodes parentheses in canonical URLs inside Markdown links', () => {
+    const radar = createMockRadar();
+    radar.genuineDeals[0]!.productHref = '/smartphones/iphone-16-(256gb)-pro';
+    radar.fakeSaleTraps[0]!.productHref = '/earbuds/sony-(black)';
+    radar.priceSpreadLeaders[0]!.productHref =
+      '/smartphones/iphone-16-(256gb)-pro';
+    const payload = buildAiDigestPayload(radar, { locale: 'en', limit: 5 });
+    const md = formatAiDigestMarkdown(payload);
+    assert.match(
+      md,
+      /\(https:\/\/rate\.vn\/smartphones\/iphone-16-%28256gb%29-pro\)/
+    );
+    assert.match(md, /\(https:\/\/rate\.vn\/earbuds\/sony-%28black%29\)/);
   });
 
   it('respects section limits and renders clean Markdown in vi and en', () => {
@@ -323,14 +499,32 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
 
     const viPayload = buildAiDigestPayload(radar, { locale: 'vi', limit: 5 });
     const viMd = formatAiDigestMarkdown(viPayload);
-    assert.match(viMd, /^# Ban tin Deal Rate cho AI/m);
+    assert.match(viMd, /^# Bản tin Deal Rate cho AI/m);
+    assert.match(viMd, /Cập nhật lúc:/);
+    assert.match(viMd, /URL chính thức:/);
+    assert.match(viMd, /Phạm vi so sánh: giá thị trường hiện tại/);
     assert.match(viMd, /★ 4,3/);
+    assert.doesNotMatch(viMd, /★ 4,5/);
     assert.match(viMd, /-11,4%/);
     assert.match(viMd, /\| 17,9% \| 4 \|/);
-    assert.match(viMd, /Gia thap nhat hien tai/);
-    assert.match(viPayload.genuineDeals[0]?.summary ?? '', /11,4%/);
-    assert.match(viPayload.priceSpreadLeaders[0]?.summary ?? '', /17,9%/);
+    assert.match(viMd, /Giá thấp nhất hiện tại/);
+    assert.match(viMd, /## Cảnh báo giảm giá ảo/);
+    assert.match(viMd, /## Chênh lệch giá giữa các sàn/);
+    assert.match(viMd, /## Số lượng theo danh mục/);
+    assert.match(
+      viPayload.genuineDeals[0]?.summary ?? '',
+      /Giá thấp nhất hiện tại.*11,4%/
+    );
+    assert.match(
+      viPayload.fakeSaleTraps[0]?.summary ?? '',
+      /^Cảnh báo:.*từ giá gốc/
+    );
+    assert.match(
+      viPayload.priceSpreadLeaders[0]?.summary ?? '',
+      /^Chênh lệch 17,9% qua 4 sàn/
+    );
     assert.equal(EM_EN_DASH_RE.test(viMd), false);
     assert.equal(TEN_POINT_RE.test(viMd), false);
+    assert.equal(EM_EN_DASH_RE.test(JSON.stringify(viPayload)), false);
   });
 });
