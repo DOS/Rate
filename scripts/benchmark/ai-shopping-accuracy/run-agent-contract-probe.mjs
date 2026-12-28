@@ -84,7 +84,12 @@ const SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const CATEGORY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const UNICODE_DASH_RE = /[\u2013\u2014]/;
 const HTML_DASH_ENTITY_RE = /&(?:m|n)dash;/i;
-const STAR_TEXT_RE = /^★\s*(\d+(?:\.\d+)?)$/;
+const STAR_TEXT_RE = /^★\s*(\d+(?:[.,]\d+)?)$/;
+const ITEM_SECTION_KEYS = Object.freeze([
+  'genuineDeals',
+  'fakeSaleTraps',
+  'priceSpreadLeaders',
+]);
 const MARKDOWN_LINK_RE = /\[[^\]]*\]\(([^)\s]+)\)/g;
 const LOCALHOST_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const MAX_SAFE_PATH_LENGTH = 512;
@@ -310,10 +315,40 @@ function roundPct(numerator, denominator) {
 }
 
 function computePercentile(sortedValues, percentile) {
-  if (sortedValues.length === 0) return 0;
+  if (sortedValues.length === 0) return null;
   const idx = Math.ceil((percentile / 100) * sortedValues.length) - 1;
   const bounded = Math.max(0, Math.min(sortedValues.length - 1, idx));
   return roundMs(sortedValues[bounded]);
+}
+
+function sameUrlMultiset(urlsA, urlsB) {
+  const sortedA = [...(Array.isArray(urlsA) ? urlsA : [])].sort();
+  const sortedB = [...(Array.isArray(urlsB) ? urlsB : [])].sort();
+  return (
+    sortedA.length === sortedB.length &&
+    sortedA.every((url, idx) => url === sortedB[idx])
+  );
+}
+
+function probeChecksAllPassed(probes, requiredChecksByProbeId) {
+  for (const [probeId, checkIds] of Object.entries(requiredChecksByProbeId)) {
+    const probe = probes.find((p) => p.id === probeId);
+    if (!probe || !Array.isArray(probe.checks)) return false;
+    for (const checkId of checkIds) {
+      const check = probe.checks.find((c) => c.id === checkId);
+      if (!check || !check.pass) return false;
+    }
+  }
+  return true;
+}
+
+function isLatencyWithinThreshold(latencyMs, maxLatencyMs) {
+  return (
+    typeof latencyMs === 'number' &&
+    Number.isFinite(latencyMs) &&
+    latencyMs >= 0 &&
+    latencyMs <= maxLatencyMs
+  );
 }
 
 function sanitizeHeaderValue(value) {
@@ -397,6 +432,11 @@ function parseRetryAfterMs(headerVal, maxRetryAfterMs) {
  * strict JSON-vs-Markdown parity checks.
  */
 export function parseAiDigestMarkdown(markdown) {
+  const emptySectionLinks = {
+    genuineDeals: [],
+    fakeSaleTraps: [],
+    priceSpreadLeaders: [],
+  };
   if (typeof markdown !== 'string' || !markdown.trim()) {
     return {
       hasHeading: false,
@@ -408,6 +448,7 @@ export function parseAiDigestMarkdown(markdown) {
         priceSpreadLeaders: 0,
         categoryCounts: 0,
       },
+      sectionLinks: emptySectionLinks,
       links: [],
       sectionHeadersFound: 0,
     };
@@ -415,12 +456,12 @@ export function parseAiDigestMarkdown(markdown) {
 
   const lines = markdown.split(/\r?\n/);
   const hasHeading = lines.some((line) =>
-    /^#\s+(?:Rate AI Deal Digest|Ban tin Deal Rate cho AI)\s*$/i.test(line.trim())
+    /^#\s+(?:Rate AI Deal Digest|Bản tin Deal Rate cho AI)\s*$/i.test(line.trim())
   );
 
   let canonicalUrl = null;
   for (const line of lines) {
-    const m = line.match(/^-\s+(?:Canonical URL|URL chinh thuc):\s*(\S+)\s*$/i);
+    const m = line.match(/^-\s+(?:Canonical URL|URL chính thức):\s*(\S+)\s*$/i);
     if (m && m[1]) {
       canonicalUrl = m[1];
       break;
@@ -437,27 +478,32 @@ export function parseAiDigestMarkdown(markdown) {
     priceSpreadLeaders: 0,
     categoryCounts: 0,
   };
+  const sectionLinks = {
+    genuineDeals: [],
+    fakeSaleTraps: [],
+    priceSpreadLeaders: [],
+  };
   let currentSection = null;
   let sectionHeadersFound = 0;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (/^##\s+(?:Verified Genuine Deals|Deal giam that da kiem chung)\s*$/i.test(line)) {
+    if (/^##\s+(?:Verified Genuine Deals|Deal giảm thật đã kiểm chứng)\s*$/i.test(line)) {
       currentSection = 'genuineDeals';
       sectionHeadersFound += 1;
       continue;
     }
-    if (/^##\s+(?:Fake-Sale Traps|Canh bao giam gia ao)\s*$/i.test(line)) {
+    if (/^##\s+(?:Fake-Sale Traps|Cảnh báo giảm giá ảo)\s*$/i.test(line)) {
       currentSection = 'fakeSaleTraps';
       sectionHeadersFound += 1;
       continue;
     }
-    if (/^##\s+(?:Cross-Platform Price Spreads|Chenh lech gia giua cac san)\s*$/i.test(line)) {
+    if (/^##\s+(?:Cross-Platform Price Spreads|Chênh lệch giá giữa các sàn)\s*$/i.test(line)) {
       currentSection = 'priceSpreadLeaders';
       sectionHeadersFound += 1;
       continue;
     }
-    if (/^##\s+(?:Category Counts|So luong theo danh muc)\s*$/i.test(line)) {
+    if (/^##\s+(?:Category Counts|Số lượng theo danh mục)\s*$/i.test(line)) {
       currentSection = 'categoryCounts';
       sectionHeadersFound += 1;
       continue;
@@ -475,6 +521,7 @@ export function parseAiDigestMarkdown(markdown) {
       }
     } else if (/^\|\s*\[/.test(line)) {
       sections[currentSection] += 1;
+      sectionLinks[currentSection].push(...extractMarkdownLinks(line));
     }
   }
 
@@ -483,6 +530,7 @@ export function parseAiDigestMarkdown(markdown) {
     canonicalUrl,
     hasFiveStarNote,
     sections,
+    sectionLinks,
     links: extractMarkdownLinks(markdown),
     sectionHeadersFound,
   };
@@ -622,7 +670,7 @@ export function evaluateMcpToolsList(rawResult, options = {}) {
     )
   );
 
-  const latencyOk = latencyMs <= maxLatencyMs;
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
   checks.push(
     makeCheck(
       'latency_within_threshold',
@@ -812,7 +860,8 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
       const m = typeof item.expertRatingStarsText === 'string'
         ? item.expertRatingStarsText.match(STAR_TEXT_RE)
         : null;
-      if (!m || Number(m[1]) > 5) {
+      const numericRating = m ? Number(m[1].replace(',', '.')) : Number.NaN;
+      if (!m || !Number.isFinite(numericRating) || numericRating > 5) {
         badStarRatings.push(String(item.expertRatingStarsText));
       }
     }
@@ -844,7 +893,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     )
   );
 
-  const latencyOk = latencyMs <= maxLatencyMs;
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
   checks.push(
     makeCheck(
       'latency_within_threshold',
@@ -855,6 +904,16 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
       `${roundMs(latencyMs)}ms`
     )
   );
+
+  const extractSectionUrls = (items) =>
+    items
+      .filter((item) => isPlainObject(item) && typeof item.canonicalUrl === 'string')
+      .map((item) => item.canonicalUrl);
+  const itemCanonicalUrlsBySection = {
+    genuineDeals: data ? extractSectionUrls(genuineDeals) : [],
+    fakeSaleTraps: data ? extractSectionUrls(fakeSaleTraps) : [],
+    priceSpreadLeaders: data ? extractSectionUrls(priceSpreadLeaders) : [],
+  };
 
   return {
     id: 'ai_digest_json',
@@ -874,11 +933,12 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
         priceSpreadLeaders: priceSpreadLeaders.length,
         categoryCounts: categoryCounts.length,
       },
-      itemCanonicalUrls: data
-        ? [...genuineDeals, ...fakeSaleTraps, ...priceSpreadLeaders]
-            .filter((item) => isPlainObject(item) && typeof item.canonicalUrl === 'string')
-            .map((item) => item.canonicalUrl)
-        : [],
+      itemCanonicalUrlsBySection,
+      itemCanonicalUrls: [
+        ...itemCanonicalUrlsBySection.genuineDeals,
+        ...itemCanonicalUrlsBySection.fakeSaleTraps,
+        ...itemCanonicalUrlsBySection.priceSpreadLeaders,
+      ],
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -998,15 +1058,41 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
       );
     }
 
-    const jsonItemUrls = [...new Set(jsonProbeDetails.itemCanonicalUrls ?? [])].sort();
-    const mdItemUrls = [...new Set(parsed.links)].sort();
-    const linksMatch =
-      jsonItemUrls.length === mdItemUrls.length &&
-      jsonItemUrls.every((url, idx) => url === mdItemUrls[idx]);
-    if (!linksMatch) {
-      mismatches.push(
-        `itemLinks: jsonCount=${jsonItemUrls.length} markdownCount=${mdItemUrls.length}`
-      );
+    let linksMatch = false;
+    if (isPlainObject(jsonProbeDetails.itemCanonicalUrlsBySection)) {
+      const linkMismatches = [];
+      const expectedAllUrls = [];
+      for (const sectionKey of ITEM_SECTION_KEYS) {
+        const jsonSectionUrls = Array.isArray(
+          jsonProbeDetails.itemCanonicalUrlsBySection[sectionKey]
+        )
+          ? jsonProbeDetails.itemCanonicalUrlsBySection[sectionKey]
+          : [];
+        const mdSectionUrls = parsed.sectionLinks[sectionKey];
+        expectedAllUrls.push(...jsonSectionUrls);
+        if (!sameUrlMultiset(jsonSectionUrls, mdSectionUrls)) {
+          linkMismatches.push(
+            `itemLinks.${sectionKey}: jsonCount=${jsonSectionUrls.length} markdownCount=${mdSectionUrls.length}`
+          );
+        }
+      }
+      if (!sameUrlMultiset(expectedAllUrls, parsed.links)) {
+        linkMismatches.push(
+          `itemLinks.total: jsonCount=${expectedAllUrls.length} markdownCount=${parsed.links.length}`
+        );
+      }
+      linksMatch = linkMismatches.length === 0;
+      mismatches.push(...linkMismatches);
+    } else {
+      const jsonItemUrls = Array.isArray(jsonProbeDetails.itemCanonicalUrls)
+        ? jsonProbeDetails.itemCanonicalUrls
+        : [];
+      linksMatch = sameUrlMultiset(jsonItemUrls, parsed.links);
+      if (!linksMatch) {
+        mismatches.push(
+          `itemLinks: jsonCount=${jsonItemUrls.length} markdownCount=${parsed.links.length}`
+        );
+      }
     }
 
     const jsonFreshness = jsonProbeDetails.freshness ?? null;
@@ -1066,7 +1152,7 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
     )
   );
 
-  const latencyOk = latencyMs <= maxLatencyMs;
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
   checks.push(
     makeCheck(
       'latency_within_threshold',
@@ -1281,7 +1367,7 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
     )
   );
 
-  const latencyOk = latencyMs <= maxLatencyMs;
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
   checks.push(
     makeCheck(
       'latency_within_threshold',
@@ -1394,7 +1480,7 @@ export function buildDryRunFixtures({
           claimedDiscountPct: 15.39,
           fakeMarkupPct: 0,
           expertRatingStars5: 4.3,
-          expertRatingStarsText: '★ 4.3',
+          expertRatingStarsText: isEn ? '★ 4.3' : '★ 4,3',
           summary: 'Verified genuine price drop below 30-day median.',
           observedAt: freshness,
         },
@@ -1423,7 +1509,7 @@ export function buildDryRunFixtures({
           claimedDiscountPct: 25.01,
           fakeMarkupPct: 31.16,
           expertRatingStars5: 4.5,
-          expertRatingStarsText: '★ 4.5',
+          expertRatingStarsText: isEn ? '★ 4.5' : '★ 4,5',
           summary: 'Strikethrough price inflated above market median.',
           observedAt: freshness,
         },
@@ -1458,47 +1544,52 @@ export function buildDryRunFixtures({
 
   const catSlug = category === 'all' ? 'smartphones' : category;
   const digestMarkdown = [
-    isEn ? '# Rate AI Deal Digest' : '# Ban tin Deal Rate cho AI',
+    isEn ? '# Rate AI Deal Digest' : '# Bản tin Deal Rate cho AI',
     '',
-    `- ${isEn ? 'Generated at' : 'Cap nhat luc'}: ${freshness}`,
-    `- ${isEn ? 'Canonical URL' : 'URL chinh thuc'}: ${digestCanonicalUrl}`,
-    `- ${isEn ? 'Category' : 'Danh muc'}: ${category}`,
-    `- ${isEn ? 'Clusters analyzed' : 'Cum san pham da phan tich'}: 48`,
-    `- ${isEn ? 'Offers analyzed' : 'Tin ban da phan tich'}: 312`,
-    `- ${isEn ? 'Merchants analyzed' : 'Cua hang da phan tich'}: 19`,
+    `- ${isEn ? 'Generated at' : 'Cập nhật lúc'}: ${freshness}`,
+    `- ${isEn ? 'Canonical URL' : 'URL chính thức'}: ${digestCanonicalUrl}`,
+    `- ${isEn ? 'Category' : 'Danh mục'}: ${category}`,
+    `- ${isEn ? 'Clusters analyzed' : 'Cụm sản phẩm đã phân tích'}: 48`,
+    `- ${isEn ? 'Offers analyzed' : 'Tin bán đã phân tích'}: 312`,
+    `- ${isEn ? 'Merchants analyzed' : 'Cửa hàng đã phân tích'}: 19`,
+    `- ${
+      isEn
+        ? 'Comparison scope: current market offers (current_market_offers).'
+        : 'Phạm vi so sánh: giá thị trường hiện tại (current_market_offers).'
+    }`,
     `- ${
       isEn
         ? 'Rating scale: all ratings use a 5-star scale.'
-        : 'Thang danh gia: tat ca diem deu dung thang 5 sao.'
+        : 'Thang đánh giá: tất cả điểm đều dùng thang 5 sao.'
     }`,
     '',
-    isEn ? '## Verified Genuine Deals' : '## Deal giam that da kiem chung',
+    isEn ? '## Verified Genuine Deals' : '## Deal giảm thật đã kiểm chứng',
     '',
     isEn
       ? '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |'
-      : '| San pham | Cua hang | Gia | So voi trung vi | Chuyen gia | Ket luan |',
+      : '| Sản phẩm | Cửa hàng | Giá | So với trung vị | Chuyên gia | Kết luận |',
     '| --- | --- | --- | --- | --- | --- |',
-    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/${slug}) | FPT Shop (fptshop) | 21,990,000 VND | -6.39% | ★ 4.3 | ${isEn ? 'Lowest current price' : 'Gia thap nhat hien tai'} |`,
+    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/${slug}) | FPT Shop (fptshop) | ${isEn ? '21,990,000 VND' : '21.990.000 ₫'} | ${isEn ? '-6.39%' : '-6,39%'} | ${isEn ? '★ 4.3' : '★ 4,3'} | ${isEn ? 'Lowest current price' : 'Giá thấp nhất hiện tại'} |`,
     '',
-    isEn ? '## Fake-Sale Traps' : '## Canh bao giam gia ao',
+    isEn ? '## Fake-Sale Traps' : '## Cảnh báo giảm giá ảo',
     '',
     isEn
       ? '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |'
-      : '| San pham | Cua hang | Gia ban | Gia goc | Ghi giam | Gia goc so voi trung vi | Chuyen gia |',
+      : '| Sản phẩm | Cửa hàng | Giá bán | Giá gốc | Ghi giảm | Giá gốc so với trung vị | Chuyên gia |',
     '| --- | --- | --- | --- | --- | --- | --- |',
-    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/samsung-galaxy-s25-ultra-256gb) | Example Store (shopee) | 29,990,000 VND | 39,990,000 VND | -25.01% | +31.16% | ★ 4.5 |`,
+    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/samsung-galaxy-s25-ultra-256gb) | Example Store (shopee) | ${isEn ? '29,990,000 VND' : '29.990.000 ₫'} | ${isEn ? '39,990,000 VND' : '39.990.000 ₫'} | ${isEn ? '-25.01%' : '-25,01%'} | ${isEn ? '+31.16%' : '+31,16%'} | ${isEn ? '★ 4.5' : '★ 4,5'} |`,
     '',
-    isEn ? '## Cross-Platform Price Spreads' : '## Chenh lech gia giua cac san',
+    isEn ? '## Cross-Platform Price Spreads' : '## Chênh lệch giá giữa các sàn',
     '',
     isEn
       ? '| Product | Lowest | Highest | Spread | Platforms |'
-      : '| San pham | Thap nhat | Cao nhat | Chenh lech | So san |',
+      : '| Sản phẩm | Thấp nhất | Cao nhất | Chênh lệch | Số sàn |',
     '| --- | --- | --- | --- | --- |',
-    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/google-pixel-9-pro-256gb) | 22,990,000 VND (cellphones) | 27,990,000 VND (nguyenkim) | 21.75% | 4 |`,
+    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/google-pixel-9-pro-256gb) | ${isEn ? '22,990,000 VND (cellphones)' : '22.990.000 ₫ (cellphones)'} | ${isEn ? '27,990,000 VND (nguyenkim)' : '27.990.000 ₫ (nguyenkim)'} | ${isEn ? '21.75%' : '21,75%'} | 4 |`,
     '',
-    isEn ? '## Category Counts' : '## So luong theo danh muc',
+    isEn ? '## Category Counts' : '## Số lượng theo danh mục',
     '',
-    `- ${catSlug}: 3 (${isEn ? 'genuine' : 'deal that'}: 1, ${isEn ? 'traps' : 'gia ao'}: 1, ${isEn ? 'spreads' : 'chenh lech'}: 1)`,
+    `- ${catSlug}: 3 (${isEn ? 'genuine' : 'deal thật'}: 1, ${isEn ? 'traps' : 'giá ảo'}: 1, ${isEn ? 'spreads' : 'chênh lệch'}: 1)`,
     '',
   ].join('\n');
 
@@ -1517,7 +1608,7 @@ export function buildDryRunFixtures({
       reasons: [
         isEn
           ? 'Current verified in-stock price matches the 30-day EU Omnibus floor.'
-          : 'Gia ban da xac thuc hien tai ngang muc day 30 ngay theo chuan EU Omnibus.',
+          : 'Giá bán đã xác thực hiện tại ngang mức đáy 30 ngày theo chuẩn EU Omnibus.',
       ],
       signals: {
         omnibusStatus: 'certified_30d',
@@ -1607,15 +1698,19 @@ export function buildDryRunFixtures({
   };
 }
 
-function buildErrorProbeRecord({ id, label, method, requestPath, error, latencyMs = 0 }) {
+function buildErrorProbeRecord({ id, label, method, requestPath, error, latencyMs = null }) {
   const message = error instanceof Error ? error.message : String(error);
+  const safeLatency =
+    typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0
+      ? roundMs(latencyMs)
+      : null;
   return {
     id,
     label,
     method,
     path: requestPath,
     httpStatus: null,
-    latencyMs: roundMs(latencyMs),
+    latencyMs: safeLatency,
     safeHeaders: {},
     checks: [makeCheck('request_completed', false, `Request failed: ${message}`, message)],
     details: {},
@@ -1995,22 +2090,39 @@ export async function runAgentContractProbe(options = {}) {
 
   const latencies = probes
     .map((p) => p.latencyMs)
-    .filter((ms) => typeof ms === 'number' && Number.isFinite(ms))
+    .filter((ms) => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0)
     .sort((a, b) => a - b);
   const avgLatency =
     latencies.length > 0
       ? roundMs(latencies.reduce((sum, ms) => sum + ms, 0) / latencies.length)
-      : 0;
+      : null;
 
-  const hygienePassed = allChecks
-    .filter((c) => c.id.startsWith('hygiene_'))
-    .every((c) => c.pass);
-  const canonicalUrlsPassed = allChecks
-    .filter((c) => c.id.startsWith('canonical_rate_url'))
-    .every((c) => c.pass);
-  const latencyWithinThreshold = allChecks
-    .filter((c) => c.id === 'latency_within_threshold')
-    .every((c) => c.pass);
+  const hygienePassed =
+    probeChecksAllPassed(probes, {
+      mcp_tools_list: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      ai_digest_json: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      ai_digest_markdown: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      buy_or_wait: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+    }) && allChecks.filter((c) => c.id.startsWith('hygiene_')).every((c) => c.pass);
+  const canonicalUrlsPassed =
+    probeChecksAllPassed(probes, {
+      ai_digest_json: ['canonical_rate_urls'],
+      ai_digest_markdown: ['canonical_rate_urls'],
+      buy_or_wait: ['canonical_rate_url'],
+    }) &&
+    allChecks
+      .filter((c) => c.id.startsWith('canonical_rate_url'))
+      .every((c) => c.pass);
+  const latencyWithinThreshold =
+    probeChecksAllPassed(probes, {
+      mcp_tools_list: ['latency_within_threshold'],
+      ai_digest_json: ['latency_within_threshold'],
+      ai_digest_markdown: ['latency_within_threshold'],
+      buy_or_wait: ['latency_within_threshold'],
+    }) &&
+    allChecks
+      .filter((c) => c.id === 'latency_within_threshold')
+      .every((c) => c.pass);
   const parityPassed = Boolean(parity.evaluated) && (parity.mismatches?.length ?? 0) === 0;
 
   return {
@@ -2041,11 +2153,11 @@ export async function runAgentContractProbe(options = {}) {
       parityPassed,
       latencyWithinThreshold,
       latencyMs: {
-        min: latencies.length > 0 ? roundMs(latencies[0]) : 0,
+        min: latencies.length > 0 ? roundMs(latencies[0]) : null,
         avg: avgLatency,
         p50: computePercentile(latencies, 50),
         p95: computePercentile(latencies, 95),
-        max: latencies.length > 0 ? roundMs(latencies[latencies.length - 1]) : 0,
+        max: latencies.length > 0 ? roundMs(latencies[latencies.length - 1]) : null,
       },
     },
     parity,
@@ -2161,7 +2273,7 @@ async function main() {
   }
 
   console.log(
-    `[contract-probe] mode=${report.mode} base=${report.baseUrl} status=${report.summary.allPassed ? 'PASS' : 'FAIL'} checks=${report.summary.passedChecks}/${report.summary.totalChecks} (${report.summary.passRatePct}%) parity=${report.summary.parityPassed ? 'PASS' : 'FAIL'} latency(p50/p95/max)=${report.summary.latencyMs.p50}/${report.summary.latencyMs.p95}/${report.summary.latencyMs.max}ms`
+    `[contract-probe] mode=${report.mode} base=${report.baseUrl} status=${report.summary.allPassed ? 'PASS' : 'FAIL'} checks=${report.summary.passedChecks}/${report.summary.totalChecks} (${report.summary.passRatePct}%) parity=${report.summary.parityPassed ? 'PASS' : 'FAIL'} latency(p50/p95/max)=${report.summary.latencyMs.p50 ?? 'n/a'}/${report.summary.latencyMs.p95 ?? 'n/a'}/${report.summary.latencyMs.max ?? 'n/a'}ms`
   );
 
   if (!report.summary.allPassed) {
