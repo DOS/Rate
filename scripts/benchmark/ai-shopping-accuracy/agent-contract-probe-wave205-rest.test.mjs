@@ -697,19 +697,457 @@ test('live mode with fake fetch/clock runs Wave 205 probes deterministically and
   assert.equal(failReport.probes.find((p) => p.id === 'merchants_directory')?.pass, true);
 });
 
-test('runAgentContractProbe rejects invalid comboCartItems overrides', async () => {
-  for (const invalid of [
+test('runAgentContractProbe rejects invalid, unsafe, and sensitive comboCartItems overrides before fetching', async () => {
+  const invalidSlugs = [
     ['only-one'],
     ['a', 'b', 'c', 'd', 'e', 'f'],
     ['dup-slug', 'dup-slug'],
     ['bad slug!', 'valid-slug'],
     'single-slug',
-  ]) {
+    ['-bad', 'valid-slug'],
+    ['.bad', 'valid-slug'],
+    ['_bad', 'valid-slug'],
+    ['bad.', 'valid-slug'],
+    ['a..b', 'valid-slug'],
+    ['0', 'valid-slug'],
+    ['000', 'valid-slug'],
+    ['null', 'valid-slug'],
+    ['undefined', 'valid-slug'],
+    ['NaN', 'valid-slug'],
+    ['true', 'valid-slug'],
+    ['false', 'valid-slug'],
+    ['Infinity', 'valid-slug'],
+    ['__proto__', 'valid-slug'],
+    ['constructor', 'valid-slug'],
+    ['prototype', 'valid-slug'],
+    ['toString', 'valid-slug'],
+    ['hasOwnProperty', 'valid-slug'],
+    ['a'.repeat(121), 'valid-slug'],
+  ];
+  for (const invalid of invalidSlugs) {
+    let fetchCalled = false;
     await assert.rejects(
-      () => runAgentContractProbe({ dryRun: true, includeWave205RestProbes: true, comboCartItems: invalid }),
-      /combo-cart|comboCartItems/i
+      () =>
+        runAgentContractProbe({
+          dryRun: false,
+          includeWave205RestProbes: true,
+          comboCartItems: invalid,
+          fetchImpl: async () => {
+            fetchCalled = true;
+            throw new Error('fetch should not be called');
+          },
+        }),
+      /combo-cart|comboCartItems/i,
+      `expected rejection for ${JSON.stringify(invalid)}`
+    );
+    assert.equal(fetchCalled, false);
+  }
+
+  const sensitiveOverrides = [
+    { items: [SAMPLE_PHONE, 'sony-wh-1000xm5'], secret: SAMPLE_PHONE },
+    { items: ['84912345678', 'sony-wh-1000xm5'], secret: '84912345678' },
+    { items: ['091-234-5678', 'sony-wh-1000xm5'], secret: '091-234-5678' },
+    { items: [`shop-${SAMPLE_PHONE}`, 'sony-wh-1000xm5'], secret: SAMPLE_PHONE },
+    { items: [SAMPLE_UUID, 'sony-wh-1000xm5'], secret: SAMPLE_UUID },
+    { items: [SAMPLE_IMEI, 'sony-wh-1000xm5'], secret: SAMPLE_IMEI },
+  ];
+  for (const tc of sensitiveOverrides) {
+    let fetchCalled = false;
+    let thrownErr = null;
+    try {
+      await runAgentContractProbe({
+        dryRun: false,
+        includeWave205RestProbes: true,
+        comboCartItems: tc.items,
+        fetchImpl: async () => {
+          fetchCalled = true;
+          throw new Error('fetch should not be called');
+        },
+      });
+    } catch (err) {
+      thrownErr = err;
+    }
+    assert.ok(thrownErr, `expected sensitive override rejection for ${tc.secret}`);
+    assert.match(thrownErr.message, /sensitive identifier rejected/i);
+    assert.equal(thrownErr.message.includes(tc.secret), false);
+    assert.equal(fetchCalled, false);
+  }
+
+  // Valid base slugs (including dot and underscore) still pass.
+  const validDry = await runAgentContractProbe({
+    dryRun: true,
+    includeWave205RestProbes: true,
+    comboCartItems: ['apple-iphone-16-pro-max-256gb', 'lg.oled_55c4'],
+  });
+  assert.equal(validDry.summary.allPassed, true);
+
+  // Defense-in-depth: direct evaluateComboCart fallback path redacts sensitive items.
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+  const directComboRes = evaluateComboCart(fixtures.comboCart.body, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: [SAMPLE_PHONE, SAMPLE_UUID],
+  });
+  assert.equal(directComboRes.path.includes(SAMPLE_PHONE), false);
+  assert.equal(directComboRes.path.includes(SAMPLE_UUID), false);
+});
+
+test('extractSafeHeaders redacts PII across all wave205 evaluators without altering valid freshness', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+  const evaluators = [
+    ['combo_cart', evaluateComboCart, fixtures.comboCart.body, { items: DEFAULT_COMBO_CART_ITEMS }],
+    ['leaderboard', evaluateLeaderboard, fixtures.leaderboard.body, { expectedCategory: 'smartphones', limit: 5 }],
+    ['merchants_directory', evaluateMerchantsDirectory, fixtures.merchantsDirectory.body, { offset: 0, limit: 5 }],
+  ];
+  const badHeaders = [
+    { header: 'x-rate-data-freshness', value: 'someone@example.org', secret: 'someone@example.org' },
+    { header: 'x-rate-data-freshness', value: SAMPLE_PHONE, secret: SAMPLE_PHONE },
+    { header: 'x-rate-data-freshness', value: SAMPLE_UUID, secret: SAMPLE_UUID },
+    { header: 'x-rate-data-freshness', value: 'al\nice@example.org', secret: 'example.org' },
+    { header: 'cache-control', value: `max-age=60, contact=${SAMPLE_EMAIL}`, secret: SAMPLE_EMAIL },
+    {
+      header: 'cache-control',
+      value: `${'a'.repeat(252)}${SAMPLE_PHONE}`,
+      secret: SAMPLE_PHONE.slice(0, 4),
+    },
+    {
+      header: 'cache-control',
+      value: `${'a'.repeat(250)}${SAMPLE_EMAIL}`,
+      secret: 'alice',
+    },
+  ];
+
+  for (const [name, fn, body, extraOpts] of evaluators) {
+    for (const tc of badHeaders) {
+      const res = fn(body, {
+        httpStatus: 200,
+        latencyMs: 5,
+        headers: makeHeaders({ [tc.header]: tc.value }),
+        ...extraOpts,
+      });
+      const serialized = JSON.stringify(res);
+      assert.equal(
+        serialized.includes(tc.secret),
+        false,
+        `${name}: ${tc.header} leaked raw PII (${tc.secret})`
+      );
+      if (tc.header === 'x-rate-data-freshness') {
+        assert.equal(res.checks.find((c) => c.id === 'freshness_header_valid')?.pass, false);
+        assert.match(res.safeHeaders['x-rate-data-freshness'] ?? '', /\[REDACTED:/);
+      }
+    }
+    const validRes = fn(body, {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders({ 'x-rate-data-freshness': '2026-12-28T04:00:00+07:00' }),
+      ...extraOpts,
+    });
+    assert.equal(validRes.safeHeaders['x-rate-data-freshness'], '2026-12-28T04:00:00+07:00');
+    assert.equal(validRes.checks.find((c) => c.id === 'freshness_header_valid')?.pass, true);
+  }
+});
+
+test('validateDataFreshnessHeader enforces server hour and timezone offset bounds', () => {
+  for (const valid of [
+    '2026-12-28T00:00:00Z',
+    '2026-12-28T23:59:59.999999999Z',
+    '2026-12-28T04:00:00+14:00',
+    '2026-12-28T04:00:00-14:00',
+  ]) {
+    assert.equal(validateDataFreshnessHeader(valid).valid, true, `expected valid: ${valid}`);
+  }
+  for (const invalid of [
+    '2026-12-28T24:00:00Z',
+    '2026-12-28T25:00:00Z',
+    '2026-12-28T04:60:00Z',
+    '2026-12-28T04:00:60Z',
+    '2026-12-28T04:00:00+14:01',
+    '2026-12-28T04:00:00-14:01',
+    '2026-12-28T04:00:00+15:00',
+    '2026-12-28T04:00:00-23:59',
+    '2000-01-01T00:00:00+01:00',
+    `${FRESH_ISO}${' '.repeat(50)}`,
+  ]) {
+    assert.equal(validateDataFreshnessHeader(invalid).valid, false, `expected invalid: ${invalid}`);
+  }
+});
+
+test('dynamic JSON property names are scanned for PII before descending into values', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+  const keyCases = [
+    { label: 'email key', key: SAMPLE_EMAIL },
+    { label: 'zwsp email key', key: 'a\u200Blice@\u200Bexample.com', secret: 'example.com' },
+    { label: 'phone key', key: SAMPLE_PHONE },
+    { label: 'uuid key', key: SAMPLE_UUID },
+    { label: 'imei key', key: SAMPLE_IMEI },
+  ];
+  for (const tc of keyCases) {
+    const payload = JSON.parse(fixtures.comboCart.body);
+    payload.data.diagnostics = { [tc.key]: { clean: true } };
+    const res = evaluateComboCart(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders(),
+      items: DEFAULT_COMBO_CART_ITEMS,
+    });
+    const piiCheck = res.checks.find((c) => c.id === 'pii_redaction');
+    assert.equal(piiCheck?.pass, false, `${tc.label}: expected pii_redaction failure`);
+    const secret = tc.secret ?? tc.key;
+    assert.equal(JSON.stringify(res).includes(secret), false, `${tc.label}: leaked raw key`);
+  }
+});
+
+test('decoded JSON string values catch escaped rating and dash violations while allowing numeric *_10 fields', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+
+  // Raw JSON with \/ and \u2014 escapes bypasses naive raw-text regexes.
+  const escapedTenPoint = fixtures.leaderboard.body.replace(
+    '"iPhone 16 Pro Max 256GB"',
+    '"Score 9\\/10 great"'
+  );
+  assert.notEqual(escapedTenPoint, fixtures.leaderboard.body);
+  const resTenPoint = evaluateLeaderboard(escapedTenPoint, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: 'smartphones',
+    limit: 5,
+  });
+  assert.equal(resTenPoint.checks.find((c) => c.id === 'hygiene_5star_only')?.pass, false);
+  assert.equal(resTenPoint.checks.find((c) => c.id === 'hygiene_ascii_hyphens')?.pass, true);
+
+  const escapedDash = fixtures.leaderboard.body.replace(
+    '"iPhone 16 Pro Max 256GB"',
+    '"iPhone 16 \\u2014 Pro Max"'
+  );
+  assert.notEqual(escapedDash, fixtures.leaderboard.body);
+  const resDash = evaluateLeaderboard(escapedDash, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: 'smartphones',
+    limit: 5,
+  });
+  assert.equal(resDash.checks.find((c) => c.id === 'hygiene_ascii_hyphens')?.pass, false);
+
+  const escapedEntity = fixtures.leaderboard.body.replace(
+    '"iPhone 16 Pro Max 256GB"',
+    '"iPhone 16 \\u0026mdash; Pro Max"'
+  );
+  const resEntity = evaluateLeaderboard(escapedEntity, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: 'smartphones',
+    limit: 5,
+  });
+  assert.equal(resEntity.checks.find((c) => c.id === 'hygiene_ascii_hyphens')?.pass, false);
+
+  // Escaped JSON property names are also checked for rating and dash hygiene.
+  const escapedKeyTenPoint = fixtures.leaderboard.body.replace(
+    '"total_matched":',
+    '"Score 9\\/10":"x","total_matched":'
+  );
+  const resKeyTenPoint = evaluateLeaderboard(escapedKeyTenPoint, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: 'smartphones',
+    limit: 5,
+  });
+  assert.equal(resKeyTenPoint.checks.find((c) => c.id === 'hygiene_5star_only')?.pass, false);
+
+  const escapedKeyDash = fixtures.leaderboard.body.replace(
+    '"total_matched":',
+    '"A \\u2014 B":"x","total_matched":'
+  );
+  const resKeyDash = evaluateLeaderboard(escapedKeyDash, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: 'smartphones',
+    limit: 5,
+  });
+  assert.equal(resKeyDash.checks.find((c) => c.id === 'hygiene_ascii_hyphens')?.pass, false);
+
+  // Legitimate numeric *_10 API fields stay allowed.
+  const numericOk = JSON.parse(fixtures.leaderboard.body);
+  numericOk.data.items[0].expert_score_10 = 9.2;
+  numericOk.data.items[0].active_score_10 = 9.0;
+  const resOk = evaluateLeaderboard(JSON.stringify(numericOk), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: 'smartphones',
+    limit: 5,
+  });
+  assert.equal(resOk.checks.find((c) => c.id === 'hygiene_5star_only')?.pass, true);
+  assert.equal(resOk.checks.find((c) => c.id === 'hygiene_ascii_hyphens')?.pass, true);
+});
+
+test('evaluateLeaderboard and dry-run fixture validate active_score_5', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+  const parsed = JSON.parse(fixtures.leaderboard.body);
+  for (const item of parsed.data.items) {
+    assert.equal(typeof item.active_score_5, 'number');
+    assert.ok(item.active_score_5 >= 0 && item.active_score_5 <= 5);
+  }
+
+  for (const badVal of [undefined, 6.2, -0.1, '4.5']) {
+    const mutated = JSON.parse(fixtures.leaderboard.body);
+    if (badVal === undefined) {
+      delete mutated.data.items[0].active_score_5;
+    } else {
+      mutated.data.items[0].active_score_5 = badVal;
+    }
+    const res = evaluateLeaderboard(JSON.stringify(mutated), {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders(),
+      expectedCategory: 'smartphones',
+      limit: 5,
+    });
+    assert.equal(
+      res.checks.find((c) => c.id === 'leaderboard_schema')?.pass,
+      false,
+      `expected leaderboard_schema failure for active_score_5=${String(badVal)}`
     );
   }
+
+  const nullScore = JSON.parse(fixtures.leaderboard.body);
+  nullScore.data.items[0].active_score_5 = null;
+  const nullRes = evaluateLeaderboard(JSON.stringify(nullScore), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: 'smartphones',
+    limit: 5,
+  });
+  assert.equal(nullRes.checks.find((c) => c.id === 'leaderboard_schema')?.pass, true);
+});
+
+test('scanStringForPii bounds URL percent-decode recursion and fails closed on nested %25 sequences', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+
+  // Deeply nested %25 bomb must not throw RangeError and must fail closed.
+  const nestedBomb = `https://example.com/?x=${'%25'}${'25'.repeat(200)}`;
+  const nestedBombMalformedPct = `https://example.com/50%-off?x=${'%25'}${'25'.repeat(200)}`;
+  const deepEncodedEmail = `https://example.com/?x=${encodeURIComponent(
+    encodeURIComponent(
+      encodeURIComponent(
+        encodeURIComponent(encodeURIComponent(encodeURIComponent(SAMPLE_EMAIL)))
+      )
+    )
+  )}`;
+  for (const badUrl of [nestedBomb, nestedBombMalformedPct, deepEncodedEmail]) {
+    const payload = JSON.parse(fixtures.comboCart.body);
+    payload.data.singleStoreBest = { allocations: [{ offerUrl: badUrl }] };
+    const res = evaluateComboCart(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders(),
+      items: DEFAULT_COMBO_CART_ITEMS,
+    });
+    const piiCheck = res.checks.find((c) => c.id === 'pii_redaction');
+    assert.equal(piiCheck?.pass, false, `expected fail-closed for nested URL: ${badUrl.slice(0, 48)}`);
+    assert.match(piiCheck?.message ?? '', /url_decode_limit/);
+    assert.equal(JSON.stringify(res).includes(SAMPLE_EMAIL), false);
+  }
+
+  // Malformed lone '%' alongside encoded email in pathname/hash must not skip scanning.
+  for (const mixedBadUrl of [
+    'https://example.com/alice%40example.com/50%-off',
+    'https://example.com/item#alice%40example.com/50%-off',
+  ]) {
+    const mixedPayload = JSON.parse(fixtures.comboCart.body);
+    mixedPayload.data.singleStoreBest = { allocations: [{ offerUrl: mixedBadUrl }] };
+    const mixedRes = evaluateComboCart(JSON.stringify(mixedPayload), {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders(),
+      items: DEFAULT_COMBO_CART_ITEMS,
+    });
+    const mixedCheck = mixedRes.checks.find((c) => c.id === 'pii_redaction');
+    assert.equal(mixedCheck?.pass, false, `expected email caught for ${mixedBadUrl}`);
+    assert.match(mixedCheck?.message ?? '', /:email=/);
+  }
+
+  // Invalid UTF-8 byte adjacent to percent-encoded phone in pathname/hash still decodes leniently.
+  for (const badUtf8Url of [
+    'https://example.com/%FF%30%39%31%32%33%34%35%36%37%38',
+    'https://example.com/item#%FF%30%39%31%32%33%34%35%36%37%38',
+  ]) {
+    const utf8Payload = JSON.parse(fixtures.comboCart.body);
+    utf8Payload.data.singleStoreBest = { allocations: [{ offerUrl: badUtf8Url }] };
+    const utf8Res = evaluateComboCart(JSON.stringify(utf8Payload), {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders(),
+      items: DEFAULT_COMBO_CART_ITEMS,
+    });
+    const utf8Check = utf8Res.checks.find((c) => c.id === 'pii_redaction');
+    assert.equal(utf8Check?.pass, false, `expected phone caught for ${badUtf8Url}`);
+    assert.match(utf8Check?.message ?? '', /:phone=/);
+  }
+
+  // Percent-encoded email in query parameter name is also scanned.
+  const keyParamPayload = JSON.parse(fixtures.comboCart.body);
+  keyParamPayload.data.singleStoreBest = {
+    allocations: [{ offerUrl: 'https://example.com/item?alice%40example.com=1' }],
+  };
+  const keyParamRes = evaluateComboCart(JSON.stringify(keyParamPayload), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+  });
+  const keyParamCheck = keyParamRes.checks.find((c) => c.id === 'pii_redaction');
+  assert.equal(keyParamCheck?.pass, false);
+  assert.match(keyParamCheck?.message ?? '', /:email=/);
+
+  // Double-encoded email still caught as email.
+  const doubleEncodedPayload = JSON.parse(fixtures.comboCart.body);
+  doubleEncodedPayload.data.singleStoreBest = {
+    allocations: [{ offerUrl: 'https://example.com/item?email=alice%2540example.com' }],
+  };
+  const doubleEncodedRes = evaluateComboCart(JSON.stringify(doubleEncodedPayload), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+  });
+  const doubleCheck = doubleEncodedRes.checks.find((c) => c.id === 'pii_redaction');
+  assert.equal(doubleCheck?.pass, false);
+  assert.match(doubleCheck?.message ?? '', /:email=/);
+
+  // Literal percent signs and ordinary multi-encoded affiliate query do not false-positive.
+  const literalPctPayload = JSON.parse(fixtures.comboCart.body);
+  literalPctPayload.data.singleStoreBest = {
+    allocations: [
+      { offerUrl: 'https://example.com/sale-50%-off?note=100%25' },
+      {
+        offerUrl:
+          'https://go.isclix.com/deep_link/1?url=https%3A%2F%2Fshopee.vn%2Fx%3Flabel%3Da%2520b',
+      },
+    ],
+  };
+  const literalPctRes = evaluateComboCart(JSON.stringify(literalPctPayload), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+  });
+  assert.equal(literalPctRes.checks.find((c) => c.id === 'pii_redaction')?.pass, true);
+});
+
+test('CI workflow wires agent-contract-probe-wave205-rest.test.mjs into node --test', () => {
+  const ciPath = path.resolve(HERE, '../../../.github/workflows/ci.yml');
+  const ciContent = fs.readFileSync(ciPath, 'utf8');
+  assert.match(
+    ciContent,
+    /node --test[^\n]*scripts\/benchmark\/ai-shopping-accuracy\/agent-contract-probe-wave205-rest\.test\.mjs/
+  );
 });
 
 test('probe source and wave205 test contain zero Unicode em/en-dashes', () => {
