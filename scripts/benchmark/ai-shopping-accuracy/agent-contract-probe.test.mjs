@@ -97,8 +97,12 @@ function respondMcpFixture(reqBody, fixtures, res) {
     return true;
   }
   if (parsed.method === 'completion/complete') {
+    const body = JSON.parse(fixtures.mcpCompletionComplete.body);
+    if (Object.hasOwn(parsed, 'id')) {
+      body.id = parsed.id;
+    }
     res.writeHead(200, fixtures.mcpCompletionComplete.headers);
-    res.end(fixtures.mcpCompletionComplete.body);
+    res.end(JSON.stringify(body));
     return true;
   }
   res.writeHead(200, fixtures.mcpToolsList.headers);
@@ -1170,6 +1174,7 @@ test('evaluateMcpCompletionComplete passes valid 19 Deal Radar categories and fa
   const fixtures = buildDryRunFixtures();
   const okRes = evaluateMcpCompletionComplete(fixtures.mcpCompletionComplete.body, {
     headers: fixtures.mcpCompletionComplete.headers,
+    expectedId: 'dry-run-completion-complete',
     latencyMs: 10,
   });
   assert.equal(okRes.pass, true);
@@ -1177,7 +1182,30 @@ test('evaluateMcpCompletionComplete passes valid 19 Deal Radar categories and fa
   assert.equal(okRes.details.total, EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT);
   assert.equal(okRes.details.hasMore, false);
 
-  // Prefix query subset passes when all returned slugs match prefix
+  // Missing or mismatched JSON-RPC id fails jsonrpc_valid
+  const missingIdPayload = JSON.parse(fixtures.mcpCompletionComplete.body);
+  delete missingIdPayload.id;
+  const missingIdRes = evaluateMcpCompletionComplete(missingIdPayload, {
+    expectedId: 'dry-run-completion-complete',
+    latencyMs: 10,
+  });
+  assert.equal(missingIdRes.pass, false);
+  assert.equal(missingIdRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  const missingIdUnscopedRes = evaluateMcpCompletionComplete(missingIdPayload, {
+    latencyMs: 10,
+  });
+  assert.equal(missingIdUnscopedRes.pass, false);
+  assert.equal(missingIdUnscopedRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  const wrongIdRes = evaluateMcpCompletionComplete(fixtures.mcpCompletionComplete.body, {
+    expectedId: 'probe-completion-complete-1',
+    latencyMs: 10,
+  });
+  assert.equal(wrongIdRes.pass, false);
+  assert.equal(wrongIdRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  // Prefix query subset passes only when it matches exact expected subset and hasMore=false
   const prefixRes = evaluateMcpCompletionComplete(
     {
       jsonrpc: '2.0',
@@ -1190,9 +1218,84 @@ test('evaluateMcpCompletionComplete passes valid 19 Deal Radar categories and fa
         },
       },
     },
-    { argumentValue: 'smart', latencyMs: 10 }
+    { expectedId: 'c-prefix', argumentValue: 'smart', latencyMs: 10 }
   );
   assert.equal(prefixRes.pass, true);
+
+  // Empty array fails when prefix matches required categories
+  const emptyPrefixRes = evaluateMcpCompletionComplete(
+    {
+      jsonrpc: '2.0',
+      id: 'c-empty-prefix',
+      result: {
+        completion: {
+          values: [],
+          total: 0,
+          hasMore: false,
+        },
+      },
+    },
+    { expectedId: 'c-empty-prefix', argumentValue: 'smart', latencyMs: 10 }
+  );
+  assert.equal(emptyPrefixRes.pass, false);
+  assert.equal(emptyPrefixRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+  assert.deepEqual(emptyPrefixRes.details.missingCategories, ['smartphones', 'smartwatches']);
+
+  // Partial subset fails when a valid matching category is omitted
+  const partialPrefixRes = evaluateMcpCompletionComplete(
+    {
+      jsonrpc: '2.0',
+      id: 'c-partial-prefix',
+      result: {
+        completion: {
+          values: ['smartphones'],
+          total: 1,
+          hasMore: false,
+        },
+      },
+    },
+    { expectedId: 'c-partial-prefix', argumentValue: 'smart', latencyMs: 10 }
+  );
+  assert.equal(partialPrefixRes.pass, false);
+  assert.equal(partialPrefixRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+  assert.deepEqual(partialPrefixRes.details.missingCategories, ['smartwatches']);
+
+  // Extra nonexistent category matching prefix fails
+  const bogusPrefixRes = evaluateMcpCompletionComplete(
+    {
+      jsonrpc: '2.0',
+      id: 'c-bogus-prefix',
+      result: {
+        completion: {
+          values: ['smartphones', 'smartwatches', 'smartbogus'],
+          total: 3,
+          hasMore: false,
+        },
+      },
+    },
+    { expectedId: 'c-bogus-prefix', argumentValue: 'smart', latencyMs: 10 }
+  );
+  assert.equal(bogusPrefixRes.pass, false);
+  assert.equal(bogusPrefixRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+  assert.deepEqual(bogusPrefixRes.details.unexpectedCategories, ['smartbogus']);
+
+  // hasMore=true fails for nonempty prefix completion
+  const prefixHasMoreRes = evaluateMcpCompletionComplete(
+    {
+      jsonrpc: '2.0',
+      id: 'c-prefix-more',
+      result: {
+        completion: {
+          values: ['smartphones', 'smartwatches'],
+          total: 2,
+          hasMore: true,
+        },
+      },
+    },
+    { expectedId: 'c-prefix-more', argumentValue: 'smart', latencyMs: 10 }
+  );
+  assert.equal(prefixHasMoreRes.pass, false);
+  assert.equal(prefixHasMoreRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
 
   // Prefix mismatch fails
   const badPrefixRes = evaluateMcpCompletionComplete(
@@ -1207,7 +1310,7 @@ test('evaluateMcpCompletionComplete passes valid 19 Deal Radar categories and fa
         },
       },
     },
-    { argumentValue: 'smart', latencyMs: 10 }
+    { expectedId: 'c-bad-prefix', argumentValue: 'smart', latencyMs: 10 }
   );
   assert.equal(badPrefixRes.pass, false);
   assert.equal(badPrefixRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
