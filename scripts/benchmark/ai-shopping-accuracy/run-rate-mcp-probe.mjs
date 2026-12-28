@@ -884,15 +884,10 @@ function scoreShoppingIntentToolResponse(data, options = {}) {
       citationsValid = false;
       errors.push(`match_${i}_missing_or_foreign_citation_url`);
     }
-    if (
-      item?.observed_at !== undefined &&
-      item?.observed_at !== null
-    ) {
-      const itemFresh = checkFreshnessTimestamp(item.observed_at, options);
-      if (!itemFresh.valid) {
-        freshnessValid = false;
-        errors.push(`match_${i}_observed_at_${itemFresh.reason}`);
-      }
+    const itemFresh = checkFreshnessTimestamp(item?.observed_at, options);
+    if (!itemFresh.valid) {
+      freshnessValid = false;
+      errors.push(`match_${i}_observed_at_${itemFresh.reason}`);
     }
     if (
       item?.rating_stars_5 !== null &&
@@ -1292,10 +1287,13 @@ export async function runAiToolsProbe({
   intentQuery = DEFAULT_AI_TOOLS_INTENT_QUERY,
   maxFreshnessHours = DEFAULT_MAX_FRESHNESS_HOURS,
   allowRpcErrors = false,
-  evaluatedAt = new Date().toISOString(),
+  evaluatedAt = null,
   initializeIfNeeded = true,
 } = {}) {
   const startedAt = new Date().toISOString();
+  const explicitEvaluatedAt = evaluatedAt;
+  const fixtureTimestamp = explicitEvaluatedAt ?? startedAt;
+  const resolveEvalNow = () => explicitEvaluatedAt ?? new Date().toISOString();
   const safeCategory = String(category || DEFAULT_AI_TOOLS_CATEGORY)
     .trim()
     .toLowerCase();
@@ -1313,7 +1311,7 @@ export async function runAiToolsProbe({
       slug,
       comboItems,
       intentQuery,
-      observedAt: evaluatedAt,
+      observedAt: fixtureTimestamp,
     });
   } else {
     if (!activeClient) {
@@ -1419,7 +1417,7 @@ export async function runAiToolsProbe({
           latencyMs: res.latencyMs,
           scored: scoreShoppingIntentToolResponse(res.data, {
             maxFreshnessHours,
-            evaluatedAt,
+            evaluatedAt: resolveEvalNow(),
           }),
         };
       },
@@ -1437,7 +1435,7 @@ export async function runAiToolsProbe({
           latencyMs: res.latencyMs,
           scored: scoreBuyOrWaitToolResponse(res.data, {
             maxFreshnessHours,
-            evaluatedAt,
+            evaluatedAt: resolveEvalNow(),
           }),
         };
       },
@@ -1458,7 +1456,7 @@ export async function runAiToolsProbe({
             expectedCategory: safeCategory,
             maxLimit: 10,
             maxFreshnessHours,
-            evaluatedAt,
+            evaluatedAt: resolveEvalNow(),
           }),
         };
       },
@@ -1480,7 +1478,7 @@ export async function runAiToolsProbe({
             maxItems: 5,
             maxStores: 2,
             maxFreshnessHours,
-            evaluatedAt,
+            evaluatedAt: resolveEvalNow(),
           }),
         };
       },
@@ -1499,11 +1497,11 @@ export async function runAiToolsProbe({
           scored: scoreOriginVerifyResponse(res.data, {
             allowNotFound: true,
             maxFreshnessHours,
-            evaluatedAt,
+            evaluatedAt: resolveEvalNow(),
           }),
         };
       },
-      (scored) => !scored.found
+      (scored) => !scored.found || scored.originStatus === 'unknown'
     ),
   };
 
@@ -1518,7 +1516,7 @@ export async function runAiToolsProbe({
         scored: scoreDigestMarkdownResource(digestContent, {
           expectedCategory: safeCategory === 'all' ? null : safeCategory,
           maxFreshnessHours,
-          evaluatedAt,
+          evaluatedAt: resolveEvalNow(),
         }),
       };
     },
@@ -2067,7 +2065,7 @@ export async function runRateMcpBenchmark({
       category: aiToolsCategory,
       maxFreshnessHours,
       allowRpcErrors,
-      evaluatedAt: evaluatedAt ?? new Date().toISOString(),
+      evaluatedAt,
       initializeIfNeeded: false,
     });
   }
@@ -2107,6 +2105,13 @@ async function main() {
     },
   });
 
+  const maxFreshnessHours = Number(values['max-freshness-hours']);
+  if (!Number.isFinite(maxFreshnessHours) || maxFreshnessHours <= 0) {
+    throw new Error(
+      `--max-freshness-hours must be a positive finite number (got "${values['max-freshness-hours']}").`
+    );
+  }
+
   const dataset = JSON.parse(fs.readFileSync(values.cases, 'utf8'));
 
   if (values['dry-run']) {
@@ -2122,7 +2127,7 @@ async function main() {
       dryRunReport.aiToolsProbe = await runAiToolsProbe({
         dryRun: true,
         category: values['ai-category'],
-        maxFreshnessHours: Number(values['max-freshness-hours']),
+        maxFreshnessHours,
       });
     }
     const json = `${JSON.stringify(dryRunReport, null, 2)}\n`;

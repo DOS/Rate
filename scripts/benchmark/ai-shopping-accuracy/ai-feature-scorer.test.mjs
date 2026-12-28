@@ -680,6 +680,11 @@ test('scoreComboCartResponse enforces plans, citations, freshness, audit_scope, 
           canonical_citation_url: 'https://rate.vn/merchants/m-cps',
           price_observed_at: '2026-12-28T05:50:00.000Z',
         },
+        {
+          item_slug: 'airpods-pro-2-usb-c',
+          canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
       ],
     },
     multi_store_optimal: {
@@ -757,6 +762,33 @@ test('scoreComboCartResponse enforces plans, citations, freshness, audit_scope, 
       ...valid,
       single_store_best: { ...valid.single_store_best, distinct_store_count: 2 },
     }).pass,
+    false
+  );
+  // Partial plan missing an item allocation must fail.
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      single_store_best: {
+        ...valid.single_store_best,
+        allocations: [valid.single_store_best.allocations[0]],
+      },
+    }).pass,
+    false
+  );
+  // Plan coexisting with non-empty missing_slugs must fail.
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      missing_slugs: ['some-missing-slug'],
+    }).pass,
+    false
+  );
+  // Invalid SLA options must fail closed.
+  assert.equal(
+    scoreComboCartResponse(valid, {
+      maxFreshnessHours: Number.NaN,
+      evaluatedAt: '2026-12-28T06:50:00.000Z',
+    }).freshnessValid,
     false
   );
   assert.equal(

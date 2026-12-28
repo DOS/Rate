@@ -467,6 +467,51 @@ test('runAiToolsProbe enforces freshness SLA on match_shopping_intent and advise
   assert.equal(insuffRes.summary.noDataChecks, 1);
   assert.equal(insuffRes.summary.allPassed, false);
 
+  // found: true with origin_status: 'unknown' MUST be marked no_data (not pass).
+  const unknownOriginFetch = createMockFetch({
+    verify_product_origin: {
+      ...baseFixtures.verify_product_origin,
+      found: true,
+      origin_status: 'unknown',
+      origin_country: null,
+    },
+  });
+  const unknownOriginRes = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: unknownOriginFetch,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(unknownOriginRes.tools.verify_product_origin.status, 'no_data');
+  assert.equal(unknownOriginRes.summary.noDataChecks, 1);
+  assert.equal(unknownOriginRes.summary.allPassed, false);
+
+  // Match with null observed_at MUST fail freshness even when top-level freshness is valid.
+  const nullMatchObsFetch = createMockFetch({
+    match_shopping_intent: {
+      ...baseFixtures.match_shopping_intent,
+      matches: [
+        {
+          ...baseFixtures.match_shopping_intent.matches[0],
+          observed_at: null,
+        },
+      ],
+    },
+  });
+  const nullMatchObsRes = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: nullMatchObsFetch,
+    dryRun: false,
+    category: 'smartphones',
+    maxFreshnessHours: 24,
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(nullMatchObsRes.tools.match_shopping_intent.scored.freshnessValid, false);
+  assert.equal(nullMatchObsRes.tools.match_shopping_intent.status, 'fail');
+
   const allCatRes = await runAiToolsProbe({
     dryRun: true,
     category: 'all',

@@ -1319,21 +1319,34 @@ export function checkFreshnessTimestamp(rawIso, options = {}) {
   if (!isValidIsoTimestampWithTz(rawIso)) {
     return { valid: false, reason: 'missing_or_invalid_iso_timestamp', ageHours: null };
   }
-  const tsMs = Date.parse(rawIso.trim());
-  const maxFreshnessHours = options.maxFreshnessHours;
-  const evaluatedAt = options.evaluatedAt;
-  if (
-    typeof maxFreshnessHours === 'number' &&
-    Number.isFinite(maxFreshnessHours) &&
-    maxFreshnessHours > 0 &&
-    isValidIsoTimestampWithTz(evaluatedAt)
-  ) {
-    const evalMs = Date.parse(evaluatedAt.trim());
+  const hasMaxOpt =
+    options.maxFreshnessHours !== undefined &&
+    options.maxFreshnessHours !== null;
+  const hasEvalOpt =
+    options.evaluatedAt !== undefined && options.evaluatedAt !== null;
+  if (!hasMaxOpt && !hasEvalOpt) {
+    return { valid: true, reason: 'ok', ageHours: null };
+  }
+  if (hasMaxOpt) {
+    if (
+      typeof options.maxFreshnessHours !== 'number' ||
+      !Number.isFinite(options.maxFreshnessHours) ||
+      options.maxFreshnessHours <= 0
+    ) {
+      return { valid: false, reason: 'invalid_max_freshness_hours', ageHours: null };
+    }
+  }
+  if (hasEvalOpt && !isValidIsoTimestampWithTz(options.evaluatedAt)) {
+    return { valid: false, reason: 'invalid_evaluated_at', ageHours: null };
+  }
+  if (hasMaxOpt && hasEvalOpt) {
+    const tsMs = Date.parse(rawIso.trim());
+    const evalMs = Date.parse(options.evaluatedAt.trim());
     const ageHours = Math.round(((evalMs - tsMs) / 3_600_000) * 100) / 100;
     if (ageHours < -0.0834) {
       return { valid: false, reason: 'future_timestamp_skew', ageHours };
     }
-    if (ageHours > maxFreshnessHours) {
+    if (ageHours > options.maxFreshnessHours) {
       return { valid: false, reason: 'stale_timestamp', ageHours };
     }
     return { valid: true, reason: 'ok', ageHours };
@@ -1679,11 +1692,35 @@ export function scoreComboCartResponse(response, options = {}) {
     }
   }
 
+  const expectedItemSlugs = new Set(
+    itemList
+      .map((item) =>
+        String(
+          item?.item_slug ?? item?.resolved_slug ?? item?.requested_slug ?? ''
+        )
+          .trim()
+          .toLowerCase()
+      )
+      .filter(Boolean)
+  );
+  const missingSlugs = Array.isArray(response.missing_slugs)
+    ? response.missing_slugs
+    : [];
+  const uncoveredSlugs = Array.isArray(response.uncovered_slugs)
+    ? response.uncovered_slugs
+    : [];
+
   const checkPlan = (plan, label, allowedStores) => {
     if (plan === null || plan === undefined) return false;
     if (typeof plan !== 'object') {
       errors.push(`${label}_must_be_object`);
       return false;
+    }
+    if (missingSlugs.length > 0) {
+      errors.push(`${label}_coexists_with_missing_slugs`);
+    }
+    if (uncoveredSlugs.length > 0) {
+      errors.push(`${label}_coexists_with_uncovered_slugs`);
     }
     if (
       !Number.isInteger(plan.distinct_store_count) ||
@@ -1700,8 +1737,11 @@ export function scoreComboCartResponse(response, options = {}) {
       errors.push(`${label}_missing_allocations`);
       return true;
     }
+    const allocatedSlugs = new Set();
     for (let i = 0; i < allocs.length; i += 1) {
       const alloc = allocs[i];
+      const allocSlug = String(alloc?.item_slug ?? '').trim().toLowerCase();
+      if (allocSlug) allocatedSlugs.add(allocSlug);
       if (!isCanonicalRateUrl(alloc?.canonical_citation_url)) {
         citationsValid = false;
         errors.push(`${label}_alloc_${i}_missing_or_foreign_citation_url`);
@@ -1713,6 +1753,11 @@ export function scoreComboCartResponse(response, options = {}) {
       if (!allocFresh.valid) {
         freshnessValid = false;
         errors.push(`${label}_alloc_${i}_missing_or_invalid_freshness`);
+      }
+    }
+    for (const reqSlug of expectedItemSlugs) {
+      if (!allocatedSlugs.has(reqSlug)) {
+        errors.push(`${label}_missing_item_allocation:${reqSlug}`);
       }
     }
     return true;
