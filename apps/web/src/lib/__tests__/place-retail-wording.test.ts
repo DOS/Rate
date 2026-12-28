@@ -104,7 +104,6 @@ async function main() {
     'utf8'
   );
   assert.ok(compareSrc.includes('{!isNonRetailCategory && ('));
-  assert.ok(compareSrc.includes('...(isNonRetailCategory ? [] : radarRows)'));
 
   console.log('place-retail-wording tests passed');
 }

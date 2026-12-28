@@ -218,9 +218,8 @@ async function testSurfaces() {
     compare,
     /specGroupHeading\(\s*headingDict,\s*group\.id as SpecGroupKey,\s*getCategorySpecTemplate\(activeCategory\)\.has5g\s*\)/
   );
-  // The CSV and JSON exports use the same heading as the table.
-  assert.match(compare, /\[groupHeading\(group\), row\.label/);
-  assert.match(compare, /groupTitle: groupHeading\(group\)/);
+  // Compare table headings come from the template too (consumer CSV/JSON exports removed in #6029).
+  assert.match(compare, /const groupTitle = groupHeading\(group\)/);
   const detail = readSource('../../app/[locale]/smartphones/[slug]/page.tsx');
   assert.match(detail, /categorySlug=\{categorySlug\}/);
   assert.match(detail, /buildKeySpecLine\(product, categorySlug\)/);
