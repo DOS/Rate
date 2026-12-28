@@ -624,6 +624,337 @@ test('runAgentContractProbe detects cross-category product completion via alread
   }
 });
 
+test('runAgentContractProbe detects cross-category master productSlug when canonical URL omits variant suffix', async () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones' });
+
+  const digestJson = JSON.parse(fixtures.aiDigestJson.body);
+  digestJson.data.genuineDeals.push({
+    ...digestJson.data.genuineDeals[0],
+    id: 'deal-ipad-pro-m4-128gb',
+    productSlug: 'ipad-pro-m4-128gb',
+    categorySlug: 'tablets',
+    canonicalUrl: `${CANONICAL_RATE_ORIGIN}/tablets/ipad-pro-m4?v=128gb`,
+  });
+  fixtures.aiDigestJson = { ...fixtures.aiDigestJson, body: JSON.stringify(digestJson) };
+
+  const poisonedCompletion = JSON.parse(fixtures.mcpCompletionResourceProductSlug.body);
+  poisonedCompletion.result.completion.values = ['ipad-pro-m4-128gb', DEFAULT_SLUG];
+  poisonedCompletion.result.completion.total = 2;
+  fixtures.mcpCompletionResourceProductSlug = {
+    ...fixtures.mcpCompletionResourceProductSlug,
+    body: JSON.stringify(poisonedCompletion),
+  };
+
+  const mock = await startMockServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/api/mcp') {
+      respondMcpFixture(await readBody(req), fixtures, res);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryJson
+        : fixtures.aiDigestJson;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryMarkdown
+        : fixtures.aiDigestMarkdown;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/buy-or-wait')) {
+      res.writeHead(200, fixtures.buyOrWait.headers);
+      res.end(fixtures.buyOrWait.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') {
+      res.writeHead(200, fixtures.wellKnownAgentCard.headers);
+      res.end(fixtures.wellKnownAgentCard.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/mcp/server-card.json') {
+      res.writeHead(200, fixtures.wellKnownMcpServerCard.headers);
+      res.end(fixtures.wellKnownMcpServerCard.body);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  try {
+    const report = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: mock.origin,
+      allowLocalhost: true,
+      delayMs: 0,
+    });
+    assert.equal(report.summary.allPassed, false);
+    const prodProbe = report.probes.find((p) => p.id === 'mcp_completion_resource_product_slug');
+    assert.equal(prodProbe.pass, false);
+    assert.equal(prodProbe.checks.find((c) => c.id === 'category_membership_valid').pass, false);
+    assert.match(prodProbe.details.crossCategoryMismatches[0], /ipad-pro-m4-128gb/);
+    assert.match(prodProbe.details.crossCategoryMismatches[0], /tablets/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('evaluateMcpResourceTemplatesList and server-card reject duplicate and malformed live templates', async () => {
+  const fixtures = buildDryRunFixtures();
+  const baseTplPayload = JSON.parse(fixtures.mcpResourceTemplatesList.body);
+  const dupAndMalformedPayload = {
+    ...baseTplPayload,
+    result: {
+      resourceTemplates: [
+        ...baseTplPayload.result.resourceTemplates,
+        { ...baseTplPayload.result.resourceTemplates[0] },
+        { name: 'invalid' },
+      ],
+    },
+  };
+
+  const liveEval = evaluateMcpResourceTemplatesList(dupAndMalformedPayload, { latencyMs: 5 });
+  assert.equal(liveEval.pass, false);
+  assert.equal(liveEval.checks.find((c) => c.id === 'templates_valid_and_unique').pass, false);
+  assert.equal(liveEval.details.templatesWellFormed, false);
+  assert.equal(liveEval.details.templateCount, 10);
+  assert.equal(liveEval.details.validTemplateCount, 9);
+  assert.equal(liveEval.details.uniqueTemplateCount, 8);
+  assert.equal(liveEval.details.malformedTemplateCount, 1);
+  assert.deepEqual(liveEval.details.duplicateTemplateUris, [
+    baseTplPayload.result.resourceTemplates[0].uriTemplate,
+  ]);
+
+  const mcpToolsDetails = evaluateMcpToolsList(fixtures.mcpToolsList.body, { latencyMs: 5 }).details;
+  const mcpResourcesDetails = evaluateMcpResourcesList(fixtures.mcpResourcesList.body, {
+    latencyMs: 5,
+  }).details;
+  const mcpPromptsDetails = evaluateMcpPromptsList(fixtures.mcpPromptsList.body, {
+    latencyMs: 5,
+  }).details;
+
+  const cardEvalWithBadLive = evaluateWellKnownMcpServerCard(fixtures.wellKnownMcpServerCard.body, {
+    headers: fixtures.wellKnownMcpServerCard.headers,
+    mcpToolsDetails,
+    mcpResourcesDetails,
+    mcpPromptsDetails,
+    mcpResourceTemplatesDetails: liveEval.details,
+    latencyMs: 12,
+  });
+  assert.equal(cardEvalWithBadLive.pass, false);
+  assert.equal(cardEvalWithBadLive.checks.find((c) => c.id === 'resource_templates_parity').pass, false);
+  assert.equal(cardEvalWithBadLive.checks.find((c) => c.id === 'live_mcp_parity').pass, false);
+  assert.equal(cardEvalWithBadLive.details.resourceTemplatesParityPassed, false);
+  assert.equal(cardEvalWithBadLive.details.parityPassed, false);
+
+  // Even without helper flags, duplicate URIs in details must fail parity.
+  const bareDupDetails = {
+    templateUris: [
+      ...baseTplPayload.result.resourceTemplates.map((t) => t.uriTemplate),
+      baseTplPayload.result.resourceTemplates[0].uriTemplate,
+    ],
+  };
+  const cardEvalBareDup = evaluateWellKnownMcpServerCard(fixtures.wellKnownMcpServerCard.body, {
+    headers: fixtures.wellKnownMcpServerCard.headers,
+    mcpToolsDetails,
+    mcpResourcesDetails,
+    mcpPromptsDetails,
+    mcpResourceTemplatesDetails: bareDupDetails,
+    latencyMs: 12,
+  });
+  assert.equal(cardEvalBareDup.pass, false);
+  assert.equal(cardEvalBareDup.checks.find((c) => c.id === 'resource_templates_parity').pass, false);
+  assert.equal(cardEvalBareDup.details.parityPassed, false);
+
+  // End-to-end live mock returning duplicate + malformed template must fail parity.
+  fixtures.mcpResourceTemplatesList = {
+    ...fixtures.mcpResourceTemplatesList,
+    body: JSON.stringify(dupAndMalformedPayload),
+  };
+  const mock = await startMockServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/api/mcp') {
+      respondMcpFixture(await readBody(req), fixtures, res);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryJson
+        : fixtures.aiDigestJson;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryMarkdown
+        : fixtures.aiDigestMarkdown;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/buy-or-wait')) {
+      res.writeHead(200, fixtures.buyOrWait.headers);
+      res.end(fixtures.buyOrWait.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') {
+      res.writeHead(200, fixtures.wellKnownAgentCard.headers);
+      res.end(fixtures.wellKnownAgentCard.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/mcp/server-card.json') {
+      res.writeHead(200, fixtures.wellKnownMcpServerCard.headers);
+      res.end(fixtures.wellKnownMcpServerCard.body);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  try {
+    const report = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: mock.origin,
+      allowLocalhost: true,
+      delayMs: 0,
+    });
+    assert.equal(report.summary.allPassed, false);
+    assert.equal(report.summary.serverCardParityPassed, false);
+    const tplProbe = report.probes.find((p) => p.id === 'mcp_resource_templates_list');
+    assert.equal(tplProbe.pass, false);
+    assert.equal(tplProbe.checks.find((c) => c.id === 'templates_valid_and_unique').pass, false);
+    const cardProbe = report.probes.find((p) => p.id === 'well_known_mcp_server_card');
+    assert.equal(cardProbe.pass, false);
+    assert.equal(cardProbe.checks.find((c) => c.id === 'resource_templates_parity').pass, false);
+    assert.equal(cardProbe.checks.find((c) => c.id === 'live_mcp_parity').pass, false);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('deferred product completion isolates errors and formats null-toString objects safely', async () => {
+  const nullToStringRes = evaluateMcpContextCompletion(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'prod-null-tostring',
+      result: {
+        completion: {
+          values: [{ toString: null }, DEFAULT_SLUG],
+          total: 2,
+          hasMore: false,
+        },
+      },
+    }),
+    {
+      probeId: 'mcp_completion_resource_product_slug',
+      expectedId: 'prod-null-tostring',
+      refType: 'ref/resource',
+      refLabel: COMPLETION_PRODUCT_URI_TEMPLATE,
+      argumentName: 'slug',
+      contextArguments: { category: 'smartphones' },
+      valueKind: 'slug',
+      latencyMs: 8,
+    }
+  );
+  assert.equal(nullToStringRes.pass, false);
+  const valuesCheck = nullToStringRes.checks.find((c) => c.id === 'completion_values_valid');
+  assert.equal(valuesCheck.pass, false);
+  assert.match(valuesCheck.message, /\{"toString":null\}/);
+
+  // End-to-end: malformed {"toString":null} completion value fails cleanly without throwing.
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones' });
+  const badPayload = JSON.parse(fixtures.mcpCompletionResourceProductSlug.body);
+  badPayload.result.completion.values = [{ toString: null }];
+  badPayload.result.completion.total = 1;
+  fixtures.mcpCompletionResourceProductSlug = {
+    ...fixtures.mcpCompletionResourceProductSlug,
+    body: JSON.stringify(badPayload),
+  };
+
+  const mock = await startMockServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/api/mcp') {
+      respondMcpFixture(await readBody(req), fixtures, res);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryJson
+        : fixtures.aiDigestJson;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryMarkdown
+        : fixtures.aiDigestMarkdown;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/buy-or-wait')) {
+      res.writeHead(200, fixtures.buyOrWait.headers);
+      res.end(fixtures.buyOrWait.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') {
+      res.writeHead(200, fixtures.wellKnownAgentCard.headers);
+      res.end(fixtures.wellKnownAgentCard.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/mcp/server-card.json') {
+      res.writeHead(200, fixtures.wellKnownMcpServerCard.headers);
+      res.end(fixtures.wellKnownMcpServerCard.body);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  try {
+    const badReport = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: mock.origin,
+      allowLocalhost: true,
+      delayMs: 0,
+    });
+    assert.equal(badReport.summary.allPassed, false);
+    const badProdProbe = badReport.probes.find((p) => p.id === 'mcp_completion_resource_product_slug');
+    assert.ok(badProdProbe);
+    assert.equal(badProdProbe.pass, false);
+    assert.equal(badProdProbe.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+    assert.match(
+      badProdProbe.checks.find((c) => c.id === 'completion_values_valid').message,
+      /\{"toString":null\}/
+    );
+  } finally {
+    await mock.close();
+  }
+
+  // End-to-end: throwing error during deferred evaluation is isolated via buildErrorProbeRecord.
+  const throwingIterable = {
+    [Symbol.iterator]() {
+      throw new Error('deferred category evidence boom');
+    },
+  };
+  const isolatedReport = await runAgentContractProbe({
+    dryRun: true,
+    categoryMemberSlugs: throwingIterable,
+  });
+  assert.equal(isolatedReport.summary.allPassed, false);
+  const isolatedProbe = isolatedReport.probes.find(
+    (p) => p.id === 'mcp_completion_resource_product_slug'
+  );
+  assert.ok(isolatedProbe);
+  assert.equal(isolatedProbe.pass, false);
+  assert.equal(isolatedProbe.error, 'deferred category evidence boom');
+  assert.equal(isolatedProbe.checks.find((c) => c.id === 'request_completed').pass, false);
+});
+
 test('runAgentContractProbe dry-run passes all Wave 198 discovery and parity checks', async () => {
   const report = await runAgentContractProbe({ dryRun: true });
   assert.equal(report.summary.allPassed, true);
