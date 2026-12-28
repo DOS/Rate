@@ -38,6 +38,7 @@ export interface BuyOrWaitSignalsSummary {
   isOmnibusCertified: boolean;
   observedSpanDays: number;
   percentile90d: number | null;
+  lowestInStockPriceVnd: number | null;
   inStockOfferCount: number;
   windowTruncated: boolean;
 }
@@ -440,6 +441,9 @@ export function parseBuyOrWaitPayload(
         36_500
       ),
       percentile90d,
+      lowestInStockPriceVnd: sanitizeValidVndTarget(
+        safeGetOwn(rawSignals, 'lowestInStockPriceVnd')
+      ),
       inStockOfferCount: safeNonNegativeInt(
         safeGetOwn(rawSignals, 'inStockOfferCount'),
         10_000
@@ -695,6 +699,7 @@ export interface RenderBuyOrWaitCardOptions {
   locale?: string | null;
   isPinned?: boolean;
   pinnedTargetVnd?: number | null;
+  canPinTarget?: boolean;
 }
 
 function buildInsufficientNotice(
@@ -794,6 +799,7 @@ export function renderBuyOrWaitCardHtml(
 
   const showTarget =
     !advice.insufficientData && advice.suggestedTargetPriceVnd !== null;
+  const canPinTarget = showTarget && options.canPinTarget !== false;
   const formattedTarget = showTarget
     ? formatSafeExtensionVnd(advice.suggestedTargetPriceVnd, '', uiLocale)
     : '';
@@ -815,21 +821,27 @@ export function renderBuyOrWaitCardHtml(
           <div class="bow-target-label">${escapeHtml(copy.targetPriceLabel)}</div>
           <div class="bow-target-price">${escapeHtml(formattedTarget)}</div>
         </div>
-        <button
+        ${
+          canPinTarget
+            ? `<button
           type="button"
           class="bow-pin-btn${isPinned ? ' active' : ''}"
           data-buy-or-wait-pin-btn="true"
           data-buy-or-wait-slug="${escapeHtml(advice.slug)}"
           data-buy-or-wait-target-vnd="${escapeHtml(String(advice.suggestedTargetPriceVnd))}"
           aria-pressed="${isPinned ? 'true' : 'false'}"
-        ><span aria-hidden="true">📌 </span>${escapeHtml(pinLabel)}</button>
+        ><span aria-hidden="true">📌 </span>${escapeHtml(pinLabel)}</button>`
+            : ''
+        }
       </div>
     `
-    : `
+    : advice.insufficientData
+      ? `
       <div class="bow-notice" data-buy-or-wait-insufficient="true">
         ${escapeHtml(buildInsufficientNotice(advice, copy))}
       </div>
-    `;
+    `
+      : '';
 
   return `
     <div class="card bow-card" data-buy-or-wait-card="true" data-buy-or-wait-verdict="${escapeHtml(advice.verdict)}">

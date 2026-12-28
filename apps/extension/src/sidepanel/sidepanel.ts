@@ -961,16 +961,21 @@ async function fetchAndRenderBuyOrWait(params: {
     currentPinnedAlerts.find(
       (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
     ) ?? null;
+  const pinBaselinePrice =
+    safePositivePrice(params.bestPriceVnd) ??
+    safePositivePrice(advice.signals?.lowestInStockPriceVnd);
+  const canPinTarget = existing !== null || pinBaselinePrice !== null;
   slot.innerHTML = renderBuyOrWaitCardHtml(advice, {
     apiBaseUrl: params.settings.apiBaseUrl,
     detailUrl: params.detailUrl,
     locale: uiLocale,
     isPinned: existing !== null,
     pinnedTargetVnd: existing?.targetPriceVnd ?? null,
+    canPinTarget,
   });
 
   const targetVnd = advice.suggestedTargetPriceVnd;
-  if (!advice.insufficientData && targetVnd !== null) {
+  if (!advice.insufficientData && targetVnd !== null && canPinTarget) {
     for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
       slot,
       '[data-buy-or-wait-pin-btn="true"]'
@@ -981,7 +986,17 @@ async function fetchAndRenderBuyOrWait(params: {
           if (!ctx || ctx.slug.toLowerCase() !== advice.slug.toLowerCase()) {
             return;
           }
-          const bestPrice = safePositivePrice(ctx.bestPriceVnd) ?? targetVnd;
+          const existingNow =
+            currentPinnedAlerts.find(
+              (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
+            ) ?? null;
+          const bestPrice =
+            safePositivePrice(ctx.bestPriceVnd) ??
+            safePositivePrice(advice.signals?.lowestInStockPriceVnd) ??
+            safePositivePrice(existingNow?.bestPriceAtPinVnd);
+          if (bestPrice === null) {
+            return;
+          }
           const candidate: PinnedPriceAlert = {
             slug: advice.slug,
             productName: ctx.productName,

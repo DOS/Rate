@@ -43,6 +43,7 @@ function makeValidApiResponse(
         isOmnibusCertified: true,
         observedSpanDays: 64,
         percentile90d: 12,
+        lowestInStockPriceVnd: 28_990_000,
         inStockOfferCount: 4,
         windowTruncated: false,
       },
@@ -151,6 +152,7 @@ function testParseBuyOrWaitPayload(): void {
   assert.equal(parsed.signals?.isOmnibusCertified, true);
   assert.equal(parsed.signals?.observedSpanDays, 64);
   assert.equal(parsed.signals?.percentile90d, 12);
+  assert.equal(parsed.signals?.lowestInStockPriceVnd, 28_990_000);
   assert.equal(parsed.signals?.inStockOfferCount, 4);
 
   // Insufficient data MUST force suggestedTargetPriceVnd to null even if server sends one
@@ -554,6 +556,42 @@ function testRenderBuyOrWaitCardHtml(): void {
     });
     assert.ok(oosHtml.includes('No verified in-stock listing'));
     assert.equal(oosHtml.includes('data-buy-or-wait-pin-btn="true"'), false);
+
+    // Sub-10,000 VND target on certified data omits target row without false insufficient-data notice
+    const subMinAdvice = parseBuyOrWaitPayload(
+      makeValidApiResponse({
+        locale: 'en',
+        insufficientData: false,
+        dataStatus: 'ok',
+        suggestedTargetPriceVnd: 8_500,
+      })
+    );
+    assert.ok(subMinAdvice);
+    assert.equal(subMinAdvice.insufficientData, false);
+    assert.equal(subMinAdvice.suggestedTargetPriceVnd, null);
+    const subMinHtml = renderBuyOrWaitCardHtml(subMinAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+    });
+    assert.equal(subMinHtml.includes('data-buy-or-wait-target="true"'), false);
+    assert.equal(subMinHtml.includes('data-buy-or-wait-pin-btn="true"'), false);
+    assert.equal(
+      subMinHtml.includes('data-buy-or-wait-insufficient="true"'),
+      false
+    );
+    assert.ok(subMinHtml.includes('EU Omnibus 30d'));
+
+    // canPinTarget: false hides pin button while keeping suggested target visible
+    const noPinBaselineHtml = renderBuyOrWaitCardHtml(validAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+      canPinTarget: false,
+    });
+    assert.ok(noPinBaselineHtml.includes('data-buy-or-wait-target="true"'));
+    assert.equal(
+      noPinBaselineHtml.includes('data-buy-or-wait-pin-btn="true"'),
+      false
+    );
 
     // Strict XSS escaping and external href locking
     const xssAdvice = parseBuyOrWaitPayload(
