@@ -1106,7 +1106,7 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     assert.equal(savedPins[0]!.targetPriceVnd, 26_500_000);
     assert.equal(pinBtn!.getAttribute('aria-pressed'), 'true');
 
-    // Starting from an existing default-target pin replaces it in one click
+    // Existing pin is treated as pinned showing its saved target; clicking unpins it
     storedState.pinnedAlerts = [
       {
         slug: 'iphone-16-pro-256gb',
@@ -1120,23 +1120,17 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     ];
     domReadyListeners[0]!();
     await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 80));
-    const replaceBtn = bowSlot.querySelectorAll(
+    const existingPinBtn = bowSlot.querySelectorAll(
       '[data-buy-or-wait-pin-btn="true"]'
     )[0];
-    assert.ok(replaceBtn, 'Pin Smart Target button must exist for replacement');
-    assert.equal(replaceBtn!.getAttribute('aria-pressed'), 'false');
-    replaceBtn!.click();
+    assert.ok(existingPinBtn, 'Pin Smart Target button must exist');
+    assert.equal(existingPinBtn!.getAttribute('aria-pressed'), 'true');
+    existingPinBtn!.click();
     await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
-    const replacedPins = storedState.pinnedAlerts as Array<{
-      slug: string;
-      targetPriceVnd: number;
-    }>;
-    assert.equal(replacedPins.length, 1);
-    assert.equal(replacedPins[0]!.slug, 'iphone-16-pro-256gb');
-    assert.equal(replacedPins[0]!.targetPriceVnd, 26_500_000);
-    assert.equal(replaceBtn!.getAttribute('aria-pressed'), 'true');
+    assert.equal((storedState.pinnedAlerts as unknown[]).length, 0);
+    assert.equal(existingPinBtn!.getAttribute('aria-pressed'), 'false');
 
-    // +5% stepper raises target from 26.5M to 27.8M; another +5% raises to 29.2M (>= 28.99M live price -> HIT)
+    // +5% stepper pins and raises target from 26.5M to 27.8M; another +5% raises to 29.2M (>= 28.99M live price -> HIT)
     const stepBtns = bowSlot.querySelectorAll(
       '[data-buy-or-wait-step-btn="true"]'
     );
@@ -1157,6 +1151,7 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     }>;
     assert.equal(steppedPins[0]!.targetPriceVnd, 27_800_000);
     assert.ok(priceEl.textContent.includes('27,800,000'));
+    assert.equal(existingPinBtn!.getAttribute('aria-pressed'), 'true');
     assert.equal(hitSlot.innerHTML.includes('bow-target-hit-pill'), false);
 
     stepUp.click();
@@ -1166,6 +1161,7 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     }>;
     assert.equal(steppedPins[0]!.targetPriceVnd, 29_200_000);
     assert.ok(priceEl.textContent.includes('29,200,000'));
+    assert.equal(existingPinBtn!.getAttribute('aria-pressed'), 'true');
     assert.ok(hitSlot.innerHTML.includes('data-buy-or-wait-target-hit="true"'));
     assert.deepEqual(smartTargetMessages[smartTargetMessages.length - 1], {
       slug: 'iphone-16-pro-256gb',
@@ -1179,11 +1175,18 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
       targetPriceVnd: number;
     }>;
     assert.equal(steppedPins[0]!.targetPriceVnd, 27_700_000);
+    assert.equal(existingPinBtn!.getAttribute('aria-pressed'), 'true');
     assert.equal(hitSlot.innerHTML.includes('bow-target-hit-pill'), false);
     assert.deepEqual(smartTargetMessages[smartTargetMessages.length - 1], {
       slug: 'iphone-16-pro-256gb',
       reached: false,
     });
+
+    // Clicking the pin button after stepping unpins cleanly instead of resetting to 26.5M
+    existingPinBtn!.click();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    assert.equal((storedState.pinnedAlerts as unknown[]).length, 0);
+    assert.equal(existingPinBtn!.getAttribute('aria-pressed'), 'false');
   } finally {
     if (prevDocument === undefined) delete g.document;
     else g.document = prevDocument;
@@ -1366,8 +1369,10 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(badSlugResp.ok, false);
     assert.equal(badgeTextByTab.get(7), '!');
 
-    // Non-matching tab MUST NOT clobber price-risk badge
+    // Only non-matching tab exists (no tab matches iphone-16-pro-256gb yet) -> MUST NOT clobber tab 9
     activeTabId = 9;
+    const savedTab7Lookup = sessionStore.lookup_tab_7;
+    delete sessionStore.lookup_tab_7;
     const mismatchResp = await sendMsg(
       {
         type: 'RATE_SMART_TARGET_STATUS',
@@ -1380,9 +1385,10 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(mismatchResp.applied, false);
     assert.equal(badgeTextByTab.get(9), '!');
     assert.equal(badgeColorByTab.get(9), '#f59e0b');
+    sessionStore.lookup_tab_7 = savedTab7Lookup;
 
-    // Valid reached === true sets HIT badge + accessible title on matching tab
-    activeTabId = 7;
+    // Valid reached === true sets HIT badge + accessible title on matching tab (even when another tab is active)
+    activeTabId = 9;
     const hitResp = await sendMsg(
       {
         type: 'RATE_SMART_TARGET_STATUS',
@@ -1396,6 +1402,9 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(badgeTextByTab.get(7), 'HIT');
     assert.equal(badgeColorByTab.get(7), '#2dba69');
     assert.ok(titleByTab.get(7)?.includes('Rate:'));
+    // Tab 9 must remain untouched
+    assert.equal(badgeTextByTab.get(9), '!');
+    assert.equal(badgeColorByTab.get(9), '#f59e0b');
 
     // Content-script sender with sender.tab is rejected
     const tabSenderResp = await sendMsg(
@@ -1423,8 +1432,16 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(wrongClearResp.applied, false);
     assert.equal(badgeTextByTab.get(7), 'HIT');
 
-    // Valid reached === false restores original price-risk badge and resets title
-    activeTabId = 7;
+    // Simulate MV3 worker restart (fresh module instance): persisted session hit map survives
+    await import(
+      new URL(
+        '../background/service-worker.js?case=6060_hit_badge_restart',
+        import.meta.url
+      ).href
+    );
+
+    // Clearing while tab 9 is active still restores tab 7's original price-risk badge and localized action title
+    activeTabId = 9;
     const clearResp = await sendMsg(
       {
         type: 'RATE_SMART_TARGET_STATUS',
@@ -1437,9 +1454,11 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(clearResp.applied, true);
     assert.equal(badgeTextByTab.get(7), t('badgeFakeSale'));
     assert.equal(badgeColorByTab.get(7), '#d83030');
-    assert.equal(titleByTab.get(7), 'Rate');
+    assert.equal(titleByTab.get(7), t('actionTitle'));
+    assert.equal(badgeTextByTab.get(9), '!');
+    assert.equal(badgeColorByTab.get(9), '#f59e0b');
 
-    // Clearing on non-matching tab 9 never clobbers tab 9's badge
+    // Clearing again when no tab holds HIT returns applied:false and never clobbers tab 9
     activeTabId = 9;
     const clearOtherResp = await sendMsg(
       {

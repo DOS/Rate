@@ -959,14 +959,28 @@ const observationClient = new ObservationClient({
 });
 
 const MAX_BADGE_TRACKED_TABS = 200;
-const DEFAULT_ACTION_TITLE = 'Rate';
+const SMART_TARGET_HIT_STORAGE_KEY = 'smart_target_hit_by_tab';
+const TAB_LOOKUP_KEY_RE = /^lookup_tab_([1-9]\d*)$/;
+const POSITIVE_INT_KEY_RE = /^[1-9]\d*$/;
 let badgeWriteCounter = 0;
 const latestBadgeWriteByTab = new Map<number, number>();
-const smartTargetHitByTab = new Map<number, string>();
 const lastBadgeByTab = new Map<
   number,
   { text: string; color: string | null }
 >();
+let smartTargetHitPersistChain: Promise<void> = Promise.resolve();
+
+function getDefaultActionTitle(): string {
+  try {
+    const localized = t('actionTitle');
+    if (typeof localized === 'string' && localized.trim()) {
+      return localized.trim();
+    }
+  } catch {
+    // Fall back to static brand title.
+  }
+  return 'Rate';
+}
 
 function setBoundedTabMap<V>(
   map: Map<number, V>,
@@ -984,10 +998,113 @@ function setBoundedTabMap<V>(
   map.set(tabId, value);
 }
 
+function parsePersistedHitMap(raw: unknown): Map<number, string> {
+  const out = new Map<number, string>();
+  if (!isPlainRecord(raw)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!POSITIVE_INT_KEY_RE.test(key)) continue;
+    const tabId = resolvePositiveIntId(Number(key));
+    if (!tabId) continue;
+    const slug = sanitizeCompareSlug(safeGetOwn(raw, key));
+    if (!slug) continue;
+    setBoundedTabMap(out, tabId, slug.toLowerCase());
+  }
+  return out;
+}
+
+function serializePersistedHitMap(
+  map: Map<number, string>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [tabId, slugLower] of map) {
+    setOwnProperty(out, String(tabId), slugLower);
+  }
+  return out;
+}
+
+async function readPersistedHitMap(): Promise<Map<number, string>> {
+  try {
+    const rawSession: unknown = await chrome.storage.session.get(
+      SMART_TARGET_HIT_STORAGE_KEY
+    );
+    return parsePersistedHitMap(
+      safeGetOwn(rawSession, SMART_TARGET_HIT_STORAGE_KEY)
+    );
+  } catch {
+    return new Map();
+  }
+}
+
+function mutatePersistedHitMap(
+  updater: (map: Map<number, string>) => boolean
+): Promise<Map<number, string>> {
+  const run = async (): Promise<Map<number, string>> => {
+    const map = await readPersistedHitMap();
+    if (!updater(map)) {
+      return map;
+    }
+    const payload: Record<string, unknown> = {};
+    setOwnProperty(
+      payload,
+      SMART_TARGET_HIT_STORAGE_KEY,
+      serializePersistedHitMap(map)
+    );
+    await chrome.storage.session.set(payload);
+    return map;
+  };
+  const next = smartTargetHitPersistChain.then(run, run);
+  smartTargetHitPersistChain = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
 function readLookupSlugLower(lookup: unknown): string {
   const master = safeGetOwn(lookup, 'masterProduct');
   const slug = sanitizeCompareSlug(safeGetOwn(master, 'slug'));
   return slug ? slug.toLowerCase() : '';
+}
+
+async function findMatchingTabIdsInSession(
+  slugLower: string,
+  preferredTabId?: number
+): Promise<number[]> {
+  try {
+    const rawAll: unknown = await chrome.storage.session.get();
+    if (!isPlainRecord(rawAll)) return [];
+    if (preferredTabId) {
+      const preferredLookup = safeGetOwn(
+        rawAll,
+        `lookup_tab_${preferredTabId}`
+      );
+      if (readLookupSlugLower(preferredLookup) === slugLower) {
+        return [preferredTabId];
+      }
+    }
+    const matches: number[] = [];
+    const keys = Object.keys(rawAll);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      const m = TAB_LOOKUP_KEY_RE.exec(key);
+      if (!m?.[1]) continue;
+      const tabId = resolvePositiveIntId(Number(m[1]));
+      if (!tabId) continue;
+      if (readLookupSlugLower(safeGetOwn(rawAll, key)) === slugLower) {
+        matches.push(tabId);
+      }
+    }
+    return matches;
+  } catch {
+    return [];
+  }
 }
 
 async function setActionTitleSafely(
@@ -1020,7 +1137,9 @@ async function updateActionBadge(
     const badge = resolveActionBadge(lookup);
     setBoundedTabMap(lastBadgeByTab, tabId, badge);
     const lookupSlugLower = readLookupSlugLower(lookup);
-    const activeHitSlugLower = smartTargetHitByTab.get(tabId);
+    const hitMap = await readPersistedHitMap();
+    if (!canContinue()) return;
+    const activeHitSlugLower = hitMap.get(tabId);
     if (activeHitSlugLower) {
       if (lookupSlugLower && lookupSlugLower === activeHitSlugLower) {
         await chrome.action.setBadgeText({
@@ -1036,8 +1155,9 @@ async function updateActionBadge(
         return;
       }
       if (!canContinue()) return;
-      smartTargetHitByTab.delete(tabId);
-      await setActionTitleSafely(tabId, DEFAULT_ACTION_TITLE);
+      await mutatePersistedHitMap((map) => map.delete(tabId));
+      if (!canContinue()) return;
+      await setActionTitleSafely(tabId, getDefaultActionTitle());
     }
     if (!canContinue()) return;
     await chrome.action.setBadgeText({ text: badge.text, tabId });
@@ -1823,28 +1943,21 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
       void (async () => {
         try {
-          let targetTabId = senderTabId;
-          if (!targetTabId) {
-            const queriedTabs: unknown = await chrome.tabs.query({
-              active: true,
-              currentWindow: true,
-            });
-            const firstTab = safeGetFirstArrayItem(queriedTabs);
-            targetTabId = resolvePositiveIntId(safeGetOwn(firstTab, 'id'));
-          }
-          if (!targetTabId) {
-            reply({ ok: false, error: 'No valid target tab ID' });
-            return;
-          }
-
-          const tabLookupKey = `lookup_tab_${targetTabId}`;
-          const rawSession: unknown =
-            await chrome.storage.session.get(tabLookupKey);
-          const tabLookup = safeGetOwn(rawSession, tabLookupKey);
-          const tabSlugLower = readLookupSlugLower(tabLookup);
-
           if (rawReached) {
-            if (!tabSlugLower || tabSlugLower !== cleanSlugLower) {
+            let preferredTabId = senderTabId;
+            if (!preferredTabId) {
+              const queriedTabs: unknown = await chrome.tabs.query({
+                active: true,
+                currentWindow: true,
+              });
+              const firstTab = safeGetFirstArrayItem(queriedTabs);
+              preferredTabId = resolvePositiveIntId(safeGetOwn(firstTab, 'id'));
+            }
+            const targetTabIds = await findMatchingTabIdsInSession(
+              cleanSlugLower,
+              preferredTabId
+            );
+            if (targetTabIds.length === 0) {
               reply({
                 ok: true,
                 applied: false,
@@ -1852,67 +1965,102 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
               });
               return;
             }
-            const writeSeq = ++badgeWriteCounter;
-            latestBadgeWriteByTab.set(targetTabId, writeSeq);
-            setBoundedTabMap(smartTargetHitByTab, targetTabId, cleanSlugLower);
-            await chrome.action.setBadgeText({
-              text: SMART_TARGET_HIT_BADGE_TEXT,
-              tabId: targetTabId,
+            await mutatePersistedHitMap((map) => {
+              let changed = false;
+              for (const tabId of targetTabIds) {
+                if (map.get(tabId) !== cleanSlugLower) {
+                  setBoundedTabMap(map, tabId, cleanSlugLower);
+                  changed = true;
+                }
+              }
+              return changed;
             });
-            if (latestBadgeWriteByTab.get(targetTabId) === writeSeq) {
-              await chrome.action.setBadgeBackgroundColor({
-                color: SMART_TARGET_HIT_BADGE_COLOR,
-                tabId: targetTabId,
+            const hitTitle = getBuyOrWaitHandoffCopy().hitBadgeTitle;
+            for (const tabId of targetTabIds) {
+              const writeSeq = ++badgeWriteCounter;
+              latestBadgeWriteByTab.set(tabId, writeSeq);
+              await chrome.action.setBadgeText({
+                text: SMART_TARGET_HIT_BADGE_TEXT,
+                tabId,
               });
-            }
-            if (latestBadgeWriteByTab.get(targetTabId) === writeSeq) {
-              await setActionTitleSafely(
-                targetTabId,
-                getBuyOrWaitHandoffCopy().hitBadgeTitle
-              );
+              if (latestBadgeWriteByTab.get(tabId) === writeSeq) {
+                await chrome.action.setBadgeBackgroundColor({
+                  color: SMART_TARGET_HIT_BADGE_COLOR,
+                  tabId,
+                });
+              }
+              if (latestBadgeWriteByTab.get(tabId) === writeSeq) {
+                await setActionTitleSafely(tabId, hitTitle);
+              }
             }
             reply({
               ok: true,
               applied: true,
-              tabId: targetTabId,
+              tabId: targetTabIds[0],
+              tabIds: targetTabIds,
               badgeText: SMART_TARGET_HIT_BADGE_TEXT,
             });
             return;
           }
 
-          // Clear HIT badge only if this tab currently holds HIT for the same slug.
-          if (smartTargetHitByTab.get(targetTabId) !== cleanSlugLower) {
+          // Clear HIT badge across every tab whose persisted hit slug matches.
+          const clearedTabIds: number[] = [];
+          await mutatePersistedHitMap((map) => {
+            for (const [tabId, slugLower] of map) {
+              if (slugLower === cleanSlugLower) {
+                clearedTabIds.push(tabId);
+              }
+            }
+            for (const tabId of clearedTabIds) {
+              map.delete(tabId);
+            }
+            return clearedTabIds.length > 0;
+          });
+          if (clearedTabIds.length === 0) {
             reply({ ok: true, applied: false });
             return;
           }
-          smartTargetHitByTab.delete(targetTabId);
-          const restored =
-            tabSlugLower === cleanSlugLower && isPlainRecord(tabLookup)
-              ? resolveActionBadge(tabLookup as unknown as ExtensionLookupData)
-              : (lastBadgeByTab.get(targetTabId) ?? { text: '', color: null });
-          const writeSeq = ++badgeWriteCounter;
-          latestBadgeWriteByTab.set(targetTabId, writeSeq);
-          await chrome.action.setBadgeText({
-            text: restored.text,
-            tabId: targetTabId,
-          });
-          if (
-            restored.color &&
-            latestBadgeWriteByTab.get(targetTabId) === writeSeq
-          ) {
-            await chrome.action.setBadgeBackgroundColor({
-              color: restored.color,
-              tabId: targetTabId,
+
+          const defaultTitle = getDefaultActionTitle();
+          let lastBadgeText = '';
+          for (const tabId of clearedTabIds) {
+            const tabLookupKey = `lookup_tab_${tabId}`;
+            const rawSession: unknown =
+              await chrome.storage.session.get(tabLookupKey);
+            const tabLookup = safeGetOwn(rawSession, tabLookupKey);
+            const tabSlugLower = readLookupSlugLower(tabLookup);
+            const restored =
+              tabSlugLower === cleanSlugLower && isPlainRecord(tabLookup)
+                ? resolveActionBadge(
+                    tabLookup as unknown as ExtensionLookupData
+                  )
+                : (lastBadgeByTab.get(tabId) ?? { text: '', color: null });
+            lastBadgeText = restored.text;
+            const writeSeq = ++badgeWriteCounter;
+            latestBadgeWriteByTab.set(tabId, writeSeq);
+            await chrome.action.setBadgeText({
+              text: restored.text,
+              tabId,
             });
-          }
-          if (latestBadgeWriteByTab.get(targetTabId) === writeSeq) {
-            await setActionTitleSafely(targetTabId, DEFAULT_ACTION_TITLE);
+            if (
+              restored.color &&
+              latestBadgeWriteByTab.get(tabId) === writeSeq
+            ) {
+              await chrome.action.setBadgeBackgroundColor({
+                color: restored.color,
+                tabId,
+              });
+            }
+            if (latestBadgeWriteByTab.get(tabId) === writeSeq) {
+              await setActionTitleSafely(tabId, defaultTitle);
+            }
           }
           reply({
             ok: true,
             applied: true,
-            tabId: targetTabId,
-            badgeText: restored.text,
+            tabId: clearedTabIds[0],
+            tabIds: clearedTabIds,
+            badgeText: lastBadgeText,
           });
         } catch (err) {
           reply({
