@@ -2057,10 +2057,10 @@ function normalizeMarkdownDashes(text: string): string {
 
 export function sanitizeMcpDisplayText(raw: unknown, maxLen = 400): string {
   if (typeof raw !== 'string') return '';
-  return normalizeMarkdownDashes(raw)
-    .replace(CONTROL_CHARS_RE, ' ')
-    .trim()
-    .slice(0, maxLen);
+  return sliceUtf16Safe(
+    normalizeMarkdownDashes(raw).replace(CONTROL_CHARS_RE, ' ').trim(),
+    maxLen
+  );
 }
 
 function extractTextFromPromptContent(content: unknown): string {
@@ -3306,11 +3306,13 @@ export function applyResourceTemplateCompletion(
   rawValue: string,
   currentUri?: string
 ): string {
-  const safeValue = sanitizeLoneSurrogates(rawValue)
-    .replace(CONTROL_CHARS_RE, '')
-    .replace(/[/{}\s]+/g, '')
-    .replace(/\.\.+/g, '')
-    .slice(0, 128);
+  const safeValue = sliceUtf16Safe(
+    sanitizeLoneSurrogates(rawValue)
+      .replace(CONTROL_CHARS_RE, '')
+      .replace(/[/{}\s]+/g, '')
+      .replace(/\.\.+/g, ''),
+    128
+  );
   const tokens = tokenizeUriTemplate(uriTemplate);
   if (
     !safeValue ||
@@ -3334,7 +3336,7 @@ export function applyResourceTemplateCompletion(
       parts.push(sibling ? sibling : `{${tok.name}}`);
     }
   }
-  return parts.join('').slice(0, MCP_RESOURCE_URI_MAX_LENGTH);
+  return sliceUtf16Safe(parts.join(''), MCP_RESOURCE_URI_MAX_LENGTH);
 }
 
 export type ApplyPromptArgResult =
