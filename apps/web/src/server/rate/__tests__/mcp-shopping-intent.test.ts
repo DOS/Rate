@@ -30,6 +30,8 @@ Object.assign(globalThis, { AsyncLocalStorage });
 const FIXED_NOW_ISO = '2026-12-28T01:00:00.000Z';
 const TEN_SCALE_FORBIDDEN_RE =
   /(?<![\w/.,-])\d+(?:[.,]\d+)?\s?\/\s?10(?:\.0)?(?![\w/])|\bout of 10\b|\bthang (?:điểm )?10\b|\b10[- ]point\b/i;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 function makeMcpRequest(body: string, ip = '198.51.100.77'): Request {
   return new Request('https://rate.vn/api/mcp', {
@@ -896,5 +898,278 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
     assert.equal(res503Malformed.status, 503);
     assert.equal(res503Malformed.headers.get('Retry-After'), '5');
     assert.equal(matcherCalls, 0);
+  });
+
+  it('truncates astral emoji and flag sequences without lone surrogates at maxLen and markdown caps (DOS/Rate#6157)', async () => {
+    const baseCriteria = {
+      categorySlug: 'smartphones' as const,
+      minPriceVnd: null,
+      maxPriceVnd: 30_000_000,
+      minRamGb: null,
+      minStorageGb: null,
+      brands: [],
+      trustedMerchantsOnly: false,
+      genuineDealsOnly: false,
+      minStars5: null,
+      keywords: [],
+    };
+    const makeMatchItem = (
+      overrides: Partial<{
+        slug: string;
+        displayName: string;
+        productHref: string;
+        merchantName: string;
+      }> = {}
+    ) => ({
+      masterProductId: 'mp-utf16-1',
+      slug: overrides.slug ?? 'utf16-phone',
+      name: 'UTF16 Phone',
+      displayName: overrides.displayName ?? 'UTF16 Phone',
+      brand: 'Apple',
+      categorySlug: 'smartphones' as const,
+      productHref: overrides.productHref ?? '/smartphones/utf16-phone',
+      imageUrl: null,
+      currency: 'VND' as const,
+      lowestVerifiedPriceVnd: 20_000_000,
+      maxPriceVnd: 22_000_000,
+      ramGb: 8,
+      storageGb: 256,
+      ratingStars5: 4.5,
+      buyerStars5: 4.5,
+      reviewCount: 10,
+      expertStars5: null,
+      merchantCount: 2,
+      platformCount: 2,
+      bestOffer: {
+        id: 'offer-utf16-1',
+        platform: 'shopee',
+        merchantName: overrides.merchantName ?? 'Official Store',
+        priceVnd: 20_000_000,
+        originalPriceVnd: 22_000_000,
+        isOfficialMall: true,
+        isTrustedMerchant: true,
+        verifiedSafe: true,
+        trustScore: 95,
+        url: 'https://shopee.vn/utf16-phone',
+      },
+      dealVerdict: 'none' as const,
+      savingsVsMedianPct: null,
+      savingsVsMedianVnd: null,
+      matchedTags: [],
+      matchScore: 80,
+      observedAt: FIXED_NOW_ISO,
+    });
+
+    const sanitizeCases: Array<{
+      label: string;
+      emoji: string;
+      padOffset: number;
+      expectedSuffix: string;
+    }> = [
+      {
+        label: 'fire emoji straddling cap',
+        emoji: '🔥',
+        padOffset: 1,
+        expectedSuffix: '',
+      },
+      {
+        label: 'phone emoji straddling cap',
+        emoji: '📱',
+        padOffset: 1,
+        expectedSuffix: '',
+      },
+      {
+        label: 'VN flag first pair straddling cap',
+        emoji: '🇻🇳',
+        padOffset: 1,
+        expectedSuffix: '',
+      },
+      {
+        label: 'VN flag second pair straddling cap',
+        emoji: '🇻🇳',
+        padOffset: 3,
+        expectedSuffix: '\uD83C\uDDFB',
+      },
+    ];
+
+    for (const tc of sanitizeCases) {
+      const query = `${'q'.repeat(300 - tc.padOffset)}${tc.emoji}`;
+      const displayName = `${'d'.repeat(160 - tc.padOffset)}${tc.emoji}`;
+      const chipLabel = `${'c'.repeat(80 - tc.padOffset)}${tc.emoji}`;
+      const md = formatShoppingIntentMarkdown(
+        {
+          locale: 'en',
+          criteria: baseCriteria,
+          summaryChips: [{ key: 'cat', kind: 'category', label: chipLabel }],
+          totalCandidatesScanned: 1,
+          count: 1,
+          matches: [
+            makeMatchItem({
+              displayName,
+              merchantName: `${'m'.repeat(120 - tc.padOffset)}${tc.emoji}`,
+            }),
+          ],
+          freshness: FIXED_NOW_ISO,
+        },
+        query
+      );
+      assert.equal(LONE_SURROGATE_RE.test(md), false, tc.label);
+      assert.ok(md.length <= 4_000, tc.label);
+      assert.ok(
+        md.includes(
+          `### Shopping intent matches: "${'q'.repeat(300 - tc.padOffset)}${tc.expectedSuffix}"`
+        ),
+        tc.label
+      );
+      assert.ok(
+        md.includes(`\`${'c'.repeat(80 - tc.padOffset)}${tc.expectedSuffix}\``),
+        tc.label
+      );
+      assert.ok(
+        md.includes(
+          `**[${'d'.repeat(160 - tc.padOffset)}${tc.expectedSuffix}](`
+        ),
+        tc.label
+      );
+    }
+
+    // Exercise executeMatchShoppingIntent output shaping (200-char name, 80-char brand, display_name <= 200;
+    // merchant_name is pre-truncated to 120 chars by shopping-intent.ts before shapeBestOffer's 160-char cap)
+    const execRes = await executeMatchShoppingIntent(
+      MatchShoppingIntentInputSchema.parse({
+        query: 'laptop 16GB RAM dưới 25tr',
+        locale: 'en',
+      }),
+      {
+        ...makeMockReaders(),
+        getCachedMasterProducts: async () => [
+          makeLaptopProduct({
+            name: `16GB 512GB ${'n'.repeat(188)}🔥`,
+            brand: `${'b'.repeat(79)}📱`,
+          }),
+        ],
+        getMasterProductOffersBatch: async () =>
+          new Map([
+            [
+              'mp-laptop-1',
+              makeLaptopOffers({
+                merchant_name: `${'s'.repeat(117)}🇻🇳`,
+                merchant: {
+                  id: 'merch-cps',
+                  name: `${'s'.repeat(117)}🇻🇳`,
+                  platform: 'cellphones',
+                  is_official: true,
+                  trust_score: 94,
+                  risk_score: 5,
+                  dosafe_risk_score: 5,
+                  dosafe_risk_known: true,
+                  review_risk_score: 8,
+                },
+              } as unknown as Partial<MerchantOffer>),
+            ],
+          ]),
+      }
+    );
+    assert.equal(
+      execRes.structuredContent.count,
+      1,
+      JSON.stringify(execRes.structuredContent)
+    );
+    const shaped = (
+      execRes.structuredContent.matches as Array<Record<string, unknown>>
+    )[0]!;
+    assert.equal(shaped.name, `16GB 512GB ${'n'.repeat(188)}`);
+    assert.equal(shaped.display_name, `${'b'.repeat(79)}📱 ${'n'.repeat(118)}`);
+    assert.equal(LONE_SURROGATE_RE.test(String(shaped.display_name)), false);
+    assert.equal(shaped.brand, 'b'.repeat(79));
+    assert.equal(
+      (shaped.best_offer as Record<string, unknown>).merchant_name,
+      `${'s'.repeat(117)}\uD83C\uDDFB`
+    );
+    assert.equal(LONE_SURROGATE_RE.test(execRes.content[0]!.text), false);
+
+    // Exercise MAX_SUMMARY_MARKDOWN_CHARS - 3 (3997) boundary directly
+    const marker = 'MARKER_6157';
+    const probe = formatShoppingIntentMarkdown(
+      {
+        locale: 'en',
+        criteria: baseCriteria,
+        summaryChips: [],
+        totalCandidatesScanned: 2,
+        count: 2,
+        matches: [
+          makeMatchItem({ productHref: '/smartphones/filler' }),
+          makeMatchItem({ slug: 'utf16-target', displayName: marker }),
+        ],
+        freshness: FIXED_NOW_ISO,
+      },
+      'smartphones'
+    );
+    const markerStart = probe.indexOf(marker);
+    assert.ok(markerStart > 0);
+
+    const markdownCases: Array<{
+      label: string;
+      emoji: string;
+      targetIdx: number;
+      expectedPrefixTail: string;
+    }> = [
+      {
+        label: 'markdown cap splits fire emoji',
+        emoji: '🔥',
+        targetIdx: 3_996,
+        expectedPrefixTail: 'a'.repeat(10),
+      },
+      {
+        label: 'markdown cap splits phone emoji',
+        emoji: '📱',
+        targetIdx: 3_996,
+        expectedPrefixTail: 'a'.repeat(10),
+      },
+      {
+        label: 'markdown cap splits VN flag first pair',
+        emoji: '🇻🇳',
+        targetIdx: 3_996,
+        expectedPrefixTail: 'a'.repeat(10),
+      },
+      {
+        label: 'markdown cap splits VN flag second pair',
+        emoji: '🇻🇳',
+        targetIdx: 3_994,
+        expectedPrefixTail: `${'a'.repeat(10)}\uD83C\uDDFB`,
+      },
+    ];
+
+    for (const tc of markdownCases) {
+      const lead = 'a'.repeat(10);
+      const urlPad = tc.targetIdx - lead.length - markerStart;
+      assert.ok(urlPad >= 0, tc.label);
+      const md = formatShoppingIntentMarkdown(
+        {
+          locale: 'en',
+          criteria: baseCriteria,
+          summaryChips: [],
+          totalCandidatesScanned: 2,
+          count: 2,
+          matches: [
+            makeMatchItem({
+              productHref: `/smartphones/filler${'p'.repeat(urlPad)}`,
+            }),
+            makeMatchItem({
+              slug: 'utf16-target',
+              displayName: `${lead}${tc.emoji}${'z'.repeat(10)}`,
+            }),
+          ],
+          freshness: FIXED_NOW_ISO,
+        },
+        'smartphones'
+      );
+      assert.ok(md.length <= 4_000, tc.label);
+      assert.ok(md.endsWith('...'), tc.label);
+      assert.equal(LONE_SURROGATE_RE.test(md), false, tc.label);
+      const withoutEllipsis = md.slice(0, -3);
+      assert.equal(withoutEllipsis.length, 3_996, tc.label);
+      assert.ok(withoutEllipsis.endsWith(tc.expectedPrefixTail), tc.label);
+    }
   });
 });

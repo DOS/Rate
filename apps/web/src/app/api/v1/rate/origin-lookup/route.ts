@@ -16,6 +16,11 @@ import {
   normalizeGtinQuery,
 } from '@/lib/product-origin-profile';
 import {
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
+import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
   buildPublicPolicyRateLimitHeaders,
@@ -683,7 +688,7 @@ export async function OPTIONS() {
  * - Pre-rollout resilient: returns `{ matched: false, schemaReady: false }`
  *   with HTTP 200 when `rate.product_identifiers` has not yet rolled out.
  */
-export async function GET(request: NextRequest | Request) {
+async function handleOriginLookupGet(request: NextRequest | Request) {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   let bypassEdgeCache = false;
   try {
@@ -892,4 +897,44 @@ export async function GET(request: NextRequest | Request) {
       }
     );
   }
+}
+
+export async function GET(request: NextRequest | Request) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
+  }
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  const response = await handleOriginLookupGet(request);
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/origin-lookup',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }

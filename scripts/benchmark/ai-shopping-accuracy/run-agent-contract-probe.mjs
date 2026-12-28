@@ -188,9 +188,11 @@ const SAFE_HEADER_ALLOWLIST = Object.freeze([
 ]);
 
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]+/g;
 const SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const CATEGORY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const UNICODE_DASH_RE = /[\u2013\u2014]/;
+const UNICODE_DASH_GLOBAL_RE = /[\u2013\u2014]/g;
 const HTML_DASH_ENTITY_RE = /&(?:m|n)dash;/i;
 const STAR_TEXT_RE = /^★\s*(\d+(?:[.,]\d+)?)$/;
 const ITEM_SECTION_KEYS = Object.freeze([
@@ -569,6 +571,42 @@ function safeFormatValue(value) {
   }
 }
 
+function serializeRawPayloadForHygiene(raw) {
+  if (typeof raw === 'string') {
+    return { text: raw, error: null };
+  }
+  const value = raw ?? null;
+  if (
+    value === null ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return { text: String(value), error: null };
+  }
+  if (typeof value === 'symbol') {
+    return {
+      text: '',
+      error: 'serialization_error: symbol payload cannot be scanned for hygiene',
+    };
+  }
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) {
+      return {
+        text: '',
+        error: 'serialization_error: undefined JSON payload cannot be scanned for hygiene',
+      };
+    }
+    return { text: serialized, error: null };
+  } catch {
+    return {
+      text: '',
+      error: 'serialization_error: raw payload failed JSON serialization for hygiene inspection',
+    };
+  }
+}
+
 const URI_TEMPLATE_PLACEHOLDER_RE = /^[a-zA-Z0-9_-]+$/;
 
 function hasBalancedUriTemplateBraces(value) {
@@ -606,12 +644,33 @@ function makeCheck(id, pass, message, sample = null) {
   return {
     id,
     pass: Boolean(pass),
-    message: safeFormatValue(message ?? '').replace(UNICODE_DASH_RE, '-'),
-    sample: sample === null || sample === undefined ? null : safeFormatValue(sample).slice(0, 200),
+    message: safeFormatValue(message ?? '').replace(UNICODE_DASH_GLOBAL_RE, '-'),
+    sample:
+      sample === null || sample === undefined
+        ? null
+        : safeFormatValue(sample).replace(UNICODE_DASH_GLOBAL_RE, '-').slice(0, 200),
   };
 }
 
-function inspectTextHygiene(text) {
+function redactHygieneSample(sample) {
+  if (sample === null || sample === undefined) return null;
+  return redactProbeText(sample, 200) || '[REDACTED]';
+}
+
+function inspectTextHygiene(text, serializationError = null) {
+  if (serializationError) {
+    const safeSerializationError = redactHygieneSample(serializationError);
+    return {
+      pass: false,
+      serializationFailed: true,
+      hasTenPointViolation: true,
+      hasDashViolation: true,
+      hasStarScaleViolation: false,
+      tenPointSample: safeSerializationError,
+      dashSample: safeSerializationError,
+      starScaleSample: null,
+    };
+  }
   const result = checkHygieneCompliance(text);
   const hasRawDash = UNICODE_DASH_RE.test(text) || HTML_DASH_ENTITY_RE.test(text);
   const dashViolations = result.violations.filter(
@@ -624,14 +683,22 @@ function inspectTextHygiene(text) {
     (v) =>
       v.rule === 'rating_exceeds_5_stars' || v.rule === 'worded_five_star_scale'
   );
+  const dashSample =
+    dashViolations[0]?.rule === 'html_dash_entity'
+      ? 'html_dash_entity'
+      : dashViolations[0]?.rule === 'unicode_em_or_en_dash'
+        ? 'unicode_em_or_en_dash'
+        : hasRawDash
+          ? 'unicode_or_html_dash'
+          : null;
   return {
     pass: result.pass && !hasRawDash,
     hasTenPointViolation: result.hasTenPointViolation,
     hasDashViolation: result.hasDashViolation || hasRawDash,
     hasStarScaleViolation: result.hasStarScaleViolation,
-    tenPointSample: tenPointViolations[0]?.match ?? null,
-    dashSample: dashViolations[0]?.match ?? (hasRawDash ? 'unicode_or_html_dash' : null),
-    starScaleSample: starScaleViolations[0]?.match ?? null,
+    tenPointSample: tenPointViolations[0]?.rule ?? null,
+    dashSample,
+    starScaleSample: starScaleViolations[0]?.rule ?? null,
   };
 }
 
@@ -820,7 +887,7 @@ export function evaluateMcpToolsList(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -857,7 +924,7 @@ export function evaluateMcpToolsList(rawResult, options = {}) {
       isJsonRpcOk
         ? 'Valid JSON-RPC 2.0 tools/list envelope.'
         : 'Invalid JSON-RPC 2.0 response or RPC error returned.',
-      parsed?.error?.message ?? null
+      redactJsonRpcErrorMessage(parsed)
     )
   );
 
@@ -918,7 +985,7 @@ export function evaluateMcpToolsList(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -988,7 +1055,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
-  const rawText = typeof rawBody === 'string' ? rawBody : safeFormatValue(rawBody ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
   let parsed = null;
   if (typeof rawBody === 'string') {
     try {
@@ -1175,7 +1242,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     }
   }
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -1187,7 +1254,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
         badStarRatings.length === 0
         ? 'Strictly 5-star ratings with zero 10-point leakage in AI Digest JSON.'
         : 'Detected 10-point rating leakage or invalid 5-star rating in AI Digest JSON.',
-      badStarRatings[0] ?? hygiene.tenPointSample ?? hygiene.starScaleSample
+      redactHygieneSample(badStarRatings[0]) ?? hygiene.tenPointSample ?? hygiene.starScaleSample
     )
   );
   checks.push(
@@ -1582,7 +1649,7 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
-  const rawText = typeof rawBody === 'string' ? rawBody : safeFormatValue(rawBody ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
   let parsed = null;
   if (typeof rawBody === 'string') {
     try {
@@ -1728,7 +1795,7 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -1799,7 +1866,7 @@ export function evaluateMcpPromptsList(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -1836,7 +1903,7 @@ export function evaluateMcpPromptsList(rawResult, options = {}) {
       isJsonRpcOk
         ? 'Valid JSON-RPC 2.0 prompts/list envelope.'
         : 'Invalid JSON-RPC 2.0 prompts/list response or RPC error returned.',
-      parsed?.error?.message ?? null
+      redactJsonRpcErrorMessage(parsed)
     )
   );
 
@@ -1890,7 +1957,7 @@ export function evaluateMcpPromptsList(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -1959,7 +2026,7 @@ export function evaluateMcpPromptsGet(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -1998,7 +2065,7 @@ export function evaluateMcpPromptsGet(rawResult, options = {}) {
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 prompts/get envelope for ${promptName}.`
         : `Invalid JSON-RPC 2.0 prompts/get response or RPC error returned.`,
-      parsed?.error?.message ?? null
+      redactJsonRpcErrorMessage(parsed)
     )
   );
 
@@ -2038,7 +2105,7 @@ export function evaluateMcpPromptsGet(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -2107,7 +2174,7 @@ export function evaluateMcpResourcesList(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2144,7 +2211,7 @@ export function evaluateMcpResourcesList(rawResult, options = {}) {
       isJsonRpcOk
         ? 'Valid JSON-RPC 2.0 resources/list envelope.'
         : 'Invalid JSON-RPC 2.0 resources/list response or RPC error returned.',
-      parsed?.error?.message ?? null
+      redactJsonRpcErrorMessage(parsed)
     )
   );
 
@@ -2177,7 +2244,7 @@ export function evaluateMcpResourcesList(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -2249,7 +2316,7 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2297,7 +2364,10 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
       isJsonRpcOk
         ? `Valid text/markdown resource content for ${uri}.`
         : `Invalid JSON-RPC 2.0 resources/read response for ${uri}.`,
-      parsed?.error?.message ?? firstContent?.uri ?? null
+      redactJsonRpcErrorMessage(parsed) ??
+        (firstContent?.uri !== undefined && firstContent?.uri !== null
+          ? redactProbeText(firstContent.uri, 200)
+          : null)
     )
   );
 
@@ -2379,7 +2449,7 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
     );
   }
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -2447,7 +2517,7 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2484,7 +2554,7 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
       isJsonRpcOk
         ? 'Valid JSON-RPC 2.0 resources/templates/list envelope.'
         : 'Invalid JSON-RPC 2.0 resources/templates/list response or RPC error returned.',
-      parsed?.error?.message ?? null
+      redactJsonRpcErrorMessage(parsed)
     )
   );
 
@@ -2556,7 +2626,7 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -2641,10 +2711,12 @@ function validateCompletionEnvelope(parsed, expectedId) {
         (typeof parsed.id === 'number' && Number.isFinite(parsed.id)));
   const observedIdLabel =
     isPlainObject(parsed) && Object.hasOwn(parsed, 'id')
-      ? typeof parsed.id === 'string' || typeof parsed.id === 'number' || parsed.id === null
-        ? JSON.stringify(parsed.id)
-        : typeof parsed.id
+      ? formatRedactedJsonRpcId(parsed.id)
       : 'missing';
+  const expectedIdLabel =
+    expectedId !== undefined
+      ? formatRedactedJsonRpcId(expectedId)
+      : 'non-empty string/number';
 
   const totalValid =
     completion !== null &&
@@ -2669,6 +2741,7 @@ function validateCompletionEnvelope(parsed, expectedId) {
     completion,
     hasMatchingId,
     observedIdLabel,
+    expectedIdLabel,
     isJsonRpcOk,
   };
 }
@@ -2692,7 +2765,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2715,7 +2788,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
     )
   );
 
-  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+  const { completion, hasMatchingId, observedIdLabel, expectedIdLabel, isJsonRpcOk } =
     validateCompletionEnvelope(parsed, expectedId);
 
   checks.push(
@@ -2725,9 +2798,9 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 completion/complete envelope for ${uriTemplate}.`
         : !hasMatchingId && Boolean(completion)
-          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedIdLabel}, got ${observedIdLabel}).`
           : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
-      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+      redactJsonRpcErrorMessage(parsed) ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
     )
   );
 
@@ -2737,7 +2810,8 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
     values.every((v) => typeof v === 'string' && CATEGORY_SLUG_RE.test(v));
   const valueSet = new Set(allStringsValid ? values : []);
   const hasDuplicates = allStringsValid && valueSet.size !== values.length;
-  const queryLower = safeFormatValue(argumentValue ?? '').trim().toLowerCase();
+  const hasInvalidArgumentValue = typeof argumentValue !== 'string';
+  const queryLower = hasInvalidArgumentValue ? '' : argumentValue.trim().toLowerCase();
   const expectedCategories =
     queryLower === ''
       ? requiredCategories
@@ -2771,6 +2845,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
     values.length === targetCount;
 
   const completionErrors = [];
+  if (hasInvalidArgumentValue) completionErrors.push('invalid non-string argumentValue');
   if (!isJsonRpcOk) completionErrors.push('invalid completion envelope');
   else if (!allStringsValid) completionErrors.push('invalid category slug entry');
   if (hasDuplicates) completionErrors.push('duplicate category entries');
@@ -2803,7 +2878,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -3008,7 +3083,7 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
 
   const label = probeLabel ?? `MCP completion/complete (${refLabel})`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -3031,7 +3106,7 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
     )
   );
 
-  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+  const { completion, hasMatchingId, observedIdLabel, expectedIdLabel, isJsonRpcOk } =
     validateCompletionEnvelope(parsed, expectedId);
 
   checks.push(
@@ -3041,9 +3116,9 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 completion/complete envelope for ${refLabel}.`
         : !hasMatchingId && Boolean(completion)
-          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedIdLabel}, got ${observedIdLabel}).`
           : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
-      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+      redactJsonRpcErrorMessage(parsed) ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
     )
   );
 
@@ -3240,7 +3315,7 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
     );
   }
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -3314,13 +3389,23 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
 }
 
 const BIDI_OR_FORMAT_RE = /[\p{Cf}\uFEFF]/u;
+const BIDI_OR_FORMAT_GLOBAL_RE = /[\p{Cf}\uFEFF]+/gu;
 const HAS_LONE_SURROGATE_RE =
   /(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
 const BUSINESS_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const UNICODE_DASH_FOLD_GLOBAL_RE = /[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMBEDDED_UUID_RE =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const EMBEDDED_UUID_GLOBAL_RE =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const EMAIL_IN_TEXT_GLOBAL_RE =
+  /[^\s"'`<>()\[\]{},;:@]+@(?:[\p{L}\p{M}\p{N}-]+\.)+[\p{L}\p{M}\p{N}]{2,}|[^\s"'`<>()\[\]{},;:@]+@[\p{L}\p{M}\p{N}-]+/gu;
+const DIGIT_RUN_GLOBAL_RE = /\+?\d(?:[^\p{L}\d]*\d){8,}/gu;
 const IMEI_OR_SERIAL_DIGITS_RE = /^\d{14,17}$/;
 const PHONE_LIKE_DIGITS_RE = /^(?:\+?84|0)\d{8,10}$/;
 const LONG_NUMERIC_ID_RE = /^\d{9,}$/;
+const REDACTION_SCAN_WINDOW = 4096;
 const UNSAFE_COMPLETION_TOKENS = new Set([
   ...Object.getOwnPropertyNames(Object.prototype).map((key) => key.toLowerCase()),
   '__proto__',
@@ -3353,12 +3438,75 @@ function isWellFormedCompletionString(raw) {
 }
 
 function classifyPiiOrInternalId(token) {
-  if (token.includes('@')) return 'email';
-  if (UUID_RE.test(token)) return 'uuid';
-  if (IMEI_OR_SERIAL_DIGITS_RE.test(token)) return 'imei_or_serial';
-  if (PHONE_LIKE_DIGITS_RE.test(token)) return 'phone';
-  if (LONG_NUMERIC_ID_RE.test(token)) return 'numeric_id';
+  if (typeof token !== 'string') return null;
+  const normalized = token.normalize('NFKC');
+  if (normalized.includes('@')) return 'email';
+  const uuidCandidate = normalized.replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+  if (UUID_RE.test(uuidCandidate) || EMBEDDED_UUID_RE.test(uuidCandidate)) return 'uuid';
+  if (IMEI_OR_SERIAL_DIGITS_RE.test(normalized)) return 'imei_or_serial';
+  if (PHONE_LIKE_DIGITS_RE.test(normalized)) return 'phone';
+  if (LONG_NUMERIC_ID_RE.test(normalized)) return 'numeric_id';
   return null;
+}
+
+/**
+ * Sanitizes and redacts untrusted probe text (error messages, mismatched IDs,
+ * resource URIs) so probe reports never emit raw emails, phones, UUIDs,
+ * numeric IDs, control/bidi characters, or Unicode em/en-dashes.
+ */
+export function redactProbeText(value, maxLength = 200) {
+  if (value === null || value === undefined) return '';
+  const bound =
+    typeof maxLength === 'number' && Number.isFinite(maxLength) && maxLength > 0
+      ? Math.floor(maxLength)
+      : 200;
+  const scanLimit = Math.max(bound * 4, REDACTION_SCAN_WINDOW);
+  let text = safeFormatValue(value)
+    .slice(0, scanLimit)
+    .normalize('NFKC')
+    .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
+    .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+    .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-')
+    .replace(EMBEDDED_UUID_GLOBAL_RE, '[REDACTED:uuid]')
+    .replace(EMAIL_IN_TEXT_GLOBAL_RE, '[REDACTED:email]')
+    .replace(DIGIT_RUN_GLOBAL_RE, (match) => {
+      const kind = classifyPiiOrInternalId(match.replace(/\D/g, ''));
+      return kind !== null ? `[REDACTED:${kind}]` : match;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length > bound) {
+    text = text.slice(0, bound);
+    const lastBracketIdx = text.lastIndexOf('[');
+    if (lastBracketIdx >= 0) {
+      const tail = text.slice(lastBracketIdx);
+      if ('[REDACTED:'.startsWith(tail) || /^\[REDACTED(?::[a-z_]*)?$/.test(tail)) {
+        text = text.slice(0, lastBracketIdx).trimEnd();
+        if (!text && bound >= 10) return '[REDACTED]';
+      }
+    }
+  }
+  return text;
+}
+
+function redactJsonRpcErrorMessage(parsed) {
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.error)) return null;
+  const errMsg = parsed.error.message;
+  if (errMsg === null || errMsg === undefined || errMsg === '') return null;
+  const redacted = redactProbeText(errMsg, 200);
+  return redacted || '[REDACTED]';
+}
+
+function formatRedactedJsonRpcId(id) {
+  if (id === null) return 'null';
+  if (typeof id === 'string') return JSON.stringify(redactProbeText(id, 120));
+  if (typeof id === 'number') {
+    if (!Number.isFinite(id)) return JSON.stringify(redactProbeText(id, 120));
+    const raw = String(id);
+    const redacted = redactProbeText(raw, 120);
+    return redacted === raw ? raw : JSON.stringify(redacted);
+  }
+  return typeof id;
 }
 
 function isPiiOrInternalIdLike(token) {
@@ -3366,36 +3514,75 @@ function isPiiOrInternalIdLike(token) {
 }
 
 /**
- * Folds Vietnamese diacritics (NFC/NFD) and D-stroke to lowercase ASCII,
- * matching `foldVietnameseCompletionText` in `apps/web/src/server/rate/mcp-completions.ts`.
+ * Folds Vietnamese diacritics (NFC/NFD) and D-stroke to lowercase ASCII.
+ * Applies NFKC first to catch full-width Latin/digits/punctuation (note: the
+ * server `foldVietnameseCompletionText` in `mcp-completions.ts` folds NFD/NFC only).
  */
 export function foldVietnameseCompletionText(raw) {
   if (typeof raw !== 'string') return '';
   return raw
+    .normalize('NFKC')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase();
 }
 
-function normalizeBusinessSlugPrefix(raw) {
-  return foldVietnameseCompletionText(raw)
-    .trim()
-    .replace(/[\s\-_.]+/g, '-');
+const BUSINESS_LEADING_SEP_RE = /[\s\-_.]/;
+const BUSINESS_TRAILING_NON_SLUG_SEP_RE = /[\s._]/;
+const BUSINESS_SEPARATOR_ONLY_RE = /^[\s\-_.]+$/;
+const COMBINING_MARK_ONLY_RE = /^\p{M}+$/u;
+
+function isCombiningMarkOnlyBusinessQuery(raw) {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return false;
+  const normalizedPrefix = normalizeBusinessSlugPrefix(trimmed);
+  const isSeparatorOnly = BUSINESS_SEPARATOR_ONLY_RE.test(trimmed.normalize('NFKC'));
+  return (
+    COMBINING_MARK_ONLY_RE.test(trimmed) ||
+    (normalizedPrefix.length === 0 && !isSeparatorOnly)
+  );
 }
 
-const EMBEDDED_UUID_RE =
-  /(?:^|[^0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:$|[^0-9a-f])/i;
+export function normalizeBusinessSlugPrefix(raw) {
+  const folded = foldVietnameseCompletionText(raw).trim();
+  if (!folded) return '';
+  let start = 0;
+  let end = folded.length;
+  // Strip leading separators (no public business slug starts with one) and
+  // trailing non-slug separators (whitespace, `.`, `_`), while preserving an
+  // intentional trailing `-` so inputs like `cong-` / `công-` do not falsely
+  // widen prefix matching to `conglomerate` (matches server mcp-completions.ts).
+  while (start < end && BUSINESS_LEADING_SEP_RE.test(folded[start])) {
+    start += 1;
+  }
+  while (end > start && BUSINESS_TRAILING_NON_SLUG_SEP_RE.test(folded[end - 1])) {
+    end -= 1;
+  }
+  if (start >= end) return '';
+  return folded.slice(start, end).replace(/[\s\-_.]+/g, '-');
+}
+
+function normalizeForIdentifierScan(value) {
+  return typeof value === 'string'
+    ? value
+        .normalize('NFKC')
+        .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+        .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-')
+    : '';
+}
 
 function findSensitiveIdentifierInQuery(raw, prefix) {
-  const strippedPrefix = prefix.replace(/^-+|-+$/g, '');
+  const normalizedRaw = normalizeForIdentifierScan(raw);
+  const normalizedPrefix = normalizeForIdentifierScan(prefix);
+  const strippedPrefix = normalizedPrefix.replace(/^-+|-+$/g, '');
   const directKind =
-    classifyPiiOrInternalId(raw) ??
-    classifyPiiOrInternalId(prefix) ??
+    classifyPiiOrInternalId(normalizedRaw) ??
+    classifyPiiOrInternalId(normalizedPrefix) ??
     classifyPiiOrInternalId(strippedPrefix);
   if (directKind !== null) return directKind;
-  if (EMBEDDED_UUID_RE.test(raw) || EMBEDDED_UUID_RE.test(prefix)) return 'uuid';
-  for (const run of raw.match(/\d(?:[^\p{L}\d]*\d){8,}/gu) ?? []) {
+  if (EMBEDDED_UUID_RE.test(normalizedRaw) || EMBEDDED_UUID_RE.test(normalizedPrefix)) return 'uuid';
+  for (const run of normalizedRaw.match(DIGIT_RUN_GLOBAL_RE) ?? []) {
     const runKind = classifyPiiOrInternalId(run.replace(/\D/g, ''));
     if (runKind !== null) return runKind;
   }
@@ -3472,7 +3659,7 @@ export function evaluateMcpViCompletion(rawResult, options = {}) {
 
   const label = probeLabel ?? `MCP completion/complete (${refLabel}:${argumentName})`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -3495,7 +3682,7 @@ export function evaluateMcpViCompletion(rawResult, options = {}) {
     )
   );
 
-  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+  const { completion, hasMatchingId, observedIdLabel, expectedIdLabel, isJsonRpcOk } =
     validateCompletionEnvelope(parsed, expectedId);
 
   checks.push(
@@ -3505,9 +3692,9 @@ export function evaluateMcpViCompletion(rawResult, options = {}) {
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 completion/complete envelope for ${refLabel}.`
         : !hasMatchingId && Boolean(completion)
-          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedIdLabel}, got ${observedIdLabel}).`
           : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
-      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+      redactJsonRpcErrorMessage(parsed) ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
     )
   );
 
@@ -3636,7 +3823,7 @@ export function evaluateMcpViCompletion(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -3721,7 +3908,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
 
   const label = probeLabel ?? `MCP completion/complete (${COMPLETION_BUSINESS_URI_TEMPLATE})`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -3744,7 +3931,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
     )
   );
 
-  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+  const { completion, hasMatchingId, observedIdLabel, expectedIdLabel, isJsonRpcOk } =
     validateCompletionEnvelope(parsed, expectedId);
 
   checks.push(
@@ -3754,9 +3941,9 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 completion/complete envelope for ${COMPLETION_BUSINESS_URI_TEMPLATE}.`
         : !hasMatchingId && Boolean(completion)
-          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedIdLabel}, got ${observedIdLabel}).`
           : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
-      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+      redactJsonRpcErrorMessage(parsed) ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
     )
   );
 
@@ -3778,7 +3965,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
     if (requireNonEmpty && values.length === 0) {
       slugErrors.push('empty business slug completion values');
     }
-    if (trimmedQuery.length > 0 && normalizedPrefix.length === 0 && values.length > 0) {
+    if (isCombiningMarkOnlyBusinessQuery(trimmedQuery) && values.length > 0) {
       slugErrors.push('combining-mark-only query must not return business slugs');
     }
 
@@ -3919,7 +4106,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   const safeHygieneSample = (sample) =>
     (!isJsonRpcOk || redactedValueCount > 0) && sample ? '[REDACTED]' : sample;
   checks.push(
@@ -4008,7 +4195,7 @@ export function evaluateMcpVersusNonRetailFailClosed(rawResult, options = {}) {
     probeLabel ??
     `MCP completion/complete (${COMPLETION_VERSUS_URI_TEMPLATE}, category=${category})`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -4031,7 +4218,7 @@ export function evaluateMcpVersusNonRetailFailClosed(rawResult, options = {}) {
     )
   );
 
-  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+  const { completion, hasMatchingId, observedIdLabel, expectedIdLabel, isJsonRpcOk } =
     validateCompletionEnvelope(parsed, expectedId);
 
   checks.push(
@@ -4041,9 +4228,9 @@ export function evaluateMcpVersusNonRetailFailClosed(rawResult, options = {}) {
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 completion/complete envelope for ${COMPLETION_VERSUS_URI_TEMPLATE}.`
         : !hasMatchingId && Boolean(completion)
-          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedIdLabel}, got ${observedIdLabel}).`
           : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
-      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+      redactJsonRpcErrorMessage(parsed) ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
     )
   );
 
@@ -4069,7 +4256,7 @@ export function evaluateMcpVersusNonRetailFailClosed(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -4156,7 +4343,7 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
 
   const label = probeLabel ?? `MCP completion/complete (${refLabel}:${argumentName} UTF-16 hygiene)`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -4179,7 +4366,7 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
     )
   );
 
-  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+  const { completion, hasMatchingId, observedIdLabel, expectedIdLabel, isJsonRpcOk } =
     validateCompletionEnvelope(parsed, expectedId);
 
   checks.push(
@@ -4189,9 +4376,9 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 completion/complete envelope for ${refLabel}.`
         : !hasMatchingId && Boolean(completion)
-          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedIdLabel}, got ${observedIdLabel}).`
           : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
-      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+      redactJsonRpcErrorMessage(parsed) ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
     )
   );
 
@@ -4295,7 +4482,7 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -4374,7 +4561,7 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
-  const rawText = typeof rawBody === 'string' ? rawBody : safeFormatValue(rawBody ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
   let parsed = null;
   if (typeof rawBody === 'string') {
     try {
@@ -4527,7 +4714,7 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
     )
   );
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -4624,7 +4811,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
-  const rawText = typeof rawBody === 'string' ? rawBody : safeFormatValue(rawBody ?? null);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
   let parsed = null;
   if (typeof rawBody === 'string') {
     try {
@@ -4920,7 +5107,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     );
   }
 
-  const hygiene = inspectTextHygiene(rawText);
+  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -5002,8 +5189,11 @@ export function buildDryRunFixtures({
   ) => {
     const trimmed = typeof query === 'string' ? query.trim() : '';
     const prefix = assertSafeBusinessQueryOverride(trimmed);
+    if (isCombiningMarkOnlyBusinessQuery(trimmed)) {
+      return [];
+    }
     if (!prefix) {
-      return trimmed.length > 0 ? [] : [defaultSlug];
+      return [defaultSlug];
     }
     if (prefix === defaultPrefix) {
       return [defaultSlug];
@@ -6041,11 +6231,43 @@ export function buildDryRunFixtures({
   };
 }
 
-function buildErrorProbeRecord({ id, label, method, requestPath, error, latencyMs = null }) {
+const ATTEMPT_LATENCY_BY_ERROR = new WeakMap();
+
+function recordAttemptLatency(error, latencyMs) {
+  if (
+    error &&
+    typeof error === 'object' &&
+    typeof latencyMs === 'number' &&
+    Number.isFinite(latencyMs) &&
+    latencyMs >= 0
+  ) {
+    ATTEMPT_LATENCY_BY_ERROR.set(error, roundMs(latencyMs));
+  }
+}
+
+function buildErrorProbeRecord({
+  id,
+  label,
+  method,
+  requestPath,
+  error,
+  latencyMs = null,
+  attemptLatencyMs = null,
+}) {
   const message = error instanceof Error ? error.message : safeFormatValue(error);
+  const recordedLatency =
+    error && typeof error === 'object' ? ATTEMPT_LATENCY_BY_ERROR.get(error) : undefined;
+  const effectiveLatency =
+    recordedLatency !== undefined
+      ? recordedLatency
+      : typeof attemptLatencyMs === 'number' &&
+          Number.isFinite(attemptLatencyMs) &&
+          attemptLatencyMs >= 0
+        ? attemptLatencyMs
+        : latencyMs;
   const safeLatency =
-    typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0
-      ? roundMs(latencyMs)
+    typeof effectiveLatency === 'number' && Number.isFinite(effectiveLatency) && effectiveLatency >= 0
+      ? roundMs(effectiveLatency)
       : null;
   return {
     id,
@@ -6058,7 +6280,7 @@ function buildErrorProbeRecord({ id, label, method, requestPath, error, latencyM
     checks: [makeCheck('request_completed', false, `Request failed: ${message}`, message)],
     details: {},
     pass: false,
-    error: message.replace(UNICODE_DASH_RE, '-'),
+    error: message.replace(UNICODE_DASH_GLOBAL_RE, '-'),
   };
 }
 
@@ -6113,19 +6335,23 @@ async function performPacedFetch(
     maxRetries = DEFAULT_MAX_RETRIES,
     maxRetryAfterMs = DEFAULT_MAX_RETRY_AFTER_MS,
     fetchImpl = globalThis.fetch,
+    sleepImpl = sleep,
+    nowImpl = Date.now,
     state,
     delayMs = DEFAULT_DELAY_MS,
   }
 ) {
+  state.lastAttemptLatencyMs = null;
+  let lastAttemptLatencyMs = null;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    if (delayMs > 0 && state.lastRequestAtMs > 0) {
-      const elapsed = Date.now() - state.lastRequestAtMs;
+    if (delayMs > 0 && state.lastRequestAtMs !== null) {
+      const elapsed = nowImpl() - state.lastRequestAtMs;
       if (elapsed < delayMs) {
-        await sleep(delayMs - elapsed);
+        await sleepImpl(delayMs - elapsed);
       }
     }
 
-    state.lastRequestAtMs = Date.now();
+    state.lastRequestAtMs = nowImpl();
     const started = performance.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -6151,28 +6377,40 @@ async function performPacedFetch(
       }
 
       if (res.status === 429 && attempt < maxRetries) {
+        lastAttemptLatencyMs = roundMs(performance.now() - started);
+        state.lastAttemptLatencyMs = lastAttemptLatencyMs;
         const waitMs = parseRetryAfterMs(res.headers?.get?.('retry-after'), maxRetryAfterMs);
         if (res.body) {
           await res.body.cancel().catch(() => {});
         }
-        await sleep(waitMs);
+        await sleepImpl(waitMs);
         continue;
       }
 
       const text = await readBoundedText(res);
       const latencyMs = roundMs(performance.now() - started);
+      state.lastAttemptLatencyMs = latencyMs;
       return {
         httpStatus: res.status,
         latencyMs,
         headers: res.headers,
         body: text,
       };
+    } catch (error) {
+      const attemptLatencyMs = roundMs(performance.now() - started);
+      lastAttemptLatencyMs = attemptLatencyMs;
+      state.lastAttemptLatencyMs = attemptLatencyMs;
+      recordAttemptLatency(error, attemptLatencyMs);
+      throw error;
     } finally {
       clearTimeout(timer);
     }
   }
 
-  throw new Error(`Exhausted retries for ${method} ${url}`);
+  const exhaustedError = new Error(`Exhausted retries for ${method} ${url}`);
+  state.lastAttemptLatencyMs = lastAttemptLatencyMs;
+  recordAttemptLatency(exhaustedError, lastAttemptLatencyMs);
+  throw exhaustedError;
 }
 
 /**
@@ -6208,6 +6446,8 @@ export async function runAgentContractProbe(options = {}) {
     maxRetries = DEFAULT_MAX_RETRIES,
     maxRetryAfterMs = DEFAULT_MAX_RETRY_AFTER_MS,
     fetchImpl = globalThis.fetch,
+    sleepImpl = sleep,
+    nowImpl = Date.now,
   } = options;
 
   if (locale !== 'vi' && locale !== 'en') {
@@ -6305,9 +6545,13 @@ export async function runAgentContractProbe(options = {}) {
         businessViQuery,
       })
     : null;
-  const paceState = { lastRequestAtMs: 0 };
+  const paceState = { lastRequestAtMs: null, lastAttemptLatencyMs: null };
   const probes = [];
   let attemptStartMs = 0;
+  const resetAttempt = () => {
+    paceState.lastAttemptLatencyMs = null;
+    attemptStartMs = performance.now();
+  };
 
   const postMcp = (id, method, params = {}) =>
     performPacedFetch(`${validatedOrigin}${mcpPath}`, {
@@ -6322,13 +6566,15 @@ export async function runAgentContractProbe(options = {}) {
       maxRetries,
       maxRetryAfterMs,
       fetchImpl,
+      sleepImpl,
+      nowImpl,
       state: paceState,
       delayMs,
     });
 
   // 1. MCP tools/list
   let mcpToolsDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun ? fixtures.mcpToolsList : await postMcp('probe-tools-list-1', 'tools/list', {});
     const probe = evaluateMcpToolsList(res.body, {
@@ -6349,13 +6595,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 2. MCP prompts/list
   let mcpPromptsDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun ? fixtures.mcpPromptsList : await postMcp('probe-prompts-list-1', 'prompts/list', {});
     const probe = evaluateMcpPromptsList(res.body, {
@@ -6376,12 +6623,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 3. MCP prompts/get (advise-buy-or-wait)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.mcpPromptsGet
@@ -6409,13 +6657,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 4. MCP resources/list
   let mcpResourcesDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun ? fixtures.mcpResourcesList : await postMcp('probe-resources-list-1', 'resources/list', {});
     const probe = evaluateMcpResourcesList(res.body, {
@@ -6436,12 +6685,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 5. MCP resources/read (rate://digest/deals)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.mcpResourceReadDigestDeals
@@ -6468,12 +6718,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 6. MCP resources/read (rate://llms.txt)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.mcpResourceReadLlmsTxt
@@ -6500,13 +6751,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 7. MCP resources/templates/list (>= 7 templates, merge-order independent)
   let mcpResourceTemplatesDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.mcpResourceTemplatesList
@@ -6529,12 +6781,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 8. MCP completion/complete (rate://digest/deals/{category})
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedCompletionId = dryRun
       ? 'dry-run-completion-complete'
@@ -6567,12 +6820,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 8b. MCP completion/complete (ref/prompt build-shopping-plan goal, context locale=en)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-prompt-goal-en'
@@ -6612,12 +6866,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 8c. MCP completion/complete (ref/prompt build-shopping-plan goal, context locale=vi)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-prompt-goal-vi'
@@ -6657,6 +6912,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
@@ -6666,7 +6922,7 @@ export async function runAgentContractProbe(options = {}) {
   // checked against independently resolved canonical URLs without extra HTTP calls.
   const productCompletionProbeIndex = probes.length;
   let pendingProductCompletion = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-resource-product-slug'
@@ -6690,12 +6946,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 8e. MCP completion/complete (rate://versus/{slugA}-vs-{slugB} with context slugA)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-resource-versus-slug'
@@ -6736,6 +6993,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
@@ -6774,7 +7032,7 @@ export async function runAgentContractProbe(options = {}) {
     ];
 
     for (const spec of viGoalProbes) {
-      attemptStartMs = performance.now();
+      resetAttempt();
       try {
         const expectedId = dryRun ? spec.dryRunId : spec.liveId;
         const contextArguments = { locale: 'vi' };
@@ -6815,6 +7073,7 @@ export async function runAgentContractProbe(options = {}) {
             requestPath: mcpPath,
             error,
             latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
           })
         );
       }
@@ -6824,7 +7083,7 @@ export async function runAgentContractProbe(options = {}) {
     const hasExplicitBusinessViQuery = options.businessViQuery !== undefined;
     let discoveredBusinessSlugs = [];
     if (!dryRun && (!hasExplicitBusinessSpaceQuery || !hasExplicitBusinessViQuery)) {
-      attemptStartMs = performance.now();
+      resetAttempt();
       try {
         const discRes = await postMcp(
           'probe-completion-resource-business-slug-discovery-1',
@@ -6861,6 +7120,7 @@ export async function runAgentContractProbe(options = {}) {
             requestPath: mcpPath,
             error,
             latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
           })
         );
       }
@@ -6874,14 +7134,16 @@ export async function runAgentContractProbe(options = {}) {
           ? discoveredHyphenSlug.replace(/-/g, ' ')
           : businessSpaceQuery;
     const requireBusinessSpaceNonEmpty =
-      dryRun || hasExplicitBusinessSpaceQuery || discoveredHyphenSlug !== null;
+      !isCombiningMarkOnlyBusinessQuery(resolvedBusinessSpaceQuery) &&
+      (dryRun || hasExplicitBusinessSpaceQuery || discoveredHyphenSlug !== null);
 
     const normalizedViBizPrefix = normalizeBusinessSlugPrefix(businessViQuery);
     const hasMatchingViBusinessSlug =
       normalizedViBizPrefix.length > 0 &&
       discoveredBusinessSlugs.some((s) => s.startsWith(normalizedViBizPrefix));
     const requireBusinessViNonEmpty =
-      dryRun || hasExplicitBusinessViQuery || hasMatchingViBusinessSlug;
+      !isCombiningMarkOnlyBusinessQuery(businessViQuery) &&
+      (dryRun || hasExplicitBusinessViQuery || hasMatchingViBusinessSlug);
 
     const businessSlugProbes = [
       {
@@ -6905,14 +7167,14 @@ export async function runAgentContractProbe(options = {}) {
     ];
 
     for (const spec of businessSlugProbes) {
-      attemptStartMs = performance.now();
+      resetAttempt();
       try {
         const expectedId = dryRun ? spec.dryRunId : spec.liveId;
         const res = dryRun
           ? fixtures[spec.fixtureKey]
           : await postMcp(expectedId, 'completion/complete', {
               ref: { type: 'ref/resource', uri: COMPLETION_BUSINESS_URI_TEMPLATE },
-              argument: { name: 'slug', value: spec.query },
+              argument: { name: 'slug', value: spec.query.normalize('NFKC') },
             });
         probes.push(
           evaluateMcpBusinessSlugCompletion(res.body, {
@@ -6938,12 +7200,13 @@ export async function runAgentContractProbe(options = {}) {
             requestPath: mcpPath,
             error,
             latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
           })
         );
       }
     }
 
-    attemptStartMs = performance.now();
+    resetAttempt();
     try {
       const expectedId = dryRun
         ? 'dry-run-completion-resource-versus-non-retail'
@@ -6978,11 +7241,12 @@ export async function runAgentContractProbe(options = {}) {
           requestPath: mcpPath,
           error,
           latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
         })
       );
     }
 
-    attemptStartMs = performance.now();
+    resetAttempt();
     try {
       const expectedId = dryRun
         ? 'dry-run-completion-compare-list-length'
@@ -7025,6 +7289,7 @@ export async function runAgentContractProbe(options = {}) {
           requestPath: mcpPath,
           error,
           latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
         })
       );
     }
@@ -7032,7 +7297,7 @@ export async function runAgentContractProbe(options = {}) {
 
   // 9. REST ai-digest (JSON)
   let jsonProbeDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.aiDigestJson
@@ -7043,6 +7308,8 @@ export async function runAgentContractProbe(options = {}) {
           maxRetries,
           maxRetryAfterMs,
           fetchImpl,
+          sleepImpl,
+          nowImpl,
           state: paceState,
           delayMs,
         });
@@ -7067,6 +7334,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: digestJsonPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
@@ -7080,7 +7348,7 @@ export async function runAgentContractProbe(options = {}) {
     freshnessMatch: false,
     mismatches: [],
   };
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.aiDigestMarkdown
@@ -7091,6 +7359,8 @@ export async function runAgentContractProbe(options = {}) {
           maxRetries,
           maxRetryAfterMs,
           fetchImpl,
+          sleepImpl,
+          nowImpl,
           state: paceState,
           delayMs,
         });
@@ -7114,13 +7384,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: digestMdPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 11. REST ai-digest category=smartphones (JSON)
   let filteredJsonDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.aiDigestCategoryJson
@@ -7131,6 +7402,8 @@ export async function runAgentContractProbe(options = {}) {
           maxRetries,
           maxRetryAfterMs,
           fetchImpl,
+          sleepImpl,
+          nowImpl,
           state: paceState,
           delayMs,
         });
@@ -7157,6 +7430,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: filteredDigestJsonPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
@@ -7170,7 +7444,7 @@ export async function runAgentContractProbe(options = {}) {
     freshnessMatch: false,
     mismatches: [],
   };
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.aiDigestCategoryMarkdown
@@ -7181,6 +7455,8 @@ export async function runAgentContractProbe(options = {}) {
           maxRetries,
           maxRetryAfterMs,
           fetchImpl,
+          sleepImpl,
+          nowImpl,
           state: paceState,
           delayMs,
         });
@@ -7206,13 +7482,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: filteredDigestMdPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 13. REST buy-or-wait
   let buyOrWaitDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.buyOrWait
@@ -7223,6 +7500,8 @@ export async function runAgentContractProbe(options = {}) {
           maxRetries,
           maxRetryAfterMs,
           fetchImpl,
+          sleepImpl,
+          nowImpl,
           state: paceState,
           delayMs,
         });
@@ -7246,13 +7525,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: buyOrWaitPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // Finalize deferred 8d product completion probe using independently resolved category evidence
   if (pendingProductCompletion !== null) {
-    attemptStartMs = performance.now();
+    resetAttempt();
     try {
       const resolvedCategoryMap = normalizeKnownProductCategories(callerKnownProductCategories);
       collectCanonicalProductCategories(
@@ -7309,6 +7589,7 @@ export async function runAgentContractProbe(options = {}) {
         }
       );
     } catch (error) {
+      recordAttemptLatency(error, pendingProductCompletion.res.latencyMs);
       probes[productCompletionProbeIndex] = buildErrorProbeRecord({
         id: 'mcp_completion_resource_product_slug',
         label: `MCP completion/complete (${COMPLETION_PRODUCT_URI_TEMPLATE})`,
@@ -7316,12 +7597,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: pendingProductCompletion.res.latencyMs,
       });
     }
   }
 
   // 14. Discovery /.well-known/agent-card.json
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.wellKnownAgentCard
@@ -7332,6 +7614,8 @@ export async function runAgentContractProbe(options = {}) {
           maxRetries,
           maxRetryAfterMs,
           fetchImpl,
+          sleepImpl,
+          nowImpl,
           state: paceState,
           delayMs,
         });
@@ -7352,13 +7636,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: agentCardPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 15. Discovery /.well-known/mcp/server-card.json + live MCP parity
   let serverCardParityPassed = false;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.wellKnownMcpServerCard
@@ -7369,6 +7654,8 @@ export async function runAgentContractProbe(options = {}) {
           maxRetries,
           maxRetryAfterMs,
           fetchImpl,
+          sleepImpl,
+          nowImpl,
           state: paceState,
           delayMs,
         });
@@ -7398,6 +7685,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: serverCardPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }

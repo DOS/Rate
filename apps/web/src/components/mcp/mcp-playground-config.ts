@@ -2051,8 +2051,32 @@ function formatJsonObjectAsMarkdown(
   return lines.join('\n').trim();
 }
 
+const MCP_PLAYGROUND_MAX_ERROR_DETAIL_CHARS = 512;
+
 function normalizeMarkdownDashes(text: string): string {
   return sanitizeLoneSurrogates(text).replace(/[\u2013\u2014]/g, '-');
+}
+
+function safeFormatErrorDetail(err: unknown): string {
+  let raw = '';
+  try {
+    if (typeof err === 'string') {
+      raw = err;
+    } else if (err instanceof Error) {
+      raw = typeof err.message === 'string' ? err.message : '';
+    } else if (typeof err === 'object' && err !== null) {
+      const candidate = (err as { message?: unknown }).message;
+      raw = typeof candidate === 'string' ? candidate : String(err);
+    } else {
+      raw = String(err);
+    }
+  } catch {
+    return 'Unknown error';
+  }
+  const normalized = normalizeMarkdownDashes(raw);
+  return normalized
+    ? sliceUtf16Safe(normalized, MCP_PLAYGROUND_MAX_ERROR_DETAIL_CHARS)
+    : 'Unknown error';
 }
 
 export function sanitizeMcpDisplayText(raw: unknown, maxLen = 400): string {
@@ -2280,8 +2304,10 @@ export function parseMcpRpcResponse(
       errorKind: 'too_large',
       errorMessage: copy.truncatedNotice,
       rawJson:
-        boundedText.slice(0, MCP_PLAYGROUND_MAX_PRETTY_CHARS) +
-        '\n... (truncated)',
+        sliceUtf16Safe(
+          sanitizeLoneSurrogates(boundedText),
+          MCP_PLAYGROUND_MAX_PRETTY_CHARS
+        ) + '\n... (truncated)',
       markdown: `### HTTP ${safeStatus}\n\n${copy.truncatedNotice}`,
     };
   }
@@ -2289,7 +2315,10 @@ export function parseMcpRpcResponse(
   const candidate = unwrapSseJsonPayload(boundedText);
   const parsed = parseSafeJson(candidate);
   if (!parsed.ok) {
-    const safePreview = boundedText.slice(0, MCP_PLAYGROUND_MAX_PRETTY_CHARS);
+    const safePreview = sliceUtf16Safe(
+      sanitizeLoneSurrogates(boundedText),
+      MCP_PLAYGROUND_MAX_PRETTY_CHARS
+    );
     return {
       ok: false,
       statusCode: safeStatus,
@@ -2306,14 +2335,14 @@ export function parseMcpRpcResponse(
         null,
         2
       ),
-      markdown: `### HTTP ${safeStatus}\n\n${copy.statusInvalidJson}\n\n\`\`\`\n${safePreview.slice(0, 1000)}\n\`\`\``,
+      markdown: `### HTTP ${safeStatus}\n\n${copy.statusInvalidJson}\n\n\`\`\`\n${sliceUtf16Safe(safePreview, 1000)}\n\`\`\``,
     };
   }
 
   const pretty = JSON.stringify(parsed.value, null, 2);
   const cappedPretty =
     pretty.length > MCP_PLAYGROUND_MAX_PRETTY_CHARS
-      ? `${pretty.slice(0, MCP_PLAYGROUND_MAX_PRETTY_CHARS)}\n... (truncated)`
+      ? `${sliceUtf16Safe(pretty, MCP_PLAYGROUND_MAX_PRETTY_CHARS)}\n... (truncated)`
       : pretty;
 
   const isRpcError =
@@ -3876,7 +3905,7 @@ export async function executeBoundedMcpRpcCall(options: {
         markdown: '',
       };
     }
-    const detail = err instanceof Error ? err.message : String(err);
+    const detail = safeFormatErrorDetail(err);
     return {
       ok: false,
       statusCode: 0,
@@ -4282,8 +4311,8 @@ export function parseAiDigestInspectorResponse(
       errorKind: 'too_large',
       errorMessage: copy.digestTruncatedNotice,
       output:
-        sanitizeLoneSurrogates(boundedText).slice(
-          0,
+        sliceUtf16Safe(
+          sanitizeLoneSurrogates(boundedText),
           MCP_PLAYGROUND_MAX_PRETTY_CHARS
         ) + '\n... (truncated)',
     };
@@ -4316,7 +4345,7 @@ export function parseAiDigestInspectorResponse(
       const pretty = JSON.stringify(parsed.value, null, 2);
       const capped =
         pretty.length > MCP_PLAYGROUND_MAX_PRETTY_CHARS
-          ? `${pretty.slice(0, MCP_PLAYGROUND_MAX_PRETTY_CHARS)}\n... (truncated)`
+          ? `${sliceUtf16Safe(pretty, MCP_PLAYGROUND_MAX_PRETTY_CHARS)}\n... (truncated)`
           : pretty;
       return {
         ok: httpOk,
@@ -4355,8 +4384,8 @@ export function parseAiDigestInspectorResponse(
         output: JSON.stringify(
           {
             status: safeStatus,
-            body: sanitizeLoneSurrogates(boundedText).slice(
-              0,
+            body: sliceUtf16Safe(
+              sanitizeLoneSurrogates(boundedText),
               MCP_PLAYGROUND_MAX_PRETTY_CHARS
             ),
           },
@@ -4373,7 +4402,7 @@ export function parseAiDigestInspectorResponse(
   );
   const cappedMarkdown =
     normalizedMarkdown.length > MCP_PLAYGROUND_MAX_PRETTY_CHARS
-      ? `${normalizedMarkdown.slice(0, MCP_PLAYGROUND_MAX_PRETTY_CHARS)}\n... (truncated)`
+      ? `${sliceUtf16Safe(normalizedMarkdown, MCP_PLAYGROUND_MAX_PRETTY_CHARS)}\n... (truncated)`
       : normalizedMarkdown;
 
   return {
@@ -4592,7 +4621,7 @@ export async function executeAiDigestInspectorCall(options: {
         output: '',
       };
     }
-    const detail = err instanceof Error ? err.message : String(err);
+    const detail = safeFormatErrorDetail(err);
     return {
       ok: false,
       statusCode: 0,

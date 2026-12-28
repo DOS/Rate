@@ -353,7 +353,7 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
     }
 
     assert.equal(TELEMETRY_OUTCOMES.length, 4);
-    assert.equal(PUBLIC_API_ENDPOINTS.length, 11);
+    assert.equal(PUBLIC_API_ENDPOINTS.length, 13);
     for (const endpoint of [
       '/api/v1/rate/versus',
       '/api/v1/rate/ai-digest',
@@ -361,6 +361,8 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
       '/api/v1/rate/watchlist/intent-parse',
       '/api/v1/rate/watchlist/intent-match',
       '/api/v1/rate/watchlist/intent-check',
+      '/api/v1/rate/origin-lookup',
+      '/api/v1/rate/origin-evidence/[uid]',
     ] as const) {
       assert.ok(PUBLIC_API_ENDPOINTS.includes(endpoint));
       captured.length = 0;
