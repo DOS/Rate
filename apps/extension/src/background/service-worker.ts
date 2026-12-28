@@ -1349,6 +1349,43 @@ async function setActionTitleSafely(
   }
 }
 
+function readTabSnapshotIdentity(tabEntry: unknown): {
+  updatedAt: number | null;
+  canonicalUrl: string;
+} {
+  const updatedAt = safeTimestampMs(safeGetOwn(tabEntry, 'updatedAt'));
+  const signal = readTabSignalFromSessionEntry(tabEntry);
+  return {
+    updatedAt,
+    canonicalUrl: signal?.canonicalUrl ?? '',
+  };
+}
+
+async function removeStaleTabStateIfUnchanged(
+  rawTabId: number,
+  expectedTabEntry: unknown
+): Promise<boolean> {
+  const tabId = resolvePositiveIntId(rawTabId);
+  if (!tabId) return false;
+  const expected = readTabSnapshotIdentity(expectedTabEntry);
+  try {
+    const tabKey = `tab_${tabId}`;
+    const rawSession: unknown = await chrome.storage.session.get(tabKey);
+    const currentEntry = safeGetOwn(rawSession, tabKey);
+    const current = readTabSnapshotIdentity(currentEntry);
+    if (
+      current.updatedAt !== expected.updatedAt ||
+      current.canonicalUrl !== expected.canonicalUrl
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  await removeClosedTabState(tabId);
+  return true;
+}
+
 async function updateActionBadge(
   rawTabId: number | undefined,
   lookup: ExtensionLookupData | null,
@@ -1356,36 +1393,45 @@ async function updateActionBadge(
 ): Promise<void> {
   const tabId = resolvePositiveIntId(rawTabId);
   if (!tabId || !isStillCurrent()) return;
-  const writeSeq = ++badgeWriteCounter;
-  latestBadgeWriteByTab.set(tabId, writeSeq);
-  const canContinue = () =>
-    isStillCurrent() && latestBadgeWriteByTab.get(tabId) === writeSeq;
-  try {
-    const badge = resolveActionBadge(lookup);
-    setBoundedTabMap(lastBadgeByTab, tabId, badge);
-    const lookupSlugLower = readLookupSlugLower(lookup);
-    const hitMap = await readPersistedHitMap();
-    if (!canContinue()) return;
-    const activeHitSlugLower = hitMap.get(tabId);
-    if (activeHitSlugLower) {
-      const pinnedTargetVnd =
-        lookupSlugLower && lookupSlugLower === activeHitSlugLower
-          ? await readPinnedTargetVndForSlug(activeHitSlugLower)
-          : null;
+  await enqueueSmartTargetStatus(async () => {
+    if (!isStillCurrent()) return;
+    const writeSeq = ++badgeWriteCounter;
+    latestBadgeWriteByTab.set(tabId, writeSeq);
+    const canContinue = () =>
+      isStillCurrent() && latestBadgeWriteByTab.get(tabId) === writeSeq;
+    try {
+      const badge = resolveActionBadge(lookup);
+      setBoundedTabMap(lastBadgeByTab, tabId, badge);
+      const lookupSlugLower = readLookupSlugLower(lookup);
+      const hitMap = await readPersistedHitMap();
+      if (!canContinue()) return;
+      const activeHitSlugLower = hitMap.get(tabId);
+      const pinnedTargetVnd = lookupSlugLower
+        ? await readPinnedTargetVndForSlug(lookupSlugLower)
+        : null;
       if (!canContinue()) return;
       const livePriceVnd =
         pinnedTargetVnd !== null
           ? await resolveTabBestPriceVnd(tabId, lookup)
           : null;
       if (!canContinue()) return;
-      const stillReached =
+      const isReached =
+        lookupSlugLower !== '' &&
         pinnedTargetVnd !== null &&
         isSmartTargetReached({
           livePriceVnd,
           pinnedTargetVnd,
           currency: readLookupCurrencyCode(lookup),
         });
-      if (stillReached) {
+      if (isReached) {
+        if (activeHitSlugLower !== lookupSlugLower) {
+          await mutatePersistedHitMap((map) => {
+            if (map.get(tabId) === lookupSlugLower) return false;
+            setBoundedTabMap(map, tabId, lookupSlugLower);
+            return true;
+          });
+          if (!canContinue()) return;
+        }
         await chrome.action.setBadgeText({
           text: SMART_TARGET_HIT_BADGE_TEXT,
           tabId,
@@ -1404,22 +1450,23 @@ async function updateActionBadge(
         }
         return;
       }
+      if (activeHitSlugLower) {
+        await mutatePersistedHitMap((map) => map.delete(tabId));
+        if (!canContinue()) return;
+        await setActionTitleSafely(tabId, getDefaultActionTitle());
+      }
       if (!canContinue()) return;
-      await mutatePersistedHitMap((map) => map.delete(tabId));
-      if (!canContinue()) return;
-      await setActionTitleSafely(tabId, getDefaultActionTitle());
+      await chrome.action.setBadgeText({ text: badge.text, tabId });
+      if (badge.color && canContinue()) {
+        await chrome.action.setBadgeBackgroundColor({
+          color: badge.color,
+          tabId,
+        });
+      }
+    } catch {
+      // Ignore badge errors if tab closed
     }
-    if (!canContinue()) return;
-    await chrome.action.setBadgeText({ text: badge.text, tabId });
-    if (badge.color && canContinue()) {
-      await chrome.action.setBadgeBackgroundColor({
-        color: badge.color,
-        tabId,
-      });
-    }
-  } catch {
-    // Ignore badge errors if tab closed
-  }
+  });
 }
 
 if (typeof chrome !== 'undefined' && chrome.runtime) {
@@ -1452,7 +1499,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
       const toSet: Array<{ tabId: number; slugLower: string }> = [];
       const toClear: Array<{ tabId: number; slugLower: string }> = [];
-      const staleTabIds: number[] = [];
+      const staleEntries: Array<{ tabId: number; tabEntry: unknown }> = [];
       const seenTabs = new Set<number>();
 
       const sessionKeys = Object.keys(rawAllSession);
@@ -1500,7 +1547,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           if (onProductUrl) {
             toSet.push({ tabId, slugLower });
           } else {
-            staleTabIds.push(tabId);
+            staleEntries.push({ tabId, tabEntry });
             if (currentHitSlug) {
               toClear.push({ tabId, slugLower: currentHitSlug });
             }
@@ -1516,8 +1563,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         }
       }
 
-      for (const staleTabId of staleTabIds) {
-        await removeClosedTabState(staleTabId);
+      const removedStaleTabIds = new Set<number>();
+      for (const stale of staleEntries) {
+        if (await removeStaleTabStateIfUnchanged(stale.tabId, stale.tabEntry)) {
+          removedStaleTabIds.add(stale.tabId);
+        }
       }
 
       const appliedSets: Array<{ tabId: number; slugLower: string }> = [];
@@ -1563,7 +1613,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
       if (toClear.length > 0) {
         const defaultTitle = getDefaultActionTitle();
         for (const entry of toClear) {
-          if (staleTabIds.includes(entry.tabId)) continue;
+          if (removedStaleTabIds.has(entry.tabId)) continue;
+          if (staleEntries.some((s) => s.tabId === entry.tabId)) continue;
           await restoreTabBadgeAfterHit(
             entry.tabId,
             entry.slugLower,
@@ -1875,6 +1926,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
               updatedAt: now,
               source: 'page',
             });
+            setOwnProperty(signalPayload, `lookup_${cacheKey}`, null);
           }
           if (ownsTabLatest()) {
             pendingQuickQueryReceipt = null;
@@ -2351,7 +2403,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             const hitTitle = getBuyOrWaitHandoffCopy().hitBadgeTitle;
             const appliedTabIds: number[] = [];
             const failedTabIds: number[] = [];
-            const staleTabIds: number[] = [];
+            const staleEntries: Array<{ tabId: number; tabEntry: unknown }> =
+              [];
             for (const tabId of candidateTabIds) {
               let tabEntry: unknown = null;
               try {
@@ -2367,7 +2420,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
                 tabEntry
               );
               if (!onProductUrl) {
-                staleTabIds.push(tabId);
+                staleEntries.push({ tabId, tabEntry });
                 continue;
               }
               const ok = await applyHitBadgeToTab(tabId, hitTitle);
@@ -2377,8 +2430,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
                 failedTabIds.push(tabId);
               }
             }
-            for (const staleTabId of staleTabIds) {
-              await removeClosedTabState(staleTabId);
+            for (const stale of staleEntries) {
+              await removeStaleTabStateIfUnchanged(stale.tabId, stale.tabEntry);
             }
             await mutatePersistedHitMap((map) => {
               let changed = false;
@@ -2400,7 +2453,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
                 ok: true,
                 applied: false,
                 reason:
-                  staleTabIds.length > 0 ? 'tab_navigated' : 'tabs_unavailable',
+                  staleEntries.length > 0
+                    ? 'tab_navigated'
+                    : 'tabs_unavailable',
               });
               return;
             }

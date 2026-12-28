@@ -1846,6 +1846,106 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(navResp.ok, true);
     assert.equal(badgeTextByTab.has(12), false);
     assert.equal('lookup_tab_12' in sessionStore, false);
+
+    // First detection of a pinned product already below target (no prior hit entry) sets HIT;
+    // a failed lookup clears HIT; next successful detection restores HIT automatically.
+    const prevFetch2 = (globalThis as Record<string, unknown>).fetch;
+    try {
+      localStore.pinnedAlerts = [
+        { slug: 'iphone-16-pro-256gb', targetPriceVnd: 29_500_000 },
+      ];
+      sessionStore.smart_target_hit_by_tab = {};
+      badgeTextByTab.delete(13);
+      badgeColorByTab.delete(13);
+      titleByTab.delete(13);
+      tabUrlById.set(13, 'https://shopee.vn/iphone-16-pro-i.1.2');
+      sessionStore.tab_13 = {
+        signal: {
+          platform: 'shopee',
+          canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+          externalItemId: '2',
+          externalShopId: '1',
+          title: 'iPhone 16 Pro 256GB',
+          selectedVariant: null,
+          price: 29_990_000,
+          originalPrice: null,
+          ratingStar: 4.9,
+          ratingCount: 100,
+        },
+        updatedAt: Date.now(),
+        source: 'page',
+      };
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matchStatus: 'exact_listing',
+              masterProduct: {
+                id: '11111111-1111-4111-8111-111111111111',
+                slug: 'iphone-16-pro-256gb',
+                min_price: 28_990_000,
+              },
+              priceAssessment: {
+                verdict: 'inflated_fake_sale',
+                observedPrice: 29_990_000,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      activeTabId = 13;
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.get(13), 'HIT');
+      assert.equal(badgeColorByTab.get(13), '#2dba69');
+      assert.ok(titleByTab.get(13)?.includes('Rate:'));
+
+      // Failed lookup clears HIT
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response('server error', { status: 500 });
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.get(13), '');
+      assert.equal(titleByTab.get(13), t('actionTitle'));
+
+      // Next successful lookup restores HIT automatically
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matchStatus: 'exact_listing',
+              masterProduct: {
+                id: '11111111-1111-4111-8111-111111111111',
+                slug: 'iphone-16-pro-256gb',
+                min_price: 28_990_000,
+              },
+              priceAssessment: {
+                verdict: 'inflated_fake_sale',
+                observedPrice: 29_990_000,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.get(13), 'HIT');
+      assert.equal(badgeColorByTab.get(13), '#2dba69');
+    } finally {
+      if (prevFetch2 === undefined) {
+        delete (globalThis as Record<string, unknown>).fetch;
+      } else {
+        (globalThis as Record<string, unknown>).fetch = prevFetch2;
+      }
+    }
   } finally {
     if (prevChrome === undefined) delete g.chrome;
     else g.chrome = prevChrome;
