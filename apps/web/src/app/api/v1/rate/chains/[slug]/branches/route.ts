@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { PUBLIC_API_CORS_HEADERS } from '@/server/rate/api-handler';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  startMonotonicTimer,
+} from '@/server/rate/agent-telemetry';
 import { handleChainBranchesGet } from '@/server/rate/chain-branches-api';
 import {
   HAS_CONTROL_CHAR_RE,
@@ -407,6 +415,63 @@ export async function OPTIONS() {
  * Returns paginated, province/district-filterable published Place branches for a Chain Brand Item.
  */
 export async function GET(request: NextRequest, context: RouteContext) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleChainBranchesRouteGet(request, context);
+  } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      response = NextResponse.json(
+        buildNullProtoErrorBody(
+          'Chain branches are temporarily unavailable',
+          'SERVICE_UNAVAILABLE'
+        ),
+        { status: 503, headers: PUBLIC_API_ERROR_HEADERS }
+      );
+    } else {
+      response = NextResponse.json(
+        buildNullProtoErrorBody('Failed to load chain branches'),
+        { status: 500, headers: PUBLIC_API_ERROR_HEADERS }
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/chains/[slug]/branches',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
+}
+
+async function handleChainBranchesRouteGet(
+  request: NextRequest,
+  context: RouteContext
+): Promise<NextResponse> {
   try {
     const cleanSlug = await safeResolveChainSlug(context);
     if (!cleanSlug) {
