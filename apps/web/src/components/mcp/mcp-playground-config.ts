@@ -9,7 +9,7 @@ import {
   cancelUnreadResponseBody,
   releaseStreamReaderLockBestEffort,
 } from '@/lib/fetch-response';
-import { formatNumber } from '@/lib/locale-format';
+import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import { MCP_CANONICAL_ENDPOINT_URL } from '@/lib/mcp-registry-constants';
 import { formatExpertStarsText, formatStarsText } from '@/lib/rating-display';
 import { type SupportedRateLocale } from '@/lib/rate-i18n';
@@ -665,15 +665,25 @@ export function utf8ByteLength(text: string): number {
   return Buffer.byteLength(text, 'utf8');
 }
 
-function sliceUtf8ToMaxBytes(text: string, maxBytes: number): string {
+export function sliceUtf8ToMaxBytes(text: string, maxBytes: number): string {
   if (maxBytes <= 0 || !text) return '';
   if (typeof TextEncoder === 'function' && typeof TextDecoder === 'function') {
     const encoded = new TextEncoder().encode(text);
     if (encoded.byteLength <= maxBytes) return text;
     let end = maxBytes;
-    // Step back past continuation bytes (10xxxxxx) so we never split a rune.
-    while (end > 0 && (encoded[end]! & 0xc0) === 0x80) {
-      end -= 1;
+    // Drop any incomplete trailing multi-byte UTF-8 sequence (e.g. 2/3/4-byte rune).
+    while (end > 0) {
+      const last = encoded[end - 1]!;
+      if (last < 0x80) break;
+      let lead = end - 1;
+      while (lead > 0 && (encoded[lead]! & 0xc0) === 0x80) {
+        lead -= 1;
+      }
+      const leadByte = encoded[lead]!;
+      const seqLen =
+        leadByte >= 0xf0 ? 4 : leadByte >= 0xe0 ? 3 : leadByte >= 0xc0 ? 2 : 1;
+      if (lead + seqLen <= end) break;
+      end = lead;
     }
     return new TextDecoder('utf-8', { fatal: false }).decode(
       encoded.subarray(0, end)
@@ -877,6 +887,19 @@ function firstNonEmptyString(
   return null;
 }
 
+function formatCatalogValue(
+  value: number,
+  currency: string | null,
+  locale: McpPlaygroundLocale
+): string {
+  if (currency === 'PCT') {
+    const rounded = Number(value.toFixed(4));
+    const frac = String(rounded).split('.')[1] ?? '';
+    return `${formatDecimal(rounded, locale, Math.min(4, frac.length))}%`;
+  }
+  return `${formatNumber(Math.round(value), locale)} VND`;
+}
+
 function formatMarkdownItemLine(
   item: unknown,
   fallbackKey: string,
@@ -914,6 +937,8 @@ function formatMarkdownItemLine(
     parts.push(platform);
   }
 
+  const currency =
+    firstNonEmptyString(rec, ['currency'])?.toUpperCase() ?? null;
   const price = firstFiniteNumber(rec, [
     'verified_min_price_vnd',
     'verified_floor_price_vnd',
@@ -926,7 +951,7 @@ function formatMarkdownItemLine(
     'min_price_vnd',
   ]);
   if (price !== null) {
-    parts.push(`${formatNumber(Math.round(price), locale)} VND`);
+    parts.push(formatCatalogValue(price, currency, locale));
   }
 
   const stars = firstFiniteNumber(rec, [
@@ -1039,10 +1064,22 @@ function formatJsonObjectAsMarkdown(
 
   for (const section of objectSections.slice(0, 6)) {
     lines.push(`#### ${section.key}`);
-    const subKeys = Object.keys(section.obj);
+    const priorityKeys = [
+      'price_signal',
+      'current_price_percentile',
+      'window_days',
+      'window_min_vnd',
+      'window_median_vnd',
+      'window_max_vnd',
+    ];
+    const allSubKeys = Object.keys(section.obj);
+    const orderedSubKeys = [
+      ...priorityKeys.filter((k) => allSubKeys.includes(k)),
+      ...allSubKeys.filter((k) => !priorityKeys.includes(k)),
+    ];
     const subArrays: Array<{ key: string; items: unknown[] }> = [];
     let scalarCount = 0;
-    for (const sk of subKeys) {
+    for (const sk of orderedSubKeys) {
       if (MCP_PLAYGROUND_FORBIDDEN_KEYS.has(sk)) continue;
       const sv = section.obj[sk];
       if (
@@ -1052,7 +1089,7 @@ function formatJsonObjectAsMarkdown(
         typeof sv === 'number' ||
         typeof sv === 'boolean'
       ) {
-        if (scalarCount < 12) {
+        if (scalarCount < 24) {
           lines.push(
             `- **${formatMarkdownKeyLabel(sk, locale)}**: ${formatScalarForMarkdown(sk, sv, locale)}`
           );

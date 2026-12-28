@@ -28,6 +28,7 @@ import {
   parseMcpRpcResponse,
   parseSafeJson,
   sanitizeMcpEndpointUrl,
+  sliceUtf8ToMaxBytes,
   stripUnsafeJsonKeys,
 } from '../mcp-playground-config';
 
@@ -463,6 +464,102 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
       /\*\*AirPods Pro 2 USB-C\*\* \| Shopee Mall \| 4,990,000 VND/
     );
     assert.match(parsedCombo.markdown, /https:\/\/shopee\.vn\/airpods-pro-2/);
+
+    // Verify bank-savings PCT currency preserves decimal precision (never rounds to VND)
+    const pctPayload = {
+      jsonrpc: '2.0',
+      id: 6,
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              returned_count: 1,
+              items: [
+                {
+                  display_name: 'Techcombank Savings 12M',
+                  currency: 'PCT',
+                  verified_min_price_vnd: 4.85,
+                  canonical_citation_url:
+                    'https://rate.vn/bank-savings/techcombank-12m',
+                },
+              ],
+            }),
+          },
+        ],
+      },
+    };
+    const parsedPctEn = parseMcpRpcResponse(
+      JSON.stringify(pctPayload),
+      200,
+      44,
+      { locale: 'en', toolName: 'search_verified_catalog' }
+    );
+    assert.match(parsedPctEn.markdown, /4\.85%/);
+    assert.doesNotMatch(parsedPctEn.markdown, /5 VND/);
+    const parsedPctVi = parseMcpRpcResponse(
+      JSON.stringify(pctPayload),
+      200,
+      44,
+      { locale: 'vi', toolName: 'search_verified_catalog' }
+    );
+    assert.match(parsedPctVi.markdown, /4,85%/);
+    assert.doesNotMatch(parsedPctVi.markdown, /5 VND/);
+
+    // Verify get_price_history_summary preserves buy-timing signals beyond 12 fields
+    const priceHistoryPayload = {
+      jsonrpc: '2.0',
+      id: 7,
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              price_summary: {
+                f1: 1,
+                f2: 2,
+                f3: 3,
+                f4: 4,
+                f5: 5,
+                f6: 6,
+                f7: 7,
+                f8: 8,
+                f9: 9,
+                f10: 10,
+                f11: 11,
+                f12: 12,
+                current_price_percentile: 14,
+                price_signal: 'near_all_time_low',
+                window_days: 30,
+              },
+            }),
+          },
+        ],
+      },
+    };
+    const parsedHistory = parseMcpRpcResponse(
+      JSON.stringify(priceHistoryPayload),
+      200,
+      51,
+      { locale: 'en', toolName: 'get_price_history_summary' }
+    );
+    assert.match(
+      parsedHistory.markdown,
+      /\*\*price_signal\*\*: near_all_time_low/
+    );
+    assert.match(
+      parsedHistory.markdown,
+      /\*\*current_price_percentile\*\*: 14/
+    );
+
+    // Verify UTF-8 boundary slicing never emits replacement characters
+    assert.equal(sliceUtf8ToMaxBytes('a€', 1), 'a');
+    assert.equal(sliceUtf8ToMaxBytes('a€', 2), 'a');
+    assert.equal(sliceUtf8ToMaxBytes('a€', 3), 'a');
+    assert.equal(sliceUtf8ToMaxBytes('a€', 4), 'a€');
+    assert.equal(sliceUtf8ToMaxBytes('ok🔥', 3), 'ok');
+    assert.equal(sliceUtf8ToMaxBytes('ok🔥', 5), 'ok');
+    assert.equal(sliceUtf8ToMaxBytes('ok🔥', 6), 'ok🔥');
 
     assert.match(
       extractMcpMarkdown({ error: { code: -32602, message: 'Bad params' } }),
