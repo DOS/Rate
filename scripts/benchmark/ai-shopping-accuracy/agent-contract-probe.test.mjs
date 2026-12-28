@@ -10,6 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { renderAgentContractReportHtml } from './render-agent-contract-report.mjs';
 import {
   BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+  COMPLETION_PRODUCT_URI_TEMPLATE,
+  COMPLETION_PROMPT_BUILD_PLAN,
+  COMPLETION_VERSUS_URI_TEMPLATE,
+  DEFAULT_SLUG,
   EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
   EXPECTED_MCP_PROMPT_COUNT,
   EXPECTED_MCP_RESOURCE_COUNT,
@@ -19,6 +23,7 @@ import {
   evaluateAiDigestMarkdown,
   evaluateBuyOrWait,
   evaluateMcpCompletionComplete,
+  evaluateMcpContextCompletion,
   evaluateMcpPromptsGet,
   evaluateMcpPromptsList,
   evaluateMcpResourceRead,
@@ -97,11 +102,23 @@ function respondMcpFixture(reqBody, fixtures, res) {
     return true;
   }
   if (parsed.method === 'completion/complete') {
-    const body = JSON.parse(fixtures.mcpCompletionComplete.body);
+    const ref = parsed.params?.ref;
+    let fixture = fixtures.mcpCompletionComplete;
+    if (ref?.type === 'ref/prompt' && ref?.name === COMPLETION_PROMPT_BUILD_PLAN) {
+      fixture =
+        parsed.params?.context?.arguments?.locale === 'vi'
+          ? fixtures.mcpCompletionPromptGoalVi
+          : fixtures.mcpCompletionPromptGoalEn;
+    } else if (ref?.type === 'ref/resource' && ref?.uri === COMPLETION_PRODUCT_URI_TEMPLATE) {
+      fixture = fixtures.mcpCompletionResourceProductSlug;
+    } else if (ref?.type === 'ref/resource' && ref?.uri === COMPLETION_VERSUS_URI_TEMPLATE) {
+      fixture = fixtures.mcpCompletionResourceVersusSlug;
+    }
+    const body = JSON.parse(fixture.body);
     if (Object.hasOwn(parsed, 'id')) {
       body.id = parsed.id;
     }
-    res.writeHead(200, fixtures.mcpCompletionComplete.headers);
+    res.writeHead(200, fixture.headers);
     res.end(JSON.stringify(body));
     return true;
   }
@@ -120,13 +137,14 @@ function readReqBody(req) {
   });
 }
 
-test('dry-run mode executes offline with zero network calls and passes all 15 probes', async () => {
+test('dry-run mode executes offline with zero network calls and passes all 19 probes', async () => {
+  assert.equal(DEFAULT_SLUG, 'apple-iphone-16-pro-max-256gb');
   const report = await runAgentContractProbe({
     dryRun: true,
     baseUrl: 'https://rate.vn',
     locale: 'en',
     limit: 5,
-    slug: 'iphone-16-256gb',
+    slug: 'apple-iphone-16-pro-max-256gb',
     fetchImpl: () => {
       throw new Error('Network call must never happen in --dry-run mode.');
     },
@@ -134,8 +152,8 @@ test('dry-run mode executes offline with zero network calls and passes all 15 pr
 
   assert.equal(report.mode, 'dry-run');
   assert.equal(report.baseUrl, 'https://rate.vn');
-  assert.equal(report.summary.totalProbes, 15);
-  assert.equal(report.summary.passedProbes, 15);
+  assert.equal(report.summary.totalProbes, 19);
+  assert.equal(report.summary.passedProbes, 19);
   assert.equal(report.summary.allPassed, true);
   assert.equal(report.summary.hygienePassed, true);
   assert.equal(report.summary.canonicalUrlsPassed, true);
@@ -198,7 +216,7 @@ test('parseAiDigestMarkdown matches accented Vietnamese headings and rejects una
     categoryCounts: 1,
   });
   assert.deepEqual(parsedAccented.sectionLinks, {
-    genuineDeals: ['https://rate.vn/smartphones/iphone-16-256gb'],
+    genuineDeals: ['https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'],
     fakeSaleTraps: ['https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb'],
     priceSpreadLeaders: ['https://rate.vn/smartphones/google-pixel-9-pro-256gb'],
   });
@@ -255,7 +273,7 @@ test('JSON/Markdown parity catches swapped links across genuine-deal and fake-sa
   });
   assert.equal(jsonProbe.pass, true);
 
-  const iphoneUrl = 'https://rate.vn/smartphones/iphone-16-256gb';
+  const iphoneUrl = 'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb';
   const s25Url = 'https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb';
   const swappedMd = fixtures.aiDigestMarkdown.body
     .replace(iphoneUrl, '__SWAP_IPHONE__')
@@ -393,7 +411,7 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
     locale: 'en',
     category: 'all',
     limit: 5,
-    slug: 'iphone-16-256gb',
+    slug: 'apple-iphone-16-pro-max-256gb',
   });
   const seenRequests = [];
   let buyOrWaitAttempts = 0;
@@ -469,7 +487,7 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
     assert.equal(buyOrWaitAttempts, 2);
     assert.equal(seenRequests[0].protocolVersion, '2025-06-18');
     assert.match(seenRequests[0].userAgent, /Rate-AI-Agent-Contract-Probe/);
-    assert.equal(seenRequests.length, 16);
+    assert.equal(seenRequests.length, 20);
     assert.equal(seenRequests[1].at - seenRequests[0].at >= 20, true);
   } finally {
     await mock.close();
@@ -532,7 +550,7 @@ test('live probe refuses 3xx redirects to prevent redirect-based SSRF', async ()
 
 test('isCanonicalRateUrl accepts only canonical https://rate.vn URLs', () => {
   assert.equal(isCanonicalRateUrl('https://rate.vn/deals'), true);
-  assert.equal(isCanonicalRateUrl('https://rate.vn/smartphones/iphone-16-256gb'), true);
+  assert.equal(isCanonicalRateUrl('https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'), true);
   assert.equal(isCanonicalRateUrl('https://rate.vn:443/deals'), true);
 
   assert.equal(isCanonicalRateUrl('http://rate.vn/deals'), false);
@@ -662,7 +680,7 @@ test('buy-or-wait schema validation and latency threshold checks catch invalid p
   const bad = JSON.parse(fixtures.buyOrWait.body);
   bad.data.verdict = 'maybe_later';
   bad.data.confidence = 140;
-  bad.data.canonicalUrl = 'https://evil.example/smartphones/iphone-16-256gb';
+  bad.data.canonicalUrl = 'https://evil.example/smartphones/apple-iphone-16-pro-max-256gb';
 
   const res = evaluateBuyOrWait(bad, {
     headers: fixtures.buyOrWait.headers,
@@ -725,7 +743,7 @@ test('prompts/list and prompts/get catch missing advise-buy-or-wait and missing 
   const badGet = JSON.parse(fixtures.mcpPromptsGet.body);
   badGet.result.messages[0].content.text = 'Generic prompt without slug or tool.';
   const getRes = evaluateMcpPromptsGet(badGet, {
-    expectedSlug: 'iphone-16-256gb',
+    expectedSlug: 'apple-iphone-16-pro-max-256gb',
     expectedLocale: 'en',
     latencyMs: 10,
   });
@@ -749,7 +767,7 @@ test('hasCanonicalRateOriginUrl rejects spoofed URLs and enforces canonical orig
   const fixtures = buildDryRunFixtures();
   const basePrompt = JSON.parse(fixtures.mcpPromptsGet.body);
   const promptPrefix = [
-    'Call `advise_buy_or_wait` with `slug: "iphone-16-256gb"` and `locale: "en"`.',
+    'Call `advise_buy_or_wait` with `slug: "apple-iphone-16-pro-max-256gb"` and `locale: "en"`.',
     'Cite canonical Rate URLs on the 5-star scale:',
   ].join('\n');
 
@@ -761,7 +779,7 @@ test('hasCanonicalRateOriginUrl rejects spoofed URLs and enforces canonical orig
     const promptOk = structuredClone(basePrompt);
     promptOk.result.messages[0].content.text = `${promptPrefix}\n${goodRef}`;
     const res = evaluateMcpPromptsGet(promptOk, {
-      expectedSlug: 'iphone-16-256gb',
+      expectedSlug: 'apple-iphone-16-pro-max-256gb',
       expectedLocale: 'en',
       latencyMs: 10,
     });
@@ -779,7 +797,7 @@ test('hasCanonicalRateOriginUrl rejects spoofed URLs and enforces canonical orig
     const promptBad = structuredClone(basePrompt);
     promptBad.result.messages[0].content.text = `${promptPrefix}\n${badRef}`;
     const res = evaluateMcpPromptsGet(promptBad, {
-      expectedSlug: 'iphone-16-256gb',
+      expectedSlug: 'apple-iphone-16-pro-max-256gb',
       expectedLocale: 'en',
       latencyMs: 10,
     });
@@ -905,7 +923,7 @@ test('category-filtered ai-digest detects cross-category leakage in JSON and Mar
   assert.equal(jsonRes.checks.find((c) => c.id === 'no_cross_category_leakage').pass, false);
 
   const leakedMd = fixtures.aiDigestCategoryMarkdown.body.replace(
-    'https://rate.vn/smartphones/iphone-16-256gb',
+    'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb',
     'https://rate.vn/laptops/macbook-air-m4'
   );
   const mdRes = evaluateAiDigestMarkdown(leakedMd, {
@@ -998,7 +1016,7 @@ test('dark-theme Vietnamese HTML report renders Wave 195 sections for passing an
   const passReport = await runAgentContractProbe({ dryRun: true });
   const passHtml = renderAgentContractReportHtml(passReport);
   assert.match(passHtml, /WAVE 195 QA CONTRACT PROBE/);
-  assert.match(passHtml, /Tổng quan 15 bề mặt kiểm tra/);
+  assert.match(passHtml, /Tổng quan 19 bề mặt kiểm tra/);
   assert.match(passHtml, /AI Digest lọc danh mục \(smartphones\)/);
   assert.match(passHtml, /MCP Prompts, Resources, Templates và \.well-known Parity/);
   assert.equal(UNICODE_DASH_RE.test(passHtml), false);
@@ -1385,4 +1403,195 @@ test('evaluateMcpCompletionComplete passes valid 19 Deal Radar categories and fa
   assert.equal(dirtyRes.pass, false);
   assert.equal(dirtyRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
   assert.equal(dirtyRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+});
+
+test('evaluateMcpContextCompletion validates prompt locale context and multi-placeholder resource templates', () => {
+  const fixtures = buildDryRunFixtures({ slug: DEFAULT_SLUG, filteredCategory: 'smartphones' });
+
+  // Valid prompt goal completions for EN and VI
+  const enOk = evaluateMcpContextCompletion(fixtures.mcpCompletionPromptGoalEn.body, {
+    probeId: 'mcp_completion_prompt_goal_en',
+    expectedId: 'dry-run-completion-prompt-goal-en',
+    refType: 'ref/prompt',
+    refLabel: COMPLETION_PROMPT_BUILD_PLAN,
+    argumentName: 'goal',
+    contextArguments: { locale: 'en' },
+    valueKind: 'text',
+    expectedLocale: 'en',
+    latencyMs: 9,
+  });
+  assert.equal(enOk.pass, true);
+  assert.equal(enOk.details.valueCount, 5);
+
+  const viOk = evaluateMcpContextCompletion(fixtures.mcpCompletionPromptGoalVi.body, {
+    probeId: 'mcp_completion_prompt_goal_vi',
+    expectedId: 'dry-run-completion-prompt-goal-vi',
+    refType: 'ref/prompt',
+    refLabel: COMPLETION_PROMPT_BUILD_PLAN,
+    argumentName: 'goal',
+    contextArguments: { locale: 'vi' },
+    valueKind: 'text',
+    expectedLocale: 'vi',
+    latencyMs: 9,
+  });
+  assert.equal(viOk.pass, true);
+  assert.equal(viOk.details.valueCount, 5);
+
+  // Wrong locale returned for context.arguments.locale fails
+  const wrongLocaleRes = evaluateMcpContextCompletion(fixtures.mcpCompletionPromptGoalVi.body, {
+    expectedId: 'dry-run-completion-prompt-goal-vi',
+    refType: 'ref/prompt',
+    refLabel: COMPLETION_PROMPT_BUILD_PLAN,
+    argumentName: 'goal',
+    contextArguments: { locale: 'en' },
+    valueKind: 'text',
+    expectedLocale: 'en',
+    latencyMs: 9,
+  });
+  assert.equal(wrongLocaleRes.pass, false);
+  assert.equal(wrongLocaleRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+
+  // Empty values, RPC error, mismatched id, and >100 values fail
+  const emptyRes = evaluateMcpContextCompletion(
+    {
+      jsonrpc: '2.0',
+      id: 'ctx-empty',
+      result: { completion: { values: [], total: 0, hasMore: false } },
+    },
+    { expectedId: 'ctx-empty', refLabel: COMPLETION_PROMPT_BUILD_PLAN, valueKind: 'text', latencyMs: 5 }
+  );
+  assert.equal(emptyRes.pass, false);
+  assert.equal(emptyRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+
+  const errRes = evaluateMcpContextCompletion(
+    { jsonrpc: '2.0', id: 'ctx-err', error: { code: -32602, message: 'Invalid params' } },
+    { expectedId: 'ctx-err', refLabel: COMPLETION_PROMPT_BUILD_PLAN, valueKind: 'text', latencyMs: 5 }
+  );
+  assert.equal(errRes.pass, false);
+  assert.equal(errRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  const wrongIdRes = evaluateMcpContextCompletion(fixtures.mcpCompletionPromptGoalEn.body, {
+    expectedId: 'different-id',
+    refLabel: COMPLETION_PROMPT_BUILD_PLAN,
+    valueKind: 'text',
+    expectedLocale: 'en',
+    latencyMs: 5,
+  });
+  assert.equal(wrongIdRes.pass, false);
+  assert.equal(wrongIdRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  const over100Res = evaluateMcpContextCompletion(
+    {
+      jsonrpc: '2.0',
+      id: 'ctx-101',
+      result: {
+        completion: {
+          values: Array.from({ length: 101 }, (_, i) => `item-${i}`),
+          total: 101,
+          hasMore: true,
+        },
+      },
+    },
+    { expectedId: 'ctx-101', refLabel: COMPLETION_PRODUCT_URI_TEMPLATE, valueKind: 'slug', latencyMs: 5 }
+  );
+  assert.equal(over100Res.pass, false);
+  assert.equal(over100Res.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  // Multi-placeholder resource template: rate://product/{category}/{slug}
+  const prodOk = evaluateMcpContextCompletion(
+    fixtures.mcpCompletionResourceProductSlug.body,
+    {
+      expectedId: 'dry-run-completion-resource-product-slug',
+      refType: 'ref/resource',
+      refLabel: COMPLETION_PRODUCT_URI_TEMPLATE,
+      argumentName: 'slug',
+      contextArguments: { category: 'smartphones' },
+      valueKind: 'slug',
+      latencyMs: 9,
+    }
+  );
+  assert.equal(prodOk.pass, true);
+
+  // hasMore=true with bounded <= 100 values and omitted total is accepted for live catalog slices
+  const prodHasMoreOk = evaluateMcpContextCompletion(
+    {
+      jsonrpc: '2.0',
+      id: 'prod-more',
+      result: {
+        completion: {
+          values: ['apple-iphone-16-pro-max-256gb', 'samsung-galaxy-s25-ultra-256gb'],
+          hasMore: true,
+        },
+      },
+    },
+    {
+      expectedId: 'prod-more',
+      refType: 'ref/resource',
+      refLabel: COMPLETION_PRODUCT_URI_TEMPLATE,
+      argumentName: 'slug',
+      valueKind: 'slug',
+      latencyMs: 9,
+    }
+  );
+  assert.equal(prodHasMoreOk.pass, true);
+
+  // Multi-placeholder resource template: rate://versus/{slugA}-vs-{slugB}
+  const versusOk = evaluateMcpContextCompletion(
+    fixtures.mcpCompletionResourceVersusSlug.body,
+    {
+      expectedId: 'dry-run-completion-resource-versus-slug',
+      refType: 'ref/resource',
+      refLabel: COMPLETION_VERSUS_URI_TEMPLATE,
+      argumentName: 'slugB',
+      contextArguments: { slugA: DEFAULT_SLUG },
+      valueKind: 'slug',
+      excludeValues: [DEFAULT_SLUG],
+      forbidSubstring: '-vs-',
+      latencyMs: 9,
+    }
+  );
+  assert.equal(versusOk.pass, true);
+
+  // Versus completion echoing slugA or containing -vs- fails
+  const versusEchoRes = evaluateMcpContextCompletion(
+    {
+      jsonrpc: '2.0',
+      id: 'vs-echo',
+      result: {
+        completion: {
+          values: [DEFAULT_SLUG, 'phone-a-vs-phone-b'],
+          total: 2,
+          hasMore: false,
+        },
+      },
+    },
+    {
+      expectedId: 'vs-echo',
+      refType: 'ref/resource',
+      refLabel: COMPLETION_VERSUS_URI_TEMPLATE,
+      argumentName: 'slugB',
+      valueKind: 'slug',
+      excludeValues: [DEFAULT_SLUG],
+      forbidSubstring: '-vs-',
+      latencyMs: 9,
+    }
+  );
+  assert.equal(versusEchoRes.pass, false);
+  assert.equal(versusEchoRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+
+  // Hygiene checks catch /10 ratings and Unicode em/en-dashes
+  const dirtyCtx = JSON.parse(fixtures.mcpCompletionPromptGoalEn.body);
+  dirtyCtx.result.completion.values[0] = `camera phone ${TEN_POINT_RATIO} ${EM_DASH} under 20M VND`;
+  const dirtyCtxRes = evaluateMcpContextCompletion(dirtyCtx, {
+    expectedId: 'dry-run-completion-prompt-goal-en',
+    refType: 'ref/prompt',
+    refLabel: COMPLETION_PROMPT_BUILD_PLAN,
+    argumentName: 'goal',
+    valueKind: 'text',
+    expectedLocale: 'en',
+    latencyMs: 9,
+  });
+  assert.equal(dirtyCtxRes.pass, false);
+  assert.equal(dirtyCtxRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(dirtyCtxRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
 });
