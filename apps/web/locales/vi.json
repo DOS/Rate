@@ -2893,6 +2893,8 @@
     "pgPreset26Desc": "Chấm điểm hàng loạt tối đa 5 bộ tiêu chí đã lưu bằng quy tắc xác định (0 LLM token) kèm bộ lọc gian hàng uy tín, deal thật và điểm 5 sao.",
     "pgPreset27Title": "Trang deals dạng Markdown (/markdown)",
     "pgPreset27Desc": "Lấy bản Markdown tối ưu cho AI agent của trang /deals bằng tiếng Việt (text/markdown) kèm điểm 5 sao và các deal nổi bật đa sàn.",
+    "pgPreset28Title": "Danh bạ gian hàng uy tín (/merchants/directory)",
+    "pgPreset28Desc": "Truy vấn danh bạ gian hàng phân trang có bộ lọc (platform, officialOnly, risk, seeding, sort, offset, limit) kèm phân tích rủi ro đánh giá, không cần slug cố định.",
     "authPublic": "Công khai (CORS)",
     "authOptIn": "Cần người dùng đồng ý",
     "authBearer": "Bearer token (Supabase Auth)",
