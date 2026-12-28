@@ -15,6 +15,7 @@ import {
   MCP_PROMPT_DEFINITIONS,
   MCP_RESOURCE_DEFINITIONS,
   MCP_RESOURCE_TEMPLATE_DEFINITIONS,
+  MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY,
   MCP_RESOURCE_URI_CATALOG_CATEGORIES,
   MCP_RESOURCE_URI_DIGEST_DEALS,
   MCP_RESOURCE_URI_LLMS_TXT,
@@ -146,7 +147,7 @@ async function main() {
     -32602
   );
 
-  // resources/templates/list returns the 4 canonical dynamic templates and rejects cursor
+  // resources/templates/list returns the 8 canonical dynamic templates and rejects cursor
   const templatesRes = await handleMcpHttpPost(
     makeMcpRequest({
       jsonrpc: '2.0',
@@ -156,12 +157,17 @@ async function main() {
     opts
   );
   assert.equal(templatesRes.status, 200);
+  const templatesPayload = (await templatesRes.json()) as {
+    result: { resourceTemplates: Array<{ uriTemplate: string }> };
+  };
+  assert.equal(templatesPayload.result.resourceTemplates.length, 8);
+  assert.ok(
+    templatesPayload.result.resourceTemplates.some(
+      (t) => t.uriTemplate === MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY
+    )
+  );
   assert.deepEqual(
-    (
-      (await templatesRes.json()) as {
-        result: { resourceTemplates: unknown[] };
-      }
-    ).result.resourceTemplates,
+    templatesPayload.result.resourceTemplates,
     MCP_RESOURCE_TEMPLATE_DEFINITIONS
   );
 
@@ -1054,6 +1060,20 @@ async function main() {
       `/llms.txt must list ${templateDef.uriTemplate}`
     );
   }
+  for (const discoveryPath of [
+    '/.well-known/agent-card.json',
+    '/api/v1/rate/ai-digest',
+    '/api/v1/rate/buy-or-wait',
+    '/api/v1/rate/watchlist/intent-parse',
+    '/api/v1/rate/watchlist/intent-match',
+    '/api/v1/rate/watchlist/intent-check',
+    MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY,
+  ]) {
+    assert.ok(
+      llmsText.includes(discoveryPath),
+      `/llms.txt must document ${discoveryPath}`
+    );
+  }
   for (const promptDef of MCP_PROMPT_DEFINITIONS) {
     assert.ok(
       llmsText.includes(promptDef.name),
@@ -1080,6 +1100,20 @@ async function main() {
     assert.ok(
       llmsFullText.includes(templateDef.uriTemplate),
       `/llms-full.txt must list ${templateDef.uriTemplate}`
+    );
+  }
+  for (const discoveryPath of [
+    '/.well-known/agent-card.json',
+    '/api/v1/rate/ai-digest',
+    '/api/v1/rate/buy-or-wait',
+    '/api/v1/rate/watchlist/intent-parse',
+    '/api/v1/rate/watchlist/intent-match',
+    '/api/v1/rate/watchlist/intent-check',
+    MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY,
+  ]) {
+    assert.ok(
+      llmsFullText.includes(discoveryPath),
+      `/llms-full.txt must document ${discoveryPath}`
     );
   }
   for (const promptDef of MCP_PROMPT_DEFINITIONS) {

@@ -65,7 +65,11 @@ import {
   cancelUnreadResponseBody,
   releaseStreamReaderLockBestEffort,
 } from '@/lib/fetch-response';
-import { buildAiDigestPayload, formatAiDigestMarkdown } from '@/lib/ai-digest';
+import {
+  buildAiDigestPayload,
+  formatAiDigestMarkdown,
+  parseAiDigestCategoryStrict,
+} from '@/lib/ai-digest';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import {
@@ -705,7 +709,7 @@ const MCP_CATEGORY_COVERAGE_TEXT = `${MCP_SUPPORTED_CATEGORY_COUNT} categories: 
 const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
   'For category-filtered tools (search_verified_catalog, get_genuine_deals), a category with no published items yet returns empty results; compare_devices_by_use_case returns its insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.';
 
-export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), zero-PII product origin/barcode/regulatory certification and DOS Chain attestation verification (verify_product_origin), and 7 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, origin/certification evidence, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
+export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), zero-PII product origin/barcode/regulatory certification and DOS Chain attestation verification (verify_product_origin), and 8 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}, rate://digest/deals/{category}). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, origin/certification evidence, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -3477,6 +3481,8 @@ export const MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES =
   'rate://chains/{slug}/branches' as const;
 export const MCP_RESOURCE_TEMPLATE_URI_REVIEWER =
   'rate://reviewers/{slug}' as const;
+export const MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY =
+  'rate://digest/deals/{category}' as const;
 
 export interface McpResourceTemplateDefinition {
   uriTemplate: string;
@@ -3542,6 +3548,14 @@ export const MCP_RESOURCE_TEMPLATE_DEFINITIONS: readonly McpResourceTemplateDefi
       title: 'Rate Public Reviewer Profile (Markdown)',
       description:
         'Read-only Markdown profile for a public Rate community reviewer or expert publication ({slug}) with rank tier, identity verification, recent authentic reviews, and 5-star expert evaluations.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uriTemplate: MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY,
+      name: 'category-deal-digest',
+      title: 'Rate Category Deal Digest (Markdown)',
+      description:
+        'Read-only Markdown deal digest scoped to a single canonical Rate category ({category}) with verified genuine deals, fake-sale traps, price spreads, 5-star ratings, and canonical https://rate.vn links.',
       mimeType: 'text/markdown',
     },
   ] as const;
@@ -5130,15 +5144,32 @@ async function resolveDynamicReviewerResourceRead(
   };
 }
 
+function filterDealDigestItemsByCategory<T>(
+  rawList: unknown,
+  category: CanonicalCategorySlug
+): T[] {
+  const dense = denseArrayElements<unknown>(rawList, 250);
+  const filtered: T[] = [];
+  for (let i = 0; i < dense.length; i += 1) {
+    const entry = dense[i];
+    if (!isPlainRecord(entry)) continue;
+    const entryCategory = safeStringOrEmpty(safeGetOwn(entry, 'categorySlug'));
+    if (entryCategory !== category) continue;
+    filtered.push(entry as T);
+  }
+  return filtered;
+}
+
 async function resolveDealDigestResourceRead(
   rawUri: string,
-  readers: McpDataReaders
+  readers: McpDataReaders,
+  category: CanonicalCategorySlug | 'all' = 'all'
 ): Promise<McpResourceReadOutcome> {
   const readDealRadar =
     readers.getCrossPlatformDealRadar ??
     DEFAULT_MCP_READERS.getCrossPlatformDealRadar;
   const rawRadar = await readDealRadar({
-    categorySlug: 'all',
+    categorySlug: category,
     platform: 'all',
     limit: MAX_MCP_RESULT_ITEMS,
   });
@@ -5148,14 +5179,45 @@ async function resolveDealDigestResourceRead(
       null
     );
   }
-  const digest = buildAiDigestPayload(
-    rawRadar as unknown as CrossPlatformDealRadarResponse,
-    {
-      locale: 'en',
-      category: 'all',
-      limit: MAX_MCP_RESULT_ITEMS,
-    }
-  );
+  let radarInput: CrossPlatformDealRadarResponse;
+  if (category === 'all') {
+    radarInput = rawRadar as unknown as CrossPlatformDealRadarResponse;
+  } else {
+    const scopedRadar = Object.create(null) as Record<string, unknown>;
+    scopedRadar.generatedAt = safeGetOwn(rawRadar, 'generatedAt');
+    scopedRadar.categoryFilter = category;
+    scopedRadar.platformFilter = safeGetOwn(rawRadar, 'platformFilter');
+    scopedRadar.totalClustersAnalyzed = safeGetOwn(
+      rawRadar,
+      'totalClustersAnalyzed'
+    );
+    scopedRadar.totalOffersAnalyzed = safeGetOwn(
+      rawRadar,
+      'totalOffersAnalyzed'
+    );
+    scopedRadar.totalMerchantsAnalyzed = safeGetOwn(
+      rawRadar,
+      'totalMerchantsAnalyzed'
+    );
+    scopedRadar.genuineDeals = filterDealDigestItemsByCategory(
+      safeGetOwn(rawRadar, 'genuineDeals'),
+      category
+    );
+    scopedRadar.fakeSaleTraps = filterDealDigestItemsByCategory(
+      safeGetOwn(rawRadar, 'fakeSaleTraps'),
+      category
+    );
+    scopedRadar.priceSpreadLeaders = filterDealDigestItemsByCategory(
+      safeGetOwn(rawRadar, 'priceSpreadLeaders'),
+      category
+    );
+    radarInput = scopedRadar as unknown as CrossPlatformDealRadarResponse;
+  }
+  const digest = buildAiDigestPayload(radarInput, {
+    locale: 'en',
+    category,
+    limit: MAX_MCP_RESULT_ITEMS,
+  });
   const markdown = formatAiDigestMarkdown(digest);
   return {
     kind: 'ok',
@@ -5165,6 +5227,43 @@ async function resolveDealDigestResourceRead(
       text: toWellFormedString(markdown),
     },
   };
+}
+
+async function resolveDynamicDealDigestCategoryResourceRead(
+  rawUri: string,
+  segments: readonly string[],
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  if (segments.length !== 3 || segments[1] !== 'deals') {
+    if (segments.length === 2 && segments[1] !== 'deals') {
+      return { kind: 'not_found', uri: rawUri };
+    }
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: rate://digest/deals/{category} requires exactly one canonical category slug segment',
+    };
+  }
+  const rawCategory = segments[2]!;
+  if (
+    !isValidSlugToken(rawCategory, 64) ||
+    isUnsafeObjectKey(rawCategory) ||
+    rawCategory !== rawCategory.toLowerCase()
+  ) {
+    return {
+      kind: 'invalid_params',
+      message: 'Invalid params: invalid category slug in digest resource URI',
+    };
+  }
+  const parsedCategory = parseAiDigestCategoryStrict(rawCategory);
+  if (!parsedCategory.ok || !isCanonicalCategorySlug(parsedCategory.value)) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: category in rate://digest/deals/{category} must be a canonical category slug',
+    };
+  }
+  return resolveDealDigestResourceRead(rawUri, readers, parsedCategory.value);
 }
 
 async function resolveMcpResourceRead(
@@ -5222,6 +5321,13 @@ async function resolveMcpResourceRead(
   }
   if (resourceKind === 'reviewers') {
     return resolveDynamicReviewerResourceRead(rawUri, segments, readers);
+  }
+  if (resourceKind === 'digest') {
+    return resolveDynamicDealDigestCategoryResourceRead(
+      rawUri,
+      segments,
+      readers
+    );
   }
 
   return { kind: 'not_found', uri: rawUri };
@@ -16015,6 +16121,7 @@ export function buildRateLlmsTxt(): string {
       `- \`${MCP_RESOURCE_TEMPLATE_URI_CATEGORY}\` (\`text/markdown\`): Category directory for any of the 38 canonical categories.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES}\` (\`text/markdown\`): Published Place branches for a brand chain or bank by \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_REVIEWER}\` (\`text/markdown\`): Public reviewer or expert publication profile by \`slug\`.`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY}\` (\`text/markdown\`): Category-scoped deal digest for any canonical category (5-star ratings, fake-sale traps).`,
       '',
       '### MCP Workflow Prompts (`prompts/list`, `prompts/get`)',
       '',
@@ -16049,13 +16156,14 @@ export function buildRateLlmsTxt(): string {
       `- [Product Origin & GTIN Lookup API](${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup): Zero-PII barcode lookup (\`?code=<gtin>\`) + DOS Chain evidence (\`${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/{uid}.json\`).`,
       '- [Categories Directory](https://rate.vn/categories) | [Brand Chains Hub](https://rate.vn/chains) | [Verified Businesses](https://rate.vn/businesses) (`/api/v1/rate/businesses`) | [Deal Hub](https://rate.vn/deals) | [URL & Origin Inspector](https://rate.vn/inspect) | [Leaderboard](https://rate.vn/leaderboard)',
       '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated `GET /api/v1/rate/chains/{slug}/branches` (`?locale=vi|en` adds `display_name` on `chain` and `data.branches[]`).',
-      '- **Combo Cart Optimizer API** (`GET https://rate.vn/api/v1/rate/combo-cart`) | [Truth Card OG Image API](https://rate.vn/api/v1/rate/og?type=deals) (`type=product`, `type=versus`, `type=deals`, `type=combo`, `?locale=vi|en`)',
+      `- **Combo Cart Optimizer API** (\`GET https://rate.vn/api/v1/rate/combo-cart\`) | [Truth Card OG Image API](https://rate.vn/api/v1/rate/og?type=deals) (\`type=product\`, \`type=versus\`, \`type=deals\`, \`type=combo\`, \`?locale=vi|en\`)`,
+      `- AI & Watchlist APIs: [AI Deal Digest](${CANONICAL_RATE_ORIGIN}/api/v1/rate/ai-digest) (\`?format=json|markdown&category=<slug>&locale=vi|en\`), \`GET /api/v1/rate/buy-or-wait?slug=<slug>&locale=vi|en\`, \`POST /api/v1/rate/watchlist/intent-parse\`, \`POST /api/v1/rate/watchlist/intent-match\`, \`POST /api/v1/rate/watchlist/intent-check\`.`,
       '- [Open-Core Repository](https://github.com/DOS/Rate)',
       '',
       '## AI Discovery & Markdown Content Negotiation',
       '',
       `- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): All ${MCP_TOOL_DEFINITIONS.length} MCP tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} templates, ${MCP_PROMPT_DEFINITIONS.length} prompts, 38 categories, 5-star policy, and REST v1.`,
-      '- [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog) | [XML Sitemap](https://rate.vn/sitemap.xml) | [security.txt](https://rate.vn/.well-known/security.txt) | [Manifest](https://rate.vn/manifest.webmanifest)',
+      `- [Agent Card](${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json) | [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog) | [XML Sitemap](https://rate.vn/sitemap.xml) | [security.txt](https://rate.vn/.well-known/security.txt) | [Manifest](https://rate.vn/manifest.webmanifest)`,
       `- [OpenSearch 1.1](${CANONICAL_RATE_ORIGIN}/opensearch.xml): \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\` & \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`.`,
       '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Supported on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}` (including Product Origin & Verification).',
       '',
@@ -16170,6 +16278,9 @@ export function buildRateLlmsFullTxt(): string {
       '  - `/api/v1/rate/merchants`, `/api/v1/rate/merchants/directory`, and `/api/v1/rate/merchants/{id}`',
       '  - `/api/v1/rate/inspect`, `/api/v1/rate/origin-lookup`, `/api/v1/rate/origin-evidence/{uid}.json`, and `/api/v1/rate/lookup`',
       '  - `/api/v1/rate/stats`',
+      '  - `/api/v1/rate/ai-digest` (`?format=json|markdown&locale=vi|en&category=<slug>&limit=1..20`)',
+      '  - `/api/v1/rate/buy-or-wait` (`?slug=<slug>&locale=vi|en`)',
+      '  - `POST /api/v1/rate/watchlist/intent-parse`, `POST /api/v1/rate/watchlist/intent-match`, `POST /api/v1/rate/watchlist/intent-check`',
       '  - `/api/v1/rate/og` (`type=product|versus|deals|combo`)',
       '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en`)',
       '',
@@ -16201,6 +16312,7 @@ export function buildRateLlmsFullTxt(): string {
       `- Brand Chains Hub: ${CANONICAL_RATE_ORIGIN}/chains`,
       `- Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
       `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+      `- Agent Card: ${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json`,
       `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
       `- MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
       `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
