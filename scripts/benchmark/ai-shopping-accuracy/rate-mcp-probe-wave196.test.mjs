@@ -613,11 +613,55 @@ test('runAiToolsProbe enforces freshness SLA on match_shopping_intent and advise
     fetchImpl: missingComboFetch,
     dryRun: false,
     category: 'smartphones',
+    comboItems: ['apple-iphone-16-pro-max-256gb', 'missing-item-slug'],
     evaluatedAt: '2026-12-28T06:00:00.000Z',
   });
   assert.equal(missingComboRes.tools.optimize_combo_cart.status, 'no_data');
   assert.equal(missingComboRes.summary.failedChecks, 0);
   assert.equal(missingComboRes.summary.noDataChecks, 1);
+
+  // Wrong-product responses for buy-or-wait, origin, and combo cart MUST fail slug/items match.
+  const wrongProductFetch = createMockFetch({
+    advise_buy_or_wait: {
+      ...baseFixtures.advise_buy_or_wait,
+      slug: 'other-phone-slug',
+    },
+    verify_product_origin: {
+      ...baseFixtures.verify_product_origin,
+      lookup_kind: 'product_slug',
+      product: {
+        ...baseFixtures.verify_product_origin.product,
+        slug: 'other-phone-slug',
+      },
+    },
+    optimize_combo_cart: {
+      ...baseFixtures.optimize_combo_cart,
+      items: [
+        {
+          ...baseFixtures.optimize_combo_cart.items[0],
+          requested_slug: 'different-item-1',
+        },
+        {
+          ...baseFixtures.optimize_combo_cart.items[1],
+          requested_slug: 'different-item-2',
+        },
+      ],
+    },
+  });
+  const wrongProductRes = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: wrongProductFetch,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(wrongProductRes.tools.advise_buy_or_wait.status, 'fail');
+  assert.ok(wrongProductRes.tools.advise_buy_or_wait.scored.errors.includes('slug_mismatch'));
+  assert.equal(wrongProductRes.tools.verify_product_origin.status, 'fail');
+  assert.ok(wrongProductRes.tools.verify_product_origin.scored.errors.includes('slug_mismatch'));
+  assert.equal(wrongProductRes.tools.optimize_combo_cart.status, 'fail');
+  assert.ok(wrongProductRes.tools.optimize_combo_cart.scored.errors.includes('requested_items_mismatch'));
 
   const allCatRes = await runAiToolsProbe({
     dryRun: true,

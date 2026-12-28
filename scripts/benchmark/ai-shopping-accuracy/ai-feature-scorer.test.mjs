@@ -649,6 +649,13 @@ test('scoreGenuineDealsResponse enforces citations, freshness, category bounds, 
     deals: [{ ...valid.deals[0], verdict: 'inflated_fake_sale' }],
   });
   assert.equal(fakeSaleLeak.pass, false);
+
+  const nullPrice = scoreGenuineDealsResponse({
+    ...valid,
+    deals: [{ ...valid.deals[0], price_current_vnd: null }],
+  });
+  assert.equal(nullPrice.pass, false);
+  assert.ok(nullPrice.errors.includes('deal_0_invalid_price_current_vnd'));
 });
 
 test('scoreComboCartResponse enforces plans, citations, freshness, audit_scope, PII, and hygiene', () => {
@@ -947,6 +954,14 @@ test('scoreOriginVerifyResponse enforces zero-PII, fail-closed origin_status, ca
     scoreOriginVerifyResponse({
       ...valid,
       attribution_hint: 'Cite https://rate.vn call 0912345678',
+    }).piiFree,
+    false
+  );
+  // IMEI query parameter in a URL must also be caught as PII.
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      canonical_citation_url: 'https://rate.vn/inspect?imei=353912345678901',
     }).piiFree,
     false
   );

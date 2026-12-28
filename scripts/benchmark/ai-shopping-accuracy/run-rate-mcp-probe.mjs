@@ -979,6 +979,14 @@ function scoreBuyOrWaitToolResponse(data, options = {}) {
   if (!data.signals || typeof data.signals !== 'object') {
     errors.push('missing_signals_object');
   }
+  if (
+    typeof options.expectedSlug === 'string' &&
+    options.expectedSlug.trim() &&
+    String(data.slug ?? '').trim().toLowerCase() !==
+      options.expectedSlug.trim().toLowerCase()
+  ) {
+    errors.push('slug_mismatch');
+  }
   if (typeof data.summary_markdown !== 'string' || !data.summary_markdown.trim()) {
     errors.push('missing_summary_markdown');
   }
@@ -1258,7 +1266,7 @@ export function buildOfflineAiToolsDryRunFixtures({
       ok: true,
       tool: 'verify_product_origin',
       found: true,
-      lookup_kind: 'slug',
+      lookup_kind: 'product_slug',
       schema_ready: true,
       product: {
         slug: safeSlug,
@@ -1459,6 +1467,7 @@ export async function runAiToolsProbe({
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
           scored: scoreBuyOrWaitToolResponse(res.data, {
+            expectedSlug: slug,
             maxFreshnessHours,
             evaluatedAt: resolveEvalNow(),
           }),
@@ -1499,6 +1508,7 @@ export async function runAiToolsProbe({
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
           scored: scoreComboCartResponse(res.data, {
+            expectedItems: comboItems,
             minItems: 2,
             maxItems: 5,
             maxStores: 2,
@@ -1520,6 +1530,7 @@ export async function runAiToolsProbe({
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
           scored: scoreOriginVerifyResponse(res.data, {
+            expectedSlug: originCode,
             allowNotFound: true,
             maxFreshnessHours,
             evaluatedAt: resolveEvalNow(),

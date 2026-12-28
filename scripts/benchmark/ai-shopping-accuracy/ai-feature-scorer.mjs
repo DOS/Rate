@@ -1247,7 +1247,7 @@ const UNICODE_DASH_TEST_RE = /[\u2013\u2014]/;
 const HTML_DASH_ENTITY_TEST_RE = /&(?:m|n)dash;/i;
 const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
 const VN_PHONE_PII_RE = /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/;
-const IMEI_LABEL_PII_RE = /\bimeisv?\b[\s:=-]*\d{15,16}\b/i;
+const IMEI_LABEL_PII_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/i;
 const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;
 const CCCD_PII_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/i;
 const JWT_PII_RE = /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/;
@@ -1574,9 +1574,9 @@ export function scoreGenuineDealsResponse(response, options = {}) {
       errors.push(`deal_${i}_leaked_inflated_fake_sale`);
     }
     if (
-      deal.price_current_vnd !== null &&
-      deal.price_current_vnd !== undefined &&
-      (!Number.isFinite(deal.price_current_vnd) || deal.price_current_vnd <= 0)
+      typeof deal.price_current_vnd !== 'number' ||
+      !Number.isFinite(deal.price_current_vnd) ||
+      deal.price_current_vnd <= 0
     ) {
       errors.push(`deal_${i}_invalid_price_current_vnd`);
     }
@@ -1728,6 +1728,19 @@ export function scoreComboCartResponse(response, options = {}) {
       )
       .filter(Boolean)
   );
+  if (Array.isArray(options.expectedItems) && options.expectedItems.length > 0) {
+    const requestedSet = new Set(
+      options.expectedItems
+        .map((s) => String(s ?? '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const matchesExpected =
+      requestedSet.size === expectedItemSlugs.size &&
+      [...requestedSet].every((s) => expectedItemSlugs.has(s));
+    if (!matchesExpected) {
+      errors.push('requested_items_mismatch');
+    }
+  }
   const missingSlugs = Array.isArray(response.missing_slugs)
     ? response.missing_slugs
     : [];
@@ -1902,6 +1915,19 @@ export function scoreOriginVerifyResponse(response, options = {}) {
   const found = response.found === true;
   if (!allowNotFound && !found) {
     errors.push('origin_record_not_found');
+  }
+  if (
+    found &&
+    typeof options.expectedSlug === 'string' &&
+    options.expectedSlug.trim() &&
+    response.lookup_kind === 'product_slug'
+  ) {
+    const returnedSlug = String(response.product?.slug ?? '')
+      .trim()
+      .toLowerCase();
+    if (returnedSlug !== options.expectedSlug.trim().toLowerCase()) {
+      errors.push('slug_mismatch');
+    }
   }
 
   const originStatus =
