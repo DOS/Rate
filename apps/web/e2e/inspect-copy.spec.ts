@@ -75,28 +75,14 @@ for (const [prefix, lang] of [
     );
     await expect(workspace).toHaveAttribute('data-inspect-hydrated', 'true');
     await expect(workspace.locator('.rate-stars').first()).toBeVisible();
-    await workspace.locator('details.rate-export-menu > summary').click();
-    await workspace.getByTestId('inspect-copy-md-btn').click();
-    const labels = inspectLabels(lang);
+    await expect(workspace.locator('details.rate-export-menu')).toHaveCount(0);
+    await workspace.locator('[data-inspect-control="copy-link"]').click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toContain(`**${labels.mdProduct}:**`);
-    const md = await page.evaluate(() => navigator.clipboard.readText());
-    for (const key of ['mdQuery', 'mdBuyerScore', 'mdPriceSignal', 'mdLink']) {
-      expect(md).toContain(`**${labels[key]}:**`);
-    }
+      .toContain('/inspect');
+    const labels = inspectLabels(lang);
     const body = await page.locator('main').first().innerText();
     expect(body).toContain(`${labels.specModelKey}:`);
-    for (const english of [
-      'Rate Inspector',
-      'Master Product',
-      'JReviews Buyer Score',
-      'Trust Score',
-      'Price Spread',
-      '**URL:**',
-    ]) {
-      expect(md).not.toContain(english);
-    }
     for (const english of ['SoC:', 'Model Key:', 'Official Mall']) {
       expect(body).not.toContain(english);
     }
@@ -163,7 +149,7 @@ for (const path of [
   });
 }
 
-test('inspect ExportMenu uses shadcn button styling and PriceWatchButton popover stays inside 320px viewport (#2008)', async ({
+test('inspect copy-link button uses shadcn button styling and PriceWatchButton popover stays inside 320px viewport (#2008)', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
@@ -178,14 +164,15 @@ test('inspect ExportMenu uses shadcn button styling and PriceWatchButton popover
   await expect(workspace).toHaveAttribute('data-inspect-hydrated', 'true');
   await expect(workspace.locator('.rate-stars').first()).toBeVisible();
 
-  const summary = workspace.locator(
-    'details.rate-export-menu summary[data-slot="button"]'
+  await expect(workspace.locator('details.rate-export-menu')).toHaveCount(0);
+  const copyLinkBtn = workspace.locator(
+    'button[data-inspect-control="copy-link"][data-slot="button"]'
   );
-  await expect(summary).toBeVisible();
-  const summaryRadius = await summary.evaluate(
+  await expect(copyLinkBtn).toBeVisible();
+  const copyLinkRadius = await copyLinkBtn.evaluate(
     (el) => getComputedStyle(el).borderRadius
   );
-  expect(summaryRadius).toBe('8px');
+  expect(copyLinkRadius).toBe('8px');
 
   // Open PriceWatchButton popover on 320px and verify buttons + viewport bounds fit.
   const watchTrigger = workspace

@@ -43,7 +43,6 @@ import {
 } from '@/lib/rating-display';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import AnalyzerText from '@/components/reviews/AnalyzerText';
-import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -94,12 +93,9 @@ import {
   getRadarSignal,
   isMultiPlatformFloor,
   RADAR_CSV_HEADERS,
-  radarCsvCells,
-  radarExportFields,
   radarMarkdownCell,
 } from '@/lib/deal-radar-client';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
-import { escapeCsvCell } from '@/lib/csv-safe';
 import type { KeySpecs } from '@repo/shared-data';
 import { InspectIcon } from '@/components/inspect/InspectIcon';
 import ContentText from '@/components/elementary/ContentText';
@@ -2574,12 +2570,10 @@ export default function DeepInspectWorkspace({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [copiedMd, setCopiedMd] = useState(false);
   const radarIndex = useDealRadarIndex();
   const mountedRef = useRef(true);
   const inspectAbortRef = useRef<AbortController | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copiedMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inspectRequestSeqRef = useRef(0);
   const committedQueryRef = useRef(initialCleanQuery);
   const pendingLiveSyncRef = useRef(false);
@@ -2603,7 +2597,6 @@ export default function DeepInspectWorkspace({
     return () => {
       mountedRef.current = false;
       clearInspectTimer(copiedTimerRef);
-      clearInspectTimer(copiedMdTimerRef);
       abortActiveInspection();
     };
   }, [abortActiveInspection]);
@@ -3143,11 +3136,6 @@ export default function DeepInspectWorkspace({
   });
   const suppressRetailPriceAudit =
     isOrganization || (isPlace && !showPriceVerdictCard);
-  const rawMerchantTrust = parseInspectFiniteNumber(merchant?.trust_score);
-  const safeMerchantTrust =
-    rawMerchantTrust == null
-      ? null
-      : Math.min(100, Math.max(0, Math.round(rawMerchantTrust)));
 
   const radarSignal =
     result?.radarSignal ??
@@ -3379,214 +3367,6 @@ export default function DeepInspectWorkspace({
         )
       : null;
 
-  const handleCopyAuditMarkdown = async () => {
-    if (typeof window === 'undefined') return;
-    try {
-      const md = buildInspectAuditMarkdown({
-        queryInput: sanitizePublicInspectQuery(queryInput, result?.query),
-        origin: window.location.origin,
-        locale,
-        t: (key, values) => t(key, values),
-        tVerdict,
-        tOffers: (key) => tOffers(key),
-        master,
-        masterUserRating,
-        masterExpertRating10,
-        radarSignal: suppressRetailPriceAudit
-          ? EMPTY_RADAR_SIGNAL
-          : radarSignal,
-        offerImplausiblyLow: suppressRetailPriceAudit
-          ? false
-          : offerImplausiblyLow,
-        matchedOfferNonNew: suppressRetailPriceAudit
-          ? false
-          : matchedOfferNonNew,
-        matchedOfferUnavailable: suppressRetailPriceAudit
-          ? false
-          : matchedOfferUnavailable,
-        matchedOfferAvailability: matchedOffer?.availability,
-        discount: suppressRetailPriceAudit ? null : discount,
-        verdictPrices: suppressRetailPriceAudit
-          ? {
-              currentPriceVnd: 0,
-              claimedOriginalVnd: 0,
-              historicalLowVnd: 0,
-              historicalHighVnd: 0,
-            }
-          : verdictPrices,
-        merchant,
-        safeMerchantTrust,
-        dosafeDisplay,
-        reviewRiskDisplay,
-        currency: inspectCurrency,
-        suppressRetailPriceVerdict: suppressRetailPriceAudit,
-      });
-      await navigator.clipboard.writeText(md);
-      scheduleInspectClipboardReset(copiedMdTimerRef, mountedRef, setCopiedMd);
-    } catch {
-      // Ignore clipboard permission errors
-    }
-  };
-
-  const handleDownloadInspectCsv = () => {
-    if (typeof window === 'undefined' || !result) return;
-    const escapeCsv = escapeCsvCell;
-    const headers = buildInspectCsvHeaders(
-      {
-        colMerchant: t('colMerchant'),
-        colListingTitle: t('colListingTitle'),
-        colCurrentPrice: t('colCurrentPrice'),
-        colOriginalPrice: t('colOriginalPrice'),
-        historicalLowLabel: t('historicalLowLabel'),
-        historicalHighLabel: t('historicalHighLabel'),
-        colAuditStatus: t('colAuditStatus'),
-      },
-      inspectCurrency
-    );
-    const offers =
-      listedOffers.length > 0
-        ? listedOffers
-        : matchedOffer
-          ? [matchedOffer]
-          : [];
-    const { historicalLowVnd: histLow, historicalHighVnd: histHigh } =
-      verdictPrices;
-    const cleanQuery = sanitizePublicInspectQuery(queryInput, result?.query);
-    const rows = offers.map((o) => [
-      o.merchant?.name || merchant?.name || t('unknownShop'),
-      (
-        o.platform ||
-        o.merchant?.platform ||
-        merchant?.platform ||
-        'shopee'
-      ).toUpperCase(),
-      o.title || master?.name || cleanQuery,
-      sanitizeInspectPriceVnd(o.price_current, inspectCurrency),
-      sanitizeInspectOriginalPriceVnd(
-        o.price_original,
-        o.price_current,
-        inspectCurrency
-      ),
-      histLow,
-      histHigh,
-      matchedPriceSpread?.spreadPct ?? 0,
-      (() => {
-        if (
-          isInspectOfferBait(
-            o,
-            implausibleOfferIds,
-            plausibilityOffers,
-            inspectOfferFloorVnd,
-            inspectCurrency
-          )
-        ) {
-          return t('implausiblyLowBadge');
-        }
-        if (isOfferNonNew(o)) {
-          return t('nonNewListingBadge');
-        }
-        const canonicalOfferId = normalizeOfferId(o.id);
-        const byOfferMap = priceHistory?.byOffer;
-        const directByOffer =
-          byOfferMap && Object.hasOwn(byOfferMap, o.id)
-            ? priceHistory?.byOffer?.[o.id]
-            : undefined;
-        const canonicalByOffer =
-          canonicalOfferId &&
-          byOfferMap &&
-          Object.hasOwn(byOfferMap, canonicalOfferId)
-            ? byOfferMap[canonicalOfferId]
-            : undefined;
-        const safeRowPrice = sanitizeInspectPriceVnd(
-          o.price_current,
-          inspectCurrency
-        );
-        const rawAnalysis =
-          safeRowPrice > 0 &&
-          (inspectOfferFloorVnd === 0 || safeRowPrice >= inspectOfferFloorVnd)
-            ? (directByOffer ??
-              canonicalByOffer ??
-              (o.id === matchedOffer?.id ? result?.discountAnalysis : null))
-            : null;
-        const a = filterInspectOfferDiscount(
-          rawAnalysis,
-          isOfferUnavailable(o)
-        );
-        if (a) {
-          return resolveInspectExportVerdictCopy(tVerdict, a, locale, {
-            label: t('limitedPriceHistoryBadge'),
-            explanation: t('limitedPriceHistoryExplain'),
-          }).label;
-        }
-        if (isOfferUnavailable(o)) {
-          return o.availability === 'discontinued'
-            ? tOffers('offersDiscontinuedBadge')
-            : tOffers('offersUnavailableBadge');
-        }
-        return t('checkedStatus');
-      })(),
-      ...radarCsvCells(radarSignal),
-    ]);
-    const csvContent = `\uFEFF${[
-      headers.map(escapeCsv).join(','),
-      ...rows.map((r) => r.map(escapeCsv).join(',')),
-    ].join('\n')}`;
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-inspect-${sanitizeInspectDownloadSlug(master?.slug, 'audit')}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleDownloadInspectJson = () => {
-    if (typeof window === 'undefined' || !result) return;
-    const payload = {
-      source: 'Rate Deep URL & Fake Discount Inspector',
-      query: sanitizePublicInspectQuery(queryInput, result?.query),
-      currency: inspectCurrency,
-      exportedAt: new Date().toISOString(),
-      dealRadar: radarExportFields(radarSignal),
-      dealRadarContext: {
-        genuineDeal: matchedGenuineDeal,
-        fakeSaleTrap: matchedFakeTrap,
-        priceSpread: matchedPriceSpread,
-      },
-      implausiblyLowOfferIds: Array.from(
-        new Set([
-          ...implausibleOfferIds,
-          ...listedOffers
-            .filter((o) =>
-              isInspectOfferBait(
-                o,
-                implausibleOfferIds,
-                plausibilityOffers,
-                inspectOfferFloorVnd,
-                inspectCurrency
-              )
-            )
-            .map((o) => normalizeOfferId(o.id))
-            .filter(Boolean),
-        ])
-      ),
-      inspection: result,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-inspect-${sanitizeInspectDownloadSlug(master?.slug, 'audit')}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
   const keySpecs = (master?.key_specs || {}) as KeySpecs;
   const chipSpec =
     keySpecs.chip || master?.specifications?.hardware?.chipset || null;
@@ -3642,42 +3422,16 @@ export default function DeepInspectWorkspace({
 
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <span className="rate-eyebrow">{t('badge')}</span>
-            <ExportMenu label={t('exportMenu')} className="ml-auto">
-              {(close) => (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleCopyAuditMarkdown}
-                    data-testid="inspect-copy-md-btn"
-                  >
-                    {copiedMd ? t('copiedAuditMdBtn') : t('copyAuditMdBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleDownloadInspectCsv();
-                      close();
-                    }}
-                    data-testid="inspect-export-csv-btn"
-                  >
-                    {t('exportCsvBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleDownloadInspectJson();
-                      close();
-                    }}
-                    data-testid="inspect-export-json-btn"
-                  >
-                    {t('exportJsonBtn')}
-                  </button>
-                  <button type="button" onClick={handleCopyReportLink}>
-                    {copied ? t('copiedLinkBtn') : t('copyLinkBtn')}
-                  </button>
-                </>
-              )}
-            </ExportMenu>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="ml-auto min-h-[44px] sm:min-h-9"
+              onClick={handleCopyReportLink}
+              data-inspect-control="copy-link"
+            >
+              {copied ? t('copiedLinkBtn') : t('copyLinkBtn')}
+            </Button>
           </div>
 
           <h1 className="mt-[0px]! mb-[8px]! text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[32px]!">

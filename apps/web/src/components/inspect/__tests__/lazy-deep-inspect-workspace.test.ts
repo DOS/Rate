@@ -752,11 +752,15 @@ describe('DeepInspectSsrFacade SSR rendering parity across locales', () => {
           `Sample pill ${i} must be rendered`
         );
       }
-      assert.ok(
-        /<details\b[^>]*class="[^"]*rate-export-menu[^"]*"[^>]*>[\s\S]*?<summary\b[^>]*data-slot="button"/.test(
-          html
-        ),
-        'Static <details class="rate-export-menu"><summary data-slot="button"> must be rendered'
+      assert.doesNotMatch(
+        html,
+        /details\b[^>]*class="[^"]*rate-export-menu/,
+        'Consumer ExportMenu must be removed from SSR facade (DOS/Rate#5982)'
+      );
+      assert.match(
+        html,
+        /data-inspect-facade-control="copy-link"/,
+        'Ordinary copy-link share button must remain on SSR facade'
       );
       assert.ok(
         /<h2\b[^>]*>[\s\S]*?<\/h2>/.test(html),
@@ -1012,11 +1016,6 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
       type: 'button',
       'data-inspect-facade-sample': '2',
     });
-    const details = makeFakeEl('details', { class: 'rate-export-menu' });
-    const summary = makeFakeEl('summary', {}, details);
-    const mdBtn = makeFakeEl('button', {
-      'data-testid': 'inspect-copy-md-btn',
-    });
     const copyLinkBtn = makeFakeEl('button', {
       'data-inspect-facade-control': 'copy-link',
     });
@@ -1046,14 +1045,6 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
     assert.deepEqual(
       detectInspectFacadeControl(sampleBtn as unknown as EventTarget),
       { kind: 'sample', index: 2 }
-    );
-    assert.deepEqual(
-      detectInspectFacadeControl(summary as unknown as EventTarget),
-      { kind: 'export-summary' }
-    );
-    assert.deepEqual(
-      detectInspectFacadeControl(mdBtn as unknown as EventTarget),
-      { kind: 'export-action', testId: 'inspect-copy-md-btn' }
     );
     assert.deepEqual(
       detectInspectFacadeControl(copyLinkBtn as unknown as EventTarget),
@@ -1201,14 +1192,14 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
     assert.equal(pending.submitQuery, false);
     assert.deepEqual(pointerStates, [true, false]);
 
-    // Export action click
-    const mdBtn = makeFakeEl(
+    // Copy link click
+    const copyLinkBtn = makeFakeEl(
       'button',
-      { 'data-testid': 'inspect-copy-md-btn' },
+      { 'data-inspect-facade-control': 'copy-link' },
       facadeRoot
     );
-    emit('click', { target: mdBtn });
-    assert.equal(pending.exportTestId, 'inspect-copy-md-btn');
+    emit('click', { target: copyLinkBtn });
+    assert.equal(pending.copyReportLink, true);
 
     // Price watch click
     const priceWatchBtn = makeFakeEl(
@@ -1242,8 +1233,8 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
     const liveInput = makeFakeEl('input');
     liveInput.value = '';
     const liveSubmit = makeFakeEl('button', { type: 'submit' });
-    const liveMdBtn = makeFakeEl('button', {
-      'data-testid': 'inspect-copy-md-btn',
+    const liveCopyLinkBtn = makeFakeEl('button', {
+      'data-inspect-control': 'copy-link',
     });
     const livePriceWatch = makeFakeEl('button');
     const liveWatchlist = makeFakeEl('button');
@@ -1254,8 +1245,8 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
       querySelector(selector: string) {
         if (selector.includes('input')) return liveInput;
         if (selector.includes('button[type="submit"]')) return liveSubmit;
-        if (selector === '[data-testid="inspect-copy-md-btn"]')
-          return liveMdBtn;
+        if (selector.includes('data-inspect-control="copy-link"'))
+          return liveCopyLinkBtn;
         if (selector.includes('aria-controls$="-editor"'))
           return livePriceWatch;
         return null;
@@ -1273,7 +1264,7 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
     pending.selectionStart = 0;
     pending.selectionEnd = 14;
     pending.submitQuery = true;
-    pending.exportTestId = 'inspect-copy-md-btn';
+    pending.copyReportLink = true;
     pending.toggleWatchlist = true;
     pending.toggleCompare = true;
     pending.openPriceWatch = true;
@@ -1296,7 +1287,7 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
       // Pending state must be cleared immediately
       assert.equal(pending.query, null);
       assert.equal(pending.submitQuery, false);
-      assert.equal(pending.exportTestId, null);
+      assert.equal(pending.copyReportLink, false);
       assert.equal(pending.toggleCompare, false);
       assert.equal(pending.toggleWatchlist, false);
       assert.equal(pending.openPriceWatch, false);
@@ -1310,7 +1301,7 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
       // Flush queued macrotasks to replay submit, export, watchlist, compare, price-watch
       t.mock.timers.runAll();
       assert.equal(liveSubmit.clicked, 1);
-      assert.equal(liveMdBtn.clicked, 1);
+      assert.equal(liveCopyLinkBtn.clicked, 1);
       assert.equal(liveWatchlist.clicked, 1);
       assert.equal(liveCompare.clicked, 1);
       assert.equal(livePriceWatch.clicked, 1);

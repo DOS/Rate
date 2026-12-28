@@ -1,13 +1,15 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-// Each product-page section keeps its Markdown/CSV/JSON exports in one
-// "Export data" menu instead of a row of buttons (DOS/Rate#623).
+// Reviews and price-history export menus remain tracked under #5981;
+// hero, specs, and offers consumer CSV/JSON/MD exports were removed in #5982.
 const PRODUCT = '/smartphones/iphone-16-pro-max-256gb';
 const EXPORT_TEST_IDS = [
-  'product-export-csv-btn',
   'download-reviews-csv-btn',
-  'download-specs-csv-btn',
   'download-price-history-csv-btn',
+];
+const REMOVED_EXPORT_TEST_IDS = [
+  'product-export-csv-btn',
+  'download-specs-csv-btn',
   'download-offers-csv-btn',
 ];
 
@@ -49,20 +51,25 @@ test('export actions are folded into menus', async ({ page }) => {
   for (const id of EXPORT_TEST_IDS) {
     if (id === 'download-price-history-csv-btn') {
       await revealLazyPriceHistory(page);
-    } else if (id === 'download-offers-csv-btn') {
-      await revealLazyOffersExplorer(page);
     }
     await expect(page.getByTestId(id)).toBeAttached();
     await expect(page.getByTestId(id)).toBeHidden();
   }
+  await revealLazyOffersExplorer(page);
+  for (const removedId of REMOVED_EXPORT_TEST_IDS) {
+    await expect(page.getByTestId(removedId)).toHaveCount(0);
+  }
 });
 
-test('the spec export menu downloads a CSV and closes', async ({ page }) => {
+test('the price history export menu downloads a CSV and closes', async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(PRODUCT);
-  const menu = page.locator('#specs-section details.rate-export-menu');
+  await revealLazyPriceHistory(page);
+  const menu = page.locator('#price-history-section details.rate-export-menu');
   await openMenu(menu);
-  const csv = page.getByTestId('download-specs-csv-btn');
+  const csv = page.getByTestId('download-price-history-csv-btn');
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     csv.click(),
@@ -73,9 +80,10 @@ test('the spec export menu downloads a CSV and closes', async ({ page }) => {
 
 test('Escape closes a menu and returns focus to it', async ({ page }) => {
   await page.goto(PRODUCT);
-  const menu = page.locator('#specs-section details.rate-export-menu');
+  await revealLazyPriceHistory(page);
+  const menu = page.locator('#price-history-section details.rate-export-menu');
   await openMenu(menu);
-  await page.getByTestId('download-specs-csv-btn').focus();
+  await page.getByTestId('download-price-history-csv-btn').focus();
   await page.keyboard.press('Escape');
   await expect(menu.locator('.rate-export-menu-list')).toBeHidden();
   await expect(menu.locator('summary')).toBeFocused();

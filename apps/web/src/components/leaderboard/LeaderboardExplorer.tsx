@@ -2356,7 +2356,6 @@ export default function LeaderboardExplorer({
     [rankedEntries, resolvedItemSlugBySlug]
   );
 
-  const [copiedLeaderboardMd, setCopiedLeaderboardMd] = useState(false);
   const [versusSlugA, setVersusSlugA] = useState<string>('');
   const [versusSlugB, setVersusSlugB] = useState<string>('');
 
@@ -2410,66 +2409,6 @@ export default function LeaderboardExplorer({
     }
     return out;
   }, [rankedEntries, resolvedItemSlugBySlug]);
-
-  const preloadLeaderboardExport = useCallback(() => {
-    void import('./leaderboard-export').catch(() => {});
-  }, []);
-
-  const handleCopyLeaderboardMarkdown = async () => {
-    if (typeof navigator === 'undefined' || rankedEntries.length === 0) return;
-    try {
-      const { buildLeaderboardMarkdownDocument } =
-        await import('./leaderboard-export');
-      const md = buildLeaderboardMarkdownDocument({
-        entries: rankedEntries,
-        activeCategory,
-        activeScoreLabel,
-        scoreDigits,
-        unratedShort: t('unratedShort'),
-        radarIndex,
-        locale,
-      });
-
-      await navigator.clipboard.writeText(md);
-      setCopiedLeaderboardMd(true);
-      setTimeout(() => setCopiedLeaderboardMd(false), 2500);
-    } catch {
-      // Ignore chunk load or clipboard failure
-    }
-  };
-
-  const handleDownloadLeaderboardCsv = async () => {
-    if (typeof document === 'undefined' || rankedEntries.length === 0) return;
-    try {
-      const { downloadLeaderboardCsv } = await import('./leaderboard-export');
-      downloadLeaderboardCsv({
-        entries: rankedEntries,
-        activeCategory,
-        activeCriterion,
-        activeCategoryCriteria,
-        scoreDigits,
-        radarIndex,
-      });
-    } catch {
-      // Ignore chunk load failure
-    }
-  };
-
-  const handleDownloadLeaderboardJson = async () => {
-    if (typeof document === 'undefined' || rankedEntries.length === 0) return;
-    try {
-      const { downloadLeaderboardJson } = await import('./leaderboard-export');
-      downloadLeaderboardJson({
-        entries: rankedEntries,
-        activeCategory,
-        activeCriterion,
-        weightMode,
-        radarIndex,
-      });
-    } catch {
-      // Ignore chunk load failure
-    }
-  };
 
   const handleSelectCategory = (cat: CanonicalCategorySlug) => {
     const crit = criterionForCategory(cat, activeCriterion);
@@ -3493,49 +3432,8 @@ export default function LeaderboardExplorer({
                 onPrefetchCategory={loadCategory}
               />
 
-              <div className="flex flex-wrap items-center gap-[8px]">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  onPointerEnter={preloadLeaderboardExport}
-                  onFocus={preloadLeaderboardExport}
-                  onClick={handleCopyLeaderboardMarkdown}
-                  data-testid="copy-leaderboard-md-btn"
-                >
-                  {copiedLeaderboardMd
-                    ? t('copiedLeaderboardMd')
-                    : t('copyLeaderboardMdBtn')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  onPointerEnter={preloadLeaderboardExport}
-                  onFocus={preloadLeaderboardExport}
-                  onClick={handleDownloadLeaderboardCsv}
-                  data-testid="download-leaderboard-csv-btn"
-                >
-                  {t('exportCsvBtn')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  onPointerEnter={preloadLeaderboardExport}
-                  onFocus={preloadLeaderboardExport}
-                  onClick={handleDownloadLeaderboardJson}
-                  data-testid="download-leaderboard-json-btn"
-                >
-                  JSON
-                </Button>
-                {top3Compare.length >= 2 && (
+              {top3Compare.length >= 2 && (
+                <div className="flex flex-wrap items-center gap-[8px]">
                   <Button
                     variant="primary"
                     size="sm"
@@ -3559,8 +3457,8 @@ export default function LeaderboardExplorer({
                       <span>{detailCompareLabel}</span>
                     </IntentLink>
                   </Button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             {loadedRows[activeCategory] === undefined &&

@@ -411,9 +411,6 @@ async function main() {
 
     for (const expected of [
       'data-testid="price-spread-audit-banner"',
-      'data-testid="copy-offers-md-btn"',
-      'data-testid="download-offers-csv-btn"',
-      'data-testid="download-offers-json-btn"',
       'data-testid="offers-official-vna-filter-btn"',
       'data-testid="offer-origin-badge"',
       'data-testid="offer-channel-pill"',

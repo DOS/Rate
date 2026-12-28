@@ -360,7 +360,6 @@ export interface PendingDealsInteraction {
   personaIndex: number | null;
   campaignChipTestId: string | null;
   radarStoreChipTestId: string | null;
-  openExportMenu: 'deals' | 'radar' | null;
   openFilterSheet: boolean;
   cardActions: PendingDealCardAction[];
   emptyReset: boolean;
@@ -374,8 +373,6 @@ export interface PendingDealsInteraction {
     | 'persona'
     | 'campaign'
     | 'radar-store'
-    | 'deals-export'
-    | 'radar-export'
     | 'filter-sheet'
     | 'show-more'
     | 'card-action'
@@ -396,7 +393,6 @@ export function createEmptyPendingDealsInteraction(): PendingDealsInteraction {
     personaIndex: null,
     campaignChipTestId: null,
     radarStoreChipTestId: null,
-    openExportMenu: null,
     openFilterSheet: false,
     cardActions: [],
     emptyReset: false,
@@ -631,26 +627,6 @@ export function observeDealsFacadeInteraction(
       return;
     }
 
-    if (
-      el.closest(
-        '[data-testid="deals-export-menu"] [data-slot="dropdown-menu-trigger"]'
-      )
-    ) {
-      pending.focusKind = 'deals-export';
-      pending.focusKey = null;
-      return;
-    }
-
-    if (
-      el.closest(
-        '[data-testid="radar-export-menu"] [data-slot="dropdown-menu-trigger"]'
-      )
-    ) {
-      pending.focusKind = 'radar-export';
-      pending.focusKey = null;
-      return;
-    }
-
     if (el.closest('button[aria-controls="rate-ranked-deals"]')) {
       pending.focusKind = 'show-more';
       pending.focusKey = null;
@@ -810,30 +786,7 @@ export function observeDealsFacadeInteraction(
         return;
       }
 
-      // 2. Export dropdown triggers (deals / radar)
-      const dealsExportTrigger = el.closest(
-        '[data-testid="deals-export-menu"] [data-slot="dropdown-menu-trigger"]'
-      );
-      if (dealsExportTrigger) {
-        pending.openExportMenu = 'deals';
-        pending.focusKind = 'deals-export';
-        pending.focusKey = null;
-        shouldTriggerMount = true;
-        return;
-      }
-
-      const radarExportTrigger = el.closest(
-        '[data-testid="radar-export-menu"] [data-slot="dropdown-menu-trigger"]'
-      );
-      if (radarExportTrigger) {
-        pending.openExportMenu = 'radar';
-        pending.focusKind = 'radar-export';
-        pending.focusKey = null;
-        shouldTriggerMount = true;
-        return;
-      }
-
-      // 3. Category show-more toggle & category pills
+      // 2. Category show-more toggle & category pills
       const categoriesToggle = el.closest(
         '[data-testid="deals-categories-toggle"]'
       );
@@ -1263,24 +1216,6 @@ export function replayPendingDealsInteraction(
     });
   }
 
-  if (snapshot.openExportMenu === 'deals') {
-    actions.push(() => {
-      clickElement(
-        container.querySelector(
-          '[data-testid="deals-export-menu"] [data-slot="dropdown-menu-trigger"]'
-        )
-      );
-    });
-  } else if (snapshot.openExportMenu === 'radar') {
-    actions.push(() => {
-      clickElement(
-        container.querySelector(
-          '[data-testid="radar-export-menu"] [data-slot="dropdown-menu-trigger"]'
-        )
-      );
-    });
-  }
-
   const preResolvedCardButtons = snapshot.cardActions.map((item) =>
     findCardActionButton(container, item.rank, item.action)
   );
@@ -1383,14 +1318,6 @@ export function replayPendingDealsInteraction(
       } else if (snapshot.focusKind === 'filter-sheet') {
         targetEl = container.querySelector<HTMLElement>(
           '[data-testid="deals-filter-sheet-trigger"]'
-        );
-      } else if (snapshot.focusKind === 'deals-export') {
-        targetEl = container.querySelector<HTMLElement>(
-          '[data-testid="deals-export-menu"] [data-slot="dropdown-menu-trigger"]'
-        );
-      } else if (snapshot.focusKind === 'radar-export') {
-        targetEl = container.querySelector<HTMLElement>(
-          '[data-testid="radar-export-menu"] [data-slot="dropdown-menu-trigger"]'
         );
       } else if (snapshot.focusKind === 'show-more') {
         targetEl = container.querySelector<HTMLElement>(

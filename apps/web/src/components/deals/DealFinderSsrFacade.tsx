@@ -97,9 +97,6 @@ const HAS_LONE_SURROGATE_RE =
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const INITIAL_VISIBLE_CATEGORIES = 8;
 
-const STATIC_DROPDOWN_TRIGGER_CLASS =
-  'inline-flex min-h-[44px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] font-medium text-fg-secondary hover:text-fg-primary focus-visible:outline-[2px] focus-visible:outline-solid focus-visible:outline-focus-ring sm:min-h-9';
-
 /**
  * Mirrors ProductImage's URL acceptance so LCP priority skips entries that will
  * render an inline SVG placeholder instead of an `<img>`.
@@ -519,21 +516,6 @@ export default function DealFinderSsrFacade({
                 </span>
               )}
             </Button>
-            <div
-              data-slot="dropdown-menu"
-              data-testid="deals-export-menu"
-              className="relative inline-block"
-            >
-              <button
-                data-slot="dropdown-menu-trigger"
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={false}
-                className={STATIC_DROPDOWN_TRIGGER_CLASS}
-              >
-                {t('exportMenuLabel')}
-              </button>
-            </div>
           </div>
         </div>
 
@@ -763,21 +745,6 @@ export default function DealFinderSsrFacade({
                 })}
               </span>
             </h2>
-            <div
-              data-slot="dropdown-menu"
-              data-testid="radar-export-menu"
-              className="relative inline-block"
-            >
-              <button
-                data-slot="dropdown-menu-trigger"
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={false}
-                className={STATIC_DROPDOWN_TRIGGER_CLASS}
-              >
-                {t('exportMenuLabel')}
-              </button>
-            </div>
           </div>
 
           {radarStoreOptions.length > 1 && (

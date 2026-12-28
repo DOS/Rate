@@ -61,7 +61,6 @@ import {
   isMultiPlatformFloor,
   RADAR_CSV_HEADERS,
   radarCsvCells,
-  radarExportFields,
   radarMarkdownCell,
   type RadarSignal,
 } from '@/lib/deal-radar-client';
@@ -3732,7 +3731,6 @@ export default function WatchlistWorkspace({
   const [cloudSyncStatus, setCloudSyncStatus] =
     useState<WatchlistCloudSyncStatus | null>(initialCloudSyncStatus ?? null);
   const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
-  const [copiedPortfolioMd, setCopiedPortfolioMd] = useState<boolean>(false);
   const [unsubBanner, setUnsubBanner] =
     useState<WatchlistUnsubscribeBannerState | null>(
       initialUnsubscribeState ?? null
@@ -3745,16 +3743,11 @@ export default function WatchlistWorkspace({
   const isMountedRef = useRef<boolean>(true);
   const unsubSubmittingRef = useRef<boolean>(false);
   const syncingCloudRef = useRef<boolean>(false);
-  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      if (copyResetTimerRef.current !== null) {
-        clearTimeout(copyResetTimerRef.current);
-        copyResetTimerRef.current = null;
-      }
     };
   }, []);
   const prioritizeComboOptimizer = (initialComboSlugs?.length ?? 0) >= 2;
@@ -4290,134 +4283,6 @@ export default function WatchlistWorkspace({
       1
     ) ?? 0
   );
-  const avgPortfolioRating2d = formatWatchlistPortfolioAverageRating(
-    portfolioStats.ratingSum,
-    portfolioStats.ratedCount,
-    2
-  );
-
-  const handleCopyPortfolioMarkdown = async () => {
-    if (
-      typeof window === 'undefined' ||
-      !isMountedRef.current ||
-      items.length === 0
-    ) {
-      return;
-    }
-    try {
-      const md = buildWatchlistPortfolioMarkdown({
-        items,
-        productBySlug,
-        liveDeals,
-        radarIndex,
-        portfolioStats,
-        avgPortfolioRating2d,
-        t: (key, values) => t(key, values),
-        locale,
-      });
-      await navigator.clipboard.writeText(md);
-      if (!isMountedRef.current) return;
-      setCopiedPortfolioMd(true);
-      if (copyResetTimerRef.current !== null) {
-        clearTimeout(copyResetTimerRef.current);
-      }
-      copyResetTimerRef.current = setTimeout(() => {
-        copyResetTimerRef.current = null;
-        if (isMountedRef.current) {
-          setCopiedPortfolioMd(false);
-        }
-      }, 2200);
-    } catch {
-      // Ignore clipboard permission errors
-    }
-  };
-
-  const handleDownloadPortfolioCsv = () => {
-    if (typeof window === 'undefined' || items.length === 0) return;
-    const currencyMode = resolveWatchlistCsvCurrencyMode(items, productBySlug);
-    const headers = buildWatchlistCsvHeaders(currencyMode);
-    const rows = items.map((item) => {
-      const liveProd = productBySlug.get(item.slug);
-      const liveDeal = liveDeals[item.slug];
-      const rSig =
-        liveDeal?.radar_signal ?? getRadarSignal(radarIndex, item.slug);
-      const resolvedCsvName = resolveWatchlistItemDisplayName({
-        item,
-        liveDeal,
-        liveProduct: liveProd,
-        locale,
-      });
-      return buildWatchlistCsvRow({
-        item: { ...item, name: resolvedCsvName },
-        liveProd,
-        liveDeal,
-        radarSignal: rSig,
-      }).join(',');
-    });
-    const csvContent =
-      '\uFEFF' + [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `rate-vn-watchlist-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleDownloadPortfolioJson = () => {
-    if (typeof window === 'undefined' || items.length === 0) return;
-    const payload = {
-      source: 'Rate Watchlist Portfolio',
-      exportedAt: new Date().toISOString(),
-      portfolioStats,
-      items: items.map((item) => {
-        const liveProd = productBySlug.get(item.slug);
-        const liveDeal = liveDeals[item.slug];
-        const isOrg = isWatchlistOrganizationEntity(
-          liveProd,
-          item.categoryPath
-        );
-        const itemCurrency = resolveWatchlistItemCurrency(item, liveProd);
-        const rSig =
-          liveDeal?.radar_signal ?? getRadarSignal(radarIndex, item.slug);
-        const { currentMin: curMin, currentMax: curMax } = isOrg
-          ? { currentMin: 0, currentMax: 0 }
-          : resolveWatchlistItemCurrentPrices(item, liveDeal, liveProd);
-        const fallbackSpread =
-          itemCurrency === 'PCT'
-            ? Math.round(Math.max(0, curMax - curMin) * 100) / 100
-            : Math.max(0, curMax - curMin);
-        return {
-          ...item,
-          currency: isOrg ? undefined : itemCurrency,
-          currentMinPriceVnd: curMin,
-          currentMaxPriceVnd: curMax,
-          priceSpread10Platform: rSig?.priceSpread ?? {
-            spreadVnd: fallbackSpread,
-            spreadPct:
-              curMin > 0
-                ? Math.round(((curMax - curMin) / curMin) * 1000) / 10
-                : 0,
-          },
-          dealRadar: radarExportFields(rSig),
-          targetReached: !isOrg && curMin > 0 && curMin <= item.targetPrice,
-          bestOffer: isOrg ? null : liveDeal?.best_offer || null,
-        };
-      }),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `rate-vn-watchlist-${new Date().toISOString().slice(0, 10)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
 
   const shoppingIntentSection = (
     <>
@@ -4492,43 +4357,6 @@ export default function WatchlistWorkspace({
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap gap-[8px] lg:justify-end">
-            {items.length > 0 && (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  onClick={handleCopyPortfolioMarkdown}
-                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                >
-                  {copiedPortfolioMd
-                    ? t('copiedPortfolioMdBtn')
-                    : t('copyPortfolioMdBtn')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  onClick={handleDownloadPortfolioCsv}
-                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                >
-                  {t('exportCsvBtn')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  onClick={handleDownloadPortfolioJson}
-                  data-testid="download-watchlist-json-btn"
-                  className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                >
-                  {t('exportJsonBtn')}
-                </Button>
-              </>
-            )}
             <Button variant="outline" size="sm" wrap asChild>
               <IntentLink href="/email/preferences">
                 {t('emailPreferencesBtn')}

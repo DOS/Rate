@@ -95,10 +95,6 @@ const productOffersExplorerPath = join(
   'components/leaderboard/ProductOffersExplorer.tsx'
 );
 const exportMenuPath = join(webSrcDir, 'components/elementary/ExportMenu.tsx');
-const categoryCatalogToolbarPath = join(
-  webSrcDir,
-  'components/leaderboard/CategoryCatalogToolbar.tsx'
-);
 const jReviewsSsrFacadePath = join(
   webSrcDir,
   'components/reviews/JReviewsSsrFacade.tsx'
@@ -219,10 +215,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     const merchantsDetailPage = readFileSync(merchantsDetailPagePath, 'utf8');
     const developersPage = readFileSync(developersPagePath, 'utf8');
     const exportMenu = readFileSync(exportMenuPath, 'utf8');
-    const categoryCatalogToolbar = readFileSync(
-      categoryCatalogToolbarPath,
-      'utf8'
-    );
     const jReviewsSsrFacade = readFileSync(jReviewsSsrFacadePath, 'utf8');
     const versusScoreboardSsrFacade = readFileSync(
       versusScoreboardSsrFacadePath,
@@ -325,24 +317,9 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       'ExportMenu.tsx must import component-scoped export-menu.css'
     );
     assert.match(
-      deepInspectSsrFacade,
-      /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
-      'DeepInspectSsrFacade.tsx must import component-scoped export-menu.css'
-    );
-    assert.match(
-      categoryCatalogToolbar,
-      /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
-      'CategoryCatalogToolbar.tsx must import component-scoped export-menu.css'
-    );
-    assert.match(
       jReviewsSsrFacade,
       /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
       'JReviewsSsrFacade.tsx must import component-scoped export-menu.css'
-    );
-    assert.match(
-      smartphonesPage,
-      /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
-      'smartphones/page.tsx must import component-scoped export-menu.css'
     );
     assert.match(
       versusScoreboardSsrFacade,
@@ -400,13 +377,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       merchantsDetailPagePath,
       developersPagePath,
     ]);
-    const exportMenuOwners = new Set([
-      exportMenuPath,
-      deepInspectSsrFacadePath,
-      categoryCatalogToolbarPath,
-      jReviewsSsrFacadePath,
-      smartphonesPagePath,
-    ]);
+    const exportMenuOwners = new Set([exportMenuPath, jReviewsSsrFacadePath]);
     const versusExpertBadgeOwners = new Set([
       versusScoreboardSsrFacadePath,
       versusInteractiveScoreboardPath,
