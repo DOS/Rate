@@ -39,6 +39,7 @@ import {
   parseAiDigestMarkdown,
   runAgentContractProbe,
   validateBaseUrl,
+  validateDataFreshnessHeader,
 } from './run-agent-contract-probe.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1626,4 +1627,106 @@ test('evaluateMcpContextCompletion validates prompt locale context and multi-pla
   assert.equal(dirtyCtxRes.pass, false);
   assert.equal(dirtyCtxRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
   assert.equal(dirtyCtxRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+});
+
+test('validateDataFreshnessHeader is enforced on ai-digest JSON/Markdown and buy-or-wait', () => {
+  const fixtures = buildDryRunFixtures();
+  const validTimestamps = ['2026-12-28T04:00:00.000Z', '2026-12-28T04:00:00Z'];
+  const malformedValues = [
+    'not-a-date',
+    '2026-12-28',
+    '2026-13-45T99:99:99Z',
+    '1999-12-31T23:59:59Z',
+    '2026-12-28T04:00:00.000Z\r\nX-Injected: yes',
+  ];
+
+  assert.equal(validateDataFreshnessHeader(undefined).valid, false);
+  assert.equal(validateDataFreshnessHeader('   ').kind, 'missing');
+  assert.equal(validateDataFreshnessHeader('unknown', { allowUnknown: true }).valid, true);
+  assert.equal(validateDataFreshnessHeader('unknown', { allowUnknown: false }).valid, false);
+
+  const evaluators = [
+    {
+      name: 'evaluateAiDigestJson',
+      checkId: 'freshness_header_present',
+      run: (headers, extra = {}) =>
+        evaluateAiDigestJson(fixtures.aiDigestJson.body, {
+          headers: { ...fixtures.aiDigestJson.headers, ...headers },
+          latencyMs: 10,
+          ...extra,
+        }),
+      omitFreshness: () => {
+        const headers = { ...fixtures.aiDigestJson.headers };
+        delete headers['x-rate-data-freshness'];
+        return evaluateAiDigestJson(fixtures.aiDigestJson.body, { headers, latencyMs: 10 });
+      },
+    },
+    {
+      name: 'evaluateAiDigestMarkdown',
+      checkId: 'freshness_header_present',
+      run: (headers, extra = {}) =>
+        evaluateAiDigestMarkdown(fixtures.aiDigestMarkdown.body, {
+          headers: { ...fixtures.aiDigestMarkdown.headers, ...headers },
+          latencyMs: 10,
+          ...extra,
+        }),
+      omitFreshness: () => {
+        const headers = { ...fixtures.aiDigestMarkdown.headers };
+        delete headers['x-rate-data-freshness'];
+        return evaluateAiDigestMarkdown(fixtures.aiDigestMarkdown.body, { headers, latencyMs: 10 });
+      },
+    },
+    {
+      name: 'evaluateBuyOrWait',
+      checkId: 'freshness_header_valid',
+      run: (headers, extra = {}) =>
+        evaluateBuyOrWait(fixtures.buyOrWait.body, {
+          headers: { ...fixtures.buyOrWait.headers, ...headers },
+          latencyMs: 10,
+          ...extra,
+        }),
+      omitFreshness: () => {
+        const headers = { ...fixtures.buyOrWait.headers };
+        delete headers['x-rate-data-freshness'];
+        return evaluateBuyOrWait(fixtures.buyOrWait.body, { headers, latencyMs: 10 });
+      },
+    },
+  ];
+
+  for (const ev of evaluators) {
+    const missingRes = ev.omitFreshness();
+    assert.equal(missingRes.pass, false, `${ev.name} must fail on missing freshness header`);
+    assert.equal(missingRes.checks.find((c) => c.id === ev.checkId)?.pass, false);
+
+    const blankRes = ev.run({ 'x-rate-data-freshness': '   ' });
+    assert.equal(blankRes.pass, false, `${ev.name} must fail on whitespace-only freshness header`);
+    assert.equal(blankRes.checks.find((c) => c.id === ev.checkId)?.pass, false);
+
+    for (const bad of malformedValues) {
+      const badRes = ev.run({ 'x-rate-data-freshness': bad });
+      assert.equal(badRes.pass, false, `${ev.name} must fail on malformed freshness "${bad}"`);
+      assert.equal(badRes.checks.find((c) => c.id === ev.checkId)?.pass, false);
+    }
+
+    for (const valid of validTimestamps) {
+      const okRes = ev.run({ 'x-rate-data-freshness': valid });
+      assert.equal(okRes.pass, true, `${ev.name} must pass on valid UTC timestamp "${valid}"`);
+      assert.equal(okRes.checks.find((c) => c.id === ev.checkId)?.pass, true);
+    }
+
+    const unknownAllowed = ev.run({ 'x-rate-data-freshness': 'unknown' });
+    assert.equal(unknownAllowed.pass, true, `${ev.name} must allow "unknown" by default`);
+    assert.equal(unknownAllowed.checks.find((c) => c.id === ev.checkId)?.pass, true);
+
+    const unknownRejected = ev.run(
+      { 'x-rate-data-freshness': 'unknown' },
+      { requireTimestampFreshness: true }
+    );
+    assert.equal(
+      unknownRejected.pass,
+      false,
+      `${ev.name} must reject "unknown" when requireTimestampFreshness is true`
+    );
+    assert.equal(unknownRejected.checks.find((c) => c.id === ev.checkId)?.pass, false);
+  }
 });

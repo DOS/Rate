@@ -1055,6 +1055,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     expectedCategory = DEFAULT_CATEGORY,
     expectedLimit = DEFAULT_LIMIT,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requireTimestampFreshness = false,
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
@@ -1084,14 +1085,9 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
 
   const freshness = safeHeaders['x-rate-data-freshness'] ?? '';
   checks.push(
-    makeCheck(
-      'freshness_header_present',
-      freshness.length > 0,
-      freshness.length > 0
-        ? `X-Rate-Data-Freshness header present (${freshness}).`
-        : 'Missing X-Rate-Data-Freshness header.',
-      freshness || null
-    )
+    buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_present', {
+      requireTimestampFreshness,
+    })
   );
 
   const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
@@ -1350,6 +1346,7 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
     jsonProbeDetails = null,
     expectedCategory = null,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requireTimestampFreshness = false,
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
@@ -1382,14 +1379,9 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
 
   const freshness = safeHeaders['x-rate-data-freshness'] ?? '';
   checks.push(
-    makeCheck(
-      'freshness_header_present',
-      freshness.length > 0,
-      freshness.length > 0
-        ? `X-Rate-Data-Freshness header present (${freshness}).`
-        : 'Missing X-Rate-Data-Freshness header.',
-      freshness || null
-    )
+    buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_present', {
+      requireTimestampFreshness,
+    })
   );
 
   const sectionCountIssues = DIGEST_SECTION_KEYS.flatMap((key) => {
@@ -1649,6 +1641,7 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
     expectedSlug = DEFAULT_SLUG,
     expectedLocale = DEFAULT_LOCALE,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requireTimestampFreshness = false,
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
@@ -1686,6 +1679,12 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
         : 'Missing X-Content-Type-Options: nosniff header.',
       safeHeaders['x-content-type-options'] ?? null
     )
+  );
+
+  checks.push(
+    buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
+      requireTimestampFreshness,
+    })
   );
 
   const data = isPlainObject(parsed) && parsed.ok === true && isPlainObject(parsed.data)
@@ -2106,6 +2105,29 @@ export function validateDataFreshnessHeader(rawValue, options = {}) {
     return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
   }
   return { valid: true, kind: 'iso', value: trimmed };
+}
+
+function buildFreshnessHeaderCheck(
+  safeHeaders,
+  checkId,
+  { requireTimestampFreshness = false } = {}
+) {
+  const freshnessResult = validateDataFreshnessHeader(safeHeaders['x-rate-data-freshness'], {
+    allowUnknown: !requireTimestampFreshness,
+  });
+  let freshnessMessage;
+  if (freshnessResult.valid && freshnessResult.kind === 'iso') {
+    freshnessMessage = `X-Rate-Data-Freshness header valid ISO timestamp (${freshnessResult.value}).`;
+  } else if (freshnessResult.valid && freshnessResult.kind === 'unknown') {
+    freshnessMessage = 'X-Rate-Data-Freshness header present with valid fallback "unknown".';
+  } else if (freshnessResult.kind === 'missing') {
+    freshnessMessage = 'Missing X-Rate-Data-Freshness header.';
+  } else if (freshnessResult.kind === 'unknown') {
+    freshnessMessage = 'X-Rate-Data-Freshness header was "unknown" when timestamp was required.';
+  } else {
+    freshnessMessage = `Invalid X-Rate-Data-Freshness header value (${freshnessResult.value}).`;
+  }
+  return makeCheck(checkId, freshnessResult.valid, freshnessMessage, freshnessResult.value);
 }
 
 const WAVE205_EMBEDDED_PHONE_RE = /(?<!\d)(?:\+?84|0)(?:[ .-]?\d){8,10}(?!\d)/;
@@ -7647,6 +7669,7 @@ export function buildDryRunFixtures({
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'public, s-maxage=120, stale-while-revalidate=300',
         'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': freshness,
         'ratelimit-limit': '60',
         'ratelimit-remaining': '60',
         'ratelimit-policy': '60;w=60',
