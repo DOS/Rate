@@ -498,6 +498,21 @@ function isJsWhitespaceAt(text: string, index: number): boolean {
   return /\s/.test(text[index]!);
 }
 
+function isUrlAuthorityTerminatorAt(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  return (
+    code === 0x2f || // '/'
+    code === 0x3f || // '?'
+    code === 0x23 || // '#'
+    code === 0x22 || // '"'
+    code === 0x60 || // '`'
+    code === 0x3c || // '<'
+    code === 0x3e || // '>'
+    code === 0x5c || // '\'
+    isJsWhitespaceAt(text, index)
+  );
+}
+
 function redactUrlUserinfo(input: string): string {
   let searchFrom = 0;
   let emitPos = 0;
@@ -517,14 +532,12 @@ function redactUrlUserinfo(input: string): string {
     let atIdx = -1;
     while (i < input.length) {
       const code = input.charCodeAt(i);
+      if (isUrlAuthorityTerminatorAt(input, i)) {
+        break;
+      }
       if (code === 0x40) {
         atIdx = i;
-        break;
-      }
-      if (code === 0x2f || isJsWhitespaceAt(input, i)) {
-        break;
-      }
-      if (code === 0x3a && colonIdx === -1) {
+      } else if (code === 0x3a && colonIdx === -1) {
         colonIdx = i;
       }
       i += 1;
@@ -756,8 +769,8 @@ function redactSecretPatterns(
 
   const redacted = redactUrlUserinfo(out)
     .replace(
-      /(?:(\bauthorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?|(\b(?:apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*))(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s,;}"']+)/gi,
-      '$1$2[REDACTED]'
+      /(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)(?:\\?"|\\?')?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|\\"(?:[^"\\]|\\\\\\\\|\\\\\\"|\\{1,3}[^"\\])*(?:\\*"|\\*$)|\\'(?:[^'\\]|\\\\\\\\|\\\\\\'|\\{1,3}[^'\\])*(?:\\*'|\\*$)|[^\s,;}"']+)/gi,
+      '$1[REDACTED]'
     )
     .replace(/\b(Bearer|Basic)\s+[^\s"'`,;)}]+/gi, '$1 [REDACTED]')
     .replace(
