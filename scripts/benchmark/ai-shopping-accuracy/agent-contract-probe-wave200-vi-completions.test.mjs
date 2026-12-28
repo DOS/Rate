@@ -1133,6 +1133,8 @@ test('Wave 200 Codex high regressions: PII redaction, dotted prefix, compare ech
     'my-slug,   ',
     'my-slug, , ',
     'my-slug, @256gb',
+    'my-slug, other-slug, ',
+    'my-slug, , other-slug',
     'my-slug, my-slug',
     'my-slug, my-slug@256gb',
     'my-slug, other-slug, my-slug',
@@ -1197,6 +1199,185 @@ test('Wave 200 Codex high regressions: PII redaction, dotted prefix, compare ech
     { encoding: 'utf8' }
   );
   assert.match(cliDottedStdout, /status=PASS/);
+
+  // 4b. (#6152) Sensitive business query overrides rejected without echoing raw values
+  for (const { flag, key, value, kind } of [
+    { flag: '--business-vi-query', key: 'businessViQuery', value: '0909876543', kind: 'phone' },
+    { flag: '--business-vi-query', key: 'businessViQuery', value: '0909 876 543', kind: 'phone' },
+    { flag: '--business-vi-query', key: 'businessViQuery', value: '0909.876.543', kind: 'phone' },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: '+84 909 876 543',
+      kind: 'phone',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: '(+84) 909 876 543',
+      kind: 'phone',
+    },
+    { flag: '--business-vi-query', key: 'businessViQuery', value: '0909876543.', kind: 'phone' },
+    { flag: '--business-vi-query', key: 'businessViQuery', value: '0909876543,', kind: 'phone' },
+    { flag: '--business-vi-query', key: 'businessViQuery', value: '0909/876/543', kind: 'phone' },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: 'shop 0909876543',
+      kind: 'phone',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: 'shop 0909 876 543',
+      kind: 'phone',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: 'shop 0909.876.543',
+      kind: 'phone',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: 'Zalo: +84 909 876 543',
+      kind: 'phone',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: 'imei 356789012345678',
+      kind: 'imei_or_serial',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: 'id 123456789',
+      kind: 'numeric_id',
+    },
+    {
+      flag: '--business-space-query',
+      key: 'businessSpaceQuery',
+      value: 'alice@secret.example',
+      kind: 'email',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: '550e8400-e29b-41d4-a716-446655440000',
+      kind: 'uuid',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: '550e8400-e29b-41d4-a716-446655440000.',
+      kind: 'uuid',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: 'id 550e8400-e29b-41d4-a716-446655440000',
+      kind: 'uuid',
+    },
+    {
+      flag: '--business-vi-query',
+      key: 'businessViQuery',
+      value: 'id 550e8400 e29b 41d4 a716 446655440000',
+      kind: 'uuid',
+    },
+  ]) {
+    assert.throws(
+      () => buildDryRunFixtures({ [key]: value }),
+      (err) => {
+        assert.match(err.message, new RegExp(`sensitive identifier rejected \\(${kind}\\)`));
+        assert.equal(err.message.includes(value), false, `Error leaked "${value}"`);
+        return true;
+      }
+    );
+    await assert.rejects(
+      () => runAgentContractProbe({ dryRun: true, includeWave200ViProbes: true, [key]: value }),
+      (err) => {
+        assert.match(err.message, new RegExp(`sensitive identifier rejected \\(${kind}\\)`));
+        assert.equal(err.message.includes(value), false, `runAgentContractProbe leaked "${value}"`);
+        return true;
+      }
+    );
+
+    const tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-probe-6152-'));
+    const tmpOutPath = path.join(tmpOutDir, 'report.json');
+    try {
+      let rejectedStderr = '';
+      let rejectedStdout = '';
+      try {
+        await execFileAsync(process.execPath, [
+          PROBE_SOURCE_PATH,
+          '--dry-run',
+          '--wave200-vi',
+          flag,
+          value,
+          '--out',
+          tmpOutPath,
+        ]);
+        assert.fail(`Expected CLI to reject sensitive override ${flag}`);
+      } catch (err) {
+        rejectedStdout = err.stdout ?? '';
+        rejectedStderr = err.stderr ?? '';
+      }
+      assert.match(rejectedStderr, new RegExp(`sensitive identifier rejected \\(${kind}\\)`));
+      assert.equal(rejectedStderr.includes(value), false, `CLI stderr leaked "${value}"`);
+      assert.equal(rejectedStdout.includes(value), false, `CLI stdout leaked "${value}"`);
+      assert.equal(fs.existsSync(tmpOutPath), false);
+    } finally {
+      fs.rmSync(tmpOutDir, { recursive: true, force: true });
+    }
+  }
+
+  // 4c. (#6152) Trailing-separator and near-max-length dry-run business fixtures stay valid
+  const prefix78 = `${'a'.repeat(77)}.`;
+  const fixtures78 = buildDryRunFixtures({ businessSpaceQuery: prefix78 });
+  const slug78Values = JSON.parse(fixtures78.mcpCompletionResourceBusinessSlugSpace.body).result
+    .completion.values;
+  assert.equal(slug78Values.length, 1);
+  assert.equal(slug78Values[0].length, MAX_MCP_BUSINESS_SLUG_LENGTH);
+  assert.match(slug78Values[0], /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+  assert.equal(
+    evaluateMcpBusinessSlugCompletion(fixtures78.mcpCompletionResourceBusinessSlugSpace.body, {
+      expectedId: 'dry-run-completion-resource-business-slug-space',
+      argumentValue: prefix78,
+      requireNonEmpty: true,
+      latencyMs: 5,
+    }).pass,
+    true
+  );
+
+  const prefix80 = `${'a'.repeat(79)}.`;
+  const fixtures80 = buildDryRunFixtures({ businessSpaceQuery: prefix80 });
+  const slug80Values = JSON.parse(fixtures80.mcpCompletionResourceBusinessSlugSpace.body).result
+    .completion.values;
+  assert.deepEqual(slug80Values, []);
+
+  const vi78Fixtures = buildDryRunFixtures({ businessViQuery: 'a'.repeat(78) });
+  const vi78Values = JSON.parse(vi78Fixtures.mcpCompletionResourceBusinessSlugVi.body).result
+    .completion.values;
+  assert.equal(vi78Values.length, 1);
+  assert.equal(vi78Values[0].length, MAX_MCP_BUSINESS_SLUG_LENGTH);
+  assert.match(vi78Values[0], /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+
+  const vi79Fixtures = buildDryRunFixtures({ businessViQuery: 'a'.repeat(79) });
+  const vi79Values = JSON.parse(vi79Fixtures.mcpCompletionResourceBusinessSlugVi.body).result
+    .completion.values;
+  assert.deepEqual(vi79Values, ['a'.repeat(79)]);
+
+  const vi81Fixtures = buildDryRunFixtures({ businessViQuery: 'a'.repeat(81) });
+  const vi81Values = JSON.parse(vi81Fixtures.mcpCompletionResourceBusinessSlugVi.body).result
+    .completion.values;
+  assert.deepEqual(vi81Values, []);
+
+  const space81Fixtures = buildDryRunFixtures({ businessSpaceQuery: 'a'.repeat(81) });
+  const space81Values = JSON.parse(space81Fixtures.mcpCompletionResourceBusinessSlugSpace.body)
+    .result.completion.values;
+  assert.deepEqual(space81Values, []);
 
   // 1b + 5. Live mock verifying zero PII leak in stderr/--out AND categoryMembershipStatus === 'inconclusive' in inconclusiveProbes
   const fixtures = buildDryRunFixtures();
