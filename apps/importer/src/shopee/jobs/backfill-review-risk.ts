@@ -752,20 +752,21 @@ function redactCandidatesAndUrlsWithLimit(
 }
 
 const AUTH_OR_KV_PREFIX_RE =
-  /(?:((?:\b|(?<=\\[nrt]))(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?|(?:\b|(?<=\\[nrt]))(Bearer|Basic)\s+|(?<=[=:])(Token)\s+)/gi;
-
-const HEADER_STYLE_PREFIX_RE = /:\s*$/;
+  /(?:((?:\b|(?<=\\[nrt]))(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?|(?:\b|(?<=\\[nrt]))(Bearer|Basic)\s+|(?:\b|(?<=\\[nrt]))(auth\s*[:=]\s*Token)\s+)/gi;
 
 const NEXT_SENSITIVE_HEADER_RE =
   /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password):\s*[^\s,;}]/i;
 
+const NEXT_SENSITIVE_KV_WITH_VALUE_RE =
+  /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*[^\s,=;}]/i;
+
 const NEXT_SENSITIVE_AFTER_ESCAPED_WS_RE =
-  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*[^\s,;}]|(?:bearer|basic)\s+\S)/i;
+  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*[^\s,;}]|(?:bearer|basic)\s+\S|auth\s*[:=]\s*token\s+\S)/i;
 
 const AMPERSAND_NEXT_SENSITIVE_FIELD_RE =
-  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]|(?:access_token|token|secret|key)=[^&\s"'`,;)}]|(?:[a-z0-9_.-]{1,64}\s*[:=]\s*)?(?:bearer|basic)\s+\S|[a-z0-9_.-]{1,64}[:=]token\s+\S)/i;
+  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]|(?:access_token|token|secret|key)=[^&\s"'`,;)}]|(?:[a-z0-9_.-]{1,64}\s*[:=]\s*)?(?:bearer|basic)\s+\S|auth\s*[:=]\s*token\s+\S)/i;
 
-const AUTH_SCHEME_AFTER_DELIM_RE = /^(?:bearer|basic|token)\s+\S/i;
+const AUTH_SCHEME_AFTER_DELIM_RE = /^(?:bearer|basic)\s+\S/i;
 
 function isEmptyHeaderBoundary(
   fullMatch: string,
@@ -774,16 +775,17 @@ function isEmptyHeaderBoundary(
   input: string,
   valStart: number
 ): boolean {
-  if (
-    authScheme === undefined &&
-    (kvPrefix === undefined || !HEADER_STYLE_PREFIX_RE.test(kvPrefix) || !/\s$/.test(fullMatch))
-  ) {
-    return false;
-  }
   if (valStart >= input.length) return false;
   const ch = input[valStart]!;
   if (ch === '"' || ch === "'" || ch === '\\') return false;
-  return NEXT_SENSITIVE_HEADER_RE.test(input.slice(valStart, valStart + 112));
+  const ahead = input.slice(valStart, valStart + 112);
+  if (authScheme !== undefined) {
+    return NEXT_SENSITIVE_HEADER_RE.test(ahead) || NEXT_SENSITIVE_KV_WITH_VALUE_RE.test(ahead);
+  }
+  if (kvPrefix !== undefined && /\s$/.test(fullMatch)) {
+    return NEXT_SENSITIVE_HEADER_RE.test(ahead);
+  }
+  return false;
 }
 
 function getEscapedWhitespaceEnd(text: string, index: number): number {
@@ -807,7 +809,7 @@ function startsWithAmpersandSensitiveField(input: string, index: number): boolea
 function startsWithAuthSchemeAfterDelim(input: string, index: number): boolean {
   if (index >= input.length) return false;
   const code = input.charCodeAt(index);
-  if (code !== 0x42 && code !== 0x62 && code !== 0x54 && code !== 0x74) return false;
+  if (code !== 0x42 && code !== 0x62) return false;
   return AUTH_SCHEME_AFTER_DELIM_RE.test(input.slice(index, index + 32));
 }
 

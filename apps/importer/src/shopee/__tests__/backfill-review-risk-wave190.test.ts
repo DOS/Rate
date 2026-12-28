@@ -492,6 +492,21 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         'Authorization: [REDACTED] ok'
       );
       assert.equal(redactSecrets('Error: Token expired'), 'Error: Token expired');
+      assert.equal(
+        redactSecrets('type=token password="fixture"'),
+        'type=token password=[REDACTED]'
+      );
+      assert.equal(redactSecrets('type=token ok'), 'type=token ok');
+      assert.equal(
+        redactSecrets('authorization=Token\r\nX-Api-Key: fixture-abc'),
+        'authorization=Token X-Api-Key: [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('authorization=Bearer\r\nX-Api-Key: fixture-abc'),
+        'authorization=Bearer X-Api-Key: [REDACTED]'
+      );
+      assert.equal(redactSecrets('Bearer apiKey=='), 'Bearer [REDACTED]');
+      assert.equal(redactSecrets('Bearer password="fixture"'), 'Bearer password=[REDACTED]');
 
       // Ambiguous values resembling key names (without a real header boundary) are redacted
       assert.equal(redactSecrets('password=Password='), 'password=[REDACTED]');
