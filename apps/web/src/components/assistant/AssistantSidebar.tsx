@@ -36,7 +36,10 @@ import {
 } from '@/components/watchlist/watchlist-store';
 import { resolveWatchlistQuickToggleA11y } from '@/components/watchlist/WatchlistQuickToggle';
 import { buildAiDealHuntBridgeHref } from '@/lib/ai-deal-hunt-bridge';
-import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
+import {
+  buildWatchlistComboHref,
+  isValidComboSlugToken,
+} from '@/lib/combo-cart-links';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -103,6 +106,7 @@ import {
   extractAssistantActionCardData,
   extractRateRetailSlugFromCard,
   getCachedBuyOrWait,
+  isRetailBuyOrWaitCategorySlug,
   parseBuyOrWaitEnvelope,
   parseInspectMiniAuditPayload,
   setCachedBuyOrWait,
@@ -2414,8 +2418,9 @@ export function resolveAssistantCitedVersusHref(
 
 /**
  * Resolves a 1-tap `/watchlist?items=...` combo-cart handoff URL when an assistant
- * reply cites 2 to 5 distinct eligible retail products (excluding place and
- * organization categories, deduplicating variants of the same base slug).
+ * reply cites 2 to 5 distinct eligible VND retail products (excluding place,
+ * organization, `bank-savings`, and `credit-cards` categories, deduplicating
+ * variants of the same base slug, and validating tokens before capping at 5).
  */
 export function resolveAssistantCitedComboCartHref(
   items: readonly AssistantCitedCatalogItem[]
@@ -2430,15 +2435,17 @@ export function resolveAssistantCitedComboCartHref(
     if (
       !isAssistantWatchPriceEligible(
         entry as unknown as AssistantCitedCatalogItem
-      )
+      ) ||
+      !isRetailBuyOrWaitCategorySlug(readSafeOwnProp(entry, 'categorySlug'))
     ) {
       continue;
     }
     const rawSlug = sanitizeWatchlistSlug(readSafeOwnProp(entry, 'slug'));
     if (!rawSlug) continue;
     const baseSlug = rawSlug.split('@', 1)[0] ?? rawSlug;
+    if (!isValidComboSlugToken(baseSlug)) continue;
     const lowerBase = baseSlug.toLowerCase();
-    if (!baseSlug || Set.prototype.has.call(seenLower, lowerBase)) continue;
+    if (Set.prototype.has.call(seenLower, lowerBase)) continue;
     Set.prototype.add.call(seenLower, lowerBase);
     eligibleSlugs.push(baseSlug);
     if (eligibleSlugs.length >= 5) break;

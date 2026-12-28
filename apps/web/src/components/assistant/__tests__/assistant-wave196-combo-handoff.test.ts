@@ -130,13 +130,29 @@ describe('Wave 196: resolveAssistantCitedComboCartHref', () => {
     assert.equal(fiveItems, '/watchlist?items=p1,p2,p3,p4,p5');
   });
 
-  it('excludes place/org categories and deduplicates variants of the same base item', () => {
+  it('excludes place/org, bank-savings, and credit-cards categories and deduplicates variants', () => {
     assert.equal(
       resolveAssistantCitedComboCartHref([
         makeCitedItem('pizza-4ps', 'restaurants'),
         makeCitedItem('vietcombank', 'banks'),
       ]),
       null
+    );
+    assert.equal(
+      resolveAssistantCitedComboCartHref([
+        makeCitedItem('vcb-saving-12m', 'bank-savings'),
+        makeCitedItem('bidv-saving-6m', 'bank-savings'),
+      ]),
+      null
+    );
+    assert.equal(
+      resolveAssistantCitedComboCartHref([
+        makeCitedItem('iphone-16', 'smartphones'),
+        makeCitedItem('vcb-saving-12m', 'bank-savings'),
+        makeCitedItem('visa-platinum', 'credit-cards'),
+        makeCitedItem('airpods-pro-2', 'earbuds'),
+      ]),
+      '/watchlist?items=iphone-16,airpods-pro-2'
     );
     assert.equal(
       resolveAssistantCitedComboCartHref([
@@ -168,6 +184,19 @@ describe('Wave 196: resolveAssistantCitedComboCartHref', () => {
       ]),
       '/watchlist?items=iphone-16,airpods-pro-2'
     );
+  });
+
+  it('skips invalid combo tokens before enforcing the 5-item cap', () => {
+    const overlongSlug = `a${'b'.repeat(130)}`;
+    const result = resolveAssistantCitedComboCartHref([
+      makeCitedItem(overlongSlug, 'smartphones'),
+      makeCitedItem('p1', 'smartphones'),
+      makeCitedItem('p2', 'laptops'),
+      makeCitedItem('p3', 'earbuds'),
+      makeCitedItem('p4', 'tablets'),
+      makeCitedItem('p5', 'smartwatches'),
+    ]);
+    assert.equal(result, '/watchlist?items=p1,p2,p3,p4,p5');
   });
 
   it('returns null for fewer than 2 items or malformed inputs', () => {
