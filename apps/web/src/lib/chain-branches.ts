@@ -1272,6 +1272,7 @@ export interface PublishedChainItemRecord {
   readonly slug: string;
   readonly name: string;
   readonly categorySlug?: ChainBranchParentCategorySlug;
+  readonly updated_at?: string;
 }
 
 async function resolveChainsCategoryId(
@@ -1368,7 +1369,7 @@ export async function resolvePublishedChainItemBySlug(
   const [rawItemRes, categorySlugById] = await Promise.all([
     db
       .from('items')
-      .select('id, slug, name, category_id')
+      .select('id, slug, name, category_id, updated_at')
       .eq('slug', cleanSlug)
       .eq('status', 'published')
       .maybeSingle(),
@@ -1410,11 +1411,18 @@ export async function resolvePublishedChainItemBySlug(
     return null;
   }
 
+  const rawUpdatedAt = ownProp(itemRow, 'updated_at');
+  const updatedAt =
+    typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim().length > 0
+      ? rawUpdatedAt.trim()
+      : undefined;
+
   return {
     id: itemId,
     slug: resolvedSlug,
     name: name || resolvedSlug,
     categorySlug,
+    ...(updatedAt ? { updated_at: updatedAt } : {}),
   };
 }
 

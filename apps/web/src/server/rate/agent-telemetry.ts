@@ -60,6 +60,10 @@ export const PUBLIC_API_ENDPOINTS = [
   '/api/v1/rate/businesses/[slug]',
   '/api/v1/rate/products/[slug]',
   '/api/v1/rate/merchants/[id]',
+  '/api/v1/rate/stats',
+  '/api/v1/rate/chains/[slug]/branches',
+  '/api/v1/rate/item-size/[slug]',
+  '/api/v1/rate/lookup',
 ] as const;
 
 export type PublicApiEndpoint = (typeof PUBLIC_API_ENDPOINTS)[number];

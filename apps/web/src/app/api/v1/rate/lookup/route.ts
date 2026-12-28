@@ -16,6 +16,16 @@ import {
 } from '@/lib/rating-display';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+  safeExtractRecordsFreshness,
+  startMonotonicTimer,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
@@ -702,6 +712,121 @@ export async function OPTIONS() {
  * Live Offers, Fake Discount Analysis, JReviews Authenticity Summary, and Merchant Dual Risk Score.
  */
 export async function GET(request: NextRequest | Request) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleLookupGet(request);
+  } catch (error) {
+    let isUnavailable = false;
+    try {
+      isUnavailable = isRateDataUnavailableError(error) === true;
+    } catch {
+      isUnavailable = false;
+    }
+    const rateLimitHeaders = buildPublicPolicyRateLimitHeaders(
+      DEFAULT_LOOKUP_RATE_LIMIT,
+      DEFAULT_LOOKUP_WINDOW_SECONDS
+    );
+    response = isUnavailable
+      ? jsonApiError(
+          503,
+          'Rate lookup service is temporarily unavailable',
+          undefined,
+          {
+            ...PUBLIC_API_ERROR_HEADERS,
+            ...rateLimitHeaders,
+          }
+        )
+      : jsonApiError(
+          500,
+          'Failed to lookup product or shop URL',
+          safeIsError(error) ? error : undefined,
+          {
+            ...PUBLIC_API_ERROR_HEADERS,
+            ...rateLimitHeaders,
+          }
+        );
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/lookup',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
+}
+
+function safeExtractLookupFreshness(
+  masterProduct: unknown,
+  merchantProfile: unknown,
+  matchedOffer: unknown,
+  offers: unknown,
+  matchedType?: unknown,
+  suggestions?: unknown
+): string {
+  try {
+    const candidates: string[] = [];
+    const primary: unknown[] = [];
+    if (isPlainRecord(masterProduct)) appendItem(primary, masterProduct);
+    if (isPlainRecord(merchantProfile)) appendItem(primary, merchantProfile);
+    if (isPlainRecord(matchedOffer)) appendItem(primary, matchedOffer);
+    if (primary.length > 0) {
+      const primaryFreshness = safeExtractRecordsFreshness(primary);
+      if (primaryFreshness !== DATA_FRESHNESS_UNKNOWN) {
+        appendItem(candidates, primaryFreshness);
+      }
+    }
+    if (safeIsArray(offers)) {
+      const offersFreshness = safeExtractRecordsFreshness(offers, undefined, {
+        chunked: true,
+      });
+      if (offersFreshness !== DATA_FRESHNESS_UNKNOWN) {
+        appendItem(candidates, offersFreshness);
+      }
+    }
+    if (candidates.length > 0) {
+      return resolveNewestFreshnessIso(candidates);
+    }
+    // Only fall back to suggestions on search_suggestions lookups; not_found
+    // and merchant matches may carry unrelated generic fallback products.
+    if (matchedType === 'search_suggestions' && safeIsArray(suggestions)) {
+      return safeExtractRecordsFreshness(suggestions, undefined, {
+        chunked: true,
+      });
+    }
+    return DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+async function handleLookupGet(
+  request: NextRequest | Request
+): Promise<NextResponse> {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     const rawRateLimitCheck: unknown = inspectRateLimiter.check(
@@ -746,6 +871,7 @@ export async function GET(request: NextRequest | Request) {
               rateLimitCheck.limit,
               DEFAULT_LOOKUP_WINDOW_SECONDS
             ),
+            [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
             'Content-Type': OPENSEARCH_CONTENT_TYPE,
             'X-Content-Type-Options': 'nosniff',
             'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
@@ -839,6 +965,10 @@ export async function GET(request: NextRequest | Request) {
         isPlainRecord(rawCanonicalHrefs) ? rawCanonicalHrefs : null,
         locale
       );
+      const boundedOffersForFreshness = denseArrayItems<unknown>(
+        safeGetOwn(result, 'allOffers'),
+        MAX_LOOKUP_LIST_ITEMS
+      );
       return NextResponse.json(tuple, {
         status: 200,
         headers: {
@@ -846,6 +976,14 @@ export async function GET(request: NextRequest | Request) {
           ...buildPublicPolicyRateLimitHeaders(
             rateLimitCheck.limit,
             DEFAULT_LOOKUP_WINDOW_SECONDS
+          ),
+          [DATA_FRESHNESS_HEADER]: safeExtractLookupFreshness(
+            rawMasterProduct,
+            publicMerchantProfile,
+            rawMatchedOffer,
+            boundedOffersForFreshness,
+            safeGetOwn(result, 'matchedType'),
+            rawSuggestions
           ),
           'Content-Type': OPENSEARCH_CONTENT_TYPE,
           'X-Content-Type-Options': 'nosniff',
@@ -914,6 +1052,14 @@ export async function GET(request: NextRequest | Request) {
           ...buildPublicPolicyRateLimitHeaders(
             rateLimitCheck.limit,
             DEFAULT_LOOKUP_WINDOW_SECONDS
+          ),
+          [DATA_FRESHNESS_HEADER]: safeExtractLookupFreshness(
+            rawMasterProduct,
+            publicMerchantProfile,
+            publicMatchedOffer,
+            publicAllOffers,
+            safeGetOwn(result, 'matchedType'),
+            rawSuggestions
           ),
           'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',

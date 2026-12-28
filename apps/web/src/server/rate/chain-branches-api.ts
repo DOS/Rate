@@ -19,6 +19,12 @@ import { sanitizePlaceAdminCode } from '@/lib/place-details';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  resolveNewestFreshnessIso,
+  safeExtractRecordsFreshness,
+} from './agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   parseFiniteDecimalInput,
   trimEdgeControlAndWhitespace,
@@ -1178,10 +1184,36 @@ export async function handleChainBranchesGet(
     setOwnProperty(responseBody, 'chain', chainObj);
     setOwnProperty(responseBody, 'data', localizedData);
 
+    const freshnessCandidates: string[] = [];
+    const chainFreshness = safeExtractRecordsFreshness(rawChain);
+    if (chainFreshness !== DATA_FRESHNESS_UNKNOWN) {
+      appendItem(freshnessCandidates, chainFreshness);
+    }
+    const rawBranches = ownProp(localizedData, 'branches');
+    if (safeIsArray(rawBranches)) {
+      const branchesFreshness = safeExtractRecordsFreshness(
+        rawBranches,
+        undefined,
+        { chunked: true }
+      );
+      if (branchesFreshness !== DATA_FRESHNESS_UNKNOWN) {
+        appendItem(freshnessCandidates, branchesFreshness);
+      }
+    }
+    const payloadFreshness = safeExtractRecordsFreshness(localizedData);
+    if (payloadFreshness !== DATA_FRESHNESS_UNKNOWN) {
+      appendItem(freshnessCandidates, payloadFreshness);
+    }
+    const dataFreshness =
+      freshnessCandidates.length > 0
+        ? resolveNewestFreshnessIso(freshnessCandidates)
+        : DATA_FRESHNESS_UNKNOWN;
+
     return NextResponse.json(responseBody, {
       status: 200,
       headers: {
         ...PUBLIC_API_NOSNIFF_HEADERS,
+        [DATA_FRESHNESS_HEADER]: dataFreshness,
         'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
       },
     });

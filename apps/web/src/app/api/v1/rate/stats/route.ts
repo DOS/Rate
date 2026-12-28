@@ -4,6 +4,16 @@ import { resolveRecentReviewProductTitle } from '@/lib/rate-api';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import { getCachedRatePlatformStats } from '@/server/rate';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+  safeExtractRecordsFreshness,
+  startMonotonicTimer,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
 } from '@/server/rate/api-handler';
@@ -588,6 +598,121 @@ export async function OPTIONS() {
  * Returns live Rate platform telemetry, category counts, and recent AI-audited buyer reviews.
  */
 export async function GET(request?: Request) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleStatsGet(request);
+  } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      const outageBody = Object.create(null) as Record<string, unknown>;
+      setOwnProperty(outageBody, 'ok', false);
+      setOwnProperty(
+        outageBody,
+        'error',
+        'Platform stats are temporarily unavailable'
+      );
+      setOwnProperty(outageBody, 'code', 'SERVICE_UNAVAILABLE');
+      response = NextResponse.json(outageBody, {
+        status: 503,
+        headers: PUBLIC_API_ERROR_HEADERS,
+      });
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to fetch platform stats',
+        safeIsError(error) ? error : undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/stats',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
+}
+
+function safeExtractStatsFreshness(localizedStats: unknown): string {
+  try {
+    if (!isPlainRecord(localizedStats)) {
+      return DATA_FRESHNESS_UNKNOWN;
+    }
+    const candidates: string[] = [];
+    const rootFreshness = safeExtractRecordsFreshness(localizedStats);
+    if (rootFreshness !== DATA_FRESHNESS_UNKNOWN) {
+      appendItem(candidates, rootFreshness);
+    }
+    let rawReviews: unknown;
+    try {
+      rawReviews = Object.hasOwn(localizedStats, 'recentReviewsSample')
+        ? localizedStats.recentReviewsSample
+        : undefined;
+    } catch {
+      rawReviews = undefined;
+    }
+    if (safeIsArray(rawReviews)) {
+      const reviewsFreshness = safeExtractRecordsFreshness(
+        rawReviews,
+        undefined,
+        { chunked: true }
+      );
+      if (reviewsFreshness !== DATA_FRESHNESS_UNKNOWN) {
+        appendItem(candidates, reviewsFreshness);
+      }
+      const denseReviews = denseArrayItems<unknown>(
+        rawReviews,
+        MAX_SANITIZE_ARRAY_ITEMS
+      );
+      for (let i = 0; i < denseReviews.length; i += 1) {
+        const entry = denseReviews[i];
+        if (!isPlainRecord(entry)) continue;
+        try {
+          if (
+            Object.hasOwn(entry, 'created_at') &&
+            typeof entry.created_at === 'string'
+          ) {
+            appendItem(candidates, entry.created_at);
+          }
+        } catch {
+          // Skip throwing created_at getters.
+        }
+      }
+    }
+    return candidates.length > 0
+      ? resolveNewestFreshnessIso(candidates)
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+async function handleStatsGet(request?: Request): Promise<NextResponse> {
   try {
     const searchParamsResult = safeGetSearchParams(request);
     if (searchParamsResult.kind === 'invalid_url') {
@@ -613,6 +738,7 @@ export async function GET(request?: Request) {
       status: 200,
       headers: {
         ...PUBLIC_API_NOSNIFF_HEADERS,
+        [DATA_FRESHNESS_HEADER]: safeExtractStatsFreshness(localizedStats),
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
       },
     });
