@@ -327,6 +327,40 @@ describe('ApiPlaygroundClient Wave 195 AI/agent presets and 21-tool copy (#6042)
       ).responseDownloadSlug,
       'mcp-resources-read'
     );
+
+    // Custom/unmatched body on shared POST /api/mcp emits body=custom and reloads
+    // cleanly without silently substituting tools/list.
+    const customMcpShareUrl = buildPlaygroundShareUrl({
+      baseUrl: 'https://rate.vn/vi/developers',
+      method: 'POST',
+      customPath: '/api/mcp',
+      requestBody: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'prompts/list',
+        params: {},
+      }),
+      snippetMode: 'curl',
+      presets: WAVE195_PRESETS,
+      hash: '#playground',
+    });
+    assert.equal(
+      customMcpShareUrl,
+      'https://rate.vn/vi/developers?method=POST&path=%2Fapi%2Fmcp&body=custom#playground'
+    );
+    assert.deepEqual(
+      parsePlaygroundUrlState(
+        new URL(customMcpShareUrl).search,
+        WAVE195_PRESETS
+      ),
+      {
+        presetId: null,
+        method: 'POST',
+        path: '/api/mcp',
+        body: '',
+        snippetMode: 'curl',
+      }
+    );
   });
 
   test('new preset payloads pass live endpoint validators and generate valid curl/fetch/python snippets', () => {

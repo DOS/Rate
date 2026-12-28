@@ -994,6 +994,7 @@ export function parsePlaygroundUrlState(
   const rawMethod = params.get('method');
   const rawPath = params.get('path');
   const rawLang = params.get('lang');
+  const isCustomBody = params.get('body')?.trim().toLowerCase() === 'custom';
 
   const presetById =
     rawPreset !== null ? findPlaygroundPresetById(presets, rawPreset) : null;
@@ -1048,15 +1049,15 @@ export function parsePlaygroundUrlState(
 
   const matchBodyArg = presetById
     ? body
-    : fallbackBody
-      ? fallbackBody
-      : undefined;
-  const resolvedPreset = findMatchingPlaygroundPreset(
-    presets,
-    method,
-    path,
-    matchBodyArg
-  );
+    : isCustomBody
+      ? ''
+      : fallbackBody
+        ? fallbackBody
+        : undefined;
+  const resolvedPreset =
+    isCustomBody && !presetById
+      ? null
+      : findMatchingPlaygroundPreset(presets, method, path, matchBodyArg);
   if (resolvedPreset) {
     const resolvedBody = readSafeOwnProp(resolvedPreset, 'defaultBody');
     if (
@@ -1155,6 +1156,7 @@ export function buildPlaygroundShareUrl(
   url.searchParams.delete('method');
   url.searchParams.delete('path');
   url.searchParams.delete('lang');
+  url.searchParams.delete('body');
 
   const safeMethod = sanitizePlaygroundMethod(options?.method);
   const safeSnippetMode = sanitizePlaygroundSnippetMode(options?.snippetMode);
@@ -1183,6 +1185,26 @@ export function buildPlaygroundShareUrl(
   } else if (safePath) {
     url.searchParams.set('method', safeMethod);
     url.searchParams.set('path', safePath);
+    if (safeMethod === 'POST' && options?.requestBody !== undefined) {
+      let pathMatchCount = 0;
+      forEachOwnArrayEntry(
+        options?.presets ?? [],
+        MAX_PLAYGROUND_PRESETS,
+        (entry) => {
+          if (!isPlainRecord(entry)) return;
+          if (
+            readSafeOwnProp(entry, 'method') === safeMethod &&
+            readSafeOwnProp(entry, 'path') === safePath
+          ) {
+            pathMatchCount += 1;
+            if (pathMatchCount > 1) return false;
+          }
+        }
+      );
+      if (pathMatchCount > 1) {
+        url.searchParams.set('body', 'custom');
+      }
+    }
   }
 
   if (safeSnippetMode !== 'curl') {
