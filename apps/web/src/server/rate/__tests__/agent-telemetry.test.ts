@@ -1988,3 +1988,87 @@ describe('Created/edited/seller-reply freshness scanning (DOS/Rate#6244)', () =>
     );
   });
 });
+
+describe('Flat offer freshness scanning (DOS/Rate#6261)', () => {
+  test('never probes nested-array keys on offers inside offersByMasterId while resolving newest flat timestamp', () => {
+    const nestedArrayKeys = new Set([
+      'variants',
+      'genuineDeals',
+      'fakeSaleTraps',
+      'priceSpreadLeaders',
+    ]);
+    const olderIso = '2026-11-01T10:00:00.000Z';
+    const newestIso = '2026-12-28T18:30:00.000Z';
+    const nestedIso = '2099-01-01T00:00:00.000Z';
+    const accessedNestedKeys: string[] = [];
+
+    const createGuardedOffer = (base: Record<string, unknown>) =>
+      new Proxy(base, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && nestedArrayKeys.has(prop)) {
+            accessedNestedKeys.push(`get:${prop}`);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+        getOwnPropertyDescriptor(target, prop) {
+          if (typeof prop === 'string' && nestedArrayKeys.has(prop)) {
+            accessedNestedKeys.push(`gopd:${prop}`);
+          }
+          return Reflect.getOwnPropertyDescriptor(target, prop);
+        },
+        has(target, prop) {
+          if (typeof prop === 'string' && nestedArrayKeys.has(prop)) {
+            accessedNestedKeys.push(`has:${prop}`);
+          }
+          return Reflect.has(target, prop);
+        },
+      });
+
+    const offerWithOwnNestedGetters: Record<string, unknown> = {
+      observed_at: olderIso,
+    };
+    for (const key of nestedArrayKeys) {
+      Object.defineProperty(offerWithOwnNestedGetters, key, {
+        enumerable: true,
+        get() {
+          accessedNestedKeys.push(`getter:${key}`);
+          return [{ observed_at: nestedIso }];
+        },
+      });
+    }
+
+    const plainOfferWithoutNestedKeys = createGuardedOffer({
+      price_observed_at: olderIso,
+      last_crawled_at: '2026-12-28T12:00:00.000Z',
+      updated_at: newestIso,
+    });
+
+    const offersMap = new Map([
+      [
+        'master-1',
+        [
+          createGuardedOffer(offerWithOwnNestedGetters),
+          plainOfferWithoutNestedKeys,
+        ],
+      ],
+    ]);
+
+    assert.equal(extractRecordsFreshness([], offersMap), newestIso);
+    assert.equal(
+      safeExtractRecordsFreshness([], offersMap, { chunked: true }),
+      newestIso
+    );
+    assert.deepEqual(accessedNestedKeys, []);
+
+    // Non-offer record scans still inspect nested record arrays.
+    assert.equal(
+      extractRecordsFreshness([
+        {
+          updated_at: olderIso,
+          genuineDeals: [{ observed_at: nestedIso }],
+        },
+      ]),
+      nestedIso
+    );
+  });
+});
