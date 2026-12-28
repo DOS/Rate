@@ -24,6 +24,7 @@ import { getPlacePhotosAdminClient } from './place-photos';
 import { isSameOriginRequest } from './request-auth';
 import {
   appendItem,
+  hasUnsafeOwnKey,
   isPlainRecord,
   safeIsArray,
   setSafeOwnProperty,
@@ -262,16 +263,6 @@ type SafeOwnEnvelopePropRead =
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false };
 
-function hasOwnProtoKey(value: object): boolean {
-  const keys = Reflect.ownKeys(value);
-  for (let i = 0; i < keys.length; i += 1) {
-    if (keys[i] === '__proto__') {
-      return true;
-    }
-  }
-  return false;
-}
-
 function isReadableOwnDescriptor(
   desc: PropertyDescriptor
 ):
@@ -296,11 +287,7 @@ function safeIsAccessiblePlainRecord(
   if (!isPlainRecord(value)) {
     return false;
   }
-  try {
-    return !hasOwnProtoKey(value);
-  } catch {
-    return false;
-  }
+  return !hasUnsafeOwnKey(value, UNSAFE_KEYS);
 }
 
 function safeIsReadablePlainRecordWithProps(
@@ -336,7 +323,7 @@ function safeIsAccessibleArray(value: unknown): value is readonly unknown[] {
     return false;
   }
   try {
-    if (hasOwnProtoKey(value)) {
+    if (hasUnsafeOwnKey(value, UNSAFE_KEYS)) {
       return false;
     }
     const len = value.length;

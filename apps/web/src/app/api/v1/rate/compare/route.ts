@@ -62,6 +62,7 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   appendItem,
+  hasUnsafeOwnKey,
   isPlainRecord,
   normalizeZero,
   safeIsArray,
@@ -111,18 +112,6 @@ function sanitizeHeaderValue(value: string): string {
   return cleaned;
 }
 
-function safeHasUnsafeOwnKey(value: object): boolean {
-  try {
-    return (
-      Object.hasOwn(value, '__proto__') ||
-      Object.hasOwn(value, 'constructor') ||
-      Object.hasOwn(value, 'prototype')
-    );
-  } catch {
-    return true;
-  }
-}
-
 function safeHasOwnToJson(value: object): boolean {
   try {
     return Object.hasOwn(value, 'toJSON');
@@ -132,7 +121,7 @@ function safeHasOwnToJson(value: object): boolean {
 }
 
 function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
-  return isPlainRecord(value) && !safeHasUnsafeOwnKey(value);
+  return isPlainRecord(value) && !hasUnsafeOwnKey(value, UNSAFE_KEYS);
 }
 
 function isUnsafeKey(key: string): boolean {
@@ -187,7 +176,7 @@ function isValidArrayEnvelope(value: unknown): value is readonly unknown[] {
   try {
     if (
       Object.getPrototypeOf(value) !== Array.prototype ||
-      safeHasUnsafeOwnKey(value)
+      hasUnsafeOwnKey(value, UNSAFE_KEYS)
     ) {
       return false;
     }
@@ -211,7 +200,7 @@ function isValidArrayEnvelope(value: unknown): value is readonly unknown[] {
 function isValidMapEnvelope(value: unknown): value is Map<string, unknown> {
   if (!value || typeof value !== 'object') return false;
   try {
-    if (!(value instanceof Map) || safeHasUnsafeOwnKey(value)) {
+    if (!(value instanceof Map) || hasUnsafeOwnKey(value, UNSAFE_KEYS)) {
       return false;
     }
     if (typeof MAP_SIZE_GETTER !== 'function') {

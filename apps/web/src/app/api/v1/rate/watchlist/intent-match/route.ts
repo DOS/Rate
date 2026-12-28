@@ -4,6 +4,7 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
+  hasUnsafeOwnKey,
   isPlainRecord,
   safeIsError,
   setSafeOwnProperty,
@@ -57,14 +58,6 @@ type SafePropRead =
   | { readonly ok: true; readonly present: false; readonly value: undefined }
   | { readonly ok: true; readonly present: true; readonly value: unknown }
   | { readonly ok: false };
-
-function safeHasOwnProto(value: object): boolean {
-  try {
-    return Object.hasOwn(value, '__proto__');
-  } catch {
-    return true;
-  }
-}
 
 function readOwnPropSafe(
   record: Record<string, unknown>,
@@ -172,7 +165,7 @@ function sanitizeFreshnessHeaderValue(raw: unknown): string {
 function normalizeRateLimitCheck(
   raw: unknown
 ): IntentMatchQuotaCheckResult | null {
-  if (!isPlainRecord(raw) || safeHasOwnProto(raw)) {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) {
     return null;
   }
   const allowedProp = readOwnPropSafe(raw, 'allowed');
@@ -290,9 +283,9 @@ export async function OPTIONS(request?: NextRequest) {
     const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
     if (
       !isPlainRecord(cors) ||
-      safeHasOwnProto(cors) ||
+      hasUnsafeOwnKey(cors) ||
       !isPlainRecord(cors.headers) ||
-      safeHasOwnProto(cors.headers)
+      hasUnsafeOwnKey(cors.headers)
     ) {
       throw new Error('Invalid CORS policy response');
     }
@@ -370,9 +363,9 @@ async function handleIntentMatchPost(
     const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
     if (
       !isPlainRecord(cors) ||
-      safeHasOwnProto(cors) ||
+      hasUnsafeOwnKey(cors) ||
       !isPlainRecord(cors.headers) ||
-      safeHasOwnProto(cors.headers)
+      hasUnsafeOwnKey(cors.headers)
     ) {
       throw new Error('Invalid CORS policy response');
     }
@@ -474,7 +467,7 @@ async function handleIntentMatchPost(
       request,
       MAX_INTENT_MATCH_BODY_BYTES
     );
-    if (!isPlainRecord(bodyRead) || safeHasOwnProto(bodyRead)) {
+    if (!isPlainRecord(bodyRead) || hasUnsafeOwnKey(bodyRead)) {
       return ensureFreshnessHeader(
         jsonApiError(
           500,
@@ -507,7 +500,7 @@ async function handleIntentMatchPost(
 
     const validated = validateIntentMatchRequest(valueProp.value);
     const result = await matchShoppingIntent(validated);
-    if (!isPlainRecord(result) || safeHasOwnProto(result)) {
+    if (!isPlainRecord(result) || hasUnsafeOwnKey(result)) {
       return ensureFreshnessHeader(
         jsonApiError(
           500,

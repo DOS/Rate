@@ -4,6 +4,7 @@ import {
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
   appendItem,
+  hasUnsafeOwnKey,
   isPlainRecord,
   safeIsArray,
   setSafeOwnProperty,
@@ -118,20 +119,8 @@ interface ValidatedIntentParseInput {
   readonly locale: 'vi' | 'en';
 }
 
-function safeHasUnsafeOwnKey(value: object): boolean {
-  try {
-    return (
-      Object.hasOwn(value, '__proto__') ||
-      Object.hasOwn(value, 'constructor') ||
-      Object.hasOwn(value, 'prototype')
-    );
-  } catch {
-    return true;
-  }
-}
-
 function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
-  return isPlainRecord(value) && !safeHasUnsafeOwnKey(value);
+  return isPlainRecord(value) && !hasUnsafeOwnKey(value, UNSAFE_OBJECT_KEYS);
 }
 
 function readOwnPropSafe(
@@ -533,7 +522,7 @@ function sanitizeIntentParseRequestBody(
     if (visited > MAX_PAYLOAD_SCAN_NODES) {
       return null;
     }
-    if (safeHasUnsafeOwnKey(node)) {
+    if (hasUnsafeOwnKey(node)) {
       return null;
     }
     let ownKeys: string[];
@@ -624,7 +613,7 @@ function normalizeValidatedIntentParseRequest(
 }
 
 function normalizeDenseStringArray(raw: unknown): string[] | null {
-  if (!safeIsArray(raw) || safeHasUnsafeOwnKey(raw)) {
+  if (!safeIsArray(raw) || hasUnsafeOwnKey(raw)) {
     return null;
   }
   let rawLen: unknown;
@@ -709,7 +698,7 @@ function normalizeParsedIntentPayload(
     !chipsProp.ok ||
     !chipsProp.present ||
     !safeIsArray(chipsProp.value) ||
-    safeHasUnsafeOwnKey(chipsProp.value)
+    hasUnsafeOwnKey(chipsProp.value)
   ) {
     return null;
   }
