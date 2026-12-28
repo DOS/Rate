@@ -34,6 +34,7 @@ import {
   parseSetStatusArgs,
   planStatusChanges,
   redactSecrets,
+  resolveDotenvPaths,
   setMasterStatusWith,
   snapshotFileName,
   type SetStatusArgs,
@@ -927,6 +928,9 @@ test('#5665 loadDotenv swallows dotenv.config failures and still invokes fallbac
     seen.push(opts);
     throw new Error('dotenv failed');
   });
-  assert.deepEqual(seen, [{ quiet: true }, { path: '../../.env', quiet: true }]);
+  assert.deepEqual(
+    seen,
+    resolveDotenvPaths().map(envPath => ({ path: envPath, quiet: true }))
+  );
   assert.doesNotThrow(() => loadDotenv(null as unknown as typeof import('dotenv').config));
 });
