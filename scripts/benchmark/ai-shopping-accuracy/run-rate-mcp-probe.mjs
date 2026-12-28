@@ -137,7 +137,12 @@ const REDACT_JWT_RE = /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-
 const REDACT_CCCD_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/gi;
 const REDACT_IMEI_LABEL_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/gi;
 const REDACT_IMEI_BARE_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/g;
-const REDACT_VN_PHONE_RE = /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/g;
+const REDACT_VN_PHONE_RE =
+  /(?<![\da-fA-F])(?:\+84(?:[\s.-]{0,3}(?:\(0\)|0)[\s.-]{0,3}|[\s.-]{1,3})?|0)[35789](?:[\s.-]{0,3}\d){8}(?![\da-fA-F])/g;
+const TEST_VN_PHONE_RE = new RegExp(
+  REDACT_VN_PHONE_RE.source,
+  REDACT_VN_PHONE_RE.flags.replace('g', '')
+);
 const MAX_PROBE_ERROR_DETAIL_LENGTH = 200;
 const VALID_CHAIN_SORTS = new Set(['rating_desc', 'name_asc']);
 const VALID_EXPERT_SCORE_ORIGINS = new Set([
@@ -439,27 +444,39 @@ export class RateMcpProbeClient {
     });
     let structured = rpcRes.result?.structuredContent ?? null;
     let rawErrorText = null;
-    if (!structured && Array.isArray(rpcRes.result?.content)) {
-      const textBlock = rpcRes.result.content.find(
-        (entry) =>
-          entry && entry.type === 'text' && typeof entry.text === 'string'
-      );
-      if (textBlock) {
-        try {
-          structured = JSON.parse(textBlock.text);
-        } catch {
-          structured = null;
-          rawErrorText = textBlock.text;
+    const isError = Boolean(rpcRes.result?.isError || rpcRes.rpcError);
+    const errorTextBlocks = [];
+    const content = Array.isArray(rpcRes.result?.content)
+      ? rpcRes.result.content
+      : [];
+    const textBlocks = content.filter(
+      (entry) =>
+        entry && entry.type === 'text' && typeof entry.text === 'string'
+    );
+    if (!structured && textBlocks.length > 0) {
+      const firstText = textBlocks[0].text;
+      try {
+        structured = JSON.parse(firstText);
+      } catch {
+        structured = null;
+        rawErrorText = firstText;
+      }
+    }
+    if (isError || rpcRes.httpStatus !== 200) {
+      for (const block of textBlocks) {
+        if (block.text.trim().length > 0) {
+          errorTextBlocks.push(block.text);
         }
       }
     }
     return {
       httpStatus: rpcRes.httpStatus,
       latencyMs: rpcRes.latencyMs,
-      isError: Boolean(rpcRes.result?.isError || rpcRes.rpcError),
+      isError,
       rpcError: rpcRes.rpcError,
       data: structured,
       rawErrorText,
+      errorTextBlocks,
     };
   }
 
@@ -1720,11 +1737,34 @@ export async function runAiToolsProbe({
 
   const reportedCategory = redactAndBoundErrorText(safeCategory, 100);
   const reportedDigestUri = redactAndBoundErrorText(digestUri, 120);
+  const sanitizedDigestScored = isPlainObject(digestEntry.scored)
+    ? {
+        ...digestEntry.scored,
+        ...(typeof digestEntry.scored.expectedCategory === 'string'
+          ? {
+              expectedCategory: redactAndBoundErrorText(
+                digestEntry.scored.expectedCategory,
+                100
+              ),
+            }
+          : {}),
+        ...(Array.isArray(digestEntry.scored.errors)
+          ? {
+              errors: digestEntry.scored.errors.map((entry) =>
+                typeof entry === 'string'
+                  ? redactAndBoundErrorText(entry, MAX_PROBE_ERROR_DETAIL_LENGTH)
+                  : entry
+              ),
+            }
+          : {}),
+      }
+    : digestEntry.scored;
 
   const resources = {
     digest_deals_category: {
       uri: reportedDigestUri,
       ...digestEntry,
+      scored: sanitizedDigestScored,
     },
   };
 
@@ -1834,6 +1874,35 @@ function redactAndBoundErrorText(rawText, maxLen = MAX_PROBE_ERROR_DETAIL_LENGTH
   return `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
 }
 
+function hasSeparatorAwareVnPhone(root) {
+  const visited = new WeakSet();
+  const walk = (node, depth) => {
+    if (depth > 12 || node === null || node === undefined) return false;
+    if (typeof node === 'string') {
+      const trimmed = node.trim();
+      if (!trimmed || /^https?:\/\//i.test(trimmed)) return false;
+      return TEST_VN_PHONE_RE.test(trimmed);
+    }
+    if (typeof node !== 'object') return false;
+    if (visited.has(node)) return false;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (walk(item, depth + 1)) return true;
+      }
+      return false;
+    }
+    for (const key of Object.keys(node)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        continue;
+      }
+      if (walk(node[key], depth + 1)) return true;
+    }
+    return false;
+  };
+  return walk(root, 0);
+}
+
 function summarizeProbeToolError(name, res) {
   const parts = [];
   const extractCode = (obj) => {
@@ -1875,11 +1944,27 @@ function summarizeProbeToolError(name, res) {
     `MCP ${name} failed (HTTP ${res.httpStatus ?? 'unknown'}): ${summary}`,
     MAX_PROBE_ERROR_DETAIL_LENGTH
   );
-  const rawPii = checkStructuredHygiene({
+  const errorTextBlocks = Array.isArray(res.errorTextBlocks)
+    ? res.errorTextBlocks.filter(
+        (entry) => typeof entry === 'string' && entry.trim().length > 0
+      )
+    : [];
+  const piiPayload = {
     rpcError: res.rpcError ?? null,
     data: res.data ?? null,
     rawErrorText: res.rawErrorText ?? null,
-  }).pii;
+    errorTextBlocks,
+  };
+  const basePii = checkStructuredHygiene(piiPayload).pii;
+  const hasFormattedPhone = hasSeparatorAwareVnPhone(piiPayload);
+  const rawPii = hasFormattedPhone
+    ? {
+        piiFree: false,
+        findings: Array.from(
+          new Set([...(basePii.findings ?? []), 'phone_detected'])
+        ),
+      }
+    : basePii;
   return { message: bounded, pii: rawPii };
 }
 

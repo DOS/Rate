@@ -517,3 +517,224 @@ test('Wave 208 #6245: verified_fallback review highlights fail when any item mee
 
   assert.equal(validFallbackReport.tools.get_item_review_highlights.status, 'pass');
 });
+
+test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawErrorText and marks piiFree false', async () => {
+  const baseFixtures = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+  const spacedPhone = '0912 345 678';
+  const dashedPhone = '0987-654-321';
+  const intlPhone = '+84 909.111.222';
+  const longPad = 'z'.repeat(130);
+
+  const report = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'verify_product_origin') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: `Upstream failed. Contact: ${spacedPhone}` }],
+            },
+            500
+          );
+        }
+        if (name === 'advise_buy_or_wait') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: `Error ${longPad} tel:${dashedPhone}` }],
+            },
+            502
+          );
+        }
+        if (name === 'get_genuine_deals') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: `Dial ${intlPhone} for support` }],
+            },
+            503
+          );
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseFixtures.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseFixtures[body.params?.name] });
+    },
+  });
+
+  const spacedEntry = report.tools.verify_product_origin;
+  assert.equal(spacedEntry.status, 'fail');
+  assert.equal(spacedEntry.scored.piiFree, false);
+  const spacedJoined = spacedEntry.scored.errors.join(' | ');
+  assert.equal(spacedJoined.includes(spacedPhone), false);
+  assert.ok(spacedJoined.includes('[redacted-phone]'));
+  assert.ok(spacedJoined.includes('phone_detected'));
+
+  const dashedEntry = report.tools.advise_buy_or_wait;
+  assert.equal(dashedEntry.status, 'fail');
+  assert.equal(dashedEntry.scored.piiFree, false);
+  const dashedJoined = dashedEntry.scored.errors.join(' | ');
+  assert.equal(dashedJoined.includes(dashedPhone), false);
+  assert.equal(dashedJoined.includes('0987'), false);
+  assert.ok(dashedJoined.includes('phone_detected'));
+
+  const intlEntry = report.tools.get_genuine_deals;
+  assert.equal(intlEntry.status, 'fail');
+  assert.equal(intlEntry.scored.piiFree, false);
+  const intlJoined = intlEntry.scored.errors.join(' | ');
+  assert.equal(intlJoined.includes(intlPhone), false);
+  assert.ok(intlJoined.includes('[redacted-phone]'));
+  assert.ok(intlJoined.includes('phone_detected'));
+});
+
+test('Wave 208 #6272: runAiToolsProbe redacts digestEntry.scored.expectedCategory while comparing against raw category', async () => {
+  const email = 'user@example.com';
+  const rawCategory = `smartphones-${email}`;
+  const baseFixtures = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+  const matchingDigestText = baseFixtures.digest_deals_category.text.replace(
+    /^(-\s*(?:Category|Danh mục):\s*)smartphones$/m,
+    `$1${rawCategory}`
+  );
+
+  const report = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: rawCategory,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, {
+          contents: [
+            {
+              uri: `rate://digest/deals/${rawCategory}`,
+              mimeType: 'text/markdown',
+              text: matchingDigestText,
+            },
+          ],
+        });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseFixtures[body.params?.name] });
+    },
+  });
+
+  const digestScored = report.resources.digest_deals_category.scored;
+  assert.equal(
+    digestScored.errors.some((e) => e.startsWith('category_header_mismatch:')),
+    false
+  );
+  assert.equal(
+    digestScored.errors.some((e) => e.startsWith('category_counts_leakage:smartphones')),
+    true
+  );
+  assert.equal(digestScored.categoryConsistent, false);
+  assert.equal(digestScored.piiFree, false);
+  assert.equal(digestScored.expectedCategory.includes(email), false);
+  assert.ok(digestScored.expectedCategory.includes('[redacted-email]'));
+  assert.equal(JSON.stringify(report).includes(email), false);
+});
+
+test('Wave 208 #6272: runAiToolsProbe scans 2nd error text block and text blocks alongside clean structuredContent', async () => {
+  const baseFixtures = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+  const email = 'second.block@example.com';
+
+  const report = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        // 1st text block is clean plain text; 2nd text block leaks email
+        if (name === 'verify_product_origin') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                { type: 'text', text: 'Generic upstream failure' },
+                { type: 'text', text: `Debug owner: ${email}` },
+              ],
+            },
+            500
+          );
+        }
+        // Clean structuredContent alongside text block leaking email
+        if (name === 'optimize_combo_cart') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              structuredContent: { ok: false, error: 'Upstream unavailable' },
+              content: [{ type: 'text', text: `Support ticket ${email}` }],
+            },
+            503
+          );
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseFixtures.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseFixtures[body.params?.name] });
+    },
+  });
+
+  const secondBlockEntry = report.tools.verify_product_origin;
+  assert.equal(secondBlockEntry.status, 'fail');
+  assert.equal(secondBlockEntry.scored.piiFree, false);
+  const secondJoined = secondBlockEntry.scored.errors.join(' | ');
+  assert.equal(secondJoined.includes(email), false);
+  assert.ok(secondJoined.includes('email_detected'));
+
+  const alongsideEntry = report.tools.optimize_combo_cart;
+  assert.equal(alongsideEntry.status, 'fail');
+  assert.equal(alongsideEntry.scored.piiFree, false);
+  const alongsideJoined = alongsideEntry.scored.errors.join(' | ');
+  assert.equal(alongsideJoined.includes(email), false);
+  assert.ok(alongsideJoined.includes('email_detected'));
+});
