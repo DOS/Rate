@@ -353,13 +353,14 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
     }
 
     assert.equal(TELEMETRY_OUTCOMES.length, 4);
-    assert.equal(PUBLIC_API_ENDPOINTS.length, 10);
+    assert.equal(PUBLIC_API_ENDPOINTS.length, 11);
     for (const endpoint of [
       '/api/v1/rate/versus',
       '/api/v1/rate/ai-digest',
       '/api/v1/rate/buy-or-wait',
       '/api/v1/rate/watchlist/intent-parse',
       '/api/v1/rate/watchlist/intent-match',
+      '/api/v1/rate/watchlist/intent-check',
     ] as const) {
       assert.ok(PUBLIC_API_ENDPOINTS.includes(endpoint));
       captured.length = 0;

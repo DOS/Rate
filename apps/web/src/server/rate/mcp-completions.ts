@@ -987,6 +987,31 @@ async function readLiveChainAndBankSlugs(
   };
 }
 
+const BUSINESS_LEADING_SEP_RE = /[\s\-_.]/;
+const BUSINESS_TRAILING_NON_SLUG_SEP_RE = /[\s._]/;
+
+export function normalizeBusinessSlugPrefixQuery(raw: string): string {
+  const lowered = raw.trim().normalize('NFC').toLowerCase();
+  if (!lowered) return '';
+  let start = 0;
+  let end = lowered.length;
+  // Strip leading separators (no public business slug starts with one) and
+  // trailing non-slug separators (whitespace, `.`, `_`), while preserving an
+  // intentional trailing `-` so inputs like `cong-` / `công-` do not falsely
+  // widen prefix matching to `conglomerate`.
+  while (start < end && BUSINESS_LEADING_SEP_RE.test(lowered[start]!)) {
+    start += 1;
+  }
+  while (
+    end > start &&
+    BUSINESS_TRAILING_NON_SLUG_SEP_RE.test(lowered[end - 1]!)
+  ) {
+    end -= 1;
+  }
+  if (start >= end) return '';
+  return lowered.slice(start, end).replace(/[\s\-_.]+/g, '-');
+}
+
 async function readLiveBusinessSlugs(
   readers: McpCompletionReaders | undefined,
   prefix: string
@@ -996,21 +1021,23 @@ async function readLiveBusinessSlugs(
   const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
   const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
   const rawLower = prefix.trim().normalize('NFC').toLowerCase();
-  const spaceQuery = rawLower
+  const normalizedPrefix = normalizeBusinessSlugPrefixQuery(prefix);
+  const foldedPrefix = foldVietnameseCompletionText(normalizedPrefix);
+  const spaceQuery = normalizedPrefix
     .replace(/[-_.]+/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .normalize('NFC');
-  const hyphenQuery = spaceQuery.replace(/\s+/g, '-');
+    .trim();
   const foldedRaw = foldVietnameseCompletionText(rawLower);
   const foldedSpace = foldVietnameseCompletionText(spaceQuery);
-  const foldedHyphen = foldedSpace.replace(/\s+/g, '-');
-  const hasDiacritics = foldedRaw.length > 0 && foldedRaw !== rawLower;
+  const hasDiacritics =
+    (foldedRaw.length > 0 && foldedRaw !== rawLower) ||
+    (foldedPrefix.length > 0 && foldedPrefix !== normalizedPrefix);
   // listPublicBusinesses matches slug, primary_domain, and name with hyphens
   // intact, so try the NFC raw prefix first, then folded ASCII when input has
-  // Vietnamese diacritics, followed by hyphenated and space-separated variants.
+  // Vietnamese diacritics, followed by normalized hyphenated and space-separated
+  // variants.
   const searchQueries: Array<string | undefined> = [];
-  if (!rawLower) {
+  if (!rawLower || !normalizedPrefix) {
     searchQueries.push(undefined);
   } else {
     const seen = new Set<string>();
@@ -1019,15 +1046,18 @@ async function readLiveBusinessSlugs(
       seen.add(candidate);
       searchQueries.push(candidate);
     };
-    add(rawLower);
-    if (hasDiacritics) {
-      add(foldedRaw);
-    }
-    if (hyphenQuery) {
-      add(hyphenQuery);
+    const hasEdgeStrippedSep =
+      BUSINESS_LEADING_SEP_RE.test(rawLower[0]!) ||
+      BUSINESS_TRAILING_NON_SLUG_SEP_RE.test(rawLower[rawLower.length - 1]!);
+    if (!hasEdgeStrippedSep) {
+      add(rawLower);
       if (hasDiacritics) {
-        add(foldedHyphen);
+        add(foldedRaw);
       }
+    }
+    add(normalizedPrefix);
+    if (hasDiacritics) {
+      add(foldedPrefix);
     }
     if (spaceQuery) {
       add(spaceQuery);
@@ -1078,11 +1108,9 @@ async function readLiveBusinessSlugs(
       if (!clean) continue;
       slugs.push(clean);
       if (
-        rawLower.length === 0 ||
-        clean.startsWith(rawLower) ||
-        (hyphenQuery.length > 0 && clean.startsWith(hyphenQuery)) ||
-        (foldedRaw.length > 0 && clean.startsWith(foldedRaw)) ||
-        (foldedHyphen.length > 0 && clean.startsWith(foldedHyphen))
+        normalizedPrefix.length === 0 ||
+        clean.startsWith(normalizedPrefix) ||
+        (foldedPrefix.length > 0 && clean.startsWith(foldedPrefix))
       ) {
         hasPrefixMatch = true;
       }
@@ -1414,10 +1442,7 @@ export async function resolveMcpCompletion(
 
   if (ref.uri === 'rate://business/{slug}') {
     const read = await readLiveBusinessSlugs(readers, argument.value);
-    const bizQuery = argument.value
-      .trim()
-      .normalize('NFC')
-      .replace(/[\s\-_.]+/g, '-');
+    const bizQuery = normalizeBusinessSlugPrefixQuery(argument.value);
     return {
       kind: 'ok',
       result: buildCompletionPayload(
