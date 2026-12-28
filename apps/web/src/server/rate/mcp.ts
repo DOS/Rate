@@ -345,6 +345,11 @@ import {
   type McpShoppingIntentDataReaders,
 } from './mcp-shopping-intent';
 import {
+  INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+  checkIntentMatchDeploymentQuota,
+  type IntentMatchQuotaCheckResult,
+} from './shopping-intent';
+import {
   MCP_CANONICAL_API_ORIGIN,
   MCP_CANONICAL_ENDPOINT_URL,
   MCP_CANONICAL_RATE_ORIGIN,
@@ -5648,6 +5653,9 @@ export interface McpDataReaders {
   resolveWatchlistSlugResult?: ComboCartDataReaders['resolveWatchlistSlugResult'];
   getMasterProductOffersBatch?: ComboCartDataReaders['getMasterProductOffersBatch'];
   getItemLinksForMasters?: McpShoppingIntentDataReaders['getItemLinksForMasters'];
+  checkIntentMatchDeploymentQuota?: (
+    clientKey: string
+  ) => Promise<IntentMatchQuotaCheckResult>;
   getCachedMerchantProfileById?: ComboCartDataReaders['getCachedMerchantProfileById'];
   getCachedCategorySlugById?: ComboCartDataReaders['getCachedCategorySlugById'];
   getCategorySlugByIdUncached?: ComboCartDataReaders['getCategorySlugByIdUncached'];
@@ -13818,6 +13826,7 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'resolveWatchlistSlugResult',
     'getMasterProductOffersBatch',
     'getItemLinksForMasters',
+    'checkIntentMatchDeploymentQuota',
     'getCachedMerchantProfileById',
     'getCachedCategorySlugById',
     'getCategorySlugByIdUncached',
@@ -15354,6 +15363,78 @@ export async function handleMcpHttpPost(
                   undefined,
                   activeProtocolVersion
                 );
+              }
+              if (!isInternalCaller) {
+                const quotaFn =
+                  typeof readers.checkIntentMatchDeploymentQuota === 'function'
+                    ? readers.checkIntentMatchDeploymentQuota
+                    : checkIntentMatchDeploymentQuota;
+                let quotaResult: unknown;
+                try {
+                  quotaResult = await quotaFn(clientKey);
+                } catch {
+                  return jsonRpcErrorResponse(
+                    503,
+                    requestId,
+                    -32000,
+                    'Shopping intent quota store temporarily unavailable. Please retry shortly.',
+                    {
+                      code: 'QUOTA_STORE_UNAVAILABLE',
+                      retryAfterSeconds: 5,
+                    },
+                    { 'Retry-After': '5' },
+                    activeProtocolVersion
+                  );
+                }
+                const validQuota =
+                  isPlainRecord(quotaResult) &&
+                  typeof safeGetOwn(quotaResult, 'allowed') === 'boolean';
+                const rawReset = validQuota
+                  ? safeGetOwn(quotaResult, 'resetSeconds')
+                  : 5;
+                const retryAfterSeconds =
+                  typeof rawReset === 'number' &&
+                  Number.isFinite(rawReset) &&
+                  rawReset > 0
+                    ? Math.min(3600, Math.max(1, Math.ceil(rawReset)))
+                    : 5;
+                if (
+                  !validQuota ||
+                  safeGetOwn(quotaResult, 'quotaStoreUnavailable') === true
+                ) {
+                  return jsonRpcErrorResponse(
+                    503,
+                    requestId,
+                    -32000,
+                    'Shopping intent quota store temporarily unavailable. Please retry shortly.',
+                    {
+                      code: 'QUOTA_STORE_UNAVAILABLE',
+                      retryAfterSeconds,
+                    },
+                    { 'Retry-After': String(retryAfterSeconds) },
+                    activeProtocolVersion
+                  );
+                }
+                if (safeGetOwn(quotaResult, 'allowed') !== true) {
+                  const limitRetry =
+                    typeof rawReset === 'number' &&
+                    Number.isFinite(rawReset) &&
+                    rawReset > 0
+                      ? Math.min(3600, Math.max(1, Math.ceil(rawReset)))
+                      : MCP_RETRY_AFTER_SECONDS;
+                  return jsonRpcErrorResponse(
+                    429,
+                    requestId,
+                    -32029,
+                    `Rate limit exceeded. Maximum ${INTENT_MATCH_CLIENT_LIMIT_PER_MIN} shopping intent match requests per minute.`,
+                    {
+                      code: 'RATE_LIMIT_EXCEEDED',
+                      retryAfterSeconds: limitRetry,
+                    },
+                    { 'Retry-After': String(limitRetry) },
+                    activeProtocolVersion
+                  );
+                }
               }
               const result = await executeMatchShoppingIntent(
                 parsed.data,

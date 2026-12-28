@@ -451,4 +451,105 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
     assert.ok(serverCard.tools.some((t) => t.name === 'match_shopping_intent'));
     assert.ok(serverCard.prompts.some((p) => p.name === 'build-shopping-plan'));
   });
+
+  it('enforces shared deployment quota and fails closed before running matcher', async () => {
+    let matcherCalls = 0;
+    const baseReaders: Partial<McpDataReaders> = {
+      ...makeMockReaders(),
+      getCachedMasterProducts: async () => {
+        matcherCalls += 1;
+        return [makeLaptopProduct()];
+      },
+    };
+    const makeCallBody = () =>
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'quota-test',
+        method: 'tools/call',
+        params: {
+          name: 'match_shopping_intent',
+          arguments: { query: 'laptop 16GB RAM', locale: 'en' },
+        },
+      });
+
+    // 1. Quota exhausted -> HTTP 429, JSON-RPC -32029, Retry-After
+    const res429 = await handleMcpHttpPost(
+      makeMcpRequest(makeCallBody(), '198.51.100.81'),
+      {
+        readers: {
+          ...baseReaders,
+          checkIntentMatchDeploymentQuota: async () => ({
+            allowed: false,
+            limit: 20,
+            remaining: 0,
+            resetSeconds: 42,
+          }),
+        },
+      }
+    );
+    assert.equal(res429.status, 429);
+    assert.equal(res429.headers.get('Retry-After'), '42');
+    const json429 = (await res429.json()) as {
+      error?: { code: number; data?: { code?: string } };
+    };
+    assert.equal(json429.error?.code, -32029);
+    assert.equal(json429.error?.data?.code, 'RATE_LIMIT_EXCEEDED');
+    assert.equal(matcherCalls, 0);
+
+    // 2. Shared quota store unavailable -> fail closed HTTP 503
+    const res503Store = await handleMcpHttpPost(
+      makeMcpRequest(makeCallBody(), '198.51.100.82'),
+      {
+        readers: {
+          ...baseReaders,
+          checkIntentMatchDeploymentQuota: async () => ({
+            allowed: false,
+            quotaStoreUnavailable: true,
+            limit: 20,
+            remaining: 0,
+            resetSeconds: 17,
+          }),
+        },
+      }
+    );
+    assert.equal(res503Store.status, 503);
+    assert.equal(res503Store.headers.get('Retry-After'), '17');
+    assert.equal(matcherCalls, 0);
+
+    // 3. Shared quota throws -> fail closed HTTP 503
+    const res503Throw = await handleMcpHttpPost(
+      makeMcpRequest(makeCallBody(), '198.51.100.83'),
+      {
+        readers: {
+          ...baseReaders,
+          checkIntentMatchDeploymentQuota: async () => {
+            throw new Error('cache offline');
+          },
+        },
+      }
+    );
+    assert.equal(res503Throw.status, 503);
+    assert.equal(res503Throw.headers.get('Retry-After'), '5');
+    assert.equal(matcherCalls, 0);
+
+    // 4. Malformed quota envelope -> fail closed HTTP 503
+    const res503Malformed = await handleMcpHttpPost(
+      makeMcpRequest(makeCallBody(), '198.51.100.84'),
+      {
+        readers: {
+          ...baseReaders,
+          checkIntentMatchDeploymentQuota: async () =>
+            null as unknown as {
+              allowed: boolean;
+              limit: number;
+              remaining: number;
+              resetSeconds: number;
+            },
+        },
+      }
+    );
+    assert.equal(res503Malformed.status, 503);
+    assert.equal(res503Malformed.headers.get('Retry-After'), '5');
+    assert.equal(matcherCalls, 0);
+  });
 });

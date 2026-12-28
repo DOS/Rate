@@ -157,6 +157,7 @@ const MCP_TOOL_KEYS = [
   'get_price_history_summary',
   'get_item_review_highlights',
   'verify_product_origin',
+  'match_shopping_intent',
 ] as const;
 
 const MCP_CLIENT_CONFIG_SNIPPET = [
