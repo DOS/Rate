@@ -52,7 +52,7 @@ const INFLATED_MARKUP_PCT_THRESHOLD = 5;
 const BUY_NOW_MAX_PERCENTILE_90D = 20;
 const GOOD_PRICE_MAX_DELTA_PCT = 5;
 const MAX_ARRAY_ITEMS = 20_000;
-const MAX_SLUG_LEN = 200;
+const MAX_SLUG_LEN = 120;
 const MAX_PATH_LEN = 512;
 const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
@@ -221,12 +221,22 @@ function finiteNumberOrNull(raw: unknown): number | null {
 
 function sanitizePositivePrice(
   raw: unknown,
-  currency: 'VND' | 'PCT'
+  currency: 'VND' | 'PCT',
+  minFloorVnd?: number
 ): number | null {
   const num = finiteNumberOrNull(raw);
   if (num === null || num <= 0 || num > MAX_VALID_VND_PRICE) return null;
   const sanitized = normalizeZero(sanitizeCurrencyPriceValue(num, currency));
-  return sanitized > 0 && sanitized <= MAX_VALID_VND_PRICE ? sanitized : null;
+  if (sanitized <= 0 || sanitized > MAX_VALID_VND_PRICE) return null;
+  if (
+    currency === 'VND' &&
+    minFloorVnd !== undefined &&
+    minFloorVnd > 0 &&
+    sanitized < minFloorVnd
+  ) {
+    return null;
+  }
+  return sanitized;
 }
 
 function parseTimestampMs(raw: unknown): number | null {
@@ -357,7 +367,8 @@ function resolveNewestOfferObservedIso(raw: Record<string, unknown>): {
 function cleanOffers(
   rawOffers: unknown,
   currency: 'VND' | 'PCT',
-  referenceNowMs: number
+  referenceNowMs: number,
+  minFloorVnd?: number
 ): CleanedOffer[] {
   const items = readDenseOwnArray(rawOffers);
   const out: CleanedOffer[] = [];
@@ -366,12 +377,14 @@ function cleanOffers(
     if (!isPlainRecord(raw)) continue;
     const priceCurrent = sanitizePositivePrice(
       ownProp(raw, 'price_current'),
-      currency
+      currency,
+      minFloorVnd
     );
     if (priceCurrent === null) continue;
     const rawOrig = sanitizePositivePrice(
       ownProp(raw, 'price_original'),
-      currency
+      currency,
+      minFloorVnd
     );
     const priceOriginal =
       rawOrig !== null && rawOrig > priceCurrent ? rawOrig : null;
@@ -424,6 +437,7 @@ function evaluateReviewTrust(rawSummary: unknown): {
   readonly status: BuyOrWaitReviewTrustStatus;
   readonly totalAnalyzed: number;
   readonly authenticPct: number | null;
+  readonly suspiciousPct: number | null;
   readonly fakePct: number | null;
 } {
   if (!isPlainRecord(rawSummary)) {
@@ -431,6 +445,7 @@ function evaluateReviewTrust(rawSummary: unknown): {
       status: 'unverified',
       totalAnalyzed: 0,
       authenticPct: null,
+      suspiciousPct: null,
       fakePct: null,
     };
   }
@@ -442,27 +457,55 @@ function evaluateReviewTrust(rawSummary: unknown): {
       status: 'unverified',
       totalAnalyzed: 0,
       authenticPct: null,
+      suspiciousPct: null,
       fakePct: null,
     };
   }
   const authenticPct = clampPct(
     finiteNumberOrNull(ownProp(rawSummary, 'authentic_pct'))
   );
+  const suspiciousPct = clampPct(
+    finiteNumberOrNull(ownProp(rawSummary, 'suspicious_pct'))
+  );
   const fakePct = clampPct(finiteNumberOrNull(ownProp(rawSummary, 'fake_pct')));
   if (fakePct !== null && fakePct >= REVIEW_CAUTION_MIN_FAKE_PCT) {
-    return { status: 'caution', totalAnalyzed, authenticPct, fakePct };
+    return {
+      status: 'caution',
+      totalAnalyzed,
+      authenticPct,
+      suspiciousPct,
+      fakePct,
+    };
   }
   if (
     totalAnalyzed >= REVIEW_VERIFIED_MIN_ANALYZED &&
     authenticPct !== null &&
     authenticPct >= REVIEW_VERIFIED_MIN_AUTHENTIC_PCT
   ) {
-    return { status: 'verified', totalAnalyzed, authenticPct, fakePct };
+    return {
+      status: 'verified',
+      totalAnalyzed,
+      authenticPct,
+      suspiciousPct,
+      fakePct,
+    };
   }
   if (authenticPct !== null && authenticPct < 50) {
-    return { status: 'caution', totalAnalyzed, authenticPct, fakePct };
+    return {
+      status: 'caution',
+      totalAnalyzed,
+      authenticPct,
+      suspiciousPct,
+      fakePct,
+    };
   }
-  return { status: 'unverified', totalAnalyzed, authenticPct, fakePct };
+  return {
+    status: 'unverified',
+    totalAnalyzed,
+    authenticPct,
+    suspiciousPct,
+    fakePct,
+  };
 }
 
 function resolveObservedAtIso(params: {
@@ -508,7 +551,7 @@ function formatPriceText(
 }
 
 function formatSignedPctText(value: number, locale: BuyOrWaitLocale): string {
-  const formatted = formatPlainPercent(Math.abs(normalizeZero(value)), locale);
+  const formatted = `${formatPlainPercent(Math.abs(normalizeZero(value)), locale)}%`;
   if (value > 0) return `+${formatted}`;
   if (value < 0) return `-${formatted}`;
   return formatted;
@@ -584,6 +627,7 @@ function buildReasons(params: {
     readonly status: BuyOrWaitReviewTrustStatus;
     readonly totalAnalyzed: number;
     readonly authenticPct: number | null;
+    readonly suspiciousPct: number | null;
     readonly fakePct: number | null;
   };
   readonly windowTruncated: boolean;
@@ -608,6 +652,13 @@ function buildReasons(params: {
           : 'Hiện chưa có giá bán còn hàng đã xác minh để đánh giá thời điểm mua.'
       );
     }
+  } else if (params.windowTruncated) {
+    appendItem(
+      reasons,
+      locale === 'en'
+        ? 'History window reached the pagination cap, so certified price lows and buy-now recommendations are withheld.'
+        : 'Cửa sổ lịch sử giá chạm giới hạn phân trang nên tạm ẩn đáy giá chứng nhận và khuyến nghị mua ngay.'
+    );
   } else if (audit.windowStatus === 'blackout_gap') {
     appendItem(
       reasons,
@@ -639,6 +690,17 @@ function buildReasons(params: {
       locale === 'en'
         ? `Inflated strikethrough detected: claimed list price sits ${markupText} above the verified 30-day prior floor (${floorText}).`
         : `Phát hiện giá gạch ngang thổi phồng: giá niêm yết cao hơn ${markupText} so với đáy 30 ngày đã xác minh (${floorText}).`
+    );
+  } else if (audit.verdict === 'exaggerated_strikethrough') {
+    const floorText =
+      audit.priorFloorPriceVnd !== null
+        ? formatPriceText(audit.priorFloorPriceVnd, currency, locale)
+        : '';
+    appendItem(
+      reasons,
+      locale === 'en'
+        ? `Real price dropped below the 30-day floor (${floorText}), though the claimed strikethrough original price is exaggerated.`
+        : `Giá bán thật thấp hơn đáy 30 ngày (${floorText}), nhưng giá gạch ngang do người bán niêm yết bị thổi phồng.`
     );
   } else if (params.verdict === 'avoid_inflated') {
     const deltaText =
@@ -673,17 +735,6 @@ function buildReasons(params: {
         ? `Verified Omnibus drop: current price is ${deltaText} versus the prior 30-day floor (${floorText}).`
         : `Giảm giá thật chuẩn Omnibus: giá hiện tại thấp hơn đáy 30 ngày trước đó (${floorText}, ${deltaText}).`
     );
-  } else if (audit.verdict === 'exaggerated_strikethrough') {
-    const floorText =
-      audit.priorFloorPriceVnd !== null
-        ? formatPriceText(audit.priorFloorPriceVnd, currency, locale)
-        : '';
-    appendItem(
-      reasons,
-      locale === 'en'
-        ? `Real price dropped below the 30-day floor (${floorText}), though the claimed strikethrough original price is exaggerated.`
-        : `Giá bán thật thấp hơn đáy 30 ngày (${floorText}), nhưng giá gạch ngang do người bán niêm yết bị thổi phồng.`
-    );
   } else {
     const floorText =
       audit.priorFloorPriceVnd !== null
@@ -703,6 +754,7 @@ function buildReasons(params: {
 
   // 2. 90-day cycle context.
   if (
+    !params.windowTruncated &&
     audit.cycle90d.percentile !== null &&
     audit.cycle90d.median90dVnd !== null
   ) {
@@ -716,6 +768,13 @@ function buildReasons(params: {
       locale === 'en'
         ? `90-day cycle position: P${audit.cycle90d.percentile} against a median of ${medianText} across ${audit.cycle90d.observedPointDays} observed day(s).`
         : `Vị trí chu kỳ 90 ngày: mức P${audit.cycle90d.percentile} so với trung vị ${medianText} trên ${audit.cycle90d.observedPointDays} ngày ghi nhận.`
+    );
+  } else if (params.windowTruncated) {
+    appendItem(
+      reasons,
+      locale === 'en'
+        ? '90-day cycle percentiles are withheld until full un-truncated price history is available.'
+        : 'Tạm ẩn chỉ số chu kỳ 90 ngày cho đến khi có đầy đủ lịch sử giá không bị cắt.'
     );
   } else {
     appendItem(
@@ -746,10 +805,10 @@ function buildReasons(params: {
   // 4. Review trust summary (up to 4 bullets total).
   if (reasons.length < 4) {
     if (params.reviewTrust.status === 'verified') {
-      const authText = formatPlainPercent(
+      const authText = `${formatPlainPercent(
         params.reviewTrust.authenticPct ?? 0,
         locale
-      );
+      )}%`;
       appendItem(
         reasons,
         locale === 'en'
@@ -757,15 +816,25 @@ function buildReasons(params: {
           : `Độ tin cậy đánh giá đã xác minh: ${authText} tự nhiên trên ${params.reviewTrust.totalAnalyzed} đánh giá đã phân tích.`
       );
     } else if (params.reviewTrust.status === 'caution') {
-      const fakeText = formatPlainPercent(
+      const fakeText = `${formatPlainPercent(
         params.reviewTrust.fakePct ?? 0,
         locale
-      );
+      )}%`;
+      const suspiciousText = `${formatPlainPercent(
+        params.reviewTrust.suspiciousPct ?? 0,
+        locale
+      )}%`;
+      const authPart =
+        params.reviewTrust.authenticPct !== null
+          ? locale === 'en'
+            ? `, ${formatPlainPercent(params.reviewTrust.authenticPct, locale)}% authentic`
+            : `, ${formatPlainPercent(params.reviewTrust.authenticPct, locale)}% tự nhiên`
+          : '';
       appendItem(
         reasons,
         locale === 'en'
-          ? `Review trust caution: ${fakeText} flagged as suspicious or fake across ${params.reviewTrust.totalAnalyzed} analyzed review(s).`
-          : `Cần lưu ý đánh giá: ${fakeText} bị gắn cờ đáng ngờ hoặc giả mạo trên ${params.reviewTrust.totalAnalyzed} đánh giá đã phân tích.`
+          ? `Review trust caution: ${fakeText} fake, ${suspiciousText} suspicious${authPart} across ${params.reviewTrust.totalAnalyzed} analyzed review(s).`
+          : `Cần lưu ý đánh giá: ${fakeText} giả mạo, ${suspiciousText} đáng ngờ${authPart} trên ${params.reviewTrust.totalAnalyzed} đánh giá đã phân tích.`
       );
     } else if (params.inStockOfferCount === 0 && reasons.length < 2) {
       appendItem(
@@ -810,7 +879,8 @@ export function evaluateBuyOrWait(
   const cleanedOffers = cleanOffers(
     ownProp(safeInput, 'offers'),
     currency,
-    freshnessNowMs
+    freshnessNowMs,
+    minValidPriceVnd
   );
   const inStockRaw = cleanedOffers.filter(
     (o) => !o.unavailable && !o.stale && !o.nonNew
@@ -907,6 +977,74 @@ export function evaluateBuyOrWait(
   const rawHistoryPoints = readDenseOwnArray(
     ownProp(safeInput, 'historyPoints')
   );
+  const reviewTrust = evaluateReviewTrust(ownProp(safeInput, 'reviewSummary'));
+
+  const observedAt = resolveObservedAtIso({
+    explicitObservedAt: ownProp(safeInput, 'observedAt'),
+    explicitRefMs,
+    offers: cleanedOffers,
+    historyPoints: rawHistoryPoints,
+  });
+
+  const canonicalUrl = buildCanonicalUrl(
+    slug,
+    ownProp(safeInput, 'canonicalPath')
+  );
+
+  // Percentage-yield products (e.g. bank savings rates) are higher-is-better,
+  // so lower-is-better retail discount advice must never run on them.
+  if (currency === 'PCT') {
+    const unsupportedReasons =
+      locale === 'en'
+        ? [
+            'Buy-or-wait discount timing is not supported for percentage yield products (for example bank savings rates, where higher rates are generally better).',
+            'Target price in VND is withheld because this listing tracks percentage yields rather than retail purchase prices.',
+          ]
+        : [
+            'Chưa hỗ trợ khuyến nghị thời điểm mua cho sản phẩm lãi suất theo phần trăm (ví dụ lãi suất tiết kiệm, nơi mức cao hơn thường có lợi hơn).',
+            'Tạm ẩn giá mục tiêu VND vì dữ liệu theo dõi tỷ suất phần trăm thay vì giá bán lẻ.',
+          ];
+    return {
+      slug,
+      locale,
+      currency,
+      verdict: 'wait_for_drop',
+      dataStatus: 'insufficient_data',
+      insufficientData: true,
+      confidence: 0,
+      confidenceBand: 'low',
+      suggestedTargetPriceVnd: null,
+      reasons: unsupportedReasons,
+      signals: {
+        omnibusStatus: 'insufficient_history',
+        omnibusVerdict: 'unverified_window',
+        isOmnibusCertified: false,
+        observedSpanDays: 0,
+        validObservationCount: 0,
+        percentile90d: null,
+        cycle90dSignal: 'insufficient_data',
+        lowestInStockPriceVnd: null,
+        claimedOriginalPriceVnd: null,
+        priorFloorPriceVnd: null,
+        low90dVnd: null,
+        high90dVnd: null,
+        median90dVnd: null,
+        deltaVsPriorFloorPct: null,
+        claimedVsPriorFloorMarkupPct: null,
+        trustedOfferCount,
+        inStockOfferCount,
+        outOfStockOfferCount,
+        reviewTrustStatus: reviewTrust.status,
+        reviewAuthenticPct: reviewTrust.authenticPct,
+        reviewTotalAnalyzed: reviewTrust.totalAnalyzed,
+        stockCount,
+        windowTruncated,
+      },
+      observedAt,
+      canonicalUrl,
+    };
+  }
+
   const sanitizedHistoryPoints: OmnibusAuditPointInput[] = [];
   for (let i = 0; i < rawHistoryPoints.length; i += 1) {
     const pt = rawHistoryPoints[i];
@@ -935,10 +1073,9 @@ export function evaluateBuyOrWait(
     referenceTimestampMs: explicitRefMs,
   });
 
-  const reviewTrust = evaluateReviewTrust(ownProp(safeInput, 'reviewSummary'));
-
   const insufficientData =
     lowestInStockPriceVnd === null ||
+    windowTruncated ||
     !audit.isOmnibusCertified ||
     audit.observedSpanDays < FULL_OMNIBUS_WINDOW_DAYS;
   const dataStatus: BuyOrWaitDataStatus = insufficientData
@@ -946,7 +1083,7 @@ export function evaluateBuyOrWait(
     : 'ok';
 
   let verdict: BuyOrWaitVerdict;
-  if (lowestInStockPriceVnd === null) {
+  if (lowestInStockPriceVnd === null || windowTruncated) {
     verdict = 'wait_for_drop';
   } else if (insufficientData) {
     verdict =
@@ -1080,18 +1217,6 @@ export function evaluateBuyOrWait(
     windowTruncated,
   });
 
-  const observedAt = resolveObservedAtIso({
-    explicitObservedAt: ownProp(safeInput, 'observedAt'),
-    explicitRefMs,
-    offers: cleanedOffers,
-    historyPoints: rawHistoryPoints,
-  });
-
-  const canonicalUrl = buildCanonicalUrl(
-    slug,
-    ownProp(safeInput, 'canonicalPath')
-  );
-
   return {
     slug,
     locale,
@@ -1105,20 +1230,24 @@ export function evaluateBuyOrWait(
     reasons,
     signals: {
       omnibusStatus: audit.windowStatus,
-      omnibusVerdict: audit.verdict,
-      isOmnibusCertified: audit.isOmnibusCertified,
+      omnibusVerdict: windowTruncated ? 'unverified_window' : audit.verdict,
+      isOmnibusCertified: windowTruncated ? false : audit.isOmnibusCertified,
       observedSpanDays: audit.observedSpanDays,
       validObservationCount: audit.validObservationCount,
-      percentile90d: audit.cycle90d.percentile,
-      cycle90dSignal: audit.cycle90d.signal,
+      percentile90d: windowTruncated ? null : audit.cycle90d.percentile,
+      cycle90dSignal: windowTruncated
+        ? 'insufficient_data'
+        : audit.cycle90d.signal,
       lowestInStockPriceVnd,
       claimedOriginalPriceVnd: audit.claimedOriginalPriceVnd,
-      priorFloorPriceVnd: audit.priorFloorPriceVnd,
-      low90dVnd: audit.cycle90d.low90dVnd,
-      high90dVnd: audit.cycle90d.high90dVnd,
-      median90dVnd: audit.cycle90d.median90dVnd,
-      deltaVsPriorFloorPct: audit.deltaVsPriorFloorPct,
-      claimedVsPriorFloorMarkupPct: audit.claimedVsPriorFloorMarkupPct,
+      priorFloorPriceVnd: windowTruncated ? null : audit.priorFloorPriceVnd,
+      low90dVnd: windowTruncated ? null : audit.cycle90d.low90dVnd,
+      high90dVnd: windowTruncated ? null : audit.cycle90d.high90dVnd,
+      median90dVnd: windowTruncated ? null : audit.cycle90d.median90dVnd,
+      deltaVsPriorFloorPct: windowTruncated ? null : audit.deltaVsPriorFloorPct,
+      claimedVsPriorFloorMarkupPct: windowTruncated
+        ? null
+        : audit.claimedVsPriorFloorMarkupPct,
       trustedOfferCount,
       inStockOfferCount,
       outOfStockOfferCount,

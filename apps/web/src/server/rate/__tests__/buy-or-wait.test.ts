@@ -88,9 +88,13 @@ function makeReaders(
 describe('server/rate/buy-or-wait orchestrator (DOS/Rate#5953)', () => {
   it('validates slugs and locales strictly', () => {
     assert.equal(parseBuyOrWaitSlug('iphone-16-256gb'), 'iphone-16-256gb');
+    assert.equal(parseBuyOrWaitSlug('a'.repeat(120)), 'a'.repeat(120));
     assert.equal(parseBuyOrWaitSlug('../etc/passwd'), null);
+    assert.equal(parseBuyOrWaitSlug('.leading-dot'), null);
+    assert.equal(parseBuyOrWaitSlug('trailing-dot.'), null);
+    assert.equal(parseBuyOrWaitSlug('null'), null);
     assert.equal(parseBuyOrWaitSlug('bad slug!'), null);
-    assert.equal(parseBuyOrWaitSlug('a'.repeat(201)), null);
+    assert.equal(parseBuyOrWaitSlug('a'.repeat(121)), null);
     assert.equal(parseBuyOrWaitSlug(''), null);
 
     assert.equal(parseBuyOrWaitLocaleStrict(undefined), 'vi');
@@ -152,6 +156,115 @@ describe('server/rate/buy-or-wait orchestrator (DOS/Rate#5953)', () => {
     assert.equal(invalid.ok, false);
     if (!invalid.ok) {
       assert.equal(invalid.code, 'INVALID_QUERY');
+    }
+  });
+
+  it('applies category-specific minimumListingPriceVnd floor consistently', async () => {
+    const cosmeticsProduct = {
+      ...SAMPLE_PRODUCT,
+      slug: 'vitamin-c-serum',
+      name: 'Vitamin C Serum',
+      specifications: { category_slug: 'cosmetics' },
+    } as unknown as MasterProduct;
+    const cosmeticsOffers = [
+      {
+        id: 'cos-1',
+        price_current: 150_000,
+        availability: 'in_stock',
+        observed_at: new Date(ANCHOR_MS).toISOString(),
+        merchant: { is_official: true, risk_score: 10 },
+      },
+    ] as unknown as MerchantOffer[];
+    const cosmeticsHistory: MasterProductPriceHistoryWindowResult = {
+      ...SAMPLE_HISTORY_WINDOW,
+      points: [60, 45, 31, 20, 12, 5, 0].map((d, idx) => ({
+        id: idx + 1,
+        product_id: 'cos-1',
+        merchant_name: 'Official Store',
+        platform: 'shopee',
+        is_official: true,
+        price: d === 0 ? 150_000 : 180_000,
+        price_original: 200_000,
+        recorded_at: new Date(ANCHOR_MS - d * DAY_MS).toISOString(),
+        source: 'crawler',
+      })),
+    };
+    const cosmeticsResult = await executeBuyOrWaitAdvice(
+      { slug: 'vitamin-c-serum', locale: 'en' },
+      makeReaders({
+        getCachedMasterProductBySlug: async () => cosmeticsProduct,
+        getCachedMasterProductOffers: async () => cosmeticsOffers,
+        getCachedMasterProductPriceHistoryWindow: async () => cosmeticsHistory,
+      })
+    );
+    assert.equal(cosmeticsResult.ok, true);
+    if (cosmeticsResult.ok) {
+      assert.equal(cosmeticsResult.data.signals.lowestInStockPriceVnd, 150_000);
+      assert.equal(cosmeticsResult.data.verdict, 'buy_now');
+    }
+
+    const smartphoneProduct = {
+      ...SAMPLE_PRODUCT,
+      slug: 'iphone-16-128gb',
+      name: 'iPhone 16 128GB',
+      specifications: { category_slug: 'smartphones' },
+    } as unknown as MasterProduct;
+    const accessoryAndPhoneOffers = [
+      {
+        id: 'acc-1',
+        price_current: 500_000,
+        availability: 'in_stock',
+        observed_at: new Date(ANCHOR_MS).toISOString(),
+        merchant: { is_official: false, risk_score: 20 },
+      },
+      {
+        id: 'phone-1',
+        price_current: 20_000_000,
+        availability: 'in_stock',
+        observed_at: new Date(ANCHOR_MS).toISOString(),
+        merchant: { is_official: true, risk_score: 10 },
+      },
+    ] as unknown as MerchantOffer[];
+    const phoneHistory: MasterProductPriceHistoryWindowResult = {
+      ...SAMPLE_HISTORY_WINDOW,
+      points: [
+        ...[60, 45, 31, 20, 12, 5, 0].map((d, idx) => ({
+          id: idx + 1,
+          product_id: 'phone-1',
+          merchant_name: 'Official Store',
+          platform: 'shopee',
+          is_official: true,
+          price: 20_000_000,
+          price_original: 22_000_000,
+          recorded_at: new Date(ANCHOR_MS - d * DAY_MS).toISOString(),
+          source: 'crawler',
+        })),
+        {
+          id: 99,
+          product_id: 'acc-1',
+          merchant_name: 'Case Shop',
+          platform: 'shopee',
+          is_official: false,
+          price: 500_000,
+          price_original: 700_000,
+          recorded_at: new Date(ANCHOR_MS - 10 * DAY_MS).toISOString(),
+          source: 'crawler',
+        },
+      ],
+    };
+    const phoneResult = await executeBuyOrWaitAdvice(
+      { slug: 'iphone-16-128gb', locale: 'en' },
+      makeReaders({
+        getCachedMasterProductBySlug: async () => smartphoneProduct,
+        getCachedMasterProductOffers: async () => accessoryAndPhoneOffers,
+        getCachedMasterProductPriceHistoryWindow: async () => phoneHistory,
+      })
+    );
+    assert.equal(phoneResult.ok, true);
+    if (phoneResult.ok) {
+      assert.equal(phoneResult.data.signals.lowestInStockPriceVnd, 20_000_000);
+      assert.equal(phoneResult.data.signals.priorFloorPriceVnd, 20_000_000);
+      assert.equal(phoneResult.data.signals.stockCount, 1);
     }
   });
 

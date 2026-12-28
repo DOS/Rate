@@ -7213,7 +7213,7 @@ function buildBaseRateOpenApiSpec(
                 'Canonical master product slug (e.g. `apple-iphone-16-128gb`).',
               schema: {
                 type: 'string',
-                maxLength: 200,
+                maxLength: 120,
               },
             },
             {
