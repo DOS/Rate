@@ -29,6 +29,7 @@ import {
   PLACE_CLAIM_VERIFICATION_METHODS,
 } from './place-claims';
 import { PLACE_PHOTO_SOURCES, PLACE_PHOTO_STATUSES } from './place-photos';
+import { DATA_FRESHNESS_HEADER, PUBLIC_API_ENDPOINTS } from './agent-telemetry';
 import { setOwnProperty } from '@/lib/client-guards';
 
 export interface OpenApiParameter {
@@ -220,11 +221,26 @@ const PUBLIC_RATE_LIMIT_RESPONSE_HEADERS: Record<
   },
 };
 
+/**
+ * Shared OpenAPI response header spec for `X-Rate-Data-Freshness`
+ * (DOS/Rate#6218). Attached to instrumented public agent routes that emit the
+ * header at runtime.
+ */
+export const RATE_DATA_FRESHNESS_HEADER_SPEC = {
+  description:
+    'ISO-8601 UTC timestamp of the newest observed data record included in the response, or `unknown` when unavailable, empty, or not applicable (for example static specs).',
+  schema: {
+    type: 'string',
+    example: '2026-12-28T00:00:00.000Z',
+  },
+} as const;
+
 const OPENAPI_COMPONENT_HEADERS: Record<
   string,
   { description: string; schema: { type: string; example?: string | number } }
 > = {
   ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+  [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
   'Cache-Control': {
     description:
       'Edge and browser cache directive: `public, s-maxage=...` on healthy public reads, `no-store` when auxiliary DB reads degrade or on error responses (`private, no-store` on authenticated or cookie-customized responses).',
@@ -3211,14 +3227,7 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Ranked live catalog matches with 5-star ratings, merchant trust metadata, and Deal Radar verdicts.',
               headers: {
-                'X-Rate-Data-Freshness': {
-                  description:
-                    'ISO-8601 UTC timestamp of the newest observed product or offer record in the matched set, or `unknown` when empty.',
-                  schema: {
-                    type: 'string',
-                    example: '2026-12-16T05:30:00.000Z',
-                  },
-                },
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
               },
               content: jsonBody({
                 type: 'object',
@@ -3344,14 +3353,7 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Batch match results and deterministic deal signatures for each evaluated shopping intent (`Cache-Control: no-store`).',
               headers: {
-                'X-Rate-Data-Freshness': {
-                  description:
-                    'ISO-8601 UTC timestamp of the newest observed offer record across the batch, or `unknown` when empty.',
-                  schema: {
-                    type: 'string',
-                    example: '2026-12-17T01:10:00.000Z',
-                  },
-                },
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
               },
               content: jsonBody({
                 type: 'object',
@@ -5527,6 +5529,12 @@ function buildBaseRateOpenApiSpec(
                                     market_min_price: { type: 'number' },
                                     market_max_price: { type: 'number' },
                                     merchant_count: { type: 'integer' },
+                                    updated_at: {
+                                      type: ['string', 'null'],
+                                      format: 'date-time',
+                                      description:
+                                        'Last update timestamp of the master product (`rate.master_products.updated_at`). Included in `X-Rate-Data-Freshness` computation.',
+                                    },
                                   },
                                 },
                                 discount_analysis: {
@@ -7341,14 +7349,7 @@ function buildBaseRateOpenApiSpec(
                       'the auxiliary category map or item-link lookup degrades',
                   }
                 ),
-                'X-Rate-Data-Freshness': {
-                  description:
-                    'ISO-8601 timestamp of the freshest record included in the digest, or `unknown`.',
-                  schema: {
-                    type: 'string',
-                    example: '2026-12-28T00:00:00.000Z',
-                  },
-                },
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
                 'X-Content-Type-Options': {
                   description: 'Always `nosniff`.',
                   schema: {
@@ -12705,9 +12706,27 @@ const NON_PUBLIC_RATE_LIMIT_200_PATHS = new Set<string>([
 ]);
 
 /**
- * Ensures public GET endpoints advertise RFC RateLimit-* headers on 200
- * responses and every JSON 2xx response schema declares explicit `required`
- * keys so OpenAPI response-schema coverage stays strictly typed (> 90%).
+ * Public agent GET paths listed in `PUBLIC_API_ENDPOINTS` whose route handlers
+ * do not yet emit the `X-Rate-Data-Freshness` response header at runtime.
+ * Keep this set in sync with route implementations so OpenAPI stays truthful.
+ */
+const UNINSTRUMENTED_FRESHNESS_GET_PATHS = new Set<string>([
+  '/api/v1/rate/origin-lookup',
+  '/api/v1/rate/origin-evidence/{uid}',
+]);
+
+const FRESHNESS_HEADER_PUBLIC_GET_PATHS = new Set<string>([
+  ...PUBLIC_API_ENDPOINTS.map((endpoint) =>
+    endpoint.replace(/\[([^\]]+)\]/g, '{$1}')
+  ).filter((pathKey) => !UNINSTRUMENTED_FRESHNESS_GET_PATHS.has(pathKey)),
+  '/api/v1/rate/openapi.json',
+]);
+
+/**
+ * Ensures public GET endpoints advertise RFC RateLimit-* headers and
+ * `X-Rate-Data-Freshness` (where emitted at runtime) on 200 responses, and
+ * every JSON 2xx response schema declares explicit `required` keys so OpenAPI
+ * response-schema coverage stays strictly typed (> 90%).
  */
 function withAgentDiscoveryOpenApiMetadata(
   spec: RateOpenApiDocument
@@ -12740,30 +12759,49 @@ function withAgentDiscoveryOpenApiMetadata(
           }
         }
 
-        if (
-          isPublicGet &&
-          status === '200' &&
-          jsonSchema &&
-          !NON_PUBLIC_RATE_LIMIT_200_PATHS.has(pathKey)
-        ) {
-          const existingHeaders = response.headers ?? {};
-          const mergedHeaders: Record<
-            string,
-            {
-              description: string;
-              schema: { type: string; example?: string | number };
+        if (isPublicGet && status === '200') {
+          const needsRateLimit =
+            Boolean(jsonSchema) &&
+            !NON_PUBLIC_RATE_LIMIT_200_PATHS.has(pathKey);
+          const needsFreshness = FRESHNESS_HEADER_PUBLIC_GET_PATHS.has(pathKey);
+          if (needsRateLimit || needsFreshness) {
+            const existingHeaders = response.headers ?? {};
+            const mergedHeaders: Record<
+              string,
+              {
+                description: string;
+                schema: { type: string; example?: string | number };
+              }
+            > = { ...existingHeaders };
+            if (needsRateLimit) {
+              for (const [headerName, headerDoc] of Object.entries(
+                PUBLIC_RATE_LIMIT_RESPONSE_HEADERS
+              )) {
+                if (
+                  !Object.prototype.hasOwnProperty.call(
+                    mergedHeaders,
+                    headerName
+                  )
+                ) {
+                  setOwnProperty(mergedHeaders, headerName, headerDoc);
+                }
+              }
             }
-          > = { ...existingHeaders };
-          for (const [headerName, headerDoc] of Object.entries(
-            PUBLIC_RATE_LIMIT_RESPONSE_HEADERS
-          )) {
             if (
-              !Object.prototype.hasOwnProperty.call(mergedHeaders, headerName)
+              needsFreshness &&
+              !Object.prototype.hasOwnProperty.call(
+                mergedHeaders,
+                DATA_FRESHNESS_HEADER
+              )
             ) {
-              setOwnProperty(mergedHeaders, headerName, headerDoc);
+              setOwnProperty(
+                mergedHeaders,
+                DATA_FRESHNESS_HEADER,
+                RATE_DATA_FRESHNESS_HEADER_SPEC
+              );
             }
+            setOwnProperty(response, 'headers', mergedHeaders);
           }
-          setOwnProperty(response, 'headers', mergedHeaders);
         }
       }
     }
