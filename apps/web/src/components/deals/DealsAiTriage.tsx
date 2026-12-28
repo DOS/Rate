@@ -10,7 +10,11 @@ import {
 } from 'react';
 import type {
   BuyOrWaitConfidenceBand,
+  BuyOrWaitDataStatus,
+  BuyOrWaitLocale,
   BuyOrWaitResult,
+  BuyOrWaitReviewTrustStatus,
+  BuyOrWaitSignals,
   BuyOrWaitVerdict,
 } from '@/lib/buy-or-wait';
 import {
@@ -18,7 +22,12 @@ import {
   MAX_VALID_VND_PRICE,
 } from '@/lib/category-entity-slugs';
 import { getCategoryRouteHref } from '@/lib/category-route-href';
-import { isPlainRecord, normalizeZero } from '@/lib/client-guards';
+import {
+  isPlainRecord,
+  normalizeZero,
+  sanitizeLoneSurrogates,
+  sliceUtf16Safe,
+} from '@/lib/client-guards';
 import type { CrossPlatformDealRadarItem } from '@/lib/deal-radar-client';
 import {
   cancelUnreadResponseBody,
@@ -40,6 +49,7 @@ import { Card } from '@/components/ui/card';
 import {
   computeWatchlistTargetPrice,
   getWatchlist,
+  MAX_WATCHLIST_ITEMS,
   MIN_WATCHLIST_TARGET_PRICE,
   sanitizeWatchlistTargetPrice,
   subscribeWatchlist,
@@ -63,7 +73,14 @@ export const DEALS_TRIAGE_MAX_RESPONSE_BYTES = 64 * 1024;
 export const DEALS_TRIAGE_REQUEST_TIMEOUT_MS = 10_000;
 const MAX_TRIAGE_SCAN_ITEMS = 100;
 const MAX_SLUG_LEN = 120;
+const MAX_TRIAGE_REASONS = 5;
+const MAX_TRIAGE_REASON_SCAN = 20;
+const MAX_TRIAGE_REASON_LEN = 240;
+const MAX_OBSERVED_AT_LEN = 64;
+const MAX_CANONICAL_URL_LEN = 512;
 const SLUG_RE = /^[a-zA-Z0-9._-]+$/;
+const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const UNICODE_DASH_RE = /[\u2013\u2014]/g;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export const TRIAGE_VERDICT_ORDER: readonly BuyOrWaitVerdict[] = [
@@ -75,6 +92,31 @@ export const TRIAGE_VERDICT_ORDER: readonly BuyOrWaitVerdict[] = [
 
 const VALID_VERDICTS = new Set<string>(TRIAGE_VERDICT_ORDER);
 const VALID_CONFIDENCE_BANDS = new Set<string>(['high', 'medium', 'low']);
+const VALID_OMNIBUS_STATUSES = new Set<string>([
+  'omnibus_30d_certified',
+  'partial_window',
+  'blackout_gap',
+  'insufficient_history',
+]);
+const VALID_OMNIBUS_VERDICTS = new Set<string>([
+  'fake_strikethrough_above_floor',
+  'exaggerated_strikethrough',
+  'verified_omnibus_reduction',
+  'below_30d_floor',
+  'at_or_above_30d_floor',
+  'unverified_window',
+]);
+const VALID_CYCLE_SIGNALS = new Set<string>([
+  'buy_now_floor',
+  'fair_market',
+  'above_recent_floor',
+  'insufficient_data',
+]);
+const VALID_REVIEW_TRUST_STATUSES = new Set<string>([
+  'verified',
+  'caution',
+  'unverified',
+]);
 
 const VERDICT_RANK: Readonly<Record<BuyOrWaitVerdict, number>> = {
   buy_now: 0,
@@ -125,6 +167,7 @@ export interface TriageVerdictSummary {
   readonly good_price: number;
   readonly wait_for_drop: number;
   readonly avoid_inflated: number;
+  readonly insufficientData: number;
   readonly total: number;
 }
 
@@ -139,6 +182,11 @@ type TriageFetchOutcome =
   | { readonly kind: 'error'; readonly message: string }
   | { readonly kind: 'aborted' };
 
+export interface TriageInFlightEntry {
+  readonly promise: Promise<TriageFetchOutcome>;
+  readonly controller: AbortController;
+}
+
 export interface TriageBatchResult {
   readonly results: Record<string, BuyOrWaitResult>;
   readonly errors: Record<string, string>;
@@ -149,6 +197,7 @@ export interface TriageBatchResult {
 export interface TriageWatchPersistResult {
   readonly confirmedSlugs: string[];
   readonly skippedExistingSlugs: string[];
+  readonly capacitySkippedSlugs: string[];
   readonly failedSlugs: string[];
   readonly persistedItems: WatchlistItem[];
 }
@@ -260,6 +309,90 @@ export function partitionTriageDeals(
   };
 }
 
+function readOwnValue(obj: Record<string, unknown>, key: string): unknown {
+  if (UNSAFE_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readOptionalFiniteNumber(
+  obj: Record<string, unknown>,
+  key: string,
+  min?: number,
+  max?: number
+): number | null {
+  const val = readOwnValue(obj, key);
+  if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+  if (min !== undefined && val < min) return null;
+  if (max !== undefined && val > max) return null;
+  return normalizeZero(val);
+}
+
+function readOptionalPositivePrice(
+  obj: Record<string, unknown>,
+  key: string
+): number | null {
+  const val = readOwnValue(obj, key);
+  if (
+    typeof val !== 'number' ||
+    !Number.isFinite(val) ||
+    val <= 0 ||
+    val > MAX_VALID_VND_PRICE
+  ) {
+    return null;
+  }
+  return val;
+}
+
+function readOptionalNonNegativeInt(
+  obj: Record<string, unknown>,
+  key: string
+): number {
+  const val = readOwnValue(obj, key);
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) return 0;
+  return Math.floor(val);
+}
+
+function sanitizeTriageText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = sanitizeLoneSurrogates(raw)
+    .replace(CONTROL_CHAR_RE, ' ')
+    .replace(UNICODE_DASH_RE, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return sliceUtf16Safe(cleaned, maxLen);
+}
+
+function sanitizeTriageReasons(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const scanLimit = Math.min(raw.length, MAX_TRIAGE_REASON_SCAN);
+  for (let i = 0; i < scanLimit && out.length < MAX_TRIAGE_REASONS; i += 1) {
+    const cleaned = sanitizeTriageText(raw[i], MAX_TRIAGE_REASON_LEN);
+    if (cleaned) out.push(cleaned);
+  }
+  return out;
+}
+
+function sanitizeCanonicalUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_CANONICAL_URL_LEN) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 export function parseBuyOrWaitResponse(
   raw: unknown,
   expectedSlug: string
@@ -268,37 +401,43 @@ export function parseBuyOrWaitResponse(
     return { kind: 'invalid' };
   }
   const data = raw.data;
-  const slug = typeof data.slug === 'string' ? data.slug.trim() : '';
+  const rawSlug = readOwnValue(data, 'slug');
+  const slug = typeof rawSlug === 'string' ? rawSlug.trim() : '';
   if (!slug || slug.toLowerCase() !== expectedSlug.trim().toLowerCase()) {
     return { kind: 'invalid' };
   }
-  if (data.currency === 'PCT') {
+  const currency = readOwnValue(data, 'currency');
+  if (currency === 'PCT') {
     return { kind: 'skip_pct' };
   }
-  if (data.currency !== 'VND') {
+  if (currency !== 'VND') {
     return { kind: 'invalid' };
   }
-  if (typeof data.verdict !== 'string' || !VALID_VERDICTS.has(data.verdict)) {
+  const verdict = readOwnValue(data, 'verdict');
+  if (typeof verdict !== 'string' || !VALID_VERDICTS.has(verdict)) {
     return { kind: 'invalid' };
   }
+  const confidence = readOwnValue(data, 'confidence');
   if (
-    typeof data.confidence !== 'number' ||
-    !Number.isFinite(data.confidence) ||
-    data.confidence < 0 ||
-    data.confidence > 100
+    typeof confidence !== 'number' ||
+    !Number.isFinite(confidence) ||
+    confidence < 0 ||
+    confidence > 100
   ) {
     return { kind: 'invalid' };
   }
+  const confidenceBand = readOwnValue(data, 'confidenceBand');
   if (
-    typeof data.confidenceBand !== 'string' ||
-    !VALID_CONFIDENCE_BANDS.has(data.confidenceBand)
+    typeof confidenceBand !== 'string' ||
+    !VALID_CONFIDENCE_BANDS.has(confidenceBand)
   ) {
     return { kind: 'invalid' };
   }
-  if (!isPlainRecord(data.signals)) {
+  const rawSignals = readOwnValue(data, 'signals');
+  if (!isPlainRecord(rawSignals)) {
     return { kind: 'invalid' };
   }
-  const rawSuggested = data.suggestedTargetPriceVnd;
+  const rawSuggested = readOwnValue(data, 'suggestedTargetPriceVnd');
   if (
     rawSuggested !== null &&
     rawSuggested !== undefined &&
@@ -309,9 +448,137 @@ export function parseBuyOrWaitResponse(
   ) {
     return { kind: 'invalid' };
   }
+
+  const rawDataStatus = readOwnValue(data, 'dataStatus');
+  const insufficientData =
+    readOwnValue(data, 'insufficientData') === true ||
+    rawDataStatus === 'insufficient_data';
+  const dataStatus: BuyOrWaitDataStatus = insufficientData
+    ? 'insufficient_data'
+    : 'ok';
+  const rawLocale = readOwnValue(data, 'locale');
+  const parsedLocale: BuyOrWaitLocale = rawLocale === 'en' ? 'en' : 'vi';
+
+  const rawOmnibusStatus = readOwnValue(rawSignals, 'omnibusStatus');
+  const omnibusStatus: BuyOrWaitSignals['omnibusStatus'] =
+    typeof rawOmnibusStatus === 'string' &&
+    VALID_OMNIBUS_STATUSES.has(rawOmnibusStatus)
+      ? (rawOmnibusStatus as BuyOrWaitSignals['omnibusStatus'])
+      : 'insufficient_history';
+
+  const rawOmnibusVerdict = readOwnValue(rawSignals, 'omnibusVerdict');
+  const omnibusVerdict: BuyOrWaitSignals['omnibusVerdict'] =
+    typeof rawOmnibusVerdict === 'string' &&
+    VALID_OMNIBUS_VERDICTS.has(rawOmnibusVerdict)
+      ? (rawOmnibusVerdict as BuyOrWaitSignals['omnibusVerdict'])
+      : 'unverified_window';
+
+  const rawCycleSignal = readOwnValue(rawSignals, 'cycle90dSignal');
+  const cycle90dSignal: BuyOrWaitSignals['cycle90dSignal'] =
+    typeof rawCycleSignal === 'string' &&
+    VALID_CYCLE_SIGNALS.has(rawCycleSignal)
+      ? (rawCycleSignal as BuyOrWaitSignals['cycle90dSignal'])
+      : 'insufficient_data';
+
+  const rawReviewTrustStatus = readOwnValue(rawSignals, 'reviewTrustStatus');
+  const reviewTrustStatus: BuyOrWaitReviewTrustStatus =
+    typeof rawReviewTrustStatus === 'string' &&
+    VALID_REVIEW_TRUST_STATUSES.has(rawReviewTrustStatus)
+      ? (rawReviewTrustStatus as BuyOrWaitReviewTrustStatus)
+      : 'unverified';
+
+  const signals: BuyOrWaitSignals = {
+    omnibusStatus,
+    omnibusVerdict,
+    isOmnibusCertified: readOwnValue(rawSignals, 'isOmnibusCertified') === true,
+    observedSpanDays:
+      readOptionalFiniteNumber(rawSignals, 'observedSpanDays', 0) ?? 0,
+    validObservationCount: readOptionalNonNegativeInt(
+      rawSignals,
+      'validObservationCount'
+    ),
+    percentile90d: readOptionalFiniteNumber(
+      rawSignals,
+      'percentile90d',
+      0,
+      100
+    ),
+    cycle90dSignal,
+    lowestInStockPriceVnd: readOptionalPositivePrice(
+      rawSignals,
+      'lowestInStockPriceVnd'
+    ),
+    claimedOriginalPriceVnd: readOptionalPositivePrice(
+      rawSignals,
+      'claimedOriginalPriceVnd'
+    ),
+    priorFloorPriceVnd: readOptionalPositivePrice(
+      rawSignals,
+      'priorFloorPriceVnd'
+    ),
+    low90dVnd: readOptionalPositivePrice(rawSignals, 'low90dVnd'),
+    high90dVnd: readOptionalPositivePrice(rawSignals, 'high90dVnd'),
+    median90dVnd: readOptionalPositivePrice(rawSignals, 'median90dVnd'),
+    deltaVsPriorFloorPct: readOptionalFiniteNumber(
+      rawSignals,
+      'deltaVsPriorFloorPct'
+    ),
+    claimedVsPriorFloorMarkupPct: readOptionalFiniteNumber(
+      rawSignals,
+      'claimedVsPriorFloorMarkupPct'
+    ),
+    trustedOfferCount: readOptionalNonNegativeInt(
+      rawSignals,
+      'trustedOfferCount'
+    ),
+    inStockOfferCount: readOptionalNonNegativeInt(
+      rawSignals,
+      'inStockOfferCount'
+    ),
+    outOfStockOfferCount: readOptionalNonNegativeInt(
+      rawSignals,
+      'outOfStockOfferCount'
+    ),
+    reviewTrustStatus,
+    reviewAuthenticPct: readOptionalFiniteNumber(
+      rawSignals,
+      'reviewAuthenticPct',
+      0,
+      100
+    ),
+    reviewTotalAnalyzed: readOptionalNonNegativeInt(
+      rawSignals,
+      'reviewTotalAnalyzed'
+    ),
+    stockCount: readOptionalNonNegativeInt(rawSignals, 'stockCount'),
+    windowTruncated: readOwnValue(rawSignals, 'windowTruncated') === true,
+  };
+
+  const normalized: BuyOrWaitResult = {
+    slug,
+    locale: parsedLocale,
+    currency: 'VND',
+    verdict: verdict as BuyOrWaitVerdict,
+    dataStatus,
+    insufficientData,
+    confidence: normalizeZero(confidence),
+    confidenceBand: confidenceBand as BuyOrWaitConfidenceBand,
+    suggestedTargetPriceVnd:
+      !insufficientData && typeof rawSuggested === 'number'
+        ? rawSuggested
+        : null,
+    reasons: sanitizeTriageReasons(readOwnValue(data, 'reasons')),
+    signals,
+    observedAt: sanitizeTriageText(
+      readOwnValue(data, 'observedAt'),
+      MAX_OBSERVED_AT_LEN
+    ),
+    canonicalUrl: sanitizeCanonicalUrl(readOwnValue(data, 'canonicalUrl')),
+  };
+
   return {
     kind: 'ok',
-    data: data as unknown as BuyOrWaitResult,
+    data: normalized,
   };
 }
 
@@ -322,10 +589,15 @@ export function summarizeTriageVerdicts(
   let goodPrice = 0;
   let waitForDrop = 0;
   let avoidInflated = 0;
+  let insufficientData = 0;
 
   for (let i = 0; i < results.length; i += 1) {
     const r = results[i];
     if (!r) continue;
+    if (r.insufficientData) {
+      insufficientData += 1;
+      continue;
+    }
     switch (r.verdict) {
       case 'buy_now':
         buyNow += 1;
@@ -347,6 +619,7 @@ export function summarizeTriageVerdicts(
     good_price: goodPrice,
     wait_for_drop: waitForDrop,
     avoid_inflated: avoidInflated,
+    insufficientData,
     total: buyNow + goodPrice + waitForDrop + avoidInflated,
   };
 }
@@ -366,17 +639,27 @@ export function rankTriageDeals(
       return { entry, advice, hasError, originalIndex };
     })
     .sort((a, b) => {
-      const aTier = a.advice ? 0 : a.hasError ? 2 : 1;
-      const bTier = b.advice ? 0 : b.hasError ? 2 : 1;
+      const aTier = a.advice
+        ? a.advice.insufficientData
+          ? 1
+          : 0
+        : a.hasError
+          ? 3
+          : 2;
+      const bTier = b.advice
+        ? b.advice.insufficientData
+          ? 1
+          : 0
+        : b.hasError
+          ? 3
+          : 2;
       if (aTier !== bTier) return aTier - bTier;
 
       if (a.advice && b.advice) {
-        const verdictDiff =
-          VERDICT_RANK[a.advice.verdict] - VERDICT_RANK[b.advice.verdict];
-        if (verdictDiff !== 0) return verdictDiff;
-
-        if (a.advice.insufficientData !== b.advice.insufficientData) {
-          return a.advice.insufficientData ? 1 : -1;
+        if (!a.advice.insufficientData && !b.advice.insufficientData) {
+          const verdictDiff =
+            VERDICT_RANK[a.advice.verdict] - VERDICT_RANK[b.advice.verdict];
+          if (verdictDiff !== 0) return verdictDiff;
         }
 
         const confDiff = b.advice.confidence - a.advice.confidence;
@@ -494,11 +777,18 @@ export function persistTriageWatchItems(
   deps?: {
     readonly upsertFn?: (item: WatchlistItem) => WatchlistItem[];
     readonly readWatchlistFn?: () => WatchlistItem[];
+    readonly maxItems?: number;
   }
 ): TriageWatchPersistResult {
   const upsertFn = deps?.upsertFn ?? upsertWatchlistItem;
   const readWatchlistFn = deps?.readWatchlistFn ?? getWatchlist;
+  const maxItems =
+    typeof deps?.maxItems === 'number' && Number.isFinite(deps.maxItems)
+      ? Math.max(0, Math.min(MAX_WATCHLIST_ITEMS, Math.floor(deps.maxItems)))
+      : MAX_WATCHLIST_ITEMS;
+
   const existingKeys = new Set<string>();
+  let initialReadFailed = false;
   try {
     const current = readWatchlistFn();
     for (let i = 0; i < current.length; i += 1) {
@@ -508,19 +798,37 @@ export function persistTriageWatchItems(
       }
     }
   } catch {
-    // Proceed cleanly; persistence confirmation re-read below handles failures.
+    initialReadFailed = true;
   }
 
   const attemptedSlugs: string[] = [];
   const skippedExistingSlugs: string[] = [];
+  const capacitySkippedSlugs: string[] = [];
+  const failedSlugs: string[] = [];
+  const seenBatchKeys = new Set<string>();
+  let remainingCapacity = Math.max(0, maxItems - existingKeys.size);
 
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
     if (!entry) continue;
     const slug = sanitizeTriageSlug(entry.productSlug);
     if (!slug) continue;
-    if (existingKeys.has(slug.toLowerCase())) {
+    const key = slug.toLowerCase();
+    if (seenBatchKeys.has(key)) continue;
+    seenBatchKeys.add(key);
+
+    if (initialReadFailed) {
+      failedSlugs.push(slug);
+      continue;
+    }
+    if (existingKeys.has(key)) {
       skippedExistingSlugs.push(slug);
+      continue;
+    }
+    // Check remaining watchlist capacity before inserting so existing alerts
+    // and custom target prices are never silently evicted by slice(0, 50).
+    if (remainingCapacity <= 0) {
+      capacitySkippedSlugs.push(slug);
       continue;
     }
     const advice = Object.hasOwn(resultsBySlug, entry.productSlug)
@@ -531,6 +839,8 @@ export function persistTriageWatchItems(
     } catch {
       // Fall through to persistence re-read check.
     }
+    existingKeys.add(key);
+    remainingCapacity -= 1;
     attemptedSlugs.push(slug);
   }
 
@@ -549,7 +859,6 @@ export function persistTriageWatchItems(
   }
 
   const confirmedSlugs: string[] = [];
-  const failedSlugs: string[] = [];
   for (let i = 0; i < attemptedSlugs.length; i += 1) {
     const slug = attemptedSlugs[i]!;
     if (persistedKeys.has(slug.toLowerCase())) {
@@ -559,7 +868,13 @@ export function persistTriageWatchItems(
     }
   }
 
-  return { confirmedSlugs, skippedExistingSlugs, failedSlugs, persistedItems };
+  return {
+    confirmedSlugs,
+    skippedExistingSlugs,
+    capacitySkippedSlugs,
+    failedSlugs,
+    persistedItems,
+  };
 }
 
 function createLinkedAbortController(
@@ -610,7 +925,7 @@ export interface RunBoundedDealsTriageBatchParams {
   readonly items: readonly CrossPlatformDealRadarItem[];
   readonly locale: DealsAiTriageLocale;
   readonly cache: Map<string, BuyOrWaitResult>;
-  readonly inFlight?: Map<string, Promise<TriageFetchOutcome>>;
+  readonly inFlight?: Map<string, TriageInFlightEntry>;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly maxConcurrency?: number;
@@ -630,7 +945,7 @@ export async function runBoundedDealsTriageBatch(
     items,
     locale,
     cache,
-    inFlight = new Map<string, Promise<TriageFetchOutcome>>(),
+    inFlight = new Map<string, TriageInFlightEntry>(),
     signal,
     fetchImpl = fetch,
     maxConcurrency,
@@ -659,16 +974,19 @@ export async function runBoundedDealsTriageBatch(
 
   const fetchOne = async (slug: string): Promise<TriageFetchOutcome> => {
     const cacheKey = buildDealsTriageCacheKey(slug, locale);
-    const existingPromise = inFlight.get(cacheKey);
-    if (existingPromise) {
-      return existingPromise;
+    const existing = inFlight.get(cacheKey);
+    if (existing && !existing.controller.signal.aborted) {
+      return existing.promise;
     }
 
+    const { controller, cleanup } = createLinkedAbortController(
+      signal,
+      timeoutMs
+    );
+    let inFlightEntry: TriageInFlightEntry | undefined;
+    let settled = false;
+
     const work = (async (): Promise<TriageFetchOutcome> => {
-      const { controller, cleanup } = createLinkedAbortController(
-        signal,
-        timeoutMs
-      );
       try {
         const url = `/api/v1/rate/buy-or-wait?slug=${encodeURIComponent(slug)}&locale=${locale}`;
         const response = await fetchImpl(url, {
@@ -680,6 +998,10 @@ export async function runBoundedDealsTriageBatch(
         if (signal?.aborted) {
           cancelUnreadResponseBody(response);
           return { kind: 'aborted' };
+        }
+        if (controller.signal.aborted) {
+          cancelUnreadResponseBody(response);
+          return { kind: 'error', message: copy.errorNetwork };
         }
         if (!response.ok) {
           cancelUnreadResponseBody(response);
@@ -715,6 +1037,12 @@ export async function runBoundedDealsTriageBatch(
         if (parsed.kind !== 'ok') {
           return { kind: 'error', message: copy.errorInvalidResponse };
         }
+        if (signal?.aborted) {
+          return { kind: 'aborted' };
+        }
+        if (controller.signal.aborted) {
+          return { kind: 'error', message: copy.errorNetwork };
+        }
         cache.set(cacheKey, parsed.data);
         return { kind: 'ok', data: parsed.data };
       } catch {
@@ -723,12 +1051,18 @@ export async function runBoundedDealsTriageBatch(
         }
         return { kind: 'error', message: copy.errorNetwork };
       } finally {
+        settled = true;
         cleanup();
-        inFlight.delete(cacheKey);
+        if (inFlightEntry && inFlight.get(cacheKey) === inFlightEntry) {
+          inFlight.delete(cacheKey);
+        }
       }
     })();
 
-    inFlight.set(cacheKey, work);
+    if (!settled) {
+      inFlightEntry = { promise: work, controller };
+      inFlight.set(cacheKey, inFlightEntry);
+    }
     return work;
   };
 
@@ -843,9 +1177,9 @@ export default function DealsAiTriage({
     done: 0,
     total: 0,
   });
-  const [activeVerdict, setActiveVerdict] = useState<'all' | BuyOrWaitVerdict>(
-    'all'
-  );
+  const [activeVerdict, setActiveVerdict] = useState<
+    'all' | BuyOrWaitVerdict | 'insufficient_data'
+  >('all');
   const [watchedSlugs, setWatchedSlugs] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     if (initialWatchedSlugs) {
@@ -862,12 +1196,26 @@ export default function DealsAiTriage({
     readonly text: string;
   } | null>(null);
 
-  const cacheRef = useRef<Map<string, BuyOrWaitResult>>(new Map());
-  const inFlightRef = useRef<Map<string, Promise<TriageFetchOutcome>>>(
-    new Map()
+  const eligibleSlugKey = useMemo(
+    () =>
+      eligible
+        .map((d) => d.productSlug.trim().toLowerCase())
+        .sort()
+        .join('|'),
+    [eligible]
   );
+  const scanIdentityKey = `${triageLocale}:${eligibleSlugKey}`;
+
+  const cacheRef = useRef<Map<string, BuyOrWaitResult>>(new Map());
+  const inFlightRef = useRef<Map<string, TriageInFlightEntry>>(new Map());
   const abortControllerRef = useRef<AbortController | null>(null);
-  const autoStartedRef = useRef(false);
+  const autoStartedKeyRef = useRef<string | null>(null);
+  const prevEligibleSlugKeyRef = useRef<string>(eligibleSlugKey);
+  const eligibleRef = useRef<readonly CrossPlatformDealRadarItem[]>(eligible);
+
+  useEffect(() => {
+    eligibleRef.current = eligible;
+  }, [eligible]);
 
   const syncWatchedFromStorage = useCallback(() => {
     if (typeof window === 'undefined') return;
@@ -960,7 +1308,12 @@ export default function DealsAiTriage({
         fetchImpl,
         maxConcurrency,
         onItemResult: (slug, outcome, fromCache) => {
-          if (controller.signal.aborted) return;
+          if (
+            controller.signal.aborted ||
+            abortControllerRef.current !== controller
+          ) {
+            return;
+          }
           if (outcome.kind === 'ok') {
             setResults((prev) => {
               const next = copyRecordWithoutProto(prev);
@@ -983,26 +1336,59 @@ export default function DealsAiTriage({
           }
         },
         onProgress: (done, total) => {
-          if (controller.signal.aborted) return;
+          if (
+            controller.signal.aborted ||
+            abortControllerRef.current !== controller
+          ) {
+            return;
+          }
           setProgress({ done, total });
         },
       });
 
-      if (abortControllerRef.current === controller) {
+      const isCurrent = abortControllerRef.current === controller;
+      if (isCurrent) {
         abortControllerRef.current = null;
       }
-      if (!batch.aborted) {
+      if (isCurrent && !batch.aborted) {
         setStatus('done');
       }
     },
     [fetchImpl, maxConcurrency, stopActiveScan, triageLocale]
   );
 
+  // Cancel and reset stale scan state whenever the eligible slug set changes.
   useEffect(() => {
-    if (!autoStart || autoStartedRef.current) return;
-    autoStartedRef.current = true;
-    void runAnalysis(eligible);
-  }, [autoStart, eligible, runAnalysis]);
+    if (prevEligibleSlugKeyRef.current === eligibleSlugKey) {
+      return;
+    }
+    prevEligibleSlugKeyRef.current = eligibleSlugKey;
+    stopActiveScan();
+    autoStartedKeyRef.current = null;
+    setStatus('idle');
+    setProgress({ done: 0, total: 0 });
+    setActiveVerdict('all');
+    setResults(Object.create(null));
+    setErrors(Object.create(null));
+    setCachedSlugs(Object.create(null));
+    setRuntimeSkippedPct(0);
+    setWatchNotice(null);
+  }, [eligibleSlugKey, stopActiveScan]);
+
+  // Reset the auto-start key on cleanup so React StrictMode double-mount
+  // cleanly restarts the initial scan instead of stalling in running state.
+  useEffect(() => {
+    if (!autoStart) return;
+    if (autoStartedKeyRef.current === scanIdentityKey) return;
+    autoStartedKeyRef.current = scanIdentityKey;
+    void runAnalysis(eligibleRef.current);
+    return () => {
+      if (autoStartedKeyRef.current === scanIdentityKey) {
+        autoStartedKeyRef.current = null;
+      }
+      stopActiveScan();
+    };
+  }, [autoStart, runAnalysis, scanIdentityKey, stopActiveScan]);
 
   const rankedEntries = useMemo(
     () => rankTriageDeals(eligible, results, errors),
@@ -1056,7 +1442,12 @@ export default function DealsAiTriage({
       if (activeVerdict === 'all') {
         return Boolean(advice) || hasError || status === 'running';
       }
-      return advice?.verdict === activeVerdict;
+      if (activeVerdict === 'insufficient_data') {
+        return Boolean(advice?.insufficientData);
+      }
+      return Boolean(
+        advice && !advice.insufficientData && advice.verdict === activeVerdict
+      );
     });
   }, [activeVerdict, errors, rankedEntries, results, status]);
 
@@ -1093,6 +1484,11 @@ export default function DealsAiTriage({
           tone: 'good',
           text: copy.singleWatchDone(displayName),
         });
+      } else if (outcome.capacitySkippedSlugs.length > 0) {
+        setWatchNotice({
+          tone: 'warn',
+          text: copy.watchCapacityFullNotice(MAX_WATCHLIST_ITEMS),
+        });
       } else {
         setWatchNotice({
           tone: 'warn',
@@ -1123,18 +1519,42 @@ export default function DealsAiTriage({
       }
     );
     replaceWatchedSlugsFromPersisted(outcome.persistedItems);
-    if (outcome.failedSlugs.length > 0 && outcome.confirmedSlugs.length > 0) {
+    const savedCount = outcome.confirmedSlugs.length;
+    const failedCount = outcome.failedSlugs.length;
+    const capacitySkippedCount = outcome.capacitySkippedSlugs.length;
+    if (capacitySkippedCount > 0 && failedCount > 0) {
       setWatchNotice({
         tone: 'warn',
-        text: copy.bulkWatchPartialFailure(
-          outcome.confirmedSlugs.length,
-          outcome.failedSlugs.length
+        text: copy.bulkWatchPartialMixed(
+          savedCount,
+          failedCount,
+          capacitySkippedCount,
+          MAX_WATCHLIST_ITEMS
         ),
       });
-    } else if (outcome.confirmedSlugs.length > 0) {
+    } else if (capacitySkippedCount > 0 && savedCount > 0) {
+      setWatchNotice({
+        tone: 'warn',
+        text: copy.bulkWatchCapacityPartial(
+          savedCount,
+          capacitySkippedCount,
+          MAX_WATCHLIST_ITEMS
+        ),
+      });
+    } else if (capacitySkippedCount > 0) {
+      setWatchNotice({
+        tone: 'warn',
+        text: copy.watchCapacityFullNotice(MAX_WATCHLIST_ITEMS),
+      });
+    } else if (failedCount > 0 && savedCount > 0) {
+      setWatchNotice({
+        tone: 'warn',
+        text: copy.bulkWatchPartialFailure(savedCount, failedCount),
+      });
+    } else if (savedCount > 0) {
       setWatchNotice({
         tone: 'good',
-        text: copy.bulkWatchDone(outcome.confirmedSlugs.length),
+        text: copy.bulkWatchDone(savedCount),
       });
     } else if (outcome.skippedExistingSlugs.length > 0) {
       setWatchNotice({
@@ -1342,7 +1762,9 @@ export default function DealsAiTriage({
       )}
 
       {/* Verdict filter chips */}
-      {(summary.total > 0 || errorCount > 0) && (
+      {(summary.total > 0 ||
+        summary.insufficientData > 0 ||
+        errorCount > 0) && (
         <div
           role="group"
           aria-label={copy.filterGroupLabel}
@@ -1358,7 +1780,9 @@ export default function DealsAiTriage({
             data-testid="deals-ai-triage-filter-all"
             className="min-h-[44px] motion-reduce:transition-none"
           >
-            {copy.filterAllLabel(summary.total + errorCount)}
+            {copy.filterAllLabel(
+              summary.total + summary.insufficientData + errorCount
+            )}
           </Button>
           {TRIAGE_VERDICT_ORDER.map((verdict) => (
             <Button
@@ -1374,11 +1798,29 @@ export default function DealsAiTriage({
               {copy.verdictLabels[verdict]} ({summary[verdict]})
             </Button>
           ))}
+          {summary.insufficientData > 0 && (
+            <Button
+              type="button"
+              variant={
+                activeVerdict === 'insufficient_data' ? 'secondary' : 'outline'
+              }
+              size="sm"
+              aria-pressed={activeVerdict === 'insufficient_data'}
+              onClick={() => setActiveVerdict('insufficient_data')}
+              data-testid="deals-ai-triage-filter-insufficient_data"
+              className="min-h-[44px] tabular-nums motion-reduce:transition-none"
+            >
+              {copy.insufficientDataBadge} ({summary.insufficientData})
+            </Button>
+          )}
         </div>
       )}
 
       {/* Ranked results grid */}
-      {(summary.total > 0 || errorCount > 0 || status === 'running') && (
+      {(summary.total > 0 ||
+        summary.insufficientData > 0 ||
+        errorCount > 0 ||
+        status === 'running') && (
         <div className="mt-[14px]" data-testid="deals-ai-triage-results">
           {visibleEntries.length === 0 ? (
             <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[16px] text-center text-[13px] text-fg-secondary">
@@ -1482,26 +1924,33 @@ export default function DealsAiTriage({
                   >
                     <div className="min-w-0">
                       <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
-                        <Badge
-                          variant={VERDICT_BADGE_VARIANT[advice.verdict]}
-                          className="whitespace-normal text-left"
-                        >
-                          {copy.verdictLabels[advice.verdict]}
-                        </Badge>
+                        {advice.insufficientData ? (
+                          <Badge
+                            variant="secondary"
+                            data-testid={`deals-ai-triage-insufficient-${slug}`}
+                            className="whitespace-normal text-left"
+                          >
+                            {copy.insufficientDataBadge}
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant={VERDICT_BADGE_VARIANT[advice.verdict]}
+                            className="whitespace-normal text-left"
+                          >
+                            {copy.verdictLabels[advice.verdict]}
+                          </Badge>
+                        )}
                         <Badge
                           variant={
-                            CONFIDENCE_BADGE_VARIANT[advice.confidenceBand]
+                            advice.insufficientData
+                              ? 'secondary'
+                              : CONFIDENCE_BADGE_VARIANT[advice.confidenceBand]
                           }
                           data-testid={`deals-ai-triage-confidence-${slug}`}
                           className="whitespace-normal text-left tabular-nums"
                         >
                           {confidenceText}
                         </Badge>
-                        {advice.insufficientData && (
-                          <Badge variant="secondary">
-                            {copy.insufficientDataBadge}
-                          </Badge>
-                        )}
                         {fromCache && (
                           <Badge variant="outline">{copy.cachedBadge}</Badge>
                         )}
@@ -1541,7 +1990,9 @@ export default function DealsAiTriage({
                           </span>
                         )}
                         <span className="text-[12px] text-fg-secondary">
-                          {copy.verdictHints[advice.verdict]}
+                          {advice.insufficientData
+                            ? copy.insufficientDataHint
+                            : copy.verdictHints[advice.verdict]}
                         </span>
                       </div>
                     </div>
@@ -1582,7 +2033,10 @@ export default function DealsAiTriage({
 
                     {/* Delta vs prior 30d floor */}
                     <div className="text-[12px] text-fg-secondary">
-                      {deltaText && priorFloor !== null && priorFloor > 0 ? (
+                      {!advice.insufficientData &&
+                      deltaText &&
+                      priorFloor !== null &&
+                      priorFloor > 0 ? (
                         <span>
                           <strong
                             className={cn(

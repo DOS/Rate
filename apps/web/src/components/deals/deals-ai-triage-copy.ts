@@ -36,6 +36,7 @@ export interface DealsAiTriageCopy {
   >;
   readonly confidenceChipLabel: (pct: number, bandLabel: string) => string;
   readonly insufficientDataBadge: string;
+  readonly insufficientDataHint: string;
   readonly cachedBadge: string;
   readonly currentPriceLabel: string;
   readonly marketLowPriceLabel: string;
@@ -46,11 +47,23 @@ export interface DealsAiTriageCopy {
   readonly watchBtn: string;
   readonly watchingBadge: string;
   readonly watchFailedNotice: string;
+  readonly watchCapacityFullNotice: (max: number) => string;
   readonly bulkWatchBtn: (count: number) => string;
   readonly bulkWatchDisabledBtn: string;
   readonly singleWatchDone: (name: string) => string;
   readonly bulkWatchDone: (count: number) => string;
   readonly bulkWatchPartialFailure: (saved: number, failed: number) => string;
+  readonly bulkWatchCapacityPartial: (
+    saved: number,
+    skipped: number,
+    max: number
+  ) => string;
+  readonly bulkWatchPartialMixed: (
+    saved: number,
+    failed: number,
+    skipped: number,
+    max: number
+  ) => string;
   readonly viewItemLink: string;
   readonly errorItemBadge: string;
   readonly errorNetwork: string;
@@ -118,6 +131,8 @@ const VI_COPY: DealsAiTriageCopy = {
   },
   confidenceChipLabel: (pct, bandLabel) => `Tin cậy ${pct}% - ${bandLabel}`,
   insufficientDataBadge: 'Chưa đủ dữ liệu',
+  insufficientDataHint:
+    'Chưa đủ lịch sử giá đã xác minh để xếp hạng thời điểm mua.',
   cachedBadge: 'Bộ nhớ đệm',
   currentPriceLabel: 'Giá hiện tại',
   marketLowPriceLabel: 'Giá thấp nhất (còn hàng)',
@@ -129,6 +144,8 @@ const VI_COPY: DealsAiTriageCopy = {
   watchingBadge: 'Đang theo dõi',
   watchFailedNotice:
     'Không thể lưu vào danh sách theo dõi (trình duyệt chặn lưu trữ hoặc bộ nhớ đầy).',
+  watchCapacityFullNotice: (max) =>
+    `Danh sách theo dõi đã đầy (${max}/${max}). Xóa bớt mục cũ trước khi thêm mới để giữ nguyên các cảnh báo đang có.`,
   bulkWatchBtn: (count) => `Tự theo dõi ${count} deal Nên mua ngay`,
   bulkWatchDisabledBtn: 'Không có deal Nên mua ngay mới',
   singleWatchDone: (name) =>
@@ -137,6 +154,10 @@ const VI_COPY: DealsAiTriageCopy = {
     `Đã xác nhận lưu ${count} deal Nên mua ngay vào danh sách theo dõi.`,
   bulkWatchPartialFailure: (saved, failed) =>
     `Đã lưu ${saved} deal; ${failed} deal không thể ghi vào danh sách theo dõi.`,
+  bulkWatchCapacityPartial: (saved, skipped, max) =>
+    `Đã lưu ${saved} deal; bỏ qua ${skipped} deal vì danh sách theo dõi đã đạt giới hạn ${max} mục (giữ nguyên các cảnh báo đang có).`,
+  bulkWatchPartialMixed: (saved, failed, skipped, max) =>
+    `Đã lưu ${saved} deal; ${failed} deal lỗi lưu trữ và bỏ qua ${skipped} deal do đạt giới hạn ${max} mục (giữ nguyên các cảnh báo đang có).`,
   viewItemLink: 'Xem sản phẩm',
   errorItemBadge: 'Lỗi kiểm tra',
   errorNetwork: 'Không thể kết nối máy chủ. Vui lòng thử lại.',
@@ -205,6 +226,8 @@ const EN_COPY: DealsAiTriageCopy = {
   },
   confidenceChipLabel: (pct, bandLabel) => `${pct}% confidence - ${bandLabel}`,
   insufficientDataBadge: 'Insufficient data',
+  insufficientDataHint:
+    'Not enough verified price history to score buy timing yet.',
   cachedBadge: 'Cached',
   currentPriceLabel: 'Current low',
   marketLowPriceLabel: 'Market low (in stock)',
@@ -216,6 +239,8 @@ const EN_COPY: DealsAiTriageCopy = {
   watchingBadge: 'Watching',
   watchFailedNotice:
     'Unable to save to watchlist (storage is unavailable or full).',
+  watchCapacityFullNotice: (max) =>
+    `Watchlist is full (${max}/${max}). Remove an older item before adding new ones so existing alerts are preserved.`,
   bulkWatchBtn: (count) => `Auto-watch ${count} Buy Now`,
   bulkWatchDisabledBtn: 'No new Buy Now deals',
   singleWatchDone: (name) => `Confirmed "${name}" saved to your watchlist.`,
@@ -223,6 +248,10 @@ const EN_COPY: DealsAiTriageCopy = {
     `Confirmed ${count} Buy Now deal${count === 1 ? '' : 's'} saved to your watchlist.`,
   bulkWatchPartialFailure: (saved, failed) =>
     `Saved ${saved} deal(s); ${failed} could not be persisted to your watchlist.`,
+  bulkWatchCapacityPartial: (saved, skipped, max) =>
+    `Saved ${saved} deal(s); skipped ${skipped} because your watchlist reached its ${max}-item limit (existing alerts preserved).`,
+  bulkWatchPartialMixed: (saved, failed, skipped, max) =>
+    `Saved ${saved} deal(s); ${failed} failed to save and ${skipped} skipped at the ${max}-item limit (existing alerts preserved).`,
   viewItemLink: 'View product',
   errorItemBadge: 'Check failed',
   errorNetwork: 'Could not reach the server. Please try again.',

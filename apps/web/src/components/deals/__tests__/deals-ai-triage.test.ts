@@ -19,6 +19,7 @@ import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import type { WatchlistItem } from '../../watchlist/watchlist-store';
+import DealFinderSsrFacade from '../DealFinderSsrFacade';
 import DealFinderWorkspace from '../DealFinderWorkspace';
 import DealsAiTriage, {
   buildDealsTriageCacheKey,
@@ -36,6 +37,7 @@ import DealsAiTriage, {
   resolveTriageWatchTargetPrice,
   runBoundedDealsTriageBatch,
   summarizeTriageVerdicts,
+  type TriageInFlightEntry,
 } from '../DealsAiTriage';
 import LazyDealsAiTriage from '../LazyDealsAiTriage';
 import {
@@ -47,6 +49,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const copyPath = join(here, '..', 'deals-ai-triage-copy.ts');
 const triagePath = join(here, '..', 'DealsAiTriage.tsx');
 const lazyTriagePath = join(here, '..', 'LazyDealsAiTriage.tsx');
+const facadePath = join(here, '..', 'DealFinderSsrFacade.tsx');
 const workspacePath = join(here, '..', 'DealFinderWorkspace.tsx');
 
 const EM_EN_DASH_RE = /[\u2013\u2014]|&[mn]dash;/i;
@@ -231,6 +234,7 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
         ...Object.values(copy.confidenceBandLabels),
         copy.confidenceChipLabel(82, copy.confidenceBandLabels.high),
         copy.insufficientDataBadge,
+        copy.insufficientDataHint,
         copy.cachedBadge,
         copy.currentPriceLabel,
         copy.marketLowPriceLabel,
@@ -241,11 +245,14 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
         copy.watchBtn,
         copy.watchingBadge,
         copy.watchFailedNotice,
+        copy.watchCapacityFullNotice(50),
         copy.bulkWatchBtn(3),
         copy.bulkWatchDisabledBtn,
         copy.singleWatchDone('Phone X'),
         copy.bulkWatchDone(3),
         copy.bulkWatchPartialFailure(2, 1),
+        copy.bulkWatchCapacityPartial(1, 2, 50),
+        copy.bulkWatchPartialMixed(1, 1, 1, 50),
         copy.viewItemLink,
         copy.errorItemBadge,
         copy.errorNetwork,
@@ -478,7 +485,7 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     assert.equal(abortedRes.aborted, true);
     assert.equal(calledAfterAbort, false);
 
-    // Timeout safety.
+    // Timeout safety (including a fetchImpl that ignores abort signal and resolves late).
     const timeoutRes = await runBoundedDealsTriageBatch({
       items: [makeRadarDeal('slow-deal')],
       locale: 'en',
@@ -495,6 +502,45 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     assert.equal(
       timeoutRes.errors['slow-deal'],
       resolveDealsAiTriageCopy('en').errorNetwork
+    );
+
+    const lateCache = new Map<string, BuyOrWaitResult>();
+    const lateTimeoutRes = await runBoundedDealsTriageBatch({
+      items: [makeRadarDeal('late-deal'), makeRadarDeal('after-late-deal')],
+      locale: 'en',
+      cache: lateCache,
+      maxConcurrency: 1,
+      timeoutMs: 15,
+      fetchImpl: async (input) => {
+        const slug = new URL(
+          typeof input === 'string' ? input : input.toString(),
+          'https://rate.vn'
+        ).searchParams.get('slug');
+        if (slug === 'late-deal') {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return new Response(
+            JSON.stringify({ ok: true, data: makeAdvice(slug, 'buy_now') }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: makeAdvice('after-late-deal', 'good_price'),
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    assert.equal(lateTimeoutRes.aborted, false);
+    assert.equal(
+      lateTimeoutRes.errors['late-deal'],
+      resolveDealsAiTriageCopy('en').errorNetwork
+    );
+    assert.equal(lateCache.has('late-deal:en'), false);
+    assert.equal(
+      lateTimeoutRes.results['after-late-deal']?.verdict,
+      'good_price'
     );
 
     // Payload parser rejects invalid confidence / verdict / oversized target.
@@ -521,6 +567,129 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
       ),
       { kind: 'invalid' }
     );
+
+    // Payload parser normalizes dataStatus:'insufficient_data', strips extra
+    // properties, clears suggested target on insufficient data, and sanitizes reasons.
+    const dirtyPayload = {
+      ok: true,
+      data: {
+        ...makeAdvice('clean-slug', 'buy_now', {
+          dataStatus: 'insufficient_data',
+          insufficientData: false,
+          suggestedTargetPriceVnd: 12_000_000,
+        }),
+        reasons: [
+          'Good price\u0007 \u2014 verified\u2013floor\n\tnow',
+          '   ',
+          'r2',
+          'r3',
+          'r4',
+          `r5-${'x'.repeat(300)}`,
+          'r6-dropped',
+        ],
+        canonicalUrl: 'javascript:alert(1)',
+        unexpectedField: 'must-be-dropped',
+      },
+    };
+    const parsedClean = parseBuyOrWaitResponse(dirtyPayload, 'clean-slug');
+    assert.equal(parsedClean.kind, 'ok');
+    if (parsedClean.kind === 'ok') {
+      assert.equal(parsedClean.data.insufficientData, true);
+      assert.equal(parsedClean.data.dataStatus, 'insufficient_data');
+      assert.equal(parsedClean.data.suggestedTargetPriceVnd, null);
+      assert.equal(parsedClean.data.canonicalUrl, '');
+      assert.equal(Object.hasOwn(parsedClean.data, 'unexpectedField'), false);
+      assert.equal(parsedClean.data.reasons.length, 5);
+      assert.equal(
+        parsedClean.data.reasons[0],
+        'Good price - verified-floor now'
+      );
+      assert.equal(parsedClean.data.reasons[4]!.length <= 240, true);
+      for (const reason of parsedClean.data.reasons) {
+        assert.equal(EM_EN_DASH_RE.test(reason), false);
+      }
+    }
+  });
+
+  it('prevents aborted in-flight entries from poisoning or deleting immediate re-analyze entries', async () => {
+    const sharedInFlight = new Map<string, TriageInFlightEntry>();
+    const cache = new Map<string, BuyOrWaitResult>();
+    const deals = [makeRadarDeal('race-slug')];
+    const firstGate: { resolve?: () => void } = {};
+    let firstAborted = false;
+    let fetchCalls = 0;
+
+    const mockFetch: typeof fetch = async (_input, init) => {
+      fetchCalls += 1;
+      const callNum = fetchCalls;
+      if (callNum === 1) {
+        return new Promise<Response>((resolve) => {
+          init?.signal?.addEventListener('abort', () => {
+            firstAborted = true;
+          });
+          firstGate.resolve = () => {
+            resolve(
+              new Response(
+                JSON.stringify({
+                  ok: true,
+                  data: makeAdvice('race-slug', 'avoid_inflated'),
+                }),
+                { status: 200 }
+              )
+            );
+          };
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: makeAdvice('race-slug', 'buy_now'),
+        }),
+        { status: 200 }
+      );
+    };
+
+    const controller1 = new AbortController();
+    const run1 = runBoundedDealsTriageBatch({
+      items: deals,
+      locale: 'en',
+      cache,
+      inFlight: sharedInFlight,
+      signal: controller1.signal,
+      fetchImpl: mockFetch,
+    });
+
+    // Abort run1 before it resolves, then immediately launch run2.
+    controller1.abort();
+    assert.equal(firstAborted, true);
+
+    const controller2 = new AbortController();
+    const run2 = runBoundedDealsTriageBatch({
+      items: deals,
+      locale: 'en',
+      cache,
+      inFlight: sharedInFlight,
+      signal: controller2.signal,
+      fetchImpl: mockFetch,
+    });
+
+    const entry2 = sharedInFlight.get('race-slug:en');
+    assert.ok(entry2, 'run2 must install its own inFlight entry');
+    assert.equal(entry2.controller.signal.aborted, false);
+
+    // Now settle run1 late: its finally must NOT delete run2's inFlight entry.
+    firstGate.resolve?.();
+    const res1 = await run1;
+    assert.equal(res1.aborted, true);
+    assert.equal(sharedInFlight.get('race-slug:en'), entry2);
+
+    const res2 = await run2;
+    assert.equal(res2.aborted, false);
+    assert.equal(res2.results['race-slug']?.verdict, 'buy_now');
+    assert.equal(fetchCalls, 2);
+    assert.equal(sharedInFlight.has('race-slug:en'), false);
+    assert.equal(cache.get('race-slug:en')?.verdict, 'buy_now');
   });
 
   it('ranks deals by verdict order, confidence, savings, and summarizes buckets', () => {
@@ -550,27 +719,28 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     const errors = { 'error-1': 'network failed' };
 
     const ranked = rankTriageDeals(entries, results, errors);
+    const summary = summarizeTriageVerdicts(Object.values(results));
+    assert.deepEqual(summary, {
+      buy_now: 2,
+      good_price: 1,
+      wait_for_drop: 1,
+      avoid_inflated: 1,
+      insufficientData: 1,
+      total: 5,
+    });
+
     assert.deepEqual(
       ranked.map((d) => d.productSlug),
       [
         'buy-high-conf',
         'buy-low-conf',
-        'buy-insufficient',
         'good-1',
         'wait-1',
         'avoid-1',
+        'buy-insufficient',
         'error-1',
       ]
     );
-
-    const summary = summarizeTriageVerdicts(Object.values(results));
-    assert.deepEqual(summary, {
-      buy_now: 3,
-      good_price: 1,
-      wait_for_drop: 1,
-      avoid_inflated: 1,
-      total: 6,
-    });
 
     assert.equal(formatTriageDeltaVsPriorFloor(-6.3, 'en'), '-6.3%');
     assert.equal(formatTriageDeltaVsPriorFloor(4.2, 'vi'), '+4,2%');
@@ -707,7 +877,91 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
       }
     );
     assert.deepEqual(failedOutcome.confirmedSlugs, []);
+    assert.deepEqual(failedOutcome.capacitySkippedSlugs, []);
     assert.deepEqual(failedOutcome.failedSlugs, ['buy-1', 'good-1']);
+
+    // 50-item watchlist capacity: existing custom-target alerts are never evicted.
+    const existing49: WatchlistItem[] = Array.from({ length: 49 }, (_, i) => ({
+      ...buildTriageWatchlistItem(
+        makeRadarDeal(`existing-${i + 1}`, { priceCurrent: 10_000_000 }),
+        null,
+        'en'
+      ),
+      targetPrice: 8_000_000 + i * 1_000,
+    }));
+    const capStore: WatchlistItem[] = [...existing49];
+    const newCandidates = [
+      makeRadarDeal('new-buy-1', { priceCurrent: 12_000_000 }),
+      makeRadarDeal('new-buy-2', { priceCurrent: 13_000_000 }),
+      makeRadarDeal('new-buy-3', { priceCurrent: 14_000_000 }),
+    ];
+    const capResults: Record<string, BuyOrWaitResult> = {
+      'new-buy-1': makeAdvice('new-buy-1', 'buy_now'),
+      'new-buy-2': makeAdvice('new-buy-2', 'buy_now'),
+      'new-buy-3': makeAdvice('new-buy-3', 'buy_now'),
+    };
+    let capUpserts = 0;
+    const capOutcome = persistTriageWatchItems(
+      newCandidates,
+      capResults,
+      'en',
+      {
+        upsertFn: (item) => {
+          capUpserts += 1;
+          capStore.unshift(item);
+          return capStore.slice(0, 50);
+        },
+        readWatchlistFn: () => [...capStore],
+      }
+    );
+    assert.equal(capUpserts, 1);
+    assert.deepEqual(capOutcome.confirmedSlugs, ['new-buy-1']);
+    assert.deepEqual(capOutcome.capacitySkippedSlugs, [
+      'new-buy-2',
+      'new-buy-3',
+    ]);
+    assert.deepEqual(capOutcome.failedSlugs, []);
+    assert.equal(capStore.length, 50);
+    // Oldest existing alert (existing-49) and its custom target remain intact.
+    const oldestExisting = capStore.find((item) => item.slug === 'existing-49');
+    assert.equal(oldestExisting?.targetPrice, 8_048_000);
+
+    // At 50/50 full capacity: 0 inserts, 0 evictions.
+    let fullUpserts = 0;
+    const fullOutcome = persistTriageWatchItems(
+      [newCandidates[1]!, newCandidates[2]!],
+      capResults,
+      'en',
+      {
+        upsertFn: () => {
+          fullUpserts += 1;
+          return [...capStore];
+        },
+        readWatchlistFn: () => [...capStore],
+      }
+    );
+    assert.equal(fullUpserts, 0);
+    assert.deepEqual(fullOutcome.confirmedSlugs, []);
+    assert.deepEqual(fullOutcome.capacitySkippedSlugs, [
+      'new-buy-2',
+      'new-buy-3',
+    ]);
+    assert.deepEqual(fullOutcome.failedSlugs, []);
+
+    // When initial watchlist read throws, fail closed (never risk silent eviction).
+    let throwUpserts = 0;
+    const throwOutcome = persistTriageWatchItems([buyNow], results, 'en', {
+      upsertFn: () => {
+        throwUpserts += 1;
+        return [];
+      },
+      readWatchlistFn: () => {
+        throw new Error('storage blocked');
+      },
+    });
+    assert.equal(throwUpserts, 0);
+    assert.deepEqual(throwOutcome.confirmedSlugs, []);
+    assert.deepEqual(throwOutcome.failedSlugs, ['buy-1']);
   });
 
   it('renders zero-fetch trigger shell, active triage results, and mounts inside DealFinderWorkspace', () => {
@@ -802,6 +1056,23 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     assert.ok(activeHtml.includes('87% confidence - High'));
     assert.ok(activeHtml.includes('Insufficient data'));
     assert.ok(
+      activeHtml.includes('data-testid="deals-ai-triage-insufficient-phone-b"')
+    );
+    assert.ok(
+      activeHtml.includes(
+        'data-testid="deals-ai-triage-filter-insufficient_data"'
+      )
+    );
+    assert.ok(activeHtml.includes('Insufficient data (1)'));
+    assert.ok(activeHtml.includes('Wait for drop (0)'));
+    assert.ok(activeHtml.includes('All (2)'));
+    assert.ok(
+      activeHtml.includes(
+        'Not enough verified price history to score buy timing yet.'
+      )
+    );
+    assert.equal(activeHtml.includes('Above optimal entry zone'), false);
+    assert.ok(
       activeHtml.includes('data-testid="deals-ai-triage-watched-phone-a"')
     );
     assert.ok(
@@ -827,6 +1098,50 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     );
     assert.ok(
       allErrorHtml.includes('data-testid="deals-ai-triage-retry-err-a"')
+    );
+
+    // Mounted inside DealFinderSsrFacade between deals-shopping-intent-strip and radarGoodTitle.
+    const facadeHtml = renderWithProviders(
+      React.createElement(DealFinderSsrFacade, {
+        products: [],
+        dealRadar: makeRadarPayload(deals),
+      }),
+      'en'
+    );
+    const facadeIntentIdx = facadeHtml.indexOf(
+      'data-testid="deals-shopping-intent-strip"'
+    );
+    const facadeTriageIdx = facadeHtml.indexOf(
+      'data-testid="deals-ai-triage-trigger"'
+    );
+    const facadeGenuineListIdx = facadeHtml.indexOf(
+      'rate-radar-list-title is-good'
+    );
+    assert.ok(
+      facadeIntentIdx > 0,
+      'DealFinderSsrFacade must render deals-shopping-intent-strip'
+    );
+    assert.ok(
+      facadeTriageIdx > facadeIntentIdx,
+      'LazyDealsAiTriage must mount after deals-shopping-intent-strip in DealFinderSsrFacade'
+    );
+    assert.ok(
+      facadeGenuineListIdx > facadeTriageIdx,
+      'LazyDealsAiTriage must mount before radarGoodTitle in DealFinderSsrFacade'
+    );
+    assert.equal(EM_EN_DASH_RE.test(facadeHtml), false);
+
+    const facadeTrapsOnlyHtml = renderWithProviders(
+      React.createElement(DealFinderSsrFacade, {
+        products: [],
+        dealRadar: makeRadarPayload(deals),
+        initialUrlState: { saleMode: 'inflated_presale_warnings' },
+      }),
+      'en'
+    );
+    assert.equal(
+      facadeTrapsOnlyHtml.includes('data-testid="deals-ai-triage-trigger"'),
+      false
     );
 
     // Mounted inside DealFinderWorkspace above genuine deals list.
@@ -867,12 +1182,14 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     const copySrc = readFileSync(copyPath, 'utf8');
     const triageSrc = readFileSync(triagePath, 'utf8');
     const lazySrc = readFileSync(lazyTriagePath, 'utf8');
+    const facadeSrc = readFileSync(facadePath, 'utf8');
     const workspaceSrc = readFileSync(workspacePath, 'utf8');
 
     for (const [label, src] of [
       ['deals-ai-triage-copy.ts', copySrc],
       ['DealsAiTriage.tsx', triageSrc],
       ['LazyDealsAiTriage.tsx', lazySrc],
+      ['DealFinderSsrFacade.tsx', facadeSrc],
       ['DealFinderWorkspace.tsx', workspaceSrc],
     ] as const) {
       assert.equal(
@@ -886,6 +1203,15 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
         `${label} must not import react-icons`
       );
     }
+
+    assert.ok(facadeSrc.includes('<LazyDealsAiTriage'));
+    assert.equal(
+      triageSrc.includes('as unknown as BuyOrWaitResult'),
+      false,
+      'DealsAiTriage must not use unsafe BuyOrWaitResult cast'
+    );
+    assert.ok(triageSrc.includes('inFlight.get(cacheKey) === inFlightEntry'));
+    assert.ok(triageSrc.includes('MAX_WATCHLIST_ITEMS'));
 
     for (const [label, src] of [
       ['DealsAiTriage.tsx', triageSrc],
