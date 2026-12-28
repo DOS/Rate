@@ -70,6 +70,12 @@ export const BASELINE_MCP_RESOURCE_TEMPLATES = Object.freeze([
   'rate://reviewers/{slug}',
 ]);
 export const COMPLETION_DIGEST_URI_TEMPLATE = 'rate://digest/deals/{category}';
+export const WAVE198_MCP_RESOURCE_TEMPLATE_COUNT = 8;
+export const WAVE198_MCP_RESOURCE_TEMPLATES = Object.freeze([
+  ...BASELINE_MCP_RESOURCE_TEMPLATES,
+  COMPLETION_DIGEST_URI_TEMPLATE,
+]);
+export const EXPECTED_AGENT_COMPLETION_METHOD = 'completion/complete';
 export const COMPLETION_PRODUCT_URI_TEMPLATE = 'rate://product/{category}/{slug}';
 export const COMPLETION_VERSUS_URI_TEMPLATE = 'rate://versus/{slugA}-vs-{slugB}';
 export const COMPLETION_PROMPT_BUILD_PLAN = 'build-shopping-plan';
@@ -2726,6 +2732,85 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
   };
 }
 
+const RESERVED_NON_PRODUCT_SEGMENTS = new Set([
+  '.well-known',
+  'api',
+  'businesses',
+  'categories',
+  'chains',
+  'deals',
+  'developers',
+  'mcp',
+  'merchants',
+  'reviewers',
+  'versus',
+]);
+
+function normalizeKnownProductCategories(input) {
+  const map = new Map();
+  if (!input) return map;
+
+  const addEntry = (rawSlug, rawCategory) => {
+    const slugLower = String(rawSlug ?? '').trim().toLowerCase();
+    if (!slugLower || !SLUG_RE.test(slugLower)) return;
+    const rawValues =
+      rawCategory instanceof Set || Array.isArray(rawCategory)
+        ? rawCategory
+        : [rawCategory];
+    for (const val of rawValues) {
+      const catLower = String(val ?? '').trim().toLowerCase();
+      if (!catLower || !CATEGORY_SLUG_RE.test(catLower)) continue;
+      if (!map.has(slugLower)) {
+        map.set(slugLower, new Set());
+      }
+      map.get(slugLower).add(catLower);
+    }
+  };
+
+  if (input instanceof Map) {
+    for (const [slug, cat] of input.entries()) {
+      addEntry(slug, cat);
+    }
+  } else if (isPlainObject(input)) {
+    for (const key of Object.keys(input)) {
+      if (Object.hasOwn(input, key)) {
+        addEntry(key, input[key]);
+      }
+    }
+  }
+
+  return map;
+}
+
+function collectCanonicalProductCategories(urls, targetMap = new Map()) {
+  if (!Array.isArray(urls)) return targetMap;
+  for (const rawUrl of urls) {
+    if (!isCanonicalRateUrl(rawUrl)) continue;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (segments.length !== 2) continue;
+    const catLower = segments[0].toLowerCase();
+    const slugLower = segments[1].toLowerCase();
+    if (
+      RESERVED_NON_PRODUCT_SEGMENTS.has(catLower) ||
+      !CATEGORY_SLUG_RE.test(catLower) ||
+      !SLUG_RE.test(slugLower)
+    ) {
+      continue;
+    }
+    if (!targetMap.has(slugLower)) {
+      targetMap.set(slugLower, new Set());
+    }
+    targetMap.get(slugLower).add(catLower);
+  }
+  return targetMap;
+}
+
 /**
  * Evaluates MCP `completion/complete` for prompt context (`context.arguments.locale`)
  * and multi-placeholder resource templates (`rate://product/{category}/{slug}` and
@@ -2746,6 +2831,11 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
     contextArguments = {},
     valueKind = 'slug',
     expectedLocale = null,
+    expectedCategory = null,
+    knownProductCategories = null,
+    categoryMemberSlugs = null,
+    strictCategoryMembership = true,
+    requireCategoryOverlap = false,
     excludeValues = [],
     forbidSubstring = null,
     requireNonEmpty = true,
@@ -2890,6 +2980,93 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
     )
   );
 
+  const expectedCatLower =
+    typeof expectedCategory === 'string' && expectedCategory.trim()
+      ? expectedCategory.trim().toLowerCase()
+      : null;
+  const hasCategoryEvidence =
+    expectedCatLower !== null &&
+    (knownProductCategories !== null || categoryMemberSlugs !== null);
+  const categoryMemberMatches = [];
+  const crossCategoryMismatches = [];
+  const unverifiedCategorySlugs = [];
+
+  if (hasCategoryEvidence) {
+    const knownMap = normalizeKnownProductCategories(knownProductCategories);
+    const hasMemberAllowlist = categoryMemberSlugs !== null;
+    const memberSet = hasMemberAllowlist
+      ? new Set(
+          Array.from(categoryMemberSlugs, (entry) => String(entry ?? '').trim().toLowerCase()).filter(
+            Boolean
+          )
+        )
+      : null;
+    const categoryErrors = [];
+
+    if (!isJsonRpcOk) {
+      categoryErrors.push('invalid completion envelope');
+    } else {
+      for (const v of values) {
+        if (typeof v !== 'string') continue;
+        const lower = v.trim().toLowerCase();
+        if (!lower) continue;
+
+        const knownCats = knownMap.get(lower);
+        if (knownCats && knownCats.size > 0) {
+          const conflictingCats = [...knownCats].filter((cat) => cat !== expectedCatLower);
+          if (conflictingCats.length > 0) {
+            crossCategoryMismatches.push(`${v} (${conflictingCats.join(',')})`);
+            continue;
+          }
+          if (knownCats.has(expectedCatLower)) {
+            categoryMemberMatches.push(v);
+            continue;
+          }
+        }
+
+        if (memberSet !== null) {
+          if (memberSet.has(lower)) {
+            categoryMemberMatches.push(v);
+          } else if (strictCategoryMembership) {
+            crossCategoryMismatches.push(`${v} (not in ${expectedCatLower})`);
+          } else {
+            unverifiedCategorySlugs.push(v);
+          }
+        } else {
+          unverifiedCategorySlugs.push(v);
+        }
+      }
+
+      if (crossCategoryMismatches.length > 0) {
+        categoryErrors.push(
+          `cross-category or non-member slug(s) for "${expectedCatLower}": ${crossCategoryMismatches.join(', ')}`
+        );
+      } else if (
+        !strictCategoryMembership &&
+        requireCategoryOverlap &&
+        memberSet !== null &&
+        memberSet.size > 0 &&
+        values.length > 0 &&
+        categoryMemberMatches.length === 0
+      ) {
+        categoryErrors.push(
+          `none of the returned slugs matched verified "${expectedCatLower}" category evidence`
+        );
+      }
+    }
+
+    checks.push(
+      makeCheck(
+        'category_membership_valid',
+        categoryErrors.length === 0,
+        categoryErrors.length === 0
+          ? `Category membership check passed for "${expectedCatLower}" (${categoryMemberMatches.length} confirmed, ${unverifiedCategorySlugs.length} unverified, 0 cross-category).`
+          : `Category membership check failed: ${categoryErrors.join('; ')}.`,
+        crossCategoryMismatches[0] ?? `${categoryMemberMatches.length}/${values.length}`
+      )
+    );
+  }
+
   const hygiene = inspectTextHygiene(rawText);
   checks.push(
     makeCheck(
@@ -2940,6 +3117,11 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
       argumentValue,
       contextArguments,
       expectedLocale,
+      expectedCategory: expectedCatLower,
+      categoryMembershipEvaluated: hasCategoryEvidence,
+      categoryMemberMatchCount: categoryMemberMatches.length,
+      crossCategoryMismatches,
+      unverifiedCategorySlugs,
       valueCount: values.length,
       total: completion?.total ?? null,
       hasMore: completion?.hasMore ?? null,
@@ -2960,6 +3142,9 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
     latencyMs = 0,
     headers = {},
     requiredSkills = REQUIRED_AGENT_CARD_SKILLS,
+    expectedCompletionMethod = EXPECTED_AGENT_COMPLETION_METHOD,
+    minResourceTemplateCount = WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+    expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -3030,6 +3215,53 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
       readonlyExtensionsOk
         ? `All ${extensions.length} agent-card extensions declare params.readOnly=true.`
         : 'One or more agent-card extensions missing params.readOnly=true.'
+    )
+  );
+
+  const expectedMcpExtensionUri = `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`;
+  const mcpExtension = extensions.find(
+    (ext) => isPlainObject(ext) && ext.uri === expectedMcpExtensionUri
+  );
+  const mcpParams =
+    isPlainObject(mcpExtension) && isPlainObject(mcpExtension.params)
+      ? mcpExtension.params
+      : null;
+  const mcpCompletionsErrors = [];
+  if (!mcpExtension) {
+    mcpCompletionsErrors.push('missing MCP extension entry');
+  } else if (!mcpParams) {
+    mcpCompletionsErrors.push('missing MCP extension params');
+  } else {
+    if (mcpParams.completions !== true) {
+      mcpCompletionsErrors.push(`expected completions=true, got ${String(mcpParams.completions)}`);
+    }
+    if (mcpParams.completionMethod !== expectedCompletionMethod) {
+      mcpCompletionsErrors.push(
+        `expected completionMethod="${expectedCompletionMethod}", got ${JSON.stringify(mcpParams.completionMethod)}`
+      );
+    }
+    if (
+      !Number.isInteger(mcpParams.resourceTemplateCount) ||
+      mcpParams.resourceTemplateCount < minResourceTemplateCount
+    ) {
+      mcpCompletionsErrors.push(
+        `expected resourceTemplateCount>=${minResourceTemplateCount}, got ${String(mcpParams.resourceTemplateCount)}`
+      );
+    }
+    if (mcpParams.digestDealCategories !== expectedDigestDealCategories) {
+      mcpCompletionsErrors.push(
+        `expected digestDealCategories=${expectedDigestDealCategories}, got ${String(mcpParams.digestDealCategories)}`
+      );
+    }
+  }
+  checks.push(
+    makeCheck(
+      'mcp_completions_discovery',
+      mcpCompletionsErrors.length === 0,
+      mcpCompletionsErrors.length === 0
+        ? `MCP extension advertises completions=true, ${expectedCompletionMethod}, ${mcpParams.resourceTemplateCount} resource templates, and ${expectedDigestDealCategories} Deal Radar categories.`
+        : `agent-card.json MCP completions discovery invalid: ${mcpCompletionsErrors.join('; ')}.`,
+      mcpCompletionsErrors[0] ?? `${mcpParams.resourceTemplateCount}/${mcpParams.digestDealCategories}`
     )
   );
 
@@ -3114,6 +3346,11 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
       skillIds,
       missingSkills,
       extensionCount: extensions.length,
+      mcpExtensionFound: Boolean(mcpExtension),
+      completionsDiscoveryValid: mcpCompletionsErrors.length === 0,
+      completionMethod: mcpParams ? (mcpParams.completionMethod ?? null) : null,
+      resourceTemplateCount: mcpParams ? (mcpParams.resourceTemplateCount ?? null) : null,
+      digestDealCategories: mcpParams ? (mcpParams.digestDealCategories ?? null) : null,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -3142,12 +3379,18 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
+    expectedCompletionMethod = EXPECTED_AGENT_COMPLETION_METHOD,
+    expectedMaxCompletionValues = MAX_MCP_COMPLETION_VALUES,
+    expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
+    minResourceTemplateCount = WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+    requiredDigestTemplate = COMPLETION_DIGEST_URI_TEMPLATE,
     requiredTools = REQUIRED_MCP_TOOLS,
     requiredResources = REQUIRED_MCP_RESOURCES,
     requiredPrompts = REQUIRED_MCP_PROMPTS,
     mcpToolsDetails = null,
     mcpResourcesDetails = null,
     mcpPromptsDetails = null,
+    mcpResourceTemplatesDetails = null,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -3261,6 +3504,92 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     )
   );
 
+  const completionsErrors = [];
+  if (!isPlainObject(parsed)) {
+    completionsErrors.push('invalid server-card.json object');
+  } else {
+    if (!isPlainObject(parsed.capabilities) || !isPlainObject(parsed.capabilities.completions)) {
+      completionsErrors.push('capabilities.completions must be a plain object');
+    }
+    if (!isPlainObject(parsed.completions)) {
+      completionsErrors.push('completions metadata must be a plain object');
+    } else {
+      if (parsed.completions.method !== expectedCompletionMethod) {
+        completionsErrors.push(
+          `expected completions.method="${expectedCompletionMethod}", got ${JSON.stringify(parsed.completions.method)}`
+        );
+      }
+      if (parsed.completions.maxValues !== expectedMaxCompletionValues) {
+        completionsErrors.push(
+          `expected completions.maxValues=${expectedMaxCompletionValues}, got ${String(parsed.completions.maxValues)}`
+        );
+      }
+      if (parsed.completions.digestDealCategories !== expectedDigestDealCategories) {
+        completionsErrors.push(
+          `expected completions.digestDealCategories=${expectedDigestDealCategories}, got ${String(parsed.completions.digestDealCategories)}`
+        );
+      }
+    }
+  }
+  checks.push(
+    makeCheck(
+      'completions_capability_valid',
+      completionsErrors.length === 0,
+      completionsErrors.length === 0
+        ? `server-card.json advertises capabilities.completions with ${expectedCompletionMethod}, maxValues=${expectedMaxCompletionValues}, and digestDealCategories=${expectedDigestDealCategories}.`
+        : `server-card.json completions capability invalid: ${completionsErrors.join('; ')}.`,
+      completionsErrors[0] ?? `${expectedCompletionMethod}/${expectedMaxCompletionValues}/${expectedDigestDealCategories}`
+    )
+  );
+
+  const cardResourceTemplates =
+    isPlainObject(parsed) && Array.isArray(parsed.resourceTemplates)
+      ? parsed.resourceTemplates
+      : [];
+  const cardTemplateUris = cardResourceTemplates
+    .filter((t) => isPlainObject(t) && typeof t.uriTemplate === 'string' && t.uriTemplate.trim())
+    .map((t) => t.uriTemplate);
+  const templateParityEvaluated = Array.isArray(mcpResourceTemplatesDetails?.templateUris);
+  const templateParityErrors = [];
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.resourceTemplates)) {
+    templateParityErrors.push('missing resourceTemplates array');
+  } else {
+    if (cardTemplateUris.length !== cardResourceTemplates.length) {
+      templateParityErrors.push('one or more resourceTemplates missing valid uriTemplate');
+    }
+    if (new Set(cardTemplateUris).size !== cardTemplateUris.length) {
+      templateParityErrors.push('duplicate uriTemplate entries in resourceTemplates');
+    }
+    if (cardTemplateUris.length < minResourceTemplateCount) {
+      templateParityErrors.push(
+        `expected at least ${minResourceTemplateCount} resource templates, got ${cardTemplateUris.length}`
+      );
+    }
+    if (requiredDigestTemplate && !cardTemplateUris.includes(requiredDigestTemplate)) {
+      templateParityErrors.push(`missing required template ${requiredDigestTemplate}`);
+    }
+    if (
+      templateParityEvaluated &&
+      !sameStringSet(cardTemplateUris, mcpResourceTemplatesDetails.templateUris)
+    ) {
+      templateParityErrors.push(
+        `drift vs live resources/templates/list (card=${cardTemplateUris.length}, mcp=${mcpResourceTemplatesDetails.templateUris.length})`
+      );
+    }
+  }
+  checks.push(
+    makeCheck(
+      'resource_templates_parity',
+      templateParityErrors.length === 0,
+      templateParityErrors.length === 0
+        ? templateParityEvaluated
+          ? `server-card.json exposes ${cardTemplateUris.length} resource templates matching live MCP resources/templates/list.`
+          : `server-card.json exposes ${cardTemplateUris.length} resource templates including ${requiredDigestTemplate}.`
+        : `server-card.json resourceTemplates check failed: ${templateParityErrors.join('; ')}.`,
+      templateParityErrors[0] ?? String(cardTemplateUris.length)
+    )
+  );
+
   const links = isPlainObject(parsed?.links) ? parsed.links : {};
   const urlsToCheck = isPlainObject(parsed)
     ? [
@@ -3301,6 +3630,14 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     }
     if (!sameStringSet(promptNames, mcpPromptsDetails.promptNames)) {
       parityMismatches.push(`prompts(card=${promptNames.length}, mcp=${mcpPromptsDetails.promptNames.length})`);
+    }
+    if (
+      templateParityEvaluated &&
+      !sameStringSet(cardTemplateUris, mcpResourceTemplatesDetails.templateUris)
+    ) {
+      parityMismatches.push(
+        `resourceTemplates(card=${cardTemplateUris.length}, mcp=${mcpResourceTemplatesDetails.templateUris.length})`
+      );
     }
     checks.push(
       makeCheck(
@@ -3361,6 +3698,11 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       toolCount: tools.length,
       resourceCount: resources.length,
       promptCount: prompts.length,
+      completionsCapabilityValid: completionsErrors.length === 0,
+      resourceTemplateCount: cardTemplateUris.length,
+      resourceTemplateUris: cardTemplateUris,
+      resourceTemplatesParityEvaluated: templateParityEvaluated,
+      resourceTemplatesParityPassed: templateParityErrors.length === 0,
       parityEvaluated,
       parityPassed: parityEvaluated && parityMismatches.length === 0,
       parityMismatches,
@@ -3653,7 +3995,7 @@ export function buildDryRunFixtures({
     },
   ];
 
-  const resourceTemplates = BASELINE_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
+  const resourceTemplates = WAVE198_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
     uriTemplate,
     name: `template-${idx + 1}`,
     title: `Rate Template ${idx + 1}`,
@@ -3832,7 +4174,13 @@ export function buildDryRunFixtures({
       extensions: [
         {
           uri: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
-          params: { readOnly: true },
+          params: {
+            readOnly: true,
+            completions: true,
+            completionMethod: EXPECTED_AGENT_COMPLETION_METHOD,
+            resourceTemplateCount: WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+            digestDealCategories: EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
+          },
         },
         {
           uri: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
@@ -3880,8 +4228,20 @@ export function buildDryRunFixtures({
       legacyMcpJson: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       apiCatalog: `${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
     },
+    capabilities: {
+      tools: { listChanged: false },
+      resources: { subscribe: false, listChanged: false },
+      prompts: { listChanged: false },
+      completions: {},
+    },
+    completions: {
+      method: EXPECTED_AGENT_COMPLETION_METHOD,
+      maxValues: MAX_MCP_COMPLETION_VALUES,
+      digestDealCategories: EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
+    },
     tools: tools.map((t) => ({ ...t, readOnly: true })),
     resources,
+    resourceTemplates,
     prompts,
   };
 
@@ -4369,6 +4729,10 @@ export async function runAgentContractProbe(options = {}) {
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
     minResourceTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+    knownProductCategories: callerKnownProductCategories = null,
+    categoryMemberSlugs: callerCategoryMemberSlugs = null,
+    strictCategoryMembership = undefined,
+    requireCategoryOverlap = false,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
     delayMs = DEFAULT_DELAY_MS,
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -4649,19 +5013,20 @@ export async function runAgentContractProbe(options = {}) {
   }
 
   // 7. MCP resources/templates/list (>= 7 templates, merge-order independent)
+  let mcpResourceTemplatesDetails = null;
   try {
     const res = dryRun
       ? fixtures.mcpResourceTemplatesList
       : await postMcp('probe-resource-templates-list-1', 'resources/templates/list', {});
-    probes.push(
-      evaluateMcpResourceTemplatesList(res.body, {
-        httpStatus: res.httpStatus,
-        latencyMs: res.latencyMs,
-        headers: res.headers,
-        minTemplateCount: minResourceTemplateCount,
-        maxLatencyMs,
-      })
-    );
+    const probe = evaluateMcpResourceTemplatesList(res.body, {
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      minTemplateCount: minResourceTemplateCount,
+      maxLatencyMs,
+    });
+    mcpResourceTemplatesDetails = probe.details;
+    probes.push(probe);
   } catch (error) {
     probes.push(
       buildErrorProbeRecord({
@@ -4797,6 +5162,10 @@ export async function runAgentContractProbe(options = {}) {
   }
 
   // 8d. MCP completion/complete (rate://product/{category}/{slug} with context category)
+  // Deferred evaluation runs right after buy-or-wait so category membership can be
+  // checked against independently resolved canonical URLs without extra HTTP calls.
+  const productCompletionProbeIndex = probes.length;
+  let pendingProductCompletion = null;
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-resource-product-slug'
@@ -4809,23 +5178,8 @@ export async function runAgentContractProbe(options = {}) {
           argument: { name: 'slug', value: '' },
           context: { arguments: contextArguments },
         });
-    probes.push(
-      evaluateMcpContextCompletion(res.body, {
-        probeId: 'mcp_completion_resource_product_slug',
-        probeLabel: `MCP completion/complete (${COMPLETION_PRODUCT_URI_TEMPLATE})`,
-        httpStatus: res.httpStatus,
-        latencyMs: res.latencyMs,
-        headers: res.headers,
-        expectedId,
-        refType: 'ref/resource',
-        refLabel: COMPLETION_PRODUCT_URI_TEMPLATE,
-        argumentName: 'slug',
-        argumentValue: '',
-        contextArguments,
-        valueKind: 'slug',
-        maxLatencyMs,
-      })
-    );
+    pendingProductCompletion = { res, expectedId, contextArguments };
+    probes.push(null);
   } catch (error) {
     probes.push(
       buildErrorProbeRecord({
@@ -5055,6 +5409,7 @@ export async function runAgentContractProbe(options = {}) {
   }
 
   // 13. REST buy-or-wait
+  let buyOrWaitDetails = null;
   try {
     const res = dryRun
       ? fixtures.buyOrWait
@@ -5068,17 +5423,17 @@ export async function runAgentContractProbe(options = {}) {
           state: paceState,
           delayMs,
         });
-    probes.push(
-      evaluateBuyOrWait(res.body, {
-        httpStatus: res.httpStatus,
-        latencyMs: res.latencyMs,
-        headers: res.headers,
-        expectedSlug: slug,
-        expectedLocale: locale,
-        maxLatencyMs,
-        requestPath: buyOrWaitPath,
-      })
-    );
+    const probe = evaluateBuyOrWait(res.body, {
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      expectedSlug: slug,
+      expectedLocale: locale,
+      maxLatencyMs,
+      requestPath: buyOrWaitPath,
+    });
+    buyOrWaitDetails = probe.details;
+    probes.push(probe);
   } catch (error) {
     probes.push(
       buildErrorProbeRecord({
@@ -5088,6 +5443,55 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: buyOrWaitPath,
         error,
       })
+    );
+  }
+
+  // Finalize deferred 8d product completion probe using independently resolved category evidence
+  if (pendingProductCompletion !== null) {
+    const resolvedCategoryMap = normalizeKnownProductCategories(callerKnownProductCategories);
+    collectCanonicalProductCategories(jsonProbeDetails?.itemCanonicalUrls, resolvedCategoryMap);
+    collectCanonicalProductCategories(filteredJsonDetails?.itemCanonicalUrls, resolvedCategoryMap);
+    if (buyOrWaitDetails?.canonicalUrl) {
+      collectCanonicalProductCategories([buyOrWaitDetails.canonicalUrl], resolvedCategoryMap);
+    }
+
+    const filteredCategoryLower = filteredCategory.toLowerCase();
+    const resolvedMemberSlugs = new Set(
+      callerCategoryMemberSlugs
+        ? Array.from(callerCategoryMemberSlugs, (entry) => String(entry ?? '').trim().toLowerCase()).filter(
+            Boolean
+          )
+        : []
+    );
+    for (const [knownSlug, knownCats] of resolvedCategoryMap.entries()) {
+      if (knownCats.has(filteredCategoryLower)) {
+        resolvedMemberSlugs.add(knownSlug);
+      }
+    }
+
+    probes[productCompletionProbeIndex] = evaluateMcpContextCompletion(
+      pendingProductCompletion.res.body,
+      {
+        probeId: 'mcp_completion_resource_product_slug',
+        probeLabel: `MCP completion/complete (${COMPLETION_PRODUCT_URI_TEMPLATE})`,
+        httpStatus: pendingProductCompletion.res.httpStatus,
+        latencyMs: pendingProductCompletion.res.latencyMs,
+        headers: pendingProductCompletion.res.headers,
+        expectedId: pendingProductCompletion.expectedId,
+        refType: 'ref/resource',
+        refLabel: COMPLETION_PRODUCT_URI_TEMPLATE,
+        argumentName: 'slug',
+        argumentValue: '',
+        contextArguments: pendingProductCompletion.contextArguments,
+        valueKind: 'slug',
+        expectedCategory: filteredCategory,
+        knownProductCategories: resolvedCategoryMap,
+        categoryMemberSlugs: resolvedMemberSlugs,
+        strictCategoryMembership:
+          strictCategoryMembership ?? (callerCategoryMemberSlugs !== null),
+        requireCategoryOverlap,
+        maxLatencyMs,
+      }
     );
   }
 
@@ -5150,6 +5554,7 @@ export async function runAgentContractProbe(options = {}) {
       mcpToolsDetails,
       mcpResourcesDetails,
       mcpPromptsDetails,
+      mcpResourceTemplatesDetails,
       maxLatencyMs,
     });
     serverCardParityPassed = Boolean(probe.details.parityPassed);
