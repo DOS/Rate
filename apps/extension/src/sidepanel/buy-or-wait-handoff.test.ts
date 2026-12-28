@@ -8,10 +8,14 @@ import { MAX_VALID_EXTENSION_VND_PRICE } from '../security-guards.js';
 import {
   AI_DEAL_HUNT_WATCHLIST_HASH,
   MAX_AI_DEAL_HUNT_INTENT_LEN,
+  SMART_TARGET_MIN_FLOOR_VND,
   buildExtensionAiDealHuntHref,
+  buildExtensionCompareAlternativesHref,
   getBuyOrWaitHandoffCopy,
   isSmartTargetReached,
   resolveBuyOrWaitHandoffLocale,
+  sanitizeCompareSlug,
+  stepSmartTargetPriceVnd,
 } from './buy-or-wait-handoff.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,6 +51,11 @@ function testCopyAndLocaleResolution(): void {
     );
     assert.equal(viCopy.formatCompactVnd(27_900_000), '27,9 tri\u1ec7u');
     assert.equal(viCopy.formatCompactVnd(850_000), '850k');
+    assert.equal(viCopy.compareAlternativesLabel, 'So s\u00e1nh thay th\u1ebf');
+    assert.equal(viCopy.stepperDownLabel, '-5%');
+    assert.equal(viCopy.stepperUpLabel, '+5%');
+    assert.ok(viCopy.stepperDownAria.startsWith(viCopy.stepperDownLabel));
+    assert.ok(viCopy.stepperUpAria.startsWith(viCopy.stepperUpLabel));
 
     setUiLocale('en');
     assert.equal(resolveBuyOrWaitHandoffLocale(undefined), 'en');
@@ -56,12 +65,24 @@ function testCopyAndLocaleResolution(): void {
     assert.equal(enCopy.aiDealHuntProminentLabel, 'Hunt a Better Deal with AI');
     assert.equal(enCopy.formatCompactVnd(27_900_000), '27.9M VND');
     assert.equal(enCopy.formatCompactVnd(850_000), '850k VND');
+    assert.equal(enCopy.compareAlternativesLabel, 'Compare Alternatives');
+    assert.equal(enCopy.stepperDownLabel, '-5%');
+    assert.equal(enCopy.stepperUpLabel, '+5%');
+    assert.ok(enCopy.stepperDownAria.startsWith(enCopy.stepperDownLabel));
+    assert.ok(enCopy.stepperUpAria.startsWith(enCopy.stepperUpLabel));
 
     for (const copy of [viCopy, enCopy]) {
       const sample = [
         copy.aiDealHuntLabel,
         copy.aiDealHuntProminentLabel,
         copy.aiDealHuntAriaPrefix,
+        copy.compareAlternativesLabel,
+        copy.stepperGroupAria,
+        copy.stepperDownLabel,
+        copy.stepperUpLabel,
+        copy.stepperDownAria,
+        copy.stepperUpAria,
+        copy.hitBadgeTitle,
         copy.targetReachedPill,
         copy.defaultProductLabel,
         copy.formatSingleQuery('iPhone 16', copy.formatPriceHint('25M VND')),
@@ -346,6 +367,165 @@ function testIsSmartTargetReached(): void {
   assert.equal(isSmartTargetReached(undefined), false);
 }
 
+function testBuildExtensionCompareAlternativesHref(): void {
+  const href = buildExtensionCompareAlternativesHref({
+    apiBaseUrl: 'https://rate.vn',
+    categorySlug: 'smartphones',
+    slug: 'iphone-16-pro-256gb',
+  });
+  assert.ok(href);
+  assert.equal(
+    href,
+    'https://rate.vn/compare?cat=smartphones&amp;slugs=iphone-16-pro-256gb'
+  );
+  const parsed = new URL(decodeHtmlAttr(href!));
+  assert.equal(parsed.origin, 'https://rate.vn');
+  assert.equal(parsed.pathname, '/compare');
+  assert.equal(parsed.searchParams.get('cat'), 'smartphones');
+  assert.equal(parsed.searchParams.get('slugs'), 'iphone-16-pro-256gb');
+
+  // Disallowed origin falls back to https://rate.vn; localhost allowed
+  const evil = buildExtensionCompareAlternativesHref({
+    apiBaseUrl: 'https://evil.example',
+    categorySlug: 'laptops',
+    slug: 'macbook-air-m3',
+  });
+  assert.equal(
+    evil,
+    'https://rate.vn/compare?cat=laptops&amp;slugs=macbook-air-m3'
+  );
+  const local = buildExtensionCompareAlternativesHref({
+    apiBaseUrl: 'http://localhost:3000/',
+    categorySlug: 'laptops',
+    slug: 'macbook-air-m3',
+  });
+  assert.equal(
+    local,
+    'http://localhost:3000/compare?cat=laptops&amp;slugs=macbook-air-m3'
+  );
+
+  // Exclude non-retail, place, org, bank-savings, and unknown categories
+  for (const badCat of [
+    'bank-savings',
+    'banks',
+    'bank-branches',
+    'restaurants',
+    'cafes',
+    'hotels',
+    'chains',
+    'unknown-cat',
+    '../admin',
+    '__proto__',
+    '',
+  ]) {
+    assert.equal(
+      buildExtensionCompareAlternativesHref({
+        apiBaseUrl: 'https://rate.vn',
+        categorySlug: badCat,
+        slug: 'iphone-16-pro-256gb',
+      }),
+      null,
+      `compare link must be null for category ${badCat}`
+    );
+  }
+
+  // Reject unsafe slugs
+  for (const badSlug of [
+    '',
+    'a',
+    '../etc/passwd',
+    'foo..bar',
+    'foo/bar',
+    'bad slug',
+    '__proto__',
+    'constructor',
+    'prototype',
+    'null',
+    'undefined',
+    'x'.repeat(121),
+    'bad\u0000slug',
+    'bad\uD800slug',
+    'a,b',
+  ]) {
+    assert.equal(sanitizeCompareSlug(badSlug), null);
+    assert.equal(
+      buildExtensionCompareAlternativesHref({
+        apiBaseUrl: 'https://rate.vn',
+        categorySlug: 'smartphones',
+        slug: badSlug,
+      }),
+      null,
+      `compare link must be null for slug ${badSlug}`
+    );
+  }
+
+  // Prototype-poisoned / null inputs return null
+  const protoInput = Object.create({
+    apiBaseUrl: 'https://rate.vn',
+    categorySlug: 'smartphones',
+    slug: 'iphone-16-pro-256gb',
+  }) as Record<string, unknown>;
+  assert.equal(buildExtensionCompareAlternativesHref(protoInput), null);
+  assert.equal(buildExtensionCompareAlternativesHref(null), null);
+  assert.equal(buildExtensionCompareAlternativesHref(undefined), null);
+}
+
+function testStepSmartTargetPriceVnd(): void {
+  // Deterministic -5% / +5% rounding across tiers
+  assert.equal(stepSmartTargetPriceVnd(20_000_000, -5), 19_000_000);
+  assert.equal(stepSmartTargetPriceVnd(20_000_000, 5), 21_000_000);
+  assert.equal(stepSmartTargetPriceVnd(26_500_000, -5), 25_200_000);
+  assert.equal(stepSmartTargetPriceVnd(26_500_000, 5), 27_800_000);
+  assert.equal(stepSmartTargetPriceVnd(1_000_000, -5), 950_000);
+  assert.equal(stepSmartTargetPriceVnd(1_000_000, 5), 1_100_000);
+  assert.equal(stepSmartTargetPriceVnd(100_000, -5), 95_000);
+  assert.equal(stepSmartTargetPriceVnd(100_000, 5), 110_000);
+  assert.equal(stepSmartTargetPriceVnd(20_000_000, 0), 20_000_000);
+
+  // Clamps cleanly at floor and max valid VND price
+  assert.equal(
+    stepSmartTargetPriceVnd(10_500, -5, SMART_TARGET_MIN_FLOOR_VND),
+    10_000
+  );
+  assert.equal(stepSmartTargetPriceVnd(10_000, -5), 10_000);
+  assert.equal(stepSmartTargetPriceVnd(10_000, -150, 10_000), 10_000);
+  assert.equal(stepSmartTargetPriceVnd(5_000, -5, 4_000), 5_000);
+  assert.equal(
+    stepSmartTargetPriceVnd(MAX_VALID_EXTENSION_VND_PRICE, 5),
+    MAX_VALID_EXTENSION_VND_PRICE
+  );
+  assert.equal(
+    stepSmartTargetPriceVnd(990_000_000, 5),
+    MAX_VALID_EXTENSION_VND_PRICE
+  );
+
+  // Reject invalid currentVnd / deltaPct
+  for (const badPrice of [
+    null,
+    undefined,
+    0,
+    -0,
+    -10_000,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    MAX_VALID_EXTENSION_VND_PRICE + 1,
+    '20000000',
+  ]) {
+    assert.equal(stepSmartTargetPriceVnd(badPrice, 5), null);
+  }
+  for (const badDelta of [
+    null,
+    undefined,
+    -0,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '-5',
+  ]) {
+    assert.equal(stepSmartTargetPriceVnd(20_000_000, badDelta), null);
+  }
+}
+
 function testSourceHygiene(): void {
   const src = fs.readFileSync(
     path.resolve(__dirname, 'buy-or-wait-handoff.ts'),
@@ -374,8 +554,10 @@ function main(): void {
   testCopyAndLocaleResolution();
   testBuildExtensionAiDealHuntHref();
   testIsSmartTargetReached();
+  testBuildExtensionCompareAlternativesHref();
+  testStepSmartTargetPriceVnd();
   testSourceHygiene();
-  process.stdout.write('All buy-or-wait-handoff tests passed (4 groups).\n');
+  process.stdout.write('All buy-or-wait-handoff tests passed (6 groups).\n');
 }
 
 main();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setUiLocale } from '../i18n.js';
+import { setUiLocale, t } from '../i18n.js';
 import {
   BUY_OR_WAIT_MAX_RESPONSE_BYTES,
   createBuyOrWaitRequestTracker,
@@ -452,6 +452,36 @@ function testRenderBuyOrWaitCardHtml(): void {
           html.includes('href="https://rate.vn/watchlist?intent=') &&
             html.includes('#shopping-intent"')
         );
+        assert.ok(html.includes('data-buy-or-wait-compare-link="true"'));
+        assert.ok(
+          html.includes(
+            'href="https://rate.vn/compare?cat=smartphones&amp;slugs=iphone-16-pro-256gb"'
+          )
+        );
+        assert.ok(
+          html.includes(
+            locale === 'vi'
+              ? 'So s\u00e1nh thay th\u1ebf'
+              : 'Compare Alternatives'
+          )
+        );
+        assert.ok(html.includes('data-buy-or-wait-step-delta="-5"'));
+        assert.ok(html.includes('data-buy-or-wait-step-delta="5"'));
+        assert.ok(
+          html.includes(
+            locale === 'vi'
+              ? 'aria-label="-5%: Gi\u1ea3m gi\u00e1 m\u1ee5c ti\u00eau 5%"'
+              : 'aria-label="-5%: Lower target price by 5%"'
+          )
+        );
+        assert.ok(
+          html.includes(
+            locale === 'vi'
+              ? 'aria-label="+5%: T\u0103ng gi\u00e1 m\u1ee5c ti\u00eau 5%"'
+              : 'aria-label="+5%: Raise target price by 5%"'
+          )
+        );
+        assert.equal(/\bonclick=/i.test(html), false);
         const expectedHandoffLabel =
           locale === 'vi'
             ? expectProminent
@@ -647,7 +677,7 @@ function testRenderBuyOrWaitCardHtml(): void {
     );
     assert.ok(subMinHtml.includes('EU Omnibus 30d'));
 
-    // canPinTarget: false hides pin button while keeping suggested target visible
+    // canPinTarget: false hides pin button and stepper while keeping suggested target visible
     const noPinBaselineHtml = renderBuyOrWaitCardHtml(validAdvice, {
       apiBaseUrl: 'https://rate.vn',
       locale: 'en',
@@ -658,6 +688,27 @@ function testRenderBuyOrWaitCardHtml(): void {
       noPinBaselineHtml.includes('data-buy-or-wait-pin-btn="true"'),
       false
     );
+    assert.equal(
+      noPinBaselineHtml.includes('data-buy-or-wait-step-btn="true"'),
+      false
+    );
+    // Missing or non-retail category omits Compare Alternatives link
+    for (const nonRetailCat of [
+      undefined,
+      'bank-savings',
+      'restaurants',
+      'banks',
+    ]) {
+      const noCompareHtml = renderBuyOrWaitCardHtml(validAdvice, {
+        apiBaseUrl: 'https://rate.vn',
+        categorySlug: nonRetailCat,
+        locale: 'en',
+      });
+      assert.equal(
+        noCompareHtml.includes('data-buy-or-wait-compare-link="true"'),
+        false
+      );
+    }
 
     // Absolute detailUrl preserves ?v= variant query parameter
     const variantLinkHtml = renderBuyOrWaitCardHtml(validAdvice, {
@@ -740,6 +791,9 @@ function testSourceAndHtmlContracts(): void {
   assert.ok(sidepanelHtml.includes('id="buy-or-wait-slot"'));
   assert.ok(sidepanelHtml.includes('.bow-handoff-link'));
   assert.ok(sidepanelHtml.includes('.bow-target-hit-pill'));
+  assert.ok(sidepanelHtml.includes('.bow-target-stepper'));
+  assert.ok(sidepanelHtml.includes('.bow-step-btn'));
+  assert.ok(sidepanelHtml.includes('.bow-compare-link'));
   assert.equal(/\bonclick=/i.test(sidepanelHtml), false);
   assert.ok(sidepanelSrc.includes("from './buy-or-wait-view.js'"));
   assert.ok(sidepanelSrc.includes("from './buy-or-wait-handoff.js'"));
@@ -776,6 +830,10 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     const listeners = new Map<string, Array<(e?: unknown) => void>>();
     let html = '';
     let bowPinBtn: MockEl | null = null;
+    let bowStepDownBtn: MockEl | null = null;
+    let bowStepUpBtn: MockEl | null = null;
+    let bowTargetPriceEl: MockEl | null = null;
+    let bowTargetHitSlotEl: MockEl | null = null;
     const el: MockEl = {
       id,
       get innerHTML() {
@@ -793,6 +851,36 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
           }
         } else {
           bowPinBtn = null;
+        }
+        if (next.includes('data-buy-or-wait-step-delta="-5"')) {
+          bowStepDownBtn = makeEl(`${id}-bow-step-down`);
+          bowStepDownBtn.setAttribute('data-buy-or-wait-step-delta', '-5');
+        } else {
+          bowStepDownBtn = null;
+        }
+        if (next.includes('data-buy-or-wait-step-delta="5"')) {
+          bowStepUpBtn = makeEl(`${id}-bow-step-up`);
+          bowStepUpBtn.setAttribute('data-buy-or-wait-step-delta', '5');
+        } else {
+          bowStepUpBtn = null;
+        }
+        if (next.includes('data-buy-or-wait-target-price="true"')) {
+          bowTargetPriceEl = makeEl(`${id}-bow-target-price`);
+          const priceMatch = next.match(
+            /data-buy-or-wait-target-price="true">([^<]*)</
+          );
+          bowTargetPriceEl.textContent = priceMatch?.[1] ?? '';
+        } else {
+          bowTargetPriceEl = null;
+        }
+        if (next.includes('data-buy-or-wait-target-hit-slot="true"')) {
+          bowTargetHitSlotEl = makeEl(`${id}-bow-hit-slot`);
+          const hitMatch = next.match(
+            /data-buy-or-wait-target-hit-slot="true">([\s\S]*?)<\/div>/
+          );
+          bowTargetHitSlotEl.innerHTML = hitMatch?.[1] ?? '';
+        } else {
+          bowTargetHitSlotEl = null;
         }
       },
       textContent: '',
@@ -818,6 +906,17 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
       querySelectorAll(sel) {
         if (sel === '[data-buy-or-wait-pin-btn="true"]') {
           return bowPinBtn ? [bowPinBtn] : [];
+        }
+        if (sel === '[data-buy-or-wait-step-btn="true"]') {
+          return [bowStepDownBtn, bowStepUpBtn].filter(
+            (x): x is MockEl => x !== null
+          );
+        }
+        if (sel === '[data-buy-or-wait-target-price="true"]') {
+          return bowTargetPriceEl ? [bowTargetPriceEl] : [];
+        }
+        if (sel === '[data-buy-or-wait-target-hit-slot="true"]') {
+          return bowTargetHitSlotEl ? [bowTargetHitSlotEl] : [];
         }
         return [];
       },
@@ -856,6 +955,7 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     pinnedAlerts: [],
   };
   const fetchedUrls: string[] = [];
+  const smartTargetMessages: Array<{ slug: unknown; reached: unknown }> = [];
 
   try {
     g.document = {
@@ -906,6 +1006,13 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
       },
       runtime: {
         sendMessage: async (msg: Record<string, unknown>) => {
+          if (msg.type === 'RATE_SMART_TARGET_STATUS') {
+            smartTargetMessages.push({
+              slug: msg.slug,
+              reached: msg.reached,
+            });
+            return { ok: true, applied: true };
+          }
           if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
             return {
               ok: true,
@@ -1028,6 +1135,55 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     assert.equal(replacedPins[0]!.slug, 'iphone-16-pro-256gb');
     assert.equal(replacedPins[0]!.targetPriceVnd, 26_500_000);
     assert.equal(replaceBtn!.getAttribute('aria-pressed'), 'true');
+
+    // +5% stepper raises target from 26.5M to 27.8M; another +5% raises to 29.2M (>= 28.99M live price -> HIT)
+    const stepBtns = bowSlot.querySelectorAll(
+      '[data-buy-or-wait-step-btn="true"]'
+    );
+    assert.equal(stepBtns.length, 2, 'both -5% and +5% steppers must exist');
+    const stepDown = stepBtns[0]!;
+    const stepUp = stepBtns[1]!;
+    const hitSlot = bowSlot.querySelectorAll(
+      '[data-buy-or-wait-target-hit-slot="true"]'
+    )[0]!;
+    const priceEl = bowSlot.querySelectorAll(
+      '[data-buy-or-wait-target-price="true"]'
+    )[0]!;
+
+    stepUp.click();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    let steppedPins = storedState.pinnedAlerts as Array<{
+      targetPriceVnd: number;
+    }>;
+    assert.equal(steppedPins[0]!.targetPriceVnd, 27_800_000);
+    assert.ok(priceEl.textContent.includes('27,800,000'));
+    assert.equal(hitSlot.innerHTML.includes('bow-target-hit-pill'), false);
+
+    stepUp.click();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    steppedPins = storedState.pinnedAlerts as Array<{
+      targetPriceVnd: number;
+    }>;
+    assert.equal(steppedPins[0]!.targetPriceVnd, 29_200_000);
+    assert.ok(priceEl.textContent.includes('29,200,000'));
+    assert.ok(hitSlot.innerHTML.includes('data-buy-or-wait-target-hit="true"'));
+    assert.deepEqual(smartTargetMessages[smartTargetMessages.length - 1], {
+      slug: 'iphone-16-pro-256gb',
+      reached: true,
+    });
+
+    // -5% stepper lowers target back below live price -> HIT clears deterministically
+    stepDown.click();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    steppedPins = storedState.pinnedAlerts as Array<{
+      targetPriceVnd: number;
+    }>;
+    assert.equal(steppedPins[0]!.targetPriceVnd, 27_700_000);
+    assert.equal(hitSlot.innerHTML.includes('bow-target-hit-pill'), false);
+    assert.deepEqual(smartTargetMessages[smartTargetMessages.length - 1], {
+      slug: 'iphone-16-pro-256gb',
+      reached: false,
+    });
   } finally {
     if (prevDocument === undefined) delete g.document;
     else g.document = prevDocument;
@@ -1038,6 +1194,271 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
   }
 }
 
+async function testServiceWorkerSmartTargetBadge(): Promise<void> {
+  const g = globalThis as Record<string, unknown>;
+  const prevChrome = g.chrome;
+  const prevSetTimeout = g.setTimeout;
+
+  type MessageHandler = (
+    message: Record<string, unknown>,
+    sender: Record<string, unknown>,
+    sendResponse: (resp: unknown) => void
+  ) => boolean | void;
+
+  const badgeTextByTab = new Map<number, string>();
+  const badgeColorByTab = new Map<number, string>();
+  const titleByTab = new Map<number, string>();
+  const sessionStore: Record<string, unknown> = {
+    lookup_tab_7: {
+      matchStatus: 'exact_listing',
+      masterProduct: { slug: 'iphone-16-pro-256gb' },
+      priceAssessment: { verdict: 'inflated_fake_sale' },
+    },
+    lookup_tab_9: {
+      matchStatus: 'exact_listing',
+      masterProduct: { slug: 'galaxy-s25-ultra' },
+      priceAssessment: { verdict: 'above_market' },
+    },
+  };
+  let activeTabId = 7;
+  let onMessageListener: MessageHandler | null = null;
+  const runtimeId = 'rate-ext-test-id';
+
+  const sendMsg = (
+    message: Record<string, unknown>,
+    sender: Record<string, unknown>
+  ): Promise<Record<string, unknown>> =>
+    new Promise((resolve) => {
+      assert.ok(onMessageListener);
+      const handled = onMessageListener!(message, sender, (resp) => {
+        resolve((resp ?? {}) as Record<string, unknown>);
+      });
+      if (!handled) {
+        // Sync reply already invoked; fallback timer safety
+        (prevSetTimeout as typeof setTimeout)(() => resolve({}), 10);
+      }
+    });
+
+  try {
+    badgeTextByTab.set(7, '!');
+    badgeColorByTab.set(7, '#d83030');
+    badgeTextByTab.set(9, '!');
+    badgeColorByTab.set(9, '#f59e0b');
+
+    g.chrome = {
+      i18n: { getMessage: () => '' },
+      runtime: {
+        id: runtimeId,
+        getManifest: () => ({ version: '2.1.2' }),
+        getURL: (p: string) => `chrome-extension://${runtimeId}/${p}`,
+        onStartup: { addListener: () => {} },
+        onInstalled: { addListener: () => {} },
+        onMessage: {
+          addListener: (fn: MessageHandler) => {
+            onMessageListener = fn;
+          },
+        },
+      },
+      tabs: {
+        query: async () => [{ id: activeTabId, url: 'https://shopee.vn/item' }],
+        create: async () => ({ id: 99 }),
+      },
+      storage: {
+        local: {
+          get: async () => ({}),
+          set: async () => {},
+          remove: async () => {},
+        },
+        session: {
+          get: async (keys?: string | string[]) => {
+            if (typeof keys === 'string') {
+              return { [keys]: sessionStore[keys] };
+            }
+            return { ...sessionStore };
+          },
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(sessionStore, items);
+          },
+        },
+      },
+      sidePanel: {
+        setPanelBehavior: async () => {},
+        open: async () => {},
+      },
+      action: {
+        setBadgeText: async ({
+          text,
+          tabId,
+        }: {
+          text: string;
+          tabId?: number;
+        }) => {
+          if (typeof tabId === 'number') badgeTextByTab.set(tabId, text);
+        },
+        setBadgeBackgroundColor: async ({
+          color,
+          tabId,
+        }: {
+          color: string;
+          tabId?: number;
+        }) => {
+          if (typeof tabId === 'number') badgeColorByTab.set(tabId, color);
+        },
+        setTitle: async ({
+          title,
+          tabId,
+        }: {
+          title: string;
+          tabId?: number;
+        }) => {
+          if (typeof tabId === 'number') titleByTab.set(tabId, title);
+        },
+        onClicked: { addListener: () => {} },
+      },
+    };
+
+    await import(
+      new URL(
+        '../background/service-worker.js?case=6060_hit_badge',
+        import.meta.url
+      ).href
+    );
+    assert.ok(onMessageListener, 'service worker must register onMessage');
+
+    const trustedSender = {
+      id: runtimeId,
+      url: `chrome-extension://${runtimeId}/sidepanel/sidepanel.html`,
+    };
+
+    // Untrusted sender rejected
+    const badSenderResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: true,
+      },
+      { id: 'evil-ext', url: 'https://shopee.vn/item' }
+    );
+    assert.equal(badSenderResp.ok, false);
+    assert.equal(badgeTextByTab.get(7), '!');
+
+    // Non-boolean reached rejected
+    const badReachedResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: 'true',
+      },
+      trustedSender
+    );
+    assert.equal(badReachedResp.ok, false);
+    assert.equal(badgeTextByTab.get(7), '!');
+
+    // Unsafe slug rejected
+    const badSlugResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: '../etc/passwd',
+        reached: true,
+      },
+      trustedSender
+    );
+    assert.equal(badSlugResp.ok, false);
+    assert.equal(badgeTextByTab.get(7), '!');
+
+    // Non-matching tab MUST NOT clobber price-risk badge
+    activeTabId = 9;
+    const mismatchResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: true,
+      },
+      trustedSender
+    );
+    assert.equal(mismatchResp.ok, true);
+    assert.equal(mismatchResp.applied, false);
+    assert.equal(badgeTextByTab.get(9), '!');
+    assert.equal(badgeColorByTab.get(9), '#f59e0b');
+
+    // Valid reached === true sets HIT badge + accessible title on matching tab
+    activeTabId = 7;
+    const hitResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: true,
+      },
+      trustedSender
+    );
+    assert.equal(hitResp.ok, true);
+    assert.equal(hitResp.applied, true);
+    assert.equal(badgeTextByTab.get(7), 'HIT');
+    assert.equal(badgeColorByTab.get(7), '#2dba69');
+    assert.ok(titleByTab.get(7)?.includes('Rate:'));
+
+    // Content-script sender with sender.tab is rejected
+    const tabSenderResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: true,
+      },
+      { ...trustedSender, tab: { id: 7 } }
+    );
+    assert.equal(tabSenderResp.ok, false);
+    assert.equal(badgeTextByTab.get(7), 'HIT');
+
+    // Clearing a non-matching slug on tab 7 must NOT clobber HIT badge on tab 7
+    activeTabId = 7;
+    const wrongClearResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'galaxy-s25-ultra',
+        reached: false,
+      },
+      trustedSender
+    );
+    assert.equal(wrongClearResp.ok, true);
+    assert.equal(wrongClearResp.applied, false);
+    assert.equal(badgeTextByTab.get(7), 'HIT');
+
+    // Valid reached === false restores original price-risk badge and resets title
+    activeTabId = 7;
+    const clearResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: false,
+      },
+      trustedSender
+    );
+    assert.equal(clearResp.ok, true);
+    assert.equal(clearResp.applied, true);
+    assert.equal(badgeTextByTab.get(7), t('badgeFakeSale'));
+    assert.equal(badgeColorByTab.get(7), '#d83030');
+    assert.equal(titleByTab.get(7), 'Rate');
+
+    // Clearing on non-matching tab 9 never clobbers tab 9's badge
+    activeTabId = 9;
+    const clearOtherResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: false,
+      },
+      trustedSender
+    );
+    assert.equal(clearOtherResp.ok, true);
+    assert.equal(clearOtherResp.applied, false);
+    assert.equal(badgeTextByTab.get(9), '!');
+    assert.equal(badgeColorByTab.get(9), '#f59e0b');
+  } finally {
+    if (prevChrome === undefined) delete g.chrome;
+    else g.chrome = prevChrome;
+  }
+}
+
 async function main(): Promise<void> {
   testEligibilityAndSlugSanitization();
   testParseBuyOrWaitPayload();
@@ -1045,7 +1466,8 @@ async function main(): Promise<void> {
   testRenderBuyOrWaitCardHtml();
   testSourceAndHtmlContracts();
   await testSidepanelIntegrationPinToggle();
-  process.stdout.write('All buy-or-wait-view tests passed (6 groups).\n');
+  await testServiceWorkerSmartTargetBadge();
+  process.stdout.write('All buy-or-wait-view tests passed (7 groups).\n');
 }
 
 main().catch((err: unknown) => {

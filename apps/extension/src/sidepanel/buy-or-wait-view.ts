@@ -29,8 +29,10 @@ import {
 } from '../surrogate-safe.js';
 import {
   buildExtensionAiDealHuntHref,
+  buildExtensionCompareAlternativesHref,
   getBuyOrWaitHandoffCopy,
   isSmartTargetReached,
+  SMART_TARGET_STEP_PCT,
 } from './buy-or-wait-handoff.js';
 
 export type BuyOrWaitLocale = 'vi' | 'en';
@@ -780,6 +782,11 @@ export function renderBuyOrWaitCardHtml(
     currency: advice.currency,
     locale: uiLocale,
   });
+  const compareHref = buildExtensionCompareAlternativesHref({
+    apiBaseUrl: options.apiBaseUrl,
+    categorySlug: options.categorySlug,
+    slug: advice.slug,
+  });
   const handoffLabel = isProminentHandoff
     ? handoffCopy.aiDealHuntProminentLabel
     : handoffCopy.aiDealHuntLabel;
@@ -840,37 +847,59 @@ export function renderBuyOrWaitCardHtml(
   const showTarget =
     !advice.insufficientData && advice.suggestedTargetPriceVnd !== null;
   const canPinTarget = showTarget && options.canPinTarget !== false;
-  const formattedTarget = showTarget
-    ? formatSafeExtensionVnd(advice.suggestedTargetPriceVnd, '', uiLocale)
-    : '';
   const isPinned = options.isPinned === true;
   const displayPinnedTarget =
     sanitizeValidVndTarget(options.pinnedTargetVnd) ??
     advice.suggestedTargetPriceVnd;
+  const formattedTarget =
+    showTarget && displayPinnedTarget !== null
+      ? formatSafeExtensionVnd(displayPinnedTarget, '', uiLocale)
+      : '';
   const pinLabel =
     isPinned && displayPinnedTarget !== null
       ? copy.pinSmartTargetActive(
           formatSafeExtensionVnd(displayPinnedTarget, '', uiLocale)
         )
       : copy.pinSmartTarget;
+  const stepperHtml = canPinTarget
+    ? `<div class="bow-target-stepper" role="group" aria-label="${escapeHtml(handoffCopy.stepperGroupAria)}">
+            <button
+              type="button"
+              class="bow-step-btn"
+              data-buy-or-wait-step-btn="true"
+              data-buy-or-wait-step-delta="-${SMART_TARGET_STEP_PCT}"
+              aria-label="${escapeHtml(handoffCopy.stepperDownAria)}"
+            >${escapeHtml(handoffCopy.stepperDownLabel)}</button>
+            <button
+              type="button"
+              class="bow-step-btn"
+              data-buy-or-wait-step-btn="true"
+              data-buy-or-wait-step-delta="${SMART_TARGET_STEP_PCT}"
+              aria-label="${escapeHtml(handoffCopy.stepperUpAria)}"
+            >${escapeHtml(handoffCopy.stepperUpLabel)}</button>
+          </div>`
+    : '';
 
   const targetSectionHtml = showTarget
     ? `
       <div class="bow-target-row" data-buy-or-wait-target="true">
         <div>
           <div class="bow-target-label">${escapeHtml(copy.targetPriceLabel)}</div>
-          <div class="bow-target-price">${escapeHtml(formattedTarget)}</div>
+          <div class="bow-target-price" data-buy-or-wait-target-price="true">${escapeHtml(formattedTarget)}</div>
         </div>
         ${
           canPinTarget
-            ? `<button
-          type="button"
-          class="bow-pin-btn${isPinned ? ' active' : ''}"
-          data-buy-or-wait-pin-btn="true"
-          data-buy-or-wait-slug="${escapeHtml(advice.slug)}"
-          data-buy-or-wait-target-vnd="${escapeHtml(String(advice.suggestedTargetPriceVnd))}"
-          aria-pressed="${isPinned ? 'true' : 'false'}"
-        ><span aria-hidden="true">📌 </span>${escapeHtml(pinLabel)}</button>`
+            ? `<div class="bow-target-controls">
+          ${stepperHtml}
+          <button
+            type="button"
+            class="bow-pin-btn${isPinned ? ' active' : ''}"
+            data-buy-or-wait-pin-btn="true"
+            data-buy-or-wait-slug="${escapeHtml(advice.slug)}"
+            data-buy-or-wait-target-vnd="${escapeHtml(String(displayPinnedTarget ?? advice.suggestedTargetPriceVnd))}"
+            aria-pressed="${isPinned ? 'true' : 'false'}"
+          ><span aria-hidden="true">📌 </span>${escapeHtml(pinLabel)}</button>
+        </div>`
             : ''
         }
       </div>
@@ -882,6 +911,16 @@ export function renderBuyOrWaitCardHtml(
       </div>
     `
       : '';
+
+  const compareLinkHtml = compareHref
+    ? `<a
+          href="${compareHref}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="bow-compare-link"
+          data-buy-or-wait-compare-link="true"
+        >${escapeHtml(handoffCopy.compareAlternativesLabel)}</a>`
+    : '';
 
   return `
     <div class="card bow-card" data-buy-or-wait-card="true" data-buy-or-wait-verdict="${escapeHtml(advice.verdict)}">
@@ -913,6 +952,7 @@ export function renderBuyOrWaitCardHtml(
           data-buy-or-wait-handoff-prominent="${isProminentHandoff ? 'true' : 'false'}"
           aria-label="${escapeHtml(handoffAria)}"
         >${escapeHtml(handoffLabel)}</a>
+        ${compareLinkHtml}
         <a
           href="${openHref}"
           target="_blank"

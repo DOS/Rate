@@ -85,6 +85,9 @@ import {
 import {
   getBuyOrWaitHandoffCopy,
   isSmartTargetReached,
+  SMART_TARGET_MIN_FLOOR_VND,
+  SMART_TARGET_STEP_PCT,
+  stepSmartTargetPriceVnd,
 } from './buy-or-wait-handoff.js';
 import { verdictTexts } from '../verdict-display.js';
 
@@ -876,9 +879,54 @@ let currentBuyOrWaitContext: {
   bestPriceVnd: number | null;
   detailUrl: string | null;
 } | null = null;
+let lastReportedSmartTargetKey = '';
+let lastReportedSmartTargetSlug = '';
+let lastReportedSmartTargetHit = false;
+
+function notifySmartTargetStatus(slug: string, reached: boolean): void {
+  const cleanSlug = cleanUrlSegment(slug, 120);
+  if (!cleanSlug) return;
+  const nextHit = reached === true;
+  const statusKey = `${cleanSlug.toLowerCase()}:${nextHit ? '1' : '0'}`;
+  if (statusKey === lastReportedSmartTargetKey) {
+    return;
+  }
+  lastReportedSmartTargetKey = statusKey;
+  lastReportedSmartTargetSlug = cleanSlug;
+  lastReportedSmartTargetHit = nextHit;
+  try {
+    if (
+      typeof chrome === 'undefined' ||
+      typeof chrome.runtime?.sendMessage !== 'function'
+    ) {
+      return;
+    }
+    const maybePromise = chrome.runtime.sendMessage({
+      type: 'RATE_SMART_TARGET_STATUS',
+      slug: cleanSlug,
+      reached: nextHit,
+    });
+    if (
+      maybePromise &&
+      typeof (maybePromise as Promise<unknown>).catch === 'function'
+    ) {
+      void (maybePromise as Promise<unknown>).catch(() => {
+        // Ignore disconnected service worker errors.
+      });
+    }
+  } catch {
+    // Ignore synchronous runtime messaging errors.
+  }
+}
 
 function clearBuyOrWaitSlot(): void {
   buyOrWaitTracker.cancel();
+  if (lastReportedSmartTargetHit && lastReportedSmartTargetSlug) {
+    notifySmartTargetStatus(lastReportedSmartTargetSlug, false);
+  }
+  lastReportedSmartTargetKey = '';
+  lastReportedSmartTargetSlug = '';
+  lastReportedSmartTargetHit = false;
   currentBuyOrWaitAdvice = null;
   currentBuyOrWaitContext = null;
   const slot = safeGetElementById('buy-or-wait-slot');
@@ -896,6 +944,10 @@ function syncBuyOrWaitPinButtonInSlot(): void {
       (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
     ) ?? null;
   const smartTargetVnd = safePositivePrice(advice.suggestedTargetPriceVnd);
+  const displayTargetVnd =
+    existing !== null
+      ? safePositivePrice(existing.targetPriceVnd)
+      : smartTargetVnd;
   const isPinnedSmartTarget =
     existing !== null &&
     smartTargetVnd !== null &&
@@ -914,6 +966,23 @@ function syncBuyOrWaitPinButtonInSlot(): void {
       pinnedTargetVnd: existing.targetPriceVnd,
       currency: advice.currency,
     });
+  notifySmartTargetStatus(advice.slug, targetHit);
+  for (const priceEl of safeQuerySelectorAll<HTMLElement>(
+    slot,
+    '[data-buy-or-wait-target-price="true"]'
+  )) {
+    try {
+      if (displayTargetVnd !== null) {
+        priceEl.textContent = formatSafeExtensionVnd(
+          displayTargetVnd,
+          t('notAvailable'),
+          uiLocale
+        );
+      }
+    } catch {
+      // Ignore detached or poisoned DOM nodes.
+    }
+  }
   for (const hitSlot of safeQuerySelectorAll<HTMLElement>(
     slot,
     '[data-buy-or-wait-target-hit-slot="true"]'
@@ -943,6 +1012,12 @@ function syncBuyOrWaitPinButtonInSlot(): void {
           'aria-pressed',
           isPinnedSmartTarget ? 'true' : 'false'
         );
+        if (displayTargetVnd !== null) {
+          btn.setAttribute(
+            'data-buy-or-wait-target-vnd',
+            String(displayTargetVnd)
+          );
+        }
       }
       btn.innerHTML = `<span aria-hidden="true">📌 </span>${escapeHtml(label)}`;
     } catch {
@@ -1014,7 +1089,86 @@ async function fetchAndRenderBuyOrWait(params: {
     canPinTarget,
   });
 
+  const initialLivePriceVnd =
+    safePositivePrice(params.bestPriceVnd) ??
+    safePositivePrice(advice.signals?.lowestInStockPriceVnd);
+  const initialTargetHit =
+    existing !== null &&
+    isSmartTargetReached({
+      livePriceVnd: initialLivePriceVnd,
+      pinnedTargetVnd: existing.targetPriceVnd,
+      currency: advice.currency,
+    });
+  notifySmartTargetStatus(advice.slug, initialTargetHit);
+
   if (!advice.insufficientData && targetVnd !== null && canPinTarget) {
+    for (const stepBtn of safeQuerySelectorAll<HTMLButtonElement>(
+      slot,
+      '[data-buy-or-wait-step-btn="true"]'
+    )) {
+      try {
+        stepBtn.addEventListener('click', () => {
+          const ctx = currentBuyOrWaitContext;
+          if (!ctx || ctx.slug.toLowerCase() !== advice.slug.toLowerCase()) {
+            return;
+          }
+          const rawDelta = safeGetAttribute(
+            stepBtn,
+            'data-buy-or-wait-step-delta'
+          );
+          const deltaPct =
+            rawDelta === `-${SMART_TARGET_STEP_PCT}`
+              ? -SMART_TARGET_STEP_PCT
+              : rawDelta === String(SMART_TARGET_STEP_PCT)
+                ? SMART_TARGET_STEP_PCT
+                : null;
+          if (deltaPct === null) {
+            return;
+          }
+          const existingNow =
+            currentPinnedAlerts.find(
+              (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
+            ) ?? null;
+          const baseTargetVnd =
+            safePositivePrice(existingNow?.targetPriceVnd) ?? targetVnd;
+          const nextTargetVnd = stepSmartTargetPriceVnd(
+            baseTargetVnd,
+            deltaPct,
+            SMART_TARGET_MIN_FLOOR_VND
+          );
+          if (nextTargetVnd === null) {
+            return;
+          }
+          const bestPrice =
+            safePositivePrice(ctx.bestPriceVnd) ??
+            safePositivePrice(advice.signals?.lowestInStockPriceVnd) ??
+            safePositivePrice(existingNow?.bestPriceAtPinVnd);
+          if (bestPrice === null) {
+            return;
+          }
+          const candidate: PinnedPriceAlert = {
+            slug: advice.slug,
+            productName: ctx.productName,
+            categorySlug: ctx.categorySlug,
+            targetPriceVnd: nextTargetVnd,
+            bestPriceAtPinVnd: bestPrice,
+            currentPriceVnd: bestPrice,
+            pinnedAt: new Date().toISOString(),
+          };
+          void mutatePinnedAlerts(
+            (base) =>
+              togglePinnedAlert(
+                removePinnedAlertBySlug(base, advice.slug),
+                candidate
+              ).alerts
+          );
+          syncBuyOrWaitPinButtonInSlot();
+        });
+      } catch {
+        // Ignore poisoned button nodes.
+      }
+    }
+
     for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
       slot,
       '[data-buy-or-wait-pin-btn="true"]'
