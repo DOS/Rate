@@ -484,6 +484,39 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
       );
       assert.equal(paddedEmptyHeaderOut, 'Authorization: Bearer           X-Api-Key: [REDACTED]');
       assert.equal(paddedEmptyHeaderOut.includes(paddedToken), false);
+      // DOS/Rate#5944: overlapping credential keys extending past a standalone Bearer/Basic token
+      // must remain fully redacted without breaking quoted-token protection
+      const overlapFixture = makeOpaque('opaque', 'Overlap', 'Val', '5944');
+      for (const payload of [
+        `Bearer "X-Api-Key": "${overlapFixture}"`,
+        `Basic (password: ${overlapFixture})`,
+        `Bearer abc&api_key="${overlapFixture}"`,
+        `Basic username=tom&password= ${overlapFixture}`,
+        `Basic proxy-authorization: ${overlapFixture}`,
+        `Bearer abc&api_key=Basic ${overlapFixture}`,
+        `Bearer /?api_key="${overlapFixture}"`,
+        `Bearer \\"password\\": \\"${overlapFixture}\\"`,
+      ]) {
+        const redactedOverlap = redactSecrets(payload);
+        assert.equal(
+          redactedOverlap.includes(overlapFixture),
+          false,
+          `leaked fixture in: ${payload} -> ${redactedOverlap}`
+        );
+      }
+      // Inner unclosed single quote inside a double-quoted Bearer must not swallow trailing visible text
+      assert.equal(
+        redactSecrets('Bearer "foo api_key=\'unclosed_single" visible=ok'),
+        'Bearer [REDACTED] visible=ok'
+      );
+      // Repeated standalone Bearer tokens with no KV keys stay strictly linear (< 200 ms)
+      const bearerRepeatStart = performance.now();
+      formatErrorMessage(new Error('Bearer tok '.repeat(15_000)), {});
+      const bearerRepeatDt = performance.now() - bearerRepeatStart;
+      assert.ok(
+        bearerRepeatDt < 200,
+        `15k repeated Bearer tokens took ${bearerRepeatDt.toFixed(1)} ms`
+      );
       // Periodic 16-candidate KMP scan over 256 KiB stays strictly linear (< 200 ms)
       const periodicCandidates = Array.from({ length: 16 }, (_, i) => `${'ab'.repeat(20)}${i}`);
       const kmpStart = performance.now();
