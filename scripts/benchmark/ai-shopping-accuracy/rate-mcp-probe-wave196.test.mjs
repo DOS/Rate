@@ -417,6 +417,83 @@ test('runAiToolsProbe isolates per-check RPC errors and marks empty live results
   assert.equal(result.summary.allPassed, false);
 });
 
+test('runAiToolsProbe enforces freshness SLA on match_shopping_intent and advise_buy_or_wait, marks insufficientData as no_data, and supports category=all', async () => {
+  const baseFixtures = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: '2026-12-28T06:00:00.000Z',
+  });
+  const staleAndUnknownFetch = createMockFetch({
+    match_shopping_intent: {
+      ...baseFixtures.match_shopping_intent,
+      freshness: 'unknown',
+      observed_at: '2026-12-28T06:00:00.000Z',
+    },
+    advise_buy_or_wait: {
+      ...baseFixtures.advise_buy_or_wait,
+      observed_at: '2026-12-20T06:00:00.000Z',
+    },
+  });
+
+  const staleRes = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: staleAndUnknownFetch,
+    dryRun: false,
+    category: 'smartphones',
+    maxFreshnessHours: 24,
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(staleRes.tools.match_shopping_intent.scored.freshnessValid, false);
+  assert.equal(staleRes.tools.match_shopping_intent.status, 'fail');
+  assert.equal(staleRes.tools.advise_buy_or_wait.scored.freshnessValid, false);
+  assert.equal(staleRes.tools.advise_buy_or_wait.status, 'fail');
+
+  const insuffFetch = createMockFetch({
+    advise_buy_or_wait: {
+      ...baseFixtures.advise_buy_or_wait,
+      verdict: 'wait_for_drop',
+      insufficientData: true,
+    },
+  });
+  const insuffRes = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: insuffFetch,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(insuffRes.tools.advise_buy_or_wait.status, 'no_data');
+  assert.equal(insuffRes.summary.noDataChecks, 1);
+  assert.equal(insuffRes.summary.allPassed, false);
+
+  const allCatRes = await runAiToolsProbe({
+    dryRun: true,
+    category: 'all',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(allCatRes.digestUri, 'rate://digest/deals');
+  assert.equal(allCatRes.resources.digest_deals_category.status, 'pass');
+
+  // Programmatic runRateMcpBenchmark({ dryRun: true }) must make zero fetch calls.
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => {
+    throw new Error('fetch forbidden when runRateMcpBenchmark dryRun is true');
+  };
+  try {
+    const dryBench = await runRateMcpBenchmark({
+      dataset: createMinimalDataset(),
+      dryRun: true,
+      includeAiTools: true,
+      evaluatedAt: '2026-12-28T06:00:00.000Z',
+    });
+    assert.equal(dryBench.mode, 'dry_run');
+    assert.equal(dryBench.aiToolsProbe.summary.allPassed, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('Wave 196 touched files contain zero Unicode em-dashes, en-dashes, or HTML dash entities', () => {
   const selfPath = fileURLToPath(import.meta.url);
   for (const filePath of [PROBE_SCRIPT, SCORER_SCRIPT, README_PATH, selfPath]) {

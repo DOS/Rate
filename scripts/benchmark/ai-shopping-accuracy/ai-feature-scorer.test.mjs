@@ -939,4 +939,26 @@ test('scoreDigestMarkdownResource validates headings, 4 sections, freshness, 5-s
     ).categoryConsistent,
     false
   );
+
+  // Escaped brackets in Markdown product label must still be parsed and checked for foreign links.
+  assert.equal(
+    scoreDigestMarkdownResource(
+      validMd.replace(
+        '[iPhone 16 Pro Max](https://rate.vn/smartphones/iphone-16-pro-max-256gb)',
+        '[Phone \\[VN/A\\] 256GB](https://foreign.example/x)'
+      ),
+      { expectedCategory: 'smartphones' }
+    ).citationsValid,
+    false
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(
+      validMd.replace(
+        '[iPhone 16 Pro Max](https://rate.vn/smartphones/iphone-16-pro-max-256gb)',
+        '[Phone \\[VN/A\\] 256GB](https://rate.vn/smartphones/iphone-16-pro-max-256gb)'
+      ),
+      { expectedCategory: 'smartphones' }
+    ).pass,
+    true
+  );
 });

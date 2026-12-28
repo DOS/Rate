@@ -25,6 +25,7 @@ import {
 } from './scorer.mjs';
 import {
   BUY_OR_WAIT_VERDICTS,
+  checkFreshnessTimestamp,
   checkHygieneCompliance,
   scoreComboCartResponse,
   scoreDigestMarkdownResource,
@@ -841,7 +842,7 @@ function collectProbeText(node, out = [], depth = 0) {
   return out;
 }
 
-function scoreShoppingIntentToolResponse(data) {
+function scoreShoppingIntentToolResponse(data, options = {}) {
   const errors = [];
   if (!data || typeof data !== 'object') {
     return {
@@ -862,18 +863,36 @@ function scoreShoppingIntentToolResponse(data) {
   }
   let citationsValid = isCanonicalRateCitation(data.canonical_citation_url);
   if (!citationsValid) errors.push('missing_or_foreign_canonical_citation_url');
-  const freshnessValid = isProbeIsoTimestamp(data.observed_at);
-  if (!freshnessValid) errors.push('missing_or_invalid_observed_at');
+  const obsCheck = checkFreshnessTimestamp(data.observed_at, options);
+  let freshnessValid = obsCheck.valid;
+  if (!obsCheck.valid) errors.push(`observed_at_${obsCheck.reason}`);
   if (!data.criteria || typeof data.criteria !== 'object') {
     errors.push('missing_criteria_object');
   }
   const matches = Array.isArray(data.matches) ? data.matches : null;
   if (!matches) errors.push('matches_must_be_array');
+  if ((matches?.length ?? 0) > 0) {
+    const freshnessCheck = checkFreshnessTimestamp(data.freshness, options);
+    if (!freshnessCheck.valid) {
+      freshnessValid = false;
+      errors.push(`freshness_${freshnessCheck.reason}`);
+    }
+  }
   for (let i = 0; i < (matches?.length ?? 0); i += 1) {
     const item = matches[i];
     if (!isCanonicalRateCitation(item?.canonical_citation_url)) {
       citationsValid = false;
       errors.push(`match_${i}_missing_or_foreign_citation_url`);
+    }
+    if (
+      item?.observed_at !== undefined &&
+      item?.observed_at !== null
+    ) {
+      const itemFresh = checkFreshnessTimestamp(item.observed_at, options);
+      if (!itemFresh.valid) {
+        freshnessValid = false;
+        errors.push(`match_${i}_observed_at_${itemFresh.reason}`);
+      }
     }
     if (
       item?.rating_stars_5 !== null &&
@@ -911,7 +930,7 @@ function scoreShoppingIntentToolResponse(data) {
   };
 }
 
-function scoreBuyOrWaitToolResponse(data) {
+function scoreBuyOrWaitToolResponse(data, options = {}) {
   const errors = [];
   if (!data || typeof data !== 'object') {
     return {
@@ -919,6 +938,7 @@ function scoreBuyOrWaitToolResponse(data) {
       score: 0,
       tool: 'advise_buy_or_wait',
       verdict: null,
+      insufficientData: false,
       citationsValid: false,
       freshnessValid: false,
       piiFree: true,
@@ -932,8 +952,9 @@ function scoreBuyOrWaitToolResponse(data) {
   }
   const citationsValid = isCanonicalRateCitation(data.canonical_citation_url);
   if (!citationsValid) errors.push('missing_or_foreign_canonical_citation_url');
-  const freshnessValid = isProbeIsoTimestamp(data.observed_at);
-  if (!freshnessValid) errors.push('missing_or_invalid_observed_at');
+  const obsCheck = checkFreshnessTimestamp(data.observed_at, options);
+  const freshnessValid = obsCheck.valid;
+  if (!obsCheck.valid) errors.push(`observed_at_${obsCheck.reason}`);
   if (!BUY_OR_WAIT_VERDICT_SET.has(data.verdict)) {
     errors.push(`invalid_verdict:${String(data.verdict)}`);
   }
@@ -961,6 +982,7 @@ function scoreBuyOrWaitToolResponse(data) {
     score: pass ? 1 : 0,
     tool: 'advise_buy_or_wait',
     verdict: typeof data.verdict === 'string' ? data.verdict : null,
+    insufficientData: data.insufficientData === true,
     citationsValid,
     freshnessValid,
     piiFree,
@@ -984,13 +1006,22 @@ export function buildOfflineAiToolsDryRunFixtures({
     Array.isArray(comboItems) && comboItems.length >= 2
       ? comboItems.slice(0, 5)
       : [...DEFAULT_AI_TOOLS_COMBO_ITEMS];
-  const digestUri = `rate://digest/deals/${safeCategory}`;
+  const digestUri =
+    safeCategory === 'all'
+      ? 'rate://digest/deals'
+      : `rate://digest/deals/${safeCategory}`;
+  const linkCategory =
+    safeCategory === 'all' ? DEFAULT_AI_TOOLS_CATEGORY : safeCategory;
+  const digestCanonicalUrl =
+    safeCategory === 'all'
+      ? 'https://rate.vn/deals'
+      : `https://rate.vn/deals?cat=${encodeURIComponent(safeCategory)}`;
 
   const digestMarkdown = [
     '# Rate AI Deal Digest',
     '',
     `- Generated at: ${observedAt}`,
-    `- Canonical URL: https://rate.vn/deals?cat=${encodeURIComponent(safeCategory)}`,
+    `- Canonical URL: ${digestCanonicalUrl}`,
     `- Category: ${safeCategory}`,
     '- Clusters analyzed: 12',
     '- Offers analyzed: 48',
@@ -1002,23 +1033,23 @@ export function buildOfflineAiToolsDryRunFixtures({
     '',
     '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |',
     '| --- | --- | --- | --- | --- | --- |',
-    `| [iPhone 16 Pro Max 256GB](https://rate.vn/${safeCategory}/${safeSlug}) | CellphoneS (cellphones) | 28,990,000 VND | -9.4% | ★ 4.6 | Best deal |`,
+    `| [iPhone 16 Pro Max 256GB](https://rate.vn/${linkCategory}/${safeSlug}) | CellphoneS (cellphones) | 28,990,000 VND | -9.4% | ★ 4.6 | Best deal |`,
     '',
     '## Fake-Sale Traps',
     '',
     '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |',
     '| --- | --- | --- | --- | --- | --- | --- |',
-    `| [Galaxy S25 Ultra 256GB](https://rate.vn/${safeCategory}/samsung-galaxy-s25-ultra-256gb) | Laz Store (lazada) | 29,990,000 VND | 38,990,000 VND | -23.1% | +18.2% | ★ 4.4 |`,
+    `| [Galaxy S25 Ultra 256GB](https://rate.vn/${linkCategory}/samsung-galaxy-s25-ultra-256gb) | Laz Store (lazada) | 29,990,000 VND | 38,990,000 VND | -23.1% | +18.2% | ★ 4.4 |`,
     '',
     '## Cross-Platform Price Spreads',
     '',
     '| Product | Lowest | Highest | Spread | Platforms |',
     '| --- | --- | --- | --- | --- |',
-    `| [iPhone 16 Pro Max 256GB](https://rate.vn/${safeCategory}/${safeSlug}) | 28,990,000 VND (cellphones) | 32,990,000 VND (fptshop) | 13.8% | 4 |`,
+    `| [iPhone 16 Pro Max 256GB](https://rate.vn/${linkCategory}/${safeSlug}) | 28,990,000 VND (cellphones) | 32,990,000 VND (fptshop) | 13.8% | 4 |`,
     '',
     '## Category Counts',
     '',
-    `- ${safeCategory}: 3 (genuine: 1, traps: 1, spreads: 1)`,
+    `- ${linkCategory}: 3 (genuine: 1, traps: 1, spreads: 1)`,
     '',
   ].join('\n');
 
@@ -1268,7 +1299,10 @@ export async function runAiToolsProbe({
   const safeCategory = String(category || DEFAULT_AI_TOOLS_CATEGORY)
     .trim()
     .toLowerCase();
-  const digestUri = `rate://digest/deals/${safeCategory}`;
+  const digestUri =
+    safeCategory === 'all'
+      ? 'rate://digest/deals'
+      : `rate://digest/deals/${safeCategory}`;
 
   let fixtures = null;
   let activeClient = client;
@@ -1383,7 +1417,10 @@ export async function runAiToolsProbe({
         return {
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
-          scored: scoreShoppingIntentToolResponse(res.data),
+          scored: scoreShoppingIntentToolResponse(res.data, {
+            maxFreshnessHours,
+            evaluatedAt,
+          }),
         };
       },
       (scored) => scored.matchCount === 0
@@ -1398,10 +1435,13 @@ export async function runAiToolsProbe({
         return {
           httpStatus: res.httpStatus,
           latencyMs: res.latencyMs,
-          scored: scoreBuyOrWaitToolResponse(res.data),
+          scored: scoreBuyOrWaitToolResponse(res.data, {
+            maxFreshnessHours,
+            evaluatedAt,
+          }),
         };
       },
-      () => false
+      (scored) => scored.insufficientData === true
     ),
     get_genuine_deals: await runCheck(
       'get_genuine_deals',
@@ -1476,7 +1516,7 @@ export async function runAiToolsProbe({
         httpStatus: res.httpStatus,
         latencyMs: res.latencyMs,
         scored: scoreDigestMarkdownResource(digestContent, {
-          expectedCategory: safeCategory,
+          expectedCategory: safeCategory === 'all' ? null : safeCategory,
           maxFreshnessHours,
           evaluatedAt,
         }),
@@ -1535,6 +1575,26 @@ export async function runRateMcpBenchmark({
   fetchImpl = globalThis.fetch,
   onProgress = null,
 } = {}) {
+  if (dryRun) {
+    const dryRunReport = {
+      schemaVersion: '1.0.0',
+      mode: 'dry_run',
+      scoresPopulated: false,
+      benchmarkName: dataset?.benchmarkName ?? null,
+      totalCases: Array.isArray(dataset?.cases) ? dataset.cases.length : 0,
+      mcpUrl,
+    };
+    if (includeAiTools) {
+      dryRunReport.aiToolsProbe = await runAiToolsProbe({
+        dryRun: true,
+        category: aiToolsCategory,
+        maxFreshnessHours,
+        evaluatedAt: evaluatedAt ?? new Date().toISOString(),
+      });
+    }
+    return dryRunReport;
+  }
+
   const client = new RateMcpProbeClient({ mcpUrl, delayMs, fetchImpl });
   const allowedCitationDomains = buildAllowedCitationDomains(mcpUrl);
   const startedAt = new Date().toISOString();

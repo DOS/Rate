@@ -1242,7 +1242,9 @@ export function validateAiFeatureDataset(dataset) {
 const CANONICAL_RATE_HOST = 'rate.vn';
 const ISO_8601_TZ_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const MARKDOWN_LINK_RE = /\[[^\]]*\]\(([^)\s]+)\)/g;
+const MARKDOWN_LINK_RE = /\[(?:\\.|[^\]\\])*\]\(([^)\s]+)\)/g;
+const UNICODE_DASH_TEST_RE = /[\u2013\u2014]/;
+const HTML_DASH_ENTITY_TEST_RE = /&(?:m|n)dash;/i;
 const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
 const VN_PHONE_PII_RE = /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/;
 const IMEI_LABEL_PII_RE = /\bimeisv?\b[\s:=-]*\d{15,16}\b/i;
@@ -1313,7 +1315,7 @@ function isValidIsoTimestampWithTz(rawIso) {
   );
 }
 
-function checkFreshnessTimestamp(rawIso, options = {}) {
+export function checkFreshnessTimestamp(rawIso, options = {}) {
   if (!isValidIsoTimestampWithTz(rawIso)) {
     return { valid: false, reason: 'missing_or_invalid_iso_timestamp', ageHours: null };
   }
@@ -1402,7 +1404,7 @@ function checkStructuredHygiene(response) {
   const hygiene = checkHygieneCompliance(displayStrings.join('\n'));
   const urlDashViolations = [];
   for (const u of urlStrings) {
-    if (UNICODE_DASH_RE.test(u) || HTML_DASH_ENTITY_RE.test(u)) {
+    if (UNICODE_DASH_TEST_RE.test(u) || HTML_DASH_ENTITY_TEST_RE.test(u)) {
       urlDashViolations.push({ rule: 'unicode_em_or_en_dash', match: 'url' });
     }
   }
