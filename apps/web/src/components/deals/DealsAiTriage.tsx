@@ -1,0 +1,1655 @@
+'use client';
+
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type {
+  BuyOrWaitConfidenceBand,
+  BuyOrWaitResult,
+  BuyOrWaitVerdict,
+} from '@/lib/buy-or-wait';
+import {
+  isNonRetailCategoryOrEntity,
+  MAX_VALID_VND_PRICE,
+} from '@/lib/category-entity-slugs';
+import { getCategoryRouteHref } from '@/lib/category-route-href';
+import { isPlainRecord, normalizeZero } from '@/lib/client-guards';
+import type { CrossPlatformDealRadarItem } from '@/lib/deal-radar-client';
+import {
+  cancelUnreadResponseBody,
+  readBoundedJsonResponse,
+} from '@/lib/fetch-response';
+import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
+import {
+  formatPlainPercent,
+  formatPriceVnd,
+  toFormatLocale,
+} from '@/lib/locale-format';
+import { cn } from '@/lib/utils';
+import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import StoreBadge from '@/components/elementary/StoreBadge';
+import { Badge, type BadgeVariant } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import {
+  computeWatchlistTargetPrice,
+  getWatchlist,
+  MIN_WATCHLIST_TARGET_PRICE,
+  sanitizeWatchlistTargetPrice,
+  subscribeWatchlist,
+  upsertWatchlistItem,
+  type WatchlistItem,
+} from '@/components/watchlist/watchlist-store';
+import {
+  localizedDealProductName,
+  resolveRadarProductHref,
+} from './deals-scoring';
+import {
+  DEALS_TRIAGE_MAX_ITEMS,
+  resolveDealsAiTriageCopy,
+  resolveDealsAiTriageLocale,
+  type DealsAiTriageLocale,
+} from './deals-ai-triage-copy';
+
+export { DEALS_TRIAGE_MAX_ITEMS };
+export const DEALS_TRIAGE_MAX_CONCURRENCY = 3;
+export const DEALS_TRIAGE_MAX_RESPONSE_BYTES = 64 * 1024;
+export const DEALS_TRIAGE_REQUEST_TIMEOUT_MS = 10_000;
+const MAX_TRIAGE_SCAN_ITEMS = 100;
+const MAX_SLUG_LEN = 120;
+const SLUG_RE = /^[a-zA-Z0-9._-]+$/;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export const TRIAGE_VERDICT_ORDER: readonly BuyOrWaitVerdict[] = [
+  'buy_now',
+  'good_price',
+  'wait_for_drop',
+  'avoid_inflated',
+] as const;
+
+const VALID_VERDICTS = new Set<string>(TRIAGE_VERDICT_ORDER);
+const VALID_CONFIDENCE_BANDS = new Set<string>(['high', 'medium', 'low']);
+
+const VERDICT_RANK: Readonly<Record<BuyOrWaitVerdict, number>> = {
+  buy_now: 0,
+  good_price: 1,
+  wait_for_drop: 2,
+  avoid_inflated: 3,
+};
+
+const VERDICT_BADGE_VARIANT: Readonly<Record<BuyOrWaitVerdict, BadgeVariant>> =
+  {
+    buy_now: 'success',
+    good_price: 'info',
+    wait_for_drop: 'warning',
+    avoid_inflated: 'danger',
+  };
+
+const CONFIDENCE_BADGE_VARIANT: Readonly<
+  Record<BuyOrWaitConfidenceBand, BadgeVariant>
+> = {
+  high: 'success',
+  medium: 'warning',
+  low: 'secondary',
+};
+
+export interface DealsAiTriageProps {
+  readonly genuineDeals: readonly CrossPlatformDealRadarItem[];
+  readonly locale?: string;
+  readonly autoStart?: boolean;
+  /** SSR or unit-test fixture overrides. */
+  readonly initialResults?: Readonly<Record<string, BuyOrWaitResult>>;
+  readonly initialErrors?: Readonly<Record<string, string>>;
+  readonly initialWatchedSlugs?: readonly string[];
+  readonly fetchImpl?: typeof fetch;
+  readonly maxConcurrency?: number;
+  readonly upsertWatchlistFn?: (item: WatchlistItem) => WatchlistItem[];
+  readonly readWatchlistFn?: () => WatchlistItem[];
+}
+
+export interface PartitionedTriageDeals {
+  readonly eligible: CrossPlatformDealRadarItem[];
+  readonly totalEligible: number;
+  readonly skippedNonRetail: number;
+  readonly skippedPct: number;
+}
+
+export interface TriageVerdictSummary {
+  readonly buy_now: number;
+  readonly good_price: number;
+  readonly wait_for_drop: number;
+  readonly avoid_inflated: number;
+  readonly total: number;
+}
+
+export type ParsedTriagePayload =
+  | { readonly kind: 'ok'; readonly data: BuyOrWaitResult }
+  | { readonly kind: 'skip_pct' }
+  | { readonly kind: 'invalid' };
+
+type TriageFetchOutcome =
+  | { readonly kind: 'ok'; readonly data: BuyOrWaitResult }
+  | { readonly kind: 'skip_pct' }
+  | { readonly kind: 'error'; readonly message: string }
+  | { readonly kind: 'aborted' };
+
+export interface TriageBatchResult {
+  readonly results: Record<string, BuyOrWaitResult>;
+  readonly errors: Record<string, string>;
+  readonly skippedPctSlugs: string[];
+  readonly aborted: boolean;
+}
+
+export interface TriageWatchPersistResult {
+  readonly confirmedSlugs: string[];
+  readonly skippedExistingSlugs: string[];
+  readonly failedSlugs: string[];
+  readonly persistedItems: WatchlistItem[];
+}
+
+export function clampTriageConcurrency(raw?: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEALS_TRIAGE_MAX_CONCURRENCY;
+  }
+  return Math.max(1, Math.min(DEALS_TRIAGE_MAX_CONCURRENCY, Math.floor(raw)));
+}
+
+export function buildDealsTriageCacheKey(
+  slug: string,
+  locale: DealsAiTriageLocale
+): string {
+  return `${slug.trim().toLowerCase()}:${locale}`;
+}
+
+function sanitizeTriageSlug(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_SLUG_LEN ||
+    trimmed.includes('..') ||
+    UNSAFE_KEYS.has(trimmed.toLowerCase()) ||
+    !SLUG_RE.test(trimmed)
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
+function readOptionalEntityType(item: unknown): unknown {
+  if (!isPlainRecord(item)) return undefined;
+  try {
+    if (Object.hasOwn(item, 'entityType')) return item.entityType;
+    if (Object.hasOwn(item, 'entity_type')) return item.entity_type;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function partitionTriageDeals(
+  items: readonly CrossPlatformDealRadarItem[],
+  maxItems: number = DEALS_TRIAGE_MAX_ITEMS
+): PartitionedTriageDeals {
+  const safeMax =
+    typeof maxItems === 'number' && Number.isFinite(maxItems)
+      ? Math.max(0, Math.min(DEALS_TRIAGE_MAX_ITEMS, Math.floor(maxItems)))
+      : DEALS_TRIAGE_MAX_ITEMS;
+  const allEligible: CrossPlatformDealRadarItem[] = [];
+  const seen = new Set<string>();
+  let skippedNonRetail = 0;
+  let skippedPct = 0;
+
+  if (!Array.isArray(items)) {
+    return { eligible: [], totalEligible: 0, skippedNonRetail, skippedPct };
+  }
+
+  const scanLimit = Math.min(items.length, MAX_TRIAGE_SCAN_ITEMS);
+  for (let i = 0; i < scanLimit; i += 1) {
+    const item = items[i];
+    if (!item || typeof item !== 'object') continue;
+    const slug = sanitizeTriageSlug(item.productSlug);
+    if (!slug) continue;
+
+    if (
+      isNonRetailCategoryOrEntity(
+        item.categorySlug,
+        readOptionalEntityType(item)
+      )
+    ) {
+      skippedNonRetail += 1;
+      continue;
+    }
+
+    const currency =
+      item.currency === 'PCT' || item.currency === 'VND'
+        ? item.currency
+        : resolveListingPriceCurrency({ categorySlug: item.categorySlug });
+    if (currency === 'PCT') {
+      skippedPct += 1;
+      continue;
+    }
+
+    const price = item.priceCurrent;
+    if (
+      typeof price !== 'number' ||
+      !Number.isFinite(price) ||
+      price <= 0 ||
+      price > MAX_VALID_VND_PRICE
+    ) {
+      continue;
+    }
+
+    const key = slug.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    allEligible.push(item);
+  }
+
+  return {
+    eligible: allEligible.slice(0, safeMax),
+    totalEligible: allEligible.length,
+    skippedNonRetail,
+    skippedPct,
+  };
+}
+
+export function parseBuyOrWaitResponse(
+  raw: unknown,
+  expectedSlug: string
+): ParsedTriagePayload {
+  if (!isPlainRecord(raw) || raw.ok !== true || !isPlainRecord(raw.data)) {
+    return { kind: 'invalid' };
+  }
+  const data = raw.data;
+  const slug = typeof data.slug === 'string' ? data.slug.trim() : '';
+  if (!slug || slug.toLowerCase() !== expectedSlug.trim().toLowerCase()) {
+    return { kind: 'invalid' };
+  }
+  if (data.currency === 'PCT') {
+    return { kind: 'skip_pct' };
+  }
+  if (data.currency !== 'VND') {
+    return { kind: 'invalid' };
+  }
+  if (typeof data.verdict !== 'string' || !VALID_VERDICTS.has(data.verdict)) {
+    return { kind: 'invalid' };
+  }
+  if (
+    typeof data.confidence !== 'number' ||
+    !Number.isFinite(data.confidence) ||
+    data.confidence < 0 ||
+    data.confidence > 100
+  ) {
+    return { kind: 'invalid' };
+  }
+  if (
+    typeof data.confidenceBand !== 'string' ||
+    !VALID_CONFIDENCE_BANDS.has(data.confidenceBand)
+  ) {
+    return { kind: 'invalid' };
+  }
+  if (!isPlainRecord(data.signals)) {
+    return { kind: 'invalid' };
+  }
+  const rawSuggested = data.suggestedTargetPriceVnd;
+  if (
+    rawSuggested !== null &&
+    rawSuggested !== undefined &&
+    (typeof rawSuggested !== 'number' ||
+      !Number.isFinite(rawSuggested) ||
+      rawSuggested <= 0 ||
+      rawSuggested > MAX_VALID_VND_PRICE)
+  ) {
+    return { kind: 'invalid' };
+  }
+  return {
+    kind: 'ok',
+    data: data as unknown as BuyOrWaitResult,
+  };
+}
+
+export function summarizeTriageVerdicts(
+  results: readonly BuyOrWaitResult[]
+): TriageVerdictSummary {
+  let buyNow = 0;
+  let goodPrice = 0;
+  let waitForDrop = 0;
+  let avoidInflated = 0;
+
+  for (let i = 0; i < results.length; i += 1) {
+    const r = results[i];
+    if (!r) continue;
+    switch (r.verdict) {
+      case 'buy_now':
+        buyNow += 1;
+        break;
+      case 'good_price':
+        goodPrice += 1;
+        break;
+      case 'wait_for_drop':
+        waitForDrop += 1;
+        break;
+      case 'avoid_inflated':
+        avoidInflated += 1;
+        break;
+    }
+  }
+
+  return {
+    buy_now: buyNow,
+    good_price: goodPrice,
+    wait_for_drop: waitForDrop,
+    avoid_inflated: avoidInflated,
+    total: buyNow + goodPrice + waitForDrop + avoidInflated,
+  };
+}
+
+export function rankTriageDeals(
+  entries: readonly CrossPlatformDealRadarItem[],
+  resultsBySlug: Readonly<Record<string, BuyOrWaitResult>>,
+  errorsBySlug: Readonly<Record<string, string>>
+): CrossPlatformDealRadarItem[] {
+  return entries
+    .map((entry, originalIndex) => {
+      const slug = entry.productSlug;
+      const advice = Object.hasOwn(resultsBySlug, slug)
+        ? resultsBySlug[slug]
+        : undefined;
+      const hasError = Object.hasOwn(errorsBySlug, slug);
+      return { entry, advice, hasError, originalIndex };
+    })
+    .sort((a, b) => {
+      const aTier = a.advice ? 0 : a.hasError ? 2 : 1;
+      const bTier = b.advice ? 0 : b.hasError ? 2 : 1;
+      if (aTier !== bTier) return aTier - bTier;
+
+      if (a.advice && b.advice) {
+        const verdictDiff =
+          VERDICT_RANK[a.advice.verdict] - VERDICT_RANK[b.advice.verdict];
+        if (verdictDiff !== 0) return verdictDiff;
+
+        if (a.advice.insufficientData !== b.advice.insufficientData) {
+          return a.advice.insufficientData ? 1 : -1;
+        }
+
+        const confDiff = b.advice.confidence - a.advice.confidence;
+        if (confDiff !== 0) return confDiff;
+
+        const aSavings = Number.isFinite(a.entry.savingsVsMedianPct)
+          ? a.entry.savingsVsMedianPct
+          : 0;
+        const bSavings = Number.isFinite(b.entry.savingsVsMedianPct)
+          ? b.entry.savingsVsMedianPct
+          : 0;
+        if (bSavings !== aSavings) return bSavings - aSavings;
+      }
+
+      return a.originalIndex - b.originalIndex;
+    })
+    .map((row) => row.entry);
+}
+
+export function formatTriageDeltaVsPriorFloor(
+  deltaPct: number | null | undefined,
+  locale: DealsAiTriageLocale
+): string | null {
+  if (typeof deltaPct !== 'number' || !Number.isFinite(deltaPct)) {
+    return null;
+  }
+  const normalized = normalizeZero(deltaPct);
+  const absText = formatPlainPercent(Math.abs(normalized), locale);
+  if (normalized > 0) return `+${absText}%`;
+  if (normalized < 0) return `-${absText}%`;
+  return `${absText}%`;
+}
+
+export function resolveEvaluatedPriceVnd(
+  entry: CrossPlatformDealRadarItem,
+  advice: BuyOrWaitResult | null | undefined
+): { readonly priceVnd: number; readonly isMarketLow: boolean } {
+  const evaluated = advice?.signals?.lowestInStockPriceVnd;
+  if (
+    typeof evaluated === 'number' &&
+    Number.isFinite(evaluated) &&
+    evaluated > 0 &&
+    evaluated <= MAX_VALID_VND_PRICE
+  ) {
+    return { priceVnd: evaluated, isMarketLow: true };
+  }
+  return { priceVnd: entry.priceCurrent, isMarketLow: false };
+}
+
+export function resolveTriageWatchTargetPrice(
+  entry: CrossPlatformDealRadarItem,
+  advice: BuyOrWaitResult | null | undefined
+): number {
+  const { priceVnd } = resolveEvaluatedPriceVnd(entry, advice);
+  const suggested = advice?.suggestedTargetPriceVnd;
+  if (
+    advice &&
+    !advice.insufficientData &&
+    typeof suggested === 'number' &&
+    Number.isFinite(suggested) &&
+    suggested >= MIN_WATCHLIST_TARGET_PRICE &&
+    suggested <= MAX_VALID_VND_PRICE
+  ) {
+    return sanitizeWatchlistTargetPrice(suggested, priceVnd, 'VND');
+  }
+  return computeWatchlistTargetPrice(priceVnd, 5, 'VND');
+}
+
+export function buildTriageWatchlistItem(
+  entry: CrossPlatformDealRadarItem,
+  advice: BuyOrWaitResult | null | undefined,
+  locale: DealsAiTriageLocale
+): WatchlistItem {
+  const cleanSlug = sanitizeTriageSlug(entry.productSlug);
+  const displayName = localizedDealProductName(entry, locale) || cleanSlug;
+  const { priceVnd } = resolveEvaluatedPriceVnd(entry, advice);
+
+  // Do not persist `jreviewsScore10` as an expert rating: radar scores may fall
+  // back to buyer/marketplace ratings without verified expert provenance.
+  return {
+    slug: cleanSlug,
+    name: displayName,
+    brand: typeof entry.brand === 'string' ? entry.brand.trim() : '',
+    categoryPath: getCategoryRouteHref(entry.categorySlug),
+    thumbnail: entry.imageUrl ?? null,
+    priceWhenAdded: priceVnd,
+    targetPrice: resolveTriageWatchTargetPrice(entry, advice),
+    currency: 'VND',
+    addedAt: new Date().toISOString(),
+  };
+}
+
+export function isBulkAutoWatchCandidate(
+  entry: CrossPlatformDealRadarItem,
+  advice: BuyOrWaitResult | null | undefined,
+  watchedSlugsLower: ReadonlySet<string>
+): boolean {
+  if (!advice || advice.currency !== 'VND' || advice.insufficientData) {
+    return false;
+  }
+  if (advice.verdict !== 'buy_now') return false;
+  const key = entry.productSlug.trim().toLowerCase();
+  if (!key || watchedSlugsLower.has(key)) return false;
+  return true;
+}
+
+/**
+ * Persists one or more triaged deals into the browser watchlist and re-reads
+ * `getWatchlist()` to confirm actual persistence before returning success badges.
+ */
+export function persistTriageWatchItems(
+  entries: readonly CrossPlatformDealRadarItem[],
+  resultsBySlug: Readonly<Record<string, BuyOrWaitResult>>,
+  locale: DealsAiTriageLocale,
+  deps?: {
+    readonly upsertFn?: (item: WatchlistItem) => WatchlistItem[];
+    readonly readWatchlistFn?: () => WatchlistItem[];
+  }
+): TriageWatchPersistResult {
+  const upsertFn = deps?.upsertFn ?? upsertWatchlistItem;
+  const readWatchlistFn = deps?.readWatchlistFn ?? getWatchlist;
+  const existingKeys = new Set<string>();
+  try {
+    const current = readWatchlistFn();
+    for (let i = 0; i < current.length; i += 1) {
+      const slug = current[i]?.slug;
+      if (typeof slug === 'string' && slug.trim()) {
+        existingKeys.add(slug.trim().toLowerCase());
+      }
+    }
+  } catch {
+    // Proceed cleanly; persistence confirmation re-read below handles failures.
+  }
+
+  const attemptedSlugs: string[] = [];
+  const skippedExistingSlugs: string[] = [];
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry) continue;
+    const slug = sanitizeTriageSlug(entry.productSlug);
+    if (!slug) continue;
+    if (existingKeys.has(slug.toLowerCase())) {
+      skippedExistingSlugs.push(slug);
+      continue;
+    }
+    const advice = Object.hasOwn(resultsBySlug, entry.productSlug)
+      ? resultsBySlug[entry.productSlug]
+      : undefined;
+    try {
+      upsertFn(buildTriageWatchlistItem(entry, advice, locale));
+    } catch {
+      // Fall through to persistence re-read check.
+    }
+    attemptedSlugs.push(slug);
+  }
+
+  let persistedItems: WatchlistItem[] = [];
+  try {
+    persistedItems = readWatchlistFn();
+  } catch {
+    persistedItems = [];
+  }
+
+  const persistedKeys = new Set<string>();
+  for (let i = 0; i < persistedItems.length; i += 1) {
+    const row = persistedItems[i];
+    if (!row || typeof row.slug !== 'string') continue;
+    persistedKeys.add(row.slug.trim().toLowerCase());
+  }
+
+  const confirmedSlugs: string[] = [];
+  const failedSlugs: string[] = [];
+  for (let i = 0; i < attemptedSlugs.length; i += 1) {
+    const slug = attemptedSlugs[i]!;
+    if (persistedKeys.has(slug.toLowerCase())) {
+      confirmedSlugs.push(slug);
+    } else {
+      failedSlugs.push(slug);
+    }
+  }
+
+  return { confirmedSlugs, skippedExistingSlugs, failedSlugs, persistedItems };
+}
+
+function createLinkedAbortController(
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number
+): {
+  readonly controller: AbortController;
+  readonly cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const onParentAbort = () => {
+    try {
+      controller.abort();
+    } catch {
+      // Ignore already-aborted errors.
+    }
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  const timerId =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          try {
+            controller.abort();
+          } catch {
+            // Ignore timeout abort failures.
+          }
+        }, timeoutMs)
+      : null;
+
+  return {
+    controller,
+    cleanup: () => {
+      if (timerId !== null) clearTimeout(timerId);
+      if (parentSignal) {
+        parentSignal.removeEventListener('abort', onParentAbort);
+      }
+    },
+  };
+}
+
+export interface RunBoundedDealsTriageBatchParams {
+  readonly items: readonly CrossPlatformDealRadarItem[];
+  readonly locale: DealsAiTriageLocale;
+  readonly cache: Map<string, BuyOrWaitResult>;
+  readonly inFlight?: Map<string, Promise<TriageFetchOutcome>>;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly maxConcurrency?: number;
+  readonly timeoutMs?: number;
+  readonly onItemResult?: (
+    slug: string,
+    outcome: TriageFetchOutcome,
+    fromCache: boolean
+  ) => void;
+  readonly onProgress?: (done: number, total: number) => void;
+}
+
+export async function runBoundedDealsTriageBatch(
+  params: RunBoundedDealsTriageBatchParams
+): Promise<TriageBatchResult> {
+  const {
+    items,
+    locale,
+    cache,
+    inFlight = new Map<string, Promise<TriageFetchOutcome>>(),
+    signal,
+    fetchImpl = fetch,
+    maxConcurrency,
+    timeoutMs = DEALS_TRIAGE_REQUEST_TIMEOUT_MS,
+    onItemResult,
+    onProgress,
+  } = params;
+  const copy = resolveDealsAiTriageCopy(locale);
+  const limit = clampTriageConcurrency(maxConcurrency);
+  const results: Record<string, BuyOrWaitResult> = Object.create(null);
+  const errors: Record<string, string> = Object.create(null);
+  const skippedPctSlugs: string[] = [];
+
+  const total = items.length;
+  if (total === 0 || signal?.aborted) {
+    return {
+      results,
+      errors,
+      skippedPctSlugs,
+      aborted: Boolean(signal?.aborted),
+    };
+  }
+
+  let nextIndex = 0;
+  let doneCount = 0;
+
+  const fetchOne = async (slug: string): Promise<TriageFetchOutcome> => {
+    const cacheKey = buildDealsTriageCacheKey(slug, locale);
+    const existingPromise = inFlight.get(cacheKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const work = (async (): Promise<TriageFetchOutcome> => {
+      const { controller, cleanup } = createLinkedAbortController(
+        signal,
+        timeoutMs
+      );
+      try {
+        const url = `/api/v1/rate/buy-or-wait?slug=${encodeURIComponent(slug)}&locale=${locale}`;
+        const response = await fetchImpl(url, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'error',
+          signal: controller.signal,
+        });
+        if (signal?.aborted) {
+          cancelUnreadResponseBody(response);
+          return { kind: 'aborted' };
+        }
+        if (!response.ok) {
+          cancelUnreadResponseBody(response);
+          if (response.status === 429) {
+            return { kind: 'error', message: copy.errorRateLimited };
+          }
+          if (response.status === 404) {
+            return { kind: 'error', message: copy.errorNotFound };
+          }
+          if (response.status === 503) {
+            return { kind: 'error', message: copy.errorUnavailable };
+          }
+          return { kind: 'error', message: copy.errorInvalidResponse };
+        }
+        const bounded = await readBoundedJsonResponse(
+          response,
+          DEALS_TRIAGE_MAX_RESPONSE_BYTES,
+          controller.signal
+        );
+        if (signal?.aborted) {
+          return { kind: 'aborted' };
+        }
+        if (!bounded.ok && bounded.aborted) {
+          return { kind: 'error', message: copy.errorNetwork };
+        }
+        if (!bounded.ok) {
+          return { kind: 'error', message: copy.errorInvalidResponse };
+        }
+        const parsed = parseBuyOrWaitResponse(bounded.value, slug);
+        if (parsed.kind === 'skip_pct') {
+          return { kind: 'skip_pct' };
+        }
+        if (parsed.kind !== 'ok') {
+          return { kind: 'error', message: copy.errorInvalidResponse };
+        }
+        cache.set(cacheKey, parsed.data);
+        return { kind: 'ok', data: parsed.data };
+      } catch {
+        if (signal?.aborted) {
+          return { kind: 'aborted' };
+        }
+        return { kind: 'error', message: copy.errorNetwork };
+      } finally {
+        cleanup();
+        inFlight.delete(cacheKey);
+      }
+    })();
+
+    inFlight.set(cacheKey, work);
+    return work;
+  };
+
+  const worker = async (): Promise<void> => {
+    while (nextIndex < total) {
+      if (signal?.aborted) return;
+      const currentIdx = nextIndex;
+      nextIndex += 1;
+      const entry = items[currentIdx];
+      if (!entry) continue;
+      const slug = sanitizeTriageSlug(entry.productSlug);
+      if (!slug) continue;
+      const cacheKey = buildDealsTriageCacheKey(slug, locale);
+
+      const cached = cache.get(cacheKey);
+      let outcome: TriageFetchOutcome;
+      let fromCache = false;
+
+      if (cached) {
+        outcome = { kind: 'ok', data: cached };
+        fromCache = true;
+      } else {
+        outcome = await fetchOne(slug);
+      }
+
+      if (signal?.aborted || outcome.kind === 'aborted') {
+        return;
+      }
+
+      if (outcome.kind === 'ok') {
+        results[slug] = outcome.data;
+      } else if (outcome.kind === 'skip_pct') {
+        skippedPctSlugs.push(slug);
+      } else if (outcome.kind === 'error') {
+        errors[slug] = outcome.message;
+      }
+
+      doneCount += 1;
+      onItemResult?.(slug, outcome, fromCache);
+      onProgress?.(doneCount, total);
+    }
+  };
+
+  const workerCount = Math.min(limit, total);
+  const workers: Promise<void>[] = [];
+  for (let i = 0; i < workerCount; i += 1) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+
+  return {
+    results,
+    errors,
+    skippedPctSlugs,
+    aborted: Boolean(signal?.aborted),
+  };
+}
+
+function copyRecordWithoutProto<T>(
+  input?: Readonly<Record<string, T>>
+): Record<string, T> {
+  const out: Record<string, T> = Object.create(null);
+  if (!input) return out;
+  const keys = Object.keys(input);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    out[key] = input[key]!;
+  }
+  return out;
+}
+
+export default function DealsAiTriage({
+  genuineDeals,
+  locale,
+  autoStart = false,
+  initialResults,
+  initialErrors,
+  initialWatchedSlugs,
+  fetchImpl,
+  maxConcurrency = DEALS_TRIAGE_MAX_CONCURRENCY,
+  upsertWatchlistFn = upsertWatchlistItem,
+  readWatchlistFn = getWatchlist,
+}: DealsAiTriageProps) {
+  const triageLocale = resolveDealsAiTriageLocale(locale);
+  const formatLocale = toFormatLocale(triageLocale);
+  const copy = resolveDealsAiTriageCopy(triageLocale);
+  const headingId = useId();
+
+  const { eligible, totalEligible, skippedNonRetail, skippedPct } = useMemo(
+    () => partitionTriageDeals(genuineDeals, DEALS_TRIAGE_MAX_ITEMS),
+    [genuineDeals]
+  );
+
+  const [results, setResults] = useState<Record<string, BuyOrWaitResult>>(() =>
+    copyRecordWithoutProto(initialResults)
+  );
+  const [errors, setErrors] = useState<Record<string, string>>(() =>
+    copyRecordWithoutProto(initialErrors)
+  );
+  const [cachedSlugs, setCachedSlugs] = useState<Record<string, boolean>>(() =>
+    Object.create(null)
+  );
+  const [runtimeSkippedPct, setRuntimeSkippedPct] = useState<number>(0);
+  const [status, setStatus] = useState<'idle' | 'running' | 'done'>(() =>
+    Object.keys(initialResults ?? {}).length > 0 ||
+    Object.keys(initialErrors ?? {}).length > 0
+      ? 'done'
+      : 'idle'
+  );
+  const [progress, setProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: 0,
+  });
+  const [activeVerdict, setActiveVerdict] = useState<'all' | BuyOrWaitVerdict>(
+    'all'
+  );
+  const [watchedSlugs, setWatchedSlugs] = useState<Set<string>>(() => {
+    const initial = new Set<string>();
+    if (initialWatchedSlugs) {
+      for (const slug of initialWatchedSlugs) {
+        if (typeof slug === 'string' && slug.trim()) {
+          initial.add(slug.trim().toLowerCase());
+        }
+      }
+    }
+    return initial;
+  });
+  const [watchNotice, setWatchNotice] = useState<{
+    readonly tone: 'good' | 'warn';
+    readonly text: string;
+  } | null>(null);
+
+  const cacheRef = useRef<Map<string, BuyOrWaitResult>>(new Map());
+  const inFlightRef = useRef<Map<string, Promise<TriageFetchOutcome>>>(
+    new Map()
+  );
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const autoStartedRef = useRef(false);
+
+  const syncWatchedFromStorage = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const persisted = readWatchlistFn();
+      const next = new Set<string>();
+      for (let i = 0; i < persisted.length; i += 1) {
+        const slug = persisted[i]?.slug;
+        if (typeof slug === 'string' && slug.trim()) {
+          next.add(slug.trim().toLowerCase());
+        }
+      }
+      setWatchedSlugs(next);
+    } catch {
+      // Ignore storage read failures in restricted environments.
+    }
+  }, [readWatchlistFn]);
+
+  useEffect(() => {
+    syncWatchedFromStorage();
+    return subscribeWatchlist(syncWatchedFromStorage);
+  }, [syncWatchedFromStorage]);
+
+  const stopActiveScan = useCallback(() => {
+    const active = abortControllerRef.current;
+    if (active) {
+      active.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopActiveScan();
+    };
+  }, [stopActiveScan]);
+
+  const runAnalysis = useCallback(
+    async (
+      targetItems: readonly CrossPlatformDealRadarItem[],
+      options?: { readonly forceRefresh?: boolean; readonly append?: boolean }
+    ) => {
+      stopActiveScan();
+      if (targetItems.length === 0) {
+        setStatus('done');
+        setProgress({ done: 0, total: 0 });
+        return;
+      }
+
+      if (options?.forceRefresh) {
+        for (let i = 0; i < targetItems.length; i += 1) {
+          const entry = targetItems[i];
+          if (!entry) continue;
+          cacheRef.current.delete(
+            buildDealsTriageCacheKey(entry.productSlug, triageLocale)
+          );
+        }
+      }
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      setStatus('running');
+      setProgress({ done: 0, total: targetItems.length });
+      setWatchNotice(null);
+
+      if (!options?.append) {
+        setActiveVerdict('all');
+        setResults(Object.create(null));
+        setErrors(Object.create(null));
+        setCachedSlugs(Object.create(null));
+        setRuntimeSkippedPct(0);
+      } else {
+        setErrors((prev) => {
+          const next = copyRecordWithoutProto(prev);
+          for (let i = 0; i < targetItems.length; i += 1) {
+            const slug = targetItems[i]?.productSlug;
+            if (slug) delete next[slug];
+          }
+          return next;
+        });
+      }
+
+      const batch = await runBoundedDealsTriageBatch({
+        items: targetItems,
+        locale: triageLocale,
+        cache: cacheRef.current,
+        inFlight: inFlightRef.current,
+        signal: controller.signal,
+        fetchImpl,
+        maxConcurrency,
+        onItemResult: (slug, outcome, fromCache) => {
+          if (controller.signal.aborted) return;
+          if (outcome.kind === 'ok') {
+            setResults((prev) => {
+              const next = copyRecordWithoutProto(prev);
+              next[slug] = outcome.data;
+              return next;
+            });
+            setCachedSlugs((prev) => {
+              const next = copyRecordWithoutProto(prev);
+              next[slug] = fromCache;
+              return next;
+            });
+          } else if (outcome.kind === 'skip_pct') {
+            setRuntimeSkippedPct((count) => count + 1);
+          } else if (outcome.kind === 'error') {
+            setErrors((prev) => {
+              const next = copyRecordWithoutProto(prev);
+              next[slug] = outcome.message;
+              return next;
+            });
+          }
+        },
+        onProgress: (done, total) => {
+          if (controller.signal.aborted) return;
+          setProgress({ done, total });
+        },
+      });
+
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (!batch.aborted) {
+        setStatus('done');
+      }
+    },
+    [fetchImpl, maxConcurrency, stopActiveScan, triageLocale]
+  );
+
+  useEffect(() => {
+    if (!autoStart || autoStartedRef.current) return;
+    autoStartedRef.current = true;
+    void runAnalysis(eligible);
+  }, [autoStart, eligible, runAnalysis]);
+
+  const rankedEntries = useMemo(
+    () => rankTriageDeals(eligible, results, errors),
+    [eligible, errors, results]
+  );
+
+  const analyzedResults = useMemo(() => {
+    const list: BuyOrWaitResult[] = [];
+    for (let i = 0; i < eligible.length; i += 1) {
+      const slug = eligible[i]!.productSlug;
+      if (Object.hasOwn(results, slug)) {
+        list.push(results[slug]!);
+      }
+    }
+    return list;
+  }, [eligible, results]);
+
+  const summary = useMemo(
+    () => summarizeTriageVerdicts(analyzedResults),
+    [analyzedResults]
+  );
+
+  const bulkWatchCandidates = useMemo(
+    () =>
+      rankedEntries.filter((entry) => {
+        const advice = Object.hasOwn(results, entry.productSlug)
+          ? results[entry.productSlug]
+          : undefined;
+        return isBulkAutoWatchCandidate(entry, advice, watchedSlugs);
+      }),
+    [rankedEntries, results, watchedSlugs]
+  );
+
+  const errorCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < eligible.length; i += 1) {
+      if (Object.hasOwn(errors, eligible[i]!.productSlug)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [eligible, errors]);
+
+  const totalSkippedPct = skippedPct + runtimeSkippedPct;
+
+  const visibleEntries = useMemo(() => {
+    return rankedEntries.filter((entry) => {
+      const slug = entry.productSlug;
+      const advice = Object.hasOwn(results, slug) ? results[slug] : undefined;
+      const hasError = Object.hasOwn(errors, slug);
+      if (activeVerdict === 'all') {
+        return Boolean(advice) || hasError || status === 'running';
+      }
+      return advice?.verdict === activeVerdict;
+    });
+  }, [activeVerdict, errors, rankedEntries, results, status]);
+
+  const replaceWatchedSlugsFromPersisted = useCallback(
+    (persistedItems: readonly WatchlistItem[]) => {
+      const next = new Set<string>();
+      for (let i = 0; i < persistedItems.length; i += 1) {
+        const slug = persistedItems[i]?.slug;
+        if (typeof slug === 'string' && slug.trim()) {
+          next.add(slug.trim().toLowerCase());
+        }
+      }
+      setWatchedSlugs(next);
+    },
+    []
+  );
+
+  const handleWatchSingle = useCallback(
+    (entry: CrossPlatformDealRadarItem) => {
+      const outcome = persistTriageWatchItems([entry], results, triageLocale, {
+        upsertFn: upsertWatchlistFn,
+        readWatchlistFn,
+      });
+      replaceWatchedSlugsFromPersisted(outcome.persistedItems);
+      if (
+        outcome.confirmedSlugs.length > 0 ||
+        outcome.skippedExistingSlugs.length > 0
+      ) {
+        const displayName =
+          localizedDealProductName(entry, locale) ||
+          outcome.confirmedSlugs[0] ||
+          outcome.skippedExistingSlugs[0]!;
+        setWatchNotice({
+          tone: 'good',
+          text: copy.singleWatchDone(displayName),
+        });
+      } else {
+        setWatchNotice({
+          tone: 'warn',
+          text: copy.watchFailedNotice,
+        });
+      }
+    },
+    [
+      copy,
+      locale,
+      readWatchlistFn,
+      replaceWatchedSlugsFromPersisted,
+      results,
+      triageLocale,
+      upsertWatchlistFn,
+    ]
+  );
+
+  const handleBulkAutoWatch = useCallback(() => {
+    if (bulkWatchCandidates.length === 0) return;
+    const outcome = persistTriageWatchItems(
+      bulkWatchCandidates,
+      results,
+      triageLocale,
+      {
+        upsertFn: upsertWatchlistFn,
+        readWatchlistFn,
+      }
+    );
+    replaceWatchedSlugsFromPersisted(outcome.persistedItems);
+    if (outcome.failedSlugs.length > 0 && outcome.confirmedSlugs.length > 0) {
+      setWatchNotice({
+        tone: 'warn',
+        text: copy.bulkWatchPartialFailure(
+          outcome.confirmedSlugs.length,
+          outcome.failedSlugs.length
+        ),
+      });
+    } else if (outcome.confirmedSlugs.length > 0) {
+      setWatchNotice({
+        tone: 'good',
+        text: copy.bulkWatchDone(outcome.confirmedSlugs.length),
+      });
+    } else if (outcome.skippedExistingSlugs.length > 0) {
+      setWatchNotice({
+        tone: 'good',
+        text: copy.bulkWatchDone(outcome.skippedExistingSlugs.length),
+      });
+    } else {
+      setWatchNotice({
+        tone: 'warn',
+        text: copy.watchFailedNotice,
+      });
+    }
+  }, [
+    bulkWatchCandidates,
+    copy,
+    readWatchlistFn,
+    replaceWatchedSlugsFromPersisted,
+    results,
+    triageLocale,
+    upsertWatchlistFn,
+  ]);
+
+  const handleCancelScan = useCallback(() => {
+    stopActiveScan();
+    setStatus('done');
+  }, [stopActiveScan]);
+
+  const progressPct =
+    progress.total > 0
+      ? Math.min(100, Math.round((progress.done / progress.total) * 100))
+      : 0;
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      data-testid="deals-ai-triage"
+      className="mb-[20px] w-full max-w-full min-w-0 rounded-[12px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] sm:p-[18px]"
+    >
+      {/* Header & primary action bar */}
+      <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-[minmax(0,1fr)_auto] lg:items-start lg:gap-[16px]">
+        <div className="min-w-0 flex-1">
+          <span className="rate-eyebrow mb-[6px]">{copy.eyebrow}</span>
+          <h3
+            id={headingId}
+            className="mt-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary! sm:text-[18px]!"
+          >
+            {copy.title}
+          </h3>
+          <p className="mb-[0px]! max-w-[720px] text-[13px]! leading-[1.5]! text-fg-secondary!">
+            {copy.subtitle}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-[8px] lg:shrink-0 lg:justify-end">
+          {status === 'running' ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              wrap
+              onClick={handleCancelScan}
+              data-testid="deals-ai-triage-cancel-btn"
+              className="min-h-[44px] motion-reduce:transition-none"
+            >
+              {copy.cancelBtn}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              wrap
+              disabled={eligible.length === 0}
+              onClick={() =>
+                void runAnalysis(eligible, {
+                  forceRefresh: status === 'done',
+                })
+              }
+              data-testid="deals-ai-triage-analyze-btn"
+              className="min-h-[44px] motion-reduce:transition-none"
+            >
+              {status === 'done' ? copy.reanalyzeBtn : copy.analyzeBtn}
+            </Button>
+          )}
+
+          {summary.total > 0 && (
+            <Button
+              type="button"
+              variant="outline-primary"
+              size="sm"
+              wrap
+              disabled={bulkWatchCandidates.length === 0}
+              onClick={handleBulkAutoWatch}
+              data-testid="deals-ai-triage-bulk-watch-btn"
+              className="min-h-[44px] motion-reduce:transition-none"
+            >
+              {bulkWatchCandidates.length > 0
+                ? copy.bulkWatchBtn(bulkWatchCandidates.length)
+                : copy.bulkWatchDisabledBtn}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Cap / skipped notices */}
+      {(totalEligible > eligible.length ||
+        skippedNonRetail > 0 ||
+        totalSkippedPct > 0) && (
+        <div
+          className="mt-[10px] flex flex-wrap gap-x-[12px] gap-y-[4px] text-[12px] text-fg-secondary"
+          data-testid="deals-ai-triage-notices"
+        >
+          {totalEligible > eligible.length && (
+            <span data-testid="deals-ai-triage-capped-notice">
+              {copy.cappedNotice(eligible.length, totalEligible)}
+            </span>
+          )}
+          {(skippedNonRetail > 0 || totalSkippedPct > 0) && (
+            <span data-testid="deals-ai-triage-skipped-notice">
+              {copy.skippedNotice(skippedNonRetail, totalSkippedPct)}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Progress bar */}
+      {status === 'running' && (
+        <div className="mt-[12px]" data-testid="deals-ai-triage-progress">
+          <div className="mb-[6px] flex items-center justify-between gap-[8px] text-[13px] font-medium text-fg-primary">
+            <span>{copy.analyzingProgress(progress.done, progress.total)}</span>
+            <span className="tabular-nums text-fg-secondary">
+              {progressPct}%
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label={copy.progressAriaLabel}
+            aria-valuemin={0}
+            aria-valuemax={progress.total}
+            aria-valuenow={progress.done}
+            className="h-[8px] w-full overflow-hidden rounded-[999px] bg-surface"
+          >
+            <div
+              className="h-full rounded-[999px] bg-brand transition-all duration-200 motion-reduce:transition-none"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Watchlist status message */}
+      {watchNotice && (
+        <div
+          role="status"
+          data-testid="deals-ai-triage-watch-status"
+          className={cn(
+            'mt-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid px-[12px] py-[10px] text-[13px] font-medium',
+            watchNotice.tone === 'good'
+              ? 'border-status-good-fg/25 bg-status-good-bg text-status-good-fg'
+              : 'border-status-warn-fg/25 bg-status-warn-bg text-status-warn-fg'
+          )}
+        >
+          <CatalogUiIcon
+            name={
+              watchNotice.tone === 'good'
+                ? 'checkCircle'
+                : 'exclamationTriangle'
+            }
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          <span>{watchNotice.text}</span>
+        </div>
+      )}
+
+      {/* Partial error notice */}
+      {errorCount > 0 && (
+        <div
+          role="status"
+          data-testid="deals-ai-triage-error-summary"
+          className="mt-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[12px] py-[10px] text-[13px] font-medium text-status-warn-fg"
+        >
+          <CatalogUiIcon
+            name="exclamationTriangle"
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          <span>{copy.partialErrorNotice(errorCount)}</span>
+        </div>
+      )}
+
+      {/* Empty eligible state */}
+      {eligible.length === 0 && (
+        <div
+          className="mt-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]"
+          data-testid="deals-ai-triage-no-eligible"
+        >
+          <div className="text-[14px] font-semibold text-fg-primary">
+            {copy.noEligibleTitle}
+          </div>
+          <p className="mt-[4px]! mb-[0px]! text-[13px]! text-fg-secondary!">
+            {copy.noEligibleBody}
+          </p>
+        </div>
+      )}
+
+      {/* Verdict filter chips */}
+      {(summary.total > 0 || errorCount > 0) && (
+        <div
+          role="group"
+          aria-label={copy.filterGroupLabel}
+          data-testid="deals-ai-triage-filters"
+          className="mt-[14px] flex flex-wrap items-center gap-[8px]"
+        >
+          <Button
+            type="button"
+            variant={activeVerdict === 'all' ? 'primary' : 'outline'}
+            size="sm"
+            aria-pressed={activeVerdict === 'all'}
+            onClick={() => setActiveVerdict('all')}
+            data-testid="deals-ai-triage-filter-all"
+            className="min-h-[44px] motion-reduce:transition-none"
+          >
+            {copy.filterAllLabel(summary.total + errorCount)}
+          </Button>
+          {TRIAGE_VERDICT_ORDER.map((verdict) => (
+            <Button
+              key={verdict}
+              type="button"
+              variant={activeVerdict === verdict ? 'primary' : 'outline'}
+              size="sm"
+              aria-pressed={activeVerdict === verdict}
+              onClick={() => setActiveVerdict(verdict)}
+              data-testid={`deals-ai-triage-filter-${verdict}`}
+              className="min-h-[44px] tabular-nums motion-reduce:transition-none"
+            >
+              {copy.verdictLabels[verdict]} ({summary[verdict]})
+            </Button>
+          ))}
+        </div>
+      )}
+
+      {/* Ranked results grid */}
+      {(summary.total > 0 || errorCount > 0 || status === 'running') && (
+        <div className="mt-[14px]" data-testid="deals-ai-triage-results">
+          {visibleEntries.length === 0 ? (
+            <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[16px] text-center text-[13px] text-fg-secondary">
+              {copy.emptyFilterText}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-2">
+              {visibleEntries.map((entry) => {
+                const slug = entry.productSlug;
+                const displayName = localizedDealProductName(entry, locale);
+                const detailHref = resolveRadarProductHref(entry);
+                const advice = Object.hasOwn(results, slug)
+                  ? results[slug]
+                  : undefined;
+                const errorMsg = Object.hasOwn(errors, slug)
+                  ? errors[slug]
+                  : undefined;
+                const fromCache = Boolean(
+                  Object.hasOwn(cachedSlugs, slug) && cachedSlugs[slug]
+                );
+                const isWatched = watchedSlugs.has(slug.trim().toLowerCase());
+
+                if (errorMsg) {
+                  return (
+                    <Card
+                      key={slug}
+                      className="flex min-w-0 flex-col gap-[10px] border-status-warn-fg/25 bg-surface p-[14px]"
+                      data-testid={`deals-ai-triage-item-${slug}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-[8px]">
+                        <div className="min-w-0 flex-1">
+                          <Badge variant="warning" className="mb-[6px]">
+                            {copy.errorItemBadge}
+                          </Badge>
+                          <div className="break-words text-[14px] leading-[1.35] font-bold text-fg-primary">
+                            {displayName}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={status === 'running'}
+                          onClick={() =>
+                            void runAnalysis([entry], {
+                              forceRefresh: true,
+                              append: true,
+                            })
+                          }
+                          data-testid={`deals-ai-triage-retry-${slug}`}
+                          className="min-h-[44px] shrink-0 motion-reduce:transition-none"
+                        >
+                          {copy.retryBtn}
+                        </Button>
+                      </div>
+                      <div className="text-[13px] text-fg-secondary">
+                        {errorMsg}
+                      </div>
+                    </Card>
+                  );
+                }
+
+                if (!advice) {
+                  return (
+                    <Card
+                      key={slug}
+                      className="flex min-w-0 flex-col gap-[6px] bg-surface p-[14px]"
+                      data-testid={`deals-ai-triage-item-${slug}`}
+                    >
+                      <div className="break-words text-[14px] font-semibold text-fg-primary">
+                        {displayName}
+                      </div>
+                      <div className="text-[13px] text-fg-secondary">
+                        {copy.pendingLabel}
+                      </div>
+                    </Card>
+                  );
+                }
+
+                const { priceVnd: evaluatedPriceVnd, isMarketLow } =
+                  resolveEvaluatedPriceVnd(entry, advice);
+                const hasRadarPriceMismatch =
+                  isMarketLow &&
+                  Math.round(entry.priceCurrent) !==
+                    Math.round(evaluatedPriceVnd);
+                const deltaText = formatTriageDeltaVsPriorFloor(
+                  advice.signals.deltaVsPriorFloorPct,
+                  triageLocale
+                );
+                const priorFloor = advice.signals.priorFloorPriceVnd;
+                const confidenceText = copy.confidenceChipLabel(
+                  Math.round(advice.confidence),
+                  copy.confidenceBandLabels[advice.confidenceBand]
+                );
+
+                return (
+                  <Card
+                    key={slug}
+                    className="flex min-w-0 flex-col gap-[10px] bg-surface p-[14px]"
+                    data-testid={`deals-ai-triage-item-${slug}`}
+                  >
+                    <div className="min-w-0">
+                      <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
+                        <Badge
+                          variant={VERDICT_BADGE_VARIANT[advice.verdict]}
+                          className="whitespace-normal text-left"
+                        >
+                          {copy.verdictLabels[advice.verdict]}
+                        </Badge>
+                        <Badge
+                          variant={
+                            CONFIDENCE_BADGE_VARIANT[advice.confidenceBand]
+                          }
+                          data-testid={`deals-ai-triage-confidence-${slug}`}
+                          className="whitespace-normal text-left tabular-nums"
+                        >
+                          {confidenceText}
+                        </Badge>
+                        {advice.insufficientData && (
+                          <Badge variant="secondary">
+                            {copy.insufficientDataBadge}
+                          </Badge>
+                        )}
+                        {fromCache && (
+                          <Badge variant="outline">{copy.cachedBadge}</Badge>
+                        )}
+                        {isWatched && (
+                          <Badge
+                            variant="success"
+                            data-testid={`deals-ai-triage-watched-${slug}`}
+                          >
+                            {copy.watchingBadge}
+                          </Badge>
+                        )}
+                      </div>
+
+                      <IntentLink
+                        href={detailHref}
+                        data-slot="link"
+                        className="inline-block max-w-full break-words text-[14px] leading-[1.35] font-bold text-fg-primary no-underline transition-colors hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+                      >
+                        {displayName}
+                      </IntentLink>
+
+                      <div className="mt-[4px] flex flex-wrap items-center gap-[8px]">
+                        <StoreBadge
+                          platform={entry.platform}
+                          merchantName={entry.merchantName}
+                          locale={locale}
+                          size="xs"
+                        />
+                        {hasRadarPriceMismatch && (
+                          <span
+                            data-testid={`deals-ai-triage-radar-note-${slug}`}
+                            className="text-[12px] text-fg-secondary tabular-nums"
+                          >
+                            {copy.radarOfferNote(
+                              formatPriceVnd(entry.priceCurrent, formatLocale)
+                            )}
+                          </span>
+                        )}
+                        <span className="text-[12px] text-fg-secondary">
+                          {copy.verdictHints[advice.verdict]}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Price & target */}
+                    <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-2">
+                      <div className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px]">
+                        <div className="text-[12px] text-fg-secondary">
+                          {isMarketLow
+                            ? copy.marketLowPriceLabel
+                            : copy.currentPriceLabel}
+                        </div>
+                        <div
+                          data-testid={`deals-ai-triage-price-${slug}`}
+                          className="text-[14px] font-bold text-fg-primary tabular-nums"
+                        >
+                          {formatPriceVnd(evaluatedPriceVnd, formatLocale)}
+                        </div>
+                      </div>
+                      <div className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px]">
+                        <div className="text-[12px] text-fg-secondary">
+                          {copy.suggestedTargetLabel}
+                        </div>
+                        <div
+                          data-testid={`deals-ai-triage-target-${slug}`}
+                          className="text-[14px] font-bold text-ink-primary tabular-nums"
+                        >
+                          {!advice.insufficientData &&
+                          advice.suggestedTargetPriceVnd
+                            ? formatPriceVnd(
+                                advice.suggestedTargetPriceVnd,
+                                formatLocale
+                              )
+                            : '-'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Delta vs prior 30d floor */}
+                    <div className="text-[12px] text-fg-secondary">
+                      {deltaText && priorFloor !== null && priorFloor > 0 ? (
+                        <span>
+                          <strong
+                            className={cn(
+                              'tabular-nums',
+                              (advice.signals.deltaVsPriorFloorPct ?? 0) <= 0
+                                ? 'text-ink-success'
+                                : 'text-ink-danger'
+                            )}
+                          >
+                            {deltaText}
+                          </strong>{' '}
+                          {copy.vsPriorFloorLabel} (
+                          <span className="tabular-nums">
+                            {formatPriceVnd(priorFloor, formatLocale)}
+                          </span>
+                          )
+                        </span>
+                      ) : (
+                        <span>{copy.deltaNoFloorLabel}</span>
+                      )}
+                    </div>
+
+                    {/* Top reason */}
+                    {advice.reasons.length > 0 && (
+                      <div className="text-[12px] leading-[1.45] text-fg-secondary">
+                        {advice.reasons[0]}
+                      </div>
+                    )}
+
+                    {/* Per-item actions */}
+                    <div className="mt-auto flex flex-wrap items-center justify-end gap-[8px] pt-[2px]">
+                      <Button
+                        type="button"
+                        variant={isWatched ? 'outline' : 'outline-primary'}
+                        size="sm"
+                        disabled={isWatched}
+                        onClick={() => handleWatchSingle(entry)}
+                        data-testid={`deals-ai-triage-watch-${slug}`}
+                        className="min-h-[44px] motion-reduce:transition-none"
+                      >
+                        <CatalogUiIcon
+                          name={isWatched ? 'checkCircle' : 'bell'}
+                          aria-hidden="true"
+                          className="shrink-0"
+                        />
+                        <span>
+                          {isWatched ? copy.watchingBadge : copy.watchBtn}
+                        </span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        asChild
+                        className="min-h-[44px] motion-reduce:transition-none"
+                      >
+                        <IntentLink href={detailHref}>
+                          {copy.viewItemLink}
+                        </IntentLink>
+                      </Button>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
