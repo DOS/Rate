@@ -1668,7 +1668,7 @@ async function runMcpTestSuite() {
     'cellular',
     'multimedia',
     'regulatory',
-    '15 localized tools',
+    '16 localized tools',
     '/requests',
     '/reviewers/{slug}',
     'display_name',

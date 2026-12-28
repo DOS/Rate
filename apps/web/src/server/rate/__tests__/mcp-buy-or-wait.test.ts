@@ -299,7 +299,7 @@ describe('DOS/Rate#5963 advise_buy_or_wait MCP tool & A2A skill sync', () => {
       { slug: '   ' },
       { slug: '../etc/passwd' },
       { slug: 'bad slug!' },
-      { slug: 'a'.repeat(201) },
+      { slug: 'a'.repeat(121) },
       { slug: '__proto__' },
       { slug: 'constructor' },
       { slug: 'prototype' },
@@ -316,6 +316,12 @@ describe('DOS/Rate#5963 advise_buy_or_wait MCP tool & A2A skill sync', () => {
         `expected rejection for ${JSON.stringify(candidate)}`
       );
     }
+
+    assert.equal(
+      AdviseBuyOrWaitInputSchema.safeParse({ slug: 'a'.repeat(120) }).success,
+      true,
+      'expected 120-char slug to pass schema validation'
+    );
 
     const protoRes = await handleMcpHttpPost(
       makeMcpRequest(
@@ -411,6 +417,194 @@ describe('DOS/Rate#5963 advise_buy_or_wait MCP tool & A2A skill sync', () => {
     assert.equal(TEN_SCALE_FORBIDDEN_RE.test(md), false);
     assert.equal(md.includes('evil.example'), false);
     assert.ok(md.includes('https://rate.vn'));
+    assert.ok(
+      md.includes('- Review trust: 91% authentic (32 analyzed)'),
+      `expected percent unit in EN review trust summary, got:\n${md}`
+    );
+    assert.ok(
+      md.includes('EU Omnibus 30-day certified'),
+      'expected certified Omnibus label when windowTruncated is false and isOmnibusCertified is true'
+    );
+  });
+
+  it('formats percent units in vi, withholds certified Omnibus label on truncated/uncertified windows, encodes markdown URL parens, and blocks 121-char slugs before quota', async () => {
+    const baseSignals = {
+      omnibusStatus: 'omnibus_30d_certified' as const,
+      omnibusVerdict: 'unverified_window' as const,
+      isOmnibusCertified: false,
+      observedSpanDays: 60,
+      validObservationCount: 40,
+      percentile90d: null,
+      cycle90dSignal: 'insufficient_data' as const,
+      lowestInStockPriceVnd: 6_490_000,
+      claimedOriginalPriceVnd: 7_490_000,
+      priorFloorPriceVnd: null,
+      low90dVnd: null,
+      high90dVnd: null,
+      median90dVnd: null,
+      deltaVsPriorFloorPct: null,
+      claimedVsPriorFloorMarkupPct: null,
+      trustedOfferCount: 2,
+      inStockOfferCount: 3,
+      outOfStockOfferCount: 0,
+      reviewTrustStatus: 'verified' as const,
+      reviewAuthenticPct: 91.5,
+      reviewTotalAnalyzed: 32,
+      stockCount: 3,
+      windowTruncated: true,
+    };
+
+    const viTruncatedMd = formatBuyOrWaitMarkdown({
+      slug: 'sony-wh-1000xm5',
+      locale: 'vi',
+      currency: 'VND',
+      verdict: 'wait_for_drop',
+      dataStatus: 'insufficient_data',
+      insufficientData: true,
+      confidence: 35,
+      confidenceBand: 'low',
+      suggestedTargetPriceVnd: null,
+      reasons: [],
+      signals: baseSignals,
+      observedAt: ANCHOR_ISO,
+      canonicalUrl: 'https://rate.vn/earbuds/sony-wh-1000xm5(vn)',
+    });
+    assert.ok(
+      viTruncatedMd.includes('91,5% tự nhiên (32 đánh giá phân tích)'),
+      `expected Vietnamese decimal percent unit in review trust summary, got:\n${viTruncatedMd}`
+    );
+    assert.equal(
+      viTruncatedMd.includes('Đã chứng nhận EU Omnibus 30 ngày'),
+      false,
+      'must not emit certified Omnibus label when windowTruncated is true'
+    );
+    assert.ok(
+      viTruncatedMd.includes('Chưa xác minh (dữ liệu lịch sử bị giới hạn)'),
+      `expected truncated history warning in vi markdown, got:\n${viTruncatedMd}`
+    );
+    assert.ok(
+      viTruncatedMd.includes(
+        '[rate.vn](https://rate.vn/earbuds/sony-wh-1000xm5%28vn%29)'
+      ),
+      `expected percent-encoded parentheses in vi markdown link, got:\n${viTruncatedMd}`
+    );
+
+    const enTruncatedEvenIfCertifiedFlagTrueMd = formatBuyOrWaitMarkdown({
+      slug: 'sony-wh-1000xm5',
+      locale: 'en',
+      currency: 'VND',
+      verdict: 'wait_for_drop',
+      dataStatus: 'insufficient_data',
+      insufficientData: true,
+      confidence: 35,
+      confidenceBand: 'low',
+      suggestedTargetPriceVnd: null,
+      reasons: [],
+      signals: { ...baseSignals, isOmnibusCertified: true },
+      observedAt: ANCHOR_ISO,
+      canonicalUrl: 'https://rate.vn/earbuds/sony-wh-1000xm5(2026)',
+    });
+    assert.equal(
+      enTruncatedEvenIfCertifiedFlagTrueMd.includes(
+        'EU Omnibus 30-day certified'
+      ),
+      false,
+      'windowTruncated must override certified Omnibus label even if isOmnibusCertified is true'
+    );
+    assert.ok(
+      enTruncatedEvenIfCertifiedFlagTrueMd.includes(
+        'Unverified (truncated history window)'
+      )
+    );
+    assert.ok(
+      enTruncatedEvenIfCertifiedFlagTrueMd.includes(
+        'Review trust: 91.5% authentic (32 analyzed)'
+      )
+    );
+    assert.ok(
+      enTruncatedEvenIfCertifiedFlagTrueMd.includes(
+        '[rate.vn](https://rate.vn/earbuds/sony-wh-1000xm5%282026%29)'
+      )
+    );
+
+    const enUncertifiedMd = formatBuyOrWaitMarkdown({
+      slug: 'sony-wh-1000xm5',
+      locale: 'en',
+      currency: 'VND',
+      verdict: 'wait_for_drop',
+      dataStatus: 'insufficient_data',
+      insufficientData: true,
+      confidence: 35,
+      confidenceBand: 'low',
+      suggestedTargetPriceVnd: null,
+      reasons: [],
+      signals: {
+        ...baseSignals,
+        windowTruncated: false,
+        isOmnibusCertified: false,
+      },
+      observedAt: ANCHOR_ISO,
+      canonicalUrl: 'https://rate.vn/earbuds/sony-wh-1000xm5',
+    });
+    assert.equal(
+      enUncertifiedMd.includes('EU Omnibus 30-day certified'),
+      false,
+      'must not emit certified Omnibus label when isOmnibusCertified is false'
+    );
+    assert.ok(
+      enUncertifiedMd.includes('EU Omnibus 30-day certification withheld')
+    );
+
+    // Oversized 121-char slug must fail validation (-32602) without consuming price-history quota
+    const tightLimiter = new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1,
+      maxBuckets: 10,
+    });
+    const opts = {
+      readers: makeReaders(),
+      priceHistoryRateLimiter: tightLimiter,
+    };
+    const oversizedRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'bow-oversized',
+          method: 'tools/call',
+          params: {
+            name: 'advise_buy_or_wait',
+            arguments: { slug: 'a'.repeat(121), locale: 'en' },
+          },
+        }),
+        '198.51.100.92'
+      ),
+      opts
+    );
+    assert.equal(oversizedRes.status, 200);
+    const oversizedJson = (await oversizedRes.json()) as {
+      error?: { code: number };
+    };
+    assert.equal(oversizedJson.error?.code, -32602);
+    const validResAfterRejectedSlug = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'bow-after-oversized',
+          method: 'tools/call',
+          params: {
+            name: 'advise_buy_or_wait',
+            arguments: { slug: 'sony-wh-1000xm5', locale: 'en' },
+          },
+        }),
+        '198.51.100.92'
+      ),
+      opts
+    );
+    assert.equal(validResAfterRejectedSlug.status, 200);
+    const validJson = (await validResAfterRejectedSlug.json()) as {
+      result?: { structuredContent: Record<string, unknown> };
+    };
+    assert.equal(validJson.result?.structuredContent.ok, true);
   });
 
   it('enforces shared priceHistoryRateLimiter for public callers with internal token bypass', async () => {
@@ -480,6 +674,8 @@ describe('DOS/Rate#5963 advise_buy_or_wait MCP tool & A2A skill sync', () => {
 
     for (const doc of [buildRateLlmsTxt(), buildRateLlmsFullTxt()]) {
       assert.ok(doc.includes('advise_buy_or_wait'));
+      assert.ok(doc.includes('16 localized tools'));
+      assert.equal(doc.includes('15 localized tools'), false);
       assert.equal(TEN_SCALE_FORBIDDEN_RE.test(doc), false);
       assert.equal(TYPOGRAPHIC_DASH_RE.test(doc), false);
     }
