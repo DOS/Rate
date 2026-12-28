@@ -32,6 +32,15 @@ import {
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
   withPublicOfferReviewRisk,
@@ -594,7 +603,99 @@ export async function OPTIONS() {
  * `unknown_variant_offers` (DOS/Rate#1158). With the flag off the response
  * is unchanged.
  */
-export async function GET(request: NextRequest, context: RouteContext) {
+function startMonotonicTimer(): () => number {
+  try {
+    if (typeof globalThis.performance?.now === 'function') {
+      const start = globalThis.performance.now();
+      if (typeof start === 'number' && Number.isFinite(start)) {
+        return () => {
+          try {
+            const end = globalThis.performance.now();
+            if (typeof end === 'number' && Number.isFinite(end)) {
+              const delta = end - start;
+              return delta > 0 ? normalizeZero(delta) : 0;
+            }
+          } catch {
+            // Ignore clock read failure.
+          }
+          return 0;
+        };
+      }
+    }
+  } catch {
+    // Fall through to Date.now fallback.
+  }
+  try {
+    const start = Date.now();
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return () => {
+        try {
+          const end = Date.now();
+          if (typeof end === 'number' && Number.isFinite(end)) {
+            const delta = end - start;
+            return delta > 0 ? normalizeZero(delta) : 0;
+          }
+        } catch {
+          // Ignore clock read failure.
+        }
+        return 0;
+      };
+    }
+  } catch {
+    // Ignore clock read failure.
+  }
+  return () => 0;
+}
+
+function collectChunkedFreshness(
+  items: readonly unknown[],
+  target: string[]
+): void {
+  for (let i = 0; i < items.length; i += 200) {
+    const chunkFreshness = extractRecordsFreshness(items.slice(i, i + 200));
+    if (
+      typeof chunkFreshness === 'string' &&
+      chunkFreshness.length > 0 &&
+      chunkFreshness !== DATA_FRESHNESS_UNKNOWN
+    ) {
+      appendItem(target, chunkFreshness);
+    }
+  }
+}
+
+function safeExtractProductDetailFreshness(
+  productRecord: Record<string, unknown>,
+  offers: readonly unknown[],
+  unknownOffers: readonly unknown[]
+): string {
+  try {
+    const candidates: string[] = [];
+    const productFreshness = extractRecordsFreshness(productRecord);
+    if (
+      typeof productFreshness === 'string' &&
+      productFreshness.length > 0 &&
+      productFreshness !== DATA_FRESHNESS_UNKNOWN
+    ) {
+      appendItem(candidates, productFreshness);
+    }
+    if (offers.length > 0) {
+      collectChunkedFreshness(offers, candidates);
+    }
+    if (unknownOffers.length > 0) {
+      collectChunkedFreshness(unknownOffers, candidates);
+    }
+    return candidates.length > 0
+      ? resolveNewestFreshnessIso(candidates)
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+async function handleProductDetailGet(
+  request: NextRequest,
+  context: RouteContext
+) {
   try {
     const searchParamsResult = safeGetSearchParams(request);
     if (searchParamsResult.kind === 'invalid_url') {
@@ -825,6 +926,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     setOwnProperty(dataObj, 'expert_score_origin', resolvedScoreOrigin);
     setOwnProperty(dataObj, 'expert_citations', publicCitations);
 
+    let unknownOffersForFreshness: MerchantOffer[] = [];
     if (itemFields && isPlainRecord(itemFields)) {
       copySafeOwnProperties(dataObj, itemFields);
       const rawUnknownOffers = safeGetOwn(
@@ -833,6 +935,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       );
       const unknownOffers =
         safeDensePlainArray<MerchantOffer>(rawUnknownOffers);
+      unknownOffersForFreshness = unknownOffers;
       setOwnProperty(
         dataObj,
         'unknown_variant_offers',
@@ -847,6 +950,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
     return NextResponse.json(responseBody, {
       status: 200,
       headers: buildCorsHeaders({
+        [DATA_FRESHNESS_HEADER]: safeExtractProductDetailFreshness(
+          productRecord,
+          offers,
+          unknownOffersForFreshness
+        ),
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
       }),
     });
@@ -876,4 +984,69 @@ export async function GET(request: NextRequest, context: RouteContext) {
       })
     );
   }
+}
+
+export async function GET(request: NextRequest, context: RouteContext) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleProductDetailGet(request, context);
+  } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      const outageBody = Object.create(null) as Record<string, unknown>;
+      setOwnProperty(outageBody, 'ok', false);
+      setOwnProperty(
+        outageBody,
+        'error',
+        'Product detail is temporarily unavailable'
+      );
+      setOwnProperty(outageBody, 'code', 'SERVICE_UNAVAILABLE');
+      response = NextResponse.json(outageBody, {
+        status: 503,
+        headers: buildCorsHeaders({
+          'Cache-Control': 'no-store',
+        }),
+      });
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to fetch product detail',
+        safeIsError(error) ? error : undefined,
+        buildCorsHeaders({
+          'Cache-Control': 'no-store',
+        })
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/products/[slug]',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }

@@ -5,6 +5,15 @@ import { resolveMerchantReviewProductTitle } from '@/lib/rate-api';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import { getCachedMerchantProfileById } from '@/server/rate';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   withPublicReviewRisk,
   jsonApiError,
@@ -732,7 +741,88 @@ type RouteContext = {
  * on each listing's `master_product` and `product_display_name` on each entry in `recent_reviews`
  * without mutating cached profile data or raw `name` / `product_title`.
  */
-export async function GET(request: Request, context: RouteContext) {
+function startMonotonicTimer(): () => number {
+  try {
+    if (typeof globalThis.performance?.now === 'function') {
+      const start = globalThis.performance.now();
+      if (typeof start === 'number' && Number.isFinite(start)) {
+        return () => {
+          try {
+            const end = globalThis.performance.now();
+            if (typeof end === 'number' && Number.isFinite(end)) {
+              const delta = end - start;
+              return delta > 0 ? normalizeZero(delta) : 0;
+            }
+          } catch {
+            // Ignore clock read failure.
+          }
+          return 0;
+        };
+      }
+    }
+  } catch {
+    // Fall through to Date.now fallback.
+  }
+  try {
+    const start = Date.now();
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return () => {
+        try {
+          const end = Date.now();
+          if (typeof end === 'number' && Number.isFinite(end)) {
+            const delta = end - start;
+            return delta > 0 ? normalizeZero(delta) : 0;
+          }
+        } catch {
+          // Ignore clock read failure.
+        }
+        return 0;
+      };
+    }
+  } catch {
+    // Ignore clock read failure.
+  }
+  return () => 0;
+}
+
+function safeExtractMerchantProfileFreshness(
+  profile: Record<string, unknown>,
+  listings: readonly unknown[]
+): string {
+  try {
+    const candidates: string[] = [];
+    const profileFreshness = extractRecordsFreshness(profile);
+    if (
+      typeof profileFreshness === 'string' &&
+      profileFreshness.length > 0 &&
+      profileFreshness !== DATA_FRESHNESS_UNKNOWN
+    ) {
+      appendItem(candidates, profileFreshness);
+    }
+    for (let i = 0; i < listings.length; i += 200) {
+      const chunkFreshness = extractRecordsFreshness(
+        listings.slice(i, i + 200)
+      );
+      if (
+        typeof chunkFreshness === 'string' &&
+        chunkFreshness.length > 0 &&
+        chunkFreshness !== DATA_FRESHNESS_UNKNOWN
+      ) {
+        appendItem(candidates, chunkFreshness);
+      }
+    }
+    return candidates.length > 0
+      ? resolveNewestFreshnessIso(candidates)
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+async function handleMerchantProfileGet(
+  request: Request,
+  context: RouteContext
+) {
   try {
     const searchParamsResult = safeGetSearchParams(request);
     if (searchParamsResult.kind === 'invalid_url') {
@@ -787,15 +877,12 @@ export async function GET(request: Request, context: RouteContext) {
       ? sanitizedBase
       : (Object.create(null) as Record<string, unknown>);
 
-    setOwnProperty(
-      localizedProfile,
-      'listings',
-      localizeListings(
-        safeGetOwn(publicProfile, 'listings'),
-        locale,
-        listingPagination
-      )
+    const localizedListings = localizeListings(
+      safeGetOwn(publicProfile, 'listings'),
+      locale,
+      listingPagination
     );
+    setOwnProperty(localizedProfile, 'listings', localizedListings);
     setOwnProperty(
       localizedProfile,
       'recent_reviews',
@@ -810,6 +897,10 @@ export async function GET(request: Request, context: RouteContext) {
       status: 200,
       headers: {
         ...PUBLIC_API_CORS_HEADERS,
+        [DATA_FRESHNESS_HEADER]: safeExtractMerchantProfileFreshness(
+          localizedProfile,
+          localizedListings
+        ),
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
         'X-Content-Type-Options': 'nosniff',
       },
@@ -836,4 +927,65 @@ export async function GET(request: Request, context: RouteContext) {
       ERROR_HEADERS
     );
   }
+}
+
+export async function GET(request: Request, context: RouteContext) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleMerchantProfileGet(request, context);
+  } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      const outageBody = Object.create(null) as Record<string, unknown>;
+      setOwnProperty(outageBody, 'ok', false);
+      setOwnProperty(
+        outageBody,
+        'error',
+        'Merchant profile is temporarily unavailable'
+      );
+      setOwnProperty(outageBody, 'code', 'SERVICE_UNAVAILABLE');
+      response = NextResponse.json(outageBody, {
+        status: 503,
+        headers: ERROR_HEADERS,
+      });
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to fetch merchant profile',
+        safeIsError(error) ? error : undefined,
+        ERROR_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/merchants/[id]',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }
