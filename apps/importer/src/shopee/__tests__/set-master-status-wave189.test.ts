@@ -873,3 +873,91 @@ test('#5921 partial-write recovery counts and rollback status survive 500-char f
     }
   );
 });
+
+/* -------------------------------------------------------------------------- */
+/* 5. Wave 189 P1 fixes (#5943): empty headers & URL-prefix/userinfo union    */
+/* -------------------------------------------------------------------------- */
+
+test('#5943 empty/multiline credential headers never swallow the next header name or leak its secret', () => {
+  const cases: ReadonlyArray<{ label: string; raw: string }> = [
+    {
+      label: 'empty Authorization CRLF X-Api-Key',
+      raw: 'Authorization:\r\nX-Api-Key: secret_token_12345',
+    },
+    {
+      label: 'empty Authorization Bearer CRLF X-Api-Key',
+      raw: 'Authorization: Bearer \r\nX-Api-Key: secret_token_12345',
+    },
+    {
+      label: 'empty apikey LF password',
+      raw: 'apikey:\npassword: secret_token_12345',
+    },
+    {
+      label: 'empty standalone Bearer CRLF X-Api-Key',
+      raw: 'Bearer \r\nX-Api-Key: secret_token_12345',
+    },
+    {
+      label: 'empty Authorization Bearer CRLF Bearer token',
+      raw: 'Authorization: Bearer \r\nBearer secret_token_12345',
+    },
+    {
+      label: 'empty Authorization followed by quoted X-Api-Key',
+      raw: 'Authorization:\r\n"X-Api-Key": "secret_token_12345"',
+    },
+    {
+      label: 'chained empty headers before secret',
+      raw: 'Authorization:\r\nX-Api-Key:\r\npassword: secret_token_12345',
+    },
+    {
+      label: 'arbitrary 12-space run after Authorization Bearer',
+      raw: `Authorization: Bearer${' '.repeat(12)}secret_token_12345`,
+    },
+    {
+      label: 'arbitrary 12-space run after standalone Basic',
+      raw: `Basic${' '.repeat(12)}secret_token_12345`,
+    },
+  ];
+
+  for (const tc of cases) {
+    const out = redactSecrets(tc.raw);
+    assert.equal(
+      out.includes('secret_token_12345'),
+      false,
+      `${tc.label}: leaked secret in "${out}"`
+    );
+    assert.match(out, /\[REDACTED\]/, `${tc.label}: expected [REDACTED] marker in "${out}"`);
+  }
+
+  // Quoted value containing key=value must still redact the entire quoted value
+  assert.equal(
+    redactSecrets('Authorization: "password=secret_token_12345" ok'),
+    'Authorization: [REDACTED] ok'
+  );
+});
+
+test('#5943 URL-prefix env/candidate literal unions with URL-userinfo span without leaking password', () => {
+  // Exact reproduction: candidate matches scheme + host prefix before `:password@`
+  const out = redactSecrets('https://db.internal:super_secret_pw@proxy.internal/v1', [
+    'https://db.internal',
+  ]);
+  assert.equal(out.includes('super_secret_pw'), false, `leaked password: ${out}`);
+  assert.equal(out.includes('db.internal'), false, `leaked candidate URL: ${out}`);
+  assert.equal(out, '[REDACTED]@proxy.internal/v1');
+
+  // Via formatErrorMessage with SUPABASE_URL having trailing slash (stripped to https://db.internal)
+  const envOut = formatErrorMessage(
+    new Error('connect https://db.internal:super_secret_pw@proxy.internal/v1 failed'),
+    { SUPABASE_URL: 'https://db.internal/' }
+  );
+  assert.equal(envOut.includes('super_secret_pw'), false, `leaked password via env: ${envOut}`);
+  assert.equal(envOut.includes('db.internal'), false, `leaked SUPABASE_URL via env: ${envOut}`);
+  assert.equal(envOut, 'connect [REDACTED]@proxy.internal/v1 failed');
+
+  // Non-overlapping URL userinfo + host candidate redacts both independently
+  const hostOut = redactSecrets('https://admin:topSecret@db.internal/v1', ['db.internal']);
+  assert.equal(hostOut, 'https://[REDACTED]:[REDACTED]@[REDACTED]/v1');
+
+  // Candidate covering entire URL including userinfo redacts full span
+  const fullOut = redactSecrets('https://u:p@db.internal/v1', ['https://u:p@db.internal']);
+  assert.equal(fullOut, '[REDACTED]/v1');
+});
