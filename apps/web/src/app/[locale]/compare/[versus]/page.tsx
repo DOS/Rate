@@ -1027,6 +1027,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
                 currentSlugA={scoreA.slug}
                 currentSlugB={scoreB.slug}
                 categorySlug={catSlug}
+                categoryLabel={localizedCategoryLabel}
                 catalogCandidates={candidateRows}
                 locale={locale}
                 {...itemSlugProps}
@@ -1051,7 +1052,9 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
                         {t('switcherPeerCount', {
                           count: sameCategoryPeers.length,
                         })}{' '}
-                        <code className="text-ink-info!">{catSlug}</code>
+                        <span className="font-medium text-ink-info!">
+                          {localizedCategoryLabel}
+                        </span>
                       </span>
                     </div>
 

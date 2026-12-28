@@ -272,12 +272,31 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
       ok: true,
       data: {
         slug: 'savings-12m',
-        currency: 'PCT',
+        currency: ' pct ',
         verdict: 'good_price',
         confidence: 70,
       },
     });
     assert.deepEqual(pct, { kind: 'skip_pct' });
+
+    for (const badCurrency of ['USD', 'EUR', '', undefined, null, 123]) {
+      assert.deepEqual(
+        parseVersusAiTimingResponse(
+          {
+            ok: true,
+            data: {
+              slug: 'iphone-16-pro',
+              currency: badCurrency,
+              verdict: 'buy_now',
+              confidence: 80,
+            },
+          },
+          'iphone-16-pro'
+        ),
+        { kind: 'invalid' },
+        `must reject currency ${String(badCurrency)}`
+      );
+    }
 
     assert.deepEqual(
       parseVersusAiTimingResponse(
@@ -285,6 +304,7 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
           ok: true,
           data: {
             slug: 'wrong-product',
+            currency: 'VND',
             verdict: 'buy_now',
             confidence: 80,
           },
@@ -293,22 +313,207 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
       ),
       { kind: 'invalid' }
     );
+    assert.deepEqual(
+      parseVersusAiTimingResponse(
+        {
+          ok: true,
+          data: {
+            currency: 'VND',
+            verdict: 'buy_now',
+            confidence: 80,
+          },
+        },
+        'iphone-16-pro'
+      ),
+      { kind: 'invalid' }
+    );
+    assert.deepEqual(
+      parseVersusAiTimingResponse(
+        {
+          ok: true,
+          data: {
+            slug: '   ',
+            currency: 'VND',
+            verdict: 'buy_now',
+            confidence: 80,
+          },
+        },
+        'iphone-16-pro'
+      ),
+      { kind: 'invalid' }
+    );
+    assert.deepEqual(
+      parseVersusAiTimingResponse(
+        {
+          ok: true,
+          data: {
+            slug: 'iphone-16-pro',
+            currency: 'VND',
+            verdict: 'buy_now',
+            confidence: 80,
+          },
+        },
+        '../bad'
+      ),
+      { kind: 'invalid' }
+    );
+    const withSignalMeta = parseVersusAiTimingResponse(
+      {
+        ok: true,
+        data: {
+          slug: 'iphone-16-pro',
+          currency: ' vnd ',
+          verdict: 'wait_for_drop',
+          insufficientData: true,
+          confidence: 30,
+          signals: {
+            omnibusStatus: 'blackout_gap',
+            windowTruncated: true,
+            observedSpanDays: 35,
+          },
+        },
+      },
+      'iphone-16-pro'
+    );
+    assert.equal(withSignalMeta.kind, 'ok');
+    if (withSignalMeta.kind === 'ok') {
+      assert.equal(withSignalMeta.data.currency, 'VND');
+      assert.equal(withSignalMeta.data.signals.omnibusStatus, 'blackout_gap');
+      assert.equal(withSignalMeta.data.signals.windowTruncated, true);
+    }
     assert.deepEqual(parseVersusAiTimingResponse({ ok: false, data: {} }), {
       kind: 'invalid',
     });
     assert.deepEqual(
       parseVersusAiTimingResponse({
         ok: true,
-        data: { verdict: 'unknown', confidence: 50 },
+        data: { currency: 'VND', verdict: 'unknown', confidence: 50 },
       }),
       { kind: 'invalid' }
     );
     assert.deepEqual(
       parseVersusAiTimingResponse({
         ok: true,
-        data: { verdict: 'buy_now', confidence: Number.NaN },
+        data: { currency: 'VND', verdict: 'buy_now', confidence: Number.NaN },
       }),
       { kind: 'invalid' }
+    );
+  });
+
+  it('explains insufficientData from the actual primary reason or signal metadata', async () => {
+    const { resolveVersusInsufficientDataNote } =
+      await import('../VersusAiTimingVerdict');
+
+    const baseSignals = makePayload().signals;
+    assert.equal(
+      resolveVersusInsufficientDataNote(
+        {
+          reasons: ['Hiện chưa có nơi bán còn hàng đã xác minh.'],
+          signals: { ...baseSignals, observedSpanDays: 12 },
+        },
+        'vi'
+      ),
+      'Hiện chưa có nơi bán còn hàng đã xác minh.'
+    );
+
+    const truncatedNote = resolveVersusInsufficientDataNote(
+      {
+        reasons: [],
+        signals: {
+          ...baseSignals,
+          omnibusStatus: 'partial_window',
+          windowTruncated: true,
+          observedSpanDays: 45,
+        },
+      },
+      'en'
+    );
+    assert.match(truncatedNote, /pagination cap/i);
+
+    const blackoutNote = resolveVersusInsufficientDataNote(
+      {
+        reasons: [],
+        signals: {
+          ...baseSignals,
+          omnibusStatus: 'blackout_gap',
+          observedSpanDays: 35,
+        },
+      },
+      'en'
+    );
+    assert.match(blackoutNote, /tracking gap/i);
+
+    const noInStockNote = resolveVersusInsufficientDataNote(
+      {
+        reasons: [],
+        signals: {
+          ...baseSignals,
+          omnibusStatus: 'insufficient_history',
+          lowestInStockPriceVnd: null,
+          inStockOfferCount: 0,
+        },
+      },
+      'en'
+    );
+    assert.match(noInStockNote, /in-stock/i);
+
+    const shortSpanNote = resolveVersusInsufficientDataNote(
+      {
+        reasons: [],
+        signals: {
+          ...baseSignals,
+          omnibusStatus: 'partial_window',
+          observedSpanDays: 14,
+        },
+      },
+      'en'
+    );
+    assert.match(shortSpanNote, /14/);
+
+    const fallbackNote = resolveVersusInsufficientDataNote(
+      {
+        reasons: [],
+        signals: {
+          ...baseSignals,
+          omnibusStatus: null,
+          observedSpanDays: 45,
+        },
+      },
+      'en'
+    );
+    assert.doesNotMatch(fallbackNote, /fewer than 30 days/i);
+
+    const componentSrc = readFileSync(
+      join(COMPARE_DIR, 'VersusAiTimingVerdict.tsx'),
+      'utf8'
+    );
+    assert.match(
+      componentSrc,
+      /const handleAutoWatch = useCallback\([\s\S]*?if \(data\.insufficientData\) \{[\s\S]*?return;/
+    );
+
+    const comparePageSrc = readFileSync(
+      join(COMPARE_DIR, '../../app/[locale]/compare/[versus]/page.tsx'),
+      'utf8'
+    );
+    assert.match(
+      comparePageSrc,
+      /switcherPeerCount[\s\S]*?localizedCategoryLabel/
+    );
+    assert.doesNotMatch(
+      comparePageSrc,
+      /switcherPeerCount[\s\S]{0,160}\{catSlug\}/
+    );
+    assert.match(comparePageSrc, /categoryLabel=\{localizedCategoryLabel\}/);
+
+    const switcherSrc = readFileSync(
+      join(COMPARE_DIR, 'VersusMatchupSwitcher.tsx'),
+      'utf8'
+    );
+    assert.match(switcherSrc, /switcherPeerCount[\s\S]*?displayCategoryLabel/);
+    assert.doesNotMatch(
+      switcherSrc,
+      /switcherPeerCount[\s\S]{0,160}\{categorySlug\}/
     );
   });
 
@@ -483,6 +688,60 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
     });
     assert.equal(rSingleCaution.winner, 'none');
     assert.equal(rSingleCaution.reason, 'single_caution');
+
+    const rSingleReadyEvaluatedInsufficient = compareVersusTimingPair({
+      itemA,
+      itemB,
+      stateA: {
+        status: 'loaded',
+        data: makePayload({ verdict: 'buy_now' }),
+      },
+      stateB: {
+        status: 'loaded',
+        data: makePayload({ insufficientData: true }),
+      },
+      locale: 'en',
+    });
+    assert.equal(rSingleReadyEvaluatedInsufficient.winner, 'A');
+    assert.equal(rSingleReadyEvaluatedInsufficient.reason, 'single_ready');
+
+    const rPartialError = compareVersusTimingPair({
+      itemA,
+      itemB,
+      stateA: {
+        status: 'loaded',
+        data: makePayload({ verdict: 'buy_now' }),
+      },
+      stateB: { status: 'error' },
+      locale: 'en',
+    });
+    assert.equal(rPartialError.winner, 'none');
+    assert.equal(rPartialError.reason, 'partial_error');
+    assert.match(rPartialError.summary, /Beta/);
+
+    const rPartialErrorWithInsufficient = compareVersusTimingPair({
+      itemA,
+      itemB,
+      stateA: { status: 'error' },
+      stateB: {
+        status: 'loaded',
+        data: makePayload({ insufficientData: true }),
+      },
+      locale: 'en',
+    });
+    assert.equal(rPartialErrorWithInsufficient.winner, 'none');
+    assert.equal(rPartialErrorWithInsufficient.reason, 'partial_error');
+    assert.match(rPartialErrorWithInsufficient.summary, /Alpha/);
+
+    const rBothError = compareVersusTimingPair({
+      itemA,
+      itemB,
+      stateA: { status: 'error' },
+      stateB: { status: 'error' },
+      locale: 'en',
+    });
+    assert.equal(rBothError.winner, 'none');
+    assert.equal(rBothError.reason, 'load_error');
   });
 
   it('persists watchlist items and fails closed when storage rejects writes', async () => {
@@ -780,9 +1039,48 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
       )
     );
     assert.ok(partialErrorHtml.includes('data-state="partial-error"'));
+    assert.ok(partialErrorHtml.includes('data-winner="none"'));
+    assert.ok(partialErrorHtml.includes('data-reason="partial_error"'));
     assert.ok(
       partialErrorHtml.includes('data-testid="versus-ai-timing-retry-btn"')
     );
+
+    const customReason = 'Lịch sử giá có khoảng trống trong 30 ngày qua.';
+    const insufficientHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale: 'vi', messages: {}, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(VersusAiTimingVerdict, {
+          itemA,
+          itemB,
+          locale: 'vi',
+          initialStates: {
+            a: {
+              status: 'loaded',
+              data: makePayload({
+                slug: 'iphone-16-pro',
+                insufficientData: true,
+                reasons: [customReason],
+              }),
+            },
+            b: {
+              status: 'loaded',
+              data: makePayload({
+                slug: 'galaxy-s25-ultra',
+                insufficientData: false,
+                verdict: 'good_price',
+              }),
+            },
+          },
+        })
+      )
+    );
+    assert.ok(
+      insufficientHtml.includes(
+        'data-testid="versus-ai-timing-insufficient-note-a"'
+      )
+    );
+    assert.ok(insufficientHtml.includes(customReason));
 
     const skippedHtml = renderToStaticMarkup(
       React.createElement(VersusAiTimingVerdict, {

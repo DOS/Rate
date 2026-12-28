@@ -18,6 +18,10 @@ export interface VersusAiTimingCopy {
   >;
   readonly insufficientDataBadge: string;
   readonly insufficientDataNote: string;
+  readonly insufficientDataNoInStock: string;
+  readonly insufficientDataWindowTruncated: string;
+  readonly insufficientDataBlackoutGap: string;
+  readonly insufficientDataObservedDays: string;
   readonly omnibusCertifiedBadge: string;
   readonly observedDaysLabel: string;
   readonly percentile90dLabel: string;
@@ -35,6 +39,8 @@ export interface VersusAiTimingCopy {
   readonly winnerSingleReady: string;
   readonly winnerSingleCaution: string;
   readonly winnerInsufficient: string;
+  readonly winnerLoadError: string;
+  readonly winnerPartialError: string;
   readonly itemSkippedNonRetail: string;
   readonly itemSkippedPct: string;
   readonly itemNotFound: string;
@@ -73,7 +79,15 @@ const VI_COPY: VersusAiTimingCopy = {
   },
   insufficientDataBadge: 'Đang tích lũy',
   insufficientDataNote:
-    'Chưa đủ 30 ngày lịch sử giá xác minh chuẩn EU Omnibus. Chỉ mang tính tham khảo sớm.',
+    'Chưa đủ tín hiệu xác minh chuẩn EU Omnibus để chứng nhận thời điểm mua. Chỉ mang tính tham khảo sớm.',
+  insufficientDataNoInStock:
+    'Hiện chưa có nơi bán còn hàng đã xác minh để đánh giá thời điểm mua. Chỉ mang tính tham khảo sớm.',
+  insufficientDataWindowTruncated:
+    'Cửa sổ lịch sử giá chạm giới hạn phân trang nên tạm ẩn đáy giá chứng nhận và khuyến nghị mua ngay.',
+  insufficientDataBlackoutGap:
+    'Lịch sử giá có khoảng trống dữ liệu trong cửa sổ 30 ngày chuẩn EU Omnibus nên chưa thể chứng nhận đáy giá.',
+  insufficientDataObservedDays:
+    'Mới ghi nhận {days} ngày lịch sử giá xác minh (cần tối thiểu 30 ngày để chứng nhận EU Omnibus). Chỉ mang tính tham khảo sớm.',
   omnibusCertifiedBadge: 'Chuẩn Omnibus 30d',
   observedDaysLabel: '{days} ngày theo dõi',
   percentile90dLabel: 'Chu kỳ 90d: P{pct}',
@@ -101,6 +115,10 @@ const VI_COPY: VersusAiTimingCopy = {
     'Chỉ {winner} có đủ dữ liệu xác minh nhưng hiện khuyến nghị {verdict}. Nên cân nhắc chờ thêm.',
   winnerInsufficient:
     'Chưa đủ dữ liệu lịch sử giá xác minh 30 ngày để chọn bên có thời điểm mua tốt hơn.',
+  winnerLoadError:
+    'Chưa thể tải tư vấn thời điểm mua cho cả hai mẫu lúc này. Vui lòng thử lại.',
+  winnerPartialError:
+    'Chưa thể tải tư vấn thời điểm mua cho {failed} nên tạm ẩn khuyến nghị so sánh. Vui lòng thử lại.',
   itemSkippedNonRetail:
     'Mục phi bán lẻ (địa điểm hoặc tổ chức) không áp dụng tư vấn thời điểm giá bán lẻ.',
   itemSkippedPct:
@@ -145,7 +163,15 @@ const EN_COPY: VersusAiTimingCopy = {
   },
   insufficientDataBadge: 'Early data',
   insufficientDataNote:
-    'Fewer than 30 days of verified EU Omnibus history are available yet. Treat as early guidance.',
+    'Not enough verified EU Omnibus signals are available yet to certify buy timing. Treat as early guidance.',
+  insufficientDataNoInStock:
+    'No verified in-stock listing is currently available to score buy timing. Treat as early guidance.',
+  insufficientDataWindowTruncated:
+    'History window reached the pagination cap, so certified price lows and buy-now recommendations are withheld.',
+  insufficientDataBlackoutGap:
+    'Price history contains a tracking gap inside the 30-day EU Omnibus window, so certification is withheld.',
+  insufficientDataObservedDays:
+    'Only {days} day(s) of verified price history recorded (minimum 30 days required for EU Omnibus certification). Treat as early guidance.',
   omnibusCertifiedBadge: 'Omnibus 30d',
   observedDaysLabel: '{days} tracked days',
   percentile90dLabel: '90d cycle: P{pct}',
@@ -174,6 +200,10 @@ const EN_COPY: VersusAiTimingCopy = {
     'Only {winner} has certified history and it currently advises {verdict}. Consider waiting.',
   winnerInsufficient:
     'Neither item has enough certified 30-day price history yet to pick a timing winner.',
+  winnerLoadError:
+    'Unable to load buy-timing advice for both models right now. Please try again.',
+  winnerPartialError:
+    'Unable to load buy-timing advice for {failed}, so the timing comparison is withheld. Please try again.',
   itemSkippedNonRetail:
     'Non-retail entity (place or organization); retail buy-timing advice is skipped.',
   itemSkippedPct:
