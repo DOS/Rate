@@ -1089,6 +1089,10 @@ export async function OPTIONS() {
  *   any mismatch or corruption).
  * - Returns raw bytes verbatim without re-serialization, along with immutable
  *   CDN caching and `X-Content-SHA256`.
+ * - Pins `X-Rate-Data-Freshness` strictly to `created_at` (falling back to
+ *   `unknown` when absent or invalid) so cached immutable responses do not
+ *   expose mutated `updated_at` timestamps. Live revocation status is queried
+ *   via `/api/v1/rate/origin-lookup`, not this immutable JCS bytes bundle.
  */
 async function handleOriginEvidenceGet(
   request: NextRequest | Request,
@@ -1141,7 +1145,7 @@ async function handleOriginEvidenceGet(
     const rawRes: unknown = await client
       .from('product_attestations')
       .select(
-        'attestation_uid, evidence_bundle_hash, canonical_jcs_bytes, created_at, updated_at'
+        'attestation_uid, evidence_bundle_hash, canonical_jcs_bytes, created_at'
       )
       .eq('chain_id', chainId)
       .eq('attestation_uid', normalizedUid)
@@ -1325,16 +1329,13 @@ async function handleOriginEvidenceGet(
       return buildIntegrityMismatchResponse(rateLimitCheck);
     }
 
-    const updatedAtProp = tryReadEvidenceOwnProp(data, 'updated_at');
+    // Pin freshness strictly to created_at; live revocation status is queried
+    // via /api/v1/rate/origin-lookup, not this immutable JCS bytes bundle.
     const createdAtProp = tryReadEvidenceOwnProp(data, 'created_at');
-    const freshnessCandidates: unknown[] = [];
-    if (updatedAtProp.ok && updatedAtProp.present) {
-      freshnessCandidates.push(updatedAtProp.value);
-    }
-    if (createdAtProp.ok && createdAtProp.present) {
-      freshnessCandidates.push(createdAtProp.value);
-    }
-    const freshness = resolveNewestFreshnessIso(freshnessCandidates);
+    const freshness =
+      createdAtProp.ok && createdAtProp.present
+        ? resolveNewestFreshnessIso([createdAtProp.value])
+        : DATA_FRESHNESS_UNKNOWN;
 
     return new NextResponse(
       rawBytes,

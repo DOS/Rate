@@ -473,7 +473,7 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
   });
 
   describe('GET /api/v1/rate/origin-evidence/[uid]', () => {
-    it('selects created_at and updated_at and emits newest valid ISO-8601 UTC timestamp on 200', async () => {
+    it('selects only created_at (not updated_at) and pins X-Rate-Data-Freshness to created_at on 200', async () => {
       let selectedColumns = '';
       setRateClientForTests(
         makeEvidenceClient(
@@ -481,8 +481,8 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
             attestation_uid: SAMPLE_UID,
             evidence_bundle_hash: SAMPLE_ATTESTATION.payload.certBundleHash,
             canonical_jcs_bytes: SAMPLE_ATTESTATION.canonicalJcsJson,
-            created_at: '2026-12-20T08:00:00Z',
-            updated_at: '2026-12-28T14:00:00+07:00', // 2026-12-28T07:00:00.000Z
+            created_at: '2026-12-20T08:00:00+07:00', // 2026-12-20T01:00:00.000Z
+            updated_at: '2026-12-28T14:00:00+07:00', // must be ignored
           },
           (cols) => {
             selectedColumns = cols;
@@ -499,10 +499,10 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
       );
       assert.equal(res.status, 200);
       assert.ok(selectedColumns.includes('created_at'));
-      assert.ok(selectedColumns.includes('updated_at'));
+      assert.ok(!selectedColumns.includes('updated_at'));
       assert.equal(
         res.headers.get(DATA_FRESHNESS_HEADER),
-        '2026-12-28T07:00:00.000Z'
+        '2026-12-20T01:00:00.000Z'
       );
       assert.ok(
         res.headers
@@ -513,55 +513,78 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
       assertMetricPair(captured, ORIGIN_EVIDENCE_ENDPOINT, 'success');
     });
 
-    it('falls back to created_at when updated_at is missing or throws, and to unknown when both are absent', async () => {
-      // Throwing updated_at getter should not break verified raw bytes
-      const throwingUpdatedRow: Record<string, unknown> = {
+    it('falls back to unknown when created_at is absent, invalid, or throws even if updated_at is present', async () => {
+      // Throwing created_at getter should not break verified raw bytes or fall back to updated_at
+      const throwingCreatedRow: Record<string, unknown> = {
         attestation_uid: SAMPLE_UID,
         evidence_bundle_hash: SAMPLE_ATTESTATION.payload.certBundleHash,
         canonical_jcs_bytes: SAMPLE_ATTESTATION.canonicalJcsJson,
-        created_at: '2026-12-21T09:15:00Z',
+        updated_at: '2026-12-28T07:00:00Z',
       };
-      Object.defineProperty(throwingUpdatedRow, 'updated_at', {
+      Object.defineProperty(throwingCreatedRow, 'created_at', {
         enumerable: true,
         get() {
-          throw new Error('bad updated_at getter');
+          throw new Error('bad created_at getter');
         },
       });
-      setRateClientForTests(makeEvidenceClient(throwingUpdatedRow));
+      setRateClientForTests(makeEvidenceClient(throwingCreatedRow));
 
-      const resFallback = await originEvidenceRoute.GET(
+      const resThrowing = await originEvidenceRoute.GET(
         new NextRequest(EVIDENCE_BASE_URL, {
           headers: { 'user-agent': UA, 'x-forwarded-for': nextIp() },
         }),
         makeContext()
       );
-      assert.equal(resFallback.status, 200);
+      assert.equal(resThrowing.status, 200);
       assert.equal(
-        resFallback.headers.get(DATA_FRESHNESS_HEADER),
-        '2026-12-21T09:15:00.000Z'
+        resThrowing.headers.get(DATA_FRESHNESS_HEADER),
+        DATA_FRESHNESS_UNKNOWN
       );
       assert.equal(
-        await resFallback.text(),
+        await resThrowing.text(),
         SAMPLE_ATTESTATION.canonicalJcsJson
       );
 
-      // Both timestamps missing -> unknown
+      // Missing created_at with newer updated_at -> unknown
       setRateClientForTests(
         makeEvidenceClient({
           attestation_uid: SAMPLE_UID,
           evidence_bundle_hash: SAMPLE_ATTESTATION.payload.certBundleHash,
           canonical_jcs_bytes: SAMPLE_ATTESTATION.canonicalJcsJson,
+          updated_at: '2026-12-28T07:00:00Z',
         })
       );
-      const resUnknown = await originEvidenceRoute.GET(
+      const resMissing = await originEvidenceRoute.GET(
         new NextRequest(EVIDENCE_BASE_URL, {
           headers: { 'user-agent': UA, 'x-forwarded-for': nextIp() },
         }),
         makeContext()
       );
-      assert.equal(resUnknown.status, 200);
+      assert.equal(resMissing.status, 200);
       assert.equal(
-        resUnknown.headers.get(DATA_FRESHNESS_HEADER),
+        resMissing.headers.get(DATA_FRESHNESS_HEADER),
+        DATA_FRESHNESS_UNKNOWN
+      );
+
+      // Invalid created_at with newer updated_at -> unknown
+      setRateClientForTests(
+        makeEvidenceClient({
+          attestation_uid: SAMPLE_UID,
+          evidence_bundle_hash: SAMPLE_ATTESTATION.payload.certBundleHash,
+          canonical_jcs_bytes: SAMPLE_ATTESTATION.canonicalJcsJson,
+          created_at: 'not-a-timestamp',
+          updated_at: '2026-12-28T07:00:00Z',
+        })
+      );
+      const resInvalid = await originEvidenceRoute.GET(
+        new NextRequest(EVIDENCE_BASE_URL, {
+          headers: { 'user-agent': UA, 'x-forwarded-for': nextIp() },
+        }),
+        makeContext()
+      );
+      assert.equal(resInvalid.status, 200);
+      assert.equal(
+        resInvalid.headers.get(DATA_FRESHNESS_HEADER),
         DATA_FRESHNESS_UNKNOWN
       );
     });
@@ -637,7 +660,8 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
             attestation_uid: SAMPLE_UID,
             evidence_bundle_hash: '0x' + '0'.repeat(64),
             canonical_jcs_bytes: SAMPLE_ATTESTATION.canonicalJcsJson,
-            updated_at: '2026-12-28T07:00:00Z',
+            created_at: '2026-12-28T07:00:00Z',
+            updated_at: '2026-12-28T08:00:00Z',
           })
         );
         const res500 = await originEvidenceRoute.GET(
