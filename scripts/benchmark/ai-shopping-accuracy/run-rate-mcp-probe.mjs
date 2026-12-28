@@ -138,7 +138,7 @@ const REDACT_CCCD_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/gi;
 const REDACT_IMEI_LABEL_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/gi;
 const REDACT_IMEI_BARE_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/g;
 const REDACT_VN_PHONE_RE =
-  /(?<![\da-fA-F])(?:\+84(?:[\s.-]{0,3}(?:\(0\)|0)[\s.-]{0,3}|[\s.-]{1,3})?|0)[35789](?:[\s.-]{0,3}\d){8}(?![\da-fA-F])/g;
+  /(?<![\da-fA-F])(?<!\d{4}-)(?:(?:\(\+84\)|\+84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/g;
 const TEST_VN_PHONE_RE = new RegExp(
   REDACT_VN_PHONE_RE.source,
   REDACT_VN_PHONE_RE.flags.replace('g', '')
@@ -1880,7 +1880,7 @@ function hasSeparatorAwareVnPhone(root) {
     if (depth > 12 || node === null || node === undefined) return false;
     if (typeof node === 'string') {
       const trimmed = node.trim();
-      if (!trimmed || /^https?:\/\//i.test(trimmed)) return false;
+      if (!trimmed || /^https?:\/\/\S+$/i.test(trimmed)) return false;
       return TEST_VN_PHONE_RE.test(trimmed);
     }
     if (typeof node !== 'object') return false;

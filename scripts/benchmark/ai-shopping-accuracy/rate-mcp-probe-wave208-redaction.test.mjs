@@ -526,6 +526,10 @@ test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawEr
   const spacedPhone = '0912 345 678';
   const dashedPhone = '0987-654-321';
   const intlPhone = '+84 909.111.222';
+  const parenIntlPhone = '(+84) 912 345 678';
+  const parenLocalPhone = '(0912) 345 678';
+  const urlProsePhone = '0903 222 333';
+  const isoDateRange = '2026-08-12 - 2026-08-13';
   const longPad = 'z'.repeat(130);
 
   const report = await runAiToolsProbe({
@@ -570,7 +574,27 @@ test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawEr
             body.id,
             {
               isError: true,
-              content: [{ type: 'text', text: `Dial ${intlPhone} for support` }],
+              content: [{ type: 'text', text: `Dial ${intlPhone} or ${parenIntlPhone} or ${parenLocalPhone}` }],
+            },
+            503
+          );
+        }
+        if (name === 'optimize_combo_cart') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: `https://rate.vn/help call ${urlProsePhone}` }],
+            },
+            500
+          );
+        }
+        if (name === 'match_shopping_intent') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: `Maintenance window ${isoDateRange}` }],
             },
             503
           );
@@ -604,8 +628,25 @@ test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawEr
   assert.equal(intlEntry.scored.piiFree, false);
   const intlJoined = intlEntry.scored.errors.join(' | ');
   assert.equal(intlJoined.includes(intlPhone), false);
+  assert.equal(intlJoined.includes(parenIntlPhone), false);
+  assert.equal(intlJoined.includes(parenLocalPhone), false);
   assert.ok(intlJoined.includes('[redacted-phone]'));
   assert.ok(intlJoined.includes('phone_detected'));
+
+  const urlProseEntry = report.tools.optimize_combo_cart;
+  assert.equal(urlProseEntry.status, 'fail');
+  assert.equal(urlProseEntry.scored.piiFree, false);
+  const urlProseJoined = urlProseEntry.scored.errors.join(' | ');
+  assert.equal(urlProseJoined.includes(urlProsePhone), false);
+  assert.ok(urlProseJoined.includes('[redacted-phone]'));
+  assert.ok(urlProseJoined.includes('phone_detected'));
+
+  const dateRangeEntry = report.tools.match_shopping_intent;
+  assert.equal(dateRangeEntry.status, 'fail');
+  assert.equal(dateRangeEntry.scored.piiFree, true);
+  const dateRangeJoined = dateRangeEntry.scored.errors.join(' | ');
+  assert.ok(dateRangeJoined.includes(isoDateRange));
+  assert.equal(dateRangeJoined.includes('[redacted-phone]'), false);
 });
 
 test('Wave 208 #6272: runAiToolsProbe redacts digestEntry.scored.expectedCategory while comparing against raw category', async () => {

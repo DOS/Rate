@@ -4046,6 +4046,10 @@ function buildBaseRateOpenApiSpec(
                                 verificationStatus: { type: 'string' },
                                 provenance: { type: 'string' },
                                 notes: { type: ['string', 'null'] },
+                                updatedAt: {
+                                  type: ['string', 'null'],
+                                  format: 'date-time',
+                                },
                               },
                             },
                           },
