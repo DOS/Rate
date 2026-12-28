@@ -234,12 +234,16 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         '[REDACTED][REDACTED]'
       );
 
-      // Candidate overlapping with URL userinfo never leaks the password
-      const urlOverlapOut = redactSecrets('https://supabase:opaquePass987@db.example/v1', [
-        'https://supabase',
+      // Candidate overlapping with URL userinfo (merged on original text) never leaks the password
+      const urlOverlapOut = redactSecrets('https://supabase.local:opaquePass987@db.example/v1', [
+        'https://supabase.local',
       ]);
       assert.equal(urlOverlapOut.includes('opaquePass987'), false, `got: ${urlOverlapOut}`);
-      assert.equal(urlOverlapOut.includes('https://supabase'), false, `got: ${urlOverlapOut}`);
+      assert.equal(
+        urlOverlapOut.includes('https://supabase.local'),
+        false,
+        `got: ${urlOverlapOut}`
+      );
       assert.equal(urlOverlapOut, '[REDACTED]@db.example/v1');
 
       // 16 periodic 4 KiB candidates over 256 KiB complete in < 200 ms
@@ -279,6 +283,19 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       const out300k = redactSecrets(secret300k, [secret300k]);
       assert.equal(out300k.includes('HUGE_'), false, `got: ${out300k}`);
       assert.equal(out300k.includes('qqqq'), false, `got: ${out300k}`);
+
+      // Oversized secret appearing after a 20 KiB Bearer prefix still fails closed without leaking its head
+      const lateOversizedSecret = `private fragment ${'z'.repeat(300_000)}`;
+      const outLateOversized = redactSecrets(
+        `Bearer ${'x'.repeat(20_000)} ${lateOversizedSecret}`,
+        [lateOversizedSecret]
+      );
+      assert.equal(outLateOversized.includes('private'), false, `got: ${outLateOversized}`);
+      assert.equal(outLateOversized.includes('fragment'), false, `got: ${outLateOversized}`);
+      assert.equal(outLateOversized, 'Bearer [REDACTED] [REDACTED] [truncated]');
+
+      // Whitespace-padded raw candidate with length >= 6 and trimmed length < 6 remains redacted
+      assert.equal(redactSecrets('fatal abcde done', ['abcde ']), 'fatal [REDACTED]done');
     });
 
     it('redacts secrets crossing 500-char, 16 KiB, and 256 KiB boundaries before capping output', () => {
@@ -349,6 +366,19 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         redactSecrets('err authorization: Bearer "tok\\"tail" ok'),
         'err authorization: [REDACTED] ok'
       );
+      // Unlimited whitespace runs after Bearer / Basic (no 16-char slice truncation)
+      assert.equal(
+        redactSecrets(`Authorization: Bearer${' '.repeat(12)}opaqueToken123 ok`),
+        'Authorization: [REDACTED] ok'
+      );
+      assert.equal(
+        redactSecrets(`Authorization: Basic${' '.repeat(20)}opaqueToken123 ok`),
+        'Authorization: [REDACTED] ok'
+      );
+      assert.equal(
+        redactSecrets(`err Bearer${' '.repeat(12)}opaqueToken123 ok`),
+        'err Bearer [REDACTED] ok'
+      );
 
       // Standard quoted values and escaped quotes / escaped backslashes
       assert.equal(redactSecrets('err password="foo\\"bar" ok'), 'err password=[REDACTED] ok');
@@ -395,6 +425,21 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       assert.equal(
         redactSecrets(`Authorization: Bearer\r\nX-Api-Key: ${headerVal}`),
         'Authorization: Bearer X-Api-Key: [REDACTED]'
+      );
+
+      // Ambiguous values resembling key names (without a real header boundary) are redacted
+      assert.equal(redactSecrets('password=Password='), 'password=[REDACTED]');
+      assert.equal(redactSecrets('Authorization: Basic apiKey=='), 'Authorization: [REDACTED]');
+
+      // Chained ampersand query/form fields redact subsequent sensitive fields while keeping non-field '&' inside values
+      assert.equal(
+        redactSecrets('password=one&authorization=Bearer opaqueSecond'),
+        'password=[REDACTED]&authorization=[REDACTED]'
+      );
+      assert.equal(redactSecrets('password=foo&bar ok'), 'password=[REDACTED] ok');
+      assert.equal(
+        redactSecrets('password=one&token=opaqueQueryTok'),
+        'password=[REDACTED]&token=[REDACTED]'
       );
 
       // Unclosed quoted values and trailing \ / \\ at EOF across kv and standalone Bearer/Basic

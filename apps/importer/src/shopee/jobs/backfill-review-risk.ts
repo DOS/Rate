@@ -689,14 +689,30 @@ function redactCandidatesAndUrlsWithLimit(
 const AUTH_OR_KV_PREFIX_RE =
   /(?:(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?|\b(Bearer|Basic)\s+)/gi;
 
-const SECRET_HEADER_KEY_ANCHORED_RE =
-  /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]/i;
+const EMPTY_AUTH_HEADER_PREFIX_RE = /^authorization:\s+$/i;
 
-function startsWithSecretHeaderKey(input: string, index: number): boolean {
-  if (index >= input.length) return false;
-  const ch = input[index]!;
+const NEXT_SENSITIVE_HEADER_RE = /^(?:authorization|x-api-key|apikey|api_key):\s+\S/i;
+
+const AMPERSAND_NEXT_SENSITIVE_FIELD_RE =
+  /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password|access_token|token|secret|key)\s*[:=]/i;
+
+function isEmptyHeaderBoundary(
+  kvPrefix: string | undefined,
+  input: string,
+  valStart: number
+): boolean {
+  if (kvPrefix === undefined || !EMPTY_AUTH_HEADER_PREFIX_RE.test(kvPrefix)) {
+    return false;
+  }
+  if (valStart >= input.length) return false;
+  const ch = input[valStart]!;
   if (ch === '"' || ch === "'" || ch === '\\') return false;
-  return SECRET_HEADER_KEY_ANCHORED_RE.test(input.slice(index, index + 112));
+  return NEXT_SENSITIVE_HEADER_RE.test(input.slice(valStart, valStart + 64));
+}
+
+function startsWithAmpersandSensitiveField(input: string, index: number): boolean {
+  if (index >= input.length) return false;
+  return AMPERSAND_NEXT_SENSITIVE_FIELD_RE.test(input.slice(index, index + 112));
 }
 
 function isKvUnquotedStopChar(text: string, index: number): boolean {
@@ -798,6 +814,9 @@ function scanSecretValueEnd(input: string, valStart: number, isBearerMode: boole
     }
   } else {
     while (pos < input.length && !isKvUnquotedStopChar(input, pos)) {
+      if (input.charCodeAt(pos) === 0x26 && startsWithAmpersandSensitiveField(input, pos + 1)) {
+        break;
+      }
       pos += 1;
     }
   }
@@ -827,7 +846,7 @@ function redactAuthAndKvSecrets(input: string): string {
       }
     }
 
-    if (startsWithSecretHeaderKey(input, valStart)) {
+    if (isEmptyHeaderBoundary(kvPrefix, input, valStart)) {
       AUTH_OR_KV_PREFIX_RE.lastIndex = valStart;
       continue;
     }
@@ -875,31 +894,31 @@ export function redactSecretPatterns(
       }
       if (typeof secret === 'string') {
         const isOversized = secret.length > MAX_REDACT_SCAN_LENGTH;
-        const boundedRaw = isOversized
-          ? truncateUtf16Safe(
-              stripLoneSurrogates(secret.slice(0, MAX_REDACT_SCAN_LENGTH + 2)),
-              MAX_REDACT_SCAN_LENGTH
-            )
-          : stripLoneSurrogates(secret);
-        const sanitizedRaw = boundedRaw.replace(/\p{Cc}+/gu, ' ');
+        if (isOversized) {
+          // Bound oversized secret scanning to MAX_ENV_CREDENTIAL_LENGTH (<= dropMargin) so a
+          // prefix match is guaranteed to fit inside the lookahead window from any offset <= safeLimit.
+          const boundedSlice = secret.slice(
+            0,
+            MAX_REDACT_SCAN_LENGTH + MAX_ENV_CREDENTIAL_LENGTH + 2
+          );
+          const probe = normalizeForRedaction(boundedSlice, MAX_ENV_CREDENTIAL_LENGTH).text;
+          if (probe.length >= 6) {
+            appendArrayElement(oversizedPrefixes, probe);
+          }
+          continue;
+        }
+        const sanitizedRaw = stripLoneSurrogates(secret).replace(/\p{Cc}+/gu, ' ');
         const trimmed = sanitizedRaw.trim();
+        if (trimmed.length > 0 && sanitizedRaw.length >= 6 && sanitizedRaw !== trimmed) {
+          appendArrayElement(candidates, sanitizedRaw);
+          if (sanitizedRaw.length > maxCandidateLength) {
+            maxCandidateLength = sanitizedRaw.length;
+          }
+        }
         if (trimmed.length >= 6) {
-          if (isOversized) {
-            appendArrayElement(oversizedPrefixes, trimmed);
-            if (sanitizedRaw !== trimmed) {
-              appendArrayElement(oversizedPrefixes, sanitizedRaw);
-            }
-          } else {
-            if (sanitizedRaw !== trimmed) {
-              appendArrayElement(candidates, sanitizedRaw);
-              if (sanitizedRaw.length > maxCandidateLength) {
-                maxCandidateLength = sanitizedRaw.length;
-              }
-            }
-            appendArrayElement(candidates, trimmed);
-            if (trimmed.length > maxCandidateLength) {
-              maxCandidateLength = trimmed.length;
-            }
+          appendArrayElement(candidates, trimmed);
+          if (trimmed.length > maxCandidateLength) {
+            maxCandidateLength = trimmed.length;
           }
         }
       }
