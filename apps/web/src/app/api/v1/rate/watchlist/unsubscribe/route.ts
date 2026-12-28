@@ -788,7 +788,14 @@ function safeLogError(message: string, meta?: Record<string, unknown>): void {
 
 function safeHasOwnProto(value: object): boolean {
   try {
-    return Object.hasOwn(value, '__proto__');
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (typeof key === 'string' && isUnsafeKey(key)) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return true;
   }
@@ -821,7 +828,7 @@ function readSafeOwnProperty(target: unknown, key: string): SafePropRead {
     target === null ||
     typeof target !== 'object' ||
     safeIsArray(target) ||
-    UNSAFE_KEYS.has(key)
+    isUnsafeKey(key)
   ) {
     return { ok: false };
   }
@@ -1606,7 +1613,7 @@ async function extractPostUnsubscribeToken(
     try {
       const jsonText = UTF8_FATAL_DECODER.decode(bodyRead.bytes);
       parsed = JSON.parse(jsonText, (key, value) => {
-        if (UNSAFE_KEYS.has(key)) {
+        if (isUnsafeKey(key)) {
           sawForbiddenKey = true;
           return undefined;
         }
@@ -1893,7 +1900,7 @@ function serializeWebhookPayload(
   }
   for (let i = 0; i < verifiedKeys.length; i += 1) {
     const key = verifiedKeys[i]!;
-    if (UNSAFE_KEYS.has(key) || key === 'event' || key === 'unsubscribedAt') {
+    if (isUnsafeKey(key) || key === 'event' || key === 'unsubscribedAt') {
       continue;
     }
     const prop = readSafeOwnProperty(verified, key);
@@ -1912,7 +1919,7 @@ function serializeWebhookPayload(
   }
   for (let i = 0; i < payloadKeys.length; i += 1) {
     const key = payloadKeys[i]!;
-    if (UNSAFE_KEYS.has(key)) return null;
+    if (isUnsafeKey(key)) return null;
     let desc: PropertyDescriptor | undefined;
     try {
       desc = Object.getOwnPropertyDescriptor(webhookPayload, key);

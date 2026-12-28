@@ -73,6 +73,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
 const UNSAFE_ITEM_SLUG_TOKENS = new Set([
   '0',
   'null',
@@ -141,7 +145,7 @@ function readOwnProperty(
   record: Record<string, unknown>,
   key: string
 ): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+  if (isUnsafeKey(key)) return undefined;
   try {
     return Object.hasOwn(record, key) ? record[key] : undefined;
   } catch {
@@ -158,7 +162,7 @@ function hasUnsafeOwnKey(record: object): boolean {
   }
   for (let i = 0; i < ownKeys.length; i += 1) {
     const key = ownKeys[i];
-    if (typeof key === 'string' && UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && isUnsafeKey(key)) {
       return true;
     }
   }
@@ -181,7 +185,7 @@ function safeIsAccessiblePlainRecord(
   if (!options?.allowUnsafeOwnKeys) {
     for (let i = 0; i < ownKeys.length; i += 1) {
       const key = ownKeys[i];
-      if (typeof key === 'string' && UNSAFE_KEYS.has(key)) {
+      if (typeof key === 'string' && isUnsafeKey(key)) {
         return false;
       }
     }
@@ -212,7 +216,7 @@ function cloneSafePlainRecord(value: unknown): Record<string, unknown> {
   }
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    if (typeof key !== 'string' || UNSAFE_KEYS.has(key)) continue;
+    if (typeof key !== 'string' || isUnsafeKey(key)) continue;
     try {
       if (Object.hasOwn(value, key)) {
         setOwnProperty(out, key, value[key]);
@@ -232,7 +236,7 @@ function isResolvableWatchlistItemSlug(slug: unknown): slug is string {
     !ZERO_ONLY_SLUG_RE.test(slug) &&
     !slug.endsWith('.') &&
     !slug.includes('..') &&
-    !UNSAFE_KEYS.has(slug.toLowerCase()) &&
+    !isUnsafeKey(slug) &&
     !(slug in Object.prototype) &&
     !UNSAFE_ITEM_SLUG_TOKENS.has(slug.toLowerCase())
   );
@@ -242,12 +246,7 @@ function tryReadOwnProp(
   obj: unknown,
   key: string
 ): { ok: true; present: boolean; value: unknown } | { ok: false } {
-  if (
-    !obj ||
-    typeof obj !== 'object' ||
-    safeIsArray(obj) ||
-    UNSAFE_KEYS.has(key)
-  ) {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj) || isUnsafeKey(key)) {
     return { ok: false };
   }
   try {
@@ -605,7 +604,7 @@ function tryCloneSafePlainRecord(
     if (!hasValue && !hasGetter) {
       return { ok: false };
     }
-    if (typeof key !== 'string' || UNSAFE_KEYS.has(key)) continue;
+    if (typeof key !== 'string' || isUnsafeKey(key)) continue;
     if (!Object.hasOwn(desc, 'enumerable') || desc.enumerable !== true) {
       continue;
     }
@@ -863,7 +862,7 @@ export async function GET(request: NextRequest) {
     ).filter(
       (slug) =>
         typeof slug === 'string' &&
-        !UNSAFE_KEYS.has(slug) &&
+        !isUnsafeKey(slug) &&
         !HAS_LONE_SURROGATE_RE.test(slug)
     );
 
@@ -1045,7 +1044,7 @@ export async function GET(request: NextRequest) {
     >;
     let itemCount = 0;
     for (const [slug, item] of entries) {
-      if (UNSAFE_KEYS.has(slug)) continue;
+      if (isUnsafeKey(slug)) continue;
       setOwnProperty(items, slug, item);
       itemCount += 1;
     }
@@ -1350,7 +1349,7 @@ export async function POST(request: NextRequest) {
     if (validatedRpc.kind === 'ok') {
       const responseData = Object.create(null) as Record<string, unknown>;
       for (const key of Object.keys(validatedRpc.data)) {
-        if (UNSAFE_KEYS.has(key)) continue;
+        if (isUnsafeKey(key)) continue;
         setOwnProperty(responseData, key, validatedRpc.data[key]);
       }
       setOwnProperty(responseData, 'best_offer', bestOffer);
