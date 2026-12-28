@@ -89,6 +89,7 @@ async function main() {
       tools: { listChanged: false },
       resources: { subscribe: false, listChanged: false },
       prompts: { listChanged: false },
+      completions: {},
     });
   }
 
@@ -1138,6 +1139,7 @@ async function main() {
     tools: { listChanged: false },
     resources: { subscribe: false, listChanged: false },
     prompts: { listChanged: false },
+    completions: {},
   });
   assert.deepEqual(
     wellKnown.resources.map((r) => r.uri),
