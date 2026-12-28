@@ -37,7 +37,7 @@ const mcpDir = join(here, '..');
 const webSrcDir = join(mcpDir, '..', '..');
 
 describe('MCP Playground (DOS/Rate#5956)', () => {
-  it('defines all 7 required read-only tool presets and builds valid JSON-RPC 2.0 requests', () => {
+  it('defines all 8 required read-only tool presets and builds valid JSON-RPC 2.0 requests', () => {
     const names = MCP_TOOL_PRESETS.map((preset) => preset.name);
     assert.deepEqual(names, [
       'search_verified_catalog',
@@ -47,6 +47,7 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
       'get_price_history_summary',
       'verify_product_origin',
       'match_shopping_intent',
+      'advise_buy_or_wait',
     ]);
 
     for (const preset of MCP_TOOL_PRESETS) {
@@ -72,7 +73,7 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
     const matchPreset = MCP_TOOL_PRESETS.find(
       (preset) => preset.id === 'match_shopping_intent'
     );
-    assert.equal(matchPreset?.previewOnly, true);
+    assert.equal(matchPreset?.previewOnly, undefined);
 
     const curl = formatMcpCurlSnippet('search_verified_catalog', {
       query: "iPhone '16'",
