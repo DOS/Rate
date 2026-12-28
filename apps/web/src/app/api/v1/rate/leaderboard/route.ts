@@ -22,6 +22,14 @@ import {
   rankMasterProductsForLeaderboard,
 } from '@/lib/leaderboard-engine';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
   parseBoundedIntParam,
@@ -608,7 +616,65 @@ export async function OPTIONS() {
   });
 }
 
-export async function GET(req: NextRequest) {
+function startMonotonicTimer(): () => number {
+  try {
+    if (typeof globalThis.performance?.now === 'function') {
+      const start = globalThis.performance.now();
+      if (typeof start === 'number' && Number.isFinite(start)) {
+        return () => {
+          try {
+            const end = globalThis.performance.now();
+            if (typeof end === 'number' && Number.isFinite(end)) {
+              const delta = end - start;
+              return delta > 0 ? normalizeZero(delta) : 0;
+            }
+          } catch {
+            // Ignore clock read failure.
+          }
+          return 0;
+        };
+      }
+    }
+  } catch {
+    // Fall through to Date.now fallback.
+  }
+  try {
+    const start = Date.now();
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return () => {
+        try {
+          const end = Date.now();
+          if (typeof end === 'number' && Number.isFinite(end)) {
+            const delta = end - start;
+            return delta > 0 ? normalizeZero(delta) : 0;
+          }
+        } catch {
+          // Ignore clock read failure.
+        }
+        return 0;
+      };
+    }
+  } catch {
+    // Ignore clock read failure.
+  }
+  return () => 0;
+}
+
+function safeExtractRecordsFreshness(
+  records: unknown,
+  offersByMasterId?: unknown
+): string {
+  try {
+    const freshness = extractRecordsFreshness(records, offersByMasterId);
+    return typeof freshness === 'string' && freshness.length > 0
+      ? freshness
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+async function handleLeaderboardGet(req: NextRequest) {
   try {
     const extracted = extractBoundedSearchParams(req);
     if (extracted.kind === 'error') {
@@ -895,6 +961,14 @@ export async function GET(req: NextRequest) {
       items,
     };
 
+    const pageProducts: MasterProduct[] = [];
+    for (let i = 0; i < pageRanked.length; i += 1) {
+      const entry = pageRanked[i];
+      if (entry && isPlainRecord(entry.product)) {
+        appendItem(pageProducts, entry.product);
+      }
+    }
+
     return NextResponse.json(
       {
         ok: true,
@@ -905,6 +979,10 @@ export async function GET(req: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_NOSNIFF_HEADERS,
+          [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(
+            pageProducts,
+            offersByMasterId
+          ),
           'Cache-Control': filteredCountsDegraded
             ? 'no-store'
             : 'public, s-maxage=300, stale-while-revalidate=600',
@@ -932,4 +1010,64 @@ export async function GET(req: NextRequest) {
       PUBLIC_API_ERROR_HEADERS
     );
   }
+}
+
+export async function GET(req: NextRequest) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(req);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleLeaderboardGet(req);
+  } catch (err) {
+    if (safeIsRateDataUnavailableError(err)) {
+      response = NextResponse.json(
+        {
+          ok: false,
+          error: 'Leaderboard data is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        {
+          status: 503,
+          headers: PUBLIC_API_ERROR_HEADERS,
+        }
+      );
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to compute Rate leaderboard ranking',
+        safeIsError(err) ? err : undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/leaderboard',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }

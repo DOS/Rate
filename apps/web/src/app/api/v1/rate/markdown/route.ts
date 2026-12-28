@@ -29,6 +29,13 @@ import {
   type CrossPlatformDealRadarResponse,
 } from '@/server/rate/deals';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
+import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
   SUPPORTED_PLATFORM_SLUGS,
@@ -1260,12 +1267,56 @@ export async function OPTIONS() {
   return response;
 }
 
+function startMonotonicTimer(): () => number {
+  try {
+    if (typeof globalThis.performance?.now === 'function') {
+      const start = globalThis.performance.now();
+      if (typeof start === 'number' && Number.isFinite(start)) {
+        return () => {
+          try {
+            const end = globalThis.performance.now();
+            if (typeof end === 'number' && Number.isFinite(end)) {
+              const delta = end - start;
+              return delta > 0 ? normalizeZero(delta) : 0;
+            }
+          } catch {
+            // Ignore clock read failure.
+          }
+          return 0;
+        };
+      }
+    }
+  } catch {
+    // Fall through to Date.now fallback.
+  }
+  try {
+    const start = Date.now();
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return () => {
+        try {
+          const end = Date.now();
+          if (typeof end === 'number' && Number.isFinite(end)) {
+            const delta = end - start;
+            return delta > 0 ? normalizeZero(delta) : 0;
+          }
+        } catch {
+          // Ignore clock read failure.
+        }
+        return 0;
+      };
+    }
+  } catch {
+    // Ignore clock read failure.
+  }
+  return () => 0;
+}
+
 /**
  * GET /api/v1/rate/markdown?path=<negotiable-path>&locale=vi|en
  * Renders clean, bounded Markdown views of public Rate routes using cached
  * server loaders only (no outbound untrusted fetches).
  */
-export async function GET(request: NextRequest | Request) {
+async function handleMarkdownGet(request: NextRequest | Request) {
   let comboRateLimitHeaders: Record<string, string> | undefined;
   try {
     const headers = safeRequestHeaders(request);
@@ -2820,4 +2871,51 @@ export async function GET(request: NextRequest | Request) {
       ...(comboRateLimitHeaders ? { extraHeaders: comboRateLimitHeaders } : {}),
     });
   }
+}
+
+export async function GET(request: NextRequest | Request) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleMarkdownGet(request);
+  } catch (error) {
+    response = safeIsRateDataUnavailableError(error)
+      ? markdownJsonErrorResponse(
+          503,
+          'Markdown view is temporarily unavailable',
+          { code: 'SERVICE_UNAVAILABLE' }
+        )
+      : markdownJsonErrorResponse(500, 'Failed to render Markdown view');
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/markdown',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }
