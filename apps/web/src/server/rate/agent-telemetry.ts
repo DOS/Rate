@@ -47,6 +47,7 @@ export const PUBLIC_API_ENDPOINTS = [
   '/api/v1/rate/buy-or-wait',
   '/api/v1/rate/watchlist/intent-parse',
   '/api/v1/rate/watchlist/intent-match',
+  '/api/v1/rate/watchlist/intent-check',
 ] as const;
 
 export type PublicApiEndpoint = (typeof PUBLIC_API_ENDPOINTS)[number];
