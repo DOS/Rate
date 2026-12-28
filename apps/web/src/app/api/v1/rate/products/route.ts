@@ -107,8 +107,12 @@ function sanitizeToken(value: string): string {
     .trim();
 }
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+  if (isUnsafeKey(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -126,7 +130,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -242,7 +246,7 @@ function sanitizeSearchParams(
         return { kind: 'invalid_query' };
       }
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
@@ -323,7 +327,7 @@ function safeGetSearchParams(request: NextRequest): SearchParamsResult {
 }
 
 function safeGetParam(sp: URLSearchParams, key: string): string | null {
-  if (UNSAFE_KEYS.has(key)) return null;
+  if (isUnsafeKey(key)) return null;
   try {
     const val = sp.get(key);
     return typeof val === 'string' ? sanitizeLoneSurrogates(val) : null;
@@ -492,7 +496,7 @@ function copySafeOwnProperties(
     const key = keys[i];
     if (key === undefined) continue;
     const cleanKey = sanitizeLoneSurrogates(key);
-    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    if (!cleanKey || isUnsafeKey(cleanKey)) continue;
     const val = safeGetOwn(source, key);
     setOwnProperty(target, cleanKey, val);
   }
