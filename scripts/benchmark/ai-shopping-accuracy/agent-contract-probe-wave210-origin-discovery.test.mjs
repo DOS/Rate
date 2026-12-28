@@ -837,9 +837,11 @@ test('Wave 210 Codex regression: forbidden origin keys and 15-digit IMEI scan in
     );
   }
 
-  // Legitimate thumbnailUrl with adjacent digits (2 + 13 = 15) and supersededByUid Hex32 must PASS.
+  // Legitimate thumbnailUrl with adjacent digits (2 + 13 = 15), itemId UUID with 7+4+4 digit run,
+  // and supersededByUid Hex32 must PASS.
   const legitPayload = JSON.parse(fixture.body);
   legitPayload.data.match.thumbnailUrl = 'https://cdn.rate.vn/products/iphone-16-1725345678901.jpg';
+  legitPayload.data.match.matchedIdentifier.itemId = 'a1234567-1234-4123-8abc-111111111111';
   legitPayload.data.match.attestation = {
     attestationUid: '0x123456789012345678901234567890abcdef1234567890abcdef1234567890ab',
     supersededByUid: '0x35693803564380901234567890abcdef1234567890abcdef1234567890abcdef',
@@ -902,6 +904,37 @@ test('Wave 210 Codex regression: no_imei_echo catches JSON-escaped values and ke
     assert.equal(checkById(res, 'no_imei_echo')?.sample, '[REDACTED:imei]');
     assert.equal(JSON.stringify(res).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
   }
+
+  // Non-JSON body with grouped IMEI echo must fail no_imei_echo with echoedImei=true and redacted sample.
+  const nonJsonGroupedRes = evaluateOriginLookupImeiNegative(
+    '<html>Rejected 356938-03-564380-9</html>',
+    {
+      httpStatus: 400,
+      latencyMs: 10,
+      headers: {
+        ...fixture.headers,
+        'content-type': 'text/html; charset=utf-8',
+      },
+    }
+  );
+  assert.equal(nonJsonGroupedRes.pass, false);
+  assert.equal(checkById(nonJsonGroupedRes, 'no_imei_echo')?.pass, false);
+  assert.equal(checkById(nonJsonGroupedRes, 'no_imei_echo')?.sample, '[REDACTED:imei]');
+  assert.equal(nonJsonGroupedRes.details.echoedImei, true);
+  assert.equal(JSON.stringify(nonJsonGroupedRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  // Unparseable non-JSON body without echo must still fail closed.
+  const nonJsonPlainRes = evaluateOriginLookupImeiNegative('Bad request', {
+    httpStatus: 400,
+    latencyMs: 10,
+    headers: {
+      ...fixture.headers,
+      'content-type': 'text/plain; charset=utf-8',
+    },
+  });
+  assert.equal(checkById(nonJsonPlainRes, 'no_imei_echo')?.pass, false);
+  assert.equal(checkById(nonJsonPlainRes, 'no_imei_echo')?.sample, 'scan_truncated');
+  assert.equal(nonJsonPlainRes.details.echoedImei, false);
 
   // Deeply nested object beyond depth 12 fails closed.
   let nested = { ok: false, code: 'IMEI_NOT_ALLOWED', reason: 'imei_rejected', error: 'Rejected.' };

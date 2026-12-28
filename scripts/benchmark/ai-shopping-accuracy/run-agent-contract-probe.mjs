@@ -6914,6 +6914,10 @@ const WAVE210_HEX32_EXEMPT_KEYS = new Set([
   'txHash',
   'supersededByUid',
 ]);
+const WAVE210_UUID_EXEMPT_KEYS = new Set([
+  ...WAVE205_OPAQUE_ID_KEYS,
+  'itemId',
+]);
 const WAVE210_ORIGIN_URL_KEYS = new Set([
   ...WAVE205_URL_KEYS,
   'thumbnailUrl',
@@ -7084,7 +7088,7 @@ function findOriginPayloadImeiIssues(rootValue, expectedGtin, maxIssues = 10) {
       if (keyName !== null && WAVE210_HEX32_EXEMPT_KEYS.has(keyName) && WAVE210_HEX32_RE.test(value)) {
         return;
       }
-      if (keyName !== null && WAVE205_OPAQUE_ID_KEYS.has(keyName) && UUID_RE.test(value.trim())) {
+      if (keyName !== null && WAVE210_UUID_EXEMPT_KEYS.has(keyName) && UUID_RE.test(value.trim())) {
         return;
       }
       const isUrlKey = keyName !== null && WAVE210_ORIGIN_URL_KEYS.has(keyName);
@@ -7598,9 +7602,13 @@ export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
     typeof submittedImei === 'string' &&
     submittedImei.length > 0 &&
     rawPayload.text.includes(submittedImei);
-  const decodedEchoScan = scanPayloadForSubmittedIdentifier(parsed, submittedImei);
+  const decodedEchoScan = scanPayloadForSubmittedIdentifier(
+    parsed ?? rawPayload.text,
+    submittedImei
+  );
   const echoesImei = rawEchoesImei || decodedEchoScan.echoed;
-  const echoScanTruncated = Boolean(rawPayload.error) || decodedEchoScan.truncated;
+  const echoScanTruncated =
+    Boolean(rawPayload.error) || parsed === null || decodedEchoScan.truncated;
   const noImeiEchoPass = !echoesImei && !echoScanTruncated;
   checks.push(
     makeCheck(
