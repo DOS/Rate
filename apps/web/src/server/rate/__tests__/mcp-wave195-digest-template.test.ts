@@ -597,4 +597,272 @@ describe('DOS/Rate#6041 Wave 195 rate://digest/deals/{category} template & AI di
       assert.ok(llmsFullTxt.includes(token), `llms-full.txt missing ${token}`);
     }
   });
+
+  it('filters rate://digest/deals/{category} by canonical productHref category and fails closed on invalid hrefs (#6056)', async () => {
+    const makeDeal = (
+      id: string,
+      productName: string,
+      productSlug: string,
+      productHref: unknown,
+      includeHref = true
+    ) => {
+      const item: Record<string, unknown> = {
+        id,
+        verdict: 'best_market_deal',
+        verdictBadgeVi: 'Deal tot',
+        productSlug,
+        productName,
+        brand: 'Apple',
+        categorySlug: 'smartphones',
+        imageUrl: null,
+        platform: 'cellphones',
+        merchantId: 'm-cps',
+        merchantName: 'CellphoneS',
+        isOfficialMall: true,
+        merchantRiskScore: 10,
+        offerUrl: `https://cellphones.com.vn/${productSlug}`,
+        currency: 'VND',
+        priceCurrent: 20_000_000,
+        priceOriginal: 23_000_000,
+        marketMedianPrice: 22_000_000,
+        marketMinPrice: 20_000_000,
+        marketMaxPrice: 24_000_000,
+        savingsVsMedianVnd: 2_000_000,
+        savingsVsMedianPct: 9.1,
+        marketOfferCount: 5,
+        claimedDiscountPct: 13.0,
+        fakeMarkupPct: 0,
+        jreviewsScore10: 9.0,
+        ratingSource: 'expert',
+        explanationVi: 'Canonical productHref test fixture',
+        observed_at: '2026-12-28T05:50:00.000Z',
+      };
+      if (includeHref) {
+        item.productHref = productHref;
+      }
+      return item;
+    };
+
+    const radar = {
+      generatedAt: '2026-12-28T06:00:00.000Z',
+      categoryFilter: 'smartphones',
+      platformFilter: 'all',
+      totalClustersAnalyzed: 12,
+      totalOffersAnalyzed: 40,
+      totalMerchantsAnalyzed: 5,
+      genuineDeals: [
+        makeDeal(
+          'ok-direct-query',
+          'Included Direct Phone',
+          'apple-iphone-16',
+          '/smartphones/apple-iphone-16?v=128gb'
+        ),
+        makeDeal(
+          'ok-vi-locale',
+          'Included VI Phone',
+          'apple-iphone-16-vi',
+          '/vi/smartphones/apple-iphone-16-vi'
+        ),
+        makeDeal(
+          'ok-en-locale',
+          'Included EN Phone',
+          'apple-iphone-16-en',
+          '/en/smartphones/apple-iphone-16-en'
+        ),
+        makeDeal(
+          'ok-absolute-hash',
+          'Included Absolute Phone',
+          'apple-iphone-16-abs',
+          'https://rate.vn/smartphones/apple-iphone-16-abs?v=256gb#specs'
+        ),
+        makeDeal(
+          'ok-missing-href',
+          'Included Missing Href Phone',
+          'apple-iphone-16-missing',
+          undefined,
+          false
+        ),
+        makeDeal(
+          'ok-empty-href',
+          'Included Empty Href Phone',
+          'apple-iphone-16-empty',
+          ''
+        ),
+        makeDeal(
+          'ok-whitespace-href',
+          'Included Whitespace Href Phone',
+          'apple-iphone-16-ws',
+          '   '
+        ),
+        makeDeal(
+          'bad-cross-cat-tablet',
+          'Excluded Tablet Leak',
+          'ipad-pro-m4',
+          '/tablets/ipad-pro-m4?v=128gb'
+        ),
+        makeDeal(
+          'bad-absolute-laptop',
+          'Excluded Laptop Leak',
+          'macbook-air',
+          'https://rate.vn/laptops/macbook-air'
+        ),
+        makeDeal(
+          'bad-javascript-href',
+          'Excluded JS Href',
+          'js-phone',
+          'javascript:alert(1)'
+        ),
+        makeDeal(
+          'bad-deals-fallback',
+          'Excluded Deals Path',
+          'deals-phone',
+          '/deals'
+        ),
+        makeDeal(
+          'bad-single-segment',
+          'Excluded Single Segment',
+          'single-seg-phone',
+          '/smartphones'
+        ),
+        makeDeal(
+          'bad-traversal',
+          'Excluded Traversal Phone',
+          'traversal-phone',
+          '/smartphones/../tablets/ipad-pro'
+        ),
+        makeDeal(
+          'bad-double-slash-origin',
+          'Excluded Double Slash Phone',
+          'double-slash-phone',
+          'https://rate.vn//smartphones/double-slash-phone'
+        ),
+        makeDeal(
+          'bad-non-string',
+          'Excluded Non String Href',
+          'non-string-phone',
+          123
+        ),
+      ],
+      fakeSaleTraps: [
+        makeDeal(
+          'bad-trap-tablet',
+          'Excluded Trap Tablet',
+          'trap-ipad',
+          '/tablets/trap-ipad'
+        ),
+        makeDeal(
+          'ok-trap-phone',
+          'Included Trap Phone',
+          'trap-phone',
+          '/vi/smartphones/trap-phone'
+        ),
+      ],
+      priceSpreadLeaders: [
+        {
+          id: 'bad-spread-laptop',
+          productSlug: 'spread-laptop',
+          productName: 'Excluded Spread Laptop',
+          brand: 'Apple',
+          categorySlug: 'smartphones',
+          productHref: 'https://rate.vn/laptops/spread-laptop',
+          imageUrl: null,
+          currency: 'VND',
+          platformCount: 3,
+          offerCount: 6,
+          minPrice: 20_000_000,
+          maxPrice: 25_000_000,
+          medianPrice: 22_000_000,
+          spreadVnd: 5_000_000,
+          spreadPct: 25,
+          cheapestPlatform: 'cellphones',
+          cheapestMerchantName: 'CellphoneS',
+          cheapestOfferUrl: 'https://cellphones.com.vn/spread-laptop',
+          priciestPlatform: 'fptshop',
+          priciestMerchantName: 'FPT Shop',
+          explanationVi: 'Spread cross-category leak fixture',
+          observed_at: '2026-12-28T05:55:00.000Z',
+        },
+        {
+          id: 'ok-spread-phone',
+          productSlug: 'spread-phone',
+          productName: 'Included Spread Phone',
+          brand: 'Apple',
+          categorySlug: 'smartphones',
+          productHref: '/en/smartphones/spread-phone?v=128gb',
+          imageUrl: null,
+          currency: 'VND',
+          platformCount: 3,
+          offerCount: 6,
+          minPrice: 20_000_000,
+          maxPrice: 24_000_000,
+          medianPrice: 22_000_000,
+          spreadVnd: 4_000_000,
+          spreadPct: 20,
+          cheapestPlatform: 'cellphones',
+          cheapestMerchantName: 'CellphoneS',
+          cheapestOfferUrl: 'https://cellphones.com.vn/spread-phone',
+          priciestPlatform: 'fptshop',
+          priciestMerchantName: 'FPT Shop',
+          explanationVi: 'Spread matching canonical href fixture',
+          observed_at: '2026-12-28T05:55:00.000Z',
+        },
+      ],
+    } as unknown as CrossPlatformDealRadarResponse;
+
+    const res = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'read-digest-6056',
+        method: 'resources/read',
+        params: { uri: 'rate://digest/deals/smartphones' },
+      }),
+      makeOpts({
+        getCrossPlatformDealRadar: async () => radar,
+      })
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      result: { contents: Array<{ text: string }> };
+    };
+    const text = json.result.contents[0]!.text;
+
+    const expectedIncluded = [
+      'Included Direct Phone',
+      'Included VI Phone',
+      'Included EN Phone',
+      'Included Absolute Phone',
+      'Included Missing Href Phone',
+      'Included Empty Href Phone',
+      'Included Whitespace Href Phone',
+      'Included Trap Phone',
+      'Included Spread Phone',
+    ];
+    for (const label of expectedIncluded) {
+      assert.ok(text.includes(label), `expected included item: ${label}`);
+    }
+
+    const expectedExcluded = [
+      'Excluded Tablet Leak',
+      'Excluded Laptop Leak',
+      'Excluded JS Href',
+      'Excluded Deals Path',
+      'Excluded Single Segment',
+      'Excluded Traversal Phone',
+      'Excluded Double Slash Phone',
+      'Excluded Non String Href',
+      'Excluded Trap Tablet',
+      'Excluded Spread Laptop',
+    ];
+    for (const label of expectedExcluded) {
+      assert.equal(
+        text.includes(label),
+        false,
+        `expected excluded item: ${label}`
+      );
+    }
+
+    assert.equal(EM_EN_DASH_RE.test(text), false);
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(text), false);
+    assert.equal(LONE_SURROGATE_RE.test(text), false);
+  });
 });

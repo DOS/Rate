@@ -69,6 +69,7 @@ import {
   buildAiDigestPayload,
   formatAiDigestMarkdown,
   parseAiDigestCategoryStrict,
+  toCanonicalRateUrl,
 } from '@/lib/ai-digest';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
@@ -5144,6 +5145,24 @@ async function resolveDynamicReviewerResourceRead(
   };
 }
 
+function matchesCanonicalProductHrefCategory(
+  rawHref: string,
+  category: CanonicalCategorySlug
+): boolean {
+  const canonicalUrl = toCanonicalRateUrl(rawHref, '/deals');
+  let parsed: URL;
+  try {
+    parsed = new URL(canonicalUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.origin !== 'https://rate.vn') return false;
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  const startIndex = segments[0] === 'vi' || segments[0] === 'en' ? 1 : 0;
+  const productSegments = segments.slice(startIndex);
+  return productSegments.length >= 2 && productSegments[0] === category;
+}
+
 function filterDealDigestItemsByCategory<T>(
   rawList: unknown,
   category: CanonicalCategorySlug
@@ -5155,6 +5174,17 @@ function filterDealDigestItemsByCategory<T>(
     if (!isPlainRecord(entry)) continue;
     const entryCategory = safeStringOrEmpty(safeGetOwn(entry, 'categorySlug'));
     if (entryCategory !== category) continue;
+    const rawHref = safeGetOwn(entry, 'productHref');
+    if (rawHref !== undefined && rawHref !== null) {
+      if (typeof rawHref !== 'string') continue;
+      const trimmedHref = rawHref.trim();
+      if (
+        trimmedHref.length > 0 &&
+        !matchesCanonicalProductHrefCategory(trimmedHref, category)
+      ) {
+        continue;
+      }
+    }
     filtered.push(entry as T);
   }
   return filtered;
