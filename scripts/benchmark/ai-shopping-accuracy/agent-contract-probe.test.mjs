@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { renderAgentContractReportHtml } from './render-agent-contract-report.mjs';
+import {
+  EXPECTED_MCP_TOOL_COUNT,
+  buildDryRunFixtures,
+  evaluateAiDigestJson,
+  evaluateAiDigestMarkdown,
+  evaluateBuyOrWait,
+  evaluateMcpToolsList,
+  isCanonicalRateUrl,
+  parseAiDigestMarkdown,
+  runAgentContractProbe,
+  validateBaseUrl,
+} from './run-agent-contract-probe.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROBE_CLI = path.join(__dirname, 'run-agent-contract-probe.mjs');
+const REPORT_CLI = path.join(__dirname, 'render-agent-contract-report.mjs');
+
+const UNICODE_DASH_RE = /[\u2013\u2014]/;
+const HTML_DASH_ENTITY_RE = /&(?:m|n)dash;/i;
+const TEN_POINT_RATIO = ['8.2', '10'].join('/');
+const BARE_TEN_POINT = ['', '10'].join('/');
+const EM_DASH = '\u2014';
+const EN_DASH = '\u2013';
+
+function startMockServer(handler) {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({
+        server,
+        origin: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise((r) => server.close(r)),
+      });
+    });
+  });
+}
+
+test('dry-run mode executes offline with zero network calls and passes all 4 probes', async () => {
+  const report = await runAgentContractProbe({
+    dryRun: true,
+    baseUrl: 'https://rate.vn',
+    locale: 'en',
+    limit: 5,
+    slug: 'iphone-16-256gb',
+    fetchImpl: () => {
+      throw new Error('Network call must never happen in --dry-run mode.');
+    },
+  });
+
+  assert.equal(report.mode, 'dry-run');
+  assert.equal(report.baseUrl, 'https://rate.vn');
+  assert.equal(report.summary.totalProbes, 4);
+  assert.equal(report.summary.passedProbes, 4);
+  assert.equal(report.summary.allPassed, true);
+  assert.equal(report.summary.hygienePassed, true);
+  assert.equal(report.summary.canonicalUrlsPassed, true);
+  assert.equal(report.summary.parityPassed, true);
+  assert.equal(report.summary.latencyWithinThreshold, true);
+  assert.equal(report.violations.length, 0);
+
+  const mcpProbe = report.probes.find((p) => p.id === 'mcp_tools_list');
+  assert.equal(mcpProbe.details.toolCount, EXPECTED_MCP_TOOL_COUNT);
+  assert.deepEqual(mcpProbe.details.requiredToolsPresent, [
+    'match_shopping_intent',
+    'advise_buy_or_wait',
+  ]);
+  assert.equal(report.summary.latencyMs.p95 > 0, true);
+});
+
+test('dry-run mode also passes with Vietnamese locale and category filter', async () => {
+  const report = await runAgentContractProbe({
+    dryRun: true,
+    locale: 'vi',
+    category: 'smartphones',
+    limit: 3,
+    slug: 'galaxy-s25-256gb',
+  });
+  assert.equal(report.summary.allPassed, true);
+  assert.equal(report.summary.parityPassed, true);
+  const jsonProbe = report.probes.find((p) => p.id === 'ai_digest_json');
+  assert.equal(jsonProbe.details.canonicalUrl, 'https://rate.vn/deals?cat=smartphones');
+});
+
+test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end contract', async () => {
+  const fixtures = buildDryRunFixtures({
+    locale: 'en',
+    category: 'all',
+    limit: 5,
+    slug: 'iphone-16-256gb',
+  });
+  const seenRequests = [];
+  let buyOrWaitAttempts = 0;
+
+  const mock = await startMockServer((req, res) => {
+    seenRequests.push({
+      method: req.method,
+      url: req.url,
+      at: Date.now(),
+      protocolVersion: req.headers['mcp-protocol-version'],
+      userAgent: req.headers['user-agent'],
+    });
+
+    if (req.method === 'POST' && req.url === '/api/mcp') {
+      res.writeHead(200, fixtures.mcpToolsList.headers);
+      res.end(fixtures.mcpToolsList.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
+      res.writeHead(200, fixtures.aiDigestJson.headers);
+      res.end(fixtures.aiDigestJson.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
+      res.writeHead(200, fixtures.aiDigestMarkdown.headers);
+      res.end(fixtures.aiDigestMarkdown.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/buy-or-wait?')) {
+      buyOrWaitAttempts += 1;
+      if (buyOrWaitAttempts === 1) {
+        res.writeHead(429, { 'retry-after': '0.05' });
+        res.end(JSON.stringify({ ok: false, error: 'rate limited' }));
+        return;
+      }
+      res.writeHead(200, fixtures.buyOrWait.headers);
+      res.end(fixtures.buyOrWait.body);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  try {
+    const report = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: mock.origin,
+      allowLocalhost: true,
+      delayMs: 30,
+      maxRetries: 1,
+      maxRetryAfterMs: 500,
+      maxLatencyMs: 2_000,
+    });
+
+    assert.equal(report.mode, 'live');
+    assert.equal(report.summary.allPassed, true);
+    assert.equal(buyOrWaitAttempts, 2);
+    assert.equal(seenRequests[0].protocolVersion, '2025-06-18');
+    assert.match(seenRequests[0].userAgent, /Rate-AI-Agent-Contract-Probe/);
+    assert.equal(seenRequests.length, 5);
+    assert.equal(seenRequests[1].at - seenRequests[0].at >= 20, true);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('validateBaseUrl enforces strict HTTPS allowlist and blocks SSRF targets', () => {
+  assert.equal(validateBaseUrl('https://rate.vn'), 'https://rate.vn');
+  assert.equal(validateBaseUrl('https://rate.vn/'), 'https://rate.vn');
+  assert.equal(
+    validateBaseUrl('https://preview.rate.vn', { allowedHosts: ['rate.vn', 'preview.rate.vn'] }),
+    'https://preview.rate.vn'
+  );
+  assert.equal(
+    validateBaseUrl('http://127.0.0.1:4321', { allowLocalhost: true }),
+    'http://127.0.0.1:4321'
+  );
+
+  const rejected = [
+    ['http://rate.vn', {}],
+    ['https://evil.example', {}],
+    ['https://rate.vn.evil.com', {}],
+    ['https://169.254.169.254', {}],
+    ['https://10.0.0.5', {}],
+    ['https://192.168.1.1', {}],
+    ['https://127.0.0.1', {}],
+    ['http://127.0.0.1:3000', { allowLocalhost: false }],
+    ['https://user:pass@rate.vn', {}],
+    ['https://rate.vn:8443', {}],
+    ['https://rate.vn/api', {}],
+    ['https://rate.vn?redirect=https://evil.example', {}],
+    ['https://rate.vn#frag', {}],
+    ['file:///etc/passwd', {}],
+    ['javascript:alert(1)', {}],
+    ['https://[::1]:3000', { allowLocalhost: false }],
+  ];
+  for (const [url, opts] of rejected) {
+    assert.throws(() => validateBaseUrl(url, opts), `Expected rejection for ${url}`);
+  }
+});
+
+test('live probe refuses 3xx redirects to prevent redirect-based SSRF', async () => {
+  const mock = await startMockServer((req, res) => {
+    res.writeHead(302, { location: 'https://evil.example/steal' });
+    res.end();
+  });
+  try {
+    const report = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: mock.origin,
+      allowLocalhost: true,
+      delayMs: 0,
+    });
+    assert.equal(report.summary.allPassed, false);
+    assert.ok(report.violations.every((v) => /redirect/i.test(v.message)));
+  } finally {
+    await mock.close();
+  }
+});
+
+test('isCanonicalRateUrl accepts only canonical https://rate.vn URLs', () => {
+  assert.equal(isCanonicalRateUrl('https://rate.vn/deals'), true);
+  assert.equal(isCanonicalRateUrl('https://rate.vn/smartphones/iphone-16-256gb'), true);
+  assert.equal(isCanonicalRateUrl('https://rate.vn:443/deals'), true);
+
+  assert.equal(isCanonicalRateUrl('http://rate.vn/deals'), false);
+  assert.equal(isCanonicalRateUrl('https://www.rate.vn/deals'), false);
+  assert.equal(isCanonicalRateUrl('https://rate.vn.evil.com/deals'), false);
+  assert.equal(isCanonicalRateUrl('https://user:pass@rate.vn/deals'), false);
+  assert.equal(isCanonicalRateUrl('https://rate.vn:8443/deals'), false);
+  assert.equal(isCanonicalRateUrl('//rate.vn/deals'), false);
+  assert.equal(isCanonicalRateUrl('javascript:alert(1)'), false);
+});
+
+test('anti-10-point and em/en-dash detection triggers across MCP, digest JSON, digest Markdown, and buy-or-wait', () => {
+  const fixtures = buildDryRunFixtures();
+
+  // MCP tools/list containing 10-point ratio and em-dash
+  const badMcpBody = fixtures.mcpToolsList.body.replace(
+    'on the 5-star scale.',
+    `rated ${TEN_POINT_RATIO} ${EM_DASH} invalid.`
+  );
+  const mcpRes = evaluateMcpToolsList(badMcpBody, { latencyMs: 10 });
+  assert.equal(mcpRes.pass, false);
+  assert.equal(mcpRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(mcpRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+
+  // ai-digest JSON containing bare ten-point denominator and en-dash
+  const badJsonBody = fixtures.aiDigestJson.body.replace(
+    'Verified genuine price drop below 30-day median.',
+    `Score ${BARE_TEN_POINT} ${EN_DASH} bad.`
+  );
+  const jsonRes = evaluateAiDigestJson(badJsonBody, {
+    headers: fixtures.aiDigestJson.headers,
+    latencyMs: 10,
+  });
+  assert.equal(jsonRes.pass, false);
+  assert.equal(jsonRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(jsonRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+
+  // ai-digest Markdown containing thang 10 and HTML &mdash;
+  const badMdBody = `${fixtures.aiDigestMarkdown.body}\nNote: thang 10 &mdash; forbidden.\n`;
+  const mdRes = evaluateAiDigestMarkdown(badMdBody, {
+    headers: fixtures.aiDigestMarkdown.headers,
+    latencyMs: 10,
+  });
+  assert.equal(mdRes.pass, false);
+  assert.equal(mdRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(mdRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+
+  // buy-or-wait containing 10-point ratio and em-dash
+  const badBowBody = fixtures.buyOrWait.body.replace(
+    'EU Omnibus floor.',
+    `EU Omnibus floor ${TEN_POINT_RATIO} ${EM_DASH} nope.`
+  );
+  const bowRes = evaluateBuyOrWait(badBowBody, {
+    headers: fixtures.buyOrWait.headers,
+    latencyMs: 10,
+  });
+  assert.equal(bowRes.pass, false);
+  assert.equal(bowRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(bowRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+});
+
+test('MCP tools/list catches missing Wave 192 tools, wrong count, and non-readonly annotations', () => {
+  const fixtures = buildDryRunFixtures();
+  const parsed = JSON.parse(fixtures.mcpToolsList.body);
+  parsed.result.tools = parsed.result.tools.filter((t) => t.name !== 'advise_buy_or_wait');
+  parsed.result.tools[0].annotations = { readOnlyHint: false };
+
+  const res = evaluateMcpToolsList(parsed, { latencyMs: 12 });
+  assert.equal(res.pass, false);
+  assert.equal(res.checks.find((c) => c.id === 'tool_count_exact').pass, false);
+  assert.equal(res.checks.find((c) => c.id === 'required_wave192_tools_present').pass, false);
+});
+
+test('JSON/Markdown parity catches count mismatches, link drift, and missing freshness header', () => {
+  const fixtures = buildDryRunFixtures();
+  const jsonProbe = evaluateAiDigestJson(fixtures.aiDigestJson.body, {
+    headers: fixtures.aiDigestJson.headers,
+    latencyMs: 10,
+  });
+  assert.equal(jsonProbe.pass, true);
+
+  // Drop one genuine deal row from Markdown
+  const missingRowMd = fixtures.aiDigestMarkdown.body
+    .split('\n')
+    .filter((line) => !line.includes('Apple iPhone 16 256GB'))
+    .join('\n');
+
+  const mdProbe = evaluateAiDigestMarkdown(missingRowMd, {
+    headers: {
+      'content-type': 'text/markdown; charset=utf-8',
+    },
+    jsonProbeDetails: jsonProbe.details,
+    latencyMs: 10,
+  });
+  assert.equal(mdProbe.pass, false);
+  assert.equal(mdProbe.checks.find((c) => c.id === 'freshness_header_present').pass, false);
+  assert.equal(mdProbe.checks.find((c) => c.id === 'json_markdown_parity').pass, false);
+  assert.equal(mdProbe.details.parity.countsMatch, false);
+  assert.equal(mdProbe.details.parity.linksMatch, false);
+  assert.equal(mdProbe.details.parity.freshnessMatch, false);
+
+  // Verify empty-section placeholder bullets parse as 0 items
+  const emptyMd = [
+    '# Rate AI Deal Digest',
+    '- Canonical URL: https://rate.vn/deals',
+    '- Rating scale: all ratings use a 5-star scale.',
+    '## Verified Genuine Deals',
+    '- No verified genuine deals match this filter.',
+    '## Fake-Sale Traps',
+    '- No fake-sale traps detected for this filter.',
+    '## Cross-Platform Price Spreads',
+    '- No cross-platform price spread leaders for this filter.',
+    '## Category Counts',
+    '- No categories in this digest.',
+  ].join('\n');
+  const parsedEmpty = parseAiDigestMarkdown(emptyMd);
+  assert.deepEqual(parsedEmpty.sections, {
+    genuineDeals: 0,
+    fakeSaleTraps: 0,
+    priceSpreadLeaders: 0,
+    categoryCounts: 0,
+  });
+});
+
+test('buy-or-wait schema validation and latency threshold checks catch invalid payloads', () => {
+  const fixtures = buildDryRunFixtures();
+  const bad = JSON.parse(fixtures.buyOrWait.body);
+  bad.data.verdict = 'maybe_later';
+  bad.data.confidence = 140;
+  bad.data.canonicalUrl = 'https://evil.example/smartphones/iphone-16-256gb';
+
+  const res = evaluateBuyOrWait(bad, {
+    headers: fixtures.buyOrWait.headers,
+    latencyMs: 3_200,
+    maxLatencyMs: 2_500,
+  });
+  assert.equal(res.pass, false);
+  assert.equal(res.checks.find((c) => c.id === 'verdict_confidence_schema').pass, false);
+  assert.equal(res.checks.find((c) => c.id === 'canonical_rate_url').pass, false);
+  assert.equal(res.checks.find((c) => c.id === 'latency_within_threshold').pass, false);
+});
+
+test('dark-theme Vietnamese HTML report enforces colors, escaping, zero dashes, and zero 10-point ratio', async () => {
+  const report = await runAgentContractProbe({ dryRun: true });
+  // Inject hostile XSS, Unicode dashes, and 10-point ratio strings into report fields.
+  const hostileReport = structuredClone(report);
+  hostileReport.baseUrl = 'javascript:alert(1)';
+  hostileReport.summary.allPassed = false;
+  hostileReport.violations = [
+    {
+      probeId: 'mcp_tools_list',
+      probeLabel: 'MCP <script>alert(1)</script>',
+      rule: 'hygiene_test',
+      message: `Bad ${EM_DASH} dash ${EN_DASH} and &mdash; plus ${TEN_POINT_RATIO} and " onclick="evil()`,
+      sample: '<img src=x onerror=alert(1)>',
+    },
+  ];
+
+  const html = renderAgentContractReportHtml(hostileReport);
+  assert.match(html, /<meta name="color-scheme" content="dark">/);
+  assert.match(html, /#0f1113/i);
+  assert.match(html, /#FF2E29/i);
+  assert.match(html, /Báo cáo kiểm tra hợp đồng AI Agent/);
+  assert.match(html, /Độ trễ/);
+  assert.match(html, /Đồng bộ/);
+
+  // XSS escaping guarantees
+  assert.equal(html.includes('<script>alert(1)</script>'), false);
+  assert.equal(html.includes('<img src=x onerror=alert(1)>'), false);
+  assert.equal(html.includes('href="javascript:alert(1)"'), false);
+  assert.equal(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), true);
+
+  // Hygiene guarantees
+  assert.equal(UNICODE_DASH_RE.test(html), false);
+  assert.equal(HTML_DASH_ENTITY_RE.test(html), false);
+  assert.equal(html.includes(TEN_POINT_RATIO), false);
+});
+
+test('CLI smoke test runs --dry-run, renders dark HTML, and rejects unsafe --base-url', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-5996-'));
+  try {
+    const jsonOut = path.join(tmpDir, 'probe.json');
+    const htmlOut = path.join(tmpDir, 'report.html');
+
+    execFileSync(process.execPath, [PROBE_CLI, '--dry-run', '--out', jsonOut], {
+      encoding: 'utf8',
+    });
+    const probeJson = JSON.parse(fs.readFileSync(jsonOut, 'utf8'));
+    assert.equal(probeJson.summary.allPassed, true);
+
+    execFileSync(process.execPath, [REPORT_CLI, '--in', jsonOut, '--out', htmlOut], {
+      encoding: 'utf8',
+    });
+    const html = fs.readFileSync(htmlOut, 'utf8');
+    assert.match(html, /<meta name="color-scheme" content="dark">/);
+    assert.equal(UNICODE_DASH_RE.test(html), false);
+
+    assert.throws(() => {
+      execFileSync(process.execPath, [PROBE_CLI, '--base-url', 'https://evil.example'], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+    });
+
+    assert.throws(() => {
+      execFileSync(process.execPath, [PROBE_CLI, '--dry-run', '--max-retries', '-1'], {
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
