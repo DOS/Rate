@@ -7,6 +7,7 @@ import {
   UNSAFE_OBJECT_KEYS,
   forEachOwnArrayEntry,
   sanitizeInlineText,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 
 export type AssistantLocale = 'vi' | 'en';
@@ -475,8 +476,332 @@ const QUICK_PROMPTS: Readonly<
   },
 };
 
+const MAX_PROMPT_ENTITY_LEN = 48;
+const MAX_QUICK_PROMPT_LEN = 140;
+const PROMPT_DASH_RE = /[\u2013\u2014]+/g;
+const PROMPT_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
+
+const PROMPT_CATEGORY_LABELS: Readonly<
+  Record<AssistantLocale, Readonly<Record<string, string>>>
+> = {
+  vi: {
+    smartphones: 'điện thoại',
+    laptops: 'laptop',
+    tablets: 'máy tính bảng',
+    smartwatches: 'đồng hồ thông minh',
+    earbuds: 'tai nghe',
+    tvs: 'TV',
+    monitors: 'màn hình',
+    cameras: 'máy ảnh',
+    'air-conditioners': 'máy lạnh',
+    refrigerators: 'tủ lạnh',
+    'washing-machines': 'máy giặt',
+    'air-purifiers': 'máy lọc không khí',
+  },
+  en: {
+    smartphones: 'smartphones',
+    laptops: 'laptops',
+    tablets: 'tablets',
+    smartwatches: 'smartwatches',
+    earbuds: 'earbuds',
+    tvs: 'TVs',
+    monitors: 'monitors',
+    cameras: 'cameras',
+    'air-conditioners': 'air conditioners',
+    refrigerators: 'refrigerators',
+    'washing-machines': 'washing machines',
+    'air-purifiers': 'air purifiers',
+  },
+};
+
+function sanitizePromptEntity(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = sanitizeInlineText(
+    raw.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
+    MAX_PROMPT_ENTITY_LEN * 2,
+    true
+  );
+  if (!cleaned) return undefined;
+  if (cleaned.length <= MAX_PROMPT_ENTITY_LEN) return cleaned;
+  return `${sliceUtf16Safe(cleaned, MAX_PROMPT_ENTITY_LEN - 3).trimEnd()}...`;
+}
+
+function resolvePromptCategoryLabel(
+  category: string | undefined,
+  locale: AssistantLocale
+): string | undefined {
+  if (!category) return undefined;
+  const key = sanitizeInlineText(category, 48, false).toLowerCase();
+  if (!key || UNSAFE_OBJECT_KEYS.has(key)) return undefined;
+  const table = PROMPT_CATEGORY_LABELS[locale];
+  return Object.hasOwn(table, key) ? table[key] : sanitizePromptEntity(key);
+}
+
+function resolvePromptCompareCount(ctx: AssistantPageContext): number | null {
+  if (ctx.traySlugs && ctx.traySlugs.length >= 2) {
+    return Math.min(4, ctx.traySlugs.length);
+  }
+  const rawList = ctx.filters?.ids ?? ctx.filters?.slugs;
+  if (!rawList) return null;
+  const unique = new Set(
+    rawList
+      .split(',')
+      .map((s) => sanitizeInlineText(s, 80, false).toLowerCase())
+      .filter(Boolean)
+  );
+  return unique.size >= 2 ? Math.min(4, unique.size) : null;
+}
+
+function boundQuickPrompt(text: string): string {
+  const cleaned = sanitizeInlineText(
+    text.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
+    MAX_QUICK_PROMPT_LEN,
+    true
+  );
+  return sliceUtf16Safe(cleaned, MAX_QUICK_PROMPT_LEN).trim();
+}
+
 export function getAssistantQuickPrompts(
   ctx: AssistantPageContext
 ): readonly [string, string, string] {
-  return QUICK_PROMPTS[ctx.locale][ctx.pageType];
+  const base = QUICK_PROMPTS[ctx.locale][ctx.pageType];
+  const entity = sanitizePromptEntity(ctx.title);
+  const catLabel = resolvePromptCategoryLabel(ctx.category, ctx.locale);
+  const compareCount = resolvePromptCompareCount(ctx);
+
+  if (ctx.locale === 'en') {
+    switch (ctx.pageType) {
+      case 'pdv':
+        if (entity) {
+          return [
+            boundQuickPrompt(
+              `Is ${entity}'s price today a real deal or fake discount?`
+            ),
+            boundQuickPrompt(
+              `Summarize real buyer complaints and pros for ${entity}`
+            ),
+            boundQuickPrompt(
+              `Compare ${entity} with closest rivals at this price`
+            ),
+          ];
+        }
+        return base;
+      case 'compare': {
+        const p0 =
+          compareCount !== null
+            ? boundQuickPrompt(
+                `Which of these ${compareCount} options gives the best value for money?`
+              )
+            : base[0];
+        const p2 = catLabel
+          ? boundQuickPrompt(
+              `How do real ${catLabel} prices compare across verified stores?`
+            )
+          : base[2];
+        return [p0, base[1], p2];
+      }
+      case 'category':
+        if (catLabel) {
+          return [
+            boundQuickPrompt(`Recommend the top 3 ${catLabel} picks right now`),
+            boundQuickPrompt(
+              `Which ${catLabel} have real deals below median price?`
+            ),
+            boundQuickPrompt(
+              `Which ${catLabel} have high authentic buyer ratings?`
+            ),
+          ];
+        }
+        return base;
+      case 'leaderboard':
+        if (catLabel) {
+          return [
+            boundQuickPrompt(
+              `Explain the key differences among the top ranked ${catLabel}`
+            ),
+            boundQuickPrompt(
+              `Which ${catLabel} pick balances price and 5-star ratings best?`
+            ),
+            base[2],
+          ];
+        }
+        return base;
+      case 'deals':
+        if (catLabel) {
+          return [
+            boundQuickPrompt(
+              `Which ${catLabel} deals today offer the biggest genuine savings?`
+            ),
+            base[1],
+            boundQuickPrompt(
+              `Highlight ${catLabel} deals from verified official stores`
+            ),
+          ];
+        }
+        return base;
+      case 'business':
+        if (entity) {
+          return [
+            boundQuickPrompt(
+              `Assess the trustworthiness and risk profile of ${entity}`
+            ),
+            boundQuickPrompt(
+              `What do verified customers praise and criticize most about ${entity}?`
+            ),
+            base[2],
+          ];
+        }
+        return base;
+      case 'merchant':
+        if (entity) {
+          return [
+            boundQuickPrompt(
+              `Is ${entity} trustworthy and how authentic are its reviews?`
+            ),
+            base[1],
+            boundQuickPrompt(
+              `Should I buy from ${entity} or another verified store?`
+            ),
+          ];
+        }
+        return base;
+      case 'chain':
+        if (entity) {
+          return [
+            boundQuickPrompt(
+              `How consistent is service quality across ${entity} branches?`
+            ),
+            boundQuickPrompt(
+              `Which ${entity} locations earn the highest buyer ratings?`
+            ),
+            base[2],
+          ];
+        }
+        return base;
+      case 'reviewer':
+        if (entity) {
+          return [
+            boundQuickPrompt(`What criteria does ${entity} focus on most?`),
+            boundQuickPrompt(`Show top-rated items reviewed by ${entity}`),
+            base[2],
+          ];
+        }
+        return base;
+      default:
+        return base;
+    }
+  }
+
+  switch (ctx.pageType) {
+    case 'pdv':
+      if (entity) {
+        return [
+          boundQuickPrompt(`Giá ${entity} hôm nay có phải sale ảo không?`),
+          boundQuickPrompt(`Tóm tắt điểm chê thật của ${entity} từ người mua`),
+          boundQuickPrompt(`So sánh ${entity} với đối thủ cùng tầm giá`),
+        ];
+      }
+      return base;
+    case 'compare': {
+      const p0 =
+        compareCount !== null
+          ? boundQuickPrompt(
+              `Trong ${compareCount} lựa chọn này nên chọn mẫu nào đáng tiền nhất?`
+            )
+          : base[0];
+      const p2 = catLabel
+        ? boundQuickPrompt(
+            `Chênh lệch giá ${catLabel} thật giữa các sàn thế nào?`
+          )
+        : base[2];
+      return [p0, base[1], p2];
+    }
+    case 'category':
+      if (catLabel) {
+        return [
+          boundQuickPrompt(`Gợi ý top 3 ${catLabel} đáng mua nhất hiện tại`),
+          boundQuickPrompt(
+            `Mẫu ${catLabel} nào đang có deal thật dưới giá trung vị?`
+          ),
+          boundQuickPrompt(
+            `Mẫu ${catLabel} nào được người mua chấm sao cao và ít review ảo?`
+          ),
+        ];
+      }
+      return base;
+    case 'leaderboard':
+      if (catLabel) {
+        return [
+          boundQuickPrompt(
+            `Giải thích top đầu bảng xếp hạng ${catLabel} khác gì nhau`
+          ),
+          boundQuickPrompt(
+            `Mẫu ${catLabel} nào cân bằng tốt nhất giữa giá và điểm sao?`
+          ),
+          base[2],
+        ];
+      }
+      return base;
+    case 'deals':
+      if (catLabel) {
+        return [
+          boundQuickPrompt(`Deal ${catLabel} nào hôm nay giảm thật sâu nhất?`),
+          base[1],
+          boundQuickPrompt(
+            `Lọc nhanh các deal ${catLabel} từ gian hàng chính hãng uy tín`
+          ),
+        ];
+      }
+      return base;
+    case 'business':
+      if (entity) {
+        return [
+          boundQuickPrompt(`Đánh giá độ uy tín và rủi ro của ${entity}`),
+          boundQuickPrompt(
+            `Người mua khen và chê nhiều nhất điểm gì ở ${entity}?`
+          ),
+          base[2],
+        ];
+      }
+      return base;
+    case 'merchant':
+      if (entity) {
+        return [
+          boundQuickPrompt(
+            `${entity} có uy tín không, tỉ lệ review thật bao nhiêu?`
+          ),
+          base[1],
+          boundQuickPrompt(`Nên mua ở ${entity} hay sàn chính hãng khác?`),
+        ];
+      }
+      return base;
+    case 'chain':
+      if (entity) {
+        return [
+          boundQuickPrompt(
+            `Chất lượng dịch vụ ${entity} giữa các chi nhánh ra sao?`
+          ),
+          boundQuickPrompt(
+            `Chi nhánh nào của ${entity} được người dùng đánh giá cao nhất?`
+          ),
+          base[2],
+        ];
+      }
+      return base;
+    case 'reviewer':
+      if (entity) {
+        return [
+          boundQuickPrompt(
+            `Phong cách và tiêu chí chấm điểm của ${entity} là gì?`
+          ),
+          boundQuickPrompt(
+            `Những sản phẩm nổi bật nhất từng được ${entity} đánh giá`
+          ),
+          base[2],
+        ];
+      }
+      return base;
+    default:
+      return base;
+  }
 }
