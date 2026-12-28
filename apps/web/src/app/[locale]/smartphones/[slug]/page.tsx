@@ -3468,19 +3468,21 @@ export async function ProductDetailView({
           panel has no #price-history-section until it loads (#1469). */}
               {!isNonRetailEntity && (
                 <>
-                  <LazyBuyOrWaitCard
-                    slug={product.slug}
-                    name={formattedProductName}
-                    brand={product.brand}
-                    categoryPath={categoryBasePath}
-                    categorySlug={categorySlug}
-                    thumbnail={productImageUrl(product)}
-                    currentMinPrice={currentMinPrice}
-                    currency={effectiveCurrency}
-                    priceUnit={effectivePriceUnit}
-                    locale={locale}
-                    {...quickActionVariantProps}
-                  />
+                  {effectiveCurrency !== 'PCT' && (
+                    <LazyBuyOrWaitCard
+                      slug={product.slug}
+                      name={formattedProductName}
+                      brand={product.brand}
+                      categoryPath={categoryBasePath}
+                      categorySlug={categorySlug}
+                      thumbnail={productImageUrl(product)}
+                      currentMinPrice={currentMinPrice}
+                      currency={effectiveCurrency}
+                      priceUnit={effectivePriceUnit}
+                      locale={locale}
+                      {...quickActionVariantProps}
+                    />
+                  )}
                   <div id="pdv-price-history">
                     {isItemGroup
                       ? renderSizePanels('history', (v) =>

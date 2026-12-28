@@ -11,6 +11,13 @@ export interface BuyOrWaitCopy {
   readonly subtitle: string;
   readonly loadingAria: string;
   readonly verdicts: Record<BuyOrWaitCopyVerdict, string>;
+  readonly pctUnsupportedBadge: string;
+  readonly pctUnsupportedNotice: string;
+  readonly windowTruncatedBadge: string;
+  readonly windowTruncatedNotice: string;
+  readonly noInStockBadge: string;
+  readonly noInStockNotice: string;
+  readonly blackoutGapNotice: string;
   readonly insufficientDataBadge: string;
   readonly insufficientDataNotice: string;
   readonly omnibusCertifiedBadge: string;
@@ -47,6 +54,17 @@ const VI_COPY: BuyOrWaitCopy = {
     wait_for_drop: 'Chờ giảm thêm',
     avoid_inflated: 'Tránh nâng giá ảo',
   },
+  pctUnsupportedBadge: 'Lãi suất phần trăm',
+  pctUnsupportedNotice:
+    'Chưa hỗ trợ tư vấn thời điểm mua giảm giá cho sản phẩm lãi suất theo phần trăm (mức lãi suất cao hơn thường có lợi hơn).',
+  windowTruncatedBadge: 'Dữ liệu bị cắt',
+  windowTruncatedNotice:
+    'Cửa sổ lịch sử giá chạm giới hạn phân trang nên tạm ẩn đáy giá chứng nhận và khuyến nghị mua ngay. Nhận định dưới đây chỉ mang tính thận trọng.',
+  noInStockBadge: 'Chưa có hàng',
+  noInStockNotice:
+    'Hiện chưa có nơi bán còn hàng đã xác minh để đánh giá thời điểm mua. Vui lòng theo dõi khi nguồn hàng quay lại.',
+  blackoutGapNotice:
+    'Lịch sử giá có khoảng trống dữ liệu trong cửa sổ 30 ngày chuẩn EU Omnibus nên chưa thể chứng nhận đáy giá.',
   insufficientDataBadge: 'Dữ liệu đang tích lũy',
   insufficientDataNotice:
     'Chưa đủ 30 ngày lịch sử giá xác minh chuẩn EU Omnibus. Nhận định dưới đây chỉ mang tính tham khảo sớm.',
@@ -92,6 +110,17 @@ const EN_COPY: BuyOrWaitCopy = {
     wait_for_drop: 'Wait for drop',
     avoid_inflated: 'Avoid inflated',
   },
+  pctUnsupportedBadge: 'Percentage yield',
+  pctUnsupportedNotice:
+    'Buy-or-wait discount timing is not supported for percentage-yield products (higher rates are generally better).',
+  windowTruncatedBadge: 'Truncated window',
+  windowTruncatedNotice:
+    'The price history window reached the pagination cap, so certified price lows and buy-now advice are withheld. Treat this signal conservatively.',
+  noInStockBadge: 'Out of stock',
+  noInStockNotice:
+    'No verified in-stock listing is currently available to score a purchase price. Check back when stock returns.',
+  blackoutGapNotice:
+    'Price history has a tracking gap inside the 30-day EU Omnibus window, so certified price-floor guidance is withheld.',
   insufficientDataBadge: 'Early data',
   insufficientDataNotice:
     'Fewer than 30 days of verified EU Omnibus price history are available yet. Treat this timing signal as early guidance.',
