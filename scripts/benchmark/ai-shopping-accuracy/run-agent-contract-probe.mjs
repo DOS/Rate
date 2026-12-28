@@ -1941,6 +1941,53 @@ const WAVE205_URL_KEYS = new Set([
   'canonical_url',
 ]);
 const ALNUM_CHAR_RE = /[a-zA-Z0-9]/;
+const WAVE205_THUMBNAIL_ASSET_FILENAME_RE =
+  /^([a-z0-9][a-z0-9._-]*[-_])(0\d{8})(\.(?:jpe?g|png|webp|avif))((?:;[a-z0-9_-]+=[a-z0-9_.-]+)*)$/i;
+const WAVE205_THUMBNAIL_PHONE_HINT_RE =
+  /(?:^|[-_.])(?:phone|tel|hotline|call|mobile|zalo|whatsapp|contact|sdt|lh)[-_]$/i;
+
+function maskSafeThumbnailImageAssetId(raw) {
+  if (
+    typeof raw !== 'string' ||
+    raw.length === 0 ||
+    raw.length > 2048 ||
+    !raw.startsWith('https://') ||
+    CONTROL_CHAR_RE.test(raw) ||
+    BIDI_OR_FORMAT_RE.test(raw) ||
+    hasLoneSurrogate(raw)
+  ) {
+    return raw;
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return raw;
+  }
+  const schemeEnd = raw.indexOf('://');
+  const rawAfterScheme = raw.slice(schemeEnd + 3);
+  const relPathStart = rawAfterScheme.indexOf('/');
+  if (relPathStart < 0) return raw;
+  const pathStart = schemeEnd + 3 + relPathStart;
+  const relQueryHash = raw.slice(pathStart).search(/[?#]/);
+  const pathEnd = relQueryHash >= 0 ? pathStart + relQueryHash : raw.length;
+  const rawPath = raw.slice(pathStart, pathEnd);
+  if (rawPath !== parsed.pathname || rawPath.includes('%')) return raw;
+
+  const lastSlash = rawPath.lastIndexOf('/');
+  const basename = rawPath.slice(lastSlash + 1);
+  const match = WAVE205_THUMBNAIL_ASSET_FILENAME_RE.exec(basename);
+  if (!match) return raw;
+  if (WAVE205_THUMBNAIL_PHONE_HINT_RE.test(match[1])) return raw;
+
+  const assetIdStart = pathStart + lastSlash + 1 + match[1].length;
+  const assetIdEnd = assetIdStart + match[2].length;
+  if (raw.slice(assetIdStart, assetIdEnd) !== match[2]) return raw;
+  return `${raw.slice(0, assetIdStart)}${'x'.repeat(match[2].length)}${raw.slice(assetIdEnd)}`;
+}
 
 function isSafeComboBaseSlug(token) {
   if (typeof token !== 'string' || !VALID_COMBO_BASE_SLUG_RE.test(token)) {
@@ -2160,6 +2207,7 @@ function scanStringForPii(
     isUrlValue = false,
     urlDecodeDepth = 0,
     allowUrlDecode = true,
+    exemptThumbnailImageAssetId = false,
   } = {}
 ) {
   if (typeof raw !== 'string' || raw.length === 0) return null;
@@ -2169,6 +2217,10 @@ function scanStringForPii(
   const digitKinds = new Set();
   if (checkPhone) digitKinds.add('phone');
   if (checkUuidAndImei) digitKinds.add('imei_or_serial');
+  const digitScanSource =
+    exemptThumbnailImageAssetId && urlDecodeDepth === 0
+      ? maskSafeThumbnailImageAssetId(raw)
+      : raw;
 
   let offset = 0;
   while (offset < raw.length) {
@@ -2209,7 +2261,15 @@ function scanStringForPii(
       }
     }
     if (digitKinds.size > 0) {
-      const kinds = scanDigitRunsForPiiKinds(chunk, digitKinds, { requireNonAlnumBoundary });
+      const digitChunk =
+        digitScanSource === raw
+          ? chunk
+          : sliceUtf16Safe(digitScanSource.slice(offset, end), maxChunk)
+              .normalize('NFKC')
+              .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
+              .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+              .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+      const kinds = scanDigitRunsForPiiKinds(digitChunk, digitKinds, { requireNonAlnumBoundary });
       if (kinds.length > 0) {
         return kinds[0];
       }
@@ -2325,6 +2385,7 @@ function findPublicPayloadPiiIssues(rootValue, maxIssues = 10) {
         checkUuidAndImei: isDisplayText,
         requireNonAlnumBoundary: isUrlKey,
         isUrlValue: isUrlKey,
+        exemptThumbnailImageAssetId: keyName === 'thumbnail',
       });
       if (kind) {
         const rendered = isUrlKey
@@ -2387,6 +2448,7 @@ function inspectDecodedJsonStringHygiene(rootValue) {
     hasTenPointViolation: false,
     hasStarScaleViolation: false,
     hasDashViolation: false,
+    scanTruncated: false,
     tenPointSample: null,
     starScaleSample: null,
     dashSample: null,
@@ -2427,6 +2489,7 @@ function inspectDecodedJsonStringHygiene(rootValue) {
     }
     if (typeof value !== 'object') return;
     if (visitedNodes >= maxNodes || depth > maxDepth) {
+      result.scanTruncated = true;
       return;
     }
     if (seen.has(value)) return;
@@ -2531,33 +2594,59 @@ function buildWave205RestCommonChecks({
 
   const rawHygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
   const decodedHygiene = inspectDecodedJsonStringHygiene(parsed);
+  const hygieneScanTruncated = decodedHygiene.scanTruncated === true;
   const hasTenPointViolation =
-    rawHygiene.hasTenPointViolation || decodedHygiene.hasTenPointViolation;
+    rawHygiene.hasTenPointViolation ||
+    decodedHygiene.hasTenPointViolation ||
+    hygieneScanTruncated;
   const hasStarScaleViolation =
-    rawHygiene.hasStarScaleViolation || decodedHygiene.hasStarScaleViolation;
+    rawHygiene.hasStarScaleViolation ||
+    decodedHygiene.hasStarScaleViolation ||
+    hygieneScanTruncated;
   const hasDashViolation =
-    rawHygiene.hasDashViolation || decodedHygiene.hasDashViolation;
+    rawHygiene.hasDashViolation ||
+    decodedHygiene.hasDashViolation ||
+    hygieneScanTruncated;
+  const fiveStarPass = !hasTenPointViolation && !hasStarScaleViolation;
+  const dashPass = !hasDashViolation;
+  const fiveStarSample =
+    rawHygiene.tenPointSample ??
+    decodedHygiene.tenPointSample ??
+    rawHygiene.starScaleSample ??
+    decodedHygiene.starScaleSample ??
+    (hygieneScanTruncated ? 'scan_truncated' : null);
+  const dashSample =
+    rawHygiene.dashSample ??
+    decodedHygiene.dashSample ??
+    (hygieneScanTruncated ? 'scan_truncated' : null);
   checks.push(
     makeCheck(
       'hygiene_5star_only',
-      !hasTenPointViolation && !hasStarScaleViolation,
-      !hasTenPointViolation && !hasStarScaleViolation
+      fiveStarPass,
+      fiveStarPass
         ? `Zero 10-point leakage in ${probeLabel} response.`
-        : `Detected 10-point rating leakage or >5-star expression in ${probeLabel} response.`,
-      rawHygiene.tenPointSample ??
-        decodedHygiene.tenPointSample ??
-        rawHygiene.starScaleSample ??
-        decodedHygiene.starScaleSample
+        : hygieneScanTruncated &&
+            !rawHygiene.hasTenPointViolation &&
+            !decodedHygiene.hasTenPointViolation &&
+            !rawHygiene.hasStarScaleViolation &&
+            !decodedHygiene.hasStarScaleViolation
+          ? `Decoded JSON hygiene scan truncated (node/depth cap) in ${probeLabel} response; failing closed.`
+          : `Detected 10-point rating leakage or >5-star expression in ${probeLabel} response.`,
+      fiveStarSample
     )
   );
   checks.push(
     makeCheck(
       'hygiene_ascii_hyphens',
-      !hasDashViolation,
-      !hasDashViolation
+      dashPass,
+      dashPass
         ? `Zero Unicode em/en-dashes in ${probeLabel} response.`
-        : `Forbidden Unicode em/en-dash or HTML dash entity in ${probeLabel} response.`,
-      rawHygiene.dashSample ?? decodedHygiene.dashSample
+        : hygieneScanTruncated &&
+            !rawHygiene.hasDashViolation &&
+            !decodedHygiene.hasDashViolation
+          ? `Decoded JSON hygiene scan truncated (node/depth cap) in ${probeLabel} response; failing closed.`
+          : `Forbidden Unicode em/en-dash or HTML dash entity in ${probeLabel} response.`,
+      dashSample
     )
   );
 

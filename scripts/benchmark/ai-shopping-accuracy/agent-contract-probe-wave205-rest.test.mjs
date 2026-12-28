@@ -1141,6 +1141,177 @@ test('scanStringForPii bounds URL percent-decode recursion and fails closed on n
   assert.equal(literalPctRes.checks.find((c) => c.id === 'pii_redaction')?.pass, true);
 });
 
+test('decoded JSON hygiene scan fails closed when hitting depth cap or node cap', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+
+  // Depth boundary: depth 12 passes, depth 13 fails closed on both hygiene checks and pii_redaction.
+  const makeNestedPayload = (levels) => {
+    const payload = JSON.parse(fixtures.comboCart.body);
+    let cursor = {};
+    const rootExtra = cursor;
+    // payload (0) -> data (1) -> diagnostics (2) -> child ... (levels total nesting from payload)
+    for (let i = 2; i < levels; i += 1) {
+      cursor.child = {};
+      cursor = cursor.child;
+    }
+    payload.data.diagnostics = rootExtra;
+    return payload;
+  };
+
+  const depthOkRes = evaluateComboCart(JSON.stringify(makeNestedPayload(12)), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+  });
+  assert.equal(depthOkRes.checks.find((c) => c.id === 'hygiene_5star_only')?.pass, true);
+  assert.equal(depthOkRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens')?.pass, true);
+  assert.equal(depthOkRes.checks.find((c) => c.id === 'pii_redaction')?.pass, true);
+
+  const depthTruncRes = evaluateComboCart(JSON.stringify(makeNestedPayload(13)), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+  });
+  const depthFiveStar = depthTruncRes.checks.find((c) => c.id === 'hygiene_5star_only');
+  const depthDash = depthTruncRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens');
+  const depthPii = depthTruncRes.checks.find((c) => c.id === 'pii_redaction');
+  assert.equal(depthFiveStar?.pass, false);
+  assert.equal(depthFiveStar?.sample, 'scan_truncated');
+  assert.match(depthFiveStar?.message ?? '', /truncated/i);
+  assert.equal(depthDash?.pass, false);
+  assert.equal(depthDash?.sample, 'scan_truncated');
+  assert.match(depthDash?.message ?? '', /truncated/i);
+  assert.equal(depthPii?.pass, false);
+  assert.match(depthPii?.message ?? '', /scan_truncated/);
+
+  // Node cap: clean payload with >5,000 object nodes triggers fail-closed truncation.
+  const widePayload = JSON.parse(fixtures.comboCart.body);
+  widePayload.data.diagnostics = Array.from({ length: 5_010 }, () => ({}));
+  const wideRes = evaluateComboCart(JSON.stringify(widePayload), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+  });
+  const wideFiveStar = wideRes.checks.find((c) => c.id === 'hygiene_5star_only');
+  const wideDash = wideRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens');
+  const widePii = wideRes.checks.find((c) => c.id === 'pii_redaction');
+  assert.equal(wideFiveStar?.pass, false);
+  assert.equal(wideFiveStar?.sample, 'scan_truncated');
+  assert.match(wideFiveStar?.message ?? '', /truncated/i);
+  assert.equal(wideDash?.pass, false);
+  assert.equal(wideDash?.sample, 'scan_truncated');
+  assert.match(wideDash?.message ?? '', /truncated/i);
+  assert.equal(widePii?.pass, false);
+  assert.match(widePii?.message ?? '', /scan_truncated/);
+});
+
+test('thumbnail CDN 9-digit image asset-ID exemption is strictly scoped and keeps real phone checks intact', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+  const hoangHaThumb =
+    'https://i.hoanghamobile.vn/Uploads/2026/09/10/iphone-duo-star-white-pdp-image-position-1-vi-vn-015908720.jpg;p=zoom';
+
+  for (const validThumb of [
+    hoangHaThumb,
+    `${hoangHaThumb}?w=400`,
+    'https://cdn.example.com/uploads/phone-case-015908720.jpeg',
+    'https://cdn.example.com/uploads/phone_case_015908720.png',
+    'https://cdn.example.com/uploads/phone-case-015908720.webp',
+    'https://cdn.example.com/uploads/phone-case-015908720.avif',
+  ]) {
+    const payload = JSON.parse(fixtures.leaderboard.body);
+    payload.data.items[0].thumbnail = validThumb;
+    const res = evaluateLeaderboard(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders(),
+      expectedCategory: 'smartphones',
+      limit: 5,
+    });
+    assert.equal(
+      res.checks.find((c) => c.id === 'pii_redaction')?.pass,
+      true,
+      `expected thumbnail asset ID to pass: ${validThumb}`
+    );
+  }
+
+  // Negative cases on thumbnail field must still fail pii_redaction.
+  for (const badThumb of [
+    `https://example.com/item-${SAMPLE_PHONE}.jpg`,
+    'https://example.com/item-02838123456.jpg',
+    `https://example.com/item-015908720.jpg?phone=${SAMPLE_PHONE}`,
+    `https://example.com/item-015908720.jpg?q=${SAMPLE_PHONE_FULLWIDTH}`,
+    `https://example.com/item-015908720.jpg;phone=${SAMPLE_PHONE}`,
+    'https://example.com/item-015908720.jpg;p=015908720',
+    `https://example.com/item-015908720.jpg#${SAMPLE_PHONE}`,
+    `https://example.com/item-015908720.jpg?email=${SAMPLE_EMAIL}`,
+    'https://example.com/hotline-015908720.jpg',
+    'https://example.com/015908720.jpg',
+    `https://example.com/${SAMPLE_PHONE}-015908720.jpg`,
+    'https://example.com/015908720/item-015908720.jpg',
+    'https://example.com/%3015908720/item-015908720.jpg',
+    'http://i.hoanghamobile.vn/Uploads/2026/09/10/iphone-duo-star-white-pdp-image-position-1-vi-vn-015908720.jpg;p=zoom',
+    'https://i.hoanghamobile.vn/Uploads/2026/09/10/iphone-duo-star-white-pdp-image-position-1-vi-vn-015908720.html',
+    'https://user:pass@i.hoanghamobile.vn/Uploads/2026/09/10/iphone-duo-star-white-pdp-image-position-1-vi-vn-015908720.jpg',
+  ]) {
+    const payload = JSON.parse(fixtures.leaderboard.body);
+    payload.data.items[0].thumbnail = badThumb;
+    const res = evaluateLeaderboard(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders(),
+      expectedCategory: 'smartphones',
+      limit: 5,
+    });
+    assert.equal(
+      res.checks.find((c) => c.id === 'pii_redaction')?.pass,
+      false,
+      `expected thumbnail to fail pii_redaction: ${badThumb}`
+    );
+  }
+
+  // Non-thumbnail keys must NOT receive the thumbnail asset-ID exemption.
+  for (const field of ['display_name', 'product_url']) {
+    const payload = JSON.parse(fixtures.leaderboard.body);
+    payload.data.items[0][field] = hoangHaThumb;
+    const res = evaluateLeaderboard(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 5,
+      headers: makeHeaders(),
+      expectedCategory: 'smartphones',
+      limit: 5,
+    });
+    assert.equal(
+      res.checks.find((c) => c.id === 'pii_redaction')?.pass,
+      false,
+      `expected non-thumbnail field ${field} to fail pii_redaction`
+    );
+  }
+
+  const offerPayload = JSON.parse(fixtures.comboCart.body);
+  offerPayload.data.singleStoreBest = { allocations: [{ offerUrl: hoangHaThumb }] };
+  const offerRes = evaluateComboCart(JSON.stringify(offerPayload), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+  });
+  assert.equal(offerRes.checks.find((c) => c.id === 'pii_redaction')?.pass, false);
+
+  const logoPayload = JSON.parse(fixtures.merchantsDirectory.body);
+  logoPayload.data.items[0].logo_url = hoangHaThumb;
+  const logoRes = evaluateMerchantsDirectory(JSON.stringify(logoPayload), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    offset: 0,
+    limit: 5,
+  });
+  assert.equal(logoRes.checks.find((c) => c.id === 'pii_redaction')?.pass, false);
+});
+
 test('CI workflow wires agent-contract-probe-wave205-rest.test.mjs into node --test', () => {
   const ciPath = path.resolve(HERE, '../../../.github/workflows/ci.yml');
   const ciContent = fs.readFileSync(ciPath, 'utf8');

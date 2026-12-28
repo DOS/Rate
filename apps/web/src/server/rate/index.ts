@@ -1782,7 +1782,7 @@ export async function getCachedMerchantsList(
 const _getCachedMerchantProfileBaseByKey = cache((cleanId: string) =>
   withRateDataCache(
     _getMerchantProfileBase,
-    ['rate-merchant-profile-base-v3', cleanId],
+    ['rate-merchant-profile-base-v4', cleanId],
     {
       revalidate: 1800,
       tags: [RATE_CACHE_TAGS.MERCHANTS, merchantCacheTag(cleanId)],

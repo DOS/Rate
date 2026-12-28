@@ -264,7 +264,7 @@ async function testExtensionLookup() {
     assert.equal(res429.headers.get('retry-after'), '60');
     assert.equal(
       res429.headers.get('access-control-expose-headers'),
-      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
     );
     assert.equal(res429.headers.get('ratelimit-limit'), '60');
     assert.equal(res429.headers.get('ratelimit-remaining'), '0');
