@@ -710,6 +710,48 @@ test('scoreComboCartResponse enforces plans, citations, freshness, audit_scope, 
 
   assert.equal(scoreComboCartResponse(valid, { requirePlans: true, maxStores: 2 }).pass, true);
 
+  // Old product observed_at (72h old) with fresh price_observed_at (1h old) MUST pass 24h SLA.
+  assert.equal(
+    scoreComboCartResponse(
+      {
+        ...valid,
+        items: valid.items.map((item) => ({
+          ...item,
+          observed_at: '2026-12-25T06:00:00.000Z',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        })),
+      },
+      {
+        requirePlans: true,
+        maxStores: 2,
+        maxFreshnessHours: 24,
+        evaluatedAt: '2026-12-28T06:50:00.000Z',
+      }
+    ).pass,
+    true
+  );
+
+  // Stale price_observed_at on item MUST fail 24h SLA.
+  assert.equal(
+    scoreComboCartResponse(
+      {
+        ...valid,
+        items: valid.items.map((item) => ({
+          ...item,
+          observed_at: '2026-12-28T05:50:00.000Z',
+          price_observed_at: '2026-12-25T05:50:00.000Z',
+        })),
+      },
+      {
+        requirePlans: true,
+        maxStores: 2,
+        maxFreshnessHours: 24,
+        evaluatedAt: '2026-12-28T06:50:00.000Z',
+      }
+    ).freshnessValid,
+    false
+  );
+
   assert.equal(
     scoreComboCartResponse({
       ...valid,

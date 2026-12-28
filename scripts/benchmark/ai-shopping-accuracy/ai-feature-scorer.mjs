@@ -1662,10 +1662,18 @@ export function scoreComboCartResponse(response, options = {}) {
       citationsValid = false;
       errors.push(`item_${i}_missing_or_foreign_citation_url`);
     }
-    const itemObs = checkFreshnessTimestamp(item.observed_at, options);
+    const itemObs = checkFreshnessTimestamp(item.observed_at);
     if (!itemObs.valid) {
       freshnessValid = false;
       errors.push(`item_${i}_missing_or_invalid_observed_at`);
+    }
+    const itemPriceFresh = checkFreshnessTimestamp(
+      item.price_observed_at ?? item.observed_at,
+      options
+    );
+    if (!itemPriceFresh.valid) {
+      freshnessValid = false;
+      errors.push(`item_${i}_price_observed_at_${itemPriceFresh.reason}`);
     }
   }
 

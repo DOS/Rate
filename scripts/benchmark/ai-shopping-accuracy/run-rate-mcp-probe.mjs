@@ -40,10 +40,10 @@ const PROBE_USER_AGENT =
   'Rate-AI-Shopping-Accuracy-Benchmark/1.0 (+https://rate.vn)';
 const DEFAULT_MAX_GROUND_TRUTH_AGE_HOURS = 48;
 const DEFAULT_AI_TOOLS_CATEGORY = 'smartphones';
-const DEFAULT_AI_TOOLS_SLUG = 'iphone-16-pro-max-256gb';
+const DEFAULT_AI_TOOLS_SLUG = 'apple-iphone-16-pro-max-256gb';
 const DEFAULT_AI_TOOLS_COMBO_ITEMS = Object.freeze([
-  'iphone-16-pro-max-256gb',
-  'airpods-pro-2-usb-c',
+  'apple-iphone-16-pro-max-256gb',
+  'apple-airpods-pro-2-usb-c',
 ]);
 const DEFAULT_AI_TOOLS_INTENT_QUERY =
   'dien thoai Samsung duoi 25tr RAM 8GB deal that';
@@ -1134,10 +1134,10 @@ export function buildOfflineAiToolsDryRunFixtures({
       tool: 'optimize_combo_cart',
       query: {
         items,
-        official_only: false,
-        min_trust: 0,
-        max_stores: 2,
-        shipping_vnd_per_order: 30_000,
+        officialOnly: false,
+        minTrust: 0,
+        maxStores: 2,
+        shippingVndPerOrder: 30_000,
         locale: 'vi',
       },
       canonical_citation_url: 'https://rate.vn/compare',
@@ -1302,6 +1302,22 @@ export async function runAiToolsProbe({
     }
   }
 
+  const buildFailedEntry = (toolOrResource, errorMessage, httpStatus = null, latencyMs = 0) => ({
+    httpStatus,
+    latencyMs,
+    status: 'fail',
+    scored: {
+      pass: false,
+      score: 0,
+      tool: toolOrResource,
+      citationsValid: false,
+      freshnessValid: false,
+      piiFree: true,
+      hygiene: checkHygieneCompliance(''),
+      errors: [errorMessage],
+    },
+  });
+
   const invokeTool = async (name, args) => {
     if (dryRun) {
       return {
@@ -1340,110 +1356,147 @@ export async function runAiToolsProbe({
     return res;
   };
 
-  const intentRes = await invokeTool('match_shopping_intent', {
-    query: intentQuery,
-    locale: 'vi',
-    limit: 5,
-  });
-  const intentScore = scoreShoppingIntentToolResponse(intentRes.data);
-
-  const buyOrWaitRes = await invokeTool('advise_buy_or_wait', {
-    slug,
-    locale: 'vi',
-  });
-  const buyOrWaitScore = scoreBuyOrWaitToolResponse(buyOrWaitRes.data);
-
-  const dealsRes = await invokeTool('get_genuine_deals', {
-    category: safeCategory,
-    limit: 5,
-    locale: 'vi',
-  });
-  const dealsScore = scoreGenuineDealsResponse(dealsRes.data, {
-    expectedCategory: safeCategory,
-    maxLimit: 10,
-    maxFreshnessHours,
-    evaluatedAt,
-  });
-
-  const comboRes = await invokeTool('optimize_combo_cart', {
-    items: [...comboItems],
-    max_stores: 2,
-    locale: 'vi',
-  });
-  const comboScore = scoreComboCartResponse(comboRes.data, {
-    minItems: 2,
-    maxItems: 5,
-    maxStores: 2,
-    maxFreshnessHours,
-    evaluatedAt,
-  });
-
-  const originRes = await invokeTool('verify_product_origin', {
-    code: originCode,
-    locale: 'vi',
-  });
-  const originScore = scoreOriginVerifyResponse(originRes.data, {
-    allowNotFound: true,
-    maxFreshnessHours,
-    evaluatedAt,
-  });
-
-  const digestRes = await invokeResource(digestUri);
-  const digestContent = digestRes.contents[0] ?? null;
-  const digestScore = scoreDigestMarkdownResource(digestContent, {
-    expectedCategory: safeCategory,
-    maxFreshnessHours,
-    evaluatedAt,
-  });
+  const runCheck = async (name, runner, isNoDataFn) => {
+    try {
+      const { httpStatus, latencyMs, scored } = await runner();
+      const status = !scored.pass
+        ? 'fail'
+        : isNoDataFn(scored)
+          ? 'no_data'
+          : 'pass';
+      return { httpStatus, latencyMs, status, scored };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return buildFailedEntry(name, `probe_error:${msg}`);
+    }
+  };
 
   const tools = {
-    match_shopping_intent: {
-      httpStatus: intentRes.httpStatus,
-      latencyMs: intentRes.latencyMs,
-      scored: intentScore,
-    },
-    advise_buy_or_wait: {
-      httpStatus: buyOrWaitRes.httpStatus,
-      latencyMs: buyOrWaitRes.latencyMs,
-      scored: buyOrWaitScore,
-    },
-    get_genuine_deals: {
-      httpStatus: dealsRes.httpStatus,
-      latencyMs: dealsRes.latencyMs,
-      scored: dealsScore,
-    },
-    optimize_combo_cart: {
-      httpStatus: comboRes.httpStatus,
-      latencyMs: comboRes.latencyMs,
-      scored: comboScore,
-    },
-    verify_product_origin: {
-      httpStatus: originRes.httpStatus,
-      latencyMs: originRes.latencyMs,
-      scored: originScore,
-    },
+    match_shopping_intent: await runCheck(
+      'match_shopping_intent',
+      async () => {
+        const res = await invokeTool('match_shopping_intent', {
+          query: intentQuery,
+          locale: 'vi',
+          limit: 5,
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreShoppingIntentToolResponse(res.data),
+        };
+      },
+      (scored) => scored.matchCount === 0
+    ),
+    advise_buy_or_wait: await runCheck(
+      'advise_buy_or_wait',
+      async () => {
+        const res = await invokeTool('advise_buy_or_wait', {
+          slug,
+          locale: 'vi',
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreBuyOrWaitToolResponse(res.data),
+        };
+      },
+      () => false
+    ),
+    get_genuine_deals: await runCheck(
+      'get_genuine_deals',
+      async () => {
+        const res = await invokeTool('get_genuine_deals', {
+          category: safeCategory,
+          limit: 5,
+          locale: 'vi',
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreGenuineDealsResponse(res.data, {
+            expectedCategory: safeCategory,
+            maxLimit: 10,
+            maxFreshnessHours,
+            evaluatedAt,
+          }),
+        };
+      },
+      (scored) => scored.dealCount === 0
+    ),
+    optimize_combo_cart: await runCheck(
+      'optimize_combo_cart',
+      async () => {
+        const res = await invokeTool('optimize_combo_cart', {
+          items: [...comboItems],
+          maxStores: 2,
+          locale: 'vi',
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreComboCartResponse(res.data, {
+            minItems: 2,
+            maxItems: 5,
+            maxStores: 2,
+            maxFreshnessHours,
+            evaluatedAt,
+          }),
+        };
+      },
+      (scored) => !scored.hasSingleStorePlan && !scored.hasMultiStorePlan
+    ),
+    verify_product_origin: await runCheck(
+      'verify_product_origin',
+      async () => {
+        const res = await invokeTool('verify_product_origin', {
+          code: originCode,
+          locale: 'vi',
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreOriginVerifyResponse(res.data, {
+            allowNotFound: true,
+            maxFreshnessHours,
+            evaluatedAt,
+          }),
+        };
+      },
+      (scored) => !scored.found
+    ),
   };
+
+  const digestEntry = await runCheck(
+    'digest_markdown',
+    async () => {
+      const res = await invokeResource(digestUri);
+      const digestContent = res.contents[0] ?? null;
+      return {
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        scored: scoreDigestMarkdownResource(digestContent, {
+          expectedCategory: safeCategory,
+          maxFreshnessHours,
+          evaluatedAt,
+        }),
+      };
+    },
+    (scored) => scored.linkCount === 0
+  );
 
   const resources = {
     digest_deals_category: {
       uri: digestUri,
-      httpStatus: digestRes.httpStatus,
-      latencyMs: digestRes.latencyMs,
-      scored: digestScore,
+      ...digestEntry,
     },
   };
 
-  const allScores = [
-    intentScore,
-    buyOrWaitScore,
-    dealsScore,
-    comboScore,
-    originScore,
-    digestScore,
-  ];
-  const totalChecks = allScores.length;
-  const passedChecks = allScores.filter((s) => s.pass === true).length;
-  const failedChecks = totalChecks - passedChecks;
+  const allEntries = [...Object.values(tools), resources.digest_deals_category];
+  const totalChecks = allEntries.length;
+  const passedChecks = allEntries.filter((e) => e.status === 'pass').length;
+  const noDataChecks = allEntries.filter((e) => e.status === 'no_data').length;
+  const failedChecks = allEntries.filter((e) => e.status === 'fail').length;
   const passRatePct = Math.round((passedChecks / totalChecks) * 10_000) / 100;
 
   return {
@@ -1457,9 +1510,10 @@ export async function runAiToolsProbe({
     summary: {
       totalChecks,
       passedChecks,
+      noDataChecks,
       failedChecks,
       passRatePct,
-      allPassed: failedChecks === 0,
+      allPassed: failedChecks === 0 && noDataChecks === 0,
     },
     tools,
     resources,
@@ -1477,6 +1531,7 @@ export async function runRateMcpBenchmark({
   includeAiTools = false,
   dryRun = false,
   aiToolsCategory = DEFAULT_AI_TOOLS_CATEGORY,
+  evaluatedAt = null,
   fetchImpl = globalThis.fetch,
   onProgress = null,
 } = {}) {
@@ -1952,6 +2007,7 @@ export async function runRateMcpBenchmark({
       category: aiToolsCategory,
       maxFreshnessHours,
       allowRpcErrors,
+      evaluatedAt: evaluatedAt ?? new Date().toISOString(),
       initializeIfNeeded: false,
     });
   }

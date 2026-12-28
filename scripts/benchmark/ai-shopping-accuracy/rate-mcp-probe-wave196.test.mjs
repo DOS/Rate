@@ -256,6 +256,7 @@ test('runRateMcpBenchmark keeps default 3-tool schema backwards compatible and a
     auditStrikethroughUrls: false,
     includeAiTools: true,
     aiToolsCategory: 'smartphones',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
     fetchImpl: createMockFetch({}, expandedCalls),
   });
   assert.ok(expandedReport.summary);
@@ -265,10 +266,13 @@ test('runRateMcpBenchmark keeps default 3-tool schema backwards compatible and a
   assert.equal(expandedReport.aiToolsProbe.mode, 'live');
   assert.equal(expandedReport.aiToolsProbe.scoresPopulated, true);
   assert.equal(expandedReport.aiToolsProbe.summary.allPassed, true);
+  assert.equal(expandedReport.aiToolsProbe.summary.noDataChecks, 0);
 
-  const calledTools = expandedCalls
-    .filter((c) => c.method === 'tools/call')
-    .map((c) => c.params?.name);
+  const toolCallsByName = new Map(
+    expandedCalls
+      .filter((c) => c.method === 'tools/call')
+      .map((c) => [c.params?.name, c.params?.arguments])
+  );
   for (const expectedTool of [
     'search_verified_catalog',
     'get_22_store_offers_and_price_truth',
@@ -278,8 +282,47 @@ test('runRateMcpBenchmark keeps default 3-tool schema backwards compatible and a
     'optimize_combo_cart',
     'verify_product_origin',
   ]) {
-    assert.ok(calledTools.includes(expectedTool), `Expected tool call ${expectedTool}`);
+    assert.ok(toolCallsByName.has(expectedTool), `Expected tool call ${expectedTool}`);
   }
+
+  // Assert exact strict schema argument keys & canonical catalog slugs for all 5 AI tools.
+  assert.deepEqual(Object.keys(toolCallsByName.get('match_shopping_intent')).sort(), [
+    'limit',
+    'locale',
+    'query',
+  ]);
+  assert.deepEqual(Object.keys(toolCallsByName.get('advise_buy_or_wait')).sort(), [
+    'locale',
+    'slug',
+  ]);
+  assert.equal(
+    toolCallsByName.get('advise_buy_or_wait').slug,
+    'apple-iphone-16-pro-max-256gb'
+  );
+  assert.deepEqual(Object.keys(toolCallsByName.get('get_genuine_deals')).sort(), [
+    'category',
+    'limit',
+    'locale',
+  ]);
+  assert.deepEqual(Object.keys(toolCallsByName.get('optimize_combo_cart')).sort(), [
+    'items',
+    'locale',
+    'maxStores',
+  ]);
+  assert.deepEqual(toolCallsByName.get('optimize_combo_cart').items, [
+    'apple-iphone-16-pro-max-256gb',
+    'apple-airpods-pro-2-usb-c',
+  ]);
+  assert.equal(toolCallsByName.get('optimize_combo_cart').maxStores, 2);
+  assert.deepEqual(Object.keys(toolCallsByName.get('verify_product_origin')).sort(), [
+    'code',
+    'locale',
+  ]);
+  assert.equal(
+    toolCallsByName.get('verify_product_origin').code,
+    'apple-iphone-16-pro-max-256gb'
+  );
+
   const readUris = expandedCalls
     .filter((c) => c.method === 'resources/read')
     .map((c) => c.params?.uri);
@@ -303,7 +346,7 @@ test('runAiToolsProbe catches /10 leakage, foreign citations, and cross-category
     digest_deals_category: {
       ...baseFixtures.digest_deals_category,
       text: baseFixtures.digest_deals_category.text.replace(
-        'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+        'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb',
         'https://rate.vn/laptops/macbook-air-m4'
       ),
     },
@@ -322,6 +365,56 @@ test('runAiToolsProbe catches /10 leakage, foreign citations, and cross-category
   assert.equal(result.tools.match_shopping_intent.scored.hygiene.hasTenPointViolation, true);
   assert.equal(result.tools.advise_buy_or_wait.scored.citationsValid, false);
   assert.equal(result.resources.digest_deals_category.scored.categoryConsistent, false);
+});
+
+test('runAiToolsProbe isolates per-check RPC errors and marks empty live results as no_data without discarding report', async () => {
+  const baseFixtures = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: '2026-12-28T06:00:00.000Z',
+  });
+  const mixedFetch = async (url, init = {}) => {
+    const body = JSON.parse(String(init.body || '{}'));
+    if (body.method === 'initialize') {
+      return jsonRpcOk(body.id, {
+        protocolVersion: '2025-06-18',
+        serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+      });
+    }
+    if (body.method === 'tools/call' && body.params?.name === 'optimize_combo_cart') {
+      return jsonRpcOk(body.id, { isError: true, content: [] });
+    }
+    if (body.method === 'tools/call' && body.params?.name === 'get_genuine_deals') {
+      return jsonRpcOk(body.id, {
+        structuredContent: {
+          ...baseFixtures.get_genuine_deals,
+          returned_count: 0,
+          deals: [],
+        },
+      });
+    }
+    if (body.method === 'resources/read') {
+      return jsonRpcOk(body.id, { contents: [baseFixtures.digest_deals_category] });
+    }
+    return jsonRpcOk(body.id, {
+      structuredContent: baseFixtures[body.params?.name],
+    });
+  };
+
+  const result = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: mixedFetch,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+
+  assert.equal(result.tools.optimize_combo_cart.status, 'fail');
+  assert.equal(result.tools.get_genuine_deals.status, 'no_data');
+  assert.equal(result.summary.failedChecks, 1);
+  assert.equal(result.summary.noDataChecks, 1);
+  assert.equal(result.summary.passedChecks, 4);
+  assert.equal(result.summary.allPassed, false);
 });
 
 test('Wave 196 touched files contain zero Unicode em-dashes, en-dashes, or HTML dash entities', () => {
