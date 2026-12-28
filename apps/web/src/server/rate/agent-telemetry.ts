@@ -704,7 +704,7 @@ export function extractMcpPayloadFreshness(
     }
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i];
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       if (key === 'price_observed_at' || key === 'observed_at') continue;
       const child = safeGetOwn(node, key);
       if (isPlainRecord(child) || safeIsArray(child)) {

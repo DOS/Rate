@@ -65,8 +65,12 @@ type ExtractedSearchParams =
   | { readonly kind: 'invalid_url' }
   | { readonly kind: 'error'; readonly error: unknown };
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (isUnsafeKey(key) || obj === null || typeof obj !== 'object') {
     return undefined;
   }
   try {
@@ -89,7 +93,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const limit = Math.min(rawKeys.length, MAX_SANITIZE_KEYS);
   for (let i = 0; i < limit; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -178,7 +182,7 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
       const key = keys[i];
       if (!key) continue;
       const cleanKey = sanitizeLoneSurrogates(key);
-      if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+      if (!cleanKey || isUnsafeKey(cleanKey)) continue;
       const sanitized = sanitizeJsonValue(safeGetOwn(value, key), depth + 1);
       if (sanitized !== undefined) {
         setOwnProperty(out, cleanKey, sanitized);
@@ -313,7 +317,7 @@ function copyBoundedSearchParams(
         return { kind: 'invalid_url' };
       }
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       URLSearchParams.prototype.append.call(
         clean,
         key,
@@ -444,7 +448,7 @@ function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
 }
 
 function safeSearchParam(sp: URLSearchParams, key: string): string | null {
-  if (UNSAFE_KEYS.has(key)) return null;
+  if (isUnsafeKey(key)) return null;
   try {
     const raw = URLSearchParams.prototype.get.call(sp, key);
     return typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : null;
