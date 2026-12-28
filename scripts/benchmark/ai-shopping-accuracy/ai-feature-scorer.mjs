@@ -1701,14 +1701,19 @@ export function scoreComboCartResponse(response, options = {}) {
       freshnessValid = false;
       errors.push(`item_${i}_missing_or_invalid_observed_at`);
     }
-    const itemPriceTs =
-      item.price_observed_at === undefined
-        ? item.observed_at
-        : item.price_observed_at;
-    const itemPriceFresh = checkFreshnessTimestamp(itemPriceTs, options);
-    if (!itemPriceFresh.valid) {
-      freshnessValid = false;
-      errors.push(`item_${i}_price_observed_at_${itemPriceFresh.reason}`);
+    const itemHasOffers =
+      item.found !== false &&
+      (item.offer_count === undefined || item.offer_count > 0);
+    if (itemHasOffers) {
+      const itemPriceTs =
+        item.price_observed_at === undefined
+          ? item.observed_at
+          : item.price_observed_at;
+      const itemPriceFresh = checkFreshnessTimestamp(itemPriceTs, options);
+      if (!itemPriceFresh.valid) {
+        freshnessValid = false;
+        errors.push(`item_${i}_price_observed_at_${itemPriceFresh.reason}`);
+      }
     }
   }
 

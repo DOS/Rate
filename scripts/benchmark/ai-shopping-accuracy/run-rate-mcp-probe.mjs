@@ -887,26 +887,35 @@ function scoreShoppingIntentToolResponse(data, options = {}) {
       errors.push(`match_${i}_rating_out_of_5_star_scale`);
     }
     if (constraints) {
-      if (
-        constraints.brand &&
-        String(item?.brand ?? '').toLowerCase() !==
-          constraints.brand.toLowerCase()
-      ) {
-        errors.push(`match_${i}_brand_mismatch`);
+      if (constraints.brand) {
+        const wanted = constraints.brand.toLowerCase();
+        const brandStr = String(item?.brand ?? '').toLowerCase();
+        const nameText = `${item?.name ?? ''} ${item?.display_name ?? ''}`.toLowerCase();
+        const escaped = wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const wholeWordRe = new RegExp(`\\b${escaped}\\b`, 'i');
+        if (!brandStr.includes(wanted) && !wholeWordRe.test(nameText)) {
+          errors.push(`match_${i}_brand_mismatch`);
+        }
       }
-      if (
-        typeof constraints.maxPriceVnd === 'number' &&
-        typeof item?.lowest_verified_price_vnd === 'number' &&
-        item.lowest_verified_price_vnd > constraints.maxPriceVnd
-      ) {
-        errors.push(`match_${i}_price_exceeds_budget`);
+      if (typeof constraints.maxPriceVnd === 'number') {
+        if (
+          typeof item?.lowest_verified_price_vnd !== 'number' ||
+          !Number.isFinite(item.lowest_verified_price_vnd)
+        ) {
+          errors.push(`match_${i}_missing_price`);
+        } else if (item.lowest_verified_price_vnd > constraints.maxPriceVnd) {
+          errors.push(`match_${i}_price_exceeds_budget`);
+        }
       }
-      if (
-        typeof constraints.minRamGb === 'number' &&
-        typeof item?.ram_gb === 'number' &&
-        item.ram_gb < constraints.minRamGb
-      ) {
-        errors.push(`match_${i}_ram_below_minimum`);
+      if (typeof constraints.minRamGb === 'number') {
+        if (
+          typeof item?.ram_gb !== 'number' ||
+          !Number.isFinite(item.ram_gb)
+        ) {
+          errors.push(`match_${i}_missing_ram`);
+        } else if (item.ram_gb < constraints.minRamGb) {
+          errors.push(`match_${i}_ram_below_minimum`);
+        }
       }
     }
   }
@@ -2222,9 +2231,13 @@ async function main() {
     `[benchmark] Summary: hits=${report.summary.catalogHits}/${report.summary.totalCases} (${report.summary.catalogHitRatePct}%), variantMatch=${report.summary.metrics.variantMatch.passRatePct}%, priceWithin2Pct=${report.summary.metrics.priceAccuracy.passRatePct}%, fakeSaleAudit=${report.summary.metrics.fakeSaleDetection.passRatePct}%, freshness<=24h=${report.summary.metrics.freshness.passRatePct}%, citation200=${report.summary.metrics.citationValidity.passRatePct}%, latency p50=${report.summary.latencyMs.p50}ms / p95=${report.summary.latencyMs.p95}ms`
   );
   if (report.aiToolsProbe) {
+    const s = report.aiToolsProbe.summary;
     console.log(
-      `[benchmark] AI tools probe: ${report.aiToolsProbe.summary.passedChecks}/${report.aiToolsProbe.summary.totalChecks} (${report.aiToolsProbe.summary.passRatePct}%)`
+      `[benchmark] AI tools probe: passed=${s.passedChecks}/${s.totalChecks} (${s.passRatePct}%), no_data=${s.noDataChecks}, failed=${s.failedChecks}`
     );
+    if (s.failedChecks > 0) {
+      process.exitCode = 1;
+    }
   }
 }
 

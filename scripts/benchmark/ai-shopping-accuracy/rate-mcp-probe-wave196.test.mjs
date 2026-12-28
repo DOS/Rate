@@ -520,6 +520,8 @@ test('runAiToolsProbe enforces freshness SLA on match_shopping_intent and advise
         {
           ...baseFixtures.match_shopping_intent.matches[0],
           brand: 'Apple',
+          name: 'Apple iPhone 16 Pro Max 256GB',
+          display_name: 'Apple iPhone 16 Pro Max 256GB',
           lowest_verified_price_vnd: 40_000_000,
           ram_gb: 6,
         },
@@ -544,6 +546,78 @@ test('runAiToolsProbe enforces freshness SLA on match_shopping_intent and advise
   assert.ok(
     wrongMatchRes.tools.match_shopping_intent.scored.errors.includes('match_0_ram_below_minimum')
   );
+
+  // Missing price/RAM on match MUST fail constrained intent query; brand in name passes.
+  const missingSpecsFetch = createMockFetch({
+    match_shopping_intent: {
+      ...baseFixtures.match_shopping_intent,
+      matches: [
+        {
+          ...baseFixtures.match_shopping_intent.matches[0],
+          brand: 'Rate',
+          name: 'Samsung Galaxy S25 256GB',
+          lowest_verified_price_vnd: null,
+          ram_gb: null,
+        },
+      ],
+    },
+  });
+  const missingSpecsRes = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: missingSpecsFetch,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(missingSpecsRes.tools.match_shopping_intent.status, 'fail');
+  assert.equal(
+    missingSpecsRes.tools.match_shopping_intent.scored.errors.includes('match_0_brand_mismatch'),
+    false
+  );
+  assert.ok(
+    missingSpecsRes.tools.match_shopping_intent.scored.errors.includes('match_0_missing_price')
+  );
+  assert.ok(
+    missingSpecsRes.tools.match_shopping_intent.scored.errors.includes('match_0_missing_ram')
+  );
+
+  // Valid combo no-plan response (one found: false item, offer_count: 0, price_observed_at: null) -> no_data (not fail).
+  const missingComboFetch = createMockFetch({
+    optimize_combo_cart: {
+      ...baseFixtures.optimize_combo_cart,
+      items: [
+        baseFixtures.optimize_combo_cart.items[0],
+        {
+          requested_slug: 'missing-item-slug',
+          resolved_slug: null,
+          item_slug: null,
+          name: 'missing-item-slug',
+          display_name: 'missing-item-slug',
+          found: false,
+          offer_count: 0,
+          canonical_citation_url: 'https://rate.vn/compare',
+          observed_at: '2026-12-28T06:00:00.000Z',
+          price_observed_at: null,
+          freshness_source: 'cache_snapshot',
+        },
+      ],
+      missing_slugs: ['missing-item-slug'],
+      single_store_best: null,
+      multi_store_optimal: null,
+    },
+  });
+  const missingComboRes = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: missingComboFetch,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(missingComboRes.tools.optimize_combo_cart.status, 'no_data');
+  assert.equal(missingComboRes.summary.failedChecks, 0);
+  assert.equal(missingComboRes.summary.noDataChecks, 1);
 
   const allCatRes = await runAiToolsProbe({
     dryRun: true,
