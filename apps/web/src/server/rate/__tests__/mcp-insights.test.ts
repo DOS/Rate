@@ -1076,7 +1076,7 @@ function testRegistryAndDiscoveryParity(): void {
     assert.ok(doc.includes('verify_product_origin'));
     assert.ok(doc.includes('match_shopping_intent'));
     assert.ok(doc.includes('advise_buy_or_wait'));
-    assert.ok(doc.includes('15 localized tools'));
+    assert.ok(doc.includes('16 localized tools'));
     assert.equal(TEN_SCALE_FORBIDDEN_RE.test(doc), false);
     assert.equal(/[\u2013\u2014]/.test(doc), false);
   }

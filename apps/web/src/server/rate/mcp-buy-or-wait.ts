@@ -14,7 +14,7 @@ import {
   setSafeOwnProperty,
 } from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
-import { formatListingPrice, formatPlainPercent } from '@/lib/locale-format';
+import { formatListingPrice, formatPercent } from '@/lib/locale-format';
 import { MCP_CANONICAL_RATE_ORIGIN } from '@/lib/mcp-registry-constants';
 import type {
   MasterProduct,
@@ -33,7 +33,7 @@ import { toCanonicalRateCitationUrl } from './mcp-shopping-intent';
 
 const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-const MAX_BUY_OR_WAIT_SLUG_CHARS = 200;
+const MAX_BUY_OR_WAIT_SLUG_CHARS = 120;
 const BUY_OR_WAIT_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const MAX_SUMMARY_MARKDOWN_CHARS = 4_000;
 
@@ -246,15 +246,35 @@ function formatConfidenceBandLabel(
   }
 }
 
+function encodeMarkdownLinkUrl(url: string): string {
+  return url.replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
 function formatOmnibusStatusLabel(
-  status: BuyOrWaitSignals['omnibusStatus'],
+  signals: Pick<
+    BuyOrWaitSignals,
+    'omnibusStatus' | 'isOmnibusCertified' | 'windowTruncated'
+  >,
   locale: 'vi' | 'en'
 ): string {
-  switch (status) {
+  if (signals.windowTruncated) {
+    return locale === 'vi'
+      ? 'Chưa xác minh (dữ liệu lịch sử bị giới hạn)'
+      : 'Unverified (truncated history window)';
+  }
+  if (
+    signals.omnibusStatus === 'omnibus_30d_certified' &&
+    signals.isOmnibusCertified
+  ) {
+    return locale === 'vi'
+      ? 'Đã chứng nhận EU Omnibus 30 ngày'
+      : 'EU Omnibus 30-day certified';
+  }
+  switch (signals.omnibusStatus) {
     case 'omnibus_30d_certified':
       return locale === 'vi'
-        ? 'Đã chứng nhận EU Omnibus 30 ngày'
-        : 'EU Omnibus 30-day certified';
+        ? 'Chưa được chứng nhận EU Omnibus 30 ngày'
+        : 'EU Omnibus 30-day certification withheld';
     case 'partial_window':
       return locale === 'vi'
         ? 'Chưa đủ 30 ngày quan sát'
@@ -301,7 +321,9 @@ function shapeSignals(signals: BuyOrWaitSignals): Record<string, unknown> {
 export function formatBuyOrWaitMarkdown(result: BuyOrWaitResult): string {
   const locale = result.locale;
   const safeSlug = sanitizeOutputText(result.slug, MAX_BUY_OR_WAIT_SLUG_CHARS);
-  const canonicalUrl = toCanonicalRateCitationUrl(result.canonicalUrl);
+  const canonicalUrl = encodeMarkdownLinkUrl(
+    toCanonicalRateCitationUrl(result.canonicalUrl)
+  );
   const verdictLabel = formatVerdictLabel(result.verdict, locale);
   const confidenceLabel = formatConfidenceBandLabel(
     result.confidenceBand,
@@ -338,18 +360,15 @@ export function formatBuyOrWaitMarkdown(result: BuyOrWaitResult): string {
 
   lines.push(
     locale === 'vi'
-      ? `- Trạng thái Omnibus: ${formatOmnibusStatusLabel(result.signals.omnibusStatus, locale)} (${result.signals.observedSpanDays} ngày)`
-      : `- Omnibus status: ${formatOmnibusStatusLabel(result.signals.omnibusStatus, locale)} (${result.signals.observedSpanDays} day(s))`
+      ? `- Trạng thái Omnibus: ${formatOmnibusStatusLabel(result.signals, locale)} (${result.signals.observedSpanDays} ngày)`
+      : `- Omnibus status: ${formatOmnibusStatusLabel(result.signals, locale)} (${result.signals.observedSpanDays} day(s))`
   );
 
   if (
     result.signals.reviewTotalAnalyzed > 0 &&
     result.signals.reviewAuthenticPct !== null
   ) {
-    const authText = formatPlainPercent(
-      result.signals.reviewAuthenticPct,
-      locale
-    );
+    const authText = formatPercent(result.signals.reviewAuthenticPct, locale);
     lines.push(
       locale === 'vi'
         ? `- Độ tin cậy đánh giá: ${authText} tự nhiên (${result.signals.reviewTotalAnalyzed} đánh giá phân tích)`
