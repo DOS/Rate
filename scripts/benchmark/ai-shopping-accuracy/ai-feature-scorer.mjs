@@ -1478,27 +1478,46 @@ export function checkStructuredHygiene(response) {
   const allStrings = collectStructuredStrings(response, {
     excludeThirdPartyDisplay: false,
   });
-  const hygiene = checkHygieneCompliance(hygieneStrings.displayStrings.join('\n'));
-  const urlDashViolations = [];
-  for (const u of hygieneStrings.urlStrings) {
-    if (UNICODE_DASH_TEST_RE.test(u) || HTML_DASH_ENTITY_TEST_RE.test(u)) {
-      urlDashViolations.push({ rule: 'unicode_em_or_en_dash', match: 'url' });
+  // Evaluate each string independently so regexes like STAR_SUFFIX_VALUE_RE
+  // never match across adjacent JSON fields (e.g. "Samsung Galaxy S25" + "★ 4.5/5").
+  const violations = [];
+  let checkedCharCount = 0;
+  let hasTenPointViolation = false;
+  let hasDashViolation = false;
+  let hasStarScaleViolation = false;
+  for (const entry of hygieneStrings.displayStrings) {
+    const res = checkHygieneCompliance(entry);
+    checkedCharCount += res.checkedCharCount;
+    if (!res.pass) {
+      hasTenPointViolation = hasTenPointViolation || res.hasTenPointViolation;
+      hasDashViolation = hasDashViolation || res.hasDashViolation;
+      hasStarScaleViolation = hasStarScaleViolation || res.hasStarScaleViolation;
+      for (const v of res.violations) {
+        if (violations.length >= 50) break;
+        violations.push(v);
+      }
     }
   }
-  const pii = detectPiiInStrings(allStrings.displayStrings, allStrings.urlStrings);
-  if (urlDashViolations.length === 0) {
-    return { hygiene, pii };
+  for (const u of hygieneStrings.urlStrings) {
+    if (UNICODE_DASH_TEST_RE.test(u) || HTML_DASH_ENTITY_TEST_RE.test(u)) {
+      hasDashViolation = true;
+      if (violations.length < 50) {
+        violations.push({ rule: 'unicode_em_or_en_dash', match: 'url' });
+      }
+    }
   }
-  return {
-    hygiene: {
-      ...hygiene,
-      pass: false,
-      score: 0,
-      hasDashViolation: true,
-      violations: [...hygiene.violations, ...urlDashViolations],
-    },
-    pii,
+  const pass = violations.length === 0;
+  const hygiene = {
+    pass,
+    score: pass ? 1 : 0,
+    checkedCharCount,
+    hasTenPointViolation,
+    hasDashViolation,
+    hasStarScaleViolation,
+    violations,
   };
+  const pii = detectPiiInStrings(allStrings.displayStrings, allStrings.urlStrings);
+  return { hygiene, pii };
 }
 
 function extractCanonicalProductCategoryFromUrl(urlStr) {

@@ -1076,6 +1076,15 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
             },
           ],
         },
+        get_business_profile: {
+          ...base.get_business_profile,
+          approved_listings: [
+            {
+              ...base.get_business_profile.approved_listings[0],
+              title: 'iPhone 16 Pro Max \u2013 Chinh hang VN/A',
+            },
+          ],
+        },
         get_reviewer_profile: {
           ...base.get_reviewer_profile,
           reviewer: {
@@ -1083,7 +1092,7 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
             recent_reviews: [
               {
                 id: 'r-1',
-                target_title: 'iPhone 16 Pro Max 256GB',
+                target_title: 'Samsung Galaxy S25',
                 rating_5: 4.5,
                 rating_display: '★ 4.5/5',
                 body_excerpt: 'Solid phone \u2013 would score 9/10 for camera.',
@@ -1091,7 +1100,15 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
                 verified_label: 'Verified',
                 helpful_count: 2,
                 created_at: NOW_ISO,
-                canonical_citation_url: 'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb',
+                canonical_citation_url: 'https://rate.vn/smartphones/samsung-galaxy-s25',
+              },
+            ],
+            recent_expert_scores: [
+              {
+                ...base.get_reviewer_profile.reviewer.recent_expert_scores[0],
+                target_title: 'Samsung Galaxy S25',
+                expert_rating_5: 4.5,
+                expert_rating_display: '★ 4.5/5',
               },
             ],
           },
@@ -1118,6 +1135,7 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
   assert.equal(passReport.tools.get_merchant_trust_profile.status, 'pass');
   assert.equal(passReport.tools.get_chain_branches.status, 'pass');
   assert.equal(passReport.tools.get_reviewer_profile.status, 'pass');
+  assert.equal(passReport.tools.get_business_profile.status, 'pass');
   assert.equal(passReport.tools.get_item_review_highlights.status, 'pass');
 
   // Leaderboard item category mismatch must fail.

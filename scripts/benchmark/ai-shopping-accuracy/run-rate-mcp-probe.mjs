@@ -3182,7 +3182,9 @@ function scoreBusinessProfileResponse(data, options = {}) {
       }
     }
   }
-  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors);
+  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors, {
+    hygieneExemptPaths: [['approved_listings', '*', 'title']],
+  });
   return buildExtendedResult('get_business_profile', errors, {
     citationsValid,
     freshnessValid,
