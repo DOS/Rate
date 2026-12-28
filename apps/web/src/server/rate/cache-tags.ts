@@ -294,9 +294,13 @@ export function canonicalizeCacheParams(
       if (key.length > 128 || isUnsafePrototypeKey(key)) {
         continue;
       }
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (!cleanKey || isUnsafePrototypeKey(cleanKey)) {
+        continue;
+      }
       const read = tryReadOwnProp(value, key);
       if (read.ok && read.value !== undefined) {
-        entries.push([sanitizeLoneSurrogates(key), read.value]);
+        entries.push([cleanKey, read.value]);
       }
     }
     entries.sort(([keyA], [keyB]) => keyA.localeCompare(keyB));

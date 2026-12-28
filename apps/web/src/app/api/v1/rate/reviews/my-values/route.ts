@@ -27,6 +27,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 
 const MAX_RPC_ROWS = 200;
@@ -74,7 +78,7 @@ function readOwnEnvelopeProp(
   record: Record<string, unknown>,
   key: string
 ): OwnPropRead {
-  if (UNSAFE_KEYS.has(key)) {
+  if (isUnsafeKey(key)) {
     return { ok: false };
   }
   try {
@@ -333,7 +337,7 @@ const MY_VALUES_HEADERS: Record<string, string> = {
 };
 
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (isUnsafeKey(key) || obj === null || typeof obj !== 'object') {
     return undefined;
   }
   try {
@@ -356,7 +360,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const limit = Math.min(rawKeys.length, MAX_SANITIZE_KEYS);
   for (let i = 0; i < limit; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -441,9 +445,11 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i];
       if (!key) continue;
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (!cleanKey || isUnsafeKey(cleanKey)) continue;
       const sanitized = sanitizeJsonValue(safeGetOwn(value, key), depth + 1);
       if (sanitized !== undefined) {
-        setOwnProperty(out, sanitizeLoneSurrogates(key), sanitized);
+        setOwnProperty(out, cleanKey, sanitized);
       }
     }
     return out;

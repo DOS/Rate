@@ -598,9 +598,10 @@ function safeCriteriaKeys(slug: string): string[] {
     const out: string[] = [];
     for (let i = 0; i < dense.length; i += 1) {
       const key = dense[i];
-      if (typeof key === 'string' && !isUnsafeKey(key)) {
-        appendItem(out, sanitizeLoneSurrogates(key));
-      }
+      if (typeof key !== 'string' || isUnsafeKey(key)) continue;
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (!cleanKey || isUnsafeKey(cleanKey)) continue;
+      appendItem(out, cleanKey);
     }
     return out;
   } catch {
