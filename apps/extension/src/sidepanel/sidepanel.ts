@@ -879,9 +879,7 @@ let currentBuyOrWaitContext: {
   bestPriceVnd: number | null;
   detailUrl: string | null;
 } | null = null;
-let lastReportedSmartTargetKey = '';
-let lastReportedSmartTargetSlug = '';
-let lastReportedSmartTargetHit = false;
+let lastRequestedSmartTargetKey = '';
 let smartTargetReportSeq = 0;
 
 function notifySmartTargetStatus(slug: string, reached: boolean): void {
@@ -889,15 +887,26 @@ function notifySmartTargetStatus(slug: string, reached: boolean): void {
   if (!cleanSlug) return;
   const nextHit = reached === true;
   const statusKey = `${cleanSlug.toLowerCase()}:${nextHit ? '1' : '0'}`;
-  if (statusKey === lastReportedSmartTargetKey) {
+  if (statusKey === lastRequestedSmartTargetKey) {
     return;
   }
+  const prevRequestedKey = lastRequestedSmartTargetKey;
+  lastRequestedSmartTargetKey = statusKey;
   const reqSeq = ++smartTargetReportSeq;
+  const rollbackIfLatest = () => {
+    if (
+      reqSeq === smartTargetReportSeq &&
+      lastRequestedSmartTargetKey === statusKey
+    ) {
+      lastRequestedSmartTargetKey = prevRequestedKey;
+    }
+  };
   try {
     if (
       typeof chrome === 'undefined' ||
       typeof chrome.runtime?.sendMessage !== 'function'
     ) {
+      rollbackIfLatest();
       return;
     }
     const maybePromise = chrome.runtime.sendMessage({
@@ -911,37 +920,28 @@ function notifySmartTargetStatus(slug: string, reached: boolean): void {
     ) {
       void (maybePromise as Promise<unknown>).then(
         (rawResp) => {
-          if (reqSeq !== smartTargetReportSeq) return;
           const resp = isPlainRecord(rawResp) ? rawResp : null;
           const ok = safeGetOwn(resp, 'ok') === true;
           const applied = safeGetOwn(resp, 'applied') === true;
-          if (ok && applied) {
-            lastReportedSmartTargetKey = statusKey;
-            lastReportedSmartTargetSlug = cleanSlug;
-            lastReportedSmartTargetHit = nextHit;
-          } else if (ok && !nextHit && !lastReportedSmartTargetHit) {
-            lastReportedSmartTargetKey = statusKey;
-            lastReportedSmartTargetSlug = cleanSlug;
+          if (!ok || (nextHit && !applied)) {
+            rollbackIfLatest();
           }
         },
         () => {
-          // Leave lastReportedSmartTargetKey uncached so the next sync retries.
+          rollbackIfLatest();
         }
       );
     }
   } catch {
-    // Leave lastReportedSmartTargetKey uncached so the next sync retries.
+    rollbackIfLatest();
   }
 }
 
 function clearBuyOrWaitSlot(): void {
   buyOrWaitTracker.cancel();
-  if (lastReportedSmartTargetHit && lastReportedSmartTargetSlug) {
-    notifySmartTargetStatus(lastReportedSmartTargetSlug, false);
-  }
-  lastReportedSmartTargetKey = '';
-  lastReportedSmartTargetSlug = '';
-  lastReportedSmartTargetHit = false;
+  // Only reset local panel view state; valid HIT badges belong to open product
+  // tabs and are cleared only on unpin, target miss, price rise, or tab close.
+  lastRequestedSmartTargetKey = '';
   currentBuyOrWaitAdvice = null;
   currentBuyOrWaitContext = null;
   const slot = safeGetElementById('buy-or-wait-slot');
@@ -1047,6 +1047,7 @@ async function fetchAndRenderBuyOrWait(params: {
   const slot = safeGetElementById('buy-or-wait-slot');
   if (!slot) return;
   const handle = buyOrWaitTracker.start();
+  lastRequestedSmartTargetKey = '';
   currentBuyOrWaitAdvice = null;
   currentBuyOrWaitContext = {
     slug: params.slug,

@@ -956,6 +956,7 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
   };
   const fetchedUrls: string[] = [];
   const smartTargetMessages: Array<{ slug: unknown; reached: unknown }> = [];
+  let delayNextSmartTargetHit: { resolve: () => void } | null = null;
 
   try {
     g.document = {
@@ -1011,6 +1012,13 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
               slug: msg.slug,
               reached: msg.reached,
             });
+            if (msg.reached === true && delayNextSmartTargetHit) {
+              const gate = delayNextSmartTargetHit;
+              delayNextSmartTargetHit = null;
+              return await new Promise((resolve) => {
+                gate.resolve = () => resolve({ ok: true, applied: true });
+              });
+            }
             return { ok: true, applied: true };
           }
           if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
@@ -1187,6 +1195,24 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
     assert.equal((storedState.pinnedAlerts as unknown[]).length, 0);
     assert.equal(existingPinBtn!.getAttribute('aria-pressed'), 'false');
+
+    // Delayed reached:true followed immediately by reached:false MUST still emit reached:false
+    stepUp.click();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 20));
+    const delayedGate = { resolve: () => {} };
+    delayNextSmartTargetHit = delayedGate;
+    const msgsBeforeRace = smartTargetMessages.length;
+    stepUp.click(); // reaches 29.2M >= 28.99M -> sends delayed reached:true
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 20));
+    stepDown.click(); // drops below 28.99M before delayed reply -> MUST still send reached:false
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 20));
+    delayedGate.resolve();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    const raceMsgs = smartTargetMessages.slice(msgsBeforeRace);
+    assert.deepEqual(raceMsgs, [
+      { slug: 'iphone-16-pro-256gb', reached: true },
+      { slug: 'iphone-16-pro-256gb', reached: false },
+    ]);
   } finally {
     if (prevDocument === undefined) delete g.document;
     else g.document = prevDocument;
@@ -1211,20 +1237,39 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
   const badgeTextByTab = new Map<number, string>();
   const badgeColorByTab = new Map<number, string>();
   const titleByTab = new Map<number, string>();
+  const closedTabs = new Set<number>();
+  const localStore: Record<string, unknown> = {
+    pinnedAlerts: [
+      {
+        slug: 'iphone-16-pro-256gb',
+        targetPriceVnd: 28_000_000,
+      },
+    ],
+  };
   const sessionStore: Record<string, unknown> = {
     lookup_tab_7: {
       matchStatus: 'exact_listing',
-      masterProduct: { slug: 'iphone-16-pro-256gb' },
-      priceAssessment: { verdict: 'inflated_fake_sale' },
+      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_500_000 },
+      priceAssessment: {
+        verdict: 'inflated_fake_sale',
+        observedPrice: 27_500_000,
+      },
     },
     lookup_tab_9: {
       matchStatus: 'exact_listing',
-      masterProduct: { slug: 'galaxy-s25-ultra' },
-      priceAssessment: { verdict: 'above_market' },
+      masterProduct: { slug: 'galaxy-s25-ultra', min_price: 30_000_000 },
+      priceAssessment: { verdict: 'above_market', observedPrice: 30_000_000 },
     },
   };
   let activeTabId = 7;
   let onMessageListener: MessageHandler | null = null;
+  let onStorageChangedListener:
+    | ((
+        changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+        areaName: string
+      ) => void)
+    | null = null;
+  let onTabRemovedListener: ((tabId: number) => void) | null = null;
   const runtimeId = 'rate-ext-test-id';
 
   const sendMsg = (
@@ -1265,12 +1310,37 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
       tabs: {
         query: async () => [{ id: activeTabId, url: 'https://shopee.vn/item' }],
         create: async () => ({ id: 99 }),
+        onRemoved: {
+          addListener: (fn: (tabId: number) => void) => {
+            onTabRemovedListener = fn;
+          },
+        },
       },
       storage: {
         local: {
-          get: async () => ({}),
-          set: async () => {},
+          get: async (keys?: string | string[]) => {
+            if (typeof keys === 'string') {
+              return { [keys]: localStore[keys] };
+            }
+            return { ...localStore };
+          },
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(localStore, items);
+          },
           remove: async () => {},
+        },
+        onChanged: {
+          addListener: (
+            fn: (
+              changes: Record<
+                string,
+                { oldValue?: unknown; newValue?: unknown }
+              >,
+              areaName: string
+            ) => void
+          ) => {
+            onStorageChangedListener = fn;
+          },
         },
         session: {
           get: async (keys?: string | string[]) => {
@@ -1281,6 +1351,11 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
           },
           set: async (items: Record<string, unknown>) => {
             Object.assign(sessionStore, items);
+          },
+          remove: async (keys: string | string[]) => {
+            for (const k of Array.isArray(keys) ? keys : [keys]) {
+              delete sessionStore[k];
+            }
           },
         },
       },
@@ -1296,7 +1371,12 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
           text: string;
           tabId?: number;
         }) => {
-          if (typeof tabId === 'number') badgeTextByTab.set(tabId, text);
+          if (typeof tabId === 'number') {
+            if (closedTabs.has(tabId)) {
+              throw new Error(`No tab with id: ${tabId}`);
+            }
+            badgeTextByTab.set(tabId, text);
+          }
         },
         setBadgeBackgroundColor: async ({
           color,
@@ -1472,6 +1552,153 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(clearOtherResp.applied, false);
     assert.equal(badgeTextByTab.get(9), '!');
     assert.equal(badgeColorByTab.get(9), '#f59e0b');
+
+    // One closed tab must NOT abort badge set or clear for live matching tabs
+    sessionStore.lookup_tab_5 = {
+      matchStatus: 'exact_listing',
+      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_500_000 },
+      priceAssessment: {
+        verdict: 'inflated_fake_sale',
+        observedPrice: 27_500_000,
+      },
+    };
+    sessionStore.lookup_tab_11 = {
+      matchStatus: 'exact_listing',
+      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_500_000 },
+      priceAssessment: {
+        verdict: 'inflated_fake_sale',
+        observedPrice: 27_500_000,
+      },
+    };
+    closedTabs.add(5);
+    const multiSetResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: true,
+      },
+      trustedSender
+    );
+    assert.equal(multiSetResp.ok, true);
+    assert.equal(multiSetResp.applied, true);
+    assert.equal(badgeTextByTab.get(7), 'HIT');
+    assert.equal(badgeTextByTab.get(11), 'HIT');
+    assert.equal(badgeTextByTab.has(5), false);
+
+    // Clear with closed tab 5 still in hit map (simulate crash before cleanup)
+    closedTabs.add(7);
+    const multiClearResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: false,
+      },
+      trustedSender
+    );
+    assert.equal(multiClearResp.ok, true);
+    assert.equal(multiClearResp.applied, true);
+    assert.equal(badgeTextByTab.get(11), t('badgeFakeSale'));
+    assert.equal(titleByTab.get(11), t('actionTitle'));
+    closedTabs.delete(7);
+    closedTabs.delete(5);
+    delete sessionStore.lookup_tab_5;
+
+    // tabs.onRemoved removes lookup_tab_<id> and persisted hit entry
+    const tabRemovedFn = onTabRemovedListener as
+      ((tabId: number) => void) | null;
+    assert.ok(tabRemovedFn);
+    tabRemovedFn!(11);
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 30));
+    assert.equal('lookup_tab_11' in sessionStore, false);
+
+    // Removing the pin via storage.onChanged clears HIT badge across tabs even without sidepanel
+    await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: true,
+      },
+      trustedSender
+    );
+    assert.equal(badgeTextByTab.get(7), 'HIT');
+    const storageChangedFn = onStorageChangedListener as
+      | ((
+          changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+          areaName: string
+        ) => void)
+      | null;
+    assert.ok(storageChangedFn);
+    localStore.pinnedAlerts = [];
+    storageChangedFn!({ pinnedAlerts: { newValue: [] } }, 'local');
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    assert.equal(badgeTextByTab.get(7), t('badgeFakeSale'));
+    assert.equal(titleByTab.get(7), t('actionTitle'));
+
+    // Re-pinning and raising live price above target clears HIT on reload (updateActionBadge)
+    localStore.pinnedAlerts = [
+      { slug: 'iphone-16-pro-256gb', targetPriceVnd: 28_000_000 },
+    ];
+    await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: true,
+      },
+      trustedSender
+    );
+    assert.equal(badgeTextByTab.get(7), 'HIT');
+    const prevFetch = (globalThis as Record<string, unknown>).fetch;
+    try {
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matchStatus: 'exact_listing',
+              masterProduct: {
+                id: '11111111-1111-4111-8111-111111111111',
+                slug: 'iphone-16-pro-256gb',
+                min_price: 31_000_000,
+              },
+              priceAssessment: {
+                verdict: 'inflated_fake_sale',
+                observedPrice: 31_000_000,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      sessionStore.tab_7 = {
+        signal: {
+          platform: 'shopee',
+          canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+          externalItemId: '2',
+          externalShopId: '1',
+          title: 'iPhone 16 Pro 256GB',
+          selectedVariant: null,
+          price: 31_000_000,
+          originalPrice: null,
+          ratingStar: 4.9,
+          ratingCount: 100,
+        },
+        updatedAt: Date.now(),
+        source: 'page',
+      };
+      activeTabId = 7;
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.get(7), t('badgeFakeSale'));
+      assert.equal(badgeColorByTab.get(7), '#d83030');
+      assert.equal(titleByTab.get(7), t('actionTitle'));
+    } finally {
+      if (prevFetch === undefined) {
+        delete (globalThis as Record<string, unknown>).fetch;
+      } else {
+        (globalThis as Record<string, unknown>).fetch = prevFetch;
+      }
+    }
   } finally {
     if (prevChrome === undefined) delete g.chrome;
     else g.chrome = prevChrome;
