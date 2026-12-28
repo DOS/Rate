@@ -560,6 +560,7 @@ export function buildProductSearchQueries(
   hasCategoryScope: boolean
 ): Array<string | undefined> {
   const spaceQuery = rawPrefix
+    .normalize('NFC')
     .trim()
     .replace(/[-_.]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -994,18 +995,47 @@ async function readLiveBusinessSlugs(
   if (typeof fn !== 'function') return { slugs: [], truncated: false };
   const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
   const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
-  const rawLower = prefix.trim().toLowerCase();
+  const rawLower = prefix.trim().normalize('NFC').toLowerCase();
   const spaceQuery = rawLower
     .replace(/[-_.]+/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    .normalize('NFC');
+  const hyphenQuery = spaceQuery.replace(/\s+/g, '-');
+  const foldedRaw = foldVietnameseCompletionText(rawLower);
+  const foldedSpace = foldVietnameseCompletionText(spaceQuery);
+  const foldedHyphen = foldedSpace.replace(/\s+/g, '-');
+  const hasDiacritics = foldedRaw.length > 0 && foldedRaw !== rawLower;
   // listPublicBusinesses matches slug, primary_domain, and name with hyphens
-  // intact, so try the raw prefix first and only fall back to space-separated.
-  const searchQueries: Array<string | undefined> = !rawLower
-    ? [undefined]
-    : spaceQuery && spaceQuery !== rawLower
-      ? [rawLower, spaceQuery]
-      : [rawLower];
+  // intact, so try the NFC raw prefix first, then folded ASCII when input has
+  // Vietnamese diacritics, followed by hyphenated and space-separated variants.
+  const searchQueries: Array<string | undefined> = [];
+  if (!rawLower) {
+    searchQueries.push(undefined);
+  } else {
+    const seen = new Set<string>();
+    const add = (candidate: string) => {
+      if (!candidate || seen.has(candidate)) return;
+      seen.add(candidate);
+      searchQueries.push(candidate);
+    };
+    add(rawLower);
+    if (hasDiacritics) {
+      add(foldedRaw);
+    }
+    if (hyphenQuery) {
+      add(hyphenQuery);
+      if (hasDiacritics) {
+        add(foldedHyphen);
+      }
+    }
+    if (spaceQuery) {
+      add(spaceQuery);
+      if (hasDiacritics) {
+        add(foldedSpace);
+      }
+    }
+  }
 
   for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
     const remainingMs = deadlineMs - Date.now();
@@ -1025,6 +1055,13 @@ async function readLiveBusinessSlugs(
     }
     const businesses = result.businesses;
     if (!safeIsArray(businesses)) break;
+    if (
+      Object.hasOwn(result, 'degraded') &&
+      result.degraded === true &&
+      businesses.length === 0
+    ) {
+      break;
+    }
     const reportedTotal =
       typeof result.total === 'number' && Number.isFinite(result.total)
         ? result.total
@@ -1040,7 +1077,13 @@ async function readLiveBusinessSlugs(
       const clean = sanitizeLiveBusinessSlug(biz.slug);
       if (!clean) continue;
       slugs.push(clean);
-      if (rawLower.length === 0 || clean.startsWith(rawLower)) {
+      if (
+        rawLower.length === 0 ||
+        clean.startsWith(rawLower) ||
+        (hyphenQuery.length > 0 && clean.startsWith(hyphenQuery)) ||
+        (foldedRaw.length > 0 && clean.startsWith(foldedRaw)) ||
+        (foldedHyphen.length > 0 && clean.startsWith(foldedHyphen))
+      ) {
         hasPrefixMatch = true;
       }
     }
@@ -1371,11 +1414,15 @@ export async function resolveMcpCompletion(
 
   if (ref.uri === 'rate://business/{slug}') {
     const read = await readLiveBusinessSlugs(readers, argument.value);
+    const bizQuery = argument.value
+      .trim()
+      .normalize('NFC')
+      .replace(/[\s\-_.]+/g, '-');
     return {
       kind: 'ok',
       result: buildCompletionPayload(
         read.slugs,
-        argument.value,
+        bizQuery,
         'prefix',
         undefined,
         read.truncated

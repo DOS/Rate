@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { MasterProduct } from '@/lib/rate-api';
+import type { PublicBusinessProfile } from '@/lib/business-directory';
 import { BoundedSlidingWindowRateLimiter } from '../api-handler';
 import { handleMcpHttpPost, type McpDataReaders } from '../mcp';
 import {
@@ -296,13 +297,7 @@ describe('DOS/Rate#6114 Wave 199 Vietnamese diacritic-insensitive MCP completion
     ]);
     assert.deepEqual(
       buildProductSearchQueries('ĐIỆN-THOẠI'.normalize('NFD'), true),
-      [
-        'ĐIỆN THOẠI'.normalize('NFD'),
-        'dien thoai',
-        'ĐIỆN'.normalize('NFD'),
-        'dien',
-        undefined,
-      ]
+      ['ĐIỆN THOẠI', 'dien thoai', 'ĐIỆN', 'dien', undefined]
     );
     assert.deepEqual(buildProductSearchQueries('chống-ồn-pro', false), [
       'chống ồn pro',
@@ -412,29 +407,348 @@ describe('DOS/Rate#6114 Wave 199 Vietnamese diacritic-insensitive MCP completion
 
     // Reader timeout stops immediately after the first search query.
     let timeoutCalls = 0;
-    const timeoutOutcome = await resolveMcpCompletion(
-      {
-        ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
-        argument: { name: 'slug', value: 'chống-ồn' },
-      },
-      {
-        timeoutMs: 25,
-        getCachedMasterProducts: () => {
-          timeoutCalls += 1;
-          return new Promise<MasterProduct[]>((resolve) => {
-            const t = setTimeout(
-              () => resolve([fakeProduct('chong-on-late')]),
-              250
-            );
-            t.unref();
-          });
+    const stubTimers: Array<ReturnType<typeof setTimeout>> = [];
+    const stubResolvers: Array<(rows: MasterProduct[]) => void> = [];
+    let timeoutOutcome: Awaited<ReturnType<typeof resolveMcpCompletion>>;
+    try {
+      timeoutOutcome = await resolveMcpCompletion(
+        {
+          ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+          argument: { name: 'slug', value: 'chống-ồn' },
         },
-      }
-    );
+        {
+          timeoutMs: 25,
+          getCachedMasterProducts: () => {
+            timeoutCalls += 1;
+            return new Promise<MasterProduct[]>((resolve) => {
+              stubResolvers.push(resolve);
+              stubTimers.push(
+                setTimeout(() => resolve([fakeProduct('chong-on-late')]), 250)
+              );
+            });
+          },
+        }
+      );
+    } finally {
+      for (const timer of stubTimers) clearTimeout(timer);
+      for (const resolve of stubResolvers) resolve([]);
+    }
     assert.equal(timeoutCalls, 1);
     assert.equal(timeoutOutcome.kind, 'ok');
     if (timeoutOutcome.kind === 'ok') {
       assert.deepEqual(timeoutOutcome.result.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+  });
+
+  it('normalizes NFD Vietnamese queries to NFC for product and business readers, matches hyphenated business slugs, and preserves early stop', async () => {
+    const nfcProductQuery = 'điện thoại';
+    const nfdProductArg = 'điện-thoại'.normalize('NFD');
+    const seenProductSearches: Array<string | undefined> = [];
+    const nfdProductRes = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+        argument: { name: 'slug', value: nfdProductArg },
+      },
+      {
+        getCachedMasterProducts: async (params) => {
+          seenProductSearches.push(params?.search);
+          if (params?.search === nfcProductQuery) {
+            return [
+              fakeProduct('dien-thoai-pixel-9', 'smartphones', {
+                brand: 'Google',
+                name: 'Điện thoại Pixel 9',
+                model: 'Pixel 9',
+              }),
+            ];
+          }
+          return [];
+        },
+      }
+    );
+    assert.equal(nfdProductRes.status, 200);
+    assert.deepEqual(seenProductSearches, [nfcProductQuery]);
+    assert.deepEqual(nfdProductRes.json.result?.completion, {
+      values: ['dien-thoai-pixel-9'],
+      total: 1,
+      hasMore: false,
+    });
+
+    // Business reader returning rows only for the NFC spelling matches NFD input on first read.
+    const seenBizNfc: Array<string | null | undefined> = [];
+    const bizNfcRes = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'công-ty'.normalize('NFD') },
+      },
+      {
+        listPublicBusinesses: async (options) => {
+          seenBizNfc.push(options?.q);
+          if (options?.q === 'công-ty') {
+            return {
+              businesses: [
+                {
+                  id: 'biz-cong-ty-mau',
+                  slug: 'cong-ty-mau',
+                  name: 'Công ty Mẫu',
+                  primary_domain: 'congtymau.vn',
+                } as unknown as PublicBusinessProfile,
+              ],
+              total: 1,
+            };
+          }
+          return { businesses: [], total: 0 };
+        },
+      }
+    );
+    assert.equal(bizNfcRes.status, 200);
+    assert.deepEqual(seenBizNfc, ['công-ty']);
+    assert.deepEqual(bizNfcRes.json.result?.completion, {
+      values: ['cong-ty-mau'],
+      total: 1,
+      hasMore: false,
+    });
+
+    // Space-to-hyphen folded prefix match stops early on first accented query
+    // and preserves the hyphenated slug in the returned completion payload.
+    const seenBizSpace: Array<string | null | undefined> = [];
+    const bizSpaceRes = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'công ty' },
+      },
+      {
+        listPublicBusinesses: async (options) => {
+          seenBizSpace.push(options?.q);
+          return {
+            businesses: [
+              {
+                id: 'biz-cong-ty-mau',
+                slug: 'cong-ty-mau',
+                name: 'Công ty Mẫu',
+                primary_domain: 'congtymau.vn',
+              } as unknown as PublicBusinessProfile,
+            ],
+            total: 1,
+          };
+        },
+      }
+    );
+    assert.equal(bizSpaceRes.status, 200);
+    assert.deepEqual(seenBizSpace, ['công ty']);
+    assert.deepEqual(bizSpaceRes.json.result?.completion, {
+      values: ['cong-ty-mau'],
+      total: 1,
+      hasMore: false,
+    });
+
+    // ASCII space-separated query falls back to hyphenated query and returns hyphenated slug.
+    const seenBizAsciiSpace: Array<string | null | undefined> = [];
+    const bizAsciiSpaceRes = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'fpt retail' },
+      },
+      {
+        listPublicBusinesses: async (options) => {
+          seenBizAsciiSpace.push(options?.q);
+          if (options?.q === 'fpt-retail') {
+            return {
+              businesses: [
+                {
+                  id: 'biz-fpt-retail',
+                  slug: 'fpt-retail',
+                  name: 'FPT Retail',
+                  primary_domain: 'fptshop.com.vn',
+                } as unknown as PublicBusinessProfile,
+              ],
+              total: 1,
+            };
+          }
+          return { businesses: [], total: 0 };
+        },
+      }
+    );
+    assert.equal(bizAsciiSpaceRes.status, 200);
+    assert.deepEqual(seenBizAsciiSpace, ['fpt retail', 'fpt-retail']);
+    assert.deepEqual(bizAsciiSpaceRes.json.result?.completion, {
+      values: ['fpt-retail'],
+      total: 1,
+      hasMore: false,
+    });
+
+    // Trailing hyphen does not falsely widen prefix matching.
+    const bizTrailingHyphenRes = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'cong-' },
+      },
+      {
+        listPublicBusinesses: async () => ({
+          businesses: [
+            {
+              id: 'biz-cong-ty-mau',
+              slug: 'cong-ty-mau',
+              name: 'Cong Ty Mau',
+              primary_domain: 'congtymau.vn',
+            } as unknown as PublicBusinessProfile,
+            {
+              id: 'biz-conglomerate',
+              slug: 'conglomerate',
+              name: 'Conglomerate',
+              primary_domain: 'conglomerate.vn',
+            } as unknown as PublicBusinessProfile,
+          ],
+          total: 2,
+        }),
+      }
+    );
+    assert.equal(bizTrailingHyphenRes.status, 200);
+    assert.deepEqual(bizTrailingHyphenRes.json.result?.completion, {
+      values: ['cong-ty-mau'],
+      total: 1,
+      hasMore: false,
+    });
+
+    // Business reader falls back to folded ASCII when Vietnamese diacritics miss.
+    const seenBizFallback: Array<string | null | undefined> = [];
+    const bizFallbackRes = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'điện-máy' },
+      },
+      {
+        listPublicBusinesses: async (options) => {
+          seenBizFallback.push(options?.q);
+          if (options?.q === 'dien-may') {
+            return {
+              businesses: [
+                {
+                  id: 'biz-dien-may-xanh',
+                  slug: 'dien-may-xanh',
+                  name: 'Dien May Xanh',
+                  primary_domain: 'dienmayxanh.com',
+                } as unknown as PublicBusinessProfile,
+              ],
+              total: 1,
+            };
+          }
+          return { businesses: [], total: 0 };
+        },
+      }
+    );
+    assert.equal(bizFallbackRes.status, 200);
+    assert.deepEqual(seenBizFallback, ['điện-máy', 'dien-may']);
+    assert.deepEqual(bizFallbackRes.json.result?.completion, {
+      values: ['dien-may-xanh'],
+      total: 1,
+      hasMore: false,
+    });
+
+    // Business reader does not add folded fallback for pure ASCII input.
+    const seenBizAscii: Array<string | null | undefined> = [];
+    await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'FPT-Retail' },
+      },
+      {
+        listPublicBusinesses: async (options) => {
+          seenBizAscii.push(options?.q);
+          return { businesses: [], total: 0 };
+        },
+      }
+    );
+    assert.deepEqual(seenBizAscii, ['fpt-retail', 'fpt retail']);
+
+    // Business reader error and timeout stop immediately after the first query.
+    let bizErrorCalls = 0;
+    const bizErrOutcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'điện-máy' },
+      },
+      {
+        listPublicBusinesses: async () => {
+          bizErrorCalls += 1;
+          throw new Error('upstream business error');
+        },
+      }
+    );
+    assert.equal(bizErrorCalls, 1);
+    assert.equal(bizErrOutcome.kind, 'ok');
+    if (bizErrOutcome.kind === 'ok') {
+      assert.deepEqual(bizErrOutcome.result.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+
+    // Degraded empty envelope from listPublicBusinesses stops immediately after 1 call.
+    let bizDegradedCalls = 0;
+    const bizDegradedOutcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'công ty-mẫu' },
+      },
+      {
+        listPublicBusinesses: async () => {
+          bizDegradedCalls += 1;
+          return {
+            businesses: [],
+            total: 0,
+            degraded: true,
+          };
+        },
+      }
+    );
+    assert.equal(bizDegradedCalls, 1);
+    assert.equal(bizDegradedOutcome.kind, 'ok');
+    if (bizDegradedOutcome.kind === 'ok') {
+      assert.deepEqual(bizDegradedOutcome.result.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+
+    let bizTimeoutCalls = 0;
+    const bizTimers: Array<ReturnType<typeof setTimeout>> = [];
+    const bizResolvers: Array<
+      (result: { businesses: PublicBusinessProfile[]; total: number }) => void
+    > = [];
+    let bizTimeoutOutcome: Awaited<ReturnType<typeof resolveMcpCompletion>>;
+    try {
+      bizTimeoutOutcome = await resolveMcpCompletion(
+        {
+          ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+          argument: { name: 'slug', value: 'điện-máy' },
+        },
+        {
+          timeoutMs: 25,
+          listPublicBusinesses: () => {
+            bizTimeoutCalls += 1;
+            return new Promise((resolve) => {
+              bizResolvers.push(resolve);
+              bizTimers.push(
+                setTimeout(() => resolve({ businesses: [], total: 0 }), 250)
+              );
+            });
+          },
+        }
+      );
+    } finally {
+      for (const timer of bizTimers) clearTimeout(timer);
+      for (const resolve of bizResolvers) resolve({ businesses: [], total: 0 });
+    }
+    assert.equal(bizTimeoutCalls, 1);
+    assert.equal(bizTimeoutOutcome.kind, 'ok');
+    if (bizTimeoutOutcome.kind === 'ok') {
+      assert.deepEqual(bizTimeoutOutcome.result.completion, {
         values: [],
         total: 0,
         hasMore: false,
