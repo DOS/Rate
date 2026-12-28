@@ -384,7 +384,7 @@ const SAFE_PROMPT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const MCP_RESOURCE_URI_SYNTAX_RE =
   /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
 const MCP_RESOURCE_TEMPLATE_URI_RE =
-  /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/(?:[a-zA-Z0-9._-]+|\{[a-zA-Z][a-zA-Z0-9_]*\}))+$/;
+  /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/(?:[a-zA-Z0-9._-]|\{[a-zA-Z][a-zA-Z0-9_]*\})+)+$/;
 const PRINTABLE_ASCII_HEADER_RE = /^[\x20-\x7E]+$/;
 const TOOL_NOT_FOUND_TEXT_RE =
   /unknown tool|tool not found|not registered|unsupported tool|does not exist|method not found/i;

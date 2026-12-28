@@ -354,6 +354,48 @@ describe('MCP Playground Wave 194 (DOS/Rate#6018)', () => {
             mimeType: 'text/markdown',
           },
           {
+            uriTemplate: 'rate://merchant/{id}',
+            name: 'merchant-trust-profile',
+            title: 'Merchant Trust Profile',
+            description: 'Merchant template.',
+            mimeType: 'text/markdown',
+          },
+          {
+            uriTemplate: 'rate://business/{slug}',
+            name: 'verified-business-profile',
+            title: 'Business Profile',
+            description: 'Business template.',
+            mimeType: 'text/markdown',
+          },
+          {
+            uriTemplate: 'rate://versus/{slugA}-vs-{slugB}',
+            name: 'versus-comparison-truth-card',
+            title: 'Versus Comparison',
+            description: 'Mixed literal and placeholder segment template.',
+            mimeType: 'text/markdown',
+          },
+          {
+            uriTemplate: 'rate://categories/{slug}',
+            name: 'category-directory-truth-card',
+            title: 'Category Directory',
+            description: 'Category template.',
+            mimeType: 'text/markdown',
+          },
+          {
+            uriTemplate: 'rate://chains/{slug}/branches',
+            name: 'chain-branches-directory',
+            title: 'Chain Branches',
+            description: 'Branches template.',
+            mimeType: 'text/markdown',
+          },
+          {
+            uriTemplate: 'rate://reviewers/{slug}',
+            name: 'reviewer-profile-truth-card',
+            title: 'Reviewer Profile',
+            description: 'Reviewer template.',
+            mimeType: 'text/markdown',
+          },
+          {
             uriTemplate: 'rate://product/../{slug}',
             name: 'bad-tpl',
             title: 'Bad',
@@ -365,7 +407,13 @@ describe('MCP Playground Wave 194 (DOS/Rate#6018)', () => {
     });
     const parsedTemplates =
       parseMcpResourceTemplatesListResponse(mockTemplatesPayload);
-    assert.equal(parsedTemplates.length, 1);
+    assert.equal(parsedTemplates.length, 7);
+    assert.ok(
+      parsedTemplates.some(
+        (tpl) => tpl.uriTemplate === 'rate://versus/{slugA}-vs-{slugB}'
+      ),
+      'mixed segment template rate://versus/{slugA}-vs-{slugB} must survive parsing'
+    );
 
     const resListOutcome = await executeMcpResourcesListCall({
       locale: 'en',
@@ -379,7 +427,29 @@ describe('MCP Playground Wave 194 (DOS/Rate#6018)', () => {
       fetchImpl: async () =>
         new Response(mockTemplatesPayload, { status: 200 }),
     });
-    assert.equal(tplListOutcome.templates.length, 1);
+    assert.equal(tplListOutcome.templates.length, 7);
+
+    // Regression checks for claude-review P1/P2 findings in McpPlaygroundClient.tsx
+    const clientSrc = readFileSync(
+      join(mcpDir, 'McpPlaygroundClient.tsx'),
+      'utf8'
+    );
+    assert.match(clientSrc, /const handleResourceUriChange =/);
+    assert.match(
+      clientSrc,
+      /onClick=\{\(\) => handleResourceUriChange\(resource\.uri\)\}/
+    );
+    assert.match(
+      clientSrc,
+      /onClick=\{\(\) => handleResourceUriChange\(tpl\.uriTemplate\)\}/
+    );
+    assert.match(clientSrc, /handleResourceUriChange\(event\.target\.value\)/);
+    assert.match(
+      clientSrc,
+      /const bothOk = resOutcome\.response\.ok && tplOutcome\.response\.ok;/
+    );
+    assert.match(clientSrc, /setResourcesListLoaded\(bothOk\);/);
+    assert.match(clientSrc, /disabled=\{!validatedResourceUri\.ok\}/);
 
     // Invalid URI short-circuits before fetch
     let fetchCalled = false;

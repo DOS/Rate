@@ -304,13 +304,20 @@ export default function McpPlaygroundClient({
     [selectedPrompt, selectedPromptName, parsedPromptArgsPreview]
   );
 
+  const validatedResourceUri = useMemo(
+    () => validateMcpResourceUriInput(resourceUri, locale),
+    [resourceUri, locale]
+  );
+
   const resourceCurlSnippet = useMemo(
     () =>
-      formatMcpResourceReadCurlSnippet(
-        resourceUri,
-        MCP_PLAYGROUND_CANONICAL_URL
-      ),
-    [resourceUri]
+      validatedResourceUri.ok
+        ? formatMcpResourceReadCurlSnippet(
+            validatedResourceUri.uri,
+            MCP_PLAYGROUND_CANONICAL_URL
+          )
+        : '',
+    [validatedResourceUri]
   );
 
   const digestCurlSnippet = useMemo(
@@ -559,28 +566,32 @@ export default function McpPlaygroundClient({
       ) {
         return;
       }
-      if (!resOutcome.response.ok && !tplOutcome.response.ok) {
-        setResourcesListError(
-          resOutcome.response.errorMessage ?? copy.resourcesListError
-        );
-        return;
-      }
       if (resOutcome.response.ok) {
         setResourcesList(resOutcome.resources);
       }
       if (tplOutcome.response.ok) {
         setResourceTemplates(tplOutcome.templates);
       }
-      setResourcesListLoaded(true);
+      const bothOk = resOutcome.response.ok && tplOutcome.response.ok;
+      if (!bothOk) {
+        const failedMessage = !resOutcome.response.ok
+          ? resOutcome.response.errorMessage
+          : tplOutcome.response.errorMessage;
+        setResourcesListError(failedMessage ?? copy.resourcesListError);
+      }
+      setResourcesListLoaded(bothOk);
       if (
+        resOutcome.response.ok &&
         resOutcome.resources.length > 0 &&
         resourceUri === 'rate://llms.txt'
       ) {
         setResourceUri(resOutcome.resources[0]!.uri);
       }
-      announce(
-        `${copy.resourcesLoadedAnnouncement} (${resOutcome.resources.length} + ${tplOutcome.templates.length})`
-      );
+      if (bothOk) {
+        announce(
+          `${copy.resourcesLoadedAnnouncement} (${resOutcome.resources.length} + ${tplOutcome.templates.length})`
+        );
+      }
     } finally {
       if (resourcesListAbortRef.current === controller) {
         resourcesListAbortRef.current = null;
@@ -600,6 +611,16 @@ export default function McpPlaygroundClient({
     resourceRunAbortRef.current = null;
     resourceRunSeqRef.current += 1;
     setResourceRunning(false);
+  };
+
+  const handleResourceUriChange = (nextUri: string) => {
+    resourceRunAbortRef.current?.abort();
+    resourceRunAbortRef.current = null;
+    resourceRunSeqRef.current += 1;
+    setResourceRunning(false);
+    setResourceResponse(null);
+    setResourceUriError(null);
+    setResourceUri(nextUri);
   };
 
   const handleReadResource = async () => {
@@ -1840,11 +1861,7 @@ export default function McpPlaygroundClient({
                     key={resource.uri}
                     type="button"
                     aria-pressed={isSelected}
-                    onClick={() => {
-                      setResourceUri(resource.uri);
-                      setResourceUriError(null);
-                      setResourceResponse(null);
-                    }}
+                    onClick={() => handleResourceUriChange(resource.uri)}
                     className={cn(
                       'flex min-h-[44px] w-full min-w-0 flex-col items-start justify-start rounded-[10px] border-[1px] border-solid p-[12px] text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
                       isSelected
@@ -1889,10 +1906,7 @@ export default function McpPlaygroundClient({
                   <button
                     key={tpl.uriTemplate}
                     type="button"
-                    onClick={() => {
-                      setResourceUri(tpl.uriTemplate);
-                      setResourceUriError(null);
-                    }}
+                    onClick={() => handleResourceUriChange(tpl.uriTemplate)}
                     className="inline-flex min-h-[44px] max-w-full flex-col items-start justify-center rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[10px] py-[6px] text-left transition-colors hover:border-ink-primary/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                   >
                     <span className="text-[12px] font-semibold text-fg-primary">
@@ -1919,10 +1933,9 @@ export default function McpPlaygroundClient({
                 id={resourceUriInputId}
                 type="text"
                 value={resourceUri}
-                onChange={(event) => {
-                  setResourceUri(event.target.value);
-                  if (resourceUriError) setResourceUriError(null);
-                }}
+                onChange={(event) =>
+                  handleResourceUriChange(event.target.value)
+                }
                 placeholder={copy.resourcesUriPlaceholder}
                 maxLength={MCP_RESOURCE_URI_MAX_LENGTH}
                 spellCheck={false}
@@ -1980,13 +1993,15 @@ export default function McpPlaygroundClient({
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() =>
+                  disabled={!validatedResourceUri.ok}
+                  onClick={() => {
+                    if (!validatedResourceUri.ok) return;
                     handleCopy(
                       'resource-curl',
                       resourceCurlSnippet,
                       copy.copiedCurlAnnouncement
-                    )
-                  }
+                    );
+                  }}
                   aria-label={copy.resourcesCopyCurlAriaLabel}
                   className="min-h-[44px]"
                 >
@@ -2015,9 +2030,18 @@ export default function McpPlaygroundClient({
                 aria-label={copy.resourcesCopyCurlAriaLabel}
                 // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
                 tabIndex={0}
-                className="m-0 max-h-[180px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] font-mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                className={cn(
+                  'm-0 max-h-[180px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] font-mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
+                  validatedResourceUri.ok
+                    ? 'text-ink-warning'
+                    : 'text-status-warn-fg'
+                )}
               >
-                <code>{resourceCurlSnippet}</code>
+                <code>
+                  {validatedResourceUri.ok
+                    ? resourceCurlSnippet
+                    : copy.resourcesUriInvalid}
+                </code>
               </pre>
             </div>
           </div>
