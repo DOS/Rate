@@ -107,6 +107,10 @@ function denseArrayItems<T>(
   return out;
 }
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   let rawKeys: string[];
   try {
@@ -117,7 +121,11 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (
+      typeof key === 'string' &&
+      !isUnsafeKey(key) &&
+      !isUnsafeKey(sanitizeLoneSurrogates(key))
+    ) {
       appendItem(out, key);
     }
   }
@@ -151,9 +159,9 @@ function sanitizePayloadValue(value: unknown, depth = 0): unknown {
     const limit = Math.min(keys.length, MAX_SANITIZE_KEYS);
     for (let i = 0; i < limit; i += 1) {
       const key = keys[i];
-      if (key === undefined) continue;
+      if (key === undefined || isUnsafeKey(key)) continue;
       const cleanKey = sanitizeLoneSurrogates(key);
-      if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+      if (!cleanKey || isUnsafeKey(cleanKey)) continue;
       let prop: unknown;
       try {
         if (!Object.hasOwn(value, key)) continue;
@@ -212,9 +220,9 @@ function sanitizeFilteredCounts(raw: unknown): FilteredReviewCountsByMaster {
   const keys = safeOwnRecordKeys(raw);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    if (key === undefined) continue;
+    if (key === undefined || isUnsafeKey(key)) continue;
     const cleanKey = sanitizeLoneSurrogates(key);
-    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    if (!cleanKey || isUnsafeKey(cleanKey)) continue;
     let val: unknown;
     try {
       if (!Object.hasOwn(raw, key)) continue;
