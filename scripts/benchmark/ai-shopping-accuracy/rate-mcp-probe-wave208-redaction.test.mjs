@@ -714,8 +714,12 @@ test('Wave 208 #6272: runAiToolsProbe redacts digestEntry.scored.expectedCategor
     false
   );
   assert.equal(
-    digestScored.errors.some((e) => e.startsWith('category_counts_leakage:smartphones')),
+    digestScored.errors.includes('category_counts_leakage'),
     true
+  );
+  assert.equal(
+    digestScored.errors.some((e) => e.startsWith('category_counts_leakage:')),
+    false
   );
   assert.equal(digestScored.categoryConsistent, false);
   assert.equal(digestScored.piiFree, false);
@@ -1590,6 +1594,56 @@ test('Wave 211 #6285: bare 84, (84), and whitespace-split VN phones are redacted
   // inside raw error text as defense-in-depth, while hasSeparatorAwareVnPhone
   // skips standalone URLs so piiFree stays true for numeric URL IDs.
   assert.equal(safeReport.tools.get_genuine_deals.scored.piiFree, true);
+});
+
+test('Wave 212 #6310: URL-prefixed prose cannot bypass PII or 10-point hygiene checks while standalone URLs stay exempt', () => {
+  // URL-prefixed prose containing VN phone must trigger phone_detected.
+  const phoneBypass = checkStructuredHygiene({
+    note: 'https://rate.vn/foo call 0912345678',
+  });
+  assert.equal(phoneBypass.pii.piiFree, false);
+  assert.ok(phoneBypass.pii.findings.includes('phone_detected'));
+
+  // URL-prefixed prose containing bare 15-digit IMEI must trigger imei_digits_detected.
+  const imeiBypass = checkStructuredHygiene({
+    note: 'https://rate.vn/foo 356938035643809',
+  });
+  assert.equal(imeiBypass.pii.piiFree, false);
+  assert.ok(imeiBypass.pii.findings.includes('imei_digits_detected'));
+
+  // URL-prefixed prose containing newline/tab-separated PII must also be flagged.
+  const wsBypass = checkStructuredHygiene({
+    note: 'https://rate.vn/foo\ncall 0912345678',
+  });
+  assert.equal(wsBypass.pii.piiFree, false);
+  assert.ok(wsBypass.pii.findings.includes('phone_detected'));
+
+  // URL-prefixed prose containing 10-point hygiene violation must fail hygiene check.
+  const tenPointBypass = checkStructuredHygiene({
+    note: 'https://rate.vn/foo rated 8.5/10 overall',
+  });
+  assert.equal(tenPointBypass.hygiene.pass, false);
+  assert.equal(tenPointBypass.hygiene.hasTenPointViolation, true);
+
+  // Invalid URL token with no internal whitespace must be scanned as display string.
+  const invalidUrl = checkStructuredHygiene({
+    note: 'https://:invalid-0912345678',
+  });
+  assert.equal(invalidUrl.pii.piiFree, false);
+  assert.ok(invalidUrl.pii.findings.includes('phone_detected'));
+
+  // Valid standalone URLs (even with leading/trailing whitespace or numeric path IDs) remain exempt.
+  const standaloneUrls = [
+    'https://rate.vn/products/84901234567',
+    '  https://rate.vn/products/84901234567\n',
+    'https://rate.vn/orders/356938035643809?ref=1',
+    'https://rate.vn/products/AC0650/10',
+  ];
+  for (const url of standaloneUrls) {
+    const res = checkStructuredHygiene({ url });
+    assert.equal(res.pii.piiFree, true, `Unexpected PII flag on standalone URL: ${url}`);
+    assert.equal(res.hygiene.pass, true, `Unexpected hygiene failure on standalone URL: ${url}`);
+  }
 });
 
 test('Wave 211 #6286: JSON error blocks preserve bare-digit URL exemption while catching PII in non-URL fields and non-JSON raw text', async () => {

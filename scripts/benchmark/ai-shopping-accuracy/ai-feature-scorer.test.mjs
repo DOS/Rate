@@ -1206,9 +1206,13 @@ test('scoreDigestMarkdownResource validates headings, 4 sections, freshness, 5-s
   );
   assert.equal(bareNumericRating.pass, false);
   assert.ok(
-    bareNumericRating.errors.some((e) =>
-      e.startsWith('invalid_digest_expert_rating_cell:genuine_deals:9.2')
+    bareNumericRating.errors.includes(
+      'invalid_digest_expert_rating_cell:genuine_deals:invalid'
     )
+  );
+  assert.equal(
+    bareNumericRating.errors.some((e) => e.includes('9.2')),
+    false
   );
   const outOfRangeStarRating = scoreDigestMarkdownResource(
     validMd.replace('★ 4.6', '★ 5.5'),
@@ -1216,8 +1220,22 @@ test('scoreDigestMarkdownResource validates headings, 4 sections, freshness, 5-s
   );
   assert.equal(outOfRangeStarRating.pass, false);
   assert.ok(
-    outOfRangeStarRating.errors.some((e) =>
-      e.startsWith('invalid_digest_expert_rating_cell:genuine_deals:')
+    outOfRangeStarRating.errors.includes(
+      'invalid_digest_expert_rating_cell:genuine_deals:invalid'
+    )
+  );
+  assert.equal(
+    outOfRangeStarRating.errors.some((e) => e.includes('5.5')),
+    false
+  );
+  const emptyCellRating = scoreDigestMarkdownResource(
+    validMd.replace('★ 4.6', ''),
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(emptyCellRating.pass, false);
+  assert.ok(
+    emptyCellRating.errors.includes(
+      'invalid_digest_expert_rating_cell:genuine_deals:empty'
     )
   );
   const missingGlyphRating = scoreDigestMarkdownResource(
@@ -1251,9 +1269,71 @@ test('scoreDigestMarkdownResource validates headings, 4 sections, freshness, 5-s
   });
   assert.equal(badTrapRating.pass, false);
   assert.ok(
-    badTrapRating.errors.some((e) =>
-      e.startsWith('invalid_digest_expert_rating_cell:fake_sale_traps:9.2')
+    badTrapRating.errors.includes(
+      'invalid_digest_expert_rating_cell:fake_sale_traps:invalid'
     )
+  );
+  assert.equal(
+    badTrapRating.errors.some((e) => e.includes('9.2')),
+    false
+  );
+  // Digest scorer error codes must never echo raw untrusted tokens, hrefs, or cell contents.
+  const leakedCategoryPii = scoreDigestMarkdownResource(
+    validMd.replace('- smartphones: 1', '- leak-0912345678: 1'),
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(leakedCategoryPii.categoryConsistent, false);
+  assert.ok(leakedCategoryPii.errors.includes('category_counts_leakage'));
+  assert.equal(
+    leakedCategoryPii.errors.some((e) => e.includes('0912345678') || e.includes('leak-')),
+    false
+  );
+
+  const foreignLinkPii = scoreDigestMarkdownResource(
+    validMd.replace(
+      'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+      'https://foreign.example/secret@example.com?phone=0912345678'
+    ),
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(foreignLinkPii.citationsValid, false);
+  assert.ok(foreignLinkPii.errors.includes('invalid_or_foreign_markdown_link'));
+  assert.equal(
+    foreignLinkPii.errors.some(
+      (e) => e.includes('foreign.example') || e.includes('secret@example.com') || e.includes('0912345678')
+    ),
+    false
+  );
+
+  const piiCellRating = scoreDigestMarkdownResource(
+    validMd.replace('★ 4.6', 'call 0912345678'),
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(piiCellRating.pass, false);
+  assert.equal(piiCellRating.piiFree, false);
+  assert.ok(
+    piiCellRating.errors.includes(
+      'invalid_digest_expert_rating_cell:genuine_deals:invalid'
+    )
+  );
+  assert.equal(
+    piiCellRating.errors.some((e) => e.includes('0912345678') || e.includes('call')),
+    false
+  );
+
+  const unexpectedUriPii = scoreDigestMarkdownResource(
+    {
+      uri: 'rate://digest/deals/leak-0912345678',
+      mimeType: 'text/markdown',
+      text: validMd,
+    },
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(unexpectedUriPii.pass, false);
+  assert.ok(unexpectedUriPii.errors.includes('unexpected_resource_uri'));
+  assert.equal(
+    unexpectedUriPii.errors.some((e) => e.includes('0912345678') || e.includes('leak-')),
+    false
   );
   assert.equal(
     scoreDigestMarkdownResource(trapMd.replace('| 9.2 |', '| ★ 4.2 |'), {

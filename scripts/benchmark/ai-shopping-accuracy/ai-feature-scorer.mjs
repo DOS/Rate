@@ -1405,6 +1405,17 @@ const RAW_THIRD_PARTY_HYGIENE_EXEMPT_KEYS = new Set([
   'merchant_name',
 ]);
 
+function isStandaloneUrlString(value) {
+  const trimmed = value.trim();
+  if (!/^https?:\/\/\S+$/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function collectStructuredStrings(root, { excludeThirdPartyDisplay = false } = {}) {
   const displayStrings = [];
   const urlStrings = [];
@@ -1414,7 +1425,7 @@ function collectStructuredStrings(root, { excludeThirdPartyDisplay = false } = {
     if (depth > 12 || node === null || node === undefined) return;
     if (typeof node === 'string') {
       if (skipHygiene) return;
-      if (/^https?:\/\//i.test(node.trim())) {
+      if (isStandaloneUrlString(node)) {
         urlStrings.push(node);
       } else {
         displayStrings.push(node);
@@ -2122,7 +2133,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
         ? `rate://digest/deals/${expectedCategory}`
         : 'rate://digest/deals';
       if (uri !== expectedUri) {
-        errors.push(`unexpected_resource_uri:${uri}`);
+        errors.push('unexpected_resource_uri');
       }
     }
     text = typeof markdownOrResource.text === 'string' ? markdownOrResource.text : '';
@@ -2197,7 +2208,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
       while ((bm = bulletRe.exec(countsSection)) !== null) {
         if (bm[1].toLowerCase() !== expectedCategory) {
           categoryConsistent = false;
-          errors.push(`category_counts_leakage:${bm[1]}`);
+          errors.push('category_counts_leakage');
         }
       }
     }
@@ -2212,7 +2223,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
     const href = linkMatch[1];
     if (!isCanonicalRateUrl(href)) {
       citationsValid = false;
-      errors.push(`invalid_or_foreign_markdown_link:${href}`);
+      errors.push('invalid_or_foreign_markdown_link');
       continue;
     }
     const linkCat = extractCanonicalProductCategoryFromUrl(href);
@@ -2271,7 +2282,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
       const val = m ? Number(m[1].replace(',', '.')) : Number.NaN;
       if (!m || !Number.isFinite(val) || val < 0 || val > 5) {
         errors.push(
-          `invalid_digest_expert_rating_cell:${currentSection}:${cell || 'empty'}`
+          `invalid_digest_expert_rating_cell:${currentSection}:${cell ? 'invalid' : 'empty'}`
         );
       }
     }
