@@ -1437,9 +1437,12 @@ export async function runAiToolsProbe({
   const explicitEvaluatedAt = evaluatedAt;
   const fixtureTimestamp = explicitEvaluatedAt ?? startedAt;
   const resolveEvalNow = () => explicitEvaluatedAt ?? new Date().toISOString();
-  const safeCategory = String(category || DEFAULT_AI_TOOLS_CATEGORY)
-    .trim()
-    .toLowerCase();
+  const rawCategory = String(category || DEFAULT_AI_TOOLS_CATEGORY).trim();
+  const safeCategory = rawCategory.toLowerCase();
+  const rawDigestUri =
+    safeCategory === 'all'
+      ? 'rate://digest/deals'
+      : `rate://digest/deals/${rawCategory}`;
   const digestUri =
     safeCategory === 'all'
       ? 'rate://digest/deals'
@@ -1539,7 +1542,7 @@ export async function runAiToolsProbe({
     return res;
   };
 
-  const invokeResource = async (uri) => {
+  const invokeResource = async (uri, reportUri = uri) => {
     if (dryRun) {
       return {
         httpStatus: 200,
@@ -1551,13 +1554,13 @@ export async function runAiToolsProbe({
     }
     const res = await activeClient.readResource(uri);
     if ((res.httpStatus !== 200 || res.isError) && !allowRpcErrors) {
-      const resourceLabel = `resources/read ${redactAndBoundErrorText(uri, 100)}`;
+      const resourceLabel = `resources/read ${redactAndBoundErrorText(reportUri, 100)}`;
       const { message, pii } = summarizeProbeToolError(resourceLabel, {
         httpStatus: res.httpStatus,
         rpcError: res.rpcError,
         data: res.contents.length > 0 ? { contents: res.contents } : null,
       });
-      const uriPii = checkStructuredHygiene({ uri }).pii;
+      const uriPii = checkStructuredHygiene({ uri: reportUri }).pii;
       const mergedPii = {
         piiFree: pii.piiFree && uriPii.piiFree,
         findings: Array.from(
@@ -1729,7 +1732,7 @@ export async function runAiToolsProbe({
   const digestEntry = await runCheck(
     'digest_markdown',
     async () => {
-      const res = await invokeResource(digestUri);
+      const res = await invokeResource(digestUri, rawDigestUri);
       const digestContent = res.contents[0] ?? null;
       return {
         httpStatus: res.httpStatus,
@@ -1744,17 +1747,26 @@ export async function runAiToolsProbe({
     (scored) => scored.linkCount === 0
   );
 
-  const reportedCategory = redactAndBoundErrorText(safeCategory, 100);
-  const reportedDigestUri = redactAndBoundErrorText(digestUri, 120);
+  const reportedCategory = redactAndBoundErrorText(
+    rawCategory,
+    100
+  ).toLowerCase();
+  const reportedDigestUri = redactAndBoundErrorText(
+    rawDigestUri,
+    120
+  ).toLowerCase();
   const sanitizedDigestScored = isPlainObject(digestEntry.scored)
     ? {
         ...digestEntry.scored,
         ...(typeof digestEntry.scored.expectedCategory === 'string'
           ? {
-              expectedCategory: redactAndBoundErrorText(
-                digestEntry.scored.expectedCategory,
-                100
-              ),
+              expectedCategory:
+                digestEntry.scored.expectedCategory === safeCategory
+                  ? reportedCategory
+                  : redactAndBoundErrorText(
+                      digestEntry.scored.expectedCategory,
+                      100
+                    ),
             }
           : {}),
         ...(Array.isArray(digestEntry.scored.errors)
@@ -2004,9 +2016,28 @@ function summarizeProbeToolError(name, res) {
     MAX_PROBE_ERROR_DETAIL_LENGTH
   );
   const errorTextBlocks = Array.isArray(res.errorTextBlocks)
-    ? res.errorTextBlocks.filter(
-        (entry) => typeof entry === 'string' && entry.trim().length > 0
-      )
+    ? res.errorTextBlocks
+        .filter(
+          (entry) => typeof entry === 'string' && entry.trim().length > 0
+        )
+        .map((entry) => {
+          try {
+            const leaves = [];
+            const parsed = JSON.parse(entry, function (key, value) {
+              if (key && !Array.isArray(this)) leaves.push(key);
+              if (typeof value === 'string' || typeof value === 'number') {
+                leaves.push(String(value));
+              }
+              return value;
+            });
+            if (parsed !== null && typeof parsed === 'object') {
+              return leaves;
+            }
+          } catch {
+            // Fall back to the raw string when the block is not valid JSON.
+          }
+          return entry;
+        })
     : [];
   const piiPayload = {
     rpcError: res.rpcError ?? null,
@@ -4712,7 +4743,8 @@ export async function runExtendedMcpToolsProbe({
   const explicitEvaluatedAt = evaluatedAt;
   const fixtureTimestamp = explicitEvaluatedAt ?? startedAt;
   const resolveEvalNow = () => explicitEvaluatedAt ?? new Date().toISOString();
-  const safeCategory = String(category || DEFAULT_AI_TOOLS_CATEGORY).trim().toLowerCase();
+  const rawCategory = String(category || DEFAULT_AI_TOOLS_CATEGORY).trim();
+  const safeCategory = rawCategory.toLowerCase();
   const safePlaceCat = String(placeCategory || DEFAULT_EXTENDED_PLACE_CATEGORY).trim().toLowerCase();
   const safeCompareSlugs =
     Array.isArray(compareSlugs) && compareSlugs.length >= 2
@@ -5105,7 +5137,7 @@ export async function runExtendedMcpToolsProbe({
     schemaVersion: '1.0.0',
     mode: dryRun ? 'dry_run' : 'live',
     scoresPopulated: !dryRun,
-    category: safeCategory,
+    category: redactAndBoundErrorText(rawCategory, 100).toLowerCase(),
     startedAt,
     finishedAt: new Date().toISOString(),
     summary: {
