@@ -2938,7 +2938,7 @@
       "get_item_review_highlights": "Lấy ưu nhược điểm gom cụm từ dữ liệu đánh giá cùng các trích dẫn đánh giá xác thực có độ tin cậy cao cho một slug mục, trả về điểm 5 sao chuẩn và đường dẫn dẫn nguồn không lộ thông tin cá nhân.",
       "verify_product_origin": "Kiểm tra nguồn gốc sản phẩm theo mã vạch bán lẻ GTIN-8/12/13/14, mã MPN công khai, slug Rate hoặc mã chứng thực DOS Chain, trả về giải mã tiền tố GS1, xuất xứ sản xuất đã đối chiếu, giấy phép nghị định 43, điểm 5 sao và đường dẫn dẫn nguồn không lộ dữ liệu cá nhân.",
       "match_shopping_intent": "Phân tích nhu cầu mua sắm bằng tiếng Việt hoặc tiếng Anh kèm bộ lọc ngân sách, cấu hình, độ uy tín và deal thật, trả về sản phẩm còn hàng trên Rate, đường dẫn rate.vn chuẩn, đánh giá 5 sao, nơi bán tốt nhất và kết luận giảm giá.",
-      "advise_buy_or_wait": "Tư vấn nên mua ngay hay chờ giảm giá theo slug sản phẩm dựa trên đáy 30 ngày chuẩn EU Omnibus, bách phân vị chu kỳ 90 ngày, độ tin cậy đánh giá và tồn kho đã xác minh, trả về kết luận, độ tin cậy, giá mục tiêu gợi ý, lý do và đường dẫn rate.vn chuẩn."
+      "advise_buy_or_wait": "Tư vấn nên mua ngay hay chờ giảm giá theo slug sản phẩm dựa trên đáy giá 30 ngày, bách phân vị chu kỳ 90 ngày, độ tin cậy đánh giá và tồn kho đã xác minh, trả về kết luận, độ tin cậy, giá mục tiêu gợi ý, lý do và đường dẫn rate.vn chuẩn."
     },
     "commercialBadge": "Truy cập sớm",
     "commercialTitle": "API dữ liệu thương mại & cam kết độ mới SLA",
