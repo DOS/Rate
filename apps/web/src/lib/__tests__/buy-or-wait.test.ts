@@ -375,6 +375,18 @@ describe('buy-or-wait pure engine (DOS/Rate#5953)', () => {
     assert.equal(viResult.verdict, 'good_price');
     assert.equal(enResult.signals.reviewTrustStatus, 'caution');
     assert.equal(enResult.reasons.length, viResult.reasons.length);
+    assert.ok(
+      enResult.reasons.some(
+        (r) => r.includes('15%') && r.includes('45%') && r.includes('40%')
+      ),
+      `Expected suspicious/fake/authentic percentages in EN caution reason: ${JSON.stringify(enResult.reasons)}`
+    );
+    assert.ok(
+      viResult.reasons.some(
+        (r) => r.includes('15%') && r.includes('45%') && r.includes('40%')
+      ),
+      `Expected suspicious/fake/authentic percentages in VI caution reason: ${JSON.stringify(viResult.reasons)}`
+    );
     assertReasonsHygiene(enResult);
     assertReasonsHygiene(viResult);
 
@@ -387,8 +399,131 @@ describe('buy-or-wait pure engine (DOS/Rate#5953)', () => {
       windowTruncated: true,
       referenceTimestampMs: ANCHOR_MS,
     });
-    assert.equal(truncatedResult.confidence, enResult.confidence - 10);
+    assert.equal(truncatedResult.insufficientData, true);
+    assert.equal(truncatedResult.dataStatus, 'insufficient_data');
+    assert.equal(truncatedResult.verdict, 'wait_for_drop');
+    assert.equal(truncatedResult.signals.isOmnibusCertified, false);
+    assert.equal(truncatedResult.signals.priorFloorPriceVnd, null);
+    assert.equal(truncatedResult.signals.low90dVnd, null);
+    assert.equal(truncatedResult.signals.percentile90d, null);
+    assert.equal(truncatedResult.suggestedTargetPriceVnd, null);
+    assert.equal(truncatedResult.confidenceBand, 'low');
+    assert.ok(truncatedResult.confidence <= 44);
     assert.equal(truncatedResult.signals.windowTruncated, true);
+    assertReasonsHygiene(truncatedResult);
+  });
+
+  it('rejects PCT bank-savings yields from lower-is-better retail buy_now advice', () => {
+    const pctPoints = makeDailyPoints([
+      [60, 6.0],
+      [45, 6.0],
+      [31, 6.0],
+      [20, 6.0],
+      [10, 6.0],
+      [5, 6.0],
+      [0, 5.0],
+    ]);
+    const enResult = evaluateBuyOrWait({
+      slug: 'vietcombank-savings-12m',
+      canonicalPath: '/bank-savings/vietcombank-savings-12m',
+      locale: 'en',
+      currency: 'PCT',
+      offers: [
+        {
+          id: 'offer-1',
+          price_current: 5.0,
+          availability: 'in_stock',
+          observed_at: daysAgoIso(0),
+        },
+      ],
+      historyPoints: pctPoints,
+      referenceTimestampMs: ANCHOR_MS,
+    });
+    const viResult = evaluateBuyOrWait({
+      slug: 'vietcombank-savings-12m',
+      locale: 'vi',
+      currency: 'PCT',
+      offers: [
+        {
+          id: 'offer-1',
+          price_current: 5.0,
+          availability: 'in_stock',
+          observed_at: daysAgoIso(0),
+        },
+      ],
+      historyPoints: pctPoints,
+      referenceTimestampMs: ANCHOR_MS,
+    });
+    for (const result of [enResult, viResult]) {
+      assert.notEqual(result.verdict, 'buy_now');
+      assert.equal(result.insufficientData, true);
+      assert.equal(result.dataStatus, 'insufficient_data');
+      assert.equal(result.suggestedTargetPriceVnd, null);
+      assert.equal(result.confidence, 0);
+      assert.equal(result.confidenceBand, 'low');
+      assert.equal(result.signals.isOmnibusCertified, false);
+      assert.equal(result.signals.priorFloorPriceVnd, null);
+      assertReasonsHygiene(result);
+    }
+    assert.ok(enResult.reasons[0]!.toLowerCase().includes('percentage yield'));
+    assert.ok(viResult.reasons[0]!.toLowerCase().includes('lãi suất'));
+  });
+
+  it('describes exaggerated_strikethrough accurately even when verdict is avoid_inflated', () => {
+    // 70d history where floor dips to 20,000,000, then rises to 19,500,000?
+    // Wait: exaggerated_strikethrough requires current < priorFloorPriceVnd AND
+    // claimedOriginal > priorFloorPriceVnd * 1.02. With mostly lower points in 90d
+    // and current slightly below 30d floor, percentile90d >= 70 triggers avoid_inflated.
+    const points = makeDailyPoints([
+      [88, 16_000_000],
+      [86, 16_100_000],
+      [84, 16_200_000],
+      [82, 16_300_000],
+      [80, 16_500_000],
+      [78, 16_700_000],
+      [76, 16_900_000],
+      [74, 17_000_000],
+      [72, 17_200_000],
+      [70, 17_500_000],
+      [68, 17_800_000],
+      [65, 18_000_000],
+      [60, 18_200_000],
+      [55, 18_400_000],
+      [50, 18_600_000],
+      [45, 18_800_000],
+      [40, 19_000_000],
+      [35, 19_200_000],
+      [30, 20_000_000],
+      [25, 20_000_000],
+      [20, 20_000_000],
+      [15, 20_000_000],
+      [10, 20_000_000],
+      [5, 20_000_000],
+      [0, 19_800_000],
+    ]);
+    const result = evaluateBuyOrWait({
+      slug: 'exaggerated-drop',
+      locale: 'en',
+      offers: [
+        {
+          ...BASE_OFFER_1,
+          price_current: 19_800_000,
+          price_original: 25_000_000,
+        },
+      ],
+      historyPoints: points,
+      reviewSummary: VERIFIED_REVIEWS,
+      referenceTimestampMs: ANCHOR_MS,
+    });
+    assert.equal(result.signals.omnibusVerdict, 'exaggerated_strikethrough');
+    assert.equal(result.verdict, 'avoid_inflated');
+    assert.ok((result.signals.deltaVsPriorFloorPct ?? 0) < 0);
+    assert.ok(
+      result.reasons[0]!.includes('dropped below the 30-day floor'),
+      `Expected exaggerated_strikethrough wording, got: ${result.reasons[0]}`
+    );
+    assert.equal(result.reasons[0]!.includes('above the certified'), false);
+    assertReasonsHygiene(result);
   });
 
   it('excludes stale offers exceeding platform freshness threshold from buyable price and stock', () => {

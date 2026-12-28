@@ -1,4 +1,5 @@
 import 'server-only';
+import { minimumListingPriceVnd } from '@repo/shared-data/rules';
 import {
   evaluateBuyOrWait,
   type BuyOrWaitLocale,
@@ -25,6 +26,7 @@ import {
   getCachedMasterProductBySlug,
   getCachedMasterProductOffers,
   getCachedMasterProductReviewSummary,
+  sanitizeCachedProductSlug,
 } from '@/server/rate';
 import {
   getCachedMasterProductPriceHistoryWindow,
@@ -33,7 +35,7 @@ import {
 
 const DAY_MS = 86_400_000;
 const CYCLE_WINDOW_DAYS = 90;
-const MAX_SLUG_LEN = 200;
+const MAX_SLUG_LEN = 120;
 const MAX_ERROR_CAUSE_DEPTH = 4;
 const MAX_ERROR_CODE_LEN = 64;
 const MAX_ERROR_NAME_LEN = 64;
@@ -283,7 +285,8 @@ export function parseBuyOrWaitSlug(raw: unknown): string | null {
   ) {
     return null;
   }
-  return cleaned;
+  const sanitized = sanitizeCachedProductSlug(cleaned);
+  return sanitized && sanitized === cleaned.toLowerCase() ? sanitized : null;
 }
 
 export function parseBuyOrWaitLocaleStrict(
@@ -458,6 +461,26 @@ export async function executeBuyOrWaitAdvice(
     master: product,
     offers,
   });
+  const rawEntityType = safeReadOwnProp(product, 'entity_type');
+  const entityType =
+    rawEntityType === 'product' ||
+    rawEntityType === 'service' ||
+    rawEntityType === 'place' ||
+    rawEntityType === 'organization'
+      ? rawEntityType
+      : null;
+  const productTexts: string[] = [];
+  for (const field of ['name', 'model', 'slug'] as const) {
+    const val = safeReadOwnProp(product, field);
+    if (typeof val === 'string' && val.trim().length > 0) {
+      productTexts.push(val);
+    }
+  }
+  const minValidPriceVnd = minimumListingPriceVnd(productTexts, {
+    categorySlug,
+    entityType,
+    currency,
+  });
   const historyPoints = safeIsArray(safeReadOwnProp(historyWindow, 'points'))
     ? (safeReadOwnProp(historyWindow, 'points') as unknown[])
     : [];
@@ -478,6 +501,7 @@ export async function executeBuyOrWaitAdvice(
     canonicalPath,
     locale,
     currency,
+    minValidPriceVnd,
     offers: offers as unknown as Parameters<
       typeof evaluateBuyOrWait
     >[0]['offers'],
