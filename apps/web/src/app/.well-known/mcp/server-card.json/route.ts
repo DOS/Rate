@@ -17,9 +17,14 @@ import {
 import {
   CANONICAL_RATE_ORIGIN,
   MCP_DISCOVERY_CORS_HEADERS,
+  MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_TOOL_DEFINITIONS,
   buildRateWellKnownMcpDescriptor,
 } from '@/server/rate/mcp';
+import {
+  DEAL_RADAR_CATEGORY_SLUGS,
+  MAX_MCP_COMPLETION_VALUES,
+} from '@/server/rate/mcp-completions';
 
 export const dynamic = 'force-static';
 
@@ -150,6 +155,15 @@ function buildMcpServerCard(): Record<string, unknown> {
     outputSchema: tool.outputSchema,
   }));
   const resources = Array.isArray(base.resources) ? base.resources : [];
+  const resourceTemplates = Array.isArray(base.resourceTemplates)
+    ? base.resourceTemplates
+    : MCP_RESOURCE_TEMPLATE_DEFINITIONS.map((template) => ({
+        uriTemplate: template.uriTemplate,
+        name: template.name,
+        title: template.title,
+        description: template.description,
+        mimeType: template.mimeType,
+      }));
   const prompts = Array.isArray(base.prompts) ? base.prompts : [];
 
   return {
@@ -188,6 +202,12 @@ function buildMcpServerCard(): Record<string, unknown> {
       tools: { listChanged: false },
       resources: { subscribe: false, listChanged: false },
       prompts: { listChanged: false },
+      completions: {},
+    },
+    completions: {
+      method: 'completion/complete',
+      maxValues: MAX_MCP_COMPLETION_VALUES,
+      digestDealCategories: DEAL_RADAR_CATEGORY_SLUGS.length,
     },
     authentication: {
       required: false,
@@ -212,6 +232,7 @@ function buildMcpServerCard(): Record<string, unknown> {
     },
     tools,
     resources,
+    resourceTemplates,
     prompts,
   };
 }
