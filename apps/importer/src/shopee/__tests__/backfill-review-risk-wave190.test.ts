@@ -507,6 +507,30 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       );
       assert.equal(redactSecrets('Bearer apiKey=='), 'Bearer [REDACTED]');
       assert.equal(redactSecrets('Bearer password="fixture"'), 'Bearer password=[REDACTED]');
+      assert.equal(
+        redactSecrets('SUPABASE_SECRET_KEY=\nSUPABASE_KEY="super secret"'),
+        'SUPABASE_SECRET_KEY= SUPABASE_KEY=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('X-Api-Key:\r\npassword="super secret"'),
+        'X-Api-Key: password=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('authorization=Token\r\npassword="super secret"'),
+        'authorization=Token password=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('SUPABASE_SECRET_KEY=\nSUPABASE_KEY= supersecret123'),
+        'SUPABASE_SECRET_KEY= SUPABASE_KEY= [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('Authorization:\r\nAuthorization=Token fixture-abc'),
+        'Authorization: Authorization=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('X-Api-Key:\r\nauth=Token fixture-abc'),
+        'X-Api-Key: auth=Token [REDACTED]'
+      );
 
       // Ambiguous values resembling key names (without a real header boundary) are redacted
       assert.equal(redactSecrets('password=Password='), 'password=[REDACTED]');

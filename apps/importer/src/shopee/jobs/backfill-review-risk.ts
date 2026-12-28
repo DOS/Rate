@@ -760,6 +760,8 @@ const NEXT_SENSITIVE_HEADER_RE =
 const NEXT_SENSITIVE_KV_WITH_VALUE_RE =
   /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*[^\s,=;}]/i;
 
+const NEXT_AUTH_TOKEN_SCHEME_RE = /^auth\s*[:=]\s*token\s+\S/i;
+
 const NEXT_SENSITIVE_AFTER_ESCAPED_WS_RE =
   /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*[^\s,;}]|(?:bearer|basic)\s+\S|auth\s*[:=]\s*token\s+\S)/i;
 
@@ -775,17 +777,18 @@ function isEmptyHeaderBoundary(
   input: string,
   valStart: number
 ): boolean {
+  if (authScheme === undefined && (kvPrefix === undefined || !/\s$/.test(fullMatch))) {
+    return false;
+  }
   if (valStart >= input.length) return false;
   const ch = input[valStart]!;
   if (ch === '"' || ch === "'" || ch === '\\') return false;
   const ahead = input.slice(valStart, valStart + 112);
-  if (authScheme !== undefined) {
-    return NEXT_SENSITIVE_HEADER_RE.test(ahead) || NEXT_SENSITIVE_KV_WITH_VALUE_RE.test(ahead);
-  }
-  if (kvPrefix !== undefined && /\s$/.test(fullMatch)) {
-    return NEXT_SENSITIVE_HEADER_RE.test(ahead);
-  }
-  return false;
+  return (
+    NEXT_SENSITIVE_HEADER_RE.test(ahead) ||
+    NEXT_SENSITIVE_KV_WITH_VALUE_RE.test(ahead) ||
+    NEXT_AUTH_TOKEN_SCHEME_RE.test(ahead)
+  );
 }
 
 function getEscapedWhitespaceEnd(text: string, index: number): number {
