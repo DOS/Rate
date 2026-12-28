@@ -894,16 +894,46 @@ function redactAuthAndKeyValueSecrets(input: string): string {
     return nextKv;
   };
 
+  const isQuotedTokenAt = (idx: number): boolean => {
+    if (idx >= input.length) return false;
+    const ch = input[idx]!;
+    return (
+      ch === '"' ||
+      ch === "'" ||
+      (ch === '\\' && idx + 1 < input.length && (input[idx + 1] === '"' || input[idx + 1] === "'"))
+    );
+  };
+
   const extendForOverlappingKv = (start: number, initialEnd: number): number => {
-    const firstCh = start < input.length ? input[start]! : '';
-    const isQuoted =
-      firstCh === '"' ||
-      firstCh === "'" ||
-      (firstCh === '\\' &&
-        start + 1 < input.length &&
-        (input[start + 1] === '"' || input[start + 1] === "'"));
+    const isQuoted = isQuotedTokenAt(start);
     let end = initialEnd;
     let scanFrom = start;
+    // Invariant: every character in [unquotedRunStart, unquotedRunEnd) is non-whitespace and
+    // not in ',;}"\'', so an unquoted KV value starting inside that range can resume directly
+    // at unquotedRunEnd instead of rescanning the same suffix (keeping `&`-chained params O(n)).
+    let unquotedRunStart = isQuoted ? -1 : start;
+    let unquotedRunEnd = isQuoted ? -1 : initialEnd;
+
+    const scanKvValueEnd = (valStart: number): number => {
+      if (isQuotedTokenAt(valStart)) {
+        const quotedEnd = scanSecretValueEnd(input, valStart, ',;}"\'');
+        if (quotedEnd > unquotedRunEnd) {
+          unquotedRunStart = -1;
+          unquotedRunEnd = -1;
+        }
+        return quotedEnd;
+      }
+      if (unquotedRunStart !== -1 && valStart >= unquotedRunStart && valStart < unquotedRunEnd) {
+        const extended = scanSecretValueEnd(input, unquotedRunEnd, ',;}"\'');
+        unquotedRunEnd = extended;
+        return extended;
+      }
+      const scanned = scanSecretValueEnd(input, valStart, ',;}"\'');
+      unquotedRunStart = valStart;
+      unquotedRunEnd = scanned;
+      return scanned;
+    };
+
     while (scanFrom < end) {
       const inner = peekKvAtOrAfter(scanFrom);
       if (!inner || inner.index >= end) {
@@ -926,11 +956,11 @@ function redactAuthAndKeyValueSecrets(input: string): string {
           scanFrom = innerAfterScheme;
           continue;
         }
-        if (scanSecretValueEnd(input, innerAfterScheme, ',;}"\'') > innerAfterScheme) {
+        if (scanKvValueEnd(innerAfterScheme) > innerAfterScheme) {
           innerValStart = innerAfterScheme;
         }
       }
-      const innerValEnd = scanSecretValueEnd(input, innerValStart, ',;}"\'');
+      const innerValEnd = scanKvValueEnd(innerValStart);
       if (innerValEnd > end) {
         end = innerValEnd;
       }

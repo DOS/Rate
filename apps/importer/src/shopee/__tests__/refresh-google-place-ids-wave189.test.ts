@@ -517,6 +517,17 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
         bearerRepeatDt < 200,
         `15k repeated Bearer tokens took ${bearerRepeatDt.toFixed(1)} ms`
       );
+      // Long &-separated credential query chain inside an unquoted Bearer token stays strictly O(n) (< 100 ms)
+      const chainedQuery = `Bearer x${'&api_key=v'.repeat(20_000)}&api_key="${overlapFixture}"`;
+      const chainedStart = performance.now();
+      const chainedOut = redactSecrets(chainedQuery);
+      const chainedDt = performance.now() - chainedStart;
+      assert.ok(
+        chainedDt < 100,
+        `20k &-chained credential params took ${chainedDt.toFixed(1)} ms (expected < 100 ms)`
+      );
+      assert.equal(chainedOut, 'Bearer [REDACTED]');
+      assert.equal(chainedOut.includes(overlapFixture), false);
       // Periodic 16-candidate KMP scan over 256 KiB stays strictly linear (< 200 ms)
       const periodicCandidates = Array.from({ length: 16 }, (_, i) => `${'ab'.repeat(20)}${i}`);
       const kmpStart = performance.now();
