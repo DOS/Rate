@@ -111,6 +111,8 @@ import type {
   ComboCartApiPayload,
   ComboCartQueryState,
 } from './WatchlistComboOptimizer';
+import LazyWatchlistAiAdvisor from './LazyWatchlistAiAdvisor';
+import type { WatchlistAiAdvisorItem } from './WatchlistAiAdvisor';
 import {
   WATCHLIST_INTENT_HANDOFF_QUERY_KEYS,
   parseWatchlistIntentHandoffParams,
@@ -4839,6 +4841,52 @@ export default function WatchlistWorkspace({
         </Card>
       ) : (
         <>
+          <LazyWatchlistAiAdvisor
+            items={items.map((item): WatchlistAiAdvisorItem => {
+              const live = productBySlug.get(item.slug);
+              const dealInfo = safeWatchlistRecordLookup<LiveWatchlistDeal>(
+                liveDeals,
+                item.slug
+              );
+              const isOrg = isWatchlistOrganizationEntity(
+                live,
+                item.categoryPath
+              );
+              const isPlace = matchesWatchlistEntityKind(
+                'place',
+                live,
+                item.categoryPath
+              );
+              const itemCurrency = resolveWatchlistItemCurrency(item, live);
+              const { currentMin } =
+                isOrg || isPlace
+                  ? { currentMin: 0 }
+                  : resolveWatchlistItemCurrentPrices(item, dealInfo, live);
+              const isEligible = !isOrg && !isPlace && itemCurrency !== 'PCT';
+              const skipReason =
+                isOrg || isPlace
+                  ? 'non_retail'
+                  : itemCurrency === 'PCT'
+                    ? 'pct_currency'
+                    : undefined;
+              return {
+                item,
+                displayName: resolveWatchlistItemDisplayName({
+                  item,
+                  liveDeal: dealInfo,
+                  liveProduct: live,
+                  locale,
+                }),
+                detailHref: resolveWatchlistDetailHref(item, dealInfo, live),
+                currentMinPrice: currentMin,
+                currency: itemCurrency,
+                isEligible,
+                ...(skipReason ? { skipReason } : {}),
+              };
+            })}
+            locale={locale || 'vi'}
+          />
+
           <div
             className="mb-[16px] flex min-h-[44px] flex-wrap items-center justify-between gap-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[16px] py-[8px]"
             role="region"
