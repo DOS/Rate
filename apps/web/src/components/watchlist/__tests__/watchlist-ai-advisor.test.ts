@@ -578,6 +578,61 @@ describe('WatchlistAiAdvisor batch concurrency, caching, errors, abort, and sync
     assert.equal(Object.keys(out.results).length, 0);
   });
 
+  it('treats per-request response-body timeouts as per-item errors and keeps scanning queue', async () => {
+    const items = [makeAdvisorItem('slow-body'), makeAdvisorItem('fast-after')];
+    const cache = new Map<string, BuyOrWaitResult>();
+    const progressEvents: Array<[number, number]> = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const slug = new URL(String(input), 'https://rate.vn').searchParams.get(
+        'slug'
+      );
+      assert.equal(init?.redirect, 'error');
+      if (slug === 'slow-body') {
+        const stalledBody = new ReadableStream<Uint8Array>({
+          start() {
+            // Intentionally never enqueue or close so the per-request timeout fires.
+          },
+        });
+        return new Response(stalledBody, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ ok: true, data: makeBuyOrWaitResult('fast-after') }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const out = await runBoundedBuyOrWaitBatch({
+      items,
+      locale: 'en',
+      cache,
+      fetchImpl: mockFetch,
+      maxConcurrency: 1,
+      timeoutMs: 25,
+      onProgress: (done, total) => progressEvents.push([done, total]),
+    });
+
+    assert.equal(out.aborted, false);
+    assert.ok(out.errors['slow-body']);
+    assert.ok(out.results['fast-after']);
+    assert.deepEqual(progressEvents, [
+      [1, 2],
+      [2, 2],
+    ]);
+  });
+
+  it('disables individual Retry buttons while batch is running in source', () => {
+    const src = readFileSync(advisorPath, 'utf8');
+    assert.match(src, /redirect:\s*'error'/);
+    assert.match(
+      src,
+      /disabled=\{status === 'running'\}[\s\S]{0,400}ai-advisor-retry-/
+    );
+  });
+
   it('bulk target sync updates only eligible items with suggestedTargetPriceVnd < currentMinPrice', () => {
     const upserted: WatchlistItem[] = [];
     const entries = [

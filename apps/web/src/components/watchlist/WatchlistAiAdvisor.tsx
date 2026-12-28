@@ -488,6 +488,7 @@ export async function runBoundedBuyOrWaitBatch(
         const response = await fetchImpl(url, {
           method: 'GET',
           headers: { Accept: 'application/json' },
+          redirect: 'error',
           signal: controller.signal,
         });
         if (signal?.aborted) {
@@ -512,8 +513,11 @@ export async function runBoundedBuyOrWaitBatch(
           ADVISOR_MAX_RESPONSE_BYTES,
           controller.signal
         );
-        if (signal?.aborted || (!bounded.ok && bounded.aborted)) {
+        if (signal?.aborted) {
           return { kind: 'aborted' };
+        }
+        if (!bounded.ok && bounded.aborted) {
+          return { kind: 'error', message: copy.errorNetwork };
         }
         if (!bounded.ok) {
           return { kind: 'error', message: copy.errorInvalidResponse };
@@ -1160,6 +1164,7 @@ export default function WatchlistAiAdvisor({
                           type="button"
                           variant="outline"
                           size="sm"
+                          disabled={status === 'running'}
                           onClick={() =>
                             void runAnalysis([entry], {
                               forceRefresh: true,
