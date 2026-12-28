@@ -989,7 +989,7 @@ interface PinnedTargetEntry {
 
 interface PinnedPriceMetaEntry {
   unavailable?: true;
-  supersededPinnedPriceVnd?: number;
+  supersededByTab?: Record<string, number>;
 }
 
 function enqueueSmartTargetStatus<T>(task: () => Promise<T>): Promise<T> {
@@ -1138,13 +1138,36 @@ function parsePinnedPriceMeta(raw: unknown): Map<string, PinnedPriceMetaEntry> {
     if (safeGetOwn(entry, 'unavailable') === true) {
       parsed.unavailable = true;
     }
-    const superseded = safeNonNegativeSafeNumber(
-      safeGetOwn(entry, 'supersededPinnedPriceVnd')
-    );
-    if (superseded !== null && superseded > 0) {
-      parsed.supersededPinnedPriceVnd = superseded;
+    const rawSupersededByTab = safeGetOwn(entry, 'supersededByTab');
+    if (isPlainRecord(rawSupersededByTab)) {
+      let tabKeys: string[] = [];
+      try {
+        tabKeys = Object.keys(rawSupersededByTab);
+      } catch {
+        tabKeys = [];
+      }
+      const cleanByTab: Record<string, number> = {};
+      let tabCount = 0;
+      for (
+        let j = 0;
+        j < tabKeys.length && tabCount < MAX_BADGE_TRACKED_TABS;
+        j += 1
+      ) {
+        const tabKey = tabKeys[j]!;
+        if (!POSITIVE_INT_KEY_RE.test(tabKey)) continue;
+        const price = safeNonNegativeSafeNumber(
+          safeGetOwn(rawSupersededByTab, tabKey)
+        );
+        if (price !== null && price > 0) {
+          setOwnProperty(cleanByTab, tabKey, price);
+          tabCount += 1;
+        }
+      }
+      if (tabCount > 0) {
+        parsed.supersededByTab = cleanByTab;
+      }
     }
-    if (parsed.unavailable || parsed.supersededPinnedPriceVnd !== undefined) {
+    if (parsed.unavailable || parsed.supersededByTab !== undefined) {
       out.set(slug.toLowerCase(), parsed);
     }
   }
@@ -1158,13 +1181,30 @@ function serializePinnedPriceMeta(
   for (const [slugLower, entry] of meta) {
     const clean: PinnedPriceMetaEntry = {};
     if (entry.unavailable === true) clean.unavailable = true;
-    if (
-      entry.supersededPinnedPriceVnd !== undefined &&
-      entry.supersededPinnedPriceVnd > 0
-    ) {
-      clean.supersededPinnedPriceVnd = entry.supersededPinnedPriceVnd;
+    if (entry.supersededByTab !== undefined) {
+      const cleanByTab: Record<string, number> = {};
+      let tabCount = 0;
+      const tabKeys = Object.keys(entry.supersededByTab);
+      for (
+        let j = 0;
+        j < tabKeys.length && tabCount < MAX_BADGE_TRACKED_TABS;
+        j += 1
+      ) {
+        const tabKey = tabKeys[j]!;
+        if (!POSITIVE_INT_KEY_RE.test(tabKey)) continue;
+        const price = safeNonNegativeSafeNumber(
+          safeGetOwn(entry.supersededByTab, tabKey)
+        );
+        if (price !== null && price > 0) {
+          setOwnProperty(cleanByTab, tabKey, price);
+          tabCount += 1;
+        }
+      }
+      if (tabCount > 0) {
+        clean.supersededByTab = cleanByTab;
+      }
     }
-    if (clean.unavailable || clean.supersededPinnedPriceVnd !== undefined) {
+    if (clean.unavailable || clean.supersededByTab !== undefined) {
       setOwnProperty(out, slugLower, clean);
     }
   }
@@ -1256,8 +1296,13 @@ function buildPinnedTargetMap(raw: unknown): Map<string, PinnedTargetEntry> {
     const currentNum = safeNonNegativeSafeNumber(rawCurrent);
     const currentPriceVnd =
       currentNum !== null && currentNum > 0 ? currentNum : null;
-    const explicitlyUnavailable =
-      Object.hasOwn(item, 'currentPriceVnd') && rawCurrent === null;
+    let hasCurrentPriceField = false;
+    try {
+      hasCurrentPriceField = Object.hasOwn(item, 'currentPriceVnd');
+    } catch {
+      hasCurrentPriceField = false;
+    }
+    const explicitlyUnavailable = hasCurrentPriceField && rawCurrent === null;
     const rawPinnedAt = safeGetOwn(item, 'pinnedAt');
     const pinnedAt =
       typeof rawPinnedAt === 'string' && rawPinnedAt.length <= 64
@@ -1592,9 +1637,10 @@ async function updateActionBadge(
   rawTabId: number | undefined,
   lookup: ExtensionLookupData | null,
   isStillCurrent: () => boolean = () => true
-): Promise<void> {
+): Promise<'applied' | 'navigated' | 'skipped'> {
   const tabId = resolvePositiveIntId(rawTabId);
-  if (!tabId || !isStillCurrent()) return;
+  if (!tabId || !isStillCurrent()) return 'skipped';
+  let result: 'applied' | 'navigated' | 'skipped' = 'skipped';
   await enqueueSmartTargetStatus(async () => {
     if (!isStillCurrent()) return;
     const writeSeq = ++badgeWriteCounter;
@@ -1625,22 +1671,47 @@ async function updateActionBadge(
       ) {
         const pinnedPriceMeta = await readPinnedPriceMeta();
         if (!canContinue()) return;
+        const tabKeyStr = String(tabId);
         const existingMeta = pinnedPriceMeta.get(lookupSlugLower);
-        const nextMeta: PinnedPriceMetaEntry | null =
-          pinnedEntry.currentPriceVnd !== null
-            ? { supersededPinnedPriceVnd: pinnedEntry.currentPriceVnd }
-            : null;
+        const prevSuperseded = existingMeta?.supersededByTab;
+        const nextSuperseded: Record<string, number> = {};
+        if (prevSuperseded) {
+          for (const k of Object.keys(prevSuperseded)) {
+            if (k === tabKeyStr || !POSITIVE_INT_KEY_RE.test(k)) continue;
+            const v = safeNonNegativeSafeNumber(safeGetOwn(prevSuperseded, k));
+            if (v !== null && v > 0) {
+              setOwnProperty(nextSuperseded, k, v);
+            }
+          }
+        }
+        const differsFromPinned =
+          pinnedEntry.currentPriceVnd !== null &&
+          livePriceVnd !== pinnedEntry.currentPriceVnd;
+        if (differsFromPinned && pinnedEntry.currentPriceVnd !== null) {
+          setOwnProperty(
+            nextSuperseded,
+            tabKeyStr,
+            pinnedEntry.currentPriceVnd
+          );
+        }
+        const hadTabKey =
+          prevSuperseded !== undefined &&
+          safeGetOwn(prevSuperseded, tabKeyStr) !== undefined;
+        const prevTabVal = hadTabKey
+          ? safeNonNegativeSafeNumber(safeGetOwn(prevSuperseded, tabKeyStr))
+          : null;
+        const nextTabVal = differsFromPinned
+          ? pinnedEntry.currentPriceVnd
+          : null;
         const needsWrite =
-          nextMeta === null
-            ? existingMeta !== undefined
-            : existingMeta?.unavailable === true ||
-              existingMeta?.supersededPinnedPriceVnd !==
-                nextMeta.supersededPinnedPriceVnd;
+          existingMeta?.unavailable === true || prevTabVal !== nextTabVal;
         if (needsWrite) {
-          if (nextMeta === null) {
-            pinnedPriceMeta.delete(lookupSlugLower);
+          if (Object.keys(nextSuperseded).length > 0) {
+            pinnedPriceMeta.set(lookupSlugLower, {
+              supersededByTab: nextSuperseded,
+            });
           } else {
-            pinnedPriceMeta.set(lookupSlugLower, nextMeta);
+            pinnedPriceMeta.delete(lookupSlugLower);
           }
           await writePinnedPriceMeta(pinnedPriceMeta);
           if (!canContinue()) return;
@@ -1666,17 +1737,20 @@ async function updateActionBadge(
             );
             tabEntryForUrl = safeGetOwn(rawSession, `tab_${tabId}`);
           } catch {
-            tabEntryForUrl = null;
+            tabEntryForUrl = undefined;
           }
           if (!canContinue()) return;
-          if (
-            tabEntryForUrl !== undefined &&
-            !(await isTabStillOnProductUrl(tabId, tabEntryForUrl))
-          ) {
+          if (!(await isTabStillOnProductUrl(tabId, tabEntryForUrl))) {
             if (!canContinue()) return;
             if (activeHitSlugLower) {
               await mutatePersistedHitMap((map) => map.delete(tabId));
+              if (!canContinue()) return;
+              await chrome.action.setBadgeText({ text: '', tabId });
+              if (canContinue()) {
+                await setActionTitleSafely(tabId, getDefaultActionTitle());
+              }
             }
+            result = 'navigated';
             return;
           }
           if (!canContinue()) return;
@@ -1705,6 +1779,7 @@ async function updateActionBadge(
             getBuyOrWaitHandoffCopy().hitBadgeTitle
           );
         }
+        result = 'applied';
         return;
       }
       if (activeHitSlugLower) {
@@ -1720,10 +1795,12 @@ async function updateActionBadge(
           tabId,
         });
       }
+      result = 'applied';
     } catch {
       // Ignore badge errors if tab closed
     }
   });
+  return result;
 }
 
 if (typeof chrome !== 'undefined' && chrome.runtime) {
@@ -1779,20 +1856,42 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             newPin !== undefined &&
             newPin.currentPriceVnd === latestPin.currentPriceVnd &&
             oldPin.currentPriceVnd !== latestPin.currentPriceVnd;
-          if (
-            existingMeta?.unavailable ||
-            (existingMeta?.supersededPinnedPriceVnd !== undefined &&
-              (transitionedToCurrent ||
-                existingMeta.supersededPinnedPriceVnd !==
-                  latestPin.currentPriceVnd))
-          ) {
+          if (existingMeta?.unavailable) {
             pinnedPriceMeta.delete(slugLower);
             metaChanged = true;
+          } else if (existingMeta?.supersededByTab !== undefined) {
+            if (transitionedToCurrent) {
+              pinnedPriceMeta.delete(slugLower);
+              metaChanged = true;
+            } else {
+              const retained: Record<string, number> = {};
+              let droppedAny = false;
+              for (const tabKey of Object.keys(existingMeta.supersededByTab)) {
+                const supersededVal = safeNonNegativeSafeNumber(
+                  safeGetOwn(existingMeta.supersededByTab, tabKey)
+                );
+                if (supersededVal === latestPin.currentPriceVnd) {
+                  setOwnProperty(retained, tabKey, supersededVal);
+                } else {
+                  droppedAny = true;
+                }
+              }
+              if (droppedAny) {
+                if (Object.keys(retained).length > 0) {
+                  pinnedPriceMeta.set(slugLower, {
+                    supersededByTab: retained,
+                  });
+                } else {
+                  pinnedPriceMeta.delete(slugLower);
+                }
+                metaChanged = true;
+              }
+            }
           }
         } else if (becameUnavailable) {
           if (
             !existingMeta?.unavailable ||
-            existingMeta.supersededPinnedPriceVnd !== undefined
+            existingMeta.supersededByTab !== undefined
           ) {
             pinnedPriceMeta.set(slugLower, { unavailable: true });
             metaChanged = true;
@@ -1849,9 +1948,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         }
         const metaEntry = pinnedPriceMeta.get(slugLower);
         const isPinnedUnavailable = metaEntry?.unavailable === true;
+        const tabSupersededPrice = safeNonNegativeSafeNumber(
+          safeGetOwn(metaEntry?.supersededByTab, String(tabId))
+        );
         const usePinnedCurrent =
           pinEntry.currentPriceVnd !== null &&
-          metaEntry?.supersededPinnedPriceVnd !== pinEntry.currentPriceVnd;
+          tabSupersededPrice !== pinEntry.currentPriceVnd;
         const livePriceVnd = isPinnedUnavailable
           ? null
           : usePinnedCurrent
@@ -2341,7 +2443,20 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
               return;
             }
           }
-          await updateActionBadge(tabId, lookup, isLatest);
+          const badgeOutcome = await updateActionBadge(tabId, lookup, isLatest);
+          if (badgeOutcome === 'navigated') {
+            if (tabId !== undefined) {
+              await enqueueSmartTargetStatus(() =>
+                removeStaleTabStateIfUnchanged(
+                  tabId,
+                  detectedTabEntry,
+                  requestId
+                )
+              );
+            }
+            reply({ ok: outcome.ok, data: lookup, stale: true });
+            return;
+          }
           if (!isLatest()) {
             reply({ ok: outcome.ok, data: lookup, stale: true });
             return;
@@ -2388,19 +2503,27 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             await updateActionBadge(tabId, null, isLatest);
           }
           if (isLatest()) {
-            const errPayload: Record<string, unknown> = {};
-            if (tabId) {
-              setOwnProperty(errPayload, `lookup_tab_${tabId}`, null);
-            }
-            if (ownsTabLatest()) {
-              setOwnProperty(errPayload, 'lookup_tab_latest', null);
-            }
-            if (Object.keys(errPayload).length > 0) {
-              try {
-                await chrome.storage.session.set(errPayload);
-              } catch {
-                // Ignore session storage errors during worker shutdown
+            const writeErrorNull = async (): Promise<void> => {
+              if (!isLatest()) return;
+              const errPayload: Record<string, unknown> = {};
+              if (tabId) {
+                setOwnProperty(errPayload, `lookup_tab_${tabId}`, null);
               }
+              if (ownsTabLatest()) {
+                setOwnProperty(errPayload, 'lookup_tab_latest', null);
+              }
+              if (Object.keys(errPayload).length > 0) {
+                try {
+                  await chrome.storage.session.set(errPayload);
+                } catch {
+                  // Ignore session storage errors during worker shutdown
+                }
+              }
+            };
+            if (tabId) {
+              await enqueueTabSessionWrite(tabId, writeErrorNull);
+            } else {
+              await writeErrorNull();
             }
           }
           reply({
@@ -2573,6 +2696,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
           }
 
           const outcome = await fetchExtensionLookup(effectiveSignal, 'full');
+          let navigatedAwayDuringBadge = false;
           if (isCurrentTabLookup() && trackedTabId !== undefined) {
             const tabsApi = chrome.tabs as typeof chrome.tabs & {
               get?: (id: number) => Promise<{ id?: number; url?: string }>;
@@ -2583,12 +2707,14 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
                 : true;
             if (onProductUrl && isCurrentTabLookup()) {
               const resolvedLookup = outcome.ok ? outcome.data : null;
-              await updateActionBadge(
+              const badgeOutcome = await updateActionBadge(
                 trackedTabId,
                 resolvedLookup,
                 isCurrentTabLookup
               );
-              if (isCurrentTabLookup()) {
+              if (badgeOutcome === 'navigated') {
+                navigatedAwayDuringBadge = true;
+              } else if (isCurrentTabLookup()) {
                 const lookupStorePayload: Record<string, unknown> = {};
                 setOwnProperty(
                   lookupStorePayload,
@@ -2599,9 +2725,11 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
               }
             }
           }
-          const stale = isActiveTabPageSignal
-            ? !isCurrentTabLookup()
-            : !isCurrentFallbackLookup();
+          const stale =
+            navigatedAwayDuringBadge ||
+            (isActiveTabPageSignal
+              ? !isCurrentTabLookup()
+              : !isCurrentFallbackLookup());
           reply(
             outcome.ok
               ? {

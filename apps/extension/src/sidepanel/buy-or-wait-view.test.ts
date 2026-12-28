@@ -2596,6 +2596,302 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
       } finally {
         chromeTabs.get = origTabsGet;
       }
+
+      // Multi-tab P2 regression: Tab 17 freshly observes 31M (matching
+      // pinnedAlerts.currentPriceVnd = 31M) while Tab 18 holds stale 27M.
+      // An unrelated pin write must still clear Tab 18's stale HIT badge.
+      const multiPinBase = [
+        {
+          slug: 'iphone-16-pro-256gb',
+          targetPriceVnd: 28_000_000,
+          currentPriceVnd: 31_000_000,
+          pinnedAt: pinCreatedAt,
+        },
+      ];
+      localStore.pinnedAlerts = multiPinBase;
+      tabUrlById.set(18, 'https://shopee.vn/iphone-16-pro-i.1.2');
+      sessionStore.tab_18 = {
+        signal: {
+          platform: 'shopee',
+          canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+          price: 27_000_000,
+        },
+        updatedAt: Date.now(),
+        source: 'page',
+      };
+      sessionStore.lookup_tab_18 = {
+        matchStatus: 'exact_listing',
+        masterProduct: {
+          id: '11111111-1111-4111-8111-111111111111',
+          slug: 'iphone-16-pro-256gb',
+          min_price: 27_000_000,
+        },
+        priceAssessment: {
+          verdict: 'inflated_fake_sale',
+          observedPrice: 27_000_000,
+        },
+      };
+      badgeTextByTab.set(18, 'HIT');
+      sessionStore.smart_target_hit_by_tab = {
+        ...((sessionStore.smart_target_hit_by_tab as Record<string, string>) ??
+          {}),
+        '18': 'iphone-16-pro-256gb',
+      };
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matchStatus: 'exact_listing',
+              masterProduct: {
+                id: '11111111-1111-4111-8111-111111111111',
+                slug: 'iphone-16-pro-256gb',
+                min_price: 31_000_000,
+              },
+              priceAssessment: {
+                verdict: 'inflated_fake_sale',
+                observedPrice: 31_000_000,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      activeTabId = 17;
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      const multiPinPlusOther = [
+        ...multiPinBase,
+        {
+          slug: 'galaxy-s25-ultra',
+          targetPriceVnd: 25_000_000,
+          currentPriceVnd: 26_000_000,
+          pinnedAt: pinCreatedAt,
+        },
+      ];
+      localStore.pinnedAlerts = multiPinPlusOther;
+      storageChangedFn!(
+        {
+          pinnedAlerts: {
+            oldValue: multiPinBase,
+            newValue: multiPinPlusOther,
+          },
+        },
+        'local'
+      );
+      await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+      assert.equal(badgeTextByTab.get(18), t('badgeFakeSale'));
+      assert.equal(titleByTab.get(18), t('actionTitle'));
+
+      // P1 regression: navigation occurring BETWEEN RATE_PRODUCT_DETECTED's
+      // URL check and updateActionBadge's URL check clears existing HIT badge,
+      // skips persisting lookup_tab_22, and returns stale:true.
+      localStore.pinnedAlerts = [
+        {
+          slug: 'iphone-16-pro-256gb',
+          targetPriceVnd: 29_000_000,
+          currentPriceVnd: 27_000_000,
+          pinnedAt: pinCreatedAt,
+        },
+      ];
+      tabUrlById.set(22, 'https://shopee.vn/iphone-16-pro-i.1.2');
+      badgeTextByTab.set(22, 'HIT');
+      titleByTab.set(22, 'Rate: Target price reached');
+      sessionStore.smart_target_hit_by_tab = {
+        ...((sessionStore.smart_target_hit_by_tab as Record<string, string>) ??
+          {}),
+        '22': 'iphone-16-pro-256gb',
+      };
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matchStatus: 'exact_listing',
+              masterProduct: {
+                id: '11111111-1111-4111-8111-111111111111',
+                slug: 'iphone-16-pro-256gb',
+                min_price: 27_000_000,
+              },
+              priceAssessment: {
+                verdict: 'inflated_fake_sale',
+                observedPrice: 27_000_000,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      let tab22GetCount = 0;
+      chromeTabs.get = async (id: number) => {
+        if (id === 22) {
+          tab22GetCount += 1;
+          if (tab22GetCount === 1) {
+            // First check (in RATE_PRODUCT_DETECTED) sees product URL;
+            // flip tab URL before updateActionBadge runs its second check.
+            const urlNow = tabUrlById.get(22) ?? '';
+            tabUrlById.set(22, 'https://example.com/');
+            return { id, url: urlNow };
+          }
+        }
+        return origTabsGet(id);
+      };
+      try {
+        const navBetweenResp = await sendMsg(
+          {
+            type: 'RATE_PRODUCT_DETECTED',
+            signal: {
+              platform: 'shopee',
+              canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+              externalItemId: '2',
+              externalShopId: '1',
+              title: 'iPhone 16 Pro 256GB',
+              selectedVariant: null,
+              price: 27_000_000,
+              originalPrice: null,
+              ratingStar: 4.9,
+              ratingCount: 100,
+            },
+          },
+          {
+            id: runtimeId,
+            frameId: 0,
+            url: 'https://shopee.vn/iphone-16-pro-i.1.2',
+            origin: 'https://shopee.vn',
+            tab: {
+              id: 22,
+              active: false,
+              url: 'https://shopee.vn/iphone-16-pro-i.1.2',
+            },
+          }
+        );
+        assert.equal(navBetweenResp.stale, true);
+        assert.equal(badgeTextByTab.get(22), '');
+        assert.equal(titleByTab.get(22), t('actionTitle'));
+        assert.equal('lookup_tab_22' in sessionStore, false);
+        assert.equal('tab_22' in sessionStore, false);
+      } finally {
+        chromeTabs.get = origTabsGet;
+      }
+
+      // Race regression: restoreTabBadgeAfterHit during reached:false clearing
+      // must not overwrite a newer detection on tab 23.
+      tabUrlById.set(23, 'https://shopee.vn/iphone-16-pro-i.1.2');
+      sessionStore.tab_23 = {
+        signal: {
+          platform: 'shopee',
+          canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+          price: 27_000_000,
+        },
+        updatedAt: Date.now(),
+        source: 'page',
+      };
+      sessionStore.lookup_tab_23 = {
+        matchStatus: 'exact_listing',
+        masterProduct: {
+          id: '11111111-1111-4111-8111-111111111111',
+          slug: 'iphone-16-pro-256gb',
+          min_price: 27_000_000,
+        },
+        priceAssessment: {
+          verdict: 'inflated_fake_sale',
+          observedPrice: 27_000_000,
+        },
+      };
+      badgeTextByTab.set(23, 'HIT');
+      sessionStore.smart_target_hit_by_tab = {
+        ...((sessionStore.smart_target_hit_by_tab as Record<string, string>) ??
+          {}),
+        '23': 'iphone-16-pro-256gb',
+      };
+      const tab23CheckGate = { resolve: () => {} };
+      let tab23Paused = false;
+      chromeTabs.get = async (id: number) => {
+        if (id === 23 && !tab23Paused) {
+          tab23Paused = true;
+          await new Promise<void>((resolve) => {
+            tab23CheckGate.resolve = resolve;
+          });
+        }
+        return origTabsGet(id);
+      };
+      try {
+        const clear23Promise = sendMsg(
+          {
+            type: 'RATE_SMART_TARGET_STATUS',
+            slug: 'iphone-16-pro-256gb',
+            reached: false,
+          },
+          trustedSender
+        );
+        await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 20));
+        tabUrlById.set(23, 'https://shopee.vn/galaxy-s25-i.3.4');
+        (globalThis as Record<string, unknown>).fetch = async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              data: {
+                matchStatus: 'exact_listing',
+                masterProduct: {
+                  id: '22222222-2222-4222-8222-222222222222',
+                  slug: 'galaxy-s25-ultra',
+                  min_price: 30_000_000,
+                },
+                priceAssessment: {
+                  verdict: 'above_market',
+                  observedPrice: 30_000_000,
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        const newDetect23Promise = sendMsg(
+          {
+            type: 'RATE_PRODUCT_DETECTED',
+            signal: {
+              platform: 'shopee',
+              canonicalUrl: 'https://shopee.vn/galaxy-s25-i.3.4',
+              externalItemId: '4',
+              externalShopId: '3',
+              title: 'Galaxy S25 Ultra',
+              selectedVariant: null,
+              price: 30_000_000,
+              originalPrice: null,
+              ratingStar: 4.8,
+              ratingCount: 50,
+            },
+          },
+          {
+            id: runtimeId,
+            frameId: 0,
+            url: 'https://shopee.vn/galaxy-s25-i.3.4',
+            origin: 'https://shopee.vn',
+            tab: {
+              id: 23,
+              active: false,
+              url: 'https://shopee.vn/galaxy-s25-i.3.4',
+            },
+          }
+        );
+        await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 20));
+        tab23CheckGate.resolve();
+        const [clear23Resp] = await Promise.all([
+          clear23Promise,
+          newDetect23Promise,
+        ]);
+        assert.equal(clear23Resp.applied, false);
+        const tab23After = sessionStore.tab_23 as
+          { signal?: { canonicalUrl?: string } } | undefined;
+        assert.equal(
+          tab23After?.signal?.canonicalUrl,
+          'https://shopee.vn/galaxy-s25-i.3.4'
+        );
+        const lookup23After = sessionStore.lookup_tab_23 as
+          { masterProduct?: { slug?: string } } | undefined;
+        assert.equal(lookup23After?.masterProduct?.slug, 'galaxy-s25-ultra');
+      } finally {
+        chromeTabs.get = origTabsGet;
+      }
     } finally {
       if (prevFetch4 === undefined) {
         delete (globalThis as Record<string, unknown>).fetch;
