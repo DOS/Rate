@@ -30,6 +30,8 @@ const ANCHOR_ISO = new Date(ANCHOR_MS).toISOString();
 const DAY_MS = 86_400_000;
 const TEN_SCALE_FORBIDDEN_RE = /(?<!\d)\/\s*10(?!\d)|thang\s*10/i;
 const TYPOGRAPHIC_DASH_RE = /[\u2013\u2014]/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 function makeMcpRequest(
   body: string,
@@ -678,6 +680,173 @@ describe('DOS/Rate#5963 advise_buy_or_wait MCP tool & A2A skill sync', () => {
       assert.equal(doc.includes('15 localized tools'), false);
       assert.equal(TEN_SCALE_FORBIDDEN_RE.test(doc), false);
       assert.equal(TYPOGRAPHIC_DASH_RE.test(doc), false);
+    }
+  });
+
+  it('truncates astral emoji and flag sequences without lone surrogates at maxLen and markdown caps (DOS/Rate#6157)', () => {
+    const baseResult = {
+      slug: 'sony-wh-1000xm5',
+      locale: 'en' as const,
+      currency: 'VND' as const,
+      verdict: 'buy_now' as const,
+      dataStatus: 'ok' as const,
+      insufficientData: false,
+      confidence: 88,
+      confidenceBand: 'high' as const,
+      suggestedTargetPriceVnd: 6_490_000,
+      reasons: [] as string[],
+      signals: {
+        omnibusStatus: 'omnibus_30d_certified' as const,
+        omnibusVerdict: 'verified_omnibus_reduction' as const,
+        isOmnibusCertified: true,
+        observedSpanDays: 60,
+        validObservationCount: 40,
+        percentile90d: 5,
+        cycle90dSignal: 'buy_now_floor' as const,
+        lowestInStockPriceVnd: 6_490_000,
+        claimedOriginalPriceVnd: 7_490_000,
+        priorFloorPriceVnd: 7_290_000,
+        low90dVnd: 6_490_000,
+        high90dVnd: 7_490_000,
+        median90dVnd: 7_290_000,
+        deltaVsPriorFloorPct: -11,
+        claimedVsPriorFloorMarkupPct: 2.7,
+        trustedOfferCount: 2,
+        inStockOfferCount: 3,
+        outOfStockOfferCount: 0,
+        reviewTrustStatus: 'verified' as const,
+        reviewAuthenticPct: 91,
+        reviewTotalAnalyzed: 32,
+        stockCount: 3,
+        windowTruncated: false,
+      },
+      observedAt: ANCHOR_ISO,
+      canonicalUrl: 'https://rate.vn/earbuds/sony-wh-1000xm5',
+    };
+
+    const sanitizeCases: Array<{
+      label: string;
+      slug: string;
+      reason: string;
+      observedAt: string;
+      expectedSlugTail: string;
+      expectedReasonTail: string;
+      expectedObservedTail: string;
+    }> = [
+      {
+        label: 'fire emoji straddling cap',
+        slug: `${'s'.repeat(119)}🔥`,
+        reason: `${'r'.repeat(279)}🔥`,
+        observedAt: `${'t'.repeat(63)}🔥`,
+        expectedSlugTail: 's'.repeat(119),
+        expectedReasonTail: 'r'.repeat(279),
+        expectedObservedTail: 't'.repeat(63),
+      },
+      {
+        label: 'phone emoji straddling cap',
+        slug: `${'s'.repeat(119)}📱`,
+        reason: `${'r'.repeat(279)}📱`,
+        observedAt: `${'t'.repeat(63)}📱`,
+        expectedSlugTail: 's'.repeat(119),
+        expectedReasonTail: 'r'.repeat(279),
+        expectedObservedTail: 't'.repeat(63),
+      },
+      {
+        label: 'VN flag first pair straddling cap',
+        slug: `${'s'.repeat(119)}🇻🇳`,
+        reason: `${'r'.repeat(279)}🇻🇳`,
+        observedAt: `${'t'.repeat(63)}🇻🇳`,
+        expectedSlugTail: 's'.repeat(119),
+        expectedReasonTail: 'r'.repeat(279),
+        expectedObservedTail: 't'.repeat(63),
+      },
+      {
+        label: 'VN flag second pair straddling cap',
+        slug: `${'s'.repeat(117)}🇻🇳`,
+        reason: `${'r'.repeat(277)}🇻🇳`,
+        observedAt: `${'t'.repeat(61)}🇻🇳`,
+        expectedSlugTail: `${'s'.repeat(117)}\uD83C\uDDFB`,
+        expectedReasonTail: `${'r'.repeat(277)}\uD83C\uDDFB`,
+        expectedObservedTail: `${'t'.repeat(61)}\uD83C\uDDFB`,
+      },
+    ];
+
+    for (const tc of sanitizeCases) {
+      const md = formatBuyOrWaitMarkdown({
+        ...baseResult,
+        slug: tc.slug,
+        reasons: [tc.reason],
+        observedAt: tc.observedAt,
+      });
+      assert.equal(LONE_SURROGATE_RE.test(md), false, tc.label);
+      assert.ok(md.length <= 4_000, tc.label);
+      const headerLine = md.split('\n')[0]!;
+      assert.equal(
+        headerLine,
+        `### Buy or wait advice: ${tc.expectedSlugTail}`,
+        tc.label
+      );
+      assert.ok(md.includes(`\n- ${tc.expectedReasonTail}\n`), tc.label);
+      assert.ok(md.endsWith(`| Updated: ${tc.expectedObservedTail}`), tc.label);
+    }
+
+    // Exercise MAX_SUMMARY_MARKDOWN_CHARS - 3 (3997) boundary directly
+    const marker = 'MARKER_6157';
+    const probe = formatBuyOrWaitMarkdown({
+      ...baseResult,
+      canonicalUrl: 'https://rate.vn/',
+      observedAt: marker,
+    });
+    const markerStart = probe.indexOf(marker);
+    assert.ok(markerStart > 0);
+
+    const markdownCases: Array<{
+      label: string;
+      emoji: string;
+      targetIdx: number;
+      expectedPrefixTail: string;
+    }> = [
+      {
+        label: 'markdown cap splits fire emoji',
+        emoji: '🔥',
+        targetIdx: 3_996,
+        expectedPrefixTail: 'a'.repeat(10),
+      },
+      {
+        label: 'markdown cap splits phone emoji',
+        emoji: '📱',
+        targetIdx: 3_996,
+        expectedPrefixTail: 'a'.repeat(10),
+      },
+      {
+        label: 'markdown cap splits VN flag first pair',
+        emoji: '🇻🇳',
+        targetIdx: 3_996,
+        expectedPrefixTail: 'a'.repeat(10),
+      },
+      {
+        label: 'markdown cap splits VN flag second pair',
+        emoji: '🇻🇳',
+        targetIdx: 3_994,
+        expectedPrefixTail: `${'a'.repeat(10)}\uD83C\uDDFB`,
+      },
+    ];
+
+    for (const tc of markdownCases) {
+      const lead = 'a'.repeat(10);
+      const urlPad = tc.targetIdx - lead.length - markerStart;
+      assert.ok(urlPad >= 0, tc.label);
+      const md = formatBuyOrWaitMarkdown({
+        ...baseResult,
+        canonicalUrl: `https://rate.vn/${'p'.repeat(urlPad)}`,
+        observedAt: `${lead}${tc.emoji}${'z'.repeat(10)}`,
+      });
+      assert.ok(md.length <= 4_000, tc.label);
+      assert.ok(md.endsWith('...'), tc.label);
+      assert.equal(LONE_SURROGATE_RE.test(md), false, tc.label);
+      const withoutEllipsis = md.slice(0, -3);
+      assert.equal(withoutEllipsis.length, 3_996, tc.label);
+      assert.ok(withoutEllipsis.endsWith(tc.expectedPrefixTail), tc.label);
     }
   });
 });
