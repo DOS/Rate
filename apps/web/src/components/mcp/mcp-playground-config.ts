@@ -4,6 +4,7 @@ import {
   type CanonicalCategorySlug,
 } from '@/lib/canonical-category-slugs';
 import {
+  CONTROL_CHARS_RE,
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
@@ -275,6 +276,21 @@ export interface McpPlaygroundCopy {
   readonly resourcesListError: string;
   readonly resourcesLoadedAnnouncement: string;
   readonly tabText: string;
+  readonly completionButton: string;
+  readonly completionLoadingButton: string;
+  readonly completionSuggestionsLabel: string;
+  readonly completionArgLabel: string;
+  readonly completionQueryLabel: string;
+  readonly completionQueryPlaceholder: string;
+  readonly completionEmpty: string;
+  readonly completionNotSupported: string;
+  readonly completionError: string;
+  readonly completionAppliedAnnouncement: string;
+  readonly completionLoadedAnnouncement: string;
+  readonly completionCopyCurlAriaLabel: string;
+  readonly completionCurlHeading: string;
+  readonly completionHasMoreHint: string;
+  readonly completionPlaceholderHint: string;
 }
 
 export type McpResponseErrorKind =
@@ -305,6 +321,30 @@ export interface McpJsonRpcRequest {
   };
 }
 
+export type McpCompletionRef =
+  | {
+      readonly type: 'ref/prompt';
+      readonly name: string;
+    }
+  | {
+      readonly type: 'ref/resource';
+      readonly uri: string;
+    };
+
+export interface McpCompletionResult {
+  readonly ok: boolean;
+  readonly statusCode: number;
+  readonly values: readonly string[];
+  readonly total: number | null;
+  readonly hasMore: boolean;
+  readonly methodNotFound: boolean;
+  readonly latencyMs: number | null;
+  readonly byteLength: number;
+  readonly truncated: boolean;
+  readonly errorKind: McpResponseErrorKind;
+  readonly errorMessage: string | null;
+}
+
 export interface McpJsonRpcGenericRequest {
   readonly jsonrpc: '2.0';
   readonly id: number | string;
@@ -314,7 +354,8 @@ export interface McpJsonRpcGenericRequest {
     | 'prompts/get'
     | 'resources/list'
     | 'resources/templates/list'
-    | 'resources/read';
+    | 'resources/read'
+    | 'completion/complete';
   readonly params: Record<string, unknown>;
 }
 
@@ -368,6 +409,11 @@ export const AI_DIGEST_INSPECTOR_CATEGORIES: readonly CanonicalCategorySlug[] =
   ALL_CANONICAL_CATEGORY_SLUGS;
 export const MCP_RESOURCE_URI_MAX_LENGTH = 264;
 export const MCP_PROMPT_NAME_MAX_LENGTH = 64;
+export const MCP_COMPLETION_MAX_QUERY_LENGTH = 128;
+export const MCP_COMPLETION_MAX_RESPONSE_BYTES = 65_536;
+export const MCP_COMPLETION_MAX_VALUES = 20;
+export const MCP_COMPLETION_MAX_VALUE_LENGTH = 200;
+export const MCP_COMPLETION_TIMEOUT_MS = 8_000;
 export const MCP_PLAYGROUND_TIMEOUT_MS = 15_000;
 export const MCP_PLAYGROUND_MAX_RESPONSE_BYTES = 1_048_576;
 export const MCP_PLAYGROUND_MAX_ARGS_CHARS = 8_192;
@@ -381,6 +427,8 @@ export const MCP_PLAYGROUND_FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
 
 const SAFE_TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,63}$/;
 const SAFE_PROMPT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const SAFE_COMPLETION_ARG_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
+const METHOD_NOT_FOUND_TEXT_RE = /method not found/i;
 const MCP_RESOURCE_URI_SYNTAX_RE =
   /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
 const MCP_RESOURCE_TEMPLATE_URI_RE =
@@ -529,6 +577,26 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Không thể tải danh sách tài nguyên từ /api/mcp. Bạn vẫn có thể nhập URI thủ công hoặc thử lại.',
     resourcesLoadedAnnouncement: 'Đã tải danh sách tài nguyên từ máy chủ.',
     tabText: 'Nội dung',
+    completionButton: 'Gợi ý',
+    completionLoadingButton: 'Đang gợi ý...',
+    completionSuggestionsLabel: 'Gợi ý tự động (completion/complete)',
+    completionArgLabel: 'Tham số gợi ý',
+    completionQueryLabel: 'Từ khóa tiền tố',
+    completionQueryPlaceholder: 'Nhập tiền tố, ví dụ: iphone',
+    completionEmpty: 'Không tìm thấy gợi ý phù hợp.',
+    completionNotSupported:
+      'Máy chủ hiện tại chưa bật completion/complete (-32601). Bạn vẫn có thể nhập giá trị thủ công.',
+    completionError:
+      'Không thể tải gợi ý tự động. Bạn vẫn có thể nhập giá trị thủ công.',
+    completionAppliedAnnouncement: 'Đã áp dụng gợi ý',
+    completionLoadedAnnouncement: 'Đã tải gợi ý tự động',
+    completionCopyCurlAriaLabel:
+      'Sao chép lệnh cURL completion/complete JSON-RPC 2.0',
+    completionCurlHeading: 'cURL (completion/complete)',
+    completionHasMoreHint:
+      'Đang hiển thị các gợi ý đầu tiên. Nhập thêm ký tự để thu hẹp.',
+    completionPlaceholderHint:
+      'Chọn một mẫu tài nguyên động để bật gợi ý tự động cho biến {slug}.',
   },
   en: {
     badge: 'Interactive Sandbox',
@@ -667,6 +735,27 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Could not load resource list from /api/mcp. Enter a URI manually or retry.',
     resourcesLoadedAnnouncement: 'Loaded resource list from server.',
     tabText: 'Text',
+    completionButton: 'Suggest',
+    completionLoadingButton: 'Suggesting...',
+    completionSuggestionsLabel:
+      'Autocomplete suggestions (completion/complete)',
+    completionArgLabel: 'Argument',
+    completionQueryLabel: 'Prefix query',
+    completionQueryPlaceholder: 'Type prefix, e.g. iphone',
+    completionEmpty: 'No matching suggestions found.',
+    completionNotSupported:
+      'The current server has not enabled completion/complete (-32601) yet. You can still enter values manually.',
+    completionError:
+      'Could not load autocomplete suggestions. You can still enter values manually.',
+    completionAppliedAnnouncement: 'Applied suggestion',
+    completionLoadedAnnouncement: 'Loaded autocomplete suggestions',
+    completionCopyCurlAriaLabel:
+      'Copy completion/complete JSON-RPC 2.0 cURL command',
+    completionCurlHeading: 'cURL (completion/complete)',
+    completionHasMoreHint:
+      'Showing top suggestions. Type more characters to narrow down.',
+    completionPlaceholderHint:
+      'Select a dynamic resource template to enable autocomplete for {slug}.',
   },
 };
 
@@ -1948,10 +2037,10 @@ function normalizeMarkdownDashes(text: string): string {
   return sanitizeLoneSurrogates(text).replace(/[\u2013\u2014]/g, '-');
 }
 
-function sanitizeMcpDisplayText(raw: unknown, maxLen = 400): string {
+export function sanitizeMcpDisplayText(raw: unknown, maxLen = 400): string {
   if (typeof raw !== 'string') return '';
   return normalizeMarkdownDashes(raw)
-    .replace(HAS_CONTROL_CHAR_RE, ' ')
+    .replace(CONTROL_CHARS_RE, ' ')
     .trim()
     .slice(0, maxLen);
 }
@@ -2472,6 +2561,847 @@ export function formatMcpResourceReadCurlSnippet(
     buildMcpResourceReadRequest(uri, 1),
     endpointUrl
   );
+}
+
+function sanitizeCompletionQueryValue(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return sanitizeLoneSurrogates(raw)
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .slice(0, MCP_COMPLETION_MAX_QUERY_LENGTH);
+}
+
+function isSafeCompletionRef(ref: McpCompletionRef): McpCompletionRef | null {
+  if (!ref || typeof ref !== 'object') return null;
+  if (ref.type === 'ref/prompt') {
+    const name = typeof ref.name === 'string' ? ref.name.trim() : '';
+    if (
+      !name ||
+      name.length > MCP_PROMPT_NAME_MAX_LENGTH ||
+      !SAFE_PROMPT_NAME_RE.test(name)
+    ) {
+      return null;
+    }
+    return { type: 'ref/prompt', name };
+  }
+  if (ref.type === 'ref/resource') {
+    const uri = typeof ref.uri === 'string' ? ref.uri.trim() : '';
+    if (
+      !uri ||
+      uri.length > MCP_RESOURCE_URI_MAX_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(uri) ||
+      HAS_LONE_SURROGATE_RE.test(uri) ||
+      uri.includes('..') ||
+      (!MCP_RESOURCE_TEMPLATE_URI_RE.test(uri) &&
+        !MCP_RESOURCE_URI_SYNTAX_RE.test(uri))
+    ) {
+      return null;
+    }
+    return { type: 'ref/resource', uri };
+  }
+  return null;
+}
+
+export function buildMcpCompleteRequest(options: {
+  readonly ref: McpCompletionRef;
+  readonly argumentName: string;
+  readonly value: string;
+  readonly contextArgs?: Readonly<Record<string, string>>;
+  readonly requestId?: number | string;
+}): McpJsonRpcGenericRequest | null {
+  const safeRef = isSafeCompletionRef(options.ref);
+  if (!safeRef) return null;
+  const argName =
+    typeof options.argumentName === 'string' ? options.argumentName.trim() : '';
+  if (
+    !argName ||
+    MCP_PLAYGROUND_FORBIDDEN_KEYS.has(argName.toLowerCase()) ||
+    !SAFE_COMPLETION_ARG_NAME_RE.test(argName)
+  ) {
+    return null;
+  }
+  const safeValue = sanitizeCompletionQueryValue(options.value);
+  const params: Record<string, unknown> = {
+    ref: safeRef,
+    argument: {
+      name: argName,
+      value: safeValue,
+    },
+  };
+  if (isPlainRecord(options.contextArgs)) {
+    const ctx: Record<string, string> = Object.create(null) as Record<
+      string,
+      string
+    >;
+    let count = 0;
+    for (const key of Object.keys(options.contextArgs)) {
+      if (count >= 10) break;
+      if (
+        MCP_PLAYGROUND_FORBIDDEN_KEYS.has(key.toLowerCase()) ||
+        !SAFE_COMPLETION_ARG_NAME_RE.test(key)
+      ) {
+        continue;
+      }
+      const rawVal = options.contextArgs[key];
+      if (typeof rawVal !== 'string') continue;
+      setOwnProperty(ctx, key, sanitizeCompletionQueryValue(rawVal));
+      count += 1;
+    }
+    if (count > 0) {
+      params.context = { arguments: ctx };
+    }
+  }
+  return {
+    jsonrpc: '2.0',
+    id: normalizeSafeRpcId(options.requestId ?? 1),
+    method: 'completion/complete',
+    params,
+  };
+}
+
+export function formatMcpCompleteCurlSnippet(options: {
+  readonly ref: McpCompletionRef;
+  readonly argumentName: string;
+  readonly value: string;
+  readonly contextArgs?: Readonly<Record<string, string>>;
+  readonly endpointUrl?: string;
+}): string {
+  const payload = buildMcpCompleteRequest({
+    ref: options.ref,
+    argumentName: options.argumentName,
+    value: options.value,
+    contextArgs: options.contextArgs,
+    requestId: 1,
+  });
+  if (!payload) return '';
+  return formatGenericMcpCurlSnippet(
+    payload,
+    options.endpointUrl ?? MCP_PLAYGROUND_CANONICAL_URL
+  );
+}
+
+export function parseMcpCompletionResponse(
+  rawText: string,
+  statusCode: number,
+  latencyMs: number | null,
+  options?: {
+    readonly truncated?: boolean;
+    readonly byteLength?: number;
+    readonly locale?: McpPlaygroundLocale;
+    readonly maxValues?: number;
+  }
+): McpCompletionResult {
+  const locale = options?.locale ?? 'vi';
+  const copy = MCP_PLAYGROUND_COPY[locale];
+  const safeStatus =
+    Number.isFinite(statusCode) && statusCode >= 0 ? Math.trunc(statusCode) : 0;
+  const httpOk = safeStatus >= 200 && safeStatus < 300;
+  const byteLength = options?.byteLength ?? utf8ByteLength(rawText);
+  const truncated = Boolean(
+    options?.truncated || byteLength > MCP_COMPLETION_MAX_RESPONSE_BYTES
+  );
+  const maxValues = Math.min(
+    Math.max(1, Math.trunc(options?.maxValues ?? MCP_COMPLETION_MAX_VALUES)),
+    MCP_COMPLETION_MAX_VALUES
+  );
+
+  if (truncated) {
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs,
+      byteLength,
+      truncated: true,
+      errorKind: 'too_large',
+      errorMessage: copy.statusTooLarge,
+    };
+  }
+
+  const boundedText = rawText;
+  if (!boundedText.trim()) {
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs,
+      byteLength,
+      truncated: false,
+      errorKind: 'invalid_json',
+      errorMessage: copy.completionError,
+    };
+  }
+
+  const candidate = unwrapSseJsonPayload(boundedText);
+  const parsed = parseSafeJson(candidate);
+  if (!parsed.ok || !isPlainRecord(parsed.value)) {
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs,
+      byteLength,
+      truncated: false,
+      errorKind: 'invalid_json',
+      errorMessage: copy.completionError,
+    };
+  }
+
+  if (isPlainRecord(parsed.value.error)) {
+    const code = parsed.value.error.code;
+    const rawMsg =
+      typeof parsed.value.error.message === 'string'
+        ? parsed.value.error.message
+        : '';
+    const isMethodNotFound =
+      code === -32601 || METHOD_NOT_FOUND_TEXT_RE.test(rawMsg);
+    if (isMethodNotFound) {
+      return {
+        ok: false,
+        statusCode: safeStatus,
+        values: [],
+        total: null,
+        hasMore: false,
+        methodNotFound: true,
+        latencyMs,
+        byteLength,
+        truncated: false,
+        errorKind: null,
+        errorMessage: copy.completionNotSupported,
+      };
+    }
+    const cleanMsg = sanitizeMcpDisplayText(rawMsg, 240);
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs,
+      byteLength,
+      truncated: false,
+      errorKind: null,
+      errorMessage: cleanMsg || copy.completionError,
+    };
+  }
+
+  if (!httpOk) {
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs,
+      byteLength,
+      truncated: false,
+      errorKind: null,
+      errorMessage: copy.completionError,
+    };
+  }
+
+  const result = parsed.value.result;
+  if (!isPlainRecord(result) || !isPlainRecord(result.completion)) {
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs,
+      byteLength,
+      truncated: false,
+      errorKind: 'invalid_json',
+      errorMessage: copy.completionError,
+    };
+  }
+
+  const completion = result.completion;
+  if (!Array.isArray(completion.values)) {
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs,
+      byteLength,
+      truncated: false,
+      errorKind: 'invalid_json',
+      errorMessage: copy.completionError,
+    };
+  }
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  let uniqueOverflow = false;
+  for (const entry of completion.values.slice(0, 100)) {
+    if (typeof entry !== 'string') continue;
+    const clean = sanitizeMcpDisplayText(
+      entry,
+      MCP_COMPLETION_MAX_VALUE_LENGTH
+    );
+    if (!clean || seen.has(clean)) continue;
+    if (deduped.length >= maxValues) {
+      uniqueOverflow = true;
+      break;
+    }
+    seen.add(clean);
+    deduped.push(clean);
+  }
+
+  const rawTotal = completion.total;
+  const total =
+    typeof rawTotal === 'number' &&
+    Number.isInteger(rawTotal) &&
+    rawTotal >= 0 &&
+    Number.isSafeInteger(rawTotal)
+      ? rawTotal
+      : null;
+  const hasMore =
+    completion.hasMore === true ||
+    uniqueOverflow ||
+    (total !== null && total > deduped.length);
+
+  return {
+    ok: true,
+    statusCode: safeStatus,
+    values: deduped,
+    total,
+    hasMore,
+    methodNotFound: false,
+    latencyMs,
+    byteLength,
+    truncated: false,
+    errorKind: null,
+    errorMessage: null,
+  };
+}
+
+export async function executeMcpCompleteCall(options: {
+  readonly ref: McpCompletionRef;
+  readonly argumentName: string;
+  readonly value: string;
+  readonly contextArgs?: Readonly<Record<string, string>>;
+  readonly locale: McpPlaygroundLocale;
+  readonly endpoint?: string;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly maxValues?: number;
+  readonly requestId?: number | string;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+}): Promise<McpCompletionResult> {
+  const {
+    locale,
+    endpoint = MCP_PLAYGROUND_ENDPOINT,
+    timeoutMs = MCP_COMPLETION_TIMEOUT_MS,
+    maxBytes = MCP_COMPLETION_MAX_RESPONSE_BYTES,
+    maxValues = MCP_COMPLETION_MAX_VALUES,
+    signal,
+    fetchImpl = fetch,
+    now = () => performance.now(),
+  } = options;
+  const copy = MCP_PLAYGROUND_COPY[locale];
+
+  const payload = buildMcpCompleteRequest({
+    ref: options.ref,
+    argumentName: options.argumentName,
+    value: options.value,
+    contextArgs: options.contextArgs,
+    requestId: options.requestId ?? 1,
+  });
+  if (!payload) {
+    return {
+      ok: false,
+      statusCode: 0,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs: null,
+      byteLength: 0,
+      truncated: false,
+      errorKind: 'invalid_json',
+      errorMessage: copy.completionError,
+    };
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let callerAborted = false;
+
+  const onCallerAbort = () => {
+    callerAborted = true;
+    controller.abort();
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      return {
+        ok: false,
+        statusCode: 0,
+        values: [],
+        total: null,
+        hasMore: false,
+        methodNotFound: false,
+        latencyMs: null,
+        byteLength: 0,
+        truncated: false,
+        errorKind: 'aborted',
+        errorMessage: null,
+      };
+    }
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      controller.abort();
+    },
+    Math.max(1, timeoutMs)
+  );
+
+  const start = now();
+  try {
+    const response = await fetchImpl(endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const { text, byteLength, truncated } = await readBoundedText(
+      response,
+      maxBytes,
+      controller.signal
+    );
+    const latencyMs = Math.max(0, Math.round(now() - start));
+    return parseMcpCompletionResponse(text, response.status, latencyMs, {
+      truncated,
+      byteLength,
+      locale,
+      maxValues,
+    });
+  } catch (err) {
+    const isAbort =
+      timedOut ||
+      callerAborted ||
+      (typeof err === 'object' &&
+        err !== null &&
+        'name' in err &&
+        (err as { name?: unknown }).name === 'AbortError');
+    if (timedOut) {
+      return {
+        ok: false,
+        statusCode: 0,
+        values: [],
+        total: null,
+        hasMore: false,
+        methodNotFound: false,
+        latencyMs: Math.max(0, Math.round(now() - start)),
+        byteLength: 0,
+        truncated: false,
+        errorKind: 'timeout',
+        errorMessage: copy.statusTimeout,
+      };
+    }
+    if (isAbort) {
+      return {
+        ok: false,
+        statusCode: 0,
+        values: [],
+        total: null,
+        hasMore: false,
+        methodNotFound: false,
+        latencyMs: null,
+        byteLength: 0,
+        truncated: false,
+        errorKind: 'aborted',
+        errorMessage: null,
+      };
+    }
+    return {
+      ok: false,
+      statusCode: 0,
+      values: [],
+      total: null,
+      hasMore: false,
+      methodNotFound: false,
+      latencyMs: null,
+      byteLength: 0,
+      truncated: false,
+      errorKind: 'network_error',
+      errorMessage: copy.statusNetworkError,
+    };
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onCallerAbort);
+    }
+  }
+}
+
+type TemplateToken =
+  | { readonly kind: 'lit'; readonly text: string }
+  | { readonly kind: 'var'; readonly name: string };
+
+function tokenizeUriTemplate(uriTemplate: string): readonly TemplateToken[] {
+  if (typeof uriTemplate !== 'string' || !uriTemplate) return [];
+  const tokens: TemplateToken[] = [];
+  const re = /\{([a-zA-Z][a-zA-Z0-9_]*)\}/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(uriTemplate)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push({
+        kind: 'lit',
+        text: uriTemplate.slice(lastIndex, match.index),
+      });
+    }
+    const name = match[1]!;
+    if (MCP_PLAYGROUND_FORBIDDEN_KEYS.has(name.toLowerCase())) {
+      return [];
+    }
+    tokens.push({ kind: 'var', name });
+    lastIndex = match.index + match[0].length;
+    if (tokens.length > 16) return [];
+  }
+  if (lastIndex < uriTemplate.length) {
+    tokens.push({ kind: 'lit', text: uriTemplate.slice(lastIndex) });
+  }
+  return tokens;
+}
+
+export function extractTemplatePlaceholders(
+  uriTemplate: string
+): readonly string[] {
+  const tokens = tokenizeUriTemplate(uriTemplate);
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    if (tok.kind === 'var' && !seen.has(tok.name)) {
+      seen.add(tok.name);
+      names.push(tok.name);
+    }
+  }
+  return names;
+}
+
+export function matchResourceTemplateUri(
+  uriTemplate: string,
+  currentUri: string
+): {
+  readonly matched: boolean;
+  readonly placeholders: readonly string[];
+  readonly values: Record<string, string>;
+} {
+  const emptyValues: Record<string, string> = Object.create(null) as Record<
+    string,
+    string
+  >;
+  const tokens = tokenizeUriTemplate(uriTemplate);
+  const placeholders: string[] = [];
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    if (tok.kind === 'var' && !seen.has(tok.name)) {
+      seen.add(tok.name);
+      placeholders.push(tok.name);
+    }
+  }
+  if (tokens.length === 0 || placeholders.length === 0) {
+    return { matched: false, placeholders: [], values: emptyValues };
+  }
+  const trimmed = typeof currentUri === 'string' ? currentUri.trim() : '';
+  if (!trimmed) {
+    return { matched: false, placeholders, values: emptyValues };
+  }
+  const values: Record<string, string> = Object.create(null) as Record<
+    string,
+    string
+  >;
+  let pos = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok.kind === 'lit') {
+      if (!trimmed.startsWith(tok.text, pos)) {
+        return { matched: false, placeholders, values: emptyValues };
+      }
+      pos += tok.text.length;
+      continue;
+    }
+    const nextTok = tokens[i + 1];
+    let rawSegment: string;
+    if (nextTok && nextTok.kind === 'lit') {
+      const nextIdx = trimmed.indexOf(nextTok.text, pos);
+      if (nextIdx === -1) {
+        return { matched: false, placeholders, values: emptyValues };
+      }
+      rawSegment = trimmed.slice(pos, nextIdx);
+      pos = nextIdx;
+    } else {
+      rawSegment = trimmed.slice(pos);
+      pos = trimmed.length;
+    }
+    if (rawSegment.includes('/')) {
+      return { matched: false, placeholders, values: emptyValues };
+    }
+    const isUnfilled =
+      rawSegment === `{${tok.name}}` ||
+      rawSegment.includes('{') ||
+      rawSegment.includes('}');
+    setOwnProperty(
+      values,
+      tok.name,
+      isUnfilled ? '' : sanitizeCompletionQueryValue(rawSegment)
+    );
+  }
+  if (pos !== trimmed.length) {
+    return { matched: false, placeholders, values: emptyValues };
+  }
+  return { matched: true, placeholders, values };
+}
+
+export function applyResourceTemplateCompletion(
+  uriTemplate: string,
+  placeholderName: string,
+  rawValue: string,
+  currentUri?: string
+): string {
+  const safeValue = sanitizeLoneSurrogates(rawValue)
+    .replace(CONTROL_CHARS_RE, '')
+    .replace(/[/{}\s]+/g, '')
+    .replace(/\.\.+/g, '')
+    .slice(0, 128);
+  const tokens = tokenizeUriTemplate(uriTemplate);
+  if (
+    !safeValue ||
+    tokens.length === 0 ||
+    !SAFE_COMPLETION_ARG_NAME_RE.test(placeholderName) ||
+    !tokens.some((tok) => tok.kind === 'var' && tok.name === placeholderName)
+  ) {
+    return currentUri ?? uriTemplate;
+  }
+  const existing = currentUri
+    ? matchResourceTemplateUri(uriTemplate, currentUri)
+    : null;
+  const parts: string[] = [];
+  for (const tok of tokens) {
+    if (tok.kind === 'lit') {
+      parts.push(tok.text);
+    } else if (tok.name === placeholderName) {
+      parts.push(safeValue);
+    } else {
+      const sibling = existing?.matched ? existing.values[tok.name] : '';
+      parts.push(sibling ? sibling : `{${tok.name}}`);
+    }
+  }
+  return parts.join('').slice(0, MCP_RESOURCE_URI_MAX_LENGTH);
+}
+
+export type ApplyPromptArgResult =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly message: string };
+
+export function applyPromptArgCompletion(
+  rawArgsJson: string,
+  argName: string,
+  value: string,
+  locale: McpPlaygroundLocale = 'vi'
+): ApplyPromptArgResult {
+  const copy = MCP_PLAYGROUND_COPY[locale];
+  if (
+    !SAFE_COMPLETION_ARG_NAME_RE.test(argName) ||
+    MCP_PLAYGROUND_FORBIDDEN_KEYS.has(argName.toLowerCase())
+  ) {
+    return { ok: false, message: copy.invalidArgsObject };
+  }
+  const trimmed = typeof rawArgsJson === 'string' ? rawArgsJson.trim() : '';
+  let base: Record<string, unknown>;
+  if (!trimmed) {
+    base = Object.create(null) as Record<string, unknown>;
+  } else {
+    const parsed = parseMcpArgumentsInput(rawArgsJson, locale);
+    if (!parsed.ok) {
+      return { ok: false, message: parsed.message };
+    }
+    base = stripUnsafeJsonKeys(parsed.args) as Record<string, unknown>;
+  }
+  setOwnProperty(
+    base,
+    argName,
+    sanitizeMcpDisplayText(value, MCP_COMPLETION_MAX_VALUE_LENGTH)
+  );
+  return { ok: true, text: JSON.stringify(base, null, 2) };
+}
+
+export function resolveSelectedResourceTemplate(
+  templates: readonly McpListedResourceTemplate[],
+  currentUri: string,
+  explicitTemplateUri?: string | null,
+  preferredPlaceholder?: string | null
+): {
+  readonly template: McpListedResourceTemplate;
+  readonly placeholders: readonly string[];
+  readonly placeholder: string;
+  readonly queryValue: string;
+  readonly filledValues: Readonly<Record<string, string>>;
+  readonly contextArgs: Readonly<Record<string, string>>;
+} | null {
+  const buildResolution = (
+    template: McpListedResourceTemplate,
+    placeholders: readonly string[],
+    values: Record<string, string>
+  ) => {
+    const preferred =
+      preferredPlaceholder && placeholders.includes(preferredPlaceholder)
+        ? preferredPlaceholder
+        : null;
+    const firstUnfilled =
+      placeholders.find((name) => !values[name]) ?? placeholders[0]!;
+    const placeholder = preferred ?? firstUnfilled;
+    const contextArgs: Record<string, string> = Object.create(null) as Record<
+      string,
+      string
+    >;
+    for (const name of placeholders) {
+      if (name !== placeholder && values[name]) {
+        setOwnProperty(contextArgs, name, values[name]!);
+      }
+    }
+    return {
+      template,
+      placeholders,
+      placeholder,
+      queryValue: values[placeholder] ?? '',
+      filledValues: values,
+      contextArgs,
+    };
+  };
+
+  const trimmed = typeof currentUri === 'string' ? currentUri.trim() : '';
+  if (explicitTemplateUri) {
+    const matchedTpl = templates.find(
+      (t) => t.uriTemplate === explicitTemplateUri
+    );
+    if (matchedTpl) {
+      const m = matchResourceTemplateUri(matchedTpl.uriTemplate, trimmed);
+      if (m.placeholders.length > 0) {
+        return buildResolution(
+          matchedTpl,
+          m.placeholders,
+          m.matched ? m.values : (Object.create(null) as Record<string, string>)
+        );
+      }
+    }
+  }
+  for (const tpl of templates) {
+    if (trimmed === tpl.uriTemplate) {
+      const m = matchResourceTemplateUri(tpl.uriTemplate, trimmed);
+      if (m.placeholders.length > 0) {
+        return buildResolution(tpl, m.placeholders, m.values);
+      }
+    }
+  }
+  for (const tpl of templates) {
+    const m = matchResourceTemplateUri(tpl.uriTemplate, trimmed);
+    if (m.matched && m.placeholders.length > 0) {
+      return buildResolution(tpl, m.placeholders, m.values);
+    }
+  }
+  return null;
+}
+
+export function computeResourceUriTransition(input: {
+  readonly templates: readonly McpListedResourceTemplate[];
+  readonly staticResourceUris: readonly string[];
+  readonly prevUri: string;
+  readonly nextUri: string;
+  readonly prevSelectedTemplateUri: string | null;
+  readonly prevArgName: string;
+  readonly explicitTemplateUri?: string | null;
+  readonly preserveCompletion?: boolean;
+}): {
+  readonly nextSelectedTemplateUri: string | null;
+  readonly shouldResetCompletion: boolean;
+  readonly nextArgName: string;
+  readonly nextQuery: string | null;
+} {
+  if (input.explicitTemplateUri !== undefined) {
+    return {
+      nextSelectedTemplateUri: input.explicitTemplateUri,
+      shouldResetCompletion: !input.preserveCompletion,
+      nextArgName: input.preserveCompletion ? input.prevArgName : '',
+      nextQuery: null,
+    };
+  }
+
+  const trimmedNext =
+    typeof input.nextUri === 'string' ? input.nextUri.trim() : '';
+  const isStaticMatch = input.staticResourceUris.includes(trimmedNext);
+  if (isStaticMatch) {
+    return {
+      nextSelectedTemplateUri: null,
+      shouldResetCompletion: true,
+      nextArgName: '',
+      nextQuery: null,
+    };
+  }
+
+  const isExactTemplate = input.templates.some(
+    (t) => t.uriTemplate === trimmedNext
+  );
+  if (isExactTemplate) {
+    return {
+      nextSelectedTemplateUri: trimmedNext,
+      shouldResetCompletion: true,
+      nextArgName: '',
+      nextQuery: null,
+    };
+  }
+
+  const prevResolved = resolveSelectedResourceTemplate(
+    input.templates,
+    input.prevUri,
+    input.prevSelectedTemplateUri,
+    input.prevArgName || null
+  );
+  const nextResolved = resolveSelectedResourceTemplate(
+    input.templates,
+    trimmedNext,
+    null,
+    input.prevArgName || null
+  );
+  const nextSelectedTemplateUri = nextResolved?.template.uriTemplate ?? null;
+  const sameTemplateAndPlaceholder =
+    Boolean(nextSelectedTemplateUri) &&
+    prevResolved?.template.uriTemplate === nextSelectedTemplateUri &&
+    prevResolved?.placeholder === nextResolved?.placeholder;
+
+  return {
+    nextSelectedTemplateUri,
+    shouldResetCompletion: true,
+    nextArgName: sameTemplateAndPlaceholder ? input.prevArgName : '',
+    nextQuery: null,
+  };
 }
 
 export function parseMcpPromptsListResponse(

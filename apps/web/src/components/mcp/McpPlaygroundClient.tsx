@@ -12,6 +12,7 @@ import {
   AI_DIGEST_INSPECTOR_FORMATS,
   MCP_AGENT_RECIPES,
   MCP_CLIENT_CONFIGS,
+  MCP_COMPLETION_MAX_QUERY_LENGTH,
   MCP_PLAYGROUND_CANONICAL_URL,
   MCP_PLAYGROUND_COPY,
   MCP_PLAYGROUND_MAX_ARGS_CHARS,
@@ -19,10 +20,14 @@ import {
   MCP_RESOURCE_URI_MAX_LENGTH,
   MCP_TOOL_PRESETS,
   MCP_TOOL_PRESET_GROUPS,
+  applyPromptArgCompletion,
+  applyResourceTemplateCompletion,
   buildDefaultPromptArgs,
+  computeResourceUriTransition,
   copyMcpTextSafe,
   doesAiDigestResponseMatchParams,
   executeAiDigestInspectorCall,
+  executeMcpCompleteCall,
   executeMcpPlaygroundCall,
   executeMcpPromptGetCall,
   executeMcpPromptsListCall,
@@ -30,16 +35,19 @@ import {
   executeMcpResourceTemplatesListCall,
   executeMcpResourcesListCall,
   formatAiDigestCurlSnippet,
+  formatMcpCompleteCurlSnippet,
   formatMcpCurlSnippet,
   formatMcpPromptGetCurlSnippet,
   formatMcpResourceReadCurlSnippet,
   formatPresetArgsJson,
   parseMcpArgumentsInput,
   resolveRecipeStepSelection,
+  resolveSelectedResourceTemplate,
   validateMcpResourceUriInput,
   type AiDigestInspectorFormat,
   type McpAgentRecipeId,
   type McpClientConfigId,
+  type McpCompletionResult,
   type McpListedPrompt,
   type McpListedResource,
   type McpListedResourceTemplate,
@@ -60,8 +68,10 @@ type CopyTarget =
   | 'output'
   | 'prompt-curl'
   | 'prompt-output'
+  | 'prompt-completion-curl'
   | 'resource-curl'
   | 'resource-output'
+  | 'resource-completion-curl'
   | 'config'
   | 'digest-curl'
   | 'digest-output';
@@ -112,9 +122,13 @@ export default function McpPlaygroundClient({
   const promptArgsInputId = useId();
   const promptArgsErrorId = useId();
   const promptOutputTabPrefix = useId();
+  const promptCompletionArgId = useId();
+  const promptCompletionQueryId = useId();
   const resourceUriInputId = useId();
   const resourceUriErrorId = useId();
   const resourceOutputTabPrefix = useId();
+  const resourceCompletionArgId = useId();
+  const resourceCompletionQueryId = useId();
   const clientTabPrefix = useId();
   const digestFormatTabPrefix = useId();
   const digestLocaleId = useId();
@@ -154,6 +168,12 @@ export default function McpPlaygroundClient({
   const [promptResponse, setPromptResponse] =
     useState<ParsedMcpResponse | null>(null);
   const [promptOutputTab, setPromptOutputTab] = useState<McpOutputTab>('json');
+  const [promptCompleteArgName, setPromptCompleteArgName] =
+    useState<string>('');
+  const [promptCompleteQuery, setPromptCompleteQuery] = useState<string>('');
+  const [promptCompleteLoading, setPromptCompleteLoading] = useState(false);
+  const [promptCompleteResult, setPromptCompleteResult] =
+    useState<McpCompletionResult | null>(null);
 
   // Dynamic Resources tester state
   const [resourcesList, setResourcesList] = useState<
@@ -174,6 +194,19 @@ export default function McpPlaygroundClient({
     useState<ParsedMcpResponse | null>(null);
   const [resourceOutputTab, setResourceOutputTab] =
     useState<McpOutputTab>('json');
+  const [selectedResourceTemplateUri, setSelectedResourceTemplateUri] =
+    useState<string | null>(null);
+  const [resourceCompleteArgName, setResourceCompleteArgName] =
+    useState<string>('');
+  const [resourceCompleteQuery, setResourceCompleteQuery] = useState<
+    string | null
+  >(null);
+  const [resourceCompleteLoading, setResourceCompleteLoading] = useState(false);
+  const [resourceCompleteResult, setResourceCompleteResult] = useState<{
+    readonly templateUri: string;
+    readonly placeholder: string;
+    readonly result: McpCompletionResult;
+  } | null>(null);
 
   const [digestFormat, setDigestFormat] =
     useState<AiDigestInspectorFormat>('json');
@@ -200,10 +233,14 @@ export default function McpPlaygroundClient({
   const selectedPromptNameRef = useRef('');
   const promptRunAbortRef = useRef<AbortController | null>(null);
   const promptRunSeqRef = useRef(0);
+  const promptCompleteAbortRef = useRef<AbortController | null>(null);
+  const promptCompleteSeqRef = useRef(0);
   const resourcesListAbortRef = useRef<AbortController | null>(null);
   const resourcesListSeqRef = useRef(0);
   const resourceRunAbortRef = useRef<AbortController | null>(null);
   const resourceRunSeqRef = useRef(0);
+  const resourceCompleteAbortRef = useRef<AbortController | null>(null);
+  const resourceCompleteSeqRef = useRef(0);
   const digestAbortRef = useRef<AbortController | null>(null);
   const digestSeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -236,8 +273,10 @@ export default function McpPlaygroundClient({
       abortRef.current?.abort();
       promptsListAbortRef.current?.abort();
       promptRunAbortRef.current?.abort();
+      promptCompleteAbortRef.current?.abort();
       resourcesListAbortRef.current?.abort();
       resourceRunAbortRef.current?.abort();
+      resourceCompleteAbortRef.current?.abort();
       digestAbortRef.current?.abort();
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (liveTimerRef.current) clearTimeout(liveTimerRef.current);
@@ -267,6 +306,76 @@ export default function McpPlaygroundClient({
       null,
     [promptsList, selectedPromptName]
   );
+
+  const activePromptCompleteArgName = useMemo(() => {
+    if (!selectedPrompt || selectedPrompt.arguments.length === 0) return '';
+    if (
+      promptCompleteArgName &&
+      selectedPrompt.arguments.some((a) => a.name === promptCompleteArgName)
+    ) {
+      return promptCompleteArgName;
+    }
+    return (
+      selectedPrompt.arguments.find((a) => a.name !== 'locale')?.name ??
+      selectedPrompt.arguments[0]!.name
+    );
+  }, [selectedPrompt, promptCompleteArgName]);
+
+  const promptCompleteCurlSnippet = useMemo(() => {
+    if (!selectedPrompt || !activePromptCompleteArgName) return '';
+    return formatMcpCompleteCurlSnippet({
+      ref: { type: 'ref/prompt', name: selectedPrompt.name },
+      argumentName: activePromptCompleteArgName,
+      value: promptCompleteQuery,
+      endpointUrl: MCP_PLAYGROUND_CANONICAL_URL,
+    });
+  }, [selectedPrompt, activePromptCompleteArgName, promptCompleteQuery]);
+
+  const resolvedResourceTemplate = useMemo(
+    () =>
+      resolveSelectedResourceTemplate(
+        resourceTemplates,
+        resourceUri,
+        selectedResourceTemplateUri,
+        resourceCompleteArgName || null
+      ),
+    [
+      resourceTemplates,
+      resourceUri,
+      selectedResourceTemplateUri,
+      resourceCompleteArgName,
+    ]
+  );
+
+  const effectiveResourceCompleteQuery =
+    resourceCompleteQuery ?? resolvedResourceTemplate?.queryValue ?? '';
+
+  const activeResourceCompleteResult = useMemo(() => {
+    if (!resourceCompleteResult || !resolvedResourceTemplate) return null;
+    if (
+      resourceCompleteResult.templateUri !==
+        resolvedResourceTemplate.template.uriTemplate ||
+      resourceCompleteResult.placeholder !==
+        resolvedResourceTemplate.placeholder
+    ) {
+      return null;
+    }
+    return resourceCompleteResult.result;
+  }, [resourceCompleteResult, resolvedResourceTemplate]);
+
+  const resourceCompleteCurlSnippet = useMemo(() => {
+    if (!resolvedResourceTemplate) return '';
+    return formatMcpCompleteCurlSnippet({
+      ref: {
+        type: 'ref/resource',
+        uri: resolvedResourceTemplate.template.uriTemplate,
+      },
+      argumentName: resolvedResourceTemplate.placeholder,
+      value: effectiveResourceCompleteQuery,
+      contextArgs: resolvedResourceTemplate.contextArgs,
+      endpointUrl: MCP_PLAYGROUND_CANONICAL_URL,
+    });
+  }, [resolvedResourceTemplate, effectiveResourceCompleteQuery]);
 
   const selectedClient = useMemo(
     () =>
@@ -447,6 +556,13 @@ export default function McpPlaygroundClient({
             JSON.stringify(buildDefaultPromptArgs(fallback, locale), null, 2)
           );
           setPromptArgsError(null);
+          setPromptCompleteArgName(
+            fallback.arguments.find((a) => a.name !== 'locale')?.name ??
+              fallback.arguments[0]?.name ??
+              ''
+          );
+          setPromptCompleteQuery('');
+          setPromptCompleteResult(null);
         }
       }
       announce(`${copy.promptsLoadedAnnouncement} (${outcome.prompts.length})`);
@@ -468,7 +584,18 @@ export default function McpPlaygroundClient({
     promptRunAbortRef.current?.abort();
     promptRunAbortRef.current = null;
     promptRunSeqRef.current += 1;
+    promptCompleteAbortRef.current?.abort();
+    promptCompleteAbortRef.current = null;
+    promptCompleteSeqRef.current += 1;
     setPromptRunning(false);
+    setPromptCompleteLoading(false);
+    setPromptCompleteResult(null);
+    setPromptCompleteQuery('');
+    setPromptCompleteArgName(
+      prompt.arguments.find((a) => a.name !== 'locale')?.name ??
+        prompt.arguments[0]?.name ??
+        ''
+    );
     selectedPromptNameRef.current = prompt.name;
     setSelectedPromptName(prompt.name);
     setPromptArgsText(
@@ -476,6 +603,80 @@ export default function McpPlaygroundClient({
     );
     setPromptArgsError(null);
     setPromptResponse(null);
+  };
+
+  const handleCancelPromptCompletion = () => {
+    promptCompleteAbortRef.current?.abort();
+    promptCompleteAbortRef.current = null;
+    promptCompleteSeqRef.current += 1;
+    setPromptCompleteLoading(false);
+  };
+
+  const handleRequestPromptCompletion = async () => {
+    if (!selectedPrompt || !activePromptCompleteArgName) return;
+    promptCompleteAbortRef.current?.abort();
+    const controller = new AbortController();
+    promptCompleteAbortRef.current = controller;
+    const seq = ++promptCompleteSeqRef.current;
+    setPromptCompleteLoading(true);
+
+    try {
+      const outcome = await executeMcpCompleteCall({
+        ref: { type: 'ref/prompt', name: selectedPrompt.name },
+        argumentName: activePromptCompleteArgName,
+        value: promptCompleteQuery,
+        locale,
+        requestId: seq,
+        signal: controller.signal,
+      });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        promptCompleteSeqRef.current !== seq ||
+        outcome.errorKind === 'aborted'
+      ) {
+        return;
+      }
+      setPromptCompleteResult(outcome);
+      if (outcome.ok) {
+        announce(
+          `${copy.completionLoadedAnnouncement} (${outcome.values.length})`
+        );
+      } else if (outcome.errorMessage) {
+        announce(outcome.errorMessage);
+      }
+    } finally {
+      if (promptCompleteAbortRef.current === controller) {
+        promptCompleteAbortRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        promptCompleteSeqRef.current === seq
+      ) {
+        setPromptCompleteLoading(false);
+      }
+    }
+  };
+
+  const handleApplyPromptSuggestion = (value: string) => {
+    if (!activePromptCompleteArgName) return;
+    const updated = applyPromptArgCompletion(
+      promptArgsText,
+      activePromptCompleteArgName,
+      value,
+      locale
+    );
+    if (!updated.ok) {
+      setPromptArgsError(updated.message);
+      announce(updated.message);
+      return;
+    }
+    setPromptArgsText(updated.text);
+    setPromptArgsError(null);
+    announce(
+      `${copy.completionAppliedAnnouncement}: ${activePromptCompleteArgName}=${value}`
+    );
   };
 
   const handleCancelPromptRun = () => {
@@ -611,7 +812,13 @@ export default function McpPlaygroundClient({
     setResourceRunning(false);
   };
 
-  const handleResourceUriChange = (nextUri: string) => {
+  const handleResourceUriChange = (
+    nextUri: string,
+    options?: {
+      readonly templateUri?: string | null;
+      readonly preserveCompletion?: boolean;
+    }
+  ) => {
     resourceRunAbortRef.current?.abort();
     resourceRunAbortRef.current = null;
     resourceRunSeqRef.current += 1;
@@ -619,6 +826,129 @@ export default function McpPlaygroundClient({
     setResourceResponse(null);
     setResourceUriError(null);
     setResourceUri(nextUri);
+
+    const transition = computeResourceUriTransition({
+      templates: resourceTemplates,
+      staticResourceUris: resourcesList.map((r) => r.uri),
+      prevUri: resourceUri,
+      nextUri,
+      prevSelectedTemplateUri: selectedResourceTemplateUri,
+      prevArgName: resourceCompleteArgName,
+      explicitTemplateUri: options?.templateUri,
+      preserveCompletion: options?.preserveCompletion,
+    });
+
+    setSelectedResourceTemplateUri(transition.nextSelectedTemplateUri);
+    if (transition.shouldResetCompletion) {
+      resourceCompleteAbortRef.current?.abort();
+      resourceCompleteAbortRef.current = null;
+      resourceCompleteSeqRef.current += 1;
+      setResourceCompleteLoading(false);
+      setResourceCompleteResult(null);
+      setResourceCompleteQuery(transition.nextQuery);
+      setResourceCompleteArgName(transition.nextArgName);
+    }
+  };
+
+  const handleCancelResourceCompletion = () => {
+    resourceCompleteAbortRef.current?.abort();
+    resourceCompleteAbortRef.current = null;
+    resourceCompleteSeqRef.current += 1;
+    setResourceCompleteLoading(false);
+  };
+
+  const handleRequestResourceCompletion = async () => {
+    if (!resolvedResourceTemplate) return;
+    const targetTemplateUri = resolvedResourceTemplate.template.uriTemplate;
+    const targetPlaceholder = resolvedResourceTemplate.placeholder;
+    const queryValue =
+      resourceCompleteQuery ?? resolvedResourceTemplate.queryValue;
+    setResourceCompleteArgName(targetPlaceholder);
+    resourceCompleteAbortRef.current?.abort();
+    const controller = new AbortController();
+    resourceCompleteAbortRef.current = controller;
+    const seq = ++resourceCompleteSeqRef.current;
+    setResourceCompleteLoading(true);
+
+    try {
+      const outcome = await executeMcpCompleteCall({
+        ref: {
+          type: 'ref/resource',
+          uri: targetTemplateUri,
+        },
+        argumentName: targetPlaceholder,
+        value: queryValue,
+        contextArgs: resolvedResourceTemplate.contextArgs,
+        locale,
+        requestId: seq,
+        signal: controller.signal,
+      });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        resourceCompleteSeqRef.current !== seq ||
+        outcome.errorKind === 'aborted'
+      ) {
+        return;
+      }
+      setResourceCompleteResult({
+        templateUri: targetTemplateUri,
+        placeholder: targetPlaceholder,
+        result: outcome,
+      });
+      if (outcome.ok) {
+        announce(
+          `${copy.completionLoadedAnnouncement} (${outcome.values.length})`
+        );
+      } else if (outcome.errorMessage) {
+        announce(outcome.errorMessage);
+      }
+    } finally {
+      if (resourceCompleteAbortRef.current === controller) {
+        resourceCompleteAbortRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        resourceCompleteSeqRef.current === seq
+      ) {
+        setResourceCompleteLoading(false);
+      }
+    }
+  };
+
+  const handleApplyResourceSuggestion = (value: string) => {
+    if (!resolvedResourceTemplate || !resourceCompleteResult) return;
+    const targetTemplateUri = resolvedResourceTemplate.template.uriTemplate;
+    if (resourceCompleteResult.templateUri !== targetTemplateUri) return;
+    const targetPlaceholder = resourceCompleteResult.placeholder;
+    const filledUri = applyResourceTemplateCompletion(
+      targetTemplateUri,
+      targetPlaceholder,
+      value,
+      resourceUri
+    );
+    const nextMatch = resolveSelectedResourceTemplate(
+      [resolvedResourceTemplate.template],
+      filledUri,
+      targetTemplateUri
+    );
+    const nextUnfilled = nextMatch?.placeholders.find(
+      (name) => !nextMatch.filledValues[name]
+    );
+    handleResourceUriChange(filledUri, {
+      templateUri: targetTemplateUri,
+      preserveCompletion: !nextUnfilled,
+    });
+    if (nextUnfilled) {
+      setResourceCompleteArgName(nextUnfilled);
+      setResourceCompleteQuery(null);
+      setResourceCompleteResult(null);
+    } else {
+      setResourceCompleteArgName(targetPlaceholder);
+      setResourceCompleteQuery(value);
+    }
+    announce(`${copy.completionAppliedAnnouncement}: ${filledUri}`);
   };
 
   const handleReadResource = async () => {
@@ -1524,6 +1854,208 @@ export default function McpPlaygroundClient({
                       ))}
                     </div>
                   ) : null}
+
+                  {selectedPrompt.arguments.length > 0 &&
+                  activePromptCompleteArgName ? (
+                    <div
+                      className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[12px]"
+                      data-testid="mcp-prompt-completions"
+                    >
+                      <div className="mb-[8px] text-[12px] font-semibold text-fg-primary">
+                        {copy.completionSuggestionsLabel}
+                      </div>
+                      <div className="grid grid-cols-1 gap-[10px] lg:grid-cols-12">
+                        <div className="min-w-0 lg:col-span-7">
+                          <div className="flex flex-wrap items-end gap-[8px]">
+                            <div className="flex flex-col gap-[4px]">
+                              <label
+                                htmlFor={promptCompletionArgId}
+                                className="text-[12px] font-medium text-fg-secondary"
+                              >
+                                {copy.completionArgLabel}
+                              </label>
+                              <select
+                                id={promptCompletionArgId}
+                                value={activePromptCompleteArgName}
+                                onChange={(event) => {
+                                  promptCompleteAbortRef.current?.abort();
+                                  promptCompleteAbortRef.current = null;
+                                  promptCompleteSeqRef.current += 1;
+                                  setPromptCompleteLoading(false);
+                                  setPromptCompleteResult(null);
+                                  setPromptCompleteArgName(event.target.value);
+                                }}
+                                className="min-h-[44px] rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[10px] font-mono text-[12px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                              >
+                                {selectedPrompt.arguments.map((arg) => (
+                                  <option key={arg.name} value={arg.name}>
+                                    {arg.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="flex min-w-[160px] flex-1 flex-col gap-[4px]">
+                              <label
+                                htmlFor={promptCompletionQueryId}
+                                className="text-[12px] font-medium text-fg-secondary"
+                              >
+                                {copy.completionQueryLabel}
+                              </label>
+                              <input
+                                id={promptCompletionQueryId}
+                                type="text"
+                                value={promptCompleteQuery}
+                                onChange={(event) => {
+                                  promptCompleteAbortRef.current?.abort();
+                                  promptCompleteAbortRef.current = null;
+                                  promptCompleteSeqRef.current += 1;
+                                  setPromptCompleteLoading(false);
+                                  setPromptCompleteQuery(event.target.value);
+                                }}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter') {
+                                    event.preventDefault();
+                                    void handleRequestPromptCompletion();
+                                  }
+                                }}
+                                placeholder={copy.completionQueryPlaceholder}
+                                maxLength={MCP_COMPLETION_MAX_QUERY_LENGTH}
+                                spellCheck={false}
+                                className="min-h-[44px] w-full rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[10px] font-mono text-[12px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                              />
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={handleRequestPromptCompletion}
+                              disabled={promptCompleteLoading}
+                              className="min-h-[44px]"
+                            >
+                              <RouteUiIcon
+                                name="arrowClockwise"
+                                aria-hidden="true"
+                              />
+                              <span>
+                                {promptCompleteLoading
+                                  ? copy.completionLoadingButton
+                                  : copy.completionButton}
+                              </span>
+                            </Button>
+                            {promptCompleteLoading ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={handleCancelPromptCompletion}
+                                className="min-h-[44px]"
+                              >
+                                <RouteUiIcon
+                                  name="xCircle"
+                                  aria-hidden="true"
+                                />
+                                <span>{copy.cancelButton}</span>
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() =>
+                                handleCopy(
+                                  'prompt-completion-curl',
+                                  promptCompleteCurlSnippet,
+                                  copy.copiedCurlAnnouncement
+                                )
+                              }
+                              aria-label={copy.completionCopyCurlAriaLabel}
+                              className="min-h-[44px]"
+                            >
+                              {copyState?.target === 'prompt-completion-curl' &&
+                              copyState.ok ? (
+                                <RouteUiIcon name="check2" aria-hidden="true" />
+                              ) : (
+                                <RouteUiIcon
+                                  name="clipboard"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>
+                                {copyState?.target === 'prompt-completion-curl'
+                                  ? copyState.ok
+                                    ? copy.copiedLabel
+                                    : copy.copyFailedLabel
+                                  : copy.copyCurlButton}
+                              </span>
+                            </Button>
+                          </div>
+
+                          {promptCompleteResult ? (
+                            <div className="mt-[10px]">
+                              {promptCompleteResult.methodNotFound ? (
+                                <div
+                                  role="note"
+                                  className="rounded-[8px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[10px] text-[12px] text-status-warn-fg"
+                                >
+                                  {copy.completionNotSupported}
+                                </div>
+                              ) : !promptCompleteResult.ok ? (
+                                <div
+                                  role="alert"
+                                  className="rounded-[8px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg p-[10px] text-[12px] text-status-bad-fg"
+                                >
+                                  {promptCompleteResult.errorMessage ??
+                                    copy.completionError}
+                                </div>
+                              ) : promptCompleteResult.values.length === 0 ? (
+                                <p className="mb-[0px]! text-[12px] text-fg-secondary">
+                                  {copy.completionEmpty}
+                                </p>
+                              ) : (
+                                <>
+                                  <div
+                                    role="group"
+                                    aria-label={copy.completionSuggestionsLabel}
+                                    className="flex flex-wrap gap-[6px]"
+                                  >
+                                    {promptCompleteResult.values.map((val) => (
+                                      <button
+                                        key={val}
+                                        type="button"
+                                        onClick={() =>
+                                          handleApplyPromptSuggestion(val)
+                                        }
+                                        className="inline-flex min-h-[44px] items-center rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[12px] py-[6px] font-mono text-[12px] text-fg-primary transition-colors hover:border-ink-primary/60 hover:bg-brand-bg/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                                      >
+                                        {val}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  {promptCompleteResult.hasMore ? (
+                                    <p className="mt-[6px] mb-[0px]! text-[11px] text-fg-secondary">
+                                      {copy.completionHasMoreHint}
+                                    </p>
+                                  ) : null}
+                                </>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="min-w-0 lg:col-span-5">
+                          <div className="mb-[4px] text-[12px] font-medium text-fg-secondary">
+                            {copy.completionCurlHeading}
+                          </div>
+                          <pre
+                            role="region"
+                            aria-label={copy.completionCopyCurlAriaLabel}
+                            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+                            tabIndex={0}
+                            className="m-0 max-h-[120px] w-full overflow-auto rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] font-mono text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                          >
+                            <code>{promptCompleteCurlSnippet}</code>
+                          </pre>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -1900,22 +2432,243 @@ export default function McpPlaygroundClient({
                 {copy.resourcesTemplatesHint}
               </p>
               <div className="flex flex-wrap gap-[8px]">
-                {resourceTemplates.map((tpl) => (
-                  <button
-                    key={tpl.uriTemplate}
-                    type="button"
-                    onClick={() => handleResourceUriChange(tpl.uriTemplate)}
-                    className="inline-flex min-h-[44px] max-w-full flex-col items-start justify-center rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[10px] py-[6px] text-left transition-colors hover:border-ink-primary/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
-                  >
-                    <span className="text-[12px] font-semibold text-fg-primary">
-                      {tpl.title}
-                    </span>
-                    <code className="break-all font-mono text-[10px] text-ink-primary">
-                      {tpl.uriTemplate}
-                    </code>
-                  </button>
-                ))}
+                {resourceTemplates.map((tpl) => {
+                  const isTplSelected =
+                    resolvedResourceTemplate?.template.uriTemplate ===
+                    tpl.uriTemplate;
+                  return (
+                    <button
+                      key={tpl.uriTemplate}
+                      type="button"
+                      aria-pressed={isTplSelected}
+                      onClick={() => handleResourceUriChange(tpl.uriTemplate)}
+                      className={cn(
+                        'inline-flex min-h-[44px] max-w-full flex-col items-start justify-center rounded-[8px] border-[1px] border-solid px-[10px] py-[6px] text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
+                        isTplSelected
+                          ? 'border-ink-primary bg-brand-bg/70'
+                          : 'border-border-strong bg-surface hover:border-ink-primary/60'
+                      )}
+                    >
+                      <span className="text-[12px] font-semibold text-fg-primary">
+                        {tpl.title}
+                      </span>
+                      <code className="break-all font-mono text-[10px] text-ink-primary">
+                        {tpl.uriTemplate}
+                      </code>
+                    </button>
+                  );
+                })}
               </div>
+
+              {resolvedResourceTemplate ? (
+                <div
+                  className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[12px]"
+                  data-testid="mcp-resource-completions"
+                >
+                  <div className="mb-[8px] text-[12px] font-semibold text-fg-primary">
+                    {copy.completionSuggestionsLabel}{' '}
+                    <code className="font-mono text-ink-primary">
+                      {`{${resolvedResourceTemplate.placeholder}}`}
+                    </code>
+                  </div>
+                  <div className="grid grid-cols-1 gap-[10px] lg:grid-cols-12">
+                    <div className="min-w-0 lg:col-span-7">
+                      <div className="flex flex-wrap items-end gap-[8px]">
+                        {resolvedResourceTemplate.placeholders.length > 1 ? (
+                          <div className="flex flex-col gap-[4px]">
+                            <label
+                              htmlFor={resourceCompletionArgId}
+                              className="text-[12px] font-medium text-fg-secondary"
+                            >
+                              {copy.completionArgLabel}
+                            </label>
+                            <select
+                              id={resourceCompletionArgId}
+                              value={resolvedResourceTemplate.placeholder}
+                              onChange={(event) => {
+                                resourceCompleteAbortRef.current?.abort();
+                                resourceCompleteAbortRef.current = null;
+                                resourceCompleteSeqRef.current += 1;
+                                setResourceCompleteLoading(false);
+                                setResourceCompleteResult(null);
+                                setResourceCompleteQuery(null);
+                                setResourceCompleteArgName(event.target.value);
+                              }}
+                              className="min-h-[44px] rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[10px] font-mono text-[12px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                            >
+                              {resolvedResourceTemplate.placeholders.map(
+                                (name) => (
+                                  <option key={name} value={name}>
+                                    {name}
+                                  </option>
+                                )
+                              )}
+                            </select>
+                          </div>
+                        ) : null}
+                        <div className="flex min-w-[160px] flex-1 flex-col gap-[4px]">
+                          <label
+                            htmlFor={resourceCompletionQueryId}
+                            className="text-[12px] font-medium text-fg-secondary"
+                          >
+                            {copy.completionQueryLabel}
+                          </label>
+                          <input
+                            id={resourceCompletionQueryId}
+                            type="text"
+                            value={effectiveResourceCompleteQuery}
+                            onChange={(event) => {
+                              resourceCompleteAbortRef.current?.abort();
+                              resourceCompleteAbortRef.current = null;
+                              resourceCompleteSeqRef.current += 1;
+                              setResourceCompleteLoading(false);
+                              setResourceCompleteQuery(event.target.value);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                void handleRequestResourceCompletion();
+                              }
+                            }}
+                            placeholder={copy.completionQueryPlaceholder}
+                            maxLength={MCP_COMPLETION_MAX_QUERY_LENGTH}
+                            spellCheck={false}
+                            className="min-h-[44px] w-full rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[10px] font-mono text-[12px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                          />
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={handleRequestResourceCompletion}
+                          disabled={resourceCompleteLoading}
+                          className="min-h-[44px]"
+                        >
+                          <RouteUiIcon
+                            name="arrowClockwise"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {resourceCompleteLoading
+                              ? copy.completionLoadingButton
+                              : copy.completionButton}
+                          </span>
+                        </Button>
+                        {resourceCompleteLoading ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={handleCancelResourceCompletion}
+                            className="min-h-[44px]"
+                          >
+                            <RouteUiIcon name="xCircle" aria-hidden="true" />
+                            <span>{copy.cancelButton}</span>
+                          </Button>
+                        ) : null}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() =>
+                            handleCopy(
+                              'resource-completion-curl',
+                              resourceCompleteCurlSnippet,
+                              copy.copiedCurlAnnouncement
+                            )
+                          }
+                          aria-label={copy.completionCopyCurlAriaLabel}
+                          className="min-h-[44px]"
+                        >
+                          {copyState?.target === 'resource-completion-curl' &&
+                          copyState.ok ? (
+                            <RouteUiIcon name="check2" aria-hidden="true" />
+                          ) : (
+                            <RouteUiIcon name="clipboard" aria-hidden="true" />
+                          )}
+                          <span>
+                            {copyState?.target === 'resource-completion-curl'
+                              ? copyState.ok
+                                ? copy.copiedLabel
+                                : copy.copyFailedLabel
+                              : copy.copyCurlButton}
+                          </span>
+                        </Button>
+                      </div>
+
+                      {activeResourceCompleteResult ? (
+                        <div className="mt-[10px]">
+                          {activeResourceCompleteResult.methodNotFound ? (
+                            <div
+                              role="note"
+                              className="rounded-[8px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[10px] text-[12px] text-status-warn-fg"
+                            >
+                              {copy.completionNotSupported}
+                            </div>
+                          ) : !activeResourceCompleteResult.ok ? (
+                            <div
+                              role="alert"
+                              className="rounded-[8px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg p-[10px] text-[12px] text-status-bad-fg"
+                            >
+                              {activeResourceCompleteResult.errorMessage ??
+                                copy.completionError}
+                            </div>
+                          ) : activeResourceCompleteResult.values.length ===
+                            0 ? (
+                            <p className="mb-[0px]! text-[12px] text-fg-secondary">
+                              {copy.completionEmpty}
+                            </p>
+                          ) : (
+                            <>
+                              <div
+                                role="group"
+                                aria-label={copy.completionSuggestionsLabel}
+                                className="flex flex-wrap gap-[6px]"
+                              >
+                                {activeResourceCompleteResult.values.map(
+                                  (val) => (
+                                    <button
+                                      key={val}
+                                      type="button"
+                                      onClick={() =>
+                                        handleApplyResourceSuggestion(val)
+                                      }
+                                      className="inline-flex min-h-[44px] items-center rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[12px] py-[6px] font-mono text-[12px] text-fg-primary transition-colors hover:border-ink-primary/60 hover:bg-brand-bg/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                                    >
+                                      {val}
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                              {activeResourceCompleteResult.hasMore ? (
+                                <p className="mt-[6px] mb-[0px]! text-[11px] text-fg-secondary">
+                                  {copy.completionHasMoreHint}
+                                </p>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="min-w-0 lg:col-span-5">
+                      <div className="mb-[4px] text-[12px] font-medium text-fg-secondary">
+                        {copy.completionCurlHeading}
+                      </div>
+                      <pre
+                        role="region"
+                        aria-label={copy.completionCopyCurlAriaLabel}
+                        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+                        tabIndex={0}
+                        className="m-0 max-h-[120px] w-full overflow-auto rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] font-mono text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                      >
+                        <code>{resourceCompleteCurlSnippet}</code>
+                      </pre>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-[10px] mb-[0px]! text-[12px] text-fg-secondary">
+                  {copy.completionPlaceholderHint}
+                </p>
+              )}
             </div>
           ) : null}
 
