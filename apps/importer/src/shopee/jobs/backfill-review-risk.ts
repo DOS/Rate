@@ -549,58 +549,123 @@ function buildKmpTable(pattern: string): Int32Array {
   return lps;
 }
 
+function kmpIndexOf(input: string, pattern: string): number {
+  const m = pattern.length;
+  const n = input.length;
+  if (m === 0 || m > n) return -1;
+  if (m <= 64) return input.indexOf(pattern);
+  const lps = buildKmpTable(pattern);
+  let j = 0;
+  for (let i = 0; i < n; i += 1) {
+    const code = input.charCodeAt(i);
+    while (j > 0 && code !== pattern.charCodeAt(j)) {
+      j = lps[j - 1]!;
+    }
+    if (code === pattern.charCodeAt(j)) {
+      j += 1;
+      if (j === m) {
+        return i - m + 1;
+      }
+    }
+  }
+  return -1;
+}
+
 function appendCandidateSpans(input: string, secret: string, spans: RedactSpan[]): void {
   const m = secret.length;
-  if (m === 0 || m > input.length) return;
-  const firstIdx = input.indexOf(secret);
-  if (firstIdx === -1) return;
+  const n = input.length;
+  if (m === 0 || m > n) return;
 
-  let curStart = firstIdx;
-  let curEnd = firstIdx + m;
+  if (m <= 64) {
+    const firstIdx = input.indexOf(secret);
+    if (firstIdx === -1) return;
 
-  if (curEnd < input.length) {
-    const lps = buildKmpTable(secret);
-    if (lps[m - 1]! === 0) {
-      let pos = curEnd;
-      while (pos <= input.length - m) {
-        const idx = input.indexOf(secret, pos);
-        if (idx === -1) break;
-        appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
-        curStart = idx;
-        curEnd = idx + m;
-        pos = curEnd;
-      }
-    } else {
-      let j = lps[m - 1]!;
-      for (let i = curEnd; i < input.length; i += 1) {
-        const code = input.charCodeAt(i);
-        while (j > 0 && code !== secret.charCodeAt(j)) {
-          j = lps[j - 1]!;
+    let curStart = firstIdx;
+    let curEnd = firstIdx + m;
+
+    if (curEnd < n) {
+      const lps = buildKmpTable(secret);
+      if (lps[m - 1]! === 0) {
+        let pos = curEnd;
+        while (pos <= n - m) {
+          const idx = input.indexOf(secret, pos);
+          if (idx === -1) break;
+          appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
+          curStart = idx;
+          curEnd = idx + m;
+          pos = curEnd;
         }
-        if (code === secret.charCodeAt(j)) {
-          j += 1;
-          if (j === m) {
-            const matchStart = i - m + 1;
-            const matchEnd = i + 1;
-            if (matchStart < curEnd) {
-              if (matchEnd > curEnd) curEnd = matchEnd;
-            } else {
-              appendArrayElement(spans, {
-                start: curStart,
-                end: curEnd,
-                replacement: '[REDACTED]',
-              });
-              curStart = matchStart;
-              curEnd = matchEnd;
+      } else {
+        let j = lps[m - 1]!;
+        for (let i = curEnd; i < n; i += 1) {
+          const code = input.charCodeAt(i);
+          while (j > 0 && code !== secret.charCodeAt(j)) {
+            j = lps[j - 1]!;
+          }
+          if (code === secret.charCodeAt(j)) {
+            j += 1;
+            if (j === m) {
+              const matchStart = i - m + 1;
+              const matchEnd = i + 1;
+              if (matchStart < curEnd) {
+                if (matchEnd > curEnd) curEnd = matchEnd;
+              } else {
+                appendArrayElement(spans, {
+                  start: curStart,
+                  end: curEnd,
+                  replacement: '[REDACTED]',
+                });
+                curStart = matchStart;
+                curEnd = matchEnd;
+              }
+              j = lps[m - 1]!;
             }
-            j = lps[m - 1]!;
           }
         }
       }
     }
+
+    appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
+    return;
   }
 
-  appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
+  // Run pure KMP directly for long candidates (> 64 chars) so periodic mid-tail near-misses
+  // stay strictly O(N + M) without V8 indexOf fallback overhead.
+  const lps = buildKmpTable(secret);
+  let curStart = -1;
+  let curEnd = -1;
+  let j = 0;
+  for (let i = 0; i < n; i += 1) {
+    const code = input.charCodeAt(i);
+    while (j > 0 && code !== secret.charCodeAt(j)) {
+      j = lps[j - 1]!;
+    }
+    if (code === secret.charCodeAt(j)) {
+      j += 1;
+      if (j === m) {
+        const matchStart = i - m + 1;
+        const matchEnd = i + 1;
+        if (curStart === -1) {
+          curStart = matchStart;
+          curEnd = matchEnd;
+        } else if (matchStart < curEnd) {
+          if (matchEnd > curEnd) curEnd = matchEnd;
+        } else {
+          appendArrayElement(spans, {
+            start: curStart,
+            end: curEnd,
+            replacement: '[REDACTED]',
+          });
+          curStart = matchStart;
+          curEnd = matchEnd;
+        }
+        j = lps[m - 1]!;
+      }
+    }
+  }
+  if (curStart !== -1) {
+    appendArrayElement(spans, { start: curStart, end: curEnd, replacement: '[REDACTED]' });
+  }
 }
 
 function redactCandidatesAndUrlsWithLimit(
@@ -625,7 +690,7 @@ function redactCandidatesAndUrlsWithLimit(
   for (let i = 0; i < oversizedPrefixes.length; i += 1) {
     const prefix = oversizedPrefixes[i];
     if (!prefix) continue;
-    const idx = input.indexOf(prefix);
+    const idx = kmpIndexOf(input, prefix);
     if (idx !== -1) {
       appendArrayElement(spans, { start: idx, end: input.length, replacement: '[REDACTED]' });
     }
@@ -687,17 +752,23 @@ function redactCandidatesAndUrlsWithLimit(
 }
 
 const AUTH_OR_KV_PREFIX_RE =
-  /(?:(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?|\b(Bearer|Basic)\s+)/gi;
+  /(?:((?:\b|(?<=\\[nrt]))(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?|(?:\b|(?<=\\[nrt]))(Bearer|Basic)\s+|(?<=[=:])(Token)\s+)/gi;
 
-const HEADER_STYLE_PREFIX_RE = /:\s+$/;
+const HEADER_STYLE_PREFIX_RE = /:\s*$/;
 
 const NEXT_SENSITIVE_HEADER_RE =
-  /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password):\s+\S/i;
+  /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password):\s*[^\s,;}]/i;
+
+const NEXT_SENSITIVE_AFTER_ESCAPED_WS_RE =
+  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*[^\s,;}]|(?:bearer|basic)\s+\S)/i;
 
 const AMPERSAND_NEXT_SENSITIVE_FIELD_RE =
-  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]|(?:access_token|token|secret|key)=[^&\s"'`,;)}])/i;
+  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]|(?:access_token|token|secret|key)=[^&\s"'`,;)}]|(?:[a-z0-9_.-]{1,64}\s*[:=]\s*)?(?:bearer|basic)\s+\S|[a-z0-9_.-]{1,64}[:=]token\s+\S)/i;
+
+const AUTH_SCHEME_AFTER_DELIM_RE = /^(?:bearer|basic|token)\s+\S/i;
 
 function isEmptyHeaderBoundary(
+  fullMatch: string,
   kvPrefix: string | undefined,
   authScheme: string | undefined,
   input: string,
@@ -705,7 +776,7 @@ function isEmptyHeaderBoundary(
 ): boolean {
   if (
     authScheme === undefined &&
-    (kvPrefix === undefined || !HEADER_STYLE_PREFIX_RE.test(kvPrefix))
+    (kvPrefix === undefined || !HEADER_STYLE_PREFIX_RE.test(kvPrefix) || !/\s$/.test(fullMatch))
   ) {
     return false;
   }
@@ -715,9 +786,29 @@ function isEmptyHeaderBoundary(
   return NEXT_SENSITIVE_HEADER_RE.test(input.slice(valStart, valStart + 112));
 }
 
+function getEscapedWhitespaceEnd(text: string, index: number): number {
+  let pos = index;
+  while (pos + 1 < text.length && text.charCodeAt(pos) === 0x5c) {
+    const next = text.charCodeAt(pos + 1);
+    if (next === 0x6e || next === 0x72 || next === 0x74) {
+      pos += 2;
+    } else {
+      break;
+    }
+  }
+  return pos;
+}
+
 function startsWithAmpersandSensitiveField(input: string, index: number): boolean {
   if (index >= input.length) return false;
   return AMPERSAND_NEXT_SENSITIVE_FIELD_RE.test(input.slice(index, index + 112));
+}
+
+function startsWithAuthSchemeAfterDelim(input: string, index: number): boolean {
+  if (index >= input.length) return false;
+  const code = input.charCodeAt(index);
+  if (code !== 0x42 && code !== 0x62 && code !== 0x54 && code !== 0x74) return false;
+  return AUTH_SCHEME_AFTER_DELIM_RE.test(input.slice(index, index + 32));
 }
 
 function isKvUnquotedStopChar(text: string, index: number): boolean {
@@ -813,20 +904,28 @@ function scanSecretValueEnd(input: string, valStart: number, isBearerMode: boole
   }
 
   let pos = valStart;
-  if (isBearerMode) {
-    while (pos < input.length && !isBearerUnquotedStopChar(input, pos)) {
-      if (input.charCodeAt(pos) === 0x26 && startsWithAmpersandSensitiveField(input, pos + 1)) {
-        break;
-      }
-      pos += 1;
+  while (
+    pos < input.length &&
+    !(isBearerMode ? isBearerUnquotedStopChar(input, pos) : isKvUnquotedStopChar(input, pos))
+  ) {
+    const code = input.charCodeAt(pos);
+    if (code === 0x26 && startsWithAmpersandSensitiveField(input, pos + 1)) {
+      break;
     }
-  } else {
-    while (pos < input.length && !isKvUnquotedStopChar(input, pos)) {
-      if (input.charCodeAt(pos) === 0x26 && startsWithAmpersandSensitiveField(input, pos + 1)) {
-        break;
-      }
-      pos += 1;
+    if ((code === 0x3d || code === 0x3a) && startsWithAuthSchemeAfterDelim(input, pos + 1)) {
+      return pos + 1;
     }
+    if (code === 0x5c) {
+      const escEnd = getEscapedWhitespaceEnd(input, pos);
+      if (escEnd > pos) {
+        if (NEXT_SENSITIVE_AFTER_ESCAPED_WS_RE.test(input.slice(escEnd, escEnd + 112))) {
+          break;
+        }
+        pos = escEnd;
+        continue;
+      }
+    }
+    pos += 1;
   }
   return pos;
 }
@@ -844,7 +943,7 @@ function redactAuthAndKvSecrets(input: string): string {
 
   while ((m = AUTH_OR_KV_PREFIX_RE.exec(input)) !== null) {
     const kvPrefix = m[1];
-    const authScheme = m[2];
+    const authScheme = m[2] ?? m[3];
     let valStart = m.index + m[0].length;
     if (valStart >= input.length) {
       if (kvPrefix !== undefined && m[0].length > kvPrefix.length) {
@@ -854,9 +953,20 @@ function redactAuthAndKvSecrets(input: string): string {
       }
     }
 
-    if (isEmptyHeaderBoundary(kvPrefix, authScheme, input, valStart)) {
+    if (isEmptyHeaderBoundary(m[0], kvPrefix, authScheme, input, valStart)) {
       AUTH_OR_KV_PREFIX_RE.lastIndex = valStart;
       continue;
+    }
+
+    if (input.charCodeAt(valStart) === 0x5c) {
+      const escEnd = getEscapedWhitespaceEnd(input, valStart);
+      if (
+        escEnd > valStart &&
+        NEXT_SENSITIVE_AFTER_ESCAPED_WS_RE.test(input.slice(escEnd, escEnd + 112))
+      ) {
+        AUTH_OR_KV_PREFIX_RE.lastIndex = escEnd;
+        continue;
+      }
     }
 
     let valEnd = scanSecretValueEnd(input, valStart, authScheme !== undefined);
