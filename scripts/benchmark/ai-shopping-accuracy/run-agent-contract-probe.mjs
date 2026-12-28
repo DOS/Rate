@@ -6948,7 +6948,7 @@ const WAVE210_GROUPED_IMEI_15_RE = /(?<!\d)\d(?:[ .-]?\d){14}(?!\d)/;
 const WAVE210_RECOGNIZED_IMEI_GROUPED_RE =
   /(?<!\d)(?:\d{6}[ .-]\d{2}[ .-]\d{6}[ .-]\d|\d{2}[ .-]\d{6}[ .-]\d{6}[ .-]\d|\d{8}[ .-]\d{6}[ .-]\d)(?!\d)/;
 const WAVE210_IMEI_URL_CONTEXT_RE =
-  /(?:^|[?&/;#])[a-z0-9_-]*(?:imei|imeisv|meid|serial)[a-z0-9_-]*[=/: +-]+$/i;
+  /(?:^|[?&/;#])[a-z0-9_.\[\]-]*(?:imei|imeisv|meid|serial)[a-z0-9_.\[\]-]*[=/: +-]+$/i;
 
 function isValidLuhn15(digits) {
   if (typeof digits !== 'string' || !WAVE210_IMEI_DIGITS_RE.test(digits)) return false;
@@ -7965,21 +7965,49 @@ function sanitizeDiscoveryText(value, maxLength = 48) {
   return redactProbeText(value, maxLength) || null;
 }
 
-function decodeDiscoveryPathForRedaction(value) {
-  let current = value;
-  for (let depth = 0; depth < MAX_URL_DECODE_DEPTH; depth += 1) {
-    if (!current.includes('%')) return current;
-    const next = decodePercentRunsSafely(current);
-    if (next === current) return current;
-    current = next;
-  }
-  return hasDecodablePercentLayer(current) ? null : current;
-}
+const AMBIGUOUS_AUTHORITY_USERINFO_RE =
+  /\/\/(?!\[REDACTED:credentials\]@)[^\s]*@/i;
 
 function stripDiscoveryCredentialsAndQuery(value) {
-  return value
-    .replace(/((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#\s]+@/gi, '$1[REDACTED:credentials]@')
-    .replace(/[?#][\s\S]*$/, '');
+  const stripped = value.replace(
+    /((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#\s]+@/gi,
+    '$1[REDACTED:credentials]@'
+  );
+  if (AMBIGUOUS_AUTHORITY_USERINFO_RE.test(stripped)) {
+    return null;
+  }
+  return stripped.replace(/[?#][\s\S]*$/, '');
+}
+
+function decodeDiscoveryPathForRedaction(value) {
+  let current = stripDiscoveryCredentialsAndQuery(value);
+  if (current === null) return null;
+  for (let depth = 0; depth < MAX_URL_DECODE_DEPTH; depth += 1) {
+    if (!current.includes('%')) return current;
+    // Decode authority/scheme/userinfo delimiters first (not %23, %3f, %5c, or single %2f)
+    // so embedded userinfo containing encoded reserved chars is stripped atomically.
+    const phaseA = current
+      .replace(/%2f%2f/gi, '//')
+      .replace(/%3a/gi, ':')
+      .replace(/%40/gi, '@');
+    if (phaseA !== current) {
+      current = stripDiscoveryCredentialsAndQuery(phaseA);
+      if (current === null) return null;
+      continue;
+    }
+    // Peel one nested %25XX layer before decoding single-layer reserved delimiters.
+    const peeled = current.replace(/%25([0-9a-f]{2})/gi, '%$1');
+    if (peeled !== current) {
+      current = stripDiscoveryCredentialsAndQuery(peeled);
+      if (current === null) return null;
+      continue;
+    }
+    const next = decodePercentRunsSafely(current);
+    if (next === current) return current;
+    current = stripDiscoveryCredentialsAndQuery(next);
+    if (current === null) return null;
+  }
+  return hasDecodablePercentLayer(current) ? null : current;
 }
 
 function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
@@ -7990,12 +8018,19 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (
+        (parsed.search.includes('@') || parsed.hash.includes('@')) &&
+        /%(?:25)*2f%(?:25)*2f/i.test(parsed.pathname)
+      ) {
+        return '[REDACTED]';
+      }
       const hasCredentials =
         Boolean(parsed.username || parsed.password) ||
         /^https?:\/\/[^/?#]*@/i.test(trimmed);
       const decodedPathname = decodeDiscoveryPathForRedaction(parsed.pathname);
       if (decodedPathname === null) return '[REDACTED]';
       const cleanedPathname = stripDiscoveryCredentialsAndQuery(decodedPathname);
+      if (cleanedPathname === null) return '[REDACTED]';
       sanitized = hasCredentials
         ? `${parsed.protocol}//[REDACTED:credentials]@${parsed.host}${cleanedPathname}`
         : `${parsed.protocol}//${parsed.host}${cleanedPathname}`;
@@ -8005,9 +8040,11 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
   }
   if (sanitized === null) {
     const stripped = stripDiscoveryCredentialsAndQuery(trimmed);
+    if (stripped === null) return '[REDACTED]';
     const decoded = decodeDiscoveryPathForRedaction(stripped);
     if (decoded === null) return '[REDACTED]';
     sanitized = stripDiscoveryCredentialsAndQuery(decoded);
+    if (sanitized === null) return '[REDACTED]';
   }
   return redactProbeText(sanitized, maxLength) || null;
 }

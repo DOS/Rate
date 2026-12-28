@@ -1249,13 +1249,17 @@ const DIGEST_TABLE_SEPARATOR_RE = /^:?-{2,}:?$/;
 const DIGEST_EXPERT_HEADER_RE = /^(?:expert rating|chuyên gia)$/i;
 const UNICODE_DASH_TEST_RE = /[\u2013\u2014]/;
 const HTML_DASH_ENTITY_TEST_RE = /&(?:m|n)dash;/i;
-const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
-const VN_PHONE_PII_RE =
-  /(?<![\da-fA-F])(?<!0[xX])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?!84\.\d{3}\.000(?!\.?\d))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/;
-const IMEI_LABEL_PII_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/i;
-const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;
-const CCCD_PII_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/i;
-const JWT_PII_RE = /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/;
+export const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
+export const VN_PHONE_PII_RE =
+  /(?<![\da-fA-F])(?<!0[xX])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?!84\.\d{3}\.000(?!(?:[\s.-]{0,3}\d){3}(?![a-zA-Z\d]|[,.]\d{3}(?!\d))))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/;
+export const IMEI_LABEL_PII_RE =
+  /(?<![a-zA-Z0-9])imei(?:sv)?(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{15,16}(?![a-zA-Z0-9])/i;
+export const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;
+export const CCCD_PII_RE =
+  /(?<![a-zA-Z0-9])(?:cccd|cmnd)(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{9,12}(?![a-zA-Z0-9])/i;
+export const JWT_PII_RE =
+  /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/;
+const FORMAT_CHAR_RE = /\p{Cf}/u;
 const NON_PRODUCT_TOP_PATHS = new Set([
   'deals',
   'compare',
@@ -1405,8 +1409,10 @@ const RAW_THIRD_PARTY_HYGIENE_EXEMPT_KEYS = new Set([
   'merchant_name',
 ]);
 
-function isStandaloneUrlString(value) {
+export function isStandaloneUrlString(value) {
+  if (typeof value !== 'string') return false;
   const trimmed = value.trim();
+  if (FORMAT_CHAR_RE.test(trimmed)) return false;
   if (!/^https?:\/\/\S+$/i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
@@ -1465,10 +1471,11 @@ function detectPiiInStrings(displayStrings, urlStrings = []) {
     if (allowBareNumeric) {
       const collapsed = str
         .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\p{Cf}+/gu, '')
         .replace(/\s+/g, ' ')
         .trim();
       if (VN_PHONE_PII_RE.test(collapsed)) findings.push('phone_detected');
-      if (IMEI_BARE_PII_RE.test(str)) findings.push('imei_digits_detected');
+      if (IMEI_BARE_PII_RE.test(collapsed)) findings.push('imei_digits_detected');
     }
   };
 

@@ -25,9 +25,16 @@ import {
 } from './scorer.mjs';
 import {
   BUY_OR_WAIT_VERDICTS,
+  CCCD_PII_RE,
+  EMAIL_PII_RE,
+  IMEI_BARE_PII_RE,
+  IMEI_LABEL_PII_RE,
+  JWT_PII_RE,
+  VN_PHONE_PII_RE,
   checkFreshnessTimestamp,
   checkHygieneCompliance,
   checkStructuredHygiene,
+  isStandaloneUrlString,
   scoreComboCartResponse,
   scoreDigestMarkdownResource,
   scoreGenuineDealsResponse,
@@ -132,17 +139,22 @@ const VALID_HIGHLIGHT_ORIGINS = new Set(['crawl', 'community']);
 const VALID_HIGHLIGHT_VERDICTS = new Set(['authentic', 'unanalyzed']);
 const HIGH_TRUST_AUTHENTICITY_THRESHOLD = 0.7;
 const STAR5_BADGE_RE = /^★ [0-5]\.\d\/5$/;
-const REDACT_EMAIL_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g;
-const REDACT_JWT_RE = /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/g;
-const REDACT_CCCD_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/gi;
-const REDACT_IMEI_LABEL_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/gi;
-const REDACT_IMEI_BARE_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/g;
-const REDACT_VN_PHONE_RE =
-  /(?<![\da-fA-F])(?<!0[xX])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?!84\.\d{3}\.000(?!\.?\d))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/g;
-const TEST_VN_PHONE_RE = new RegExp(
-  REDACT_VN_PHONE_RE.source,
-  REDACT_VN_PHONE_RE.flags.replace('g', '')
+const REDACT_EMAIL_RE = new RegExp(EMAIL_PII_RE.source, `${EMAIL_PII_RE.flags}g`);
+const REDACT_JWT_RE = new RegExp(JWT_PII_RE.source, `${JWT_PII_RE.flags}g`);
+const REDACT_CCCD_RE = new RegExp(CCCD_PII_RE.source, `${CCCD_PII_RE.flags}g`);
+const REDACT_IMEI_LABEL_RE = new RegExp(
+  IMEI_LABEL_PII_RE.source,
+  `${IMEI_LABEL_PII_RE.flags}g`
 );
+const REDACT_IMEI_BARE_RE = new RegExp(
+  IMEI_BARE_PII_RE.source,
+  `${IMEI_BARE_PII_RE.flags}g`
+);
+const REDACT_VN_PHONE_RE = new RegExp(
+  VN_PHONE_PII_RE.source,
+  `${VN_PHONE_PII_RE.flags}g`
+);
+const TEST_VN_PHONE_RE = VN_PHONE_PII_RE;
 const MAX_PROBE_ERROR_DETAIL_LENGTH = 200;
 const VALID_CHAIN_SORTS = new Set(['rating_desc', 'name_asc']);
 const VALID_EXPERT_SCORE_ORIGINS = new Set([
@@ -495,7 +507,7 @@ export class RateMcpProbeClient {
   }
 }
 
-async function checkCitationHttpStatus(
+export async function checkCitationHttpStatus(
   url,
   allowedCitationDomains = ['rate.vn'],
   fetchImpl = globalThis.fetch
@@ -542,12 +554,14 @@ async function checkCitationHttpStatus(
       httpStatus: 0,
       finalUrl: null,
       latencyMs: Math.round((performance.now() - started) * 100) / 100,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactAndBoundErrorText(
+        err instanceof Error ? err.message || err.name : String(err)
+      ),
     };
   }
 }
 
-async function verifyLiveRetailerOfferUrl(
+export async function verifyLiveRetailerOfferUrl(
   offerUrl,
   quotedPriceVnd,
   priceTolerancePct = DEFAULT_PRICE_TOLERANCE_PCT,
@@ -739,7 +753,9 @@ async function verifyLiveRetailerOfferUrl(
       httpStatus: 0,
       livePriceVnd: null,
       availability: null,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactAndBoundErrorText(
+        err instanceof Error ? err.message || err.name : String(err)
+      ),
     };
   }
 }
@@ -1879,7 +1895,7 @@ function validateStar5Display(display, numericScore, label, errors) {
   }
 }
 
-function redactAndBoundErrorText(rawText, maxLen = MAX_PROBE_ERROR_DETAIL_LENGTH) {
+export function redactAndBoundErrorText(rawText, maxLen = MAX_PROBE_ERROR_DETAIL_LENGTH) {
   const collapsed = String(rawText ?? '')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -1904,8 +1920,8 @@ function hasSeparatorAwareVnPhone(root) {
         .replace(/[\r\n\t]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
-      if (!collapsed || /^https?:\/\/\S+$/i.test(collapsed)) return false;
-      return TEST_VN_PHONE_RE.test(collapsed);
+      if (!collapsed || isStandaloneUrlString(collapsed)) return false;
+      return TEST_VN_PHONE_RE.test(collapsed.replace(/\p{Cf}+/gu, ''));
     }
     if (typeof node !== 'object') return false;
     if (visited.has(node)) return false;
@@ -2015,6 +2031,7 @@ function summarizeProbeToolError(name, res) {
     `MCP ${name} failed (HTTP ${res.httpStatus ?? 'unknown'}): ${summary}`,
     MAX_PROBE_ERROR_DETAIL_LENGTH
   );
+  const rawJsonErrorBlocks = [];
   const errorTextBlocks = Array.isArray(res.errorTextBlocks)
     ? res.errorTextBlocks
         .filter(
@@ -2024,13 +2041,22 @@ function summarizeProbeToolError(name, res) {
           try {
             const leaves = [];
             const parsed = JSON.parse(entry, function (key, value) {
-              if (key && !Array.isArray(this)) leaves.push(key);
+              if (key && !Array.isArray(this)) {
+                leaves.push(key);
+                if (
+                  typeof value === 'number' ||
+                  (typeof value === 'string' && !isStandaloneUrlString(value))
+                ) {
+                  leaves.push(`${key}: ${value}`);
+                }
+              }
               if (typeof value === 'string' || typeof value === 'number') {
                 leaves.push(String(value));
               }
               return value;
             });
             if (parsed !== null && typeof parsed === 'object') {
+              rawJsonErrorBlocks.push(entry);
               return leaves;
             }
           } catch {
@@ -2046,15 +2072,25 @@ function summarizeProbeToolError(name, res) {
     errorTextBlocks,
   };
   const basePii = checkStructuredHygiene(piiPayload).pii;
+  const rawJsonFindings = [];
+  for (const rawBlock of rawJsonErrorBlocks) {
+    if (EMAIL_PII_RE.test(rawBlock)) rawJsonFindings.push('email_detected');
+    if (IMEI_LABEL_PII_RE.test(rawBlock)) rawJsonFindings.push('imei_detected');
+    if (CCCD_PII_RE.test(rawBlock)) rawJsonFindings.push('national_id_detected');
+    if (JWT_PII_RE.test(rawBlock)) rawJsonFindings.push('jwt_token_detected');
+  }
   const hasFormattedPhone = hasSeparatorAwareVnPhone(piiPayload);
-  const rawPii = hasFormattedPhone
-    ? {
-        piiFree: false,
-        findings: Array.from(
-          new Set([...(basePii.findings ?? []), 'phone_detected'])
-        ),
-      }
-    : basePii;
+  const mergedFindings = Array.from(
+    new Set([
+      ...(basePii.findings ?? []),
+      ...rawJsonFindings,
+      ...(hasFormattedPhone ? ['phone_detected'] : []),
+    ])
+  );
+  const rawPii = {
+    piiFree: mergedFindings.length === 0,
+    findings: mergedFindings,
+  };
   return { message: bounded, pii: rawPii };
 }
 
@@ -5871,7 +5907,11 @@ const isDirectRun =
 
 if (isDirectRun) {
   main().catch((err) => {
-    console.error('[benchmark] Fatal error:', err);
+    const message = redactAndBoundErrorText(
+      err instanceof Error ? err.message || err.name : String(err),
+      1000
+    );
+    console.error(`[benchmark] Fatal error: ${message}`);
     process.exitCode = 1;
   });
 }

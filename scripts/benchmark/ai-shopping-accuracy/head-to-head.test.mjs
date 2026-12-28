@@ -2488,3 +2488,116 @@ test('main().catch redacts and bounds fatal CLI errors while preserving operator
     fs.rmSync(staleTmpDir, { recursive: true, force: true });
   }
 });
+
+test('issue #6318: safeFormatErrorValue strips credential fields recursively and redactAndBoundErrorText redacts auth headers, provider keys, and mixed-separator VN phones', () => {
+  const credentialObj = {
+    code: -32010,
+    Authorization: 'Bearer fake-provider-token',
+    'Proxy-Authorization': 'Basic ZmFrZTpzZWNyZXQ=',
+    bearer: 'bare-bearer-secret',
+    'x-api-key': 'xapi-secret-val',
+    'x-goog-api-key': 'goog-secret-val',
+    'api-key': 'apikey-dash-secret',
+    apiKey: 'apikey-camel-secret',
+    api_key: 'apikey-snake-secret',
+    cookie: 'sid=cookie-secret',
+    'Set-Cookie': 'sid=setcookie-secret; HttpOnly',
+    nested: {
+      headers: {
+        authorization: 'Bearer nested-bearer-token',
+      },
+      items: [{ API_KEY: 'array-apikey-secret', ok: true }],
+    },
+  };
+  const formatted = safeFormatErrorValue(credentialObj);
+  for (const secret of [
+    'fake-provider-token',
+    'ZmFrZTpzZWNyZXQ=',
+    'bare-bearer-secret',
+    'xapi-secret-val',
+    'goog-secret-val',
+    'apikey-dash-secret',
+    'apikey-camel-secret',
+    'apikey-snake-secret',
+    'cookie-secret',
+    'setcookie-secret',
+    'nested-bearer-token',
+    'array-apikey-secret',
+  ]) {
+    assert.equal(formatted.includes(secret), false, `credential leaked: ${secret} in ${formatted}`);
+  }
+  assert.equal(JSON.parse(formatted).code, -32010);
+  assert.deepEqual(JSON.parse(formatted).nested, { headers: {}, items: [{ ok: true }] });
+
+  // Direct Authorization-only object must never leak.
+  assert.equal(safeFormatErrorValue({ Authorization: 'Bearer fake-provider-token' }), '{}');
+
+  // toJSON returning credentials is also stripped by JSON.stringify replacer.
+  const toJsonCred = {
+    toJSON() {
+      return { ok: false, Authorization: 'Bearer tojson-secret', 'x-goog-api-key': 'tojson-gkey' };
+    },
+  };
+  assert.equal(safeFormatErrorValue(toJsonCred), '{"ok":false}');
+
+  // Throwing getter on credential key is never evaluated.
+  const throwingGetter = { code: 401 };
+  Object.defineProperty(throwingGetter, 'Authorization', {
+    enumerable: true,
+    get() {
+      throw new Error('must not read credential getter');
+    },
+  });
+  assert.equal(safeFormatErrorValue(throwingGetter), '{"code":401}');
+
+  // Error text redaction for Bearer tokens, API key headers, cookies, and provider key formats.
+  const fakeOpenAiKey = 'sk-proj-' + 'AbCdEf1234567890_xYz987654';
+  const fakeAnthropicKey = 'sk-ant-api03-' + 'AbCdEf1234567890_xYz';
+  const fakeGeminiKey = 'AIzaSy' + 'AbCdEf1234567890_xYz123456789';
+  const fakeGithubKey = 'ghp_' + '1234567890abcdefghij1234567890';
+  const rawErr = [
+    'Authorization: Bearer fake-provider-token',
+    'Bearer standalone-secret-token',
+    'x-api-key: raw-xapi-secret',
+    'x-goog-api-key=raw-goog-secret',
+    'api_key=raw-snake-secret',
+    'Cookie: a=secret1; b=secret2',
+    fakeOpenAiKey,
+    fakeAnthropicKey,
+    fakeGeminiKey,
+    fakeGithubKey,
+  ].join(' ');
+  const redactedErr = redactAndBoundErrorText(rawErr, 500);
+  for (const secret of [
+    'fake-provider-token',
+    'standalone-secret-token',
+    'raw-xapi-secret',
+    'raw-goog-secret',
+    'raw-snake-secret',
+    'secret1',
+    'secret2',
+    fakeOpenAiKey,
+    fakeAnthropicKey,
+    fakeGeminiKey,
+    fakeGithubKey,
+  ]) {
+    assert.equal(redactedErr.includes(secret), false, `secret leaked in error text: ${secret} -> ${redactedErr}`);
+  }
+
+  // Codex P1 #3 parity: mixed-separator VN phones redacted; 0x hex and VND prices preserved.
+  for (const phone of ['84.901.000-567', '84.901.000 567', '84.901.000 - 567', '84.901.000.567']) {
+    assert.equal(
+      redactAndBoundErrorText(`call ${phone} now`),
+      'call [redacted-phone] now',
+      `expected phone to be redacted: ${phone}`
+    );
+  }
+  for (const safe of [
+    '0x84901234567',
+    '84.990.000',
+    '84.990.000 - 104.990.000',
+    '84.990.000 512GB',
+  ]) {
+    assert.equal(redactAndBoundErrorText(safe), safe, `unexpected false positive on: ${safe}`);
+  }
+});

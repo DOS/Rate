@@ -18,6 +18,14 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import {
+  CCCD_PII_RE,
+  EMAIL_PII_RE,
+  IMEI_BARE_PII_RE,
+  IMEI_LABEL_PII_RE,
+  JWT_PII_RE,
+  VN_PHONE_PII_RE,
+} from './ai-feature-scorer.mjs';
 import { normalizeLlmShoppingOutput } from './llm-adapter.mjs';
 import { RateMcpProbeClient } from './run-rate-mcp-probe.mjs';
 import {
@@ -1133,16 +1141,92 @@ export async function postJsonWithTimeout(
   throw new Error(`LLM request exhausted retries for ${hostLabel}`);
 }
 
-const REDACT_EMAIL_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g;
-const REDACT_JWT_RE =
-  /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/g;
-const REDACT_CCCD_RE =
-  /(?<![a-zA-Z0-9])(?:cccd|cmnd)(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{9,12}(?![a-zA-Z0-9])/gi;
-const REDACT_IMEI_LABEL_RE =
-  /(?<![a-zA-Z0-9])imei(?:sv)?(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{15,16}(?![a-zA-Z0-9])/gi;
-const REDACT_IMEI_BARE_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/g;
-const REDACT_VN_PHONE_RE =
-  /(?<![\da-fA-F])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/g;
+const REDACT_EMAIL_RE = new RegExp(EMAIL_PII_RE.source, `${EMAIL_PII_RE.flags}g`);
+const REDACT_JWT_RE = new RegExp(JWT_PII_RE.source, `${JWT_PII_RE.flags}g`);
+const REDACT_PROVIDER_KEY_RE =
+  /\b(?:sk-ant-(?:api\d+-)?[A-Za-z0-9_-]{16,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b/g;
+const REDACT_AUTH_HEADER_RE =
+  /(?<![a-zA-Z0-9])(?:proxy-)?authorization(?![a-zA-Z0-9])["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token|digest)\s+)?[^\s"',;}]+/gi;
+const REDACT_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const REDACT_API_KEY_HEADER_RE =
+  /(?<![a-zA-Z0-9])(?:x-goog-api-key|x-api-key|api[-_]?key)(?![a-zA-Z0-9])["']?\s*[:=]\s*["']?[^\s"',;}]+/gi;
+const REDACT_COOKIE_HEADER_RE =
+  /(?<![a-zA-Z0-9])(?:set-)?cookie(?![a-zA-Z0-9])["']?\s*[:=]\s*["']?[^\s"',;}]+(?:;\s*[^\s"',;}]+)*/gi;
+const REDACT_CCCD_RE = new RegExp(CCCD_PII_RE.source, `${CCCD_PII_RE.flags}g`);
+const REDACT_IMEI_LABEL_RE = new RegExp(
+  IMEI_LABEL_PII_RE.source,
+  `${IMEI_LABEL_PII_RE.flags}g`
+);
+const REDACT_IMEI_BARE_RE = new RegExp(
+  IMEI_BARE_PII_RE.source,
+  `${IMEI_BARE_PII_RE.flags}g`
+);
+const REDACT_VN_PHONE_RE = new RegExp(
+  VN_PHONE_PII_RE.source,
+  `${VN_PHONE_PII_RE.flags}g`
+);
+const CREDENTIAL_FIELD_KEYS = new Set([
+  'authorization',
+  'proxyauthorization',
+  'bearer',
+  'xapikey',
+  'xgoogapikey',
+  'xauthtoken',
+  'xaccesstoken',
+  'apikey',
+  'cookie',
+  'setcookie',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'sessiontoken',
+  'authtoken',
+  'clientsecret',
+  'secretkey',
+  'privatekey',
+  'password',
+  'passwd',
+  'credential',
+  'credentials',
+  'secret',
+  'token',
+]);
+
+function isCredentialFieldKey(key) {
+  const normalized = String(key ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return CREDENTIAL_FIELD_KEYS.has(normalized);
+}
+
+function stripCredentialFields(value, ancestors = new WeakSet()) {
+  if (!value || typeof value !== 'object') return value;
+  if (typeof value.toJSON === 'function') return value;
+  if (ancestors.has(value)) return value;
+  if (Array.isArray(value)) {
+    ancestors.add(value);
+    try {
+      return value.map((item) => stripCredentialFields(item, ancestors));
+    } finally {
+      ancestors.delete(value);
+    }
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  ancestors.add(value);
+  try {
+    const clean = Object.create(null);
+    for (const key of Object.keys(value)) {
+      if (isCredentialFieldKey(key)) continue;
+      clean[key] = stripCredentialFields(value[key], ancestors);
+    }
+    return clean;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
 export const MAX_ERROR_DETAIL_LENGTH = 200;
 
 export function redactAndBoundErrorText(
@@ -1156,6 +1240,11 @@ export function redactAndBoundErrorText(
     .trim();
   const redacted = collapsed
     .replace(REDACT_JWT_RE, '[redacted-jwt]')
+    .replace(REDACT_PROVIDER_KEY_RE, '[redacted-api-key]')
+    .replace(REDACT_AUTH_HEADER_RE, '[redacted-auth]')
+    .replace(REDACT_BEARER_RE, 'Bearer [redacted-token]')
+    .replace(REDACT_API_KEY_HEADER_RE, '[redacted-api-key]')
+    .replace(REDACT_COOKIE_HEADER_RE, '[redacted-cookie]')
     .replace(REDACT_EMAIL_RE, '[redacted-email]')
     .replace(REDACT_IMEI_LABEL_RE, '[redacted-imei]')
     .replace(REDACT_CCCD_RE, '[redacted-id]')
@@ -1180,7 +1269,10 @@ export function safeFormatErrorValue(value) {
     return value.description ? `Symbol(${value.description})` : 'Symbol()';
   }
   try {
-    const serialized = JSON.stringify(value);
+    const sanitized = stripCredentialFields(value);
+    const serialized = JSON.stringify(sanitized, (key, val) =>
+      key && isCredentialFieldKey(key) ? undefined : val
+    );
     if (serialized !== undefined) return serialized;
   } catch {
     // Circular or unserializable object; fall through to tag representation.

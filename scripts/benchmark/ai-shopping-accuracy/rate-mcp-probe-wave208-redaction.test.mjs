@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { checkStructuredHygiene } from './ai-feature-scorer.mjs';
 import {
   buildOfflineAiToolsDryRunFixtures,
   buildOfflineExtendedMcpToolsDryRunFixtures,
+  checkCitationHttpStatus,
+  redactAndBoundErrorText,
   runAiToolsProbe,
   runExtendedMcpToolsProbe,
   runRateMcpBenchmark,
   scoreEffectivePriceResponse,
+  verifyLiveRetailerOfferUrl,
 } from './run-rate-mcp-probe.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const NOW_ISO = '2026-12-28T06:00:00.000Z';
 
@@ -2006,4 +2014,159 @@ test('Wave 211 #6286: runExtendedMcpToolsProbe redacts and bounds returned categ
   assert.ok(failResJoined.includes('jwt_token_detected'));
   assert.equal(JSON.stringify(aiJwtFailReport).includes(jwt), false);
   assert.equal(JSON.stringify(aiJwtFailReport).includes(jwt.toLowerCase()), false);
+});
+
+test('issue #6318: mixed-separator VN phones, hardened CCCD/IMEI redaction, duplicate JSON error keys, and raw exception redaction', async () => {
+  // Codex P1 #3: mixed-separator VN phones detected & redacted; VND prices remain clean.
+  for (const phone of ['84.901.000-567', '84.901.000 567', '84.901.000 - 567', '84.901.000.567']) {
+    assert.equal(
+      redactAndBoundErrorText(`phone=${phone}`),
+      'phone=[redacted-phone]',
+      `expected redaction for ${phone}`
+    );
+    const res = checkStructuredHygiene({ message: `call ${phone}` });
+    assert.equal(res.pii.piiFree, false, `expected PII failure for ${phone}`);
+    assert.equal(res.pii.findings.includes('phone_detected'), true);
+  }
+  for (const price of ['84.990.000', '84.990.000 VND', '84.990.000 - 104.990.000', '84.990.000 512GB']) {
+    assert.equal(redactAndBoundErrorText(price), price, `unexpected redaction for ${price}`);
+    assert.equal(checkStructuredHygiene({ message: price }).pii.piiFree, true);
+  }
+
+  // Opus/FC P2 #6: hardened CCCD & IMEI label regex parity.
+  const cccd = '012345678901';
+  const imei = '356938035643809';
+  for (const [input, expected] of [
+    [`cccd_number: ${cccd}`, '[redacted-id]'],
+    [`cccd_${cccd}`, '[redacted-id]'],
+    [`"cccd":"${cccd}"`, '"[redacted-id]"'],
+    [`imei_number: ${imei}`, '[redacted-imei]'],
+    [`imei_${imei}`, '[redacted-imei]'],
+  ]) {
+    const out = redactAndBoundErrorText(input);
+    assert.equal(out, expected, `unexpected redaction for ${input}`);
+    assert.equal(out.includes(cccd), false);
+    assert.equal(out.includes(imei), false);
+  }
+
+  // Codex P2 #5: duplicate JSON keys and {"cccd":"..."} error blocks fail PII checks; URL leaves do not FP.
+  const dupEmail = 'example@example.com';
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const baseAi = buildOfflineAiToolsDryRunFixtures({ observedAt: NOW_ISO });
+  const errorBlocksReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'match_shopping_intent') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `{"message":"${dupEmail}","message":"retry later"}`,
+                },
+              ],
+            },
+            503
+          );
+        }
+        if (name === 'get_genuine_deals') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: `{"cccd":"${cccd}"}` }],
+            },
+            503
+          );
+        }
+        if (name === 'advise_buy_or_wait') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `{"tok":"${jwt}","tok":"clean"}`,
+                },
+              ],
+            },
+            503
+          );
+        }
+        if (name === 'optimize_combo_cart') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: '{"url":"https://rate.vn/products/84901234567"}' }],
+            },
+            503
+          );
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+  const intentErr = errorBlocksReport.tools.match_shopping_intent.scored.errors.join(' | ');
+  assert.ok(intentErr.includes('email_detected'), intentErr);
+  assert.equal(JSON.stringify(errorBlocksReport).includes(dupEmail), false);
+  const dealsErr = errorBlocksReport.tools.get_genuine_deals.scored.errors.join(' | ');
+  assert.ok(dealsErr.includes('national_id_detected'), dealsErr);
+  assert.equal(JSON.stringify(errorBlocksReport).includes(cccd), false);
+  const adviseErr = errorBlocksReport.tools.advise_buy_or_wait.scored.errors.join(' | ');
+  assert.ok(adviseErr.includes('jwt_token_detected'), adviseErr);
+  assert.equal(JSON.stringify(errorBlocksReport).includes(jwt), false);
+  assert.equal(errorBlocksReport.tools.optimize_combo_cart.scored.piiFree, true);
+
+  // Opus/FC P2 #8: raw exception text in checkCitationHttpStatus, verifyLiveRetailerOfferUrl, and CLI fatal catch.
+  const throwingFetch = async () => {
+    throw new Error(`network fail email=${dupEmail} cccd_number=${cccd} jwt=${jwt} phone=84.901.000-567`);
+  };
+  const citationRes = await checkCitationHttpStatus('https://rate.vn/test', ['rate.vn'], throwingFetch);
+  for (const secret of [dupEmail, cccd, jwt, '84.901.000-567']) {
+    assert.equal(citationRes.error.includes(secret), false, `citation error leaked ${secret}`);
+  }
+  const offerRes = await verifyLiveRetailerOfferUrl('https://cellphones.com.vn/test', 10000000, 2, throwingFetch);
+  for (const secret of [dupEmail, cccd, jwt, '84.901.000-567']) {
+    assert.equal(offerRes.error.includes(secret), false, `offer error leaked ${secret}`);
+  }
+
+  const scriptPath = path.join(__dirname, 'run-rate-mcp-probe.mjs');
+  let stderr = '';
+  let status = 0;
+  try {
+    execFileSync(
+      process.execPath,
+      [scriptPath, '--cases', `/nonexistent/${jwt}/cccd_number=${cccd}/${dupEmail}.json`],
+      { encoding: 'utf8', stdio: 'pipe' }
+    );
+  } catch (err) {
+    status = err.status;
+    stderr = String(err.stderr || '');
+  }
+  assert.notEqual(status, 0);
+  assert.ok(stderr.startsWith('[benchmark] Fatal error: '), stderr);
+  for (const secret of [jwt, cccd, dupEmail, 'eyJhbGci']) {
+    assert.equal(stderr.includes(secret), false, `fatal stderr leaked ${secret}`);
+  }
 });
