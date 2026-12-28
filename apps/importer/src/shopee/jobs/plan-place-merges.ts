@@ -949,20 +949,27 @@ function redactCandidatesAndUrlsWithLimit(
 }
 
 const AUTH_OR_KV_PREFIX_RE =
-  /(?:((?:\b|(?<=\\[nrt]))(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?|(?:\b|(?<=\\[nrt]))(Bearer|Basic)\s+)/gi;
+  /(?:((?:\b|(?<=\\[nrt]))(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic|token)\s+)?|(?:\b|(?<=\\[nrt]))(Bearer|Basic)\s+|(?<=[:=])(Token)\s+)/gi;
 
 const SECRET_HEADER_KEY_ANCHORED_RE =
   /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]/i;
+
+const QUOTED_SECRET_HEADER_KEY_ANCHORED_RE =
+  /^(?:"(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)"|'(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)')\s*[:=]/i;
 
 const FORM_SECRET_KEY_ANCHORED_RE =
   /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password|access_token|token|secret|key)\s*=/i;
 
 const AUTH_SCHEME_ANCHORED_RE = /^(?:bearer|basic)(?=\s)/i;
+const EQUALS_AUTH_SCHEME_ANCHORED_RE = /^(?:bearer|basic|token)(?=\s)/i;
 
 function startsWithSecretHeaderKey(input: string, index: number): boolean {
   if (index >= input.length) return false;
   const ch = input[index]!;
-  if (ch === '"' || ch === "'" || ch === '\\') return false;
+  if (ch === '\\') return false;
+  if (ch === '"' || ch === "'") {
+    return QUOTED_SECRET_HEADER_KEY_ANCHORED_RE.test(input.slice(index, index + 114));
+  }
   return SECRET_HEADER_KEY_ANCHORED_RE.test(input.slice(index, index + 112));
 }
 
@@ -973,17 +980,28 @@ function startsWithFormSecretKey(input: string, index: number): boolean {
   return FORM_SECRET_KEY_ANCHORED_RE.test(input.slice(index, index + 112));
 }
 
-function startsWithAuthScheme(input: string, index: number): boolean {
+function startsWithAuthScheme(input: string, index: number, allowToken = false): boolean {
   if (index >= input.length) return false;
   const code = input.charCodeAt(index);
+  if (allowToken) {
+    if (code !== 0x42 && code !== 0x62 && code !== 0x54 && code !== 0x74) return false;
+    return EQUALS_AUTH_SCHEME_ANCHORED_RE.test(input.slice(index, index + 8));
+  }
   if (code !== 0x42 && code !== 0x62) return false;
   return AUTH_SCHEME_ANCHORED_RE.test(input.slice(index, index + 8));
 }
 
-function isEscapedWhitespaceAt(text: string, index: number): boolean {
-  if (text.charCodeAt(index) !== 0x5c || index + 1 >= text.length) return false;
-  const next = text.charCodeAt(index + 1);
-  return next === 0x6e || next === 0x72 || next === 0x74;
+function advanceEscapedWhitespaceRun(text: string, index: number): number {
+  let pos = index;
+  while (pos + 1 < text.length && text.charCodeAt(pos) === 0x5c) {
+    const next = text.charCodeAt(pos + 1);
+    if (next === 0x6e || next === 0x72 || next === 0x74) {
+      pos += 2;
+    } else {
+      break;
+    }
+  }
+  return pos;
 }
 
 function isKvUnquotedStopChar(text: string, index: number, stopOnAmpersand: boolean): boolean {
@@ -1035,7 +1053,7 @@ function redactAuthAndKvSecrets(input: string): string {
 
   while ((m = AUTH_OR_KV_PREFIX_RE.exec(input)) !== null) {
     const kvPrefix = m[1];
-    const authScheme = m[2];
+    const authScheme = m[2] ?? m[3];
     const valStart = m.index + m[0].length;
     if (valStart >= input.length) {
       break;
@@ -1103,14 +1121,35 @@ function redactAuthAndKvSecrets(input: string): string {
       valEnd = pos;
     } else if (authScheme !== undefined) {
       let pos = valStart;
+      let lastAmpPos = -1;
       while (pos < input.length && !isBearerUnquotedStopChar(input, pos)) {
-        if (input.charCodeAt(pos) === 0x5c) {
-          if (pos + 1 < input.length && input.charCodeAt(pos + 1) === 0x5c) {
-            pos += 2;
-            continue;
-          }
-          if (isEscapedWhitespaceAt(input, pos)) {
+        const code = input.charCodeAt(pos);
+        if (code === 0x26) {
+          if (
+            startsWithFormSecretKey(input, pos + 1) ||
+            startsWithSecretHeaderKey(input, pos + 1) ||
+            startsWithAuthScheme(input, pos + 1)
+          ) {
             break;
+          }
+          lastAmpPos = pos;
+        } else if ((code === 0x3d || code === 0x3a) && startsWithAuthScheme(input, pos + 1, true)) {
+          if (lastAmpPos > valStart) {
+            pos = lastAmpPos;
+          }
+          break;
+        } else if (code === 0x5c) {
+          const afterEscWs = advanceEscapedWhitespaceRun(input, pos);
+          if (afterEscWs > pos) {
+            if (
+              startsWithSecretHeaderKey(input, afterEscWs) ||
+              startsWithAuthScheme(input, afterEscWs) ||
+              startsWithFormSecretKey(input, afterEscWs)
+            ) {
+              break;
+            }
+            pos = afterEscWs;
+            continue;
           }
         }
         pos += 1;
@@ -1121,18 +1160,35 @@ function redactAuthAndKvSecrets(input: string): string {
         m.index > 0 &&
         (input.charCodeAt(m.index - 1) === 0x3f || input.charCodeAt(m.index - 1) === 0x26);
       let pos = valStart;
+      let lastAmpPos = -1;
       while (pos < input.length && !isKvUnquotedStopChar(input, pos, isQueryParam)) {
         const code = input.charCodeAt(pos);
-        if (code === 0x26 && !isQueryParam && startsWithFormSecretKey(input, pos + 1)) {
-          break;
-        }
-        if (code === 0x5c) {
-          if (pos + 1 < input.length && input.charCodeAt(pos + 1) === 0x5c) {
-            pos += 2;
-            continue;
-          }
-          if (isEscapedWhitespaceAt(input, pos)) {
+        if (code === 0x26 && !isQueryParam) {
+          if (
+            startsWithFormSecretKey(input, pos + 1) ||
+            startsWithSecretHeaderKey(input, pos + 1) ||
+            startsWithAuthScheme(input, pos + 1)
+          ) {
             break;
+          }
+          lastAmpPos = pos;
+        } else if ((code === 0x3d || code === 0x3a) && startsWithAuthScheme(input, pos + 1, true)) {
+          if (lastAmpPos > valStart) {
+            pos = lastAmpPos;
+          }
+          break;
+        } else if (code === 0x5c) {
+          const afterEscWs = advanceEscapedWhitespaceRun(input, pos);
+          if (afterEscWs > pos) {
+            if (
+              startsWithSecretHeaderKey(input, afterEscWs) ||
+              startsWithAuthScheme(input, afterEscWs) ||
+              startsWithFormSecretKey(input, afterEscWs)
+            ) {
+              break;
+            }
+            pos = afterEscWs;
+            continue;
           }
         }
         pos += 1;
