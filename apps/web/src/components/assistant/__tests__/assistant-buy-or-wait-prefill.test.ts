@@ -249,6 +249,15 @@ describe('watchlist and mcp context extraction + Buy-or-Wait quick prompts', () 
           );
         }
         for (const p of prompts) {
+          if (pageType === 'watchlist') {
+            assert.doesNotMatch(
+              p,
+              locale === 'vi'
+                ? /trong danh sách theo dõi|danh sách của tôi/i
+                : /\bwatched items\b|\bmy list\b/i,
+              `Watchlist prompt must not assume watched slugs are attached: ${p}`
+            );
+          }
           assert.equal(EM_OR_EN_DASH_RE.test(p), false, `dash in: ${p}`);
           assert.equal(TEN_POINT_RE.test(p), false, `/10 in: ${p}`);
           assert.equal(p.includes('Rate.vn'), false, `Rate.vn in: ${p}`);
@@ -344,7 +353,7 @@ describe('retail slug extraction, Buy-or-Wait envelope parser, and cache', () =>
           confidence: 78.4,
           confidenceBand: 'high',
           suggestedTargetPriceVnd: 23_990_000,
-          reasons: ['Price sits 12% above 30-day floor — wait for sale.'],
+          reasons: ['Price sits 12% above 30-day floor \u2014 wait for sale.'],
           signals: {
             lowestInStockPriceVnd: 26_490_000,
             percentile90d: 82.2,
@@ -426,6 +435,47 @@ describe('retail slug extraction, Buy-or-Wait envelope parser, and cache', () =>
       }),
       null
     );
+
+    // Rejects non-VND currencies such as PCT
+    assert.equal(
+      parseBuyOrWaitEnvelope({
+        ok: true,
+        data: {
+          slug: 'vcb-12m',
+          currency: 'PCT',
+          verdict: 'buy_now',
+          confidence: 70,
+          confidenceBand: 'medium',
+        },
+      }),
+      null
+    );
+
+    // Nulls suggestedTargetPriceVnd when insufficientData is true (flag or dataStatus)
+    for (const extra of [
+      { insufficientData: true, dataStatus: 'ok' },
+      { insufficientData: false, dataStatus: 'insufficient_data' },
+    ] as const) {
+      const insufficient = parseBuyOrWaitEnvelope(
+        {
+          ok: true,
+          data: {
+            slug: 'iphone-16-pro',
+            currency: 'VND',
+            verdict: 'buy_now',
+            confidence: 35,
+            confidenceBand: 'low',
+            suggestedTargetPriceVnd: 23_990_000,
+            ...extra,
+          },
+        },
+        'iphone-16-pro',
+        'en'
+      );
+      assert.ok(insufficient);
+      assert.equal(insufficient.insufficientData, true);
+      assert.equal(insufficient.suggestedTargetPriceVnd, null);
+    }
   });
 
   it('caches Buy-or-Wait entries keyed by slug:locale with TTL and LRU cap', () => {
@@ -589,6 +639,54 @@ describe('AssistantActionCard inline Buy-or-Wait rendering and hygiene', () => {
         resolveBuyOrWaitVerdictPresentation(bowData, locale).tone === 'good'
       );
       assert.ok(resolveBuyOrWaitConfidenceBandLabel('high', locale).length > 0);
+
+      // Insufficient-data cards hide target price, watch CTA, and raw actionable data-verdict.
+      const insufficientBowData: AssistantBuyOrWaitData = {
+        ...bowData,
+        verdict: 'buy_now',
+        insufficientData: true,
+        confidence: 30,
+        confidenceBand: 'low',
+        suggestedTargetPriceVnd: 25_000_000,
+      };
+      const insufficientHtml = renderWithIntl(
+        locale,
+        React.createElement(AssistantActionCard, {
+          data: cardData,
+          locale,
+          nowMs: FIXED_NOW_MS,
+          compareSelected: false,
+          compareLimitAlert: false,
+          compareAriaLabel: 'Compare',
+          compareTitle: 'Compare',
+          compareVisibleLabel: 'Compare',
+          onCompareClick: () => {},
+          canWatchPrice: true,
+          watched: false,
+          watchPending: false,
+          watchAriaLabel: 'Watch',
+          watchTitle: 'Watch',
+          watchVisibleLabel: 'Watch',
+          onWatchClick: () => {},
+          canCheckBuyOrWait: true,
+          buyOrWaitData: insufficientBowData,
+          buyOrWaitWatched: false,
+          buyOrWaitWatchError: false,
+          onCheckBuyOrWait: () => {},
+          onDismissBuyOrWait: () => {},
+          onBuyOrWaitWatch: () => {},
+        })
+      );
+      assert.match(insufficientHtml, /data-verdict="insufficient_data"/);
+      assert.doesNotMatch(insufficientHtml, /data-verdict="buy_now"/);
+      assert.doesNotMatch(
+        insufficientHtml,
+        /data-testid="assistant-bow-target-price"/
+      );
+      assert.doesNotMatch(
+        insufficientHtml,
+        /data-testid="assistant-bow-watch-btn"/
+      );
     }
   });
 
@@ -737,6 +835,36 @@ describe('AssistantActionCard inline Buy-or-Wait rendering and hygiene', () => {
       assert.equal(saved.name, 'Samsung Galaxy S25 Ultra');
 
       removeWatchlistItem('galaxy-s25-ultra');
+
+      // Insufficient-data entries cannot match watched status or write a target.
+      const insufficientBow: AssistantBuyOrWaitData = {
+        ...bowData,
+        insufficientData: true,
+      };
+      assert.equal(
+        isBuyOrWaitTargetWatched(
+          insufficientBow,
+          new Map([['galaxy-s25-ultra', 24_990_000]])
+        ),
+        false
+      );
+      const blocked = applyBuyOrWaitWatchTarget(
+        {
+          name: 'Fallback Name',
+          categorySlug: 'smartphones',
+          lowestPriceVnd: 27_490_000,
+          buyerRating5: 4.8,
+          reviewCount: 210,
+          expertScore10: 9.0,
+          isAutomatedBenchmark: false,
+        },
+        insufficientBow
+      );
+      assert.deepEqual(blocked, { ok: false, targetPrice: null });
+      assert.equal(
+        getWatchlist().some((entry) => entry.slug === 'galaxy-s25-ultra'),
+        false
+      );
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as { window?: unknown }).window;

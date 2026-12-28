@@ -132,6 +132,7 @@ export function AssistantActionCard({
     : null;
   const bowTargetPrice =
     buyOrWaitData &&
+    !buyOrWaitData.insufficientData &&
     buyOrWaitData.currency === 'VND' &&
     buyOrWaitData.suggestedTargetPriceVnd !== null
       ? formatListingPrice(
@@ -143,6 +144,7 @@ export function AssistantActionCard({
       : null;
   const canBowWatchTarget = Boolean(
     buyOrWaitData &&
+    !buyOrWaitData.insufficientData &&
     buyOrWaitData.currency === 'VND' &&
     buyOrWaitData.suggestedTargetPriceVnd !== null &&
     buyOrWaitData.suggestedTargetPriceVnd >= 10_000 &&
@@ -314,7 +316,11 @@ export function AssistantActionCard({
         <section
           aria-label={copy.bowCardAriaLabel}
           data-testid="assistant-bow-card"
-          data-verdict={buyOrWaitData.verdict}
+          data-verdict={
+            buyOrWaitData.insufficientData
+              ? 'insufficient_data'
+              : buyOrWaitData.verdict
+          }
           className={styles.urlAuditCard}
         >
           <div className={styles.urlAuditHeader}>

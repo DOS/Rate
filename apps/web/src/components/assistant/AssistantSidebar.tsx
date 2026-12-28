@@ -3151,6 +3151,7 @@ export function isBuyOrWaitTargetWatched(
 ): boolean {
   if (
     !bowData ||
+    bowData.insufficientData ||
     bowData.currency !== 'VND' ||
     bowData.suggestedTargetPriceVnd === null ||
     bowData.suggestedTargetPriceVnd < MIN_WATCHLIST_TARGET_PRICE
@@ -3177,6 +3178,7 @@ export function applyBuyOrWaitWatchTarget(
   bowData: AssistantBuyOrWaitData
 ): { readonly ok: boolean; readonly targetPrice: number | null } {
   if (
+    bowData.insufficientData ||
     bowData.currency !== 'VND' ||
     bowData.suggestedTargetPriceVnd === null ||
     bowData.suggestedTargetPriceVnd < MIN_WATCHLIST_TARGET_PRICE
@@ -5110,6 +5112,7 @@ export default function AssistantSidebar({
       cacheKey: string
     ) => {
       if (
+        bowData.insufficientData ||
         bowData.currency !== 'VND' ||
         bowData.suggestedTargetPriceVnd === null ||
         bowData.suggestedTargetPriceVnd < MIN_WATCHLIST_TARGET_PRICE
