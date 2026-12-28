@@ -3461,10 +3461,13 @@ export function redactProbeText(value, maxLength = 200) {
     .trim();
   if (text.length > bound) {
     text = text.slice(0, bound);
-    const partialTagIdx = text.search(/\[REDACTED(?::[a-z_]*)?$/);
-    if (partialTagIdx >= 0) {
-      text = text.slice(0, partialTagIdx).trimEnd();
-      if (!text && bound >= 10) return '[REDACTED]';
+    const lastBracketIdx = text.lastIndexOf('[');
+    if (lastBracketIdx >= 0) {
+      const tail = text.slice(lastBracketIdx);
+      if ('[REDACTED:'.startsWith(tail) || /^\[REDACTED(?::[a-z_]*)?$/.test(tail)) {
+        text = text.slice(0, lastBracketIdx).trimEnd();
+        if (!text && bound >= 10) return '[REDACTED]';
+      }
     }
   }
   return text;
@@ -3495,8 +3498,9 @@ function isPiiOrInternalIdLike(token) {
 }
 
 /**
- * Folds Vietnamese diacritics (NFC/NFD) and D-stroke to lowercase ASCII,
- * matching `foldVietnameseCompletionText` in `apps/web/src/server/rate/mcp-completions.ts`.
+ * Folds Vietnamese diacritics (NFC/NFD) and D-stroke to lowercase ASCII.
+ * Applies NFKC first to catch full-width Latin/digits/punctuation (note: the
+ * server `foldVietnameseCompletionText` in `mcp-completions.ts` folds NFD/NFC only).
  */
 export function foldVietnameseCompletionText(raw) {
   if (typeof raw !== 'string') return '';
@@ -3530,9 +3534,18 @@ export function normalizeBusinessSlugPrefix(raw) {
   return folded.slice(start, end).replace(/[\s\-_.]+/g, '-');
 }
 
+function normalizeForIdentifierScan(value) {
+  return typeof value === 'string'
+    ? value
+        .normalize('NFKC')
+        .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+        .replace(UNICODE_DASH_GLOBAL_RE, '-')
+    : '';
+}
+
 function findSensitiveIdentifierInQuery(raw, prefix) {
-  const normalizedRaw = typeof raw === 'string' ? raw.normalize('NFKC') : '';
-  const normalizedPrefix = typeof prefix === 'string' ? prefix.normalize('NFKC') : '';
+  const normalizedRaw = normalizeForIdentifierScan(raw);
+  const normalizedPrefix = normalizeForIdentifierScan(prefix);
   const strippedPrefix = normalizedPrefix.replace(/^-+|-+$/g, '');
   const directKind =
     classifyPiiOrInternalId(normalizedRaw) ??
@@ -6220,7 +6233,7 @@ function buildErrorProbeRecord({ id, label, method, requestPath, error, latencyM
     checks: [makeCheck('request_completed', false, `Request failed: ${message}`, message)],
     details: {},
     pass: false,
-    error: message.replace(UNICODE_DASH_RE, '-'),
+    error: message.replace(UNICODE_DASH_GLOBAL_RE, '-'),
   };
 }
 
@@ -7089,7 +7102,7 @@ export async function runAgentContractProbe(options = {}) {
           ? fixtures[spec.fixtureKey]
           : await postMcp(expectedId, 'completion/complete', {
               ref: { type: 'ref/resource', uri: COMPLETION_BUSINESS_URI_TEMPLATE },
-              argument: { name: 'slug', value: spec.query },
+              argument: { name: 'slug', value: spec.query.normalize('NFKC') },
             });
         probes.push(
           evaluateMcpBusinessSlugCompletion(res.body, {

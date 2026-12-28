@@ -148,6 +148,8 @@ test('NFKC normalization catches full-width digits, email, UUID, and folds full-
     [FULLWIDTH_EMAIL, 'email'],
     [FULLWIDTH_UUID, 'uuid'],
     [FULLWIDTH_PREFIXED_UUID, 'uuid'],
+    [`abcdefab${EN_DASH}abcd${EN_DASH}abcd${EN_DASH}abcd${EN_DASH}abcdefabcdef`, 'uuid'],
+    [`1234\u200B5678-1234-4234-8234-1234567890ab`, 'uuid'],
   ];
 
   for (const [query, expectedKind] of rejectedQueries) {
@@ -170,6 +172,41 @@ test('NFKC normalization catches full-width digits, email, UUID, and folds full-
     businessSpaceQuery: FULLWIDTH_BIZ_QUERY,
   });
   assert.equal(okReport.summary.allPassed, true);
+
+  // Live Wave 200 probe sends NFKC-normalized business query to the server.
+  const sentBusinessQueries = [];
+  await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'https://rate.vn',
+    delayMs: 0,
+    maxRetries: 0,
+    includeWave200ViProbes: true,
+    businessSpaceQuery: FULLWIDTH_BIZ_QUERY,
+    fetchImpl: async (url, init) => {
+      if (new URL(url).pathname === '/api/mcp' && init?.body) {
+        const parsed = JSON.parse(init.body);
+        if (parsed.params?.ref?.uri === COMPLETION_BUSINESS_URI_TEMPLATE) {
+          sentBusinessQueries.push(parsed.params.argument.value);
+        }
+      }
+      throw new Error(`boom ${EM_DASH} first ${EN_DASH} second`);
+    },
+  });
+  assert.equal(sentBusinessQueries.includes('FPT Retail'), true);
+  assert.equal(sentBusinessQueries.includes(FULLWIDTH_BIZ_QUERY), false);
+
+  // Verify buildErrorProbeRecord replaces ALL em/en-dashes globally in probe.error.
+  const errReport = await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'https://rate.vn',
+    delayMs: 0,
+    maxRetries: 0,
+    fetchImpl: async () => {
+      throw new Error(`fail ${EM_DASH} one ${EN_DASH} two`);
+    },
+  });
+  assert.equal(errReport.probes[0].error, 'fail - one - two');
+  assert.equal(UNICODE_DASH_RE.test(errReport.probes[0].error), false);
 });
 
 test('redactProbeText strips PII, full-width PII, UUIDs, control chars, dashes, and truncates safely', () => {
@@ -194,12 +231,14 @@ test('redactProbeText strips PII, full-width PII, UUIDs, control chars, dashes, 
   assert.ok(redacted.includes('[REDACTED:numeric_id]'));
   assert.ok(redacted.length <= 200);
 
-  // Truncation boundary must not leave an incomplete [REDACTED tag.
+  // Truncation boundary must not leave an incomplete [REDACTED tag fragment.
   const boundaryInput = `${'x'.repeat(35)} ${SAMPLE_EMAIL}`;
   const truncated = redactProbeText(boundaryInput, 42);
-  assert.ok(truncated.length <= 42);
-  assert.equal(/\[REDACTED(?::[a-z_]*)?$/.test(truncated), false);
+  assert.equal(truncated, 'x'.repeat(35));
   assertNoLeakedSecretsOrControlChars(truncated, 'redactProbeText(boundary)');
+
+  // Mid-word cut that leaves empty prefix returns bounded [REDACTED] when space permits.
+  assert.equal(redactProbeText(SAMPLE_EMAIL, 12), '[REDACTED]');
 });
 
 test('all 12 jsonrpc_valid checks redact PII, UUIDs, control chars, and dashes in error.message', () => {
