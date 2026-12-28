@@ -668,9 +668,9 @@ function testSsrAcrossLocalesAndUrlInit() {
     );
     assert.ok(defaultHtml.includes('id="rate-ranked-deals"'));
     assert.equal(
-      defaultHtml.match(/data-testid="deals-copy-md-btn"/g)?.length,
-      1,
-      `${locale}: copy-md button rendered`
+      defaultHtml.match(/data-testid="deals-copy-md-btn"/g)?.length ?? 0,
+      0,
+      `${locale}: consumer copy-md button removed (DOS/Rate#5982)`
     );
     assert.ok(
       defaultHtml.includes('data-slot="input"'),
@@ -688,9 +688,10 @@ function testSsrAcrossLocalesAndUrlInit() {
       !defaultHtml.includes('[scrollbar-width:thin]'),
       `${locale}: category chips must not render native horizontal scrollbar`
     );
-    assert.ok(
+    assert.equal(
       defaultHtml.includes('data-testid="deals-export-menu"'),
-      `${locale}: export actions are collapsed inside a disclosure menu`
+      false,
+      `${locale}: consumer export menu removed (DOS/Rate#5982)`
     );
     assert.ok(
       defaultHtml.includes('data-store-brand="shopee"'),
@@ -904,7 +905,6 @@ function testSourceContracts() {
     'data-slot="link"',
     'min-h-[44px] sm:min-h-9',
     'data-testid="deals-category-group"',
-    'data-testid="deals-export-menu"',
     'data-testid="deals-budget-slider"',
     'mt-[0px]! mb-[0px]!',
     'list-none!',

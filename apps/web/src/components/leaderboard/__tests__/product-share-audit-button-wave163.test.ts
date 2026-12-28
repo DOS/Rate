@@ -1048,20 +1048,17 @@ describe('ProductShareAuditButton Wave 163 SSR & source hygiene invariants (DOS/
         )
       );
       assert.match(html, /class="inline-flex flex-wrap items-center gap-2"/);
-      assert.match(html, /class="rate-export-menu"/);
+      assert.doesNotMatch(html, /class="rate-export-menu"/);
       assert.match(html, /data-testid="product-export-og-png-btn"/);
-      assert.match(html, /data-testid="product-export-csv-btn"/);
-      assert.match(html, /data-testid="product-export-json-btn"/);
+      assert.doesNotMatch(html, /data-testid="product-export-csv-btn"/);
+      assert.doesNotMatch(html, /data-testid="product-export-json-btn"/);
       assert.equal(/\/\s*10\b/.test(html), false);
     }
   });
 
   it('enforces Wave 163 lifecycle, rel=noopener, locale consistency, and dash hygiene in source', () => {
     const src = readFileSync(COMPONENT_PATH, 'utf8');
-    assert.match(src, /copiedMdSeqRef\s*=\s*useRef\(0\)/);
     assert.match(src, /copiedUrlSeqRef\s*=\s*useRef\(0\)/);
-    assert.match(src, /objectUrlRevokerRef\s*=\s*useRef</);
-    assert.match(src, /objectUrlRevokerRef\.current\?\.flushAll\(\)/);
     assert.match(src, /anchor\.rel\s*=\s*'noopener'/);
     assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(src), false);
   });

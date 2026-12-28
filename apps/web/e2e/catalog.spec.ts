@@ -318,11 +318,6 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
     const toolbarCta = readBox(
       document.querySelector('[data-testid="catalog-1v1-go-btn"]')
     );
-    const exportBtn = readBox(
-      document.querySelector(
-        '.rate-catalog-toolbar details.rate-export-menu summary[data-slot="button"]'
-      )
-    );
     const sortBtn = readBox(document.querySelector('#shortfilter'));
     const cardCtas = Array.from(
       document.querySelectorAll('.rate-product-card-cta [data-slot="button"]')
@@ -343,7 +338,6 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
 
     return {
       toolbarCta,
-      exportBtn,
       sortBtn,
       cardCtas,
       overflow: {
@@ -362,11 +356,6 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
   });
 
   expect(catalogMetrics.toolbarCta).toEqual({
-    height: 36,
-    radius: '8px',
-    textTransform: 'none',
-  });
-  expect(catalogMetrics.exportBtn).toEqual({
     height: 36,
     radius: '8px',
     textTransform: 'none',

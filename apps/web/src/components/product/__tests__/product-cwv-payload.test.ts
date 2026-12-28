@@ -219,10 +219,6 @@ async function run() {
       options: {},
     },
     {
-      file: 'components/leaderboard/ProductSpecsExportToolbar.tsx',
-      options: {},
-    },
-    {
       file: 'components/leaderboard/ProductOffersExplorer.tsx',
       options: { hasOffersOrHistory: true },
     },
@@ -643,11 +639,11 @@ async function run() {
         })
       )
     );
-    assert.match(specsHtml, /data-testid="copy-specs-md-btn"/);
-    assert.match(specsHtml, /data-testid="download-specs-csv-btn"/);
-    assert.match(specsHtml, /data-testid="download-specs-json-btn"/);
-    assert.match(specsHtml, /class="rate-export-menu"/);
-    assert.doesNotMatch(specsHtml, /\/10/);
+    assert.equal(
+      specsHtml,
+      '',
+      'LazyProductSpecsExportToolbar returns null after removing consumer exports (DOS/Rate#5982)'
+    );
 
     const shareHtml = renderToStaticMarkup(
       React.createElement(
@@ -669,9 +665,10 @@ async function run() {
       )
     );
     assert.match(shareHtml, /data-testid="product-export-og-png-btn"/);
-    assert.match(shareHtml, /data-testid="product-export-csv-btn"/);
-    assert.match(shareHtml, /data-testid="product-export-json-btn"/);
-    assert.match(shareHtml, /class="rate-export-menu"/);
+    assert.match(shareHtml, /data-testid="pdv-ai-deal-hunt-btn"/);
+    assert.doesNotMatch(shareHtml, /data-testid="product-export-csv-btn"/);
+    assert.doesNotMatch(shareHtml, /data-testid="product-export-json-btn"/);
+    assert.doesNotMatch(shareHtml, /class="rate-export-menu"/);
     assert.doesNotMatch(shareHtml, /\/10/);
   }
 

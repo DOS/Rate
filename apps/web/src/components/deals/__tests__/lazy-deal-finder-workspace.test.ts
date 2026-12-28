@@ -499,11 +499,11 @@ describe('DealFinderSsrFacade SSR DOM & geometry parity across vi, en, cs', () =
       );
       assert.equal(
         facadeHtml.includes('data-testid="deals-export-menu"'),
-        true
+        false
       );
       assert.equal(
         facadeHtml.includes('data-testid="radar-export-menu"'),
-        true
+        false
       );
 
       // Deal Radar fixed-column store filter grid + stacked meta parity
@@ -1135,14 +1135,6 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
       attrs: { 'data-testid': 'radar-store-chip-shopee' },
       parentElement: facadeRoot,
     });
-    const exportMenu = makeMockElement('div', {
-      attrs: { 'data-testid': 'deals-export-menu' },
-      parentElement: facadeRoot,
-    });
-    const exportTrigger = makeMockElement('button', {
-      attrs: { 'data-slot': 'dropdown-menu-trigger' },
-      parentElement: exportMenu,
-    });
     const watchlistBtn = makeMockElement('button', {
       attrs: {
         'data-facade-card-rank': '1',
@@ -1189,9 +1181,6 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
       target: radarChip,
     } as unknown as Event);
     containerListeners.get('click')?.({
-      target: exportTrigger,
-    } as unknown as Event);
-    containerListeners.get('click')?.({
       target: watchlistBtn,
     } as unknown as Event);
     containerListeners.get('click')?.({
@@ -1206,7 +1195,6 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
     ];
     const liveCampaign = makeMockElement('button');
     const liveRadar = makeMockElement('button');
-    const liveExport = makeMockElement('button');
     const liveCardWatchlist = makeMockElement('button');
     const liveCardCompare = makeMockElement('button');
     const liveCard1 = makeMockElement('div');
@@ -1220,12 +1208,6 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
         }
         if (sel === '[data-testid="radar-store-chip-shopee"]') {
           return liveRadar;
-        }
-        if (
-          sel ===
-          '[data-testid="deals-export-menu"] [data-slot="dropdown-menu-trigger"]'
-        ) {
-          return liveExport;
         }
         if (sel === '[data-testid="deals-ranked-card-1"]') {
           return liveCard1;
@@ -1250,7 +1232,6 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
     assert.equal(liveCatPills[2]!.clicks, 1);
     assert.equal(liveCampaign.clicks, 1);
     assert.equal(liveRadar.clicks, 1);
-    assert.equal(liveExport.clicks, 1);
     assert.equal(liveCardWatchlist.clicks, 1);
     assert.equal(liveCardCompare.clicks, 1);
     cancel();
@@ -1334,14 +1315,6 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
       value: '1000000',
       attrs: { 'data-testid': 'deals-budget-slider' },
       parentElement: facadeRoot,
-    });
-    const exportMenu = makeMockElement('div', {
-      attrs: { 'data-testid': 'deals-export-menu' },
-      parentElement: facadeRoot,
-    });
-    const exportTrigger = makeMockElement('button', {
-      attrs: { 'data-slot': 'dropdown-menu-trigger' },
-      parentElement: exportMenu,
     });
 
     const containerListeners = new Map<string, EventListener>();
@@ -1460,33 +1433,6 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
       );
       assert.equal(liveResetBtn.focused, true);
       cancel3();
-
-      // 4. Export trigger click is deferred past synchronous layout pass
-      Object.assign(pending, createEmptyPendingDealsInteraction());
-      containerListeners.get('click')?.({
-        target: exportTrigger,
-      } as unknown as Event);
-      const liveExport = makeMockElement('button');
-      const cancel4 = replayPendingDealsInteraction(
-        {
-          isConnected: true,
-          querySelector: (sel: string) =>
-            sel ===
-            '[data-testid="deals-export-menu"] [data-slot="dropdown-menu-trigger"]'
-              ? liveExport
-              : null,
-          querySelectorAll: () => [],
-        } as unknown as HTMLElement,
-        pending
-      );
-      assert.equal(
-        liveExport.clicks,
-        0,
-        'export menu click must wait for passive useEffect listeners'
-      );
-      t.mock.timers.runAll();
-      assert.equal(liveExport.clicks, 1);
-      cancel4();
     } finally {
       (globalThis as Record<string, unknown>).document = origDocument;
       stop();
