@@ -36,6 +36,7 @@ import {
 } from '@/components/watchlist/watchlist-store';
 import { resolveWatchlistQuickToggleA11y } from '@/components/watchlist/WatchlistQuickToggle';
 import { buildAiDealHuntBridgeHref } from '@/lib/ai-deal-hunt-bridge';
+import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -2308,7 +2309,7 @@ export function extractAssistantCitedCatalogItems(
 }
 
 /**
- * Computes the compare-tray / `/compare?ids=...` token for a cited catalog item,
+ * Computes the compare-tray / `/compare?slugs=...` token for a cited catalog item,
  * preserving `?v=<variantKey>` pins as `slug@variantKey` whenever the pin matches
  * `PIN_REGEX` in `@/lib/item-compare` and fits within the 160-char tray slug cap.
  */
@@ -2334,7 +2335,7 @@ export function getAssistantCitationCompareSlug(
 
 /**
  * Resolves a 1-tap `Compare 1v1` destination when an assistant reply cites at least
- * two distinct items in the same canonical category. Falls back to `/compare?cat=...&ids=...`
+ * two distinct items in the same canonical category. Falls back to `/compare?cat=...&slugs=...`
  * whenever either item carries a `?v=` variant pin (`slug@variantKey`), contains `-vs-`,
  * or cannot round-trip through `/compare/{a}-vs-{b}`.
  */
@@ -2398,7 +2399,7 @@ export function resolveAssistantCitedVersusHref(
       isParseableVersusPair(firstSlug, secondSlug);
     const href = canUseVersusRoute
       ? versusHref(previous.slug, normalized.slug)
-      : `/compare?cat=${encodeURIComponent(rawCat)}&ids=${encodeURIComponent(`${tokenA},${tokenB}`)}`;
+      : `/compare?cat=${encodeURIComponent(rawCat)}&slugs=${encodeURIComponent(`${tokenA},${tokenB}`)}`;
     return {
       href,
       categorySlug: rawCat,
@@ -2409,6 +2410,40 @@ export function resolveAssistantCitedVersusHref(
     };
   }
   return null;
+}
+
+/**
+ * Resolves a 1-tap `/watchlist?items=...` combo-cart handoff URL when an assistant
+ * reply cites 2 to 5 distinct eligible retail products (excluding place and
+ * organization categories, deduplicating variants of the same base slug).
+ */
+export function resolveAssistantCitedComboCartHref(
+  items: readonly AssistantCitedCatalogItem[]
+): string | null {
+  if (!safeIsArray(items) || items.length < 2) return null;
+  const eligibleSlugs: string[] = [];
+  const seenLower = new Set<string>();
+  for (let i = 0; i < items.length; i += 1) {
+    if (!Object.hasOwn(items, i)) continue;
+    const entry = items[i];
+    if (!isPlainRecord(entry)) continue;
+    if (
+      !isAssistantWatchPriceEligible(
+        entry as unknown as AssistantCitedCatalogItem
+      )
+    ) {
+      continue;
+    }
+    const rawSlug = sanitizeWatchlistSlug(readSafeOwnProp(entry, 'slug'));
+    if (!rawSlug) continue;
+    const baseSlug = rawSlug.split('@', 1)[0] ?? rawSlug;
+    const lowerBase = baseSlug.toLowerCase();
+    if (!baseSlug || Set.prototype.has.call(seenLower, lowerBase)) continue;
+    Set.prototype.add.call(seenLower, lowerBase);
+    eligibleSlugs.push(baseSlug);
+    if (eligibleSlugs.length >= 5) break;
+  }
+  return buildWatchlistComboHref(eligibleSlugs, { minItems: 2, maxItems: 5 });
 }
 
 export function toggleAssistantCitedCompareItem(
@@ -5652,6 +5687,22 @@ export default function AssistantSidebar({
                   ? resolveAssistantCitedVersusHref(citedItems)
                   : null;
               const versusLabel = tCompare('quickToggleVersus1v1');
+              const comboCartHref =
+                citedItems.length >= 2
+                  ? resolveAssistantCitedComboCartHref(citedItems)
+                  : null;
+              const comboCartCount = comboCartHref
+                ? comboCartHref
+                    .slice('/watchlist?items='.length)
+                    .split(',')
+                    .filter(Boolean).length
+                : 0;
+              const comboCartLabel =
+                comboCartCount >= 2
+                  ? normalizedLocale === 'en'
+                    ? `Optimize Combo Cart (${comboCartCount})`
+                    : `Tối ưu giỏ combo (${comboCartCount})`
+                  : '';
 
               return (
                 <div
@@ -5964,6 +6015,20 @@ export default function AssistantSidebar({
                                     }}
                                   >
                                     {versusLabel}
+                                  </IntentLink>
+                                </div>
+                              ) : null}
+                              {comboCartHref ? (
+                                <div className={styles.citationVersusRow}>
+                                  <IntentLink
+                                    href={comboCartHref}
+                                    data-slot="link"
+                                    data-testid="assistant-citation-combo-cart-link"
+                                    className={styles.citationVersusLink}
+                                    aria-label={comboCartLabel}
+                                    onClick={closeSidebarOnMobileNav}
+                                  >
+                                    {comboCartLabel}
                                   </IntentLink>
                                 </div>
                               ) : null}
