@@ -102,6 +102,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 const VALID_PROFILE_KINDS: ReadonlySet<ReviewerProfileKind> = new Set([
   'rate_member',
   'external_expert',
@@ -181,7 +185,7 @@ const RANK_BANDS: readonly RankBand[] = [
 ];
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainRecord(obj) || isUnsafeKey(key)) return undefined;
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
@@ -224,7 +228,7 @@ export function isValidReviewerSlug(slug: unknown): slug is string {
     slug.length > MAX_REVIEWER_SLUG_LENGTH ||
     CONTROL_CHARS_RE.test(slug) ||
     HAS_LONE_SURROGATE_RE.test(slug) ||
-    UNSAFE_KEYS.has(slug)
+    isUnsafeKey(slug)
   ) {
     return false;
   }

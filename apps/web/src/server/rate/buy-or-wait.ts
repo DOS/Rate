@@ -48,6 +48,10 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 const TRANSIENT_GATEWAY_HTTP_STATUSES = new Set<number>([502, 503, 504]);
 
 const TRANSIENT_OUTAGE_ERROR_CODES = new Set<string>([
@@ -118,12 +122,7 @@ const DEFAULT_READERS: BuyOrWaitDataReaders = {
 };
 
 function safeReadOwnProp(obj: unknown, key: string): unknown {
-  if (
-    !obj ||
-    typeof obj !== 'object' ||
-    safeIsArray(obj) ||
-    UNSAFE_KEYS.has(key)
-  ) {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj) || isUnsafeKey(key)) {
     return undefined;
   }
   try {
@@ -136,12 +135,7 @@ function safeReadOwnProp(obj: unknown, key: string): unknown {
 }
 
 function safeReadErrorProp(obj: unknown, key: string): unknown {
-  if (
-    !obj ||
-    typeof obj !== 'object' ||
-    safeIsArray(obj) ||
-    UNSAFE_KEYS.has(key)
-  ) {
+  if (!obj || typeof obj !== 'object' || safeIsArray(obj) || isUnsafeKey(key)) {
     return undefined;
   }
   try {

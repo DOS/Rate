@@ -797,7 +797,7 @@ function recordTimestampCandidate(
   }
 }
 
-function collectRecordNewestTimestamp(
+function collectFlatRecordNewestTimestamp(
   record: Record<string, unknown>,
   acc: FreshnessAccumulator
 ): void {
@@ -805,16 +805,20 @@ function collectRecordNewestTimestamp(
     const key = RECORD_TIMESTAMP_KEYS[i]!;
     recordTimestampCandidate(acc, safeGetOwn(record, key));
   }
+}
+
+function collectRecordNewestTimestamp(
+  record: Record<string, unknown>,
+  acc: FreshnessAccumulator
+): void {
+  collectFlatRecordNewestTimestamp(record, acc);
   for (let n = 0; n < NESTED_RECORD_ARRAY_KEYS.length; n += 1) {
     const arrayKey = NESTED_RECORD_ARRAY_KEYS[n]!;
     const nestedItems = safeGetOwn(record, arrayKey);
     if (!safeIsArray(nestedItems)) continue;
     forEachDenseOwnItem(nestedItems, 250, (nested) => {
       if (!isPlainRecord(nested)) return;
-      for (let i = 0; i < RECORD_TIMESTAMP_KEYS.length; i += 1) {
-        const key = RECORD_TIMESTAMP_KEYS[i]!;
-        recordTimestampCandidate(acc, safeGetOwn(nested, key));
-      }
+      collectFlatRecordNewestTimestamp(nested, acc);
     });
   }
 }
@@ -847,7 +851,7 @@ function scanOffersByMasterIdFreshness(
       forEachDenseOwnItem(offerList, remaining, (offer) => {
         visitedOfferCount += 1;
         if (isPlainRecord(offer)) {
-          collectRecordNewestTimestamp(offer, acc);
+          collectFlatRecordNewestTimestamp(offer, acc);
         }
       });
     }

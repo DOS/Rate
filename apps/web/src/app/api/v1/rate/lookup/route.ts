@@ -332,12 +332,12 @@ function normalizeRateLimitCheck(raw: unknown): RateLimitCheckResult | null {
     return null;
   }
   try {
-    if (
-      Object.hasOwn(raw, '__proto__') ||
-      Object.hasOwn(raw, 'constructor') ||
-      Object.hasOwn(raw, 'prototype')
-    ) {
-      return null;
+    const ownKeys = Object.getOwnPropertyNames(raw);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i];
+      if (typeof key === 'string' && isUnsafeKey(key)) {
+        return null;
+      }
     }
   } catch {
     return null;

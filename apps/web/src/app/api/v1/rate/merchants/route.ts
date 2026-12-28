@@ -297,13 +297,15 @@ function sanitizeJsonValue(
       for (let i = 0; i < keys.length; i += 1) {
         const key = keys[i];
         if (!key) continue;
+        const cleanKey = sanitizeLoneSurrogates(key);
+        if (!cleanKey || isUnsafeKey(cleanKey)) continue;
         const sanitized = sanitizeJsonValue(
           safeGetOwn(value, key),
           depth + 1,
           seen
         );
         if (sanitized !== undefined) {
-          setOwnProperty(out, sanitizeLoneSurrogates(key), sanitized);
+          setOwnProperty(out, cleanKey, sanitized);
         }
       }
       return out;

@@ -7,6 +7,10 @@ const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SECURITY_TXT_EXPIRES_MS = 180 * 86400_000;
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function assembleCorsHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
   if (
@@ -14,7 +18,7 @@ function assembleCorsHeaders(): Record<string, string> {
     typeof MCP_DISCOVERY_CORS_HEADERS === 'object'
   ) {
     for (const key of Object.keys(MCP_DISCOVERY_CORS_HEADERS)) {
-      if (UNSAFE_KEYS.has(key) || !HEADER_NAME_RE.test(key)) continue;
+      if (isUnsafeKey(key) || !HEADER_NAME_RE.test(key)) continue;
       if (
         !Object.prototype.hasOwnProperty.call(MCP_DISCOVERY_CORS_HEADERS, key)
       ) {
