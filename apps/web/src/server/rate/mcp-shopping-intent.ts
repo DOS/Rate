@@ -46,7 +46,7 @@ import { isRateDataUnavailableError } from '@/lib/isr-guards';
 const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const MAX_SUMMARY_MARKDOWN_CHARS = 4_000;
-const MIN_PRICE_VND = 1_000;
+export const MIN_SHOPPING_BUDGET_VND = 1_000;
 const MAX_RAM_GB = 2_048;
 const MAX_STORAGE_GB = 65_536;
 
@@ -118,7 +118,7 @@ export const MatchShoppingIntentInputSchema = z.strictObject({
   max_price_vnd: z
     .number()
     .int()
-    .min(MIN_PRICE_VND)
+    .min(MIN_SHOPPING_BUDGET_VND)
     .max(MAX_VALID_VND_PRICE)
     .optional()
     .describe(
@@ -152,7 +152,7 @@ export const MatchShoppingIntentInputSchema = z.strictObject({
     .boolean()
     .optional()
     .describe(
-      'Optional override restricting matches to verified below-median genuine deals or all-time lows.'
+      'Optional override restricting matches to verified in-stock offers priced below the current market median (or at the lowest current offer price).'
     ),
   min_stars_5: z
     .number()
@@ -326,19 +326,44 @@ function formatStarsMachine(stars: number | null): string | null {
   return formatStarsText(roundScore(stars, 1), 'en', 1);
 }
 
+export type McpCurrentMarketDealVerdict =
+  | 'lowest_current_price'
+  | 'below_current_median'
+  | 'fake_sale_warning'
+  | 'none';
+
+export function mapCurrentMarketDealVerdict(
+  verdict: ShoppingIntentMatchItem['dealVerdict']
+): McpCurrentMarketDealVerdict {
+  switch (verdict) {
+    case 'all_time_low':
+      return 'lowest_current_price';
+    case 'genuine_deal':
+      return 'below_current_median';
+    case 'fake_sale_trap':
+      return 'fake_sale_warning';
+    default:
+      return 'none';
+  }
+}
+
 function formatDealVerdictLabel(
   verdict: ShoppingIntentMatchItem['dealVerdict'],
   locale: 'vi' | 'en'
 ): string {
   switch (verdict) {
     case 'all_time_low':
-      return locale === 'vi' ? 'Đáy lịch sử' : 'All-time low';
+      return locale === 'vi' ? 'Thấp nhất hiện tại' : 'Lowest current price';
     case 'genuine_deal':
-      return locale === 'vi' ? 'Giảm giá thật' : 'Genuine deal';
+      return locale === 'vi'
+        ? 'Thấp hơn trung vị hiện tại'
+        : 'Below current median';
     case 'fake_sale_trap':
       return locale === 'vi' ? 'Cảnh báo giảm ảo' : 'Fake-sale warning';
     default:
-      return locale === 'vi' ? 'Giá thị trường' : 'Market price';
+      return locale === 'vi'
+        ? 'Giá thị trường hiện tại'
+        : 'Current market price';
   }
 }
 
@@ -499,7 +524,9 @@ function shapeMatchItem(item: ShoppingIntentMatchItem, locale: 'vi' | 'en') {
     merchant_count: item.merchantCount,
     platform_count: item.platformCount,
     best_offer: shapeBestOffer(item.bestOffer),
-    deal_verdict: item.dealVerdict,
+    deal_verdict: mapCurrentMarketDealVerdict(item.dealVerdict),
+    deal_verdict_label: formatDealVerdictLabel(item.dealVerdict, locale),
+    deal_comparison_scope: 'current_market_offers',
     savings_vs_median_pct: item.savingsVsMedianPct,
     savings_vs_median_vnd: item.savingsVsMedianVnd,
     matched_tags: item.matchedTags
@@ -590,8 +617,8 @@ export function formatShoppingIntentMarkdown(
     ) {
       parts.push(
         locale === 'vi'
-          ? `Rẻ hơn trung vị ${roundScore(item.savingsVsMedianPct, 1)}%`
-          : `${roundScore(item.savingsVsMedianPct, 1)}% below median`
+          ? `Thấp hơn trung vị hiện tại ${roundScore(item.savingsVsMedianPct, 1)}%`
+          : `${roundScore(item.savingsVsMedianPct, 1)}% below current median`
       );
     }
     lines.push(parts.join(' - '));
