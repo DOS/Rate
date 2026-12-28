@@ -829,7 +829,9 @@ test('Unicode dash variants (U+2010..U+2015, U+2212) in UUIDs are detected, reje
 });
 
 test('separator-only business queries match unfiltered parity while combining-mark-only queries require empty results', async () => {
-  const separatorQueries = ['...', '---', '...---___', '  . _ -  ', '\u2026', '\uff0e\uff0e', '\uff0d\uff0d'];
+  // Server normalizeBusinessSlugPrefixQuery uses NFC only, so NFKC-only
+  // separators ('\u2026', '\uff0e\uff0e', '\uff0d\uff0d') are tested in wave204.
+  const separatorQueries = ['...', '---', '...---___', '  . _ -  '];
   for (const query of separatorQueries) {
     assert.equal(normalizeBusinessSlugPrefix(query), '');
 
