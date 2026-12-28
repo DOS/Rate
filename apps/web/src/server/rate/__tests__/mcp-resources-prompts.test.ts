@@ -478,10 +478,15 @@ async function main() {
       }>;
     };
   };
-  assert.equal(promptsListJson.result.prompts.length, 3);
+  assert.equal(promptsListJson.result.prompts.length, 4);
   assert.deepEqual(
     promptsListJson.result.prompts.map((p) => p.name),
-    ['compare-products', 'find-real-deals', 'audit-merchant-trust']
+    [
+      'compare-products',
+      'find-real-deals',
+      'audit-merchant-trust',
+      'build-shopping-plan',
+    ]
   );
   assert.deepEqual(
     promptsListJson.result.prompts[0]!.arguments.map((a) => [

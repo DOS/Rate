@@ -154,6 +154,7 @@ const mcpToolKeys = [
   'get_price_history_summary',
   'get_item_review_highlights',
   'verify_product_origin',
+  'match_shopping_intent',
 ] as const;
 
 const mcpFlatKeys = [
@@ -233,12 +234,12 @@ for (const locale of ['vi', 'en'] as const) {
     `${locale}.developers top-level key parity`
   );
   assert.ok(
-    String(dev.mcpToolsHeading ?? '').startsWith('19 '),
-    `${locale}.developers.mcpToolsHeading must advertise 19 tools`
+    String(dev.mcpToolsHeading ?? '').startsWith('20 '),
+    `${locale}.developers.mcpToolsHeading must advertise 20 tools`
   );
   assert.ok(
-    String(dev.ep20Summary ?? '').includes('19 '),
-    `${locale}.developers.ep20Summary must mention 19 tools`
+    String(dev.ep20Summary ?? '').includes('20 '),
+    `${locale}.developers.ep20Summary must mention 20 tools`
   );
   for (const localeParamKey of [
     'ep1Params',
