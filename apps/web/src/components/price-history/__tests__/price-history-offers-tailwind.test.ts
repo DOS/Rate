@@ -369,9 +369,6 @@ async function main() {
       'data-testid="omnibus-window-badge"',
       'data-testid="omnibus-cycle-signal"',
       'data-testid="merchant-price-audit-details"',
-      'data-testid="copy-price-history-md-btn"',
-      'data-testid="download-price-history-csv-btn"',
-      'data-testid="download-price-history-json-btn"',
       'role="region"',
       'stroke="var(--rate-border-subtle)"',
       'fill="var(--rate-fg-muted)"',
@@ -379,6 +376,25 @@ async function main() {
       assert.ok(
         phHtml.includes(expected),
         `${locale}: PriceHistorySection SSR HTML must include ${expected}`
+      );
+    }
+    const kpiSubText = (
+      messages.productDetail as Record<string, string> | undefined
+    )?.priceHistoryKpiAiAuditSub;
+    assert.ok(
+      kpiSubText && kpiSubText.length > 0,
+      `${locale}: expected priceHistoryKpiAiAuditSub fixture string`
+    );
+    for (const removed of [
+      'data-testid="copy-price-history-md-btn"',
+      'data-testid="download-price-history-csv-btn"',
+      'data-testid="download-price-history-json-btn"',
+      kpiSubText,
+    ]) {
+      assert.equal(
+        phHtml.includes(removed),
+        false,
+        `${locale}: PriceHistorySection SSR HTML must omit ${removed} (#5981)`
       );
     }
     assert.match(phHtml, /<h2[^>]*text-fg-primary!/);

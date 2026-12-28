@@ -106,13 +106,11 @@ describe('PriceHistorySection Wave 170 hardening (DOS/Rate#5661)', () => {
       const componentSrc = readFileSync(COMPONENT_PATH, 'utf8');
       assert.match(componentSrc, /attachPriceHistoryChartResizeObserver\(/);
       assert.match(componentSrc, /disconnectPriceHistoryChartObserver\(/);
-      assert.match(componentSrc, /readSafePriceHistoryClipboard\(/);
-      assert.match(componentSrc, /writePriceHistoryTextToClipboard\(/);
-      assert.match(componentSrc, /runGuardedPriceHistoryCopy\(/);
-      assert.match(componentSrc, /clearPriceHistoryCopyTimer\(copyTimerRef\)/);
-      assert.match(componentSrc, /downloadRevokerRef\.current\?\.flushAll\(\)/);
-      assert.match(componentSrc, /serializePriceHistoryJsonExport\(payload\)/);
-      assert.match(componentSrc, /triggerPriceHistoryBlobDownload\(/);
+      assert.equal(
+        componentSrc.includes('ExportMenu'),
+        false,
+        'PriceHistorySection must omit consumer ExportMenu (#5981)'
+      );
 
       // Ensure raw unguarded legacy patterns were removed from component handlers.
       const componentBody = componentSrc.slice(
@@ -1266,12 +1264,17 @@ describe('PriceHistorySection Wave 170 hardening (DOS/Rate#5661)', () => {
           )
         );
         assert.ok(html.includes('id="price-history-section"'));
-        assert.ok(html.includes('data-testid="copy-price-history-md-btn"'));
-        assert.ok(
-          html.includes('data-testid="download-price-history-csv-btn"')
+        assert.equal(
+          html.includes('data-testid="copy-price-history-md-btn"'),
+          false
         );
-        assert.ok(
-          html.includes('data-testid="download-price-history-json-btn"')
+        assert.equal(
+          html.includes('data-testid="download-price-history-csv-btn"'),
+          false
+        );
+        assert.equal(
+          html.includes('data-testid="download-price-history-json-btn"'),
+          false
         );
         assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(html), false);
       }

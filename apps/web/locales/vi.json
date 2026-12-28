@@ -4101,7 +4101,7 @@
     "oFake": "Giảm ảo: so với đáy 30d +{amount} (+{pct}%)",
     "oUp": "Cao hơn đáy: +{pct}% (+{amount})",
     "oFlat": "Bằng đáy trước đó (0%)",
-    "oNeed": "Chưa đủ ngày đo trước đó",
+    "oNeed": "Chưa đủ ngày thống kê",
     "oNoteP": "Mới có {days}/30 ngày theo dõi",
     "oNoteG": "Dữ liệu 30 ngày bị ngắt quãng",
     "oCyc": "Chu kỳ 90 ngày (mua hay chờ)",

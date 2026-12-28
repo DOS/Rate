@@ -323,9 +323,6 @@ describe('JReviewsSsrFacade SSR parity across vi / en / cs', () => {
       // Core section landmarks & testids
       const requiredTestIds = [
         'id="jreviews-section"',
-        'data-testid="copy-reviews-md-btn"',
-        'data-testid="download-reviews-csv-btn"',
-        'data-testid="download-reviews-json-btn"',
         'data-testid="review-summary"',
         'data-testid="jreviews-overall-value"',
         'data-testid="review-star-histogram"',
@@ -898,7 +895,7 @@ describe('LazyJReviewsSection interaction capture & replay', () => {
     assert.deepEqual(pending.voteClicks, []);
   });
 
-  it('inverts PhoneCollapsible pre-click aria-expanded, toggles export menu state, and ignores live tree events', () => {
+  it('inverts PhoneCollapsible pre-click aria-expanded and ignores live tree events', () => {
     const handlers = new Map<string, Set<EventListener>>();
     let liveSectionCommitted = false;
 
@@ -910,18 +907,6 @@ describe('LazyJReviewsSection interaction capture & replay', () => {
         selector.includes('aria-expanded') ||
         selector.includes('data-jreviews-facade')
           ? phoneToggle
-          : null,
-    };
-
-    const detailsEl = { open: false };
-    const exportSummary = {
-      tagName: 'SUMMARY',
-      parentElement: detailsEl,
-      getAttribute: () => null,
-      closest: (selector: string) =>
-        selector.includes('.rate-export-menu > summary') ||
-        selector.includes('data-jreviews-facade')
-          ? exportSummary
           : null,
     };
 
@@ -966,13 +951,6 @@ describe('LazyJReviewsSection interaction capture & replay', () => {
     // capture expandPhoneCollapsible=true (pre-React-toggle inversion).
     fireClick(phoneToggle);
     assert.equal(pending.expandPhoneCollapsible, true);
-
-    // Clicking closed <details> summary opens it; clicking open <details> closes it.
-    fireClick(exportSummary);
-    assert.equal(pending.openExportMenu, true);
-    detailsEl.open = true;
-    fireClick(exportSummary);
-    assert.equal(pending.openExportMenu, false);
 
     // Once live #jreviews-section commits (no data-jreviews-facade), clicks are ignored.
     liveSectionCommitted = true;

@@ -3464,6 +3464,7 @@ interface RawReviewRow {
   variation?: string | null;
   images?: unknown;
   created_at: string;
+  platform_created_at?: string | null;
   edited_at?: string | null;
   seller_reply?: string | null;
   seller_reply_at?: string | null;
@@ -3806,6 +3807,7 @@ function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
     ? sanitizeReviewTimestamp(r.seller_reply_at)
     : null;
   const editedAt = sanitizeReviewTimestamp(r.edited_at);
+  const platformCreatedAt = sanitizeReviewTimestamp(r.platform_created_at);
 
   const item: ReviewItem = {
     id: r.id,
@@ -3818,6 +3820,7 @@ function mapRawReviewRowToItem(r: RawReviewRow): ReviewItem {
     comment: r.comment || '',
     variation: r.variation || null,
     created_at: r.created_at,
+    ...(platformCreatedAt ? { platform_created_at: platformCreatedAt } : {}),
     edited_at: editedAt,
     seller_reply: sellerReply,
     seller_reply_at: sellerReplyAt,

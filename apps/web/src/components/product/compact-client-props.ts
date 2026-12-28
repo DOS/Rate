@@ -48,6 +48,7 @@ const CLIENT_REVIEW_KEYS = [
   'comment',
   'variation',
   'created_at',
+  'platform_created_at',
   'edited_at',
   'seller_reply',
   'seller_reply_at',
@@ -76,6 +77,7 @@ const CLIENT_REVIEW_KEYS = [
 const OMIT_IF_EMPTY_REVIEW_KEYS: ReadonlySet<string> = new Set([
   'rating_exact',
   'variation',
+  'platform_created_at',
   'edited_at',
   'seller_reply',
   'seller_reply_at',

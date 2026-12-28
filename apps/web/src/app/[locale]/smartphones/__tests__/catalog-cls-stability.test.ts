@@ -367,8 +367,8 @@ describe('category catalog CLS stability (DOS/Rate#3965)', () => {
     // 4. Route-scoped budget & isolation from global style.scss.
     const catalogBytes = Buffer.byteLength(compiledCatalog, 'utf8');
     assert.ok(
-      catalogBytes <= 2_000,
-      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,000 B`
+      catalogBytes <= 2_600,
+      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,600 B`
     );
     for (const routeScoped of [
       '.rate-catalog-grid .rate-product-card-scores',

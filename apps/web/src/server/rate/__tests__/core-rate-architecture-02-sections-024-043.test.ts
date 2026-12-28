@@ -250,10 +250,11 @@ async function runPart02() {
     'utf8'
   );
 
-  assert.ok(
-    jreviewsSrcJson.includes('handleDownloadReviewsJson') &&
-      priceHistorySrcJson.includes('handleDownloadPriceHistoryJson'),
-    'JReviewsSection and PriceHistorySection must provide 1-Click JSON export'
+  assert.equal(
+    jreviewsSrcJson.includes('download-reviews-json-btn') ||
+      priceHistorySrcJson.includes('download-price-history-json-btn'),
+    false,
+    'JReviewsSection and PriceHistorySection must omit consumer JSON export controls (#5981)'
   );
 
   assert.ok(
@@ -1274,11 +1275,9 @@ async function runPart02() {
   const openApiSpec128 = buildRateOpenApiSpec();
 
   assert.ok(
-    priceHistorySrc128.includes('RADAR_CSV_HEADERS') &&
-      priceHistorySrc128.includes('radarCsvCells') &&
-      priceHistorySrc128.includes('radarExportFields') &&
-      priceHistorySrc128.includes('radarMarkdownCell'),
-    'PriceHistorySection exports (MD/CSV/JSON) must include unified Deal Radar columns (#128)'
+    priceHistorySrc128.includes('radarMarkdownCell') &&
+      !priceHistorySrc128.includes('ExportMenu'),
+    'PriceHistorySection keeps radarMarkdownCell helper and omits consumer ExportMenu (#128, #5981)'
   );
 
   assert.ok(
@@ -1289,11 +1288,9 @@ async function runPart02() {
   );
 
   assert.ok(
-    jreviewsSrc128.includes('RADAR_CSV_HEADERS') &&
-      jreviewsSrc128.includes('radarCsvCells') &&
-      jreviewsSrc128.includes('radarExportFields') &&
-      jreviewsSrc128.includes('radarMarkdownCell'),
-    'JReviewsSection exports (MD/CSV/JSON) must include unified Deal Radar columns (#128)'
+    jreviewsSrc128.includes('radarMarkdownCell') &&
+      !jreviewsSrc128.includes('ExportMenu'),
+    'JReviewsSection keeps radarMarkdownCell helper and omits consumer ExportMenu (#128, #5981)'
   );
 
   assert.ok(
