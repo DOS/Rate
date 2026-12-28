@@ -58,12 +58,18 @@ function makeMcpRequest(body: unknown, rawBody?: string): Request {
 
 type FakeProduct = MasterProduct & { categorySlug: string };
 
-function fakeProduct(slug: string, categorySlug = 'smartphones'): FakeProduct {
+function fakeProduct(
+  slug: string,
+  categorySlug = 'smartphones',
+  meta?: { brand?: string; name?: string; model?: string; model_key?: string }
+): FakeProduct {
   return {
     id: `mp-${slug}`,
     slug,
-    name: slug,
-    brand: 'Apple',
+    name: meta?.name ?? slug.replace(/-/g, ' '),
+    brand: meta?.brand ?? 'Apple',
+    model: meta?.model ?? slug.replace(/-/g, ' '),
+    model_key: meta?.model_key ?? slug.replace(/-/g, ':'),
     categorySlug,
   } as unknown as FakeProduct;
 }
@@ -80,7 +86,7 @@ interface CompletionRpcResponse {
   result?: {
     completion: {
       values: string[];
-      total: number;
+      total?: number;
       hasMore: boolean;
     };
   };
@@ -190,26 +196,54 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
   });
 
   it('completes all 5 workflow prompt arguments including persona, Deal Radar categories, budgets, goals, and live slugs', async () => {
+    // Mimic production search_master_products: matches brand/name/model/model_key
+    // (never slug) and honors params.limit.
     const productReaders: Partial<McpDataReaders> = {
       getCachedMasterProducts: async (params) => {
         const all = [
-          fakeProduct('apple-iphone-16-pro-max-256gb', 'smartphones'),
-          fakeProduct('samsung-galaxy-s25-ultra-256gb', 'smartphones'),
-          fakeProduct('samsung-galaxy-s25-plus-256gb', 'smartphones'),
-          fakeProduct('apple-macbook-air-m4-16gb', 'laptops'),
+          fakeProduct('apple-iphone-16-pro-max-256gb', 'smartphones', {
+            brand: 'Apple',
+            name: 'Apple iPhone 16 Pro Max 256GB',
+            model: 'iPhone 16 Pro Max',
+            model_key: 'apple:iphone-16-pro-max:256gb',
+          }),
+          fakeProduct('samsung-galaxy-s25-ultra-256gb', 'smartphones', {
+            brand: 'Samsung',
+            name: 'Samsung Galaxy S25 Ultra 256GB',
+            model: 'Galaxy S25 Ultra',
+            model_key: 'samsung:galaxy-s25-ultra:256gb',
+          }),
+          fakeProduct('samsung-galaxy-s25-plus-256gb', 'smartphones', {
+            brand: 'Samsung',
+            name: 'Samsung Galaxy S25 Plus 256GB',
+            model: 'Galaxy S25 Plus',
+            model_key: 'samsung:galaxy-s25-plus:256gb',
+          }),
+          fakeProduct('apple-macbook-air-m4-16gb', 'laptops', {
+            brand: 'Apple',
+            name: 'Apple MacBook Air M4 16GB',
+            model: 'MacBook Air M4',
+            model_key: 'apple:macbook-air-m4:16gb',
+          }),
         ];
-        return all.filter((item) => {
+        const needle = params?.search?.trim().toLowerCase() ?? '';
+        const filtered = all.filter((item) => {
           if (
             params?.categorySlug &&
             item.categorySlug !== params.categorySlug
           ) {
             return false;
           }
-          if (params?.search) {
-            return item.slug.includes(params.search.toLowerCase());
+          if (needle.length > 0) {
+            const haystack =
+              `${item.brand} ${item.name} ${item.model} ${item.model_key}`.toLowerCase();
+            return haystack.includes(needle);
           }
           return true;
         });
+        return typeof params?.limit === 'number'
+          ? filtered.slice(0, params.limit)
+          : filtered;
       },
     };
 
@@ -245,6 +279,18 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     );
     assert.deepEqual(compareSingle.json.result?.completion.values, [
       'apple-iphone-16-pro-max-256gb',
+    ]);
+
+    const comparePartialTrailing = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'compare-products' },
+        argument: { name: 'query_or_slugs', value: 'samsung-galaxy-s25-u' },
+        context: { arguments: { category: 'smartphones' } },
+      },
+      { readers: productReaders }
+    );
+    assert.deepEqual(comparePartialTrailing.json.result?.completion.values, [
+      'samsung-galaxy-s25-ultra-256gb',
     ]);
 
     const compareMulti = await callComplete(
@@ -530,7 +576,7 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     ]);
   });
 
-  it('caps completions at 100 values with total/hasMore and drops PII, IMEI, emails, UUIDs, and unsafe slugs', async () => {
+  it('caps completions at 100 values, omits total on truncated live reads, and drops PII, IMEI, emails, UUIDs, and unsafe slugs', async () => {
     const many = Array.from({ length: 125 }, (_, i) =>
       fakeProduct(`phone-model-${String(i).padStart(3, '0')}`)
     );
@@ -550,16 +596,21 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
         argument: { name: 'slug', value: '' },
       },
       {
-        getCachedMasterProducts: async () => [...dirty, ...many],
+        getCachedMasterProducts: async (params) => {
+          const all = [...dirty, ...many];
+          return typeof params?.limit === 'number'
+            ? all.slice(0, params.limit)
+            : all;
+        },
       }
     );
     assert.equal(outcome.kind, 'ok');
     if (outcome.kind === 'ok') {
-      assert.equal(
-        outcome.result.completion.values.length,
-        MAX_MCP_COMPLETION_VALUES
+      assert.equal(outcome.result.completion.values.length, 93);
+      assert.ok(
+        outcome.result.completion.values.length <= MAX_MCP_COMPLETION_VALUES
       );
-      assert.equal(outcome.result.completion.total, 125);
+      assert.equal(outcome.result.completion.total, undefined);
       assert.equal(outcome.result.completion.hasMore, true);
       assert.ok(
         outcome.result.completion.values.every((v) =>
@@ -567,6 +618,64 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
         )
       );
     }
+
+    // Truncated business directory page also sets hasMore: true and omits total.
+    const bizOutcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: '' },
+      },
+      {
+        listPublicBusinesses: async () => ({
+          businesses: Array.from({ length: 50 }, (_, i) =>
+            fakeBusiness(`verified-biz-${String(i).padStart(2, '0')}`)
+          ),
+          total: 80,
+        }),
+      }
+    );
+    assert.equal(bizOutcome.kind, 'ok');
+    if (bizOutcome.kind === 'ok') {
+      assert.equal(bizOutcome.result.completion.values.length, 50);
+      assert.equal(bizOutcome.result.completion.total, undefined);
+      assert.equal(bizOutcome.result.completion.hasMore, true);
+    }
+
+    // Allows MCP _meta (e.g. progressToken) over HTTP JSON-RPC.
+    const metaRes = await callComplete({
+      ref: { type: 'ref/prompt', name: 'find-real-deals' },
+      argument: { name: 'locale', value: '' },
+      _meta: { progressToken: 1 },
+    });
+    assert.equal(metaRes.status, 200);
+    assert.deepEqual(metaRes.json.result?.completion.values, ['vi', 'en']);
+
+    // Supports longer compare-products query_or_slugs lists (> 160 chars, <= 512 chars).
+    const longPrev = `${'a'.repeat(70)}, ${'b'.repeat(70)}`;
+    const longCompareRes = await callComplete(
+      {
+        ref: { type: 'ref/prompt', name: 'compare-products' },
+        argument: { name: 'query_or_slugs', value: `${longPrev}, sam` },
+      },
+      {
+        readers: {
+          getCachedMasterProducts: async () => [
+            fakeProduct('samsung-galaxy-s25-ultra-256gb', 'smartphones', {
+              brand: 'Samsung',
+              name: 'Samsung Galaxy S25 Ultra',
+            }),
+          ],
+        },
+      }
+    );
+    assert.equal(longCompareRes.status, 200);
+    assert.deepEqual(longCompareRes.json.result?.completion.values, [
+      `${longPrev}, samsung-galaxy-s25-ultra-256gb`,
+    ]);
+    assert.ok(
+      (longCompareRes.json.result?.completion.values[0]?.length ?? 0) >
+        MAX_MCP_COMPLETION_VALUE_LENGTH
+    );
   });
 
   it('fails closed to empty results on live reader error or timeout without leaking error details', async () => {

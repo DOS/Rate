@@ -27,10 +27,12 @@ export const MAX_MCP_COMPLETION_VALUES = 100;
 export const MAX_MCP_COMPLETION_REF_LENGTH = 160;
 export const MAX_MCP_COMPLETION_ARG_NAME_LENGTH = 64;
 export const MAX_MCP_COMPLETION_VALUE_LENGTH = 160;
+export const MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH = 512;
 export const MAX_MCP_COMPLETION_CONTEXT_ARGS = 16;
 export const MAX_MCP_COMPLETION_CANDIDATE_SLUG_LENGTH = 120;
 export const COMPLETION_READER_TIMEOUT_MS = 1_500;
-const COMPLETION_LIVE_READER_LIMIT = 50;
+const COMPLETION_PRODUCT_READER_LIMIT = MAX_MCP_COMPLETION_VALUES + 1;
+const COMPLETION_BUSINESS_READER_LIMIT = 50;
 const MAX_COMPARE_PRODUCTS_SLUGS = 4;
 
 export const MCP_COMPLETION_LOCALES = ['vi', 'en'] as const;
@@ -151,7 +153,7 @@ const RESOURCE_TEMPLATE_ALLOWED_ARGUMENTS: Readonly<
 export interface McpCompletionPayload {
   completion: {
     values: string[];
-    total: number;
+    total?: number;
     hasMore: boolean;
   };
 }
@@ -269,9 +271,10 @@ const CompletionArgumentSchema = z.strictObject({
     ),
   value: z
     .string()
-    .max(MAX_MCP_COMPLETION_VALUE_LENGTH)
+    .max(MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH)
     .refine(
-      (v) => isSafeCompletionString(v, MAX_MCP_COMPLETION_VALUE_LENGTH, true),
+      (v) =>
+        isSafeCompletionString(v, MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH, true),
       'Invalid completion argument value'
     ),
 });
@@ -296,7 +299,13 @@ const CompletionContextSchema = z.strictObject({
           });
           return;
         }
-        if (!isSafeCompletionString(v, MAX_MCP_COMPLETION_VALUE_LENGTH, true)) {
+        if (
+          !isSafeCompletionString(
+            v,
+            MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH,
+            true
+          )
+        ) {
           ctx.addIssue({
             code: 'custom',
             message: 'Invalid completion context argument value',
@@ -315,6 +324,7 @@ export const McpCompletionParamsSchema = z.strictObject({
   ]),
   argument: CompletionArgumentSchema,
   context: CompletionContextSchema.optional(),
+  _meta: z.record(z.string(), z.unknown()).optional(),
 });
 
 function isPiiOrInternalIdLike(token: string): boolean {
@@ -373,7 +383,9 @@ function buildCompletionPayload(
   candidates: readonly string[],
   rawQuery: string,
   matchMode: 'prefix' | 'substring' = 'prefix',
-  excludedLower?: ReadonlySet<string>
+  excludedLower?: ReadonlySet<string>,
+  sourceTruncated = false,
+  maxCandidateLength = MAX_MCP_COMPLETION_VALUE_LENGTH
 ): McpCompletionPayload {
   const query = rawQuery.trim();
   const queryLower = query.toLowerCase();
@@ -386,7 +398,7 @@ function buildCompletionPayload(
     if (
       typeof candidate !== 'string' ||
       candidate.length === 0 ||
-      candidate.length > MAX_MCP_COMPLETION_VALUE_LENGTH ||
+      candidate.length > maxCandidateLength ||
       HAS_CONTROL_CHAR_RE.test(candidate) ||
       BIDI_OR_FORMAT_RE.test(candidate) ||
       HAS_LONE_SURROGATE_RE.test(candidate) ||
@@ -427,6 +439,14 @@ function buildCompletionPayload(
     ciMatches.length > 0 ? exactMatches.concat(ciMatches) : exactMatches;
   const total = merged.length;
   const values = merged.slice(0, MAX_MCP_COMPLETION_VALUES);
+  if (sourceTruncated) {
+    return {
+      completion: {
+        values,
+        hasMore: true,
+      },
+    };
+  }
   return {
     completion: {
       values,
@@ -495,63 +515,134 @@ function resolveContextCategory(
   return isCanonicalCategorySlug(lower) ? lower : undefined;
 }
 
+interface LiveSlugReadResult {
+  slugs: string[];
+  truncated: boolean;
+}
+
+function buildProductSearchQueries(
+  rawPrefix: string,
+  hasCategoryScope: boolean
+): Array<string | undefined> {
+  const spaceQuery = rawPrefix
+    .trim()
+    .replace(/[-_.]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!spaceQuery) return [undefined];
+
+  const queries: Array<string | undefined> = [];
+  const seen = new Set<string>();
+  const add = (candidate: string | undefined) => {
+    const key = candidate ?? '__EMPTY__';
+    if (seen.has(key)) return;
+    seen.add(key);
+    queries.push(candidate);
+  };
+
+  // Production search_master_products runs ILIKE over brand/name/model/model_key
+  // rather than slug, so convert slug separators to spaces and fall back to
+  // broader prefixes when a partial trailing token misses.
+  add(spaceQuery);
+  const tokens = spaceQuery.split(' ').filter(Boolean);
+  if (tokens.length >= 2) {
+    add(tokens.slice(0, -1).join(' '));
+    add(tokens[0]!);
+  }
+  if (hasCategoryScope) {
+    add(undefined);
+  }
+  return queries;
+}
+
 async function readLiveProductSlugs(
   readers: McpCompletionReaders | undefined,
   options: {
     prefix: string;
     categorySlug?: CanonicalCategorySlug;
   }
-): Promise<string[]> {
+): Promise<LiveSlugReadResult> {
   const fn = readers?.getCachedMasterProducts;
-  if (typeof fn !== 'function') return [];
+  if (typeof fn !== 'function') return { slugs: [], truncated: false };
   const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
-  const search = options.prefix.trim();
-  const params: MasterProductFilterParams = {
-    ...(options.categorySlug ? { categorySlug: options.categorySlug } : {}),
-    ...(search.length > 0 ? { search } : {}),
-    limit: COMPLETION_LIVE_READER_LIMIT,
-  };
-  const rows = await withTimeout(() => fn(params), timeoutMs);
-  if (!safeIsArray(rows)) return [];
-  const slugs: string[] = [];
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i];
-    if (!isPlainRecord(row) || !Object.hasOwn(row, 'slug')) continue;
-    const clean = sanitizeLiveCatalogSlug(row.slug);
-    if (clean) slugs.push(clean);
+  const prefixLower = options.prefix.trim().toLowerCase();
+  const searchQueries = buildProductSearchQueries(
+    options.prefix,
+    options.categorySlug !== undefined
+  );
+
+  for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
+    const search = searchQueries[qIdx];
+    const params: MasterProductFilterParams = {
+      ...(options.categorySlug ? { categorySlug: options.categorySlug } : {}),
+      ...(search ? { search } : {}),
+      limit: COMPLETION_PRODUCT_READER_LIMIT,
+    };
+    const rows = await withTimeout(() => fn(params), timeoutMs);
+    if (!safeIsArray(rows)) continue;
+    const truncated = rows.length >= COMPLETION_PRODUCT_READER_LIMIT;
+    const slugs: string[] = [];
+    let hasPrefixMatch = false;
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!isPlainRecord(row) || !Object.hasOwn(row, 'slug')) continue;
+      const clean = sanitizeLiveCatalogSlug(row.slug);
+      if (!clean) continue;
+      slugs.push(clean);
+      if (prefixLower.length === 0 || clean.startsWith(prefixLower)) {
+        hasPrefixMatch = true;
+      }
+    }
+    if (hasPrefixMatch || truncated || qIdx === searchQueries.length - 1) {
+      return { slugs, truncated };
+    }
   }
-  return slugs;
+  return { slugs: [], truncated: false };
 }
 
 async function readLiveChainAndBankSlugs(
   readers: McpCompletionReaders | undefined,
   prefix: string
-): Promise<string[]> {
-  const [chainSlugs, bankSlugs] = await Promise.all([
+): Promise<LiveSlugReadResult> {
+  const [chainResult, bankResult] = await Promise.all([
     readLiveProductSlugs(readers, { prefix, categorySlug: 'chains' }),
     readLiveProductSlugs(readers, { prefix, categorySlug: 'banks' }),
   ]);
-  return chainSlugs.concat(bankSlugs);
+  return {
+    slugs: chainResult.slugs.concat(bankResult.slugs),
+    truncated: chainResult.truncated || bankResult.truncated,
+  };
 }
 
 async function readLiveBusinessSlugs(
   readers: McpCompletionReaders | undefined,
   prefix: string
-): Promise<string[]> {
+): Promise<LiveSlugReadResult> {
   const fn = readers?.listPublicBusinesses;
-  if (typeof fn !== 'function') return [];
+  if (typeof fn !== 'function') return { slugs: [], truncated: false };
   const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
-  const q = prefix.trim();
+  const q = prefix
+    .trim()
+    .replace(/[-_.]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const options: ListPublicBusinessesOptions = {
     ...(q.length > 0 ? { q } : {}),
-    limit: COMPLETION_LIVE_READER_LIMIT,
+    limit: COMPLETION_BUSINESS_READER_LIMIT,
   };
   const result = await withTimeout(() => fn(options), timeoutMs);
   if (!isPlainRecord(result) || !Object.hasOwn(result, 'businesses')) {
-    return [];
+    return { slugs: [], truncated: false };
   }
   const businesses = result.businesses;
-  if (!safeIsArray(businesses)) return [];
+  if (!safeIsArray(businesses)) return { slugs: [], truncated: false };
+  const reportedTotal =
+    typeof result.total === 'number' && Number.isFinite(result.total)
+      ? result.total
+      : null;
+  const truncated =
+    businesses.length >= COMPLETION_BUSINESS_READER_LIMIT ||
+    (reportedTotal !== null && reportedTotal > businesses.length);
   const slugs: string[] = [];
   for (let i = 0; i < businesses.length; i += 1) {
     const biz = businesses[i];
@@ -559,7 +650,7 @@ async function readLiveBusinessSlugs(
     const clean = sanitizeLiveBusinessSlug(biz.slug);
     if (clean) slugs.push(clean);
   }
-  return slugs;
+  return { slugs, truncated };
 }
 
 async function completeCompareQueryOrSlugs(
@@ -569,11 +660,18 @@ async function completeCompareQueryOrSlugs(
 ): Promise<McpCompletionPayload> {
   const categorySlug = resolveContextCategory(contextArgs);
   if (!rawValue.includes(',')) {
-    const candidates = await readLiveProductSlugs(readers, {
+    const read = await readLiveProductSlugs(readers, {
       prefix: rawValue,
       categorySlug,
     });
-    return buildCompletionPayload(candidates, rawValue, 'prefix');
+    return buildCompletionPayload(
+      read.slugs,
+      rawValue,
+      'prefix',
+      undefined,
+      read.truncated,
+      MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH
+    );
   }
 
   const parts = rawValue.split(',');
@@ -591,15 +689,16 @@ async function completeCompareQueryOrSlugs(
   }
 
   const activeToken = parts[parts.length - 1]!.trim();
-  const candidates = await readLiveProductSlugs(readers, {
+  const read = await readLiveProductSlugs(readers, {
     prefix: activeToken,
     categorySlug,
   });
   const baseCompletion = buildCompletionPayload(
-    candidates,
+    read.slugs,
     activeToken,
     'prefix',
-    excluded
+    excluded,
+    read.truncated
   );
   if (previousParts.length === 0) {
     return baseCompletion;
@@ -609,9 +708,17 @@ async function completeCompareQueryOrSlugs(
   const formatted: string[] = [];
   for (let i = 0; i < baseCompletion.completion.values.length; i += 1) {
     const combined = `${prefixText}${baseCompletion.completion.values[i]!}`;
-    if (combined.length <= MAX_MCP_COMPLETION_VALUE_LENGTH) {
+    if (combined.length <= MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH) {
       formatted.push(combined);
     }
+  }
+  if (read.truncated) {
+    return {
+      completion: {
+        values: formatted,
+        hasMore: true,
+      },
+    };
   }
   return {
     completion: {
@@ -663,6 +770,11 @@ export async function resolveMcpCompletion(
     }
   }
 
+  if (Object.hasOwn(rawParams, '_meta') && isPlainRecord(rawParams._meta)) {
+    const metaKeyErr = hasUnsafeOwnKeys(rawParams._meta, 32);
+    if (metaKeyErr) return { kind: 'invalid_params', message: metaKeyErr };
+  }
+
   const parsed = McpCompletionParamsSchema.safeParse(rawParams);
   if (!parsed.success) {
     return {
@@ -674,6 +786,19 @@ export async function resolveMcpCompletion(
 
   const { ref, argument, context } = parsed.data;
   const contextArgs = context?.arguments;
+  const isCompareQueryOrSlugs =
+    ref.type === 'ref/prompt' &&
+    ref.name === 'compare-products' &&
+    argument.name === 'query_or_slugs';
+  const maxArgValueLen = isCompareQueryOrSlugs
+    ? MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH
+    : MAX_MCP_COMPLETION_VALUE_LENGTH;
+  if (argument.value.length > maxArgValueLen) {
+    return {
+      kind: 'invalid_params',
+      message: `Invalid params: completion argument value exceeds ${maxArgValueLen} characters`,
+    };
+  }
 
   if (ref.type === 'ref/prompt') {
     const allowedArgs = Object.hasOwn(PROMPT_ALLOWED_ARGUMENTS, ref.name)
@@ -775,13 +900,19 @@ export async function resolveMcpCompletion(
     }
 
     // advise-buy-or-wait -> slug
-    const slugs = await readLiveProductSlugs(readers, {
+    const read = await readLiveProductSlugs(readers, {
       prefix: argument.value,
       categorySlug: resolveContextCategory(contextArgs),
     });
     return {
       kind: 'ok',
-      result: buildCompletionPayload(slugs, argument.value),
+      result: buildCompletionPayload(
+        read.slugs,
+        argument.value,
+        'prefix',
+        undefined,
+        read.truncated
+      ),
     };
   }
 
@@ -815,13 +946,19 @@ export async function resolveMcpCompletion(
         ),
       };
     }
-    const slugs = await readLiveProductSlugs(readers, {
+    const read = await readLiveProductSlugs(readers, {
       prefix: argument.value,
       categorySlug: resolveContextCategory(contextArgs),
     });
     return {
       kind: 'ok',
-      result: buildCompletionPayload(slugs, argument.value),
+      result: buildCompletionPayload(
+        read.slugs,
+        argument.value,
+        'prefix',
+        undefined,
+        read.truncated
+      ),
     };
   }
 
@@ -833,10 +970,16 @@ export async function resolveMcpCompletion(
   }
 
   if (ref.uri === 'rate://business/{slug}') {
-    const slugs = await readLiveBusinessSlugs(readers, argument.value);
+    const read = await readLiveBusinessSlugs(readers, argument.value);
     return {
       kind: 'ok',
-      result: buildCompletionPayload(slugs, argument.value),
+      result: buildCompletionPayload(
+        read.slugs,
+        argument.value,
+        'prefix',
+        undefined,
+        read.truncated
+      ),
     };
   }
 
@@ -846,13 +989,19 @@ export async function resolveMcpCompletion(
     const excluded = otherSlug
       ? new Set<string>([otherSlug.toLowerCase()])
       : undefined;
-    const slugs = await readLiveProductSlugs(readers, {
+    const read = await readLiveProductSlugs(readers, {
       prefix: argument.value,
       categorySlug: resolveContextCategory(contextArgs),
     });
     return {
       kind: 'ok',
-      result: buildCompletionPayload(slugs, argument.value, 'prefix', excluded),
+      result: buildCompletionPayload(
+        read.slugs,
+        argument.value,
+        'prefix',
+        excluded,
+        read.truncated
+      ),
     };
   }
 
@@ -867,10 +1016,16 @@ export async function resolveMcpCompletion(
   }
 
   if (ref.uri === 'rate://chains/{slug}/branches') {
-    const slugs = await readLiveChainAndBankSlugs(readers, argument.value);
+    const read = await readLiveChainAndBankSlugs(readers, argument.value);
     return {
       kind: 'ok',
-      result: buildCompletionPayload(slugs, argument.value),
+      result: buildCompletionPayload(
+        read.slugs,
+        argument.value,
+        'prefix',
+        undefined,
+        read.truncated
+      ),
     };
   }
 
