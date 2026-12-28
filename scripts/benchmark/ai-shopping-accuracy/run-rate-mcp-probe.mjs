@@ -1913,15 +1913,35 @@ function hasSeparatorAwareVnPhone(root) {
 }
 
 function sanitizeScoredErrors(scored) {
-  if (!isPlainObject(scored) || !Array.isArray(scored.errors)) return scored;
-  return {
-    ...scored,
-    errors: scored.errors.map((entry) =>
-      typeof entry === 'string'
-        ? redactAndBoundErrorText(entry, MAX_PROBE_ERROR_DETAIL_LENGTH)
-        : entry
-    ),
-  };
+  if (!isPlainObject(scored)) return scored;
+  let next = scored;
+  if (Array.isArray(scored.errors)) {
+    next = {
+      ...next,
+      errors: scored.errors.map((entry) =>
+        typeof entry === 'string'
+          ? redactAndBoundErrorText(entry, MAX_PROBE_ERROR_DETAIL_LENGTH)
+          : entry
+      ),
+    };
+  }
+  if (
+    isPlainObject(scored.hygiene) &&
+    Array.isArray(scored.hygiene.violations)
+  ) {
+    next = {
+      ...next,
+      hygiene: {
+        ...scored.hygiene,
+        violations: scored.hygiene.violations.map((v) => {
+          if (!isPlainObject(v)) return v;
+          const { match: _droppedMatch, ...rest } = v;
+          return rest;
+        }),
+      },
+    };
+  }
+  return next;
 }
 
 function mergeSeparatorAwarePhonePii(payload, basePii) {

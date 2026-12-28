@@ -1146,6 +1146,8 @@ test('Wave 208 #6284 review: verify_product_origin drops invalid origin_status f
 
       const scored = report.tools.verify_product_origin.scored;
       assert.equal(scored.originStatus, null, `found=${found} must drop invalid origin_status`);
+      assert.equal(report.tools.verify_product_origin.status, 'fail', `found=${found} must fail on PII origin_status`);
+      assert.equal(scored.piiFree, false, `found=${found} must mark piiFree=false for ${badStatus}`);
       if (found) {
         assert.ok(scored.errors.includes('invalid_origin_status'));
       }
@@ -1224,4 +1226,202 @@ test('Wave 208 #6284 review: verify_product_origin drops invalid origin_status f
   });
   assert.equal(branchReport.tools.get_chain_branches.status, 'pass');
   assert.equal(branchReport.tools.get_chain_branches.scored.piiFree, true);
+});
+
+test('Wave 208 #6284 round 2: fixed leakage codes, separator-aware phones across all 4 remaining AI checks, and hygiene violation match stripping', async () => {
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJqd3RfbGVhayJ9', 'sig_XxYyZz1234567890'].join('.');
+  const cccdUrl = 'https://rate.vn/cccd-079123456789/sample-item';
+  const spacedPhone = '0912 345 678';
+  const bareNationalIdRating = '079123456789/10';
+  const starPhone = '0912345678 ★';
+
+  const baseAi = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+
+  // 1. Fixed codes for url_category_leakage, missing_item_allocation, category_header_mismatch, markdown_link_category_leakage.
+  const fixedCodeDigest = baseAi.digest_deals_category.text
+    .replace(/^(-\s*(?:Category|Danh mục):\s*)smartphones$/m, `$1${jwt}`)
+    .replace(/https:\/\/rate\.vn\/smartphones\/[^\s)]+/g, `https://rate.vn/${jwt}/item`);
+
+  const fixedReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    comboItems: [jwt, 'apple-airpods-pro-2-usb-c'],
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call' && body.params?.name === 'get_genuine_deals') {
+        return jsonRpcOk(body.id, {
+          structuredContent: {
+            ...baseAi.get_genuine_deals,
+            deals: [
+              {
+                ...baseAi.get_genuine_deals.deals[0],
+                canonical_citation_url: cccdUrl,
+              },
+            ],
+          },
+        });
+      }
+      if (body.method === 'tools/call' && body.params?.name === 'optimize_combo_cart') {
+        return jsonRpcOk(body.id, {
+          structuredContent: {
+            ...baseAi.optimize_combo_cart,
+            single_store_best: {
+              ...baseAi.optimize_combo_cart.single_store_best,
+              allocations: baseAi.optimize_combo_cart.single_store_best.allocations.slice(1),
+            },
+          },
+        });
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, {
+          contents: [
+            {
+              ...baseAi.digest_deals_category,
+              text: fixedCodeDigest,
+            },
+          ],
+        });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  assert.ok(fixedReport.tools.get_genuine_deals.scored.errors.includes('deal_0_url_category_leakage'));
+  assert.ok(fixedReport.tools.optimize_combo_cart.scored.errors.includes('single_store_best_missing_item_allocation'));
+  assert.ok(fixedReport.resources.digest_deals_category.scored.errors.includes('category_header_mismatch'));
+  assert.ok(fixedReport.resources.digest_deals_category.scored.errors.includes('markdown_link_category_leakage'));
+  const fixedJson = JSON.stringify(fixedReport);
+  for (const forbidden of ['079123456789', jwt, jwt.toLowerCase(), 'sig_xxyyzz1234567890']) {
+    assert.equal(fixedJson.includes(forbidden), false, `Fixed code report leaked: ${forbidden}`);
+  }
+
+  // 2. Formatted VN phone flips status=fail and piiFree=false in deals, combo, origin (found: false), and digest.
+  const phoneReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'get_genuine_deals') {
+          return jsonRpcOk(body.id, {
+            structuredContent: {
+              ...baseAi.get_genuine_deals,
+              deals: [
+                {
+                  ...baseAi.get_genuine_deals.deals[0],
+                  offer_title: `Call ${spacedPhone}`,
+                },
+              ],
+            },
+          });
+        }
+        if (name === 'optimize_combo_cart') {
+          return jsonRpcOk(body.id, {
+            structuredContent: {
+              ...baseAi.optimize_combo_cart,
+              summary_markdown: `${baseAi.optimize_combo_cart.summary_markdown} Contact ${spacedPhone}`,
+            },
+          });
+        }
+        if (name === 'verify_product_origin') {
+          return jsonRpcOk(body.id, {
+            structuredContent: {
+              ...baseAi.verify_product_origin,
+              found: false,
+              origin_status: spacedPhone,
+              origin_country: null,
+            },
+          });
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, {
+          contents: [
+            {
+              ...baseAi.digest_deals_category,
+              text: `${baseAi.digest_deals_category.text}\n\nHotline: ${spacedPhone}`,
+            },
+          ],
+        });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  for (const [label, entry] of [
+    ['get_genuine_deals', phoneReport.tools.get_genuine_deals],
+    ['optimize_combo_cart', phoneReport.tools.optimize_combo_cart],
+    ['verify_product_origin', phoneReport.tools.verify_product_origin],
+    ['digest_deals_category', phoneReport.resources.digest_deals_category],
+  ]) {
+    assert.equal(entry.status, 'fail', `${label} must fail on formatted VN phone`);
+    assert.equal(entry.scored.piiFree, false, `${label} must mark piiFree=false on formatted VN phone`);
+  }
+  assert.equal(phoneReport.tools.verify_product_origin.scored.originStatus, null);
+  assert.equal(JSON.stringify(phoneReport).includes(spacedPhone), false);
+
+  // 3. hygiene.violations[].match is stripped so numeric rating/ID matches never leak into reports.
+  const hygieneReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call' && body.params?.name === 'advise_buy_or_wait') {
+        return jsonRpcOk(body.id, {
+          structuredContent: {
+            ...baseAi.advise_buy_or_wait,
+            summary_markdown: `Bad rating ${bareNationalIdRating} and ${starPhone}`,
+          },
+        });
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  const hygieneEntry = hygieneReport.tools.advise_buy_or_wait;
+  assert.equal(hygieneEntry.status, 'fail');
+  assert.ok(hygieneEntry.scored.hygiene.violations.length > 0);
+  for (const v of hygieneEntry.scored.hygiene.violations) {
+    assert.equal(Object.prototype.hasOwnProperty.call(v, 'match'), false);
+  }
+  const hygieneJson = JSON.stringify(hygieneReport);
+  assert.equal(hygieneJson.includes('079123456789'), false);
+  assert.equal(hygieneJson.includes('0912345678'), false);
 });
