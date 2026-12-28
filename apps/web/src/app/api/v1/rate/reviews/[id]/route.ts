@@ -729,8 +729,6 @@ function inspectReviewMutationErrorObject(root: object):
   | {
       readonly ok: true;
       readonly isTransientOutage: boolean;
-      readonly hasNonTransientCode: boolean;
-      readonly hasReadableSignal: boolean;
       readonly status: number | undefined;
     }
   | { readonly ok: false } {
@@ -739,7 +737,6 @@ function inspectReviewMutationErrorObject(root: object):
   let depth = 0;
   let isTransientOutage = false;
   let hasNonTransientCode = false;
-  let hasReadableSignal = false;
   let rootStatus: number | undefined;
 
   while (cur !== null && depth < MAX_ERROR_CAUSE_DEPTH) {
@@ -780,13 +777,20 @@ function inspectReviewMutationErrorObject(root: object):
       return { ok: false };
     }
 
-    if (depth === 0 && statusProp.present && statusProp.value !== undefined) {
+    let nodeStatus: number | undefined;
+    if (statusProp.present && statusProp.value !== undefined) {
       const parsedStatus = parseErrorHttpStatus(statusProp.value);
       if (!parsedStatus.ok) {
         return { ok: false };
       }
-      rootStatus = parsedStatus.status;
+      nodeStatus = parsedStatus.status;
+      if (depth === 0) {
+        rootStatus = nodeStatus;
+      }
     }
+
+    const nodeHasNonTransientStatus =
+      nodeStatus !== undefined && nodeStatus !== 0 && nodeStatus < 500;
 
     let normalizedCode = '';
     let hasOversizedCode = false;
@@ -821,27 +825,29 @@ function inspectReviewMutationErrorObject(root: object):
         ? detailsProp.value.slice(0, MAX_ERROR_MESSAGE_LENGTH)
         : '';
 
-    if (
-      depth === 0 &&
-      (normalizedName.length > 0 ||
-        boundedMessage.trim().length > 0 ||
-        boundedDetails.trim().length > 0)
-    ) {
-      hasReadableSignal = true;
-    }
+    const nodeHasReadableSignal =
+      normalizedName.length > 0 ||
+      boundedMessage.trim().length > 0 ||
+      boundedDetails.trim().length > 0;
 
     if (
-      guardCheck.matched ||
-      (normalizedName.length > 0 &&
-        TRANSIENT_ERROR_NAMES.has(normalizedName)) ||
-      (normalizedCode.length > 0 &&
-        TRANSIENT_OUTAGE_ERROR_CODES.has(normalizedCode)) ||
-      (!nodeHasNonTransientCode &&
-        ((boundedMessage.length > 0 &&
-          (TRANSIENT_NETWORK_MESSAGE_RE.test(boundedMessage) ||
-            isUnconfiguredSupabaseMessage(boundedMessage.toLowerCase()))) ||
-          (boundedDetails.length > 0 &&
-            TRANSIENT_NETWORK_MESSAGE_RE.test(boundedDetails))))
+      !nodeHasNonTransientStatus &&
+      (guardCheck.matched ||
+        (normalizedName.length > 0 &&
+          TRANSIENT_ERROR_NAMES.has(normalizedName)) ||
+        (normalizedCode.length > 0 &&
+          TRANSIENT_OUTAGE_ERROR_CODES.has(normalizedCode)) ||
+        (!nodeHasNonTransientCode &&
+          !hasNonTransientCode &&
+          ((nodeStatus !== undefined &&
+            TRANSIENT_GATEWAY_HTTP_STATUSES.has(nodeStatus)) ||
+            (nodeStatus === 0 && nodeHasReadableSignal))) ||
+        (!nodeHasNonTransientCode &&
+          ((boundedMessage.length > 0 &&
+            (TRANSIENT_NETWORK_MESSAGE_RE.test(boundedMessage) ||
+              isUnconfiguredSupabaseMessage(boundedMessage.toLowerCase()))) ||
+            (boundedDetails.length > 0 &&
+              TRANSIENT_NETWORK_MESSAGE_RE.test(boundedDetails)))))
     ) {
       isTransientOutage = true;
     }
@@ -868,8 +874,6 @@ function inspectReviewMutationErrorObject(root: object):
   return {
     ok: true,
     isTransientOutage,
-    hasNonTransientCode,
-    hasReadableSignal,
     status: rootStatus,
   };
 }
@@ -885,19 +889,6 @@ function isTransientReviewMutationUnavailable(error: unknown): boolean {
   const status = inspected.status;
   if (status !== undefined && status !== 0 && status < 500) {
     return false;
-  }
-  if (
-    status !== undefined &&
-    TRANSIENT_GATEWAY_HTTP_STATUSES.has(status) &&
-    !inspected.hasNonTransientCode
-  ) {
-    return true;
-  }
-  if (status === 0) {
-    return (
-      inspected.isTransientOutage ||
-      (!inspected.hasNonTransientCode && inspected.hasReadableSignal)
-    );
   }
   return inspected.isTransientOutage;
 }

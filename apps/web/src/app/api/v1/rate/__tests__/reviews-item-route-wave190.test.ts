@@ -1098,6 +1098,40 @@ describe('Wave 190: /api/v1/rate/reviews/[id] rate-limit policy, URL bounds, nos
           'status 0 with readable signal',
           { status: 0, message: 'network connection reset' },
         ],
+        [
+          'nested cause with HTTP 503 gateway status (#5970)',
+          new Error('wrapper', { cause: { status: 503 } }),
+        ],
+        [
+          'nested cause with string HTTP 502 gateway status (#5970)',
+          new Error('wrapper', { cause: { status: '502' } }),
+        ],
+        [
+          'nested cause with HTTP 504 + PGRST003 (#5970)',
+          new Error('wrapper', {
+            cause: {
+              status: 504,
+              code: 'PGRST003',
+              message: 'pool timeout',
+            },
+          }),
+        ],
+        [
+          'depth 3 nested cause with HTTP 503 gateway status (#5970)',
+          new Error('layer 0', {
+            cause: new Error('layer 1', {
+              cause: new Error('layer 2', {
+                cause: { status: 503 },
+              }),
+            }),
+          }),
+        ],
+        [
+          'nested cause with status 0 and readable signal (#5970)',
+          new Error('wrapper', {
+            cause: { status: 0, message: 'socket disconnected' },
+          }),
+        ],
         ['depth 3 cause chain (4th node within limit 4)', depth3Cause],
         ['cyclic transient cause chain', cyclicTransient],
       ];
@@ -1228,6 +1262,70 @@ describe('Wave 190: /api/v1/rate/reviews/[id] rate-limit policy, URL bounds, nos
       const nonOutageErrors: Array<[string, unknown]> = [
         ['generic Error', new Error('unexpected internal failure')],
         ['depth 4 cause chain (beyond depth bound 4)', depth4Cause],
+        [
+          'depth 4 nested HTTP 503 gateway status (beyond depth bound 4, #5970)',
+          new Error('layer 0', {
+            cause: new Error('layer 1', {
+              cause: new Error('layer 2', {
+                cause: new Error('layer 3', {
+                  cause: { status: 503 },
+                }),
+              }),
+            }),
+          }),
+        ],
+        [
+          'root 400 status takes precedence over nested 503 cause (#5970)',
+          Object.assign(new Error('bad request'), {
+            status: 400,
+            cause: { status: 503 },
+          }),
+        ],
+        [
+          'root 404 status takes precedence over nested 503 cause (#5970)',
+          Object.assign(new Error('not found'), {
+            status: 404,
+            cause: { status: 503 },
+          }),
+        ],
+        [
+          'root 409 status takes precedence over nested 503 cause (#5970)',
+          Object.assign(new Error('conflict'), {
+            status: 409,
+            cause: { status: 503 },
+          }),
+        ],
+        [
+          'root non-transient code 42501 suppresses nested 503 cause (#5970)',
+          Object.assign(new Error('forbidden'), {
+            code: '42501',
+            cause: { status: 503 },
+          }),
+        ],
+        [
+          'nested 404 status with fetch failed text is not promoted to 503 (#5970)',
+          new Error('wrapper', {
+            cause: { status: 404, message: 'fetch failed' },
+          }),
+        ],
+        [
+          'nested 400 status with PGRST002 is not promoted to 503 (#5970)',
+          new Error('wrapper', {
+            cause: { status: 400, code: 'PGRST002' },
+          }),
+        ],
+        [
+          'nested invalid status 999 fails closed (#5970)',
+          new Error('wrapper', {
+            cause: { status: 999, message: 'fetch failed' },
+          }),
+        ],
+        [
+          'nested status 0 without readable signal fails closed (#5970)',
+          new Error('wrapper', {
+            cause: { status: 0 },
+          }),
+        ],
         [
           'non-transient Postgres 23505 with fetch failed text',
           { code: '23505', message: 'duplicate key fetch failed' },
