@@ -1251,7 +1251,7 @@ const UNICODE_DASH_TEST_RE = /[\u2013\u2014]/;
 const HTML_DASH_ENTITY_TEST_RE = /&(?:m|n)dash;/i;
 export const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
 export const VN_PHONE_PII_RE =
-  /(?<![\da-fA-F])(?<!0[xX])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?!84\.\d{3}\.000(?!(?:[\s.-]{0,3}\d){3}(?![a-zA-Z\d]|[,.]\d{3}(?!\d))))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/;
+  /(?<![\da-fA-F])(?<!0[xX])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?!84\.\d{3}\.000(?!(?:[\s.-]{0,3}\d){3}(?![a-zA-Z\d]|[,.]\d{3}(?!\d)|\s+(?:GB|TB|MB|KB|Hz|kHz|MHz|GHz|mAh|Wh|W|mm|cm|kg|g|inch|inches|reviews?|ratings?|items?|offers?|stores?|units?|products?|deals?|comments?|votes?|sold|đánh giá|lượt|sản phẩm|cửa hàng|ưu đãi|đã bán|VND|VNĐ|đ|₫)(?:$|[\s.,;:!?()\[\]/-]))))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/i;
 export const IMEI_LABEL_PII_RE =
   /(?<![a-zA-Z0-9])imei(?:sv)?(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{15,16}(?![a-zA-Z0-9])/i;
 export const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;

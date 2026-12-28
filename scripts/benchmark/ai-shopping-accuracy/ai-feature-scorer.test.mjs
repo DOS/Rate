@@ -1394,7 +1394,15 @@ test('issue #6318: isStandaloneUrlString rejects format chars, hardened CCCD/IME
     assert.equal(res.pii.piiFree, false, `expected phone_detected for ${phone}`);
     assert.equal(res.pii.findings.includes('phone_detected'), true);
   }
-  for (const price of ['84.990.000', '84.990.000 VND', '84.990.000 - 104.990.000', '84.990.000 512GB']) {
+  for (const price of [
+    '84.990.000',
+    '84.990.000 VND',
+    '84.990.000 - 104.990.000',
+    '84.990.000 512GB',
+    '84.990.000 512 GB',
+    '84.990.000 - 120 reviews',
+    '84.990.000 - 120 đánh giá',
+  ]) {
     assert.equal(checkStructuredHygiene({ message: price }).pii.piiFree, true, `unexpected FP for ${price}`);
   }
 });

@@ -2597,7 +2597,90 @@ test('issue #6318: safeFormatErrorValue strips credential fields recursively and
     '84.990.000',
     '84.990.000 - 104.990.000',
     '84.990.000 512GB',
+    '84.990.000 512 GB',
+    '84.990.000 - 120 reviews',
+    '84.990.000 - 120 đánh giá',
   ]) {
     assert.equal(redactAndBoundErrorText(safe), safe, `unexpected false positive on: ${safe}`);
   }
+
+  // Zero-width format chars (\p{Cf}) inside a phone number are stripped before redaction.
+  assert.equal(redactAndBoundErrorText('call 0\u200b901234567 now'), 'call [redacted-phone] now');
+
+  // Escaped nested JSON credentials, uncovered credential keys, and arbitrary Authorization schemes.
+  const escapedErr = redactAndBoundErrorText(
+    '{\\"x-api-key\\":\\"esc-xapi-secret\\",\\"Cookie\\":\\"sid=esc-cookie-secret\\",\\"Authorization\\":\\"Basic esc-basic-secret\\",\\"token\\":\\"esc-json-token\\"} access_token=tok-opaque client_secret=csec-opaque password=pw-opaque x-auth-token=xauth-opaque Authorization: ApiKey ak-opaque',
+    500
+  );
+  for (const secret of [
+    'esc-xapi-secret',
+    'esc-cookie-secret',
+    'esc-basic-secret',
+    'esc-json-token',
+    'tok-opaque',
+    'csec-opaque',
+    'pw-opaque',
+    'xauth-opaque',
+    'ak-opaque',
+  ]) {
+    assert.equal(escapedErr.includes(secret), false, `secret leaked in escaped/extended error text: ${secret} -> ${escapedErr}`);
+  }
+});
+
+test('issue #6318: postJsonWithTimeout strips credential fields from HTTP error JSON bodies lacking error.message', async () => {
+  await assert.rejects(
+    () =>
+      postJsonWithTimeout('https://api.example.com/v1/chat', {
+        headers: {},
+        body: { prompt: 'hi' },
+        maxRetries: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                code: 401,
+                access_token: 'opaque-access-secret',
+                client_secret: 'opaque-client-secret',
+                Authorization: 'Bearer opaque-bearer-secret',
+              },
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } }
+          ),
+      }),
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.match(msg, /LLM HTTP 401/);
+      assert.match(msg, /401/);
+      for (const secret of ['opaque-access-secret', 'opaque-client-secret', 'opaque-bearer-secret']) {
+        assert.equal(msg.includes(secret), false, `HTTP error leaked ${secret}: ${msg}`);
+      }
+      return true;
+    }
+  );
+
+  // Also covers string error.message containing escaped nested JSON and unlisted auth schemes.
+  await assert.rejects(
+    () =>
+      postJsonWithTimeout('https://api.example.com/v1/chat', {
+        headers: {},
+        body: { prompt: 'hi' },
+        maxRetries: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                message: 'upstream failed: {\\"x-api-key\\":\\"nested-esc-key\\"} Authorization: ApiKey custom-ak-secret',
+              },
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } }
+          ),
+      }),
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      for (const secret of ['nested-esc-key', 'custom-ak-secret']) {
+        assert.equal(msg.includes(secret), false, `HTTP error message leaked ${secret}: ${msg}`);
+      }
+      return true;
+    }
+  );
 });

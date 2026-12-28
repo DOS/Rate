@@ -2028,10 +2028,21 @@ test('issue #6318: mixed-separator VN phones, hardened CCCD/IMEI redaction, dupl
     assert.equal(res.pii.piiFree, false, `expected PII failure for ${phone}`);
     assert.equal(res.pii.findings.includes('phone_detected'), true);
   }
-  for (const price of ['84.990.000', '84.990.000 VND', '84.990.000 - 104.990.000', '84.990.000 512GB']) {
+  for (const price of [
+    '84.990.000',
+    '84.990.000 VND',
+    '84.990.000 - 104.990.000',
+    '84.990.000 512GB',
+    '84.990.000 512 GB',
+    '84.990.000 - 120 reviews',
+    '84.990.000 - 120 đánh giá',
+  ]) {
     assert.equal(redactAndBoundErrorText(price), price, `unexpected redaction for ${price}`);
     assert.equal(checkStructuredHygiene({ message: price }).pii.piiFree, true);
   }
+
+  // Zero-width format chars (\p{Cf}) split inside phone numbers are stripped before redaction.
+  assert.equal(redactAndBoundErrorText('call 0\u200b901234567 now'), 'call [redacted-phone] now');
 
   // Opus/FC P2 #6: hardened CCCD & IMEI label regex parity.
   const cccd = '012345678901';
@@ -2120,6 +2131,21 @@ test('issue #6318: mixed-separator VN phones, hardened CCCD/IMEI redaction, dupl
             503
           );
         }
+        if (name === 'verify_product_origin') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: '{"message":"0901234567","message":"retry later"}',
+                },
+              ],
+            },
+            503
+          );
+        }
       }
       if (body.method === 'resources/read') {
         return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
@@ -2137,6 +2163,10 @@ test('issue #6318: mixed-separator VN phones, hardened CCCD/IMEI redaction, dupl
   assert.ok(adviseErr.includes('jwt_token_detected'), adviseErr);
   assert.equal(JSON.stringify(errorBlocksReport).includes(jwt), false);
   assert.equal(errorBlocksReport.tools.optimize_combo_cart.scored.piiFree, true);
+  const originErr = errorBlocksReport.tools.verify_product_origin.scored.errors.join(' | ');
+  assert.ok(originErr.includes('phone_detected'), originErr);
+  assert.equal(errorBlocksReport.tools.verify_product_origin.scored.piiFree, false);
+  assert.equal(JSON.stringify(errorBlocksReport).includes('0901234567'), false);
 
   // Opus/FC P2 #8: raw exception text in checkCitationHttpStatus, verifyLiveRetailerOfferUrl, and CLI fatal catch.
   const throwingFetch = async () => {

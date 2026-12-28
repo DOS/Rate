@@ -7967,8 +7967,26 @@ function sanitizeDiscoveryText(value, maxLength = 48) {
 
 const AMBIGUOUS_AUTHORITY_USERINFO_RE =
   /\/\/(?!\[REDACTED:credentials\]@)[^\s]*@/i;
+const NESTED_DOUBLE_SLASH_RE = /(?:\/|%(?:25)*2f){2}/i;
+const ENCODED_OR_LITERAL_AT_RE = /@|%(?:25)*40/i;
+
+function hasAmbiguousSplitAuthority(prefix, tail) {
+  return (
+    Boolean(tail) &&
+    ENCODED_OR_LITERAL_AT_RE.test(tail) &&
+    NESTED_DOUBLE_SLASH_RE.test(prefix)
+  );
+}
 
 function stripDiscoveryCredentialsAndQuery(value) {
+  const sepIdx = value.search(/[?#]/);
+  if (sepIdx !== -1) {
+    if (
+      hasAmbiguousSplitAuthority(value.slice(0, sepIdx), value.slice(sepIdx))
+    ) {
+      return null;
+    }
+  }
   const stripped = value.replace(
     /((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#\s]+@/gi,
     '$1[REDACTED:credentials]@'
@@ -8019,8 +8037,10 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       if (
-        (parsed.search.includes('@') || parsed.hash.includes('@')) &&
-        /%(?:25)*2f%(?:25)*2f/i.test(parsed.pathname)
+        hasAmbiguousSplitAuthority(
+          parsed.pathname,
+          `${parsed.search}${parsed.hash}`
+        )
       ) {
         return '[REDACTED]';
       }

@@ -1459,6 +1459,12 @@ test('issue #6318: discovery URL redaction preserves credential boundaries and s
     '/r/https%253A%252F%252Fuser:my%23password@evil.example',
     '/r/https%3A%2F%2Fuser:my%2F%2Fpassword@evil.example',
     'https://evil.example/r/https%3A%2F%2Fuser:my#password@other.example',
+    '/r/https%3A%2F%2Fuser:my#password@evil.example',
+    '/r/https%3A%2F%2Fuser:my?password@evil.example',
+    'https://evil.example/r/https://user:my#password@other.example',
+    'https://evil.example/r/https://user:my?password@other.example',
+    '/r/https%3A/%2Fuser:my#password%40evil.example',
+    'https://evil.example/r/https%3A%2F%2Fuser:my#password%40other.example',
   ];
   for (const badLogo of credCases) {
     const fx = JSON.parse(dry.wellKnownAiPlugin.body);

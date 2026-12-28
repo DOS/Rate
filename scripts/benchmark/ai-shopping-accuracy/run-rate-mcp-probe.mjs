@@ -1898,6 +1898,7 @@ function validateStar5Display(display, numericScore, label, errors) {
 export function redactAndBoundErrorText(rawText, maxLen = MAX_PROBE_ERROR_DETAIL_LENGTH) {
   const collapsed = String(rawText ?? '')
     .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\p{Cf}+/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
   const redacted = collapsed
@@ -2073,11 +2074,44 @@ function summarizeProbeToolError(name, res) {
   };
   const basePii = checkStructuredHygiene(piiPayload).pii;
   const rawJsonFindings = [];
+  const JSON_STRING_TOKEN_RE = /"(?:\\.|[^"\\])*"/g;
+  const JSON_NUMBER_TOKEN_RE = /-?\d+(?:\.\d+)?/g;
   for (const rawBlock of rawJsonErrorBlocks) {
     if (EMAIL_PII_RE.test(rawBlock)) rawJsonFindings.push('email_detected');
     if (IMEI_LABEL_PII_RE.test(rawBlock)) rawJsonFindings.push('imei_detected');
     if (CCCD_PII_RE.test(rawBlock)) rawJsonFindings.push('national_id_detected');
     if (JWT_PII_RE.test(rawBlock)) rawJsonFindings.push('jwt_token_detected');
+    // Scan raw JSON string and number tokens so duplicate keys with bare phones/IMEIs cannot hide.
+    const withoutStrings = rawBlock.replace(JSON_STRING_TOKEN_RE, (tok) => {
+      try {
+        const val = JSON.parse(tok);
+        if (typeof val === 'string' && !isStandaloneUrlString(val)) {
+          const collapsed = val
+            .replace(/[\r\n\t]+/g, ' ')
+            .replace(/\p{Cf}+/gu, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (TEST_VN_PHONE_RE.test(collapsed)) {
+            rawJsonFindings.push('phone_detected');
+          }
+          if (IMEI_BARE_PII_RE.test(collapsed)) {
+            rawJsonFindings.push('imei_digits_detected');
+          }
+        }
+      } catch {
+        // Ignore malformed token fragment.
+      }
+      return ' ';
+    });
+    for (const numMatch of withoutStrings.matchAll(JSON_NUMBER_TOKEN_RE)) {
+      const numStr = numMatch[0];
+      if (TEST_VN_PHONE_RE.test(numStr)) {
+        rawJsonFindings.push('phone_detected');
+      }
+      if (IMEI_BARE_PII_RE.test(numStr)) {
+        rawJsonFindings.push('imei_digits_detected');
+      }
+    }
   }
   const hasFormattedPhone = hasSeparatorAwareVnPhone(piiPayload);
   const mergedFindings = Array.from(
