@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   isPlainRecord,
+  sanitizeLoneSurrogates,
   setOwnProperty,
   UNSAFE_OBJECT_KEYS,
 } from '@/lib/client-guards';
@@ -47,19 +48,34 @@ function buildEmptyGalleryResponse(): NextResponse {
   );
 }
 
+function isUnsafeKey(key: string): boolean {
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase());
+}
+
+function hasUnsafeOwnStringKey(value: object): boolean {
+  try {
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (typeof key === 'string' && isUnsafeKey(key)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) {
     return false;
   }
-  try {
-    if (Object.hasOwn(value, '__proto__')) {
-      return false;
-    }
-    Reflect.ownKeys(value);
-    return true;
-  } catch {
-    return false;
-  }
+  return !hasUnsafeOwnStringKey(value);
 }
 
 function safeReadOwnProp(
@@ -68,7 +84,7 @@ function safeReadOwnProp(
 ):
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
-  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+  if (isUnsafeKey(key)) {
     return { ok: false };
   }
   try {
