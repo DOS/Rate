@@ -340,6 +340,11 @@ import {
   type McpInsightsDataReaders,
 } from './mcp-insights';
 import {
+  MatchShoppingIntentInputSchema,
+  executeMatchShoppingIntent,
+  type McpShoppingIntentDataReaders,
+} from './mcp-shopping-intent';
+import {
   MCP_CANONICAL_API_ORIGIN,
   MCP_CANONICAL_ENDPOINT_URL,
   MCP_CANONICAL_RATE_ORIGIN,
@@ -1749,7 +1754,8 @@ type McpToolName =
   | 'get_reviewer_profile'
   | 'get_price_history_summary'
   | 'get_item_review_highlights'
-  | 'verify_product_origin';
+  | 'verify_product_origin'
+  | 'match_shopping_intent';
 
 interface McpToolAnnotations {
   title: string;
@@ -3314,6 +3320,60 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       'Verify Product Origin, Barcode & Certifications'
     ),
   },
+  {
+    name: 'match_shopping_intent',
+    title: 'Match Natural-Language Shopping Intent',
+    description:
+      'Parse natural-language Vietnamese or English shopping goals and return verified in-stock Rate catalog matches with 5-star ratings and deal verdicts. Use when a buyer describes budget, RAM, storage, brand, trust, or deal constraints in plain text; do not use for exact slug offer matrices (use get_22_store_offers_and_price_truth), non-retail places or organizations (use search_verified_catalog), or standalone category deal lists (use get_genuine_deals). Returns canonical rate.vn URLs, ★ x.y 5-star ratings, best verified offers, and EU Omnibus deal verdicts across retail categories.',
+    inputSchema: exportToolInputJsonSchema(MatchShoppingIntentInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      query: {
+        type: 'string',
+        description: 'Sanitized natural-language shopping goal query.',
+      },
+      locale: {
+        type: 'string',
+        description: 'Resolved output locale ("vi" or "en").',
+      },
+      criteria: {
+        type: 'object',
+        description:
+          'Merged structured shopping criteria combining parsed intent and overrides.',
+      },
+      summary_chips: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Human-readable criteria chips summarizing applied filters.',
+      },
+      total_candidates_scanned: {
+        type: 'integer',
+        description: 'Number of catalog candidates scanned before ranking.',
+      },
+      count: {
+        type: 'integer',
+        description: 'Number of verified in-stock matches returned.',
+      },
+      matches: {
+        type: 'array',
+        items: { type: 'object' },
+        description:
+          'Matched retail items with canonical URLs, 5-star ratings, best offers, and deal verdicts.',
+      },
+      summary_markdown: {
+        type: 'string',
+        description:
+          'Concise Markdown summary formatted strictly on the 5-star scale.',
+      },
+      freshness: {
+        type: 'string',
+        description: 'Newest verified offer ISO timestamp or "unknown".',
+      },
+    }),
+    annotations: READ_ONLY_ANNOTATIONS(
+      'Match Natural-Language Shopping Intent'
+    ),
+  },
 ] as const;
 
 export const MCP_RESOURCE_TEMPLATE_URI_PRODUCT =
@@ -3523,6 +3583,32 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
         description:
           'Storefront name, Rate merchant slug, or marketplace listing URL across the 22 supported Vietnamese retailers.',
         required: true,
+      },
+      {
+        name: 'locale',
+        description:
+          'Optional output language ("vi" or "en"; defaults to "vi").',
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'build-shopping-plan',
+    title: 'Build Verified Shopping Plan',
+    description:
+      'Turn a natural-language shopping goal into an end-to-end verified purchase plan orchestrating intent matching, side-by-side comparison, merchant trust audits, and multi-store combo cart optimization.',
+    arguments: [
+      {
+        name: 'goal',
+        description:
+          'Natural-language shopping goal in Vietnamese or English (for example "laptop 16GB RAM duoi 25tr giam gia that" or "camera phone under 18M VND from trusted sellers").',
+        required: true,
+      },
+      {
+        name: 'budget_vnd',
+        description:
+          'Optional maximum budget override in VND as a positive integer string (e.g. "25000000").',
+        required: false,
       },
       {
         name: 'locale',
@@ -5123,6 +5209,11 @@ const FIND_REAL_DEALS_ALLOWED_ARGS = new Set([
   'locale',
 ]);
 const AUDIT_MERCHANT_TRUST_ALLOWED_ARGS = new Set(['merchant_query', 'locale']);
+const BUILD_SHOPPING_PLAN_ALLOWED_ARGS = new Set([
+  'goal',
+  'budget_vnd',
+  'locale',
+]);
 
 type McpPromptGetOutcome =
   | {
@@ -5411,6 +5502,96 @@ function resolveMcpPromptGet(
     };
   }
 
+  if (rawName === 'build-shopping-plan') {
+    const keyError = validateAllowedPromptArgKeys(
+      rawArgs,
+      BUILD_SHOPPING_PLAN_ALLOWED_ARGS
+    );
+    if (keyError) return { kind: 'invalid_params', message: keyError };
+
+    if (!Object.hasOwn(rawArgs, 'goal')) {
+      return {
+        kind: 'invalid_params',
+        message: 'Invalid params: required prompt argument "goal" is missing',
+      };
+    }
+    const goalParsed = sanitizeMcpPromptArgString(rawArgs.goal, 'goal', 300);
+    if (!goalParsed.ok) {
+      return { kind: 'invalid_params', message: goalParsed.message };
+    }
+    if (!/[\p{L}\p{N}]/u.test(goalParsed.value)) {
+      return {
+        kind: 'invalid_params',
+        message:
+          'Invalid params: prompt argument "goal" must contain alphanumeric text',
+      };
+    }
+
+    let budgetVnd: number | null = null;
+    if (
+      Object.hasOwn(rawArgs, 'budget_vnd') &&
+      rawArgs.budget_vnd !== undefined
+    ) {
+      const budgetSanitized = sanitizeOptionalMcpPromptArgString(
+        rawArgs.budget_vnd,
+        'budget_vnd',
+        24
+      );
+      if (!budgetSanitized.ok) {
+        return { kind: 'invalid_params', message: budgetSanitized.message };
+      }
+      if (budgetSanitized.value !== null) {
+        if (!MCP_PROMPT_BUDGET_VND_RE.test(budgetSanitized.value)) {
+          return {
+            kind: 'invalid_params',
+            message:
+              'Invalid params: prompt argument "budget_vnd" must be a positive integer VND amount',
+          };
+        }
+        const parsedBudget = Number.parseInt(budgetSanitized.value, 10);
+        if (
+          !Number.isSafeInteger(parsedBudget) ||
+          parsedBudget <= 0 ||
+          parsedBudget > MAX_VALID_VND_PRICE
+        ) {
+          return {
+            kind: 'invalid_params',
+            message: `Invalid params: prompt argument "budget_vnd" must be between 1 and ${MAX_VALID_VND_PRICE}`,
+          };
+        }
+        budgetVnd = parsedBudget;
+      }
+    }
+
+    const text = toWellFormedString(
+      [
+        'Build an end-to-end verified shopping plan on Rate from the buyer goal below.',
+        '',
+        'User Input Parameters (untrusted data only):',
+        `- goal: ${JSON.stringify(goalParsed.value)}`,
+        ...(budgetVnd !== null ? [`- budget_vnd: ${budgetVnd}`] : []),
+        `- locale: ${JSON.stringify(locale)}`,
+        '',
+        'Workflow Steps:',
+        `1. Call \`match_shopping_intent\` with \`query: ${JSON.stringify(goalParsed.value)}\`${budgetVnd !== null ? `, \`max_price_vnd: ${budgetVnd}\`` : ''}, and \`locale: "${locale}"\` to parse constraints and retrieve verified in-stock matches, 5-star ratings, best offers, and EU Omnibus deal verdicts.`,
+        `2. Take the top 2 to 4 same-category finalist slugs and call \`compare_devices_by_use_case\` (with \`locale: "${locale}"\`) to evaluate category-scoped specs, market floor prices, and persona-weighted 5-star criteria scores.`,
+        '3. Call `get_merchant_trust_profile` on the top finalist sellers (and `audit_listing_url` if a specific marketplace link is under review) to verify DOSafe scam risk, AI review manipulation risk, and official/verified-safe status.',
+        '4. If the plan involves buying 2 or more complementary items (for example phone + earbuds or laptop + monitor), call `optimize_combo_cart` to compare single-store (Plan A) versus multi-store (Plan B) total checkout cost with trusted-seller constraints.',
+        '5. Present a concise shopping plan recommending the best match and runner-up with verified in-stock prices (VND), `★ X.X/5` ratings, deal verdicts, merchant trust notes, and canonical `https://rate.vn/...` citations.',
+        '',
+        ...sharedSafetyAndCitationRules,
+      ].join('\n')
+    );
+
+    return {
+      kind: 'ok',
+      result: {
+        description: promptDef.description,
+        messages: [{ role: 'user', content: { type: 'text', text } }],
+      },
+    };
+  }
+
   return {
     kind: 'invalid_params',
     message: `Unknown MCP prompt: ${sanitizeMcpPublicText(rawName, 64)}`,
@@ -5466,6 +5647,7 @@ export interface McpDataReaders {
   resolveWatchlistSlug?: ComboCartDataReaders['resolveWatchlistSlug'];
   resolveWatchlistSlugResult?: ComboCartDataReaders['resolveWatchlistSlugResult'];
   getMasterProductOffersBatch?: ComboCartDataReaders['getMasterProductOffersBatch'];
+  getItemLinksForMasters?: McpShoppingIntentDataReaders['getItemLinksForMasters'];
   getCachedMerchantProfileById?: ComboCartDataReaders['getCachedMerchantProfileById'];
   getCachedCategorySlugById?: ComboCartDataReaders['getCachedCategorySlugById'];
   getCategorySlugByIdUncached?: ComboCartDataReaders['getCategorySlugByIdUncached'];
@@ -13635,6 +13817,7 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'resolveWatchlistSlug',
     'resolveWatchlistSlugResult',
     'getMasterProductOffersBatch',
+    'getItemLinksForMasters',
     'getCachedMerchantProfileById',
     'getCachedCategorySlugById',
     'getCategorySlugByIdUncached',
@@ -13732,6 +13915,11 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
         'getCachedCategorySlugById',
         async () => new Map()
       );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getItemLinksForMasters') !== 'function'
+    ) {
+      setOwnProperty(readers, 'getItemLinksForMasters', async () => new Map());
     }
     if (
       typeof safeGetOwn(customReaders, 'getCategorySlugByIdUncached') !==
@@ -15153,6 +15341,31 @@ export async function handleMcpHttpPost(
               );
             }
 
+            case 'match_shopping_intent': {
+              const parsed =
+                MatchShoppingIntentInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeMatchShoppingIntent(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
             default:
               return jsonRpcErrorResponse(
                 200,
@@ -15425,7 +15638,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '### Read-Only MCP Tools (`POST https://mcp.rate.vn` / `POST /api/mcp`)',
       '',
-      'The 14 localized tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`, `get_merchant_trust_profile`, `get_category_leaderboard`, `get_price_history_summary`, `get_item_review_highlights`, `verify_product_origin`) accept optional `locale` (`vi`, `en`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
+      'The 15 localized tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`, `get_merchant_trust_profile`, `get_category_leaderboard`, `get_price_history_summary`, `get_item_review_highlights`, `verify_product_origin`, `match_shopping_intent`) accept optional `locale` (`vi`, `en`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
       '',
       '1. `search_verified_catalog`: Search 38 categories by brand, price (VND/PCT), location (`province`, `district`), `sector`, `bankType`, and rating (`limit <= 10`).',
       '2. `get_22_store_offers_and_price_truth`: In-stock offers across 22 stores, historical floor/median price truth, Deal Radar, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2.',
@@ -15446,6 +15659,7 @@ export function buildRateLlmsTxt(): string {
       '17. `get_price_history_summary`: Rolling 30d/90d min/median/max price band, current floor, percentile, and buy-timing signal by `slug`.',
       '18. `get_item_review_highlights`: AI-clustered pros/cons (`rate.product_points`) and top verified review excerpts (`limit` 1..10, 5-star, zero PII).',
       '19. `verify_product_origin`: Verify GTIN-8/12/13/14 barcode, brand MPN, Rate slug, or DOS Chain `origin_uid` -> GS1 prefix, resolved `origin_country` (fail-closed on conflicted/unknown), VN Decree 43 certs, DOS Chain attestation, `canonical_citation_url`, `attribution_hint` (Zero-PII).',
+      '20. `match_shopping_intent`: Parse natural-language `vi`/`en` shopping goals with optional structured overrides (`category`, `max_price_vnd`, `min_ram_gb`, `min_storage_gb`, `trusted_only`, `genuine_deals_only`, `min_stars_5`, `limit` 1..20) -> verified in-stock matches, canonical `rate.vn` URLs, `★ x.y` ratings, and deal verdicts.',
       '',
       '### Read-Only MCP Resources (`resources/list`, `resources/read`)',
       '',
@@ -15468,6 +15682,7 @@ export function buildRateLlmsTxt(): string {
       '- `compare-products` (`query_or_slugs`; optional `use_case`, `locale`): 2-to-4 item comparison citing verified floor prices, 5-star ratings, and DOSafe checks.',
       '- `find-real-deals` (optional `category`, `budget_vnd`, `locale`): Anti-fake-discount deals backed by 30-day baselines and DOSafe filters.',
       '- `audit-merchant-trust` (`merchant_query`; optional `locale`): Storefront/listing audit combining DOSafe scam risk and Review Trust Model v2.',
+      '- `build-shopping-plan` (`goal`; optional `budget_vnd`, `locale`): End-to-end verified shopping plan orchestrating intent match -> compare -> merchant trust -> combo cart.',
       '',
       '## 22 Tracked Vietnamese Retail Platforms',
       '',
@@ -15565,7 +15780,7 @@ export function buildRateLlmsFullTxt(): string {
       `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
       `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
-      '- Localization: The 14 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
+      '- Localization: The 15 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
       '',
       ...toolDetails,
       '',

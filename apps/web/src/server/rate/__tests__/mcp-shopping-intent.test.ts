@@ -1,0 +1,454 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  MatchShoppingIntentInputSchema,
+  executeMatchShoppingIntent,
+  formatShoppingIntentMarkdown,
+  mergeShoppingIntentCriteria,
+  toCanonicalRateCitationUrl,
+} from '../mcp-shopping-intent';
+import {
+  MCP_PROMPT_DEFINITIONS,
+  MCP_TOOL_DEFINITIONS,
+  handleMcpHttpPost,
+  type McpDataReaders,
+} from '../mcp';
+import { parseShoppingIntent } from '../shopping-intent';
+import type { MasterProduct, MerchantOffer } from '@/lib/rate-api';
+import * as agentCardRoute from '@/app/.well-known/agent-card.json/route';
+import * as legacyMcpRoute from '@/app/.well-known/mcp.json/route';
+import * as serverCardRoute from '@/app/.well-known/mcp/server-card.json/route';
+
+Object.assign(globalThis, { AsyncLocalStorage });
+
+const FIXED_NOW_ISO = '2026-12-28T01:00:00.000Z';
+const TEN_SCALE_FORBIDDEN_RE =
+  /(?<![\w/.,-])\d+(?:[.,]\d+)?\s?\/\s?10(?:\.0)?(?![\w/])|\bout of 10\b|\bthang (?:điểm )?10\b|\b10[- ]point\b/i;
+
+function makeMcpRequest(body: string, ip = '198.51.100.77'): Request {
+  return new Request('https://rate.vn/api/mcp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-forwarded-for': ip,
+      'MCP-Protocol-Version': '2025-06-18',
+    },
+    body,
+  });
+}
+
+function makeLaptopProduct(
+  overrides: Partial<MasterProduct> = {}
+): MasterProduct {
+  return {
+    id: 'mp-laptop-1',
+    item_id: 'item-laptop-1',
+    slug: 'asus-zenbook-14-oled-16gb-512gb',
+    name: 'ASUS Zenbook 14 OLED 16GB 512GB',
+    brand: 'ASUS',
+    model: 'Zenbook 14 OLED',
+    category_id: 'cat-laptops',
+    category: { id: 'cat-laptops', slug: 'laptops', name: 'Laptops' },
+    status: 'published',
+    rating_score: 4.6,
+    user_rating_weighted: 4.6,
+    average_rating: 4.6,
+    expert_rating: 9.0,
+    total_reviews: 42,
+    authentic_review_count: 38,
+    min_price: 21_990_000,
+    max_price: 24_990_000,
+    merchant_count: 4,
+    metadata: { ram_gb: 16, storage_gb: 512 },
+    specifications: {
+      hardware: {
+        ram: '16GB LPDDR5X',
+        storage: '512GB SSD NVMe',
+      },
+    },
+    ...overrides,
+  } as unknown as MasterProduct;
+}
+
+function makeLaptopOffers(
+  overrides: Partial<MerchantOffer> = {}
+): MerchantOffer[] {
+  return [
+    {
+      id: 'offer-laptop-1-cps',
+      product_id: 'mp-laptop-1',
+      master_product_id: 'mp-laptop-1',
+      platform: 'cellphones',
+      merchant_name: 'CellphoneS Official',
+      price_current: 21_990_000,
+      price_original: 25_990_000,
+      in_stock: true,
+      availability: 'in_stock',
+      is_official: true,
+      is_trusted: true,
+      verified_safe: true,
+      trust_score: 94,
+      url: 'https://cellphones.com.vn/asus-zenbook-14-oled.html',
+      observed_at: '2026-12-27T23:30:00.000Z',
+      updated_at: '2026-12-27T23:30:00.000Z',
+      merchant: {
+        id: 'merch-cps',
+        name: 'CellphoneS Official',
+        platform: 'cellphones',
+        is_official: true,
+        trust_score: 94,
+        dosafe_risk_score: 5,
+        dosafe_risk_known: true,
+        review_risk_score: 8,
+      },
+      ...overrides,
+    } as unknown as MerchantOffer,
+    {
+      id: 'offer-laptop-1-fpt',
+      product_id: 'mp-laptop-1',
+      master_product_id: 'mp-laptop-1',
+      platform: 'fptshop',
+      merchant_name: 'FPT Shop',
+      price_current: 23_990_000,
+      price_original: 25_990_000,
+      in_stock: true,
+      availability: 'in_stock',
+      is_official: true,
+      is_trusted: true,
+      verified_safe: true,
+      trust_score: 92,
+      url: 'https://fptshop.com.vn/asus-zenbook-14-oled',
+      observed_at: '2026-12-27T22:00:00.000Z',
+      updated_at: '2026-12-27T22:00:00.000Z',
+      merchant: {
+        id: 'merch-fpt',
+        name: 'FPT Shop',
+        platform: 'fptshop',
+        is_official: true,
+        trust_score: 92,
+        dosafe_risk_score: 6,
+        dosafe_risk_known: true,
+        review_risk_score: 9,
+      },
+    } as unknown as MerchantOffer,
+  ];
+}
+
+function makeMockReaders(): Partial<McpDataReaders> {
+  return {
+    nowIso: () => FIXED_NOW_ISO,
+    getCachedMasterProducts: async () => [makeLaptopProduct()],
+    getMasterProductOffersBatch: async () =>
+      new Map([['mp-laptop-1', makeLaptopOffers()]]),
+    getCachedCategorySlugById: async () =>
+      new Map([['cat-laptops', 'laptops']]),
+    getItemLinksForMasters: async () => new Map(),
+  };
+}
+
+describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan prompt', () => {
+  it('registers tool #20 with strictly read-only annotations and prompt #4', async () => {
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 20);
+    const tool = MCP_TOOL_DEFINITIONS.find(
+      (def) => def.name === 'match_shopping_intent'
+    );
+    assert.ok(tool, 'match_shopping_intent must be registered');
+    assert.deepEqual(tool.annotations, {
+      title: 'Match Natural-Language Shopping Intent',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 4);
+    const prompt = MCP_PROMPT_DEFINITIONS.find(
+      (def) => def.name === 'build-shopping-plan'
+    );
+    assert.ok(prompt, 'build-shopping-plan prompt must be registered');
+    assert.deepEqual(
+      prompt.arguments.map((a) => [a.name, a.required]),
+      [
+        ['goal', true],
+        ['budget_vnd', false],
+        ['locale', false],
+      ]
+    );
+  });
+
+  it('merges structured overrides over parsed intent and clears conflicting minPriceVnd', () => {
+    const parsed = parseShoppingIntent('laptop 15tr den 25tr RAM 8GB', 'vi');
+    const merged = mergeShoppingIntentCriteria(parsed.criteria, {
+      category: 'laptops',
+      max_price_vnd: 12_000_000,
+      min_ram_gb: 16,
+      min_storage_gb: 512,
+      trusted_only: true,
+      genuine_deals_only: true,
+      min_stars_5: 4.35,
+    });
+    assert.equal(merged.categorySlug, 'laptops');
+    assert.equal(merged.minPriceVnd, null);
+    assert.equal(merged.maxPriceVnd, 12_000_000);
+    assert.equal(merged.minRamGb, 16);
+    assert.equal(merged.minStorageGb, 512);
+    assert.equal(merged.trustedMerchantsOnly, true);
+    assert.equal(merged.genuineDealsOnly, true);
+    assert.equal(merged.minStars5, 4.4);
+  });
+
+  it('canonicalizes product URLs strictly to https://rate.vn', () => {
+    assert.equal(
+      toCanonicalRateCitationUrl('/laptops/asus-zenbook-14-oled-16gb-512gb'),
+      'https://rate.vn/laptops/asus-zenbook-14-oled-16gb-512gb'
+    );
+    assert.equal(
+      toCanonicalRateCitationUrl('https://evil.example/laptops/fake'),
+      'https://rate.vn'
+    );
+    assert.equal(
+      toCanonicalRateCitationUrl('javascript:alert(1)'),
+      'https://rate.vn'
+    );
+  });
+
+  it('executes match_shopping_intent via JSON-RPC tools/call returning 5-star ratings and canonical URLs', async () => {
+    const res = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'intent-1',
+          method: 'tools/call',
+          params: {
+            name: 'match_shopping_intent',
+            arguments: {
+              query: 'laptop 16GB RAM dưới 25tr uy tín',
+              locale: 'vi',
+              limit: 5,
+            },
+          },
+        })
+      ),
+      { readers: makeMockReaders() }
+    );
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      result: {
+        isError?: boolean;
+        content: Array<{ type: string; text: string }>;
+        structuredContent: Record<string, unknown>;
+      };
+    };
+    assert.equal(json.result.isError, undefined);
+    const payload = json.result.structuredContent;
+    assert.equal(payload.ok, true);
+    assert.equal(payload.tool, 'match_shopping_intent');
+    assert.equal(payload.locale, 'vi');
+    assert.equal(payload.count, 1);
+
+    const matches = payload.matches as Array<Record<string, unknown>>;
+    assert.equal(matches.length, 1);
+    const top = matches[0]!;
+    assert.equal(
+      top.canonical_citation_url,
+      'https://rate.vn/laptops/asus-zenbook-14-oled-16gb-512gb'
+    );
+    assert.equal(top.rating_stars_5, 4.6);
+    assert.equal(top.rating_stars_text, '★ 4.6');
+    assert.equal(top.expert_stars_5, 4.5);
+    assert.equal(top.expert_stars_text, '★ 4.5');
+    assert.ok(top.best_offer && typeof top.best_offer === 'object');
+    assert.equal(typeof top.deal_verdict, 'string');
+
+    const serialized = json.result.content[0]!.text;
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(serialized), false);
+    assert.equal(/[\u2013\u2014]/.test(serialized), false);
+
+    const markdown = payload.summary_markdown as string;
+    assert.ok(
+      markdown.includes(
+        'https://rate.vn/laptops/asus-zenbook-14-oled-16gb-512gb'
+      )
+    );
+    assert.ok(markdown.includes('★ 4.6'));
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(markdown), false);
+    assert.equal(/[\u2013\u2014]/.test(markdown), false);
+  });
+
+  it('formats empty match markdown cleanly in English', () => {
+    const md = formatShoppingIntentMarkdown(
+      {
+        locale: 'en',
+        criteria: {
+          categorySlug: 'laptops',
+          minPriceVnd: null,
+          maxPriceVnd: 10_000_000,
+          minRamGb: 32,
+          minStorageGb: null,
+          brands: [],
+          trustedMerchantsOnly: true,
+          genuineDealsOnly: true,
+          minStars5: 4.8,
+          keywords: [],
+        },
+        summaryChips: [{ key: 'cat', kind: 'category', label: 'Laptops' }],
+        totalCandidatesScanned: 12,
+        count: 0,
+        matches: [],
+        freshness: 'unknown',
+      },
+      '32GB laptop under 10M'
+    );
+    assert.ok(md.includes('Shopping intent matches'));
+    assert.ok(md.includes('No verified in-stock products matched'));
+    assert.equal(/[\u2013\u2014]/.test(md), false);
+  });
+
+  it('rejects invalid, oversized, non-retail, and prototype-polluting inputs cleanly', async () => {
+    const invalidInputs: unknown[] = [
+      { query: '' },
+      { query: 'a'.repeat(301) },
+      { query: 'hello\u0000world' },
+      { query: 'laptop', category: 'restaurants' },
+      { query: 'laptop', min_stars_5: 5.5 },
+      { query: 'laptop', min_stars_5: 0 },
+      { query: 'laptop', limit: 0 },
+      { query: 'laptop', limit: 21 },
+      { query: 'laptop', locale: 'fr' },
+      { query: 'laptop', constructor: { polluted: true } },
+    ];
+    for (const candidate of invalidInputs) {
+      const parsed = MatchShoppingIntentInputSchema.safeParse(candidate);
+      assert.equal(
+        parsed.success,
+        false,
+        `expected rejection for ${JSON.stringify(candidate)}`
+      );
+    }
+
+    const protoRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        '{"jsonrpc":"2.0","id":"proto-1","method":"tools/call","params":{"name":"match_shopping_intent","arguments":{"query":"laptop","__proto__":{"polluted":true}}}}'
+      ),
+      { readers: makeMockReaders() }
+    );
+    assert.ok(
+      protoRes.status === 400 || protoRes.status === 200,
+      `expected structured rejection status for __proto__, got ${protoRes.status}`
+    );
+    const protoJson = (await protoRes.json()) as {
+      error?: { code: number; message: string };
+    };
+    assert.ok(
+      protoJson.error?.code === -32600 || protoJson.error?.code === -32602,
+      `expected JSON-RPC -32600 or -32602, got ${String(protoJson.error?.code)}`
+    );
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+    const usdRes = await executeMatchShoppingIntent(
+      MatchShoppingIntentInputSchema.parse({
+        query: 'laptop under 800 USD',
+        locale: 'en',
+      }),
+      makeMockReaders()
+    );
+    assert.equal(usdRes.isError, true);
+    assert.equal(usdRes.structuredContent.ok, false);
+    assert.match(String(usdRes.structuredContent.error), /USD/i);
+
+    const emptyCriteriaRes = await executeMatchShoppingIntent(
+      MatchShoppingIntentInputSchema.parse({
+        query: 'find good best',
+        locale: 'en',
+      }),
+      makeMockReaders()
+    );
+    assert.equal(emptyCriteriaRes.isError, true);
+    assert.equal(emptyCriteriaRes.structuredContent.ok, false);
+  });
+
+  it('returns multi-step workflow for build-shopping-plan prompt and validates args', async () => {
+    const okRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'prompt-plan-1',
+          method: 'prompts/get',
+          params: {
+            name: 'build-shopping-plan',
+            arguments: {
+              goal: 'laptop 16GB RAM dưới 25tr giảm giá thật',
+              budget_vnd: '24000000',
+              locale: 'vi',
+            },
+          },
+        })
+      ),
+      { readers: makeMockReaders() }
+    );
+    assert.equal(okRes.status, 200);
+    const okJson = (await okRes.json()) as {
+      result: {
+        description: string;
+        messages: Array<{
+          role: string;
+          content: { type: string; text: string };
+        }>;
+      };
+    };
+    const text = okJson.result.messages[0]!.content.text;
+    assert.ok(text.includes('match_shopping_intent'));
+    assert.ok(text.includes('compare_devices_by_use_case'));
+    assert.ok(text.includes('get_merchant_trust_profile'));
+    assert.ok(text.includes('optimize_combo_cart'));
+    assert.ok(text.includes('max_price_vnd: 24000000'));
+    assert.ok(text.includes('★ X.X/5'));
+    assert.equal(/[\u2013\u2014]/.test(text), false);
+
+    const badRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'prompt-plan-bad',
+          method: 'prompts/get',
+          params: {
+            name: 'build-shopping-plan',
+            arguments: { budget_vnd: '-500' },
+          },
+        })
+      ),
+      { readers: makeMockReaders() }
+    );
+    const badJson = (await badRes.json()) as { error?: { code: number } };
+    assert.equal(badJson.error?.code, -32602);
+  });
+
+  it('exposes match-shopping-intent skill in agent-card.json and 20 tools + 4 prompts in mcp discovery docs', async () => {
+    const agentCard = (await (await agentCardRoute.GET()).json()) as {
+      skills: Array<{ id: string }>;
+    };
+    assert.ok(
+      agentCard.skills.some((skill) => skill.id === 'match-shopping-intent'),
+      'agent-card.json must include match-shopping-intent skill'
+    );
+
+    const mcpJson = (await (await legacyMcpRoute.GET()).json()) as {
+      tools: Array<{ name: string }>;
+      prompts: Array<{ name: string }>;
+    };
+    assert.equal(mcpJson.tools.length, 20);
+    assert.equal(mcpJson.prompts.length, 4);
+    assert.ok(mcpJson.tools.some((t) => t.name === 'match_shopping_intent'));
+    assert.ok(mcpJson.prompts.some((p) => p.name === 'build-shopping-plan'));
+
+    const serverCard = (await (await serverCardRoute.GET()).json()) as {
+      tools: Array<{ name: string }>;
+      prompts: Array<{ name: string }>;
+    };
+    assert.equal(serverCard.tools.length, 20);
+    assert.equal(serverCard.prompts.length, 4);
+    assert.ok(serverCard.tools.some((t) => t.name === 'match_shopping_intent'));
+    assert.ok(serverCard.prompts.some((p) => p.name === 'build-shopping-plan'));
+  });
+});

@@ -331,7 +331,7 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
     assert.equal(legacyPayload.serverInfo.version, serverJson.version);
   });
 
-  it('GET /.well-known/mcp/server-card.json matches server.json and exposes all 19 tools with annotations and inputSchema', async () => {
+  it('GET /.well-known/mcp/server-card.json matches server.json and exposes all 20 tools with annotations and inputSchema', async () => {
     const { parsed: serverJson } = readServerJson();
     const res = await serverCardRoute.GET();
     assert.equal(res.status, 200);
@@ -378,8 +378,8 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
       'supportedProtocolVersions must contain protocolVersion'
     );
 
-    // Full 19-tool parity with MCP_TOOL_DEFINITIONS (Codex P2 from #4502)
-    assert.equal(MCP_TOOL_DEFINITIONS.length, 19);
+    // Full 20-tool parity with MCP_TOOL_DEFINITIONS (Codex P2 from #4502, #5952)
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 20);
     assert.equal(card.tools.length, MCP_TOOL_DEFINITIONS.length);
 
     for (let i = 0; i < MCP_TOOL_DEFINITIONS.length; i += 1) {
@@ -419,7 +419,7 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
     }
   });
 
-  it('README.md and /[locale]/mcp/page.tsx advertise server.json, server-card.json, and all 19 tools cleanly', () => {
+  it('README.md and /[locale]/mcp/page.tsx advertise server.json, server-card.json, and all 20 tools cleanly', () => {
     const readmeSrc = fs.readFileSync(
       path.join(REPO_ROOT, 'README.md'),
       'utf8'
