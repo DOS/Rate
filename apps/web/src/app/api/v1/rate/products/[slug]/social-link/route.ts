@@ -16,9 +16,11 @@ import {
   ARRAY_INDEX_RE,
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
   isPlainRecord,
   safeExternalHttpUrl,
   safeIsArray,
+  sanitizeLoneSurrogates,
 } from '@/lib/client-guards';
 
 const log = createLogger('api.products.social-link');
@@ -122,12 +124,38 @@ function safeCheckIsArray(
   }
 }
 
+function isUnsafeKey(key: string): boolean {
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase());
+}
+
+function hasUnsafeOwnStringKey(value: object): boolean {
+  try {
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (typeof key === 'string' && isUnsafeKey(key)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function safeReadOwnProp(
   obj: object,
   key: string
 ):
   | { readonly ok: true; readonly present: boolean; readonly value: unknown }
   | { readonly ok: false } {
+  if (isUnsafeKey(key)) {
+    return { ok: false };
+  }
   try {
     const desc = Object.getOwnPropertyDescriptor(obj, key);
     if (desc === undefined) {
@@ -153,17 +181,7 @@ function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) {
     return false;
   }
-  try {
-    const keys = Reflect.ownKeys(value);
-    for (let i = 0; i < keys.length; i += 1) {
-      if (keys[i] === '__proto__') {
-        return false;
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  return !hasUnsafeOwnStringKey(value);
 }
 
 function safeIsAccessibleErrorRecord(value: unknown): value is object {
@@ -179,13 +197,7 @@ function safeIsAccessibleErrorRecord(value: unknown): value is object {
     ) {
       return false;
     }
-    const keys = Reflect.ownKeys(value);
-    for (let i = 0; i < keys.length; i += 1) {
-      if (keys[i] === '__proto__') {
-        return false;
-      }
-    }
-    return true;
+    return !hasUnsafeOwnStringKey(value);
   } catch {
     return false;
   }
@@ -227,7 +239,8 @@ function extractDensePlainRecordArray(
     return null;
   }
   for (let i = 0; i < ownKeys.length; i += 1) {
-    if (ownKeys[i] === '__proto__') {
+    const key = ownKeys[i];
+    if (typeof key === 'string' && isUnsafeKey(key)) {
       return null;
     }
   }
@@ -806,7 +819,7 @@ async function resolveProductIdParam(
 > {
   try {
     const resolved = await context?.params;
-    if (!resolved || typeof resolved !== 'object' || Array.isArray(resolved)) {
+    if (!isSafePlainRecord(resolved)) {
       return { ok: false };
     }
     const rawSlug = Object.prototype.hasOwnProperty.call(resolved, 'slug')
@@ -1078,7 +1091,7 @@ export async function POST(
       return ensurePrivateNoStore(payloadTooLargeResponse(headers));
     }
 
-    if (!isPlainRecord(bodyResult.value)) {
+    if (!isSafePlainRecord(bodyResult.value)) {
       return NextResponse.json(
         {
           ok: false,

@@ -5,6 +5,7 @@ import {
   UNSAFE_OBJECT_KEYS,
   isPlainRecord,
   safeIsArray,
+  sanitizeLoneSurrogates,
   sliceUtf16Safe,
 } from '@/lib/client-guards';
 import { createLogger, serializeError } from '@/lib/logger';
@@ -118,13 +119,24 @@ function safeLogWarn(
   }
 }
 
+function isUnsafeKey(key: string): boolean {
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase());
+}
+
 function safeHasUnsafeOwnKey(value: object): boolean {
   try {
-    return (
-      Object.hasOwn(value, '__proto__') ||
-      Object.hasOwn(value, 'constructor') ||
-      Object.hasOwn(value, 'prototype')
-    );
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (typeof key === 'string' && isUnsafeKey(key)) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return true;
   }
@@ -138,7 +150,7 @@ function safeOwnProp(
   record: Record<string, unknown>,
   key: string
 ): SafePropRead {
-  if (UNSAFE_OBJECT_KEYS.has(key)) {
+  if (isUnsafeKey(key)) {
     return { ok: false };
   }
   try {
@@ -223,7 +235,7 @@ function buildRouteResponseHeaders(request: NextRequest): {
       for (const key of Object.keys(rawHeaders)) {
         const lowerKey = key.toLowerCase();
         if (
-          UNSAFE_OBJECT_KEYS.has(key) ||
+          isUnsafeKey(key) ||
           lowerKey === 'cache-control' ||
           lowerKey === 'x-content-type-options'
         ) {
@@ -455,7 +467,7 @@ function sanitizeModerationReason(raw: string): string | null {
 function extractBoundedQueueRows(
   value: unknown
 ): Record<string, unknown>[] | null {
-  if (!safeIsArray(value)) return null;
+  if (!safeIsArray(value) || safeHasUnsafeOwnKey(value)) return null;
   let len: number;
   try {
     const rawLen = value.length;
