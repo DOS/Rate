@@ -205,6 +205,11 @@ const mcpFlatKeys = [
   'pgPreset23Desc',
   'pgPreset24Title',
   'pgPreset24Desc',
+  'pgPreset25Title',
+  'pgPreset25Desc',
+  'pgCopyMarkdownBtn',
+  'pgCopyMarkdownDone',
+  'pgDownloadMarkdownBtn',
   'mcpBadge',
   'mcpTitle',
   'mcpSubtitle',
@@ -255,6 +260,19 @@ for (const locale of ['vi', 'en'] as const) {
   assert.ok(
     String(dev.ep20Summary ?? '').includes('21 '),
     `${locale}.developers.ep20Summary must mention 21 tools`
+  );
+  assert.ok(
+    String(dev.ep20Summary ?? '').includes('8 '),
+    `${locale}.developers.ep20Summary must mention 8 dynamic resource templates`
+  );
+  assert.ok(
+    String(dev.commercialFreePoint1 ?? '').includes('21 '),
+    `${locale}.developers.commercialFreePoint1 must mention 21 tools`
+  );
+  assert.equal(
+    /\b18\b/.test(String(dev.commercialFreePoint1 ?? '')),
+    false,
+    `${locale}.developers.commercialFreePoint1 must not mention stale 18 tools`
   );
   for (const localeParamKey of [
     'ep1Params',
@@ -362,6 +380,12 @@ for (const locale of ['vi'] as const) {
     'pgPreset23Desc',
     'pgPreset24Title',
     'pgPreset24Desc',
+    'pgPreset25Title',
+    'pgPreset25Desc',
+    'pgCopyMarkdownBtn',
+    'pgCopyMarkdownDone',
+    'pgDownloadMarkdownBtn',
+    'commercialFreePoint1',
     'mcpTitle',
     'mcpSubtitle',
     'mcpGuardNote',
@@ -1048,7 +1072,7 @@ for (const locale of ['vi', 'en'] as const) {
     ['cURL'],
     `${locale}: custom path keeps cURL snippet mode pill pressed`
   );
-  for (let i = 1; i <= 24; i++) {
+  for (let i = 1; i <= 25; i++) {
     assert.equal(
       editedPathHtml.includes(String(messages[locale]![`pgPreset${i}Desc`])),
       false,
