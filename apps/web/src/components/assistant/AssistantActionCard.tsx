@@ -1,0 +1,462 @@
+'use client';
+
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import StarRating from '@/components/elementary/StarRating';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import { formatListingPrice } from '@/lib/locale-format';
+import { formatCitationFreshnessBadge } from './assistant-citation-freshness';
+import {
+  getAssistantActionCardCopy,
+  type AssistantActionCardData,
+  type AssistantBadgeTone,
+  type AssistantDealBadgeKind,
+  type DetectedInspectableUrl,
+  type InspectMiniAuditResult,
+} from './assistant-action-cards';
+import styles from './AssistantSidebar.module.css';
+
+export interface AssistantActionCardProps {
+  readonly data: AssistantActionCardData;
+  readonly locale: string;
+  readonly nowMs?: number;
+  readonly compareSelected: boolean;
+  readonly compareLimitAlert: boolean;
+  readonly compareAriaLabel: string;
+  readonly compareTitle: string;
+  readonly compareVisibleLabel: string;
+  readonly onCompareClick: () => void;
+  readonly canWatchPrice: boolean;
+  readonly watched: boolean;
+  readonly watchPending: boolean;
+  readonly watchExpanded?: boolean;
+  readonly watchAriaLabel: string;
+  readonly watchTitle: string;
+  readonly watchVisibleLabel: string;
+  readonly onWatchClick: () => void;
+  readonly onNavigate?: (event: ReactMouseEvent<HTMLAnchorElement>) => void;
+  readonly children?: ReactNode;
+}
+
+function resolveDealBadgePresentation(
+  kind: AssistantDealBadgeKind,
+  locale: string
+): { readonly label: string; readonly toneClass: string } {
+  const copy = getAssistantActionCardCopy(locale);
+  if (kind === 'genuine_all_time_low') {
+    return {
+      label: copy.genuineAllTimeLowBadge,
+      toneClass: styles.actionToneGood ?? '',
+    };
+  }
+  if (kind === 'best_market_deal') {
+    return {
+      label: copy.bestMarketDealBadge,
+      toneClass: styles.actionToneGood ?? '',
+    };
+  }
+  return {
+    label: copy.fakeSaleBadge,
+    toneClass: styles.actionToneBad ?? '',
+  };
+}
+
+function resolveToneClass(tone: AssistantBadgeTone): string {
+  switch (tone) {
+    case 'good':
+      return styles.actionToneGood ?? '';
+    case 'warn':
+      return styles.actionToneWarn ?? '';
+    case 'bad':
+      return styles.actionToneBad ?? '';
+    case 'info':
+      return styles.actionToneInfo ?? '';
+    case 'unknown':
+    default:
+      return styles.actionToneNeutral ?? '';
+  }
+}
+
+/**
+ * Compact interactive citation action card for the Rate assistant sidebar.
+ * Renders 5-star ratings strictly via StarRating / ExpertStarRating (never /10).
+ */
+export function AssistantActionCard({
+  data,
+  locale,
+  nowMs,
+  compareSelected,
+  compareLimitAlert,
+  compareAriaLabel,
+  compareTitle,
+  compareVisibleLabel,
+  onCompareClick,
+  canWatchPrice,
+  watched,
+  watchPending,
+  watchExpanded,
+  watchAriaLabel,
+  watchTitle,
+  watchVisibleLabel,
+  onWatchClick,
+  onNavigate,
+  children,
+}: AssistantActionCardProps) {
+  const copy = getAssistantActionCardCopy(locale);
+  const freshnessBadge = formatCitationFreshnessBadge(
+    data.observedAtIso,
+    locale,
+    nowMs
+  );
+  const dealBadge = data.dealBadge
+    ? resolveDealBadgePresentation(data.dealBadge, locale)
+    : null;
+  const formattedPrice =
+    data.lowestPriceVnd !== null
+      ? formatListingPrice(data.lowestPriceVnd, data.currency, locale, {
+          categorySlug: data.categorySlug,
+        })
+      : null;
+  const hasMetaRow =
+    data.buyerRating5 !== null ||
+    data.expertScore10 !== null ||
+    formattedPrice !== null;
+
+  return (
+    <div
+      className={styles.citationItemRow}
+      data-testid="assistant-citation-item"
+      data-slug={data.slug}
+    >
+      <div className={styles.citationHeaderRow}>
+        <IntentLink
+          href={data.href}
+          data-slot="link"
+          className={styles.citationItemLink}
+          onClick={onNavigate}
+        >
+          {data.name}
+        </IntentLink>
+        <div className={styles.actionBadgesRow}>
+          {dealBadge ? (
+            <span
+              className={`${styles.actionStatusBadge} ${dealBadge.toneClass}`}
+              data-testid="assistant-action-deal-badge"
+              data-deal={data.dealBadge ?? undefined}
+            >
+              {dealBadge.label}
+            </span>
+          ) : null}
+          {freshnessBadge ? (
+            <time
+              dateTime={freshnessBadge.iso}
+              title={freshnessBadge.ariaLabel}
+              aria-label={freshnessBadge.ariaLabel}
+              data-testid="assistant-citation-freshness"
+              className={styles.citationFreshnessBadge}
+            >
+              {freshnessBadge.label}
+            </time>
+          ) : null}
+        </div>
+      </div>
+
+      {hasMetaRow ? (
+        <div className={styles.actionMetaRow}>
+          {data.buyerRating5 !== null ? (
+            <StarRating
+              value={data.buyerRating5}
+              count={data.reviewCount}
+              size="sm"
+            />
+          ) : null}
+          {data.expertScore10 !== null ? (
+            <ExpertStarRating
+              score10={data.expertScore10}
+              size="sm"
+              isAutomatedBenchmark={data.isAutomatedBenchmark}
+            />
+          ) : null}
+          {formattedPrice ? (
+            <span
+              className={styles.actionPrice}
+              data-testid="assistant-action-price"
+              aria-label={`${copy.lowestPriceLabel}: ${formattedPrice}`}
+            >
+              {formattedPrice}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className={styles.citationChips} role="group" aria-label={data.name}>
+        <button
+          type="button"
+          data-testid="assistant-citation-compare-btn"
+          data-selected={compareSelected ? 'true' : 'false'}
+          title={compareTitle}
+          aria-label={compareAriaLabel}
+          aria-pressed={compareSelected}
+          className={`${styles.citationChip} ${
+            compareLimitAlert
+              ? styles.citationChipWarn
+              : compareSelected
+                ? styles.citationChipActive
+                : ''
+          }`}
+          onClick={onCompareClick}
+        >
+          {compareVisibleLabel}
+        </button>
+
+        {canWatchPrice ? (
+          <button
+            type="button"
+            data-testid="assistant-citation-watch-btn"
+            data-watched={watched ? 'true' : 'false'}
+            disabled={watchPending}
+            aria-busy={watchPending ? 'true' : undefined}
+            aria-expanded={watchExpanded}
+            title={watchTitle}
+            aria-label={watchAriaLabel}
+            aria-pressed={watched}
+            className={`${styles.citationChip} ${
+              watched || watchExpanded ? styles.citationChipActive : ''
+            }`}
+            onClick={onWatchClick}
+          >
+            {watchVisibleLabel}
+          </button>
+        ) : null}
+
+        <IntentLink
+          href={data.inspectHref}
+          data-slot="link"
+          data-testid="assistant-citation-inspect-link"
+          aria-label={`${copy.inspectLabel}: ${data.name}`}
+          className={styles.citationChip}
+          onClick={onNavigate}
+        >
+          {copy.inspectLabel}
+        </IntentLink>
+      </div>
+
+      {children}
+    </div>
+  );
+}
+
+export interface AssistantUrlAuditPanelProps {
+  readonly detected: DetectedInspectableUrl;
+  readonly locale: string;
+  readonly nowMs?: number;
+  readonly loading: boolean;
+  readonly error: boolean;
+  readonly result: InspectMiniAuditResult | null;
+  readonly onRunAudit: () => void;
+  readonly onDismiss: () => void;
+  readonly onNavigate?: (event: ReactMouseEvent<HTMLAnchorElement>) => void;
+}
+
+/**
+ * 1-click live URL audit chip and inline mini-audit summary card rendered
+ * above the chat composer when a supported 22-platform HTTPS URL is pasted.
+ */
+export function AssistantUrlAuditPanel({
+  detected,
+  locale,
+  nowMs,
+  loading,
+  error,
+  result,
+  onRunAudit,
+  onDismiss,
+  onNavigate,
+}: AssistantUrlAuditPanelProps) {
+  const copy = getAssistantActionCardCopy(locale);
+  const freshnessBadge = result?.observedAtIso
+    ? formatCitationFreshnessBadge(result.observedAtIso, locale, nowMs)
+    : null;
+  const formattedObservedPrice =
+    result && result.observedPrice !== null
+      ? formatListingPrice(result.observedPrice, result.currency, locale)
+      : null;
+  const formattedMedianPrice =
+    result && result.marketMedianPrice !== null
+      ? formatListingPrice(result.marketMedianPrice, result.currency, locale)
+      : null;
+
+  return (
+    <div className={styles.urlAuditWrap}>
+      {!result && !error ? (
+        <button
+          type="button"
+          data-testid="assistant-url-audit-chip"
+          disabled={loading}
+          aria-busy={loading ? 'true' : undefined}
+          className={styles.urlAuditChip}
+          onClick={onRunAudit}
+        >
+          <span>
+            {loading
+              ? copy.urlAuditLoadingLabel
+              : `${copy.urlAuditChipLabel}: ${detected.displayName}`}
+          </span>
+        </button>
+      ) : null}
+
+      {error ? (
+        <div
+          role="status"
+          data-testid="assistant-url-audit-error"
+          className={styles.urlAuditCard}
+        >
+          <div className={styles.urlAuditHeader}>
+            <span className={styles.urlAuditTitle}>{copy.urlAuditTitle}</span>
+            <button
+              type="button"
+              aria-label={copy.urlAuditDismissAria}
+              className={styles.urlAuditCloseBtn}
+              onClick={onDismiss}
+            >
+              <span aria-hidden="true">✕</span>
+            </button>
+          </div>
+          <p className={styles.urlAuditNote}>{copy.urlAuditErrorLabel}</p>
+          <IntentLink
+            href={detected.inspectHref}
+            data-slot="link"
+            data-testid="assistant-url-audit-full-link"
+            className={styles.urlAuditFullLink}
+            onClick={onNavigate}
+          >
+            {copy.urlAuditOpenFullLabel}
+          </IntentLink>
+        </div>
+      ) : null}
+
+      {result ? (
+        <section
+          aria-label={copy.auditCardAriaLabel}
+          data-testid="assistant-url-audit-card"
+          data-verdict={result.verdict}
+          className={styles.urlAuditCard}
+        >
+          <div className={styles.urlAuditHeader}>
+            <div className={styles.urlAuditTitleGroup}>
+              <span className={styles.urlAuditTitle}>
+                {result.platformDisplayName ?? copy.urlAuditTitle}
+              </span>
+              <span
+                className={`${styles.actionStatusBadge} ${resolveToneClass(result.verdictTone)}`}
+                data-testid="assistant-url-audit-verdict"
+              >
+                {result.verdictLabel}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label={copy.urlAuditDismissAria}
+              className={styles.urlAuditCloseBtn}
+              onClick={onDismiss}
+            >
+              <span aria-hidden="true">✕</span>
+            </button>
+          </div>
+
+          {result.matched ? (
+            <>
+              <div className={styles.urlAuditItemTitle}>
+                {result.productHref ? (
+                  <IntentLink
+                    href={result.productHref}
+                    data-slot="link"
+                    className={styles.citationItemLink}
+                    onClick={onNavigate}
+                  >
+                    {result.title}
+                  </IntentLink>
+                ) : (
+                  <span>{result.title}</span>
+                )}
+              </div>
+
+              {result.buyerRating5 !== null || result.expertScore10 !== null ? (
+                <div className={styles.actionMetaRow}>
+                  {result.buyerRating5 !== null ? (
+                    <StarRating
+                      value={result.buyerRating5}
+                      count={result.reviewCount}
+                      size="sm"
+                    />
+                  ) : null}
+                  {result.expertScore10 !== null ? (
+                    <ExpertStarRating
+                      score10={result.expertScore10}
+                      size="sm"
+                      isAutomatedBenchmark={result.isAutomatedBenchmark}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div className={styles.urlAuditStats}>
+                {formattedObservedPrice ? (
+                  <span className={styles.urlAuditStat}>
+                    <span className={styles.urlAuditStatLabel}>
+                      {copy.urlAuditPriceLabel}:
+                    </span>{' '}
+                    <strong>{formattedObservedPrice}</strong>
+                  </span>
+                ) : null}
+                {formattedMedianPrice ? (
+                  <span className={styles.urlAuditStat}>
+                    <span className={styles.urlAuditStatLabel}>
+                      {copy.urlAuditMarketMedianLabel}:
+                    </span>{' '}
+                    <strong>{formattedMedianPrice}</strong>
+                  </span>
+                ) : null}
+                <span className={styles.urlAuditStat}>
+                  <span className={styles.urlAuditStatLabel}>
+                    {copy.urlAuditMerchantTrustLabel}:
+                  </span>{' '}
+                  <span
+                    className={`${styles.actionStatusBadge} ${resolveToneClass(result.merchantRiskTone)}`}
+                  >
+                    {result.merchantTrustScore !== null
+                      ? `${result.merchantTrustScore}/100 · ${result.merchantRiskLabel}`
+                      : result.merchantRiskLabel}
+                  </span>
+                </span>
+              </div>
+
+              {freshnessBadge ? (
+                <time
+                  dateTime={freshnessBadge.iso}
+                  title={freshnessBadge.ariaLabel}
+                  aria-label={freshnessBadge.ariaLabel}
+                  className={styles.citationFreshnessBadge}
+                >
+                  {freshnessBadge.label}
+                </time>
+              ) : null}
+            </>
+          ) : (
+            <p className={styles.urlAuditNote}>{copy.urlAuditNoMatchLabel}</p>
+          )}
+
+          <IntentLink
+            href={result.inspectHref}
+            data-slot="link"
+            data-testid="assistant-url-audit-full-link"
+            className={styles.urlAuditFullLink}
+            onClick={onNavigate}
+          >
+            {copy.urlAuditOpenFullLabel}
+          </IntentLink>
+        </section>
+      ) : null}
+    </div>
+  );
+}

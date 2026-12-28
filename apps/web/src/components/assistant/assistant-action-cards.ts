@@ -1,0 +1,936 @@
+import { isCanonicalTrayCategorySlug } from '@/components/compare/compare-tray';
+import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  parseSafeDecimalNumber,
+  readSafeOwnProp,
+  safeExternalHttpUrl,
+  safeIsArray,
+  sanitizeInlineText,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
+import { parseVerifiedObservedAtIso } from './assistant-citation-freshness';
+
+export type AssistantActionLocale = 'vi' | 'en';
+
+export type SupportedEcommercePlatformId =
+  | 'shopee'
+  | 'lazada'
+  | 'tiki'
+  | 'tiktok'
+  | 'cellphones'
+  | 'tgdd'
+  | 'dienmayxanh'
+  | 'topzone'
+  | 'fptshop'
+  | 'hoangha'
+  | 'didongviet'
+  | 'phongvu'
+  | 'gearvn'
+  | 'nguyenkim'
+  | 'shopdunk'
+  | 'hacom'
+  | 'clickbuy'
+  | 'viettelstore'
+  | 'pico'
+  | 'mediamart'
+  | 'memoryzone'
+  | 'anphatpc';
+
+export interface SupportedPlatformEntry {
+  readonly id: SupportedEcommercePlatformId;
+  readonly domain: string;
+  readonly displayName: string;
+}
+
+/**
+ * Exact 22 Vietnamese e-commerce & retail platforms supported by Rate
+ * (client-safe mirror of `server/rate/extension.ts`).
+ */
+export const SUPPORTED_ECOMMERCE_PLATFORMS: readonly SupportedPlatformEntry[] =
+  [
+    { id: 'shopee', domain: 'shopee.vn', displayName: 'Shopee VN' },
+    { id: 'lazada', domain: 'lazada.vn', displayName: 'Lazada VN' },
+    { id: 'tiki', domain: 'tiki.vn', displayName: 'Tiki' },
+    { id: 'tiktok', domain: 'tiktok.com', displayName: 'TikTok Shop VN' },
+    {
+      id: 'cellphones',
+      domain: 'cellphones.com.vn',
+      displayName: 'CellphoneS',
+    },
+    {
+      id: 'tgdd',
+      domain: 'thegioididong.com',
+      displayName: 'Thế Giới Di Động',
+    },
+    {
+      id: 'dienmayxanh',
+      domain: 'dienmayxanh.com',
+      displayName: 'Điện Máy Xanh',
+    },
+    { id: 'topzone', domain: 'topzone.vn', displayName: 'TopZone' },
+    { id: 'fptshop', domain: 'fptshop.com.vn', displayName: 'FPT Shop' },
+    {
+      id: 'hoangha',
+      domain: 'hoanghamobile.com',
+      displayName: 'Hoàng Hà Mobile',
+    },
+    {
+      id: 'didongviet',
+      domain: 'didongviet.vn',
+      displayName: 'Di Động Việt',
+    },
+    { id: 'phongvu', domain: 'phongvu.vn', displayName: 'Phong Vũ' },
+    { id: 'gearvn', domain: 'gearvn.com', displayName: 'GearVN' },
+    { id: 'nguyenkim', domain: 'nguyenkim.com', displayName: 'Nguyễn Kim' },
+    { id: 'shopdunk', domain: 'shopdunk.com', displayName: 'ShopDunk' },
+    { id: 'hacom', domain: 'hacom.vn', displayName: 'HACOM' },
+    { id: 'clickbuy', domain: 'clickbuy.com.vn', displayName: 'Clickbuy' },
+    {
+      id: 'viettelstore',
+      domain: 'viettelstore.vn',
+      displayName: 'Viettel Store',
+    },
+    { id: 'pico', domain: 'pico.vn', displayName: 'Pico' },
+    { id: 'mediamart', domain: 'mediamart.vn', displayName: 'MediaMart' },
+    {
+      id: 'memoryzone',
+      domain: 'memoryzone.com.vn',
+      displayName: 'MemoryZone',
+    },
+    {
+      id: 'anphatpc',
+      domain: 'anphatpc.com.vn',
+      displayName: 'An Phát Computer',
+    },
+  ] as const;
+
+export type AssistantDealBadgeKind =
+  'genuine_all_time_low' | 'best_market_deal' | 'inflated_fake_sale';
+
+export type InspectVerdictCode =
+  | 'genuine_deal'
+  | 'fair_market_price'
+  | 'above_market'
+  | 'inflated_fake_sale'
+  | 'insufficient_data'
+  | 'accessory_skip';
+
+export type AssistantBadgeTone = 'good' | 'warn' | 'bad' | 'info' | 'unknown';
+
+export interface AssistantActionCardCopy {
+  readonly compareLabel: string;
+  readonly compareAddedLabel: string;
+  readonly compareLimitLabel: string;
+  readonly aiHuntLabel: string;
+  readonly aiHuntWatchedLabel: string;
+  readonly inspectLabel: string;
+  readonly genuineAllTimeLowBadge: string;
+  readonly bestMarketDealBadge: string;
+  readonly fakeSaleBadge: string;
+  readonly fairPriceBadge: string;
+  readonly aboveMarketBadge: string;
+  readonly insufficientDataBadge: string;
+  readonly accessorySkipBadge: string;
+  readonly lowestPriceLabel: string;
+  readonly urlAuditChipLabel: string;
+  readonly urlAuditLoadingLabel: string;
+  readonly urlAuditErrorLabel: string;
+  readonly urlAuditOpenFullLabel: string;
+  readonly urlAuditDismissAria: string;
+  readonly urlAuditTitle: string;
+  readonly urlAuditMerchantTrustLabel: string;
+  readonly urlAuditPriceLabel: string;
+  readonly urlAuditMarketMedianLabel: string;
+  readonly urlAuditNoMatchLabel: string;
+  readonly urlAuditUnknownTrustLabel: string;
+  readonly urlAuditHighRiskLabel: string;
+  readonly urlAuditCautionLabel: string;
+  readonly urlAuditTrustedLabel: string;
+  readonly auditCardAriaLabel: string;
+  readonly claimedDiscountPrefix: string;
+}
+
+const VI_COPY: AssistantActionCardCopy = {
+  compareLabel: 'So sánh',
+  compareAddedLabel: 'Đã thêm',
+  compareLimitLabel: 'Đầy khay',
+  aiHuntLabel: 'Săn giá AI',
+  aiHuntWatchedLabel: 'Đang săn',
+  inspectLabel: 'Kiểm tra link',
+  genuineAllTimeLowBadge: 'Đáy lịch sử',
+  bestMarketDealBadge: 'Deal thật',
+  fakeSaleBadge: 'Giảm giá ảo',
+  fairPriceBadge: 'Giá hợp lý',
+  aboveMarketBadge: 'Cao hơn thị trường',
+  insufficientDataBadge: 'Cần thêm dữ liệu',
+  accessorySkipBadge: 'Phụ kiện',
+  lowestPriceLabel: 'Giá thấp nhất',
+  urlAuditChipLabel: 'Kiểm tra link',
+  urlAuditLoadingLabel: 'Đang kiểm tra link...',
+  urlAuditErrorLabel:
+    'Chưa thể kiểm tra link này. Bạn có thể mở trang Kiểm tra đầy đủ.',
+  urlAuditOpenFullLabel: 'Mở Kiểm tra đầy đủ',
+  urlAuditDismissAria: 'Đóng bản kiểm tra nhanh',
+  urlAuditTitle: 'Kiểm tra nhanh Rate',
+  urlAuditMerchantTrustLabel: 'Uy tín shop',
+  urlAuditPriceLabel: 'Giá ghi nhận',
+  urlAuditMarketMedianLabel: 'Trung vị thị trường',
+  urlAuditNoMatchLabel: 'Chưa có dữ liệu khớp trong kho Rate.',
+  urlAuditUnknownTrustLabel: 'Chưa có điểm uy tín',
+  urlAuditHighRiskLabel: 'Rủi ro cao',
+  urlAuditCautionLabel: 'Cần lưu ý',
+  urlAuditTrustedLabel: 'Đáng tin cậy',
+  auditCardAriaLabel: 'Kết quả kiểm tra nhanh từ Rate',
+  claimedDiscountPrefix: 'Giảm ảo ghi nhận',
+};
+
+const EN_COPY: AssistantActionCardCopy = {
+  compareLabel: 'Compare',
+  compareAddedLabel: 'Added',
+  compareLimitLabel: 'Tray full',
+  aiHuntLabel: 'AI Hunt',
+  aiHuntWatchedLabel: 'Hunting',
+  inspectLabel: 'Inspect',
+  genuineAllTimeLowBadge: 'All-time low',
+  bestMarketDealBadge: 'Genuine deal',
+  fakeSaleBadge: 'Fake sale',
+  fairPriceBadge: 'Fair price',
+  aboveMarketBadge: 'Above market',
+  insufficientDataBadge: 'Limited data',
+  accessorySkipBadge: 'Accessory',
+  lowestPriceLabel: 'Lowest verified',
+  urlAuditChipLabel: 'Inspect link',
+  urlAuditLoadingLabel: 'Auditing link...',
+  urlAuditErrorLabel:
+    'Unable to audit this link right now. Open full Inspect instead.',
+  urlAuditOpenFullLabel: 'Open full Inspect',
+  urlAuditDismissAria: 'Dismiss quick audit',
+  urlAuditTitle: 'Rate quick audit',
+  urlAuditMerchantTrustLabel: 'Merchant trust',
+  urlAuditPriceLabel: 'Observed price',
+  urlAuditMarketMedianLabel: 'Market median',
+  urlAuditNoMatchLabel: 'No matching listing found in Rate yet.',
+  urlAuditUnknownTrustLabel: 'Trust score unavailable',
+  urlAuditHighRiskLabel: 'High risk',
+  urlAuditCautionLabel: 'Use caution',
+  urlAuditTrustedLabel: 'Trusted',
+  auditCardAriaLabel: 'Rate quick link audit result',
+  claimedDiscountPrefix: 'Claimed discount',
+};
+
+export function normalizeAssistantActionLocale(
+  locale: unknown
+): AssistantActionLocale {
+  if (typeof locale !== 'string') return 'vi';
+  const base = locale.trim().toLowerCase().split(/[-_]/, 1)[0];
+  return base === 'en' ? 'en' : 'vi';
+}
+
+export function getAssistantActionCardCopy(
+  locale: unknown
+): AssistantActionCardCopy {
+  return normalizeAssistantActionLocale(locale) === 'en' ? EN_COPY : VI_COPY;
+}
+
+export interface AssistantActionCardData {
+  readonly slug: string;
+  readonly name: string;
+  readonly categorySlug: string;
+  readonly href: string;
+  readonly canonicalUrl: string;
+  readonly variantKey?: string;
+  readonly buyerRating5: number | null;
+  readonly reviewCount: number | null;
+  readonly expertScore10: number | null;
+  readonly isAutomatedBenchmark: boolean;
+  readonly lowestPriceVnd: number | null;
+  readonly currency: 'VND' | 'PCT';
+  readonly dealBadge: AssistantDealBadgeKind | null;
+  readonly observedAtIso: string | null;
+  readonly inspectHref: string;
+}
+
+export interface DetectedInspectableUrl {
+  readonly url: string;
+  readonly platform: SupportedEcommercePlatformId;
+  readonly displayName: string;
+  readonly hostname: string;
+  readonly inspectHref: string;
+}
+
+export interface InspectMiniAuditResult {
+  readonly canonicalUrl: string;
+  readonly inspectHref: string;
+  readonly platform: SupportedEcommercePlatformId | null;
+  readonly platformDisplayName: string | null;
+  readonly matched: boolean;
+  readonly title: string;
+  readonly productHref: string | null;
+  readonly verdict: InspectVerdictCode;
+  readonly verdictTone: Exclude<AssistantBadgeTone, 'unknown'>;
+  readonly verdictLabel: string;
+  readonly observedPrice: number | null;
+  readonly marketMedianPrice: number | null;
+  readonly currency: 'VND' | 'PCT';
+  readonly claimedDiscountPct: number | null;
+  readonly merchantName: string | null;
+  readonly merchantTrustScore: number | null;
+  readonly merchantRiskTone: AssistantBadgeTone;
+  readonly merchantRiskLabel: string;
+  readonly buyerRating5: number | null;
+  readonly reviewCount: number | null;
+  readonly expertScore10: number | null;
+  readonly isAutomatedBenchmark: boolean;
+  readonly observedAtIso: string | null;
+}
+
+const MAX_URL_SCAN_CHARS = 2_000;
+const MAX_CANONICAL_URL_CHARS = 500;
+const MAX_REVIEW_COUNT = 10_000_000;
+const RATE_CANONICAL_ORIGIN = 'https://rate.vn';
+const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,159}$/i;
+const SAFE_VARIANT_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const HTTPS_CANDIDATE_RE = /https:\/\/[^\s<>()"'[\]`]+/gi;
+const DISALLOWED_SCHEME_RE =
+  /(?:^|[\s"'(<])(?:javascript|data|vbscript|file|ftp|blob):/i;
+const VALID_VERDICT_CODES: ReadonlySet<InspectVerdictCode> = new Set([
+  'genuine_deal',
+  'fair_market_price',
+  'above_market',
+  'inflated_fake_sale',
+  'insufficient_data',
+  'accessory_skip',
+]);
+
+function normalizeDealBadge(raw: unknown): AssistantDealBadgeKind | null {
+  if (typeof raw !== 'string') return null;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'genuine_all_time_low' || norm === 'all_time_low') {
+    return 'genuine_all_time_low';
+  }
+  if (norm === 'best_market_deal' || norm === 'genuine_deal') {
+    return 'best_market_deal';
+  }
+  if (norm === 'inflated_fake_sale' || norm === 'fake_sale') {
+    return 'inflated_fake_sale';
+  }
+  return null;
+}
+
+function readBuyerRating5(record: Record<string, unknown>): number | null {
+  for (const key of [
+    'buyerRating5',
+    'buyerRating',
+    'buyer_rating',
+    'avg_rating',
+    'user_rating',
+    'rating_5',
+    'rating',
+  ]) {
+    const num = parseSafeDecimalNumber(readSafeOwnProp(record, key));
+    if (num !== null && num > 0 && num <= 5) {
+      return Math.round(num * 100) / 100;
+    }
+  }
+  return null;
+}
+
+function readReviewCount(record: Record<string, unknown>): number | null {
+  for (const key of ['reviewCount', 'review_count', 'reviews_count']) {
+    const num = parseSafeDecimalNumber(readSafeOwnProp(record, key));
+    if (num !== null && num >= 0 && num <= MAX_REVIEW_COUNT) {
+      return Math.round(num);
+    }
+  }
+  return null;
+}
+
+function readExpertScore10(record: Record<string, unknown>): number | null {
+  for (const key of [
+    'expertScore10',
+    'expert_score_10',
+    'expert_rating_10',
+    'expertRating10',
+  ]) {
+    const num = parseSafeDecimalNumber(readSafeOwnProp(record, key));
+    if (num !== null && num > 0 && num <= 10) {
+      return Math.round(num * 100) / 100;
+    }
+  }
+  return null;
+}
+
+function readIsAutomatedBenchmark(record: Record<string, unknown>): boolean {
+  const origin =
+    readSafeOwnProp(record, 'expertScoreOrigin') ??
+    readSafeOwnProp(record, 'expert_score_origin');
+  return typeof origin === 'string' && origin.trim() === 'automated_benchmark';
+}
+
+function readCurrency(record: Record<string, unknown>): 'VND' | 'PCT' {
+  const raw = readSafeOwnProp(record, 'currency');
+  return typeof raw === 'string' && raw.trim().toUpperCase() === 'PCT'
+    ? 'PCT'
+    : 'VND';
+}
+
+function readBoundedPrice(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+  currency: 'VND' | 'PCT'
+): number | null {
+  if (readSafeOwnProp(record, 'is_bait_price') === true) {
+    return null;
+  }
+  const max = currency === 'PCT' ? 100 : MAX_VALID_VND_PRICE;
+  for (const key of keys) {
+    const num = parseSafeDecimalNumber(readSafeOwnProp(record, key));
+    if (num !== null && num > 0 && num <= max) {
+      return currency === 'PCT' ? Math.round(num * 100) / 100 : Math.round(num);
+    }
+  }
+  return null;
+}
+
+function readDealBadge(
+  record: Record<string, unknown>
+): AssistantDealBadgeKind | null {
+  for (const key of [
+    'dealBadge',
+    'deal_badge',
+    'price_verdict',
+    'priceVerdict',
+    'verdict',
+  ]) {
+    const raw = readSafeOwnProp(record, key);
+    const direct = normalizeDealBadge(raw);
+    if (direct) return direct;
+    if (isPlainRecord(raw)) {
+      const nested = normalizeDealBadge(readSafeOwnProp(raw, 'verdict'));
+      if (nested) return nested;
+    }
+  }
+  if (readSafeOwnProp(record, 'is_fake_sale') === true) {
+    return 'inflated_fake_sale';
+  }
+  if (readSafeOwnProp(record, 'is_genuine_deal') === true) {
+    return 'best_market_deal';
+  }
+  return null;
+}
+
+function readObservedAt(record: Record<string, unknown>): string | null {
+  for (const key of [
+    'observed_at',
+    'price_observed_at',
+    'observedAt',
+    'priceObservedAt',
+  ]) {
+    const valid = parseVerifiedObservedAtIso(readSafeOwnProp(record, key));
+    if (valid) return valid;
+  }
+  return null;
+}
+
+function sanitizeInternalHref(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    trimmed.length > 360
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeSafeHttpsUrl(raw: unknown): string | null {
+  const safe = safeExternalHttpUrl(raw, MAX_CANONICAL_URL_CHARS);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.port !== '' && parsed.port !== '443') return null;
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+function matchSupportedPlatform(
+  hostname: string
+): SupportedPlatformEntry | null {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  for (let i = 0; i < SUPPORTED_ECOMMERCE_PLATFORMS.length; i += 1) {
+    const entry = SUPPORTED_ECOMMERCE_PLATFORMS[i]!;
+    if (host === entry.domain || host.endsWith(`.${entry.domain}`)) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+/**
+ * Strictly detects and canonicalizes an HTTPS URL from Rate's 22 supported
+ * Vietnamese e-commerce/retail platforms pasted into the assistant composer.
+ * Rejects non-HTTPS schemes, credentials, private IPs, IPv6, custom ports,
+ * control chars, lone surrogates, and non-marketplace domains.
+ */
+export function detectInspectableEcommerceUrl(
+  input: unknown
+): DetectedInspectableUrl | null {
+  if (typeof input !== 'string') return null;
+  if (
+    input.length === 0 ||
+    input.length > MAX_URL_SCAN_CHARS ||
+    HAS_CONTROL_CHAR_RE.test(input) ||
+    HAS_LONE_SURROGATE_RE.test(input)
+  ) {
+    return null;
+  }
+  const trimmed = input.trim();
+  if (!trimmed || DISALLOWED_SCHEME_RE.test(trimmed)) {
+    return null;
+  }
+
+  const candidates: string[] = [];
+  if (trimmed.startsWith('https://') && !/\s/.test(trimmed)) {
+    candidates.push(trimmed);
+  } else {
+    const matches = trimmed.match(HTTPS_CANDIDATE_RE);
+    if (matches) {
+      const limit = Math.min(matches.length, 4);
+      for (let i = 0; i < limit; i += 1) {
+        const cleaned = matches[i]!.replace(/[).,;:!?]+$/, '');
+        if (cleaned) candidates.push(cleaned);
+      }
+    }
+  }
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
+    const safeUrl = safeExternalHttpUrl(candidate, MAX_CANONICAL_URL_CHARS);
+    if (!safeUrl) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(safeUrl);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== 'https:') continue;
+    if (parsed.username !== '' || parsed.password !== '') continue;
+    if (parsed.port !== '' && parsed.port !== '443') continue;
+    const platform = matchSupportedPlatform(parsed.hostname);
+    if (!platform) continue;
+    const canonicalUrl = `${parsed.origin}${parsed.pathname}`;
+    if (canonicalUrl.length > MAX_CANONICAL_URL_CHARS) continue;
+    return {
+      url: canonicalUrl,
+      platform: platform.id,
+      displayName: platform.displayName,
+      hostname: parsed.hostname.toLowerCase(),
+      inspectHref: `/inspect?q=${encodeURIComponent(canonicalUrl)}`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Safely extracts compact action-card display data from a cited catalog item
+ * and optional structured metadata records (prototype-safe, bounded, 5-star scale).
+ */
+export function extractAssistantActionCardData(
+  item: unknown,
+  metaList?: readonly unknown[] | null
+): AssistantActionCardData | null {
+  if (!isPlainRecord(item)) return null;
+
+  const rawSlug = readSafeOwnProp(item, 'slug');
+  const slug =
+    typeof rawSlug === 'string' && SAFE_SLUG_RE.test(rawSlug.trim())
+      ? rawSlug.trim().toLowerCase()
+      : '';
+  if (!slug) return null;
+
+  const rawCategory = readSafeOwnProp(item, 'categorySlug');
+  const categorySlug =
+    typeof rawCategory === 'string' && isCanonicalTrayCategorySlug(rawCategory)
+      ? rawCategory
+      : typeof rawCategory === 'string' && SAFE_SLUG_RE.test(rawCategory.trim())
+        ? rawCategory.trim().toLowerCase()
+        : '';
+  if (!categorySlug) return null;
+
+  const rawVariant = readSafeOwnProp(item, 'variantKey');
+  const variantKey =
+    typeof rawVariant === 'string' &&
+    SAFE_VARIANT_KEY_RE.test(rawVariant.trim())
+      ? rawVariant.trim().toLowerCase()
+      : undefined;
+
+  const fallbackHref = variantKey
+    ? `/${categorySlug}/${slug}?v=${encodeURIComponent(variantKey)}`
+    : `/${categorySlug}/${slug}`;
+  const href =
+    sanitizeInternalHref(readSafeOwnProp(item, 'href')) ?? fallbackHref;
+
+  const name =
+    sanitizeInlineText(readSafeOwnProp(item, 'name'), 140, true) || slug;
+
+  // Match structured metadata entries strictly scoped to the same slug + variantKey.
+  const matchedMeta: Record<string, unknown>[] = [];
+  if (safeIsArray(metaList)) {
+    const limit = Math.min(metaList.length, 32);
+    for (let i = 0; i < limit; i += 1) {
+      const entry = metaList[i];
+      if (!isPlainRecord(entry)) continue;
+      const entrySlugRaw = readSafeOwnProp(entry, 'slug');
+      const entrySlug =
+        typeof entrySlugRaw === 'string'
+          ? entrySlugRaw.trim().toLowerCase()
+          : '';
+      if (entrySlug !== slug) continue;
+      const entryVarRaw = readSafeOwnProp(entry, 'variantKey');
+      const entryVar =
+        typeof entryVarRaw === 'string' &&
+        SAFE_VARIANT_KEY_RE.test(entryVarRaw.trim())
+          ? entryVarRaw.trim().toLowerCase()
+          : undefined;
+      if (variantKey) {
+        if (entryVar !== variantKey) continue;
+      } else if (entryVar) {
+        continue;
+      }
+      matchedMeta.push(entry);
+    }
+  }
+
+  const sources: Record<string, unknown>[] = [item, ...matchedMeta];
+
+  let currency: 'VND' | 'PCT' = categorySlug === 'bank-savings' ? 'PCT' : 'VND';
+  let buyerRating5: number | null = null;
+  let reviewCount: number | null = null;
+  let expertScore10: number | null = null;
+  let isAutomatedBenchmark = false;
+  let lowestPriceVnd: number | null = null;
+  let dealBadge: AssistantDealBadgeKind | null = null;
+  let observedAtIso: string | null = null;
+  let canonicalUrl: string | null = null;
+
+  for (let i = 0; i < sources.length; i += 1) {
+    const src = sources[i]!;
+    if (readCurrency(src) === 'PCT') {
+      currency = 'PCT';
+    }
+    if (buyerRating5 === null) buyerRating5 = readBuyerRating5(src);
+    if (reviewCount === null) reviewCount = readReviewCount(src);
+    if (expertScore10 === null) expertScore10 = readExpertScore10(src);
+    if (!isAutomatedBenchmark && readIsAutomatedBenchmark(src)) {
+      isAutomatedBenchmark = true;
+    }
+    if (dealBadge === null) dealBadge = readDealBadge(src);
+    if (observedAtIso === null) observedAtIso = readObservedAt(src);
+    if (canonicalUrl === null) {
+      const candidateUrl = readSafeOwnProp(src, 'canonical_citation_url');
+      canonicalUrl = sanitizeSafeHttpsUrl(candidateUrl);
+    }
+  }
+
+  for (let i = 0; i < sources.length; i += 1) {
+    const src = sources[i]!;
+    if (lowestPriceVnd === null) {
+      lowestPriceVnd = readBoundedPrice(
+        src,
+        [
+          'lowestPriceVnd',
+          'lowestPrice',
+          'lowest_price',
+          'min_price',
+          'price_current',
+          'price',
+        ],
+        currency
+      );
+    }
+  }
+
+  const safeCanonicalUrl = canonicalUrl ?? `${RATE_CANONICAL_ORIGIN}${href}`;
+
+  return {
+    slug,
+    name,
+    categorySlug,
+    href,
+    canonicalUrl: safeCanonicalUrl,
+    ...(variantKey ? { variantKey } : {}),
+    buyerRating5,
+    reviewCount,
+    expertScore10,
+    isAutomatedBenchmark,
+    lowestPriceVnd,
+    currency,
+    dealBadge,
+    observedAtIso,
+    inspectHref: `/inspect?q=${encodeURIComponent(safeCanonicalUrl)}`,
+  };
+}
+
+function resolveVerdictDisplay(
+  verdict: InspectVerdictCode,
+  copy: AssistantActionCardCopy
+): {
+  readonly tone: Exclude<AssistantBadgeTone, 'unknown'>;
+  readonly label: string;
+} {
+  switch (verdict) {
+    case 'genuine_deal':
+      return { tone: 'good', label: copy.bestMarketDealBadge };
+    case 'inflated_fake_sale':
+      return { tone: 'bad', label: copy.fakeSaleBadge };
+    case 'above_market':
+      return { tone: 'warn', label: copy.aboveMarketBadge };
+    case 'fair_market_price':
+      return { tone: 'info', label: copy.fairPriceBadge };
+    case 'accessory_skip':
+      return { tone: 'info', label: copy.accessorySkipBadge };
+    case 'insufficient_data':
+    default:
+      return { tone: 'info', label: copy.insufficientDataBadge };
+  }
+}
+
+function resolveMerchantRisk(
+  merchantProfile: Record<string, unknown> | null,
+  copy: AssistantActionCardCopy
+): {
+  readonly trustScore: number | null;
+  readonly tone: AssistantBadgeTone;
+  readonly label: string;
+} {
+  if (!merchantProfile) {
+    return {
+      trustScore: null,
+      tone: 'unknown',
+      label: copy.urlAuditUnknownTrustLabel,
+    };
+  }
+  const rawTrust = parseSafeDecimalNumber(
+    readSafeOwnProp(merchantProfile, 'trust_score')
+  );
+  const trustScore =
+    rawTrust !== null && rawTrust >= 0 && rawTrust <= 100
+      ? Math.round(rawTrust)
+      : null;
+
+  const dosafeKnown =
+    readSafeOwnProp(merchantProfile, 'dosafe_risk_known') === true;
+  const rawRisk = dosafeKnown
+    ? parseSafeDecimalNumber(
+        readSafeOwnProp(merchantProfile, 'dosafe_risk_score')
+      )
+    : null;
+  const riskScore =
+    rawRisk !== null && rawRisk >= 0 && rawRisk <= 100
+      ? Math.round(rawRisk)
+      : null;
+
+  if (riskScore !== null) {
+    if (riskScore >= 60) {
+      return { trustScore, tone: 'bad', label: copy.urlAuditHighRiskLabel };
+    }
+    if (riskScore >= 30) {
+      return { trustScore, tone: 'warn', label: copy.urlAuditCautionLabel };
+    }
+    return { trustScore, tone: 'good', label: copy.urlAuditTrustedLabel };
+  }
+
+  if (trustScore !== null) {
+    if (trustScore >= 75) {
+      return { trustScore, tone: 'good', label: copy.urlAuditTrustedLabel };
+    }
+    if (trustScore >= 45) {
+      return { trustScore, tone: 'warn', label: copy.urlAuditCautionLabel };
+    }
+    return { trustScore, tone: 'bad', label: copy.urlAuditHighRiskLabel };
+  }
+
+  return {
+    trustScore: null,
+    tone: 'unknown',
+    label: copy.urlAuditUnknownTrustLabel,
+  };
+}
+
+/**
+ * Bounded, prototype-safe parser for `GET /api/v1/rate/inspect?q=...&locale=vi|en`
+ * responses, producing a compact inline mini-audit summary for the assistant sidebar.
+ */
+export function parseInspectMiniAuditPayload(
+  payload: unknown,
+  targetUrl: unknown,
+  locale?: unknown
+): InspectMiniAuditResult | null {
+  const detectedTarget = detectInspectableEcommerceUrl(targetUrl);
+  const fallbackUrl = detectedTarget?.url ?? sanitizeSafeHttpsUrl(targetUrl);
+  if (!fallbackUrl) return null;
+
+  if (!isPlainRecord(payload) || readSafeOwnProp(payload, 'ok') !== true) {
+    return null;
+  }
+  const data = readSafeOwnProp(payload, 'data');
+  if (!isPlainRecord(data)) return null;
+
+  const copy = getAssistantActionCardCopy(locale);
+  const masterRaw = readSafeOwnProp(data, 'masterProduct');
+  const offerRaw = readSafeOwnProp(data, 'matchedOffer');
+  const merchantRaw = readSafeOwnProp(data, 'merchantProfile');
+  const verdictRaw = readSafeOwnProp(data, 'priceVerdict');
+
+  const master = isPlainRecord(masterRaw) ? masterRaw : null;
+  const offer = isPlainRecord(offerRaw) ? offerRaw : null;
+  const merchant = isPlainRecord(merchantRaw) ? merchantRaw : null;
+  const priceVerdict = isPlainRecord(verdictRaw) ? verdictRaw : null;
+
+  const canonicalUrl =
+    sanitizeSafeHttpsUrl(readSafeOwnProp(data, 'canonicalUrl')) ?? fallbackUrl;
+  const detectedCanonical = detectInspectableEcommerceUrl(canonicalUrl);
+
+  const rawVerdictCode = priceVerdict
+    ? readSafeOwnProp(priceVerdict, 'verdict')
+    : undefined;
+  const verdict: InspectVerdictCode =
+    typeof rawVerdictCode === 'string' &&
+    VALID_VERDICT_CODES.has(rawVerdictCode as InspectVerdictCode)
+      ? (rawVerdictCode as InspectVerdictCode)
+      : 'insufficient_data';
+  const verdictDisplay = resolveVerdictDisplay(verdict, copy);
+
+  const currency: 'VND' | 'PCT' =
+    (priceVerdict && readCurrency(priceVerdict) === 'PCT') ||
+    (offer && readCurrency(offer) === 'PCT')
+      ? 'PCT'
+      : 'VND';
+
+  const observedPrice =
+    (priceVerdict
+      ? readBoundedPrice(priceVerdict, ['observedPrice'], currency)
+      : null) ??
+    (offer
+      ? readBoundedPrice(offer, ['price_current', 'price'], currency)
+      : null) ??
+    (master ? readBoundedPrice(master, ['min_price'], currency) : null);
+
+  const marketMedianPrice = priceVerdict
+    ? readBoundedPrice(priceVerdict, ['marketMedianPrice'], currency)
+    : null;
+
+  const rawDiscount = priceVerdict
+    ? parseSafeDecimalNumber(
+        readSafeOwnProp(priceVerdict, 'claimedDiscountPct')
+      )
+    : null;
+  const claimedDiscountPct =
+    rawDiscount !== null && rawDiscount > 0 && rawDiscount <= 99
+      ? Math.round(rawDiscount)
+      : null;
+
+  const merchantName = merchant
+    ? sanitizeInlineText(
+        readSafeOwnProp(merchant, 'display_name') ??
+          readSafeOwnProp(merchant, 'name'),
+        100,
+        true
+      ) || null
+    : null;
+
+  const merchantRisk = resolveMerchantRisk(merchant, copy);
+
+  const title =
+    (master
+      ? sanitizeInlineText(
+          readSafeOwnProp(master, 'display_name') ??
+            readSafeOwnProp(master, 'name'),
+          140,
+          true
+        )
+      : '') ||
+    (offer
+      ? sanitizeInlineText(
+          readSafeOwnProp(offer, 'title') ?? readSafeOwnProp(offer, 'name'),
+          140,
+          true
+        )
+      : '') ||
+    merchantName ||
+    detectedCanonical?.displayName ||
+    sliceUtf16Safe(stripLoneSurrogates(canonicalUrl), 80);
+
+  let productHref: string | null = null;
+  if (master) {
+    const rawSlug = readSafeOwnProp(master, 'slug');
+    const rawCat =
+      readSafeOwnProp(master, 'category_slug') ??
+      readSafeOwnProp(master, 'categorySlug');
+    const slug =
+      typeof rawSlug === 'string' && SAFE_SLUG_RE.test(rawSlug.trim())
+        ? rawSlug.trim().toLowerCase()
+        : '';
+    const cat =
+      typeof rawCat === 'string' && isCanonicalTrayCategorySlug(rawCat)
+        ? rawCat
+        : '';
+    if (slug && cat) {
+      productHref = `/${cat}/${slug}`;
+    }
+  }
+
+  const buyerRating5 = master ? readBuyerRating5(master) : null;
+  const reviewCount = master ? readReviewCount(master) : null;
+  const expertScore10 = master ? readExpertScore10(master) : null;
+  const isAutomatedBenchmark = master
+    ? readIsAutomatedBenchmark(master)
+    : false;
+
+  const observedAtIso =
+    (offer ? readObservedAt(offer) : null) ??
+    (master ? readObservedAt(master) : null);
+
+  const matched = master !== null || offer !== null || merchant !== null;
+
+  return {
+    canonicalUrl,
+    inspectHref: `/inspect?q=${encodeURIComponent(canonicalUrl)}`,
+    platform: detectedCanonical?.platform ?? detectedTarget?.platform ?? null,
+    platformDisplayName:
+      detectedCanonical?.displayName ?? detectedTarget?.displayName ?? null,
+    matched,
+    title,
+    productHref,
+    verdict,
+    verdictTone: verdictDisplay.tone,
+    verdictLabel: verdictDisplay.label,
+    observedPrice,
+    marketMedianPrice,
+    currency,
+    claimedDiscountPct,
+    merchantName,
+    merchantTrustScore: merchantRisk.trustScore,
+    merchantRiskTone: merchantRisk.tone,
+    merchantRiskLabel: merchantRisk.label,
+    buyerRating5,
+    reviewCount,
+    expertScore10,
+    isAutomatedBenchmark,
+    observedAtIso,
+  };
+}
