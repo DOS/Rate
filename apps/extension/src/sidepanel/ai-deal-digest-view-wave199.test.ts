@@ -366,10 +366,18 @@ test('source hygiene: linear regexes, no raw Vietnamese, no en/em dashes', () =>
   assert.equal(fnBody.includes('cleanText('), false);
   assert.equal(fnBody.includes('stripOutOfTenRatings('), false);
 
+  const vietnameseLetter =
+    /[\u00e0\u00e1\u00e2\u00e3\u00e8\u00e9\u00ea\u00ec\u00ed\u00f2\u00f3\u00f4\u00f5\u00f9\u00fa\u00fd\u0103\u0111\u0129\u0169\u01a1\u01b0\u00c0\u00c1\u00c2\u00c3\u00c8\u00c9\u00ca\u00cc\u00cd\u00d2\u00d3\u00d4\u00d5\u00d9\u00da\u00dd\u0102\u0110\u0128\u0168\u01a0\u01af\u1ea0-\u1ef9]/;
+
   for (const [label, src] of [
     ['ai-deal-digest-view.ts', viewSrc],
     ['ai-deal-digest-view-wave199.test.ts', testSrc],
   ] as const) {
+    assert.equal(
+      vietnameseLetter.test(src),
+      false,
+      `${label} must use \\uXXXX escapes instead of raw Vietnamese letters`
+    );
     assert.equal(
       /[\u2013\u2014]/.test(src),
       false,
