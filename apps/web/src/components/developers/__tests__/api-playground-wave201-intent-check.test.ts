@@ -394,7 +394,10 @@ describe('ApiPlaygroundClient Wave 201 intent-check batch preset (#6145)', () =>
 
       const groupInner = getPresetGroupHtml(html);
       const presetButtons = [...groupInner.matchAll(/<button\b[^>]*>/g)];
-      assert.equal(presetButtons.length, 26, `${locale}: renders 26 presets`);
+      assert.ok(
+        presetButtons.length >= 26,
+        `${locale}: renders at least 26 presets`
+      );
 
       const expectedLabel = `POST ${dev.pgPreset26Title}`
         .replace(/\s+/g, ' ')

@@ -2057,6 +2057,19 @@ function normalizeMarkdownDashes(text: string): string {
   return sanitizeLoneSurrogates(text).replace(/[\u2013\u2014]/g, '-');
 }
 
+function isAbortErrorLike(err: unknown): boolean {
+  try {
+    return (
+      typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err as { name?: unknown }).name === 'AbortError'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function safeFormatErrorDetail(err: unknown): string {
   let raw = '';
   try {
@@ -3151,13 +3164,7 @@ export async function executeMcpCompleteCall(options: {
       maxValues,
     });
   } catch (err) {
-    const isAbort =
-      timedOut ||
-      callerAborted ||
-      (typeof err === 'object' &&
-        err !== null &&
-        'name' in err &&
-        (err as { name?: unknown }).name === 'AbortError');
+    const isAbort = timedOut || callerAborted || isAbortErrorLike(err);
     if (timedOut) {
       return {
         ok: false,
@@ -3862,13 +3869,7 @@ export async function executeBoundedMcpRpcCall(options: {
       toolName: label,
     });
   } catch (err) {
-    const isAbort =
-      timedOut ||
-      callerAborted ||
-      (typeof err === 'object' &&
-        err !== null &&
-        'name' in err &&
-        (err as { name?: unknown }).name === 'AbortError');
+    const isAbort = timedOut || callerAborted || isAbortErrorLike(err);
     if (timedOut) {
       return {
         ok: false,
@@ -4572,13 +4573,7 @@ export async function executeAiDigestInspectorCall(options: {
       byteLength,
     });
   } catch (err) {
-    const isAbort =
-      timedOut ||
-      callerAborted ||
-      (typeof err === 'object' &&
-        err !== null &&
-        'name' in err &&
-        (err as { name?: unknown }).name === 'AbortError');
+    const isAbort = timedOut || callerAborted || isAbortErrorLike(err);
     if (timedOut) {
       return {
         ok: false,
